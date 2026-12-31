@@ -400,7 +400,7 @@ void test_each_seat_has_its_mask_of_the_plan() {
 }
 
 // The pauses of the long jobs of a round of a parked joiner: far more than the
-// spin budget of a joiner, kJoinSpin of WorkerPool.h.
+// spin budget of a joiner, kPeerSpin of WorkerPool.h.
 constexpr std::uint32_t kLongJobPauses = std::uint32_t{1} << 20;
 
 // Spins for count pauses.

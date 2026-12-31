@@ -319,6 +319,93 @@ void test_a_worker_with_the_zero_budget_parks_with_no_spin() {
                         kJobs);
 }
 
+// What one worker asked before it found work: the questions for its reason to stay, and the
+// searches of the own reach after the reason ended.
+struct StayCounts final {
+    std::uint32_t questions = 0;
+    std::uint32_t searches_after = 0;
+};
+
+// The counts of a search with a reason that holds for the first questions, up to held.  The
+// work comes at the question with the number of work, or, for zero, at the search number 20
+// of the own reach after the reason ended.  One thread runs, so a park ends no more.
+[[nodiscard]] StayCounts find_work_beside_a_reason(::foundation::os::WaitBudget spin, ::foundation::os::WaitBudget stay,
+                                                   std::uint32_t held, std::uint32_t work) noexcept {
+    auto const places = one_group<1>();
+    Roster roster{places.view(), spin, stay};
+    RosterCtx const ctx{eff::testing::bg()};
+    Roster::Seat seat = roster.claim_seat(cc::RosterWorker{0});
+    StayCounts counts{};
+    auto const search = [&counts, held, work](cc::SearchReach reach) noexcept -> ::fixy::Option<int> {
+        if (reach != cc::SearchReach::own) return ::fixy::none;
+        if (work != 0) return counts.questions >= work ? ::fixy::some(1) : ::fixy::none;
+        bool const has_ended = counts.questions > held || held == 0;
+        if (has_ended && ++counts.searches_after == 20) return ::fixy::some(1);
+        return ::fixy::none;
+    };
+    int const found =
+        seat.find_work(ctx, search, [&counts, held]() noexcept { return ++counts.questions <= held; }).expect("work");
+    std::move(seat).release();
+    CRUCIBLE_FATAL_INVARIANT(found == 1 && roster.count_wakes(kSnapshot) == 0);
+    return counts;
+}
+
+// A worker with a reason stays awake with no spin budget, and it finds work that comes while
+// the reason holds.  When the reason ends, its spin starts, and work of that time finds it
+// awake too.  A roster with no budget for a stay never asks for the reason.
+void test_a_worker_with_a_reason_stays_awake() {
+    CRUCIBLE_FATAL_INVARIANT(find_work_beside_a_reason(kNoSpin, kEndlessSpin, 40, 12).questions >= 12);
+    StayCounts const after = find_work_beside_a_reason(kEndlessSpin, kEndlessSpin, 8, 0);
+    CRUCIBLE_FATAL_INVARIANT(after.questions >= 9 && after.searches_after == 20);
+    CRUCIBLE_FATAL_INVARIANT(find_work_beside_a_reason(kEndlessSpin, kNoSpin, 0, 0).questions == 0);
+    ::fixy::check::pass(kTestRunner, "  a worker with a reason stays awake, and it spins when the reason ends\n");
+}
+
+// Runs one worker with a reason that holds for held questions, and posts one job after the
+// park of the worker.  True when the post woke the worker and it took the job.
+[[nodiscard]] bool wake_after_a_stay(::foundation::os::WaitBudget spin, ::foundation::os::WaitBudget stay,
+                                     std::uint32_t held) noexcept {
+    auto const places = one_group<1>();
+    Roster roster{places.view(), spin, stay};
+    Board board{};
+    auto const worker = [&roster, &board, held](::fixy::thread::BesideIndex /*index*/) noexcept {
+        RosterCtx const ctx{eff::testing::bg()};
+        Roster::Seat seat = roster.claim_seat(cc::RosterWorker{0});
+        std::uint32_t questions = 0;
+        auto const search = [&board](cc::SearchReach reach) noexcept { return board.search(0, reach); };
+        auto const reason = [&questions, held]() noexcept { return ++questions <= held; };
+        Took const took = seat.find_work(ctx, search, reason).expect("a search of the run gives a value");
+        if (took == Took::job) static_cast<void>(board.taken.fetch_add_acq_rel(1));
+        std::move(seat).release();
+    };
+    auto const poster = [&roster, &board]() noexcept {
+        RosterCtx const ctx{eff::testing::bg()};
+        wait_for("the park of the worker", [&roster]() noexcept { return roster.counts(kSnapshot).sleeping == 1; });
+        static_cast<void>(board.available.fetch_add_acq_rel(1));
+        roster.post(ctx, ::fixy::none, cc::PostedJobs{1}, cc::QueueBefore::empty);
+        return wait_for_job(roster, board, 1) == JobEnd::taken;
+    };
+    bool const has_taken =
+        ::fixy::thread::run_beside_each(RosterCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
+                                        ::fixy::thread::BesideCount<1>::check(1).expect("one worker"), worker, poster)
+            .expect("the test starts the worker of the roster");
+    return has_taken && roster.count_wakes(kSnapshot) >= 1;
+}
+
+// A stay ends in two ways.  A reason that holds past the budget of the stay sends the worker
+// to its park with no spin: the budget of the spin never ends here, so a worker that spins
+// after its stay never parks.  A reason that ends gives the worker the budget of the spin,
+// which is zero in the second run: the budget of the stay never ends there, so a worker that
+// stays with no reason never parks.
+void test_the_two_ends_of_a_stay_lead_to_a_park() {
+    constexpr ::foundation::os::WaitBudget kShortStay = ::foundation::os::WaitBudget::of(
+        ::foundation::os::SpinCounterTicks{std::uint64_t{1}}, ::foundation::os::kLeastCheckPauses,
+        ::foundation::os::SpinCounterTicks{std::uint64_t{0}});
+    CRUCIBLE_FATAL_INVARIANT(wake_after_a_stay(kEndlessSpin, kShortStay, std::uint32_t{1} << 30));
+    CRUCIBLE_FATAL_INVARIANT(wake_after_a_stay(kNoSpin, kEndlessSpin, 8));
+    ::fixy::check::pass(kTestRunner, "  a stay ends in a park when its budget passes and when its reason ends\n");
+}
+
 // The reach of each round of one call before its first park: near for each
 // round, and wide for the last search before the park.
 void test_the_last_search_before_a_park_is_wide() {
@@ -690,6 +777,8 @@ int main() {
     test_no_wake_of_a_far_job_is_lost();
     test_a_spinning_worker_takes_each_job_with_no_wake();
     test_a_worker_with_the_zero_budget_parks_with_no_spin();
+    test_a_worker_with_a_reason_stays_awake();
+    test_the_two_ends_of_a_stay_lead_to_a_park();
     test_the_race_sees_a_lost_wake();
     test_a_post_wakes_one_sleeper_of_the_group_of_the_poster();
     test_a_post_while_a_worker_searches_makes_no_wake();

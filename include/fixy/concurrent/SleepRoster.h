@@ -71,6 +71,16 @@
 //   counter.  A pool gives its roster this budget past a count of workers
 //   (kMostSpinningWorkers of fixy/concurrent/WorkerPool.h).
 //
+//   A worker can have a reason to stay awake that its search does not give: the
+//   call that it left still runs on other members, and its caller makes the next
+//   call right after it (StayReason).  Then the worker stays before the spin,
+//   until the reason ends, for at most a second budget of the constructor.  It
+//   sees a post and its own work as in the spin, and it asks for the reason at
+//   growing gaps, because each member that ends writes the line of the answer.  A
+//   worker whose reason ended spins as above, so the next call finds it awake.
+//   One whose reason holds past the budget parks with no spin.  Each search has
+//   one stay at most.  With the zero budget no worker stays.
+//
 //   The spin does not look at the load of the host.  A process that computes on
 //   the same cores loses no time to the spin that a bench can see.  The cost for
 //   a virtual machine that shares the core of the host is not measured: only
@@ -203,6 +213,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/AtomicBitSet.h>
+#include <foundation/core/Backoff.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
@@ -281,7 +292,21 @@ concept WorkSearch = requires(Search& search, SearchReach reach) {
     { search(reach).is_some() } -> std::same_as<bool>;
 };
 
+// A reason of a worker to stay awake, which holds while the call gives true (the spin).
+template <class Reason>
+concept StayReason = ::foundation::linear::LentNothrowCall<Reason const&>
+                  && std::same_as<::foundation::linear::lent_result_t<Reason const&>, bool>;
+
 namespace detail {
+
+// The reason of a worker that never stays.
+struct NoStay final {
+    [[nodiscard]] constexpr bool operator()() const noexcept { return false; }
+};
+
+// The turns of a stay between two questions for its reason, from 1 to 64.
+struct StayTurnDomain final {};
+using StayGap = ::foundation::core::Backoff<::foundation::core::unit::Count<StayTurnDomain>, 1, 64>;
 
 // The mark of a search whose captures find_work does not ask.  The search of a member
 // of a pool reaches the pool and the frame of its own join, which hold borrows, and it
@@ -305,12 +330,16 @@ public:
     // for each woken worker reach n workers in log2(n) steps.
     static constexpr std::uint32_t kMostWakesOfASearch = 2;
 
-    // Takes the place of each worker (the places) and the budget of the spin
-    // before a park (the spin).  Complexity: O(n * g) for the n workers and the
-    // g changes of a group or a node, for the check that the workers of a group
-    // or a node are next to each other.
-    SleepRoster(::foundation::core::View<WorkerPlace const> places, ::foundation::os::WaitBudget budget) noexcept
-        : ranges_{ranges_of_(places)}, budget_{budget}, workers_{static_cast<std::uint32_t>(places.size())} {}
+    // Takes the place of each worker (the places), the budget of the spin before a
+    // park and the one of a stay (the spin).  Complexity: O(n * g) for the n
+    // workers and the g changes of a group or a node, for the check that the
+    // workers of a group or a node are next to each other.
+    SleepRoster(::foundation::core::View<WorkerPlace const> places, ::foundation::os::WaitBudget budget,
+                ::foundation::os::WaitBudget stay = ::foundation::os::WaitBudget::zero()) noexcept
+        : ranges_{ranges_of_(places)},
+          budget_{budget},
+          stay_budget_{stay},
+          workers_{static_cast<std::uint32_t>(places.size())} {}
 
     SleepRoster(SleepRoster const&) = delete("each worker parks on the address of its slot");
     SleepRoster& operator=(SleepRoster const&) = delete("each worker parks on the address of its slot");
@@ -357,20 +386,33 @@ public:
                   && ::foundation::core::RepeatGates<Search, SearchReach>
         [[nodiscard]] auto find_work(Ctx const& ctx, Search&& search) noexcept {
             ::foundation::linear::lend_kept(search);
+            return find_work(ctx, static_cast<Search&&>(search), detail::NoStay{});
+        }
+        // The same with a reason of the worker to stay awake (the spin).
+        template <class Ctx, WorkSearch Search, StayReason Stay>
+            requires ::fixy::futex::CtxMayUseFutex<Ctx>
+                  && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>
+                  && ::foundation::core::RepeatGates<Search, SearchReach>
+                  && ::foundation::core::RepeatGates<Stay const&>
+        [[nodiscard]] auto find_work(Ctx const& ctx, Search&& search, Stay const& stay) noexcept {
+            ::foundation::linear::lend_kept(search);
+            ::foundation::linear::lend_kept(stay);
             return roster_->search_and_park_(
                 ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx),
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx), worker_,
-                static_cast<::foundation::core::repeat_body_t<Search, SearchReach>&>(search));
+                static_cast<::foundation::core::repeat_body_t<Search, SearchReach>&>(search), stay);
         }
         template <class Ctx, WorkSearch Search>
             requires ::foundation::core::StoringRepeatBody<Search, SearchReach>
         void find_work(Ctx const&, Search&&) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
-        template <class Mark, WorkSearch Search>
+        // It also takes the reason of the member to stay awake (the spin).
+        template <class Mark, WorkSearch Search, StayReason Stay = detail::NoStay>
             requires std::same_as<Mark, detail::UnaskedSearch>
         [[nodiscard]] auto find_work(::fixy::futex::FutexKey key, ::foundation::effects::cap::Alloc const& alloc,
-                                     Search&& search) noexcept {
+                                     Search&& search, Stay const& stay = Stay{}) noexcept {
             ::foundation::linear::lend_kept(search);
-            return roster_->search_and_park_(key, alloc, worker_, static_cast<Search&&>(search));
+            ::foundation::linear::lend_kept(stay);
+            return roster_->search_and_park_(key, alloc, worker_, static_cast<Search&&>(search), stay);
         }
 
         // Gives the slot back and ends this seat (the seats), so the next
@@ -528,6 +570,9 @@ public:
     // spin).
     [[nodiscard]] ::foundation::os::WaitBudget budget() const noexcept { return budget_; }
 
+    // The budget of a stay, which the constructor took (the spin).
+    [[nodiscard]] ::foundation::os::WaitBudget stay_budget() const noexcept { return stay_budget_; }
+
     // The workers that the sleeper map holds: each worker that marked its
     // slot sleeping and whose bit no wake claimed.  A worker that the state
     // counts as sleeping and that the map holds parks until a wake claims its
@@ -655,12 +700,13 @@ private:
     }
 
     // The search and the park of the worker of a seat (the worker).
-    template <WorkSearch Search>
+    template <WorkSearch Search, StayReason Stay = detail::NoStay>
     [[nodiscard]] auto search_and_park_(::fixy::futex::FutexKey key, ::foundation::effects::cap::Alloc const& alloc,
-                                        RosterWorker worker, Search&& search) noexcept {
+                                        RosterWorker worker, Search&& search, Stay const& stay = Stay{}) noexcept {
         CRUCIBLE_PRE(worker.raw() < workers_);
         static_cast<void>(state_.fetch_add_acq_rel(kSearchingOne));
         SearchReach first_reach = SearchReach::near;
+        bool can_stay = stay_budget_.spin_ticks().raw() != 0;
         while (true) {
             for (std::uint32_t round = 0; round < kRoundsUntilSleepy; ++round) {
                 auto found = ::foundation::linear::call_lent(search, round == 0 ? first_reach : SearchReach::near);
@@ -670,7 +716,17 @@ private:
             std::uint64_t const sleepy = become_sleepy_();
             auto found = ::foundation::linear::call_lent(search, SearchReach::wide);
             if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
-            if (budget_.spin_ticks().raw() != 0) {
+            bool has_reason = false;
+            if constexpr (!std::same_as<Stay, detail::NoStay>) {
+                has_reason = can_stay && ::foundation::linear::call_lent(stay);
+                if (has_reason) {
+                    can_stay = false;
+                    found = stay_before_spin_(search, sleepy, stay);
+                    if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
+                    has_reason = ::foundation::linear::call_lent(stay);
+                }
+            }
+            if (!has_reason && budget_.spin_ticks().raw() != 0) {
                 found = spin_before_park_(search, sleepy);
                 if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
             }
@@ -692,6 +748,28 @@ private:
         };
         auto give_up = []() noexcept { return ::foundation::os::ParkOutcome::gave_up; };
         static_cast<void>(::foundation::os::detail::UnaskedWait::spin_then_park(budget_, has_cause, give_up));
+        return found;
+    }
+
+    // The stay of a worker (the spin): it waits for the budget of a stay as
+    // spin_before_park_ does, and it also ends when the reason ends.  Each
+    // question for the reason doubles the turns to the next one.
+    template <WorkSearch Search, StayReason Stay>
+    [[nodiscard]] auto stay_before_spin_(Search& search, std::uint64_t sleepy, Stay const& stay) const noexcept {
+        auto found = ::foundation::linear::call_lent(search, SearchReach::own);
+        detail::StayGap gap = detail::StayGap::first();
+        std::uint64_t turns = 0;
+        auto has_cause = [this, &search, &stay, &found, &gap, &turns, sleepy]() noexcept {
+            if (found.is_some() || events_of_(state_.load_acquire()) != sleepy) return true;
+            found = ::foundation::linear::call_lent(search, SearchReach::own);
+            if (found.is_some()) return true;
+            if (++turns < gap.delay().raw()) return false;
+            turns = 0;
+            gap = gap.doubled();
+            return !::foundation::linear::call_lent(stay);
+        };
+        auto give_up = []() noexcept { return ::foundation::os::ParkOutcome::gave_up; };
+        static_cast<void>(::foundation::os::detail::UnaskedWait::spin_then_park(stay_budget_, has_cause, give_up));
         return found;
     }
 
@@ -833,6 +911,7 @@ private:
     alignas(64)::foundation::core::FixedArray<ParkSlot, MaxWorkers> slots_{};
     ::foundation::core::FixedArray<WorkerRanges, MaxWorkers> const ranges_{};
     ::foundation::os::WaitBudget const budget_;
+    ::foundation::os::WaitBudget const stay_budget_;
     std::uint32_t const workers_ = 0;
 };
 

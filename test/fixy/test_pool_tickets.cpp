@@ -281,7 +281,7 @@ void test_a_full_mailbox_sends_the_ticket_on() {
 
 // The pauses of a caller that lets each idle member of the host sleep: far more
 // than the search of a member before its sleep, and than the spin budget of a
-// waiter, kJoinSpin of WorkerPool.h.
+// waiter, kPeerSpin of WorkerPool.h.
 constexpr std::uint32_t kParkPauses = std::uint32_t{1} << 20;
 
 void pause_until_members_sleep() noexcept {

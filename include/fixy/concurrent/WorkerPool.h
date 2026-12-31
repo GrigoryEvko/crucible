@@ -83,7 +83,7 @@
 //   grain).
 //
 // Wait of a joiner
-//   The joiner helps while the latch is closed, and it spins for kJoinSpin
+//   The joiner helps while the latch is closed, and it spins for kPeerSpin
 //   between jobs.  Each job that it runs starts the budget again, so the time
 //   of a job never counts in the budget.  When the budget passes with no
 //   job, the joiner marks the latch parked and searches and parks through the
@@ -94,6 +94,22 @@
 //   marked parked wakes the slot of the joiner (wake_one of
 //   fixy/concurrent/SleepRoster.h).  The roster holds a slot for each worker
 //   and for each caller slot.
+//
+// Stay of a member
+//   A member that ends its part of a call can find each word empty while other
+//   members still run a grain.  The caller often makes its next call right after
+//   this one, and a grain can take longer than the spin of a member before its
+//   park.  A member that sleeps then starts the next call late, the other members
+//   take its grains, and the end of that call sends more members to sleep.  So the
+//   member stays while the call that it left still runs, for at most PeerSpin, and
+//   it takes new work as in its spin (the spin of fixy/concurrent/SleepRoster.h).
+//   Its spin starts again when the call ends.  A call with long grains thus costs
+//   each member at most this one time.
+//
+//   A member that stays holds a CPU.  So no member stays when two members can share
+//   a CPU, or when a CPU limit holds the process: there the member that still runs
+//   a grain can need it (MemberCpus, stay_budget_of).  Only the loop of a worker
+//   stays.  A joiner and a caller wait hot for their own end already.
 //
 // Life of a published job
 //   A join returns only when b ended, on each path: a pop of its own depth
@@ -353,6 +369,7 @@
 #include <fixy/Mutation.h>
 #include <fixy/concurrent/ChaseLevDeque.h>
 #include <fixy/concurrent/ErasedJob.h>
+#include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/GrainResults.h>
 #include <fixy/concurrent/PairLatch.h>
 #include <fixy/concurrent/RangeCall.h>
@@ -371,6 +388,7 @@
 #include <foundation/Sharded.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
+#include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/alloc/Outbox.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
@@ -580,6 +598,28 @@ class PoolKey final {
 
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
+
+// Whether each member of a pool has a CPU of its own (the stay of a member).
+enum class MemberCpus : std::uint8_t {
+    shared = 0,
+    one_each = 1,
+};
+
+namespace detail {
+
+// The CPUs of the members of a pool, one of them the calling thread.  given holds the CPUs
+// of the members that the pool starts, or none when they take the ones of the starter.
+// Complexity: one system call.
+[[nodiscard]] MemberCpus member_cpus_of(::foundation::algebra::lattices::AffinityMask const& given,
+                                        std::size_t members) noexcept;
+
+// The budget of a stay of a member (the stay of a member): the time most.  It is zero when
+// a member that stays can hold the CPU that another member needs: some members share a
+// CPU, or a CPU limit holds the process.
+[[nodiscard]] ::foundation::os::WaitBudget stay_budget_of(::foundation::effects::cap::Nondet nondet, MemberCpus cpus,
+                                                          SpinTime most) noexcept;
+
+}  // namespace detail
 
 // A context that runs a pool: it starts threads, may use the futex, owns
 // Nondet for the spins, and owns Alloc for the frames of the threads.
@@ -1170,6 +1210,9 @@ private:
     std::uint32_t index_ = 0;
     // The count of the frames that this worker pushed and did not finish.
     std::uint32_t depth_ = 0;
+    // The ticket of the last call that this member left while other members still ran it, or
+    // none (the stay of a member).
+    ::foundation::core::Option<Ticket> left_ticket_{};
     // The control of the register of the thread of this worker, which its jobs
     // carry (the mode of a job).
     ::foundation::os::FpThreadControl fp_control_{};
@@ -1192,14 +1235,17 @@ public:
     // The workers and the caller slots: each one has a deque, the frames and
     // a slot of the roster.
     static constexpr std::size_t kMembers = MaxWorkers + MaxCallers;
-    // The spin of a joiner between two jobs before it parks in the roster
-    // (the wait of a joiner).  The basis is a join whose stolen half takes a
-    // fixed time, on four free cores of an EPYC 9754 (2026-12-30).  A spin of
-    // 10 us is too short: the joiner notices the end of a half of 25 us after
-    // 8.8 us, and after 0.3 us with this one.  A spin of 50 us gains for a half
-    // of 40 to 60 us, but then a longer half costs the joiner 73 us of its core
-    // and not 43, and it notices the end no earlier.
-    static constexpr ::fixy::time::SpinBudget kJoinSpin{20000};
+    // The most time that one side of a join or of a call waits hot for the other
+    // side: a joiner and a caller between two jobs before they park in the roster
+    // (the wait of a joiner), and a member that left a call which still runs (the
+    // stay of a member).  The basis is a join whose stolen half takes a fixed time,
+    // on four free cores of an EPYC 9754 (2026-12-30).  A spin of 10 us is too
+    // short: the joiner notices the end of a half of 25 us after 8.8 us, and after
+    // 0.3 us with this one.  A spin of 50 us gains for a half of 40 to 60 us, but
+    // then a longer half costs the joiner 73 us of its core and not 43, and it
+    // notices the end no earlier.
+    using PeerSpin = SpinFor<20_us>;
+    static constexpr ::fixy::time::SpinBudget kPeerSpin{PeerSpin::time.nanoseconds};
     // The most workers of a pool whose workers spin before a park (the spin of
     // fixy/concurrent/SleepRoster.h).  Each worker of a larger pool parks right
     // after its search.  The basis is the near walk of
@@ -1224,11 +1270,14 @@ public:
     // at each park and at the end of a caller run.  Only an owner of a pool
     // builds the key (the doors of the pool).  The first pool of the process
     // probes the wake cost, when no host profile gave it (park_budget_of_).
+    // The owner also tells if each member has a CPU of its own (the stay of a
+    // member).
     template <class Ctx>
         requires CtxRunsWorkerPool<Ctx>
-    WorkerPool(PoolKey<MaxWorkers, MaxCallers> /*key*/, Ctx const& ctx, WorkerPlan<MaxWorkers> const& plan) noexcept
+    WorkerPool(PoolKey<MaxWorkers, MaxCallers> /*key*/, Ctx const& ctx, WorkerPlan<MaxWorkers> const& plan,
+               MemberCpus cpus = MemberCpus::shared) noexcept
         : plan_{plan},
-          roster_{roster_of_(plan_, park_budget_of_(ctx, plan_))},
+          roster_{roster_of_(plan_, park_budget_of_(ctx, plan_), stay_budget_of_(ctx, plan_, cpus))},
           stealers_{stealers_of_(plan_.count() + MaxCallers)},
           key_{::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx)},
           nondet_{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx)},
@@ -1256,6 +1305,10 @@ public:
     // The budget of the spin of a worker before its park, for a test and a
     // bench: the zero budget for more than kMostSpinningWorkers workers.
     [[nodiscard]] ::foundation::os::WaitBudget park_budget() const noexcept { return roster_.budget(); }
+
+    // The budget of the stay of a member, for a test and a bench: the zero budget
+    // when no member stays (the stay of a member).
+    [[nodiscard]] ::foundation::os::WaitBudget stay_budget() const noexcept { return roster_.stay_budget(); }
 
     // The life of the thread of a worker other than the caller (the workers).
     // The thread holds the deque and the seat of the worker for its life.
@@ -1648,7 +1701,25 @@ private:
         ::foundation::os::run_in_fp_control(
             slot.control(), [](CallSlot const& call, CallArg& range) noexcept { call.run(range); }, slot, arg);
         end_run_(self);
-        if (slot.settle(1)) roster_.wake_one(key_, RosterWorker{caller});
+        if (slot.settle(1)) {
+            self.left_ticket_ = ::foundation::core::none;
+            roster_.wake_one(key_, RosterWorker{caller});
+        } else {
+            self.left_ticket_ = ::foundation::core::Option<Ticket>::some(ticket);
+        }
+    }
+
+    // True while a member runs the call of the ticket that another member left (the
+    // stay of a member), and false for no ticket.  The slot is a part of the pool,
+    // so the read is safe after the call ended.  A later call of the same slot
+    // counts as the one of the ticket, and the bound of the stay holds for the two
+    // together.
+    [[nodiscard]] bool runs_call_of_(::foundation::core::Option<Ticket> const& left) const noexcept {
+        for (Ticket const& ticket : left) {
+            FrameDepth const depth = FrameDepth::check(ticket.depth()).expect("a ticket names a depth of the deque");
+            return !call_slot_(ticket.caller(), depth).is_settled();
+        }
+        return false;
     }
 
     // A ticket of the mailbox of the member first, then a job of a victim,
@@ -1675,18 +1746,18 @@ private:
     }
 
     // The wait of a caller of a call: it runs the help that find_any_help_
-    // gives until each part of the call settled, and it spins for kJoinSpin
+    // gives until each part of the call settled, and it spins for kPeerSpin
     // between two steps of help.  When the budget passes with no help, it
     // searches and parks through the roster as a joiner does, and the member
     // that settles the last part wakes its slot.
     void wait_call_(Worker& self, CallSlot const& slot) const noexcept {
         ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
-        ::fixy::time::SpinDeadline deadline = ::fixy::time::SpinDeadline::after(nondet_, kJoinSpin);
+        ::fixy::time::SpinDeadline deadline = ::fixy::time::SpinDeadline::after(nondet_, kPeerSpin);
         while (!slot.is_settled()) {
             ::foundation::core::Option<HelpStep> help = find_any_help_(self.index_, SearchReach::near);
             if (help.is_some()) {
                 run_help_(self, std::move(help).expect("help for the caller of a call"));
-                deadline = ::fixy::time::SpinDeadline::after(nondet_, kJoinSpin);
+                deadline = ::fixy::time::SpinDeadline::after(nondet_, kPeerSpin);
             } else if (deadline.has_passed(nondet_)) {
                 park_call_(self, slot);
                 return;
@@ -1704,8 +1775,11 @@ private:
     // ticket that it leaves, before it runs its help, which can take long.  A
     // search of the own reach comes after a wide one that found nothing, and it
     // sees no ticket of another mailbox, so the look follows it too.
-    template <class HasEnded, class FindHelp>
-    void help_until_(Worker& self, HasEnded const& has_ended, FindHelp const& find_help) const noexcept {
+    // next_stay(self) gives the reason of the member to stay awake in its next search
+    // (the stay of a member), or NoStay.
+    template <class HasEnded, class FindHelp, class NextStay>
+    void help_until_(Worker& self, HasEnded const& has_ended, FindHelp const& find_help,
+                     NextStay const& next_stay) const noexcept {
         SearchReach last_reach = SearchReach::near;
         auto const search = [&has_ended, &find_help, &last_reach](SearchReach reach) noexcept {
             using Answer = ::foundation::core::Option<WaitStep>;
@@ -1717,7 +1791,8 @@ private:
         };
         bool is_waiting = true;
         while (is_waiting) {
-            WaitStep step = self.seat_.template find_work<detail::UnaskedSearch>(key_, alloc_, search)
+            auto const stay = ::foundation::linear::call_lent(next_stay, self);
+            WaitStep step = self.seat_.template find_work<detail::UnaskedSearch>(key_, alloc_, search, stay)
                                 .expect("a search of a member gives a value");
             if (last_reach != SearchReach::near) wake_for_a_left_ticket_(self.index_);
             roster_.wake_for_left_jobs(
@@ -1738,7 +1813,8 @@ private:
     void park_call_(Worker& self, CallSlot const& slot) const noexcept {
         help_until_(
             self, [&slot]() noexcept { return slot.is_settled(); },
-            [this, index = self.index_](SearchReach reach) noexcept { return find_any_help_(index, reach); });
+            [this, index = self.index_](SearchReach reach) noexcept { return find_any_help_(index, reach); },
+            [](Worker& /*self*/) noexcept { return detail::NoStay{}; });
     }
 
     // The stealer end of each deque of a worker and of a caller slot, before
@@ -1815,11 +1891,15 @@ private:
     static constexpr std::size_t kSlotCount = MaxCallers == 0 ? 1 : MaxCallers;
     using CallerSlot = ::foundation::core::Index<kSlotCount>;
 
-    // The loop of a worker: it helps through the roster until the stop.
+    // The loop of a worker: it helps through the roster until the stop, and it stays while
+    // the call that it left still runs (the stay of a member).
     void serve_(Worker& self) const noexcept {
         help_until_(
             self, [this]() noexcept { return stop_mark_.get() != 0; },
-            [this, index = self.index_](SearchReach reach) noexcept { return find_any_help_(index, reach); });
+            [this, index = self.index_](SearchReach reach) noexcept { return find_any_help_(index, reach); },
+            [this](Worker& member) noexcept {
+                return [this, left = member.left_ticket_.take()]() noexcept { return runs_call_of_(left); };
+            });
     }
 
     // One search of the member of the index for a job of a victim, or no
@@ -1939,18 +2019,18 @@ private:
     }
 
     // The spin of a joiner (the wait of a joiner): it runs the help that
-    // find_help_ gives until the latch opens, and it spins for kJoinSpin
+    // find_help_ gives until the latch opens, and it spins for kPeerSpin
     // between two steps of help.  True when the latch opened, and false when
     // the budget passed with no help.
     [[nodiscard]] bool spin_while_helping_(Worker& self, JobFrame const& frame,
                                            typename JobFrame::WaitKey const& key) const noexcept {
         ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
-        ::fixy::time::SpinDeadline deadline = ::fixy::time::SpinDeadline::after(nondet_, kJoinSpin);
+        ::fixy::time::SpinDeadline deadline = ::fixy::time::SpinDeadline::after(nondet_, kPeerSpin);
         while (!frame.is_open(key)) {
             ::foundation::core::Option<HelpStep> help = find_help_(self.index_, frame, SearchReach::near);
             if (help.is_some()) {
                 run_help_(self, std::move(help).expect("help for the joiner"));
-                deadline = ::fixy::time::SpinDeadline::after(nondet_, kJoinSpin);
+                deadline = ::fixy::time::SpinDeadline::after(nondet_, kPeerSpin);
             } else if (deadline.has_passed(nondet_)) {
                 return false;
             } else {
@@ -1966,9 +2046,8 @@ private:
     void wait_in_roster_(Worker& self, JobFrame const& frame, typename JobFrame::WaitKey const& key) const noexcept {
         help_until_(
             self, [&frame, &key]() noexcept { return frame.is_open(key); },
-            [this, index = self.index_, &frame](SearchReach reach) noexcept {
-                return find_help_(index, frame, reach);
-            });
+            [this, index = self.index_, &frame](SearchReach reach) noexcept { return find_help_(index, frame, reach); },
+            [](Worker& /*self*/) noexcept { return detail::NoStay{}; });
     }
 
     // The roster of the members (the wait of a joiner): the place of each
@@ -1977,7 +2056,8 @@ private:
     // first, and a parked caller only when no worker sleeps.  The budget is the
     // one of the spin before a park.  Complexity: linear in the members.
     [[nodiscard]] static SleepRoster<kMembers> roster_of_(WorkerPlan<MaxWorkers> const& plan,
-                                                          ::foundation::os::WaitBudget budget) noexcept {
+                                                          ::foundation::os::WaitBudget budget,
+                                                          ::foundation::os::WaitBudget stay) noexcept {
         ::foundation::core::FixedList<WorkerPlace, kMembers> places{};
         std::uint32_t groups = 0;
         std::uint32_t nodes = 0;
@@ -1992,7 +2072,18 @@ private:
                 .node = PlaceNode{::foundation::core::narrow<std::uint16_t>(nodes + slot).expect("a node of 1023")}};
             static_cast<void>(places.append(caller).expect("a pool holds MaxCallers caller slots"));
         }
-        return SleepRoster<kMembers>{places.view(), budget};
+        return SleepRoster<kMembers>{places.view(), budget, stay};
+    }
+
+    // The budget of a stay of a member of the plan: the time of PeerSpin when each member
+    // has a CPU (stay_budget_of), and zero for a pool whose workers do not spin.
+    template <class Ctx>
+    [[nodiscard]] static ::foundation::os::WaitBudget
+    stay_budget_of_(Ctx const& ctx, WorkerPlan<MaxWorkers> const& plan, MemberCpus cpus) noexcept {
+        if (plan.count() > kMostSpinningWorkers) return ::foundation::os::WaitBudget::zero();
+        return detail::stay_budget_of(
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), cpus,
+            PeerSpin::time);
     }
 
     // The budget of the spin of a worker of the plan before its park (the spin
@@ -2009,7 +2100,7 @@ private:
         ::fixy::time::probe_wake_cost_once(ctx);
         if (plan.count() > kMostSpinningWorkers) return ::foundation::os::WaitBudget::zero();
         return ::fixy::time::wait_budget_capped_at(
-            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), kJoinSpin);
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), kPeerSpin);
     }
 
     // The plan of the workers, which only the constructor writes (the plan).
@@ -2058,7 +2149,7 @@ struct ScopedPoolRun final : ::foundation::NoObject<ScopedPoolRun> {
         ::foundation::core::Box<WorkerPool<MaxWorkers, 0>> const owned =
             ::foundation::core::mint_box<WorkerPool<MaxWorkers, 0>>(
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
-                PoolKey<MaxWorkers, 0>{}, ctx, plan);
+                PoolKey<MaxWorkers, 0>{}, ctx, plan, member_cpus_of(options.affinity, plan.count()));
         WorkerPool<MaxWorkers, 0> const& pool = *owned;
         auto const worker = [&pool](::fixy::thread::BesideIndex index) noexcept { pool.serve_worker(index.raw() + 1); };
         auto const caller = [&pool, &body]() noexcept { return pool.serve_caller(body); };

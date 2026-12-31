@@ -6,8 +6,9 @@
 // first test gives two callers one searcher for their two jobs, so the job that
 // the searcher leaves needs a wake of a second seat.  The second test counts the
 // wakes of runs that need one helper.  A third test looks for the measured wake
-// cost of the process, and a fourth one for the count of the seats past which no
-// seat spins before its park.  Each wait has a failure bound with the name of the
+// cost of the process, a fourth one for the count of the seats past which no seat
+// spins before its park, and a fifth one for the hosts whose seats do not stay
+// after their part of a call.  Each wait has a failure bound with the name of the
 // wait (test/bounded_wait.h).
 
 #include <fixy/Core.h>
@@ -16,14 +17,17 @@
 #include <fixy/concurrent/PoolHost.h>
 #include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/concurrent/WorkerPool.h>
+#include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
+#include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Reduce.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/WaitBudget.h>
 
 #include "../bounded_wait.h"
+#include "../door_keys.h"
 
 #include <cstdint>
 
@@ -203,12 +207,61 @@ void test_a_large_host_parks_with_no_spin() {
                         kMostSpinning, kMostSpinning + 1);
 }
 
+// The CPUs that the calling thread can use.
+[[nodiscard]] ::fixy::AffinityMask read_own_cpus() noexcept {
+    return ::fixy::sched::read_affinity(RunCtx{eff::testing::bg()},
+                                        crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
+        .expect("the kernel gives the mask of the thread");
+}
+
+// The options of threads on the first two CPUs of the process, or on its only one.
+[[nodiscard]] ::fixy::thread::ThreadOptions options_of_two_cpus() noexcept {
+    ::fixy::thread::ThreadOptions options{};
+    for (::fixy::CpuIndex const cpu : read_own_cpus()) {
+        if (options.affinity.popcount() == 2) break;
+        options.affinity = ::fixy::AffinityLattice::join(
+            options.affinity,
+            ::foundation::algebra::lattices::mask_of_cpu(cpu).expect("a CPU of a mask has a mask of its own"));
+    }
+    return options;
+}
+
+// A seat stays after its part of a call only when it holds no CPU that another member needs.
+// So no seat stays when four seats get two CPUs, when a thread with two CPUs starts four
+// seats, or in a large host.  One seat beside its caller stays when the process has two CPUs
+// and no CPU limit.
+void test_no_seat_stays_on_a_shared_cpu() {
+    ::fixy::Box<Host> const given =
+        cc::mint_pool_host<kSeats, kSlots>(PoolCtx{eff::testing::bg()}, options_of_two_cpus(),
+                                           cc::WorkerPlan<kSeats>::flat(cc::WorkerCount{4}))
+            .expect("the test starts each seat of the host");
+    CRUCIBLE_FATAL_INVARIANT(given->stay_budget() == ::foundation::os::WaitBudget::zero());
+    auto const start_beside_few_cpus = [](::fixy::thread::BesideIndex /*index*/) noexcept {
+        ::fixy::Box<Host> const taken = mint_host_of(cc::WorkerCount{4});
+        CRUCIBLE_FATAL_INVARIANT(taken->stay_budget() == ::foundation::os::WaitBudget::zero());
+    };
+    bool const has_started =
+        ::fixy::thread::run_beside_each(PoolCtx{eff::testing::bg()}, options_of_two_cpus(),
+                                        ::fixy::thread::BesideCount<1>::check(1).expect("one starter"),
+                                        start_beside_few_cpus, []() noexcept { return true; })
+            .expect("the test starts the thread with two CPUs");
+    ::fixy::Box<Host> const large = mint_host_of(cc::WorkerCount{17});
+    ::fixy::Box<Host> const alone = mint_host_of(cc::WorkerCount{1});
+    CRUCIBLE_FATAL_INVARIANT(has_started && large->stay_budget() == ::foundation::os::WaitBudget::zero());
+    bool const has_two_cpus = read_own_cpus().popcount() >= 2;
+    bool const has_no_limit = ::foundation::os::cpu_allowance_of_process(kSnapshot).expect("a host reads the limit")
+                           == ::foundation::os::CpuAllowance::each_cpu;
+    CRUCIBLE_FATAL_INVARIANT((alone->stay_budget().spin_ticks().raw() != 0) == (has_two_cpus && has_no_limit));
+    ::fixy::check::pass(kTestRunner, "  no seat stays on a CPU that another seat can need\n");
+}
+
 }  // namespace
 
 int main() {
     ::fixy::check::pass(kTestRunner, "test_pool_wakes:\n");
     test_a_host_measures_the_wake_of_the_process();
     test_a_large_host_parks_with_no_spin();
+    test_no_seat_stays_on_a_shared_cpu();
     test_the_last_searcher_wakes_a_seat_for_a_left_half();
     test_a_small_run_wakes_one_helper();
     ::fixy::check::pass(kTestRunner, "test_pool_wakes: ALL PASSED\n");

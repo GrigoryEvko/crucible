@@ -384,6 +384,10 @@ public:
     // The budget of the spin of a seat before its park, for a test and a bench.
     [[nodiscard]] ::foundation::os::WaitBudget park_budget() const noexcept { return pool_.park_budget(); }
 
+    // The budget of the stay of a seat, for a test and a bench (the stay of a member of
+    // fixy/concurrent/WorkerPool.h).
+    [[nodiscard]] ::foundation::os::WaitBudget stay_budget() const noexcept { return pool_.stay_budget(); }
+
     // The first refused start of a seat, with the count of the seats that
     // started, or no value when each seat started.  Complexity: O(workers).
     [[nodiscard]] ::foundation::core::Option<RefusedSeats> refused_seats() const noexcept {
@@ -406,9 +410,22 @@ private:
     template <class Ctx, class Plan, std::size_t... Is>
     PoolHost(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options, WorkerPlan<MaxWorkers> const& workers,
              Plan const& plan, std::index_sequence<Is...> /*seats*/) noexcept
-        : pool_{PoolKey<MaxWorkers, MaxCallers>{}, ctx, workers},
+        : pool_{PoolKey<MaxWorkers, MaxCallers>{}, ctx, workers,
+                detail::member_cpus_of(cpus_of_seats_(options, plan, workers.count()), workers.count() + 1)},
           seats_{Seat{SeatKey<MaxWorkers, MaxCallers>{}, lend_pool_(pool_), static_cast<std::uint32_t>(Is), ctx,
                       seat_options(plan, options, static_cast<std::uint32_t>(Is)), workers.count()}...} {}
+
+    // The CPUs of all seats together, or none for seats that take the CPUs of the
+    // starter.  Complexity: linear in the seats.
+    template <class Plan>
+    [[nodiscard]] static ::foundation::algebra::lattices::AffinityMask
+    cpus_of_seats_(::fixy::thread::ThreadOptions const& options, Plan const& plan, std::size_t seats) noexcept {
+        ::foundation::algebra::lattices::AffinityMask cpus{};
+        for (std::uint32_t seat = 0; seat < seats; ++seat)
+            cpus = ::foundation::algebra::lattices::AffinityLattice::join(cpus,
+                                                                          seat_options(plan, options, seat).affinity);
+        return cpus;
+    }
 
     // The Ref of the pool that each seat holds (the seats).
     [[nodiscard]] static typename Seat::PoolRef lend_pool_(Pool const& pool) noexcept {
