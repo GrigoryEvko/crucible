@@ -16,6 +16,10 @@ Claim
     the suffixes of PARTS.  They belong into the cold section, so the check does
     not read them.
 
+    GCC can also put a whole function of HOT into its one caller.  The lambdas in
+    its body can then stand alone, with the name of the function in their own, so
+    each of them counts as a body of the function.
+
 Objects
     The compile database of the build names the object of each source of HOT.
     Only a release build with no profile registers the check.  A debug build
@@ -51,12 +55,12 @@ PARTS = (".cold", ".part.")
 
 
 def is_body_of(symbol: str, name: str) -> bool:
-    """Return True for the mangled symbol of a function or of a template with a name of HOT, and False for a part."""
+    """Return True for the symbol of a function with a name of HOT or of a lambda in it, and False for a part."""
     if any(part in symbol for part in PARTS):
         return False
     scopes = name.split("::")
     mangled = "".join(f"{len(scope)}{scope}" for scope in scopes)
-    return mangled in symbol if len(scopes) == 1 else symbol.startswith(f"_ZN{mangled}")
+    return mangled in symbol if len(scopes) == 1 else symbol.startswith((f"_ZN{mangled}", f"_ZZN{mangled}"))
 
 
 def object_of(build: Path, source: Path) -> Path | None:
