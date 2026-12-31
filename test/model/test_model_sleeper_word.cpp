@@ -258,6 +258,51 @@ void run_slot(model::Run run) noexcept {
     run.require(kFree.raw == 0, "a word of zero bytes is a free slot");
 }
 
+// The state of a table: open, with a writer in its section, or sealed.
+enum class TableState : std::uint32_t {
+    open[[= os::ends_waits{}]] = 0,
+    writing[[= os::waited_on{}]] = 1,
+    sealed[[= os::ends_waits{}]] = 2,
+};
+
+// Takes an open table to the next state, after each writer that comes before.  Gives open when
+// it took the table, and sealed when nobody can take it.
+[[nodiscard]] TableState take_table(os::SleeperWord<TableState>& table, TableState next) noexcept {
+    for (;;) {
+        TableState const found = table.swap_from<TableState::open>(next);
+        if (found != TableState::writing) return found;
+        sleep_until_ended(table);
+    }
+}
+
+// Some writers and a seal want one table in turns.  A writer that finds the sealed table writes
+// nothing.  So the thread of the seal reads the entries with no lock, and no entry comes later.
+template <std::uint32_t Writers>
+void run_turns(model::Run run) noexcept {
+    os::SleeperWord<TableState> table{TableState::open};
+    std::uint32_t entries = 0;
+    std::uint32_t first = 0;
+    std::uint32_t second = 0;
+    std::uint32_t sealed_with = 0;
+    auto write = [&](std::uint32_t& written) noexcept {
+        if (take_table(table, TableState::writing) != TableState::open) return;
+        entries += 1;
+        written = 1;
+        table.change_to<TableState::open>();
+    };
+    auto seal = [&]() noexcept {
+        run.require(take_table(table, TableState::sealed) == TableState::open, "a second thread sealed the table");
+        sealed_with = entries;
+    };
+    if constexpr (Writers == 1) {
+        run.threads([&]() noexcept { write(first); }, seal);
+    } else {
+        run.threads([&]() noexcept { write(first); }, [&]() noexcept { write(second); }, seal);
+    }
+    run.require(sealed_with == first + second && entries == sealed_with, "a write came after the seal");
+    run.require(table.holds<TableState::sealed>(), "the table is open after its seal");
+}
+
 // A word serves two waits of one waiter.  The wake of the first change can come late and end a
 // sleep of the second wait early.
 void run_two_uses(model::Run run) noexcept {
@@ -286,7 +331,7 @@ void run_two_uses(model::Run run) noexcept {
 
 // One of the programs of two threads.  The check of the orders runs each of them.
 void run_each_program(model::Run run) noexcept {
-    switch (run.pick(6)) {
+    switch (run.pick(7)) {
         case 0:
             return run_door<1>(run);
         case 1:
@@ -297,6 +342,8 @@ void run_each_program(model::Run run) noexcept {
             return run_take_over_with_a_sleeper(run);
         case 4:
             return run_take_over_to_the_end(run);
+        case 5:
+            return run_turns<1>(run);
         default:
             return run_count(run);
     }
@@ -309,6 +356,10 @@ void run_each_program(model::Run run) noexcept {
 //                 The changer reads no data of a waiter, so it needs only the release.  The
 //                 steps of a count form one chain of read-modify-writes, and the last one
 //                 carries the release of each step before it.
+//   swap_from     The thread that takes a state leaves no data of its own with that step.  The
+//                 step belongs to the chain of the change before it, so the release of that change
+//                 still reaches a reader of the next state.  A thread whose swap fails reads the
+//                 state again.
 //   try_take_over The owner reads no data of the state that it takes over, so it needs only the
 //                 release for a waiter of the next state.  A thread that lost the slot reads its
 //                 state again.
@@ -318,6 +369,8 @@ void run_each_program(model::Run run) noexcept {
 constexpr ::fixy::TextView kQuestions{"is_marked: load acquire: relaxed\n"
                                       "change_with_no_wake: read-modify-write acq_rel: release\n"
                                       "step_down: read-modify-write acq_rel: release\n"
+                                      "swap_from: cas acq_rel: acquire\n"
+                                      "swap_from: failed cas acquire: relaxed\n"
                                       "try_take_over: cas acq_rel: release\n"
                                       "try_take_over: failed cas acquire: relaxed\n"
                                       "try_take_over: cas acq_rel: release\n"
@@ -342,6 +395,8 @@ int main() {
     expect_success("a take-over with a sleeper", run_take_over_with_a_sleeper);
     expect_success("a take-over that ends the waits", run_take_over_to_the_end);
     expect_success("two uses of a word", run_two_uses);
+    expect_success("a writer and a seal", run_turns<1>);
+    expect_success("two writers and a seal", run_turns<2>);
 
     expect_success("a copy of the protocol", run_door_copy<Form::right>);
     expect_failure("a mark with a store", "no thread can take a step", run_door_copy<Form::marks_with_a_store>);

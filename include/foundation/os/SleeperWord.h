@@ -20,6 +20,9 @@
 //                                    waits, and wakes the threads that sleep
 //   word.step_down()                 the changer of a count: takes one off, and
 //                                    wakes the threads that sleep at the last one
+//   word.swap_from<DoorState::open>(next)
+//                                    one of some threads: takes a state where nobody
+//                                    sleeps to the next one, or gives the state found
 //   word.load_acquire()              the state, with no bit of a sleeper
 //
 // Protocol
@@ -77,9 +80,16 @@
 //   change_with_no_wake(), and a true answer tells it to wake the waiter where it
 //   sleeps.
 //
+// Turns
+//   Some threads can want one state in turns, such as the write section of a table
+//   (crucible/RegistrationSeal.h).  The one that leaves calls change_to(), which wakes each
+//   thread that sleeps.  Each of them calls swap_from(), one wins, and the other ones mark
+//   the state of the winner and sleep again.  So no wake is lost, and each end of a turn
+//   wakes all.  That price is right for turns that are short and rare.
+//
 // Other protocols
-//   A lock is no such word.  Its waiter changes the state itself when it takes
-//   the lock, and it must leave the bit for the other waiters
+//   A lock that many threads take is no such word.  It wakes one waiter, and that one must
+//   leave the bit for the other waiters when it takes the lock
 //   (fixy/os/SpinLock.h).  A park whose condition lies in another word needs a
 //   fence on both sides (ParkWord and EventCount of fixy/concurrent).  A waiter
 //   whose changer wakes nobody naps (NapWord of foundation/os/WakeWord.h).
@@ -307,6 +317,21 @@ public:
         if (before == (detail::kSleeperBit | 1U)) [[unlikely]]
             wake_waiters_at(address);
         return detail::state_of_raw<State>(before & ~detail::kSleeperBit);
+    }
+
+    // Moves the word from the state kSeen, which ends the waits, to a different one, and gives
+    // the state that the word held: kSeen when the move took place, and each other state when
+    // it did not.  No bit stands beside kSeen, so nobody sleeps there and one compare-and-swap
+    // decides.  Threads that want one state in turns call it, such as the writers of a table
+    // (the turns).  Complexity: one compare-and-swap.
+    template <State kSeen>
+        requires EndsWaits<kSeen> && (!CountState<State>)
+    [[nodiscard]] State swap_from(State next) noexcept {
+        return word_.cas_acq_rel(detail::raw_of_state(kSeen), detail::raw_of_state(next))
+            .match([](::foundation::core::Unit) noexcept { return kSeen; },
+                   [](::foundation::core::CasRefusal<std::uint32_t> refusal) noexcept {
+                       return detail::state_of_raw<State>(refusal.observed & ~detail::kSleeperBit);
+                   });
     }
 
     // Moves the word from the state that a thread saw to a different one, and gives false

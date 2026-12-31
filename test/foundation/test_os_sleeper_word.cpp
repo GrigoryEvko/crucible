@@ -9,6 +9,8 @@
 //     sleeps again in the next state.
 //   - Two waiters sleep with no spin, and the change that comes after their mark
 //     ends both waits.
+//   - Threads that take one state in turns lose no wake and no write, and a wait for
+//     one state ends at each other state.
 
 #include <foundation/os/SleeperWord.h>
 
@@ -107,6 +109,79 @@ void a_take_over_wakes_its_sleeper(TestRunnerCtx const& test) {
     pass(test, "  a_take_over_wakes_its_sleeper: PASSED\n");
 }
 
+// The state of a table that threads write in turns.
+enum class TableState : std::uint32_t {
+    open[[= os::ends_waits{}]],
+    writing[[= os::waited_on{}]],
+    held[[= os::waited_on{}]],
+    sealed[[= os::ends_waits{}]],
+};
+using TableWord = os::SleeperWord<TableState>;
+
+void a_swap_takes_one_state_alone(TestRunnerCtx const& test) {
+    TableWord table{TableState::open};
+    CRUCIBLE_TEST_ASSERT(test, table.swap_from<TableState::open>(TableState::writing) == TableState::open);
+    CRUCIBLE_TEST_ASSERT(test, table.swap_from<TableState::open>(TableState::sealed) == TableState::writing);
+    // The answer has no mark of a sleeper, and the mark stays in the word.
+    CRUCIBLE_TEST_ASSERT(test, table.try_mark_from<TableState::writing>());
+    CRUCIBLE_TEST_ASSERT(test, table.swap_from<TableState::open>(TableState::sealed) == TableState::writing);
+    CRUCIBLE_TEST_ASSERT(test, table.is_marked());
+    CRUCIBLE_TEST_ASSERT(test, table.change_with_no_wake<TableState::open>());
+    CRUCIBLE_TEST_ASSERT(test, table.swap_from<TableState::open>(TableState::sealed) == TableState::open);
+    CRUCIBLE_TEST_ASSERT(test, table.holds<TableState::sealed>());
+    pass(test, "  a_swap_takes_one_state_alone: PASSED\n");
+}
+
+// Four threads take the table in turns and add to a count that is plain data.  Each of them
+// sleeps while a different one writes, and no add is lost.
+void turns_lose_no_wake_and_no_write(TestRunnerCtx const& test) {
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    constexpr std::uint32_t kTurns = 2000;
+    TableWord table{TableState::open};
+    std::uint32_t count = 0;
+    auto write = [&table, &count]() noexcept {
+        for (std::uint32_t turn = 0; turn < kTurns; ++turn) {
+            while (table.swap_from<TableState::open>(TableState::writing) != TableState::open) {
+                os::wait_until_ended(table, os::SpinTime{}, []() noexcept {
+                    return os::KeepsOutbox{"this thread of the test freed nothing"};
+                });
+            }
+            ++count;
+            table.change_to<TableState::open>();
+        }
+    };
+    auto second = write;
+    auto third = write;
+    auto fourth = write;
+    ::fixy::thread::run_joined_raw_probe(bg, test, "four writers share one word and one count on purpose",
+                                         ::fixy::thread::ThreadOptions{}, std::move(write), std::move(second),
+                                         std::move(third), std::move(fourth))
+        .expect("the host starts the four threads of the test");
+    CRUCIBLE_TEST_ASSERT(test, count == 4 * kTurns && table.holds<TableState::open>());
+    pass(test, "  turns_lose_no_wake_and_no_write: PASSED\n");
+}
+
+// A wait for one state returns at once in each other state, also in one that threads wait on.
+// The wait on the held state ends with the change of a second thread.
+void a_wait_for_one_state_ends_at_each_other_state(TestRunnerCtx const& test) {
+    auto const keep = []() noexcept { return os::KeepsOutbox{"this thread of the test freed nothing"}; };
+    TableWord table{TableState::writing};
+    os::wait_while<TableState::held>(table, os::DozeSpin{}, keep);
+    CRUCIBLE_TEST_ASSERT(test, table.load_acquire() == TableState::writing && !table.is_marked());
+    table.restart(TableState::held);
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto wait = [&table, keep]() noexcept { os::wait_while<TableState::held>(table, os::SpinTime{}, keep); };
+    auto give = [&table]() noexcept {
+        wait_for("the mark of the held state", [&table]() noexcept { return table.is_marked(); });
+        table.change_to<TableState::open>();
+    };
+    ::fixy::thread::run_joined_raw_probe(bg, test, "a waiter and a holder share one word on purpose",
+                                         ::fixy::thread::ThreadOptions{}, std::move(wait), std::move(give))
+        .expect("the host starts the two threads of the test");
+    CRUCIBLE_TEST_ASSERT(test, table.holds<TableState::open>());
+    pass(test, "  a_wait_for_one_state_ends_at_each_other_state: PASSED\n");
+}
+
 // The changer opens the door only after a waiter marked it, so in each round at least one
 // waiter takes the path of the sleep.  A lost wake leaves the round with no end.
 void a_change_ends_each_sleep(TestRunnerCtx const& test) {
@@ -143,6 +218,9 @@ int main() {
     a_count_keeps_the_mark_until_its_last_step(test);
     a_take_over_wakes_its_sleeper(test);
     a_change_ends_each_sleep(test);
+    a_swap_takes_one_state_alone(test);
+    turns_lose_no_wake_and_no_write(test);
+    a_wait_for_one_state_ends_at_each_other_state(test);
     pass(test, "test_os_sleeper_word: PASSED\n");
     return 0;
 }

@@ -102,6 +102,13 @@ static_assert(CanMarkFrom<Answered, Answered::closed> && !CanMarkFrom<Answered, 
 static_assert(CanChangeTo<Count, Count{0}> && !CanChangeTo<Count, Count{1}>);
 static_assert(CanStepDown<Count> && !CanStepDown<Phase> && !CanStepDown<Answered>);
 
+// A swap starts from a state where nobody sleeps, because it wakes nobody.  The zero of a count
+// can keep the bit of a sleeper, so a count has no swap.
+template <class State, State kSeen>
+concept CanSwapFrom = requires(SleeperWord<State>& word) { static_cast<void>(word.template swap_from<kSeen>(kSeen)); };
+static_assert(CanSwapFrom<Answered, Answered::open> && !CanSwapFrom<Answered, Answered::closed>);
+static_assert(!CanSwapFrom<Answered, static_cast<Answered>(7)> && !CanSwapFrom<Count, Count{0}>);
+
 // The zero of a count can keep the bit of a sleeper, so no waiter of a count asks for it with
 // the compare of the whole word.
 template <class State, State kEnd>

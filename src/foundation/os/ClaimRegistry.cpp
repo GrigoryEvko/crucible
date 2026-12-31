@@ -33,7 +33,7 @@ std::uint32_t claim_mark_after_arm() noexcept {
 }
 
 void wait_for_claim_publish(SleeperWord<ClaimState>& state) noexcept {
-    wait_until_ended(state, process_wait_facts.read_stated_budget(kShortSpin), []() noexcept {
+    wait_until_ended(state, kShortSpin, []() noexcept {
         return KeepsOutbox{"the claim of a slot is three stores, and this door runs below the allocator"};
     });
 }
