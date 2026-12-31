@@ -26,33 +26,27 @@
 // State
 //   free              0, a slot that no thread claims
 //   published         1, a slot whose key a reader with acquire sees
-//   claiming(M)       M << 1, a claim of the process whose mark is M
-//   claiming_waited(M)
-//                     M << 1 | 1, the same claim, with a thread that parks on
-//                     the word
+//   claiming(M)       M + 1, a claim of the process whose mark is M
 //   The mark M of a process is its fork epoch (foundation/os/Fork.h), folded
 //   to 30 bits, plus one.  So M is never zero, a claiming word is 2 or more,
-//   and a claiming word fits 32 bits.
+//   and it leaves the top bit free.  The word is a SleeperWord
+//   (foundation/os/SleeperWord.h), whose top bit says that a thread sleeps.
 //
 // Claim
 //   A claimer takes a free slot with a compare-and-swap to claiming(M),
 //   stores the two words of the key with release, and publishes the slot
-//   with an exchange.  It wakes the waiters of the word only when the
-//   exchange read claiming_waited(M), so a claim with no waiter makes no
+//   with change_to of the word.  A claim with no thread that sleeps makes no
 //   system call.
 //
 // Wait
-//   A thread that meets claiming(M) of its own process spins for kShortSpin
-//   (foundation/os/WaitBudget.h) through WaitEngine::spin_then_park: about one
-//   park and its wake.  The spin also ends at the sign of a lost core.
-//   The window of a claim is three stores, so a claimer that holds its core
-//   publishes in the spin.  A claim before the start-up hook of the facts
-//   meets a budget with no spin, so its waiter parks at once by design.
-//   Then the waiter moves the word to claiming_waited(M) and sleeps on it
-//   through wait_word_while of foundation/os/WakeWord.h, as the park of
-//   WaitEngine::spin_then_park.  The kernel reads the word in the lock of
-//   its queue of waiters, so the wake of the exchange is not lost.  The
-//   engine reads the word again after each return.
+//   A thread that meets claiming(M) of its own process runs the wait of the
+//   word: a spin for kShortSpin (foundation/os/WaitBudget.h), which is about
+//   one park and its wake, and then sleeps.  The spin also ends at the sign of
+//   a lost core.  The window of a claim is three stores, so a claimer that
+//   holds its core publishes in the spin.  A claim before the start-up hook of
+//   the facts meets a budget with no spin, so its waiter parks at once by
+//   design.  The thread keeps the open envelopes of its outbox, because the
+//   allocator lies above this door and the window is short.
 //
 // Fork
 //   A fork in the middle of a claim copies claiming(M) of the parent into
@@ -74,6 +68,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/IoTag.h>
+#include <foundation/os/SleeperWord.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -101,28 +96,30 @@ namespace detail {
 
 inline constexpr std::uint32_t kClaimFree = 0;
 inline constexpr std::uint32_t kClaimPublished = 1;
-inline constexpr std::uint32_t kClaimWaitedBit = 1;
 
 // The claiming word of the mark (state).
-[[nodiscard]] constexpr std::uint32_t claiming_word(std::uint32_t mark) noexcept { return mark << 1U; }
+[[nodiscard]] constexpr std::uint32_t claiming_word(std::uint32_t mark) noexcept { return mark + 1U; }
 
-// The claiming word of the mark with a waiter (state).
-[[nodiscard]] constexpr std::uint32_t claiming_waited_word(std::uint32_t mark) noexcept {
-    return claiming_word(mark) | kClaimWaitedBit;
-}
-
-// True when the word is a claim of the mark, with a waiter or with none.
+// True when the word is a claim of the mark.
 [[nodiscard]] constexpr bool is_claim_of(std::uint32_t word, std::uint32_t mark) noexcept {
-    return word >= claiming_word(1) && (word >> 1U) == mark;
+    return word > kClaimPublished && word == claiming_word(mark);
 }
+
+// The state of a slot for the word that its waiters sleep on (SleeperWord of
+// foundation/os/SleeperWord.h).
+struct ClaimState final {
+    std::uint32_t raw = kClaimFree;
+
+    [[nodiscard]] constexpr bool is_waited_on() const noexcept { return raw > kClaimPublished; }
+};
 
 // The parts that do not depend on the count of a registry are in the door
 // file src/foundation/os/ClaimRegistry.cpp, so this header stays light for
 // each unit that includes it.
 
 // Arms the fork epoch, and gives the mark of the calling process: its fork
-// epoch folded to 30 bits, plus one (state, fork).  The fold keeps M << 1 | 1
-// inside 32 bits.  A refusal of the C library to arm ends the process,
+// epoch folded to 30 bits, plus one (state, fork).  The fold keeps each claiming
+// word below 2^31.  A refusal of the C library to arm ends the process,
 // because a fork could then leave a child that waits for a claim for ever.
 // Complexity: one load after the first arm.
 [[nodiscard]] std::uint32_t claim_mark_after_arm() noexcept;
@@ -130,10 +127,7 @@ inline constexpr std::uint32_t kClaimWaitedBit = 1;
 // The wait of a thread that meets a claim of its own process on the state
 // word (wait): a spin of kShortSpin, then a park on the word until it leaves the
 // claim.  The park never gives up.
-void wait_for_claim_publish(::foundation::core::Atomic<std::uint32_t>& state, std::uint32_t mark) noexcept;
-
-// Wakes each thread that waits on the state word of a published slot (claim).
-void wake_claim_waiters(::foundation::core::Atomic<std::uint32_t> const& state) noexcept;
+void wait_for_claim_publish(SleeperWord<ClaimState>& state) noexcept;
 
 // The hold of index_of: no call between the claim and the publish.
 struct NoHold {
@@ -180,7 +174,7 @@ public:
     // Complexity: linear in the published slots.
     [[nodiscard]] ::foundation::core::Option<Slot> find(RegistryIds key) const noexcept {
         for (Slot const slot : ::foundation::core::IndexRange<Count>{}) {
-            if (states_.at(slot).load_acquire() != detail::kClaimPublished) return ::foundation::core::none;
+            if (states_.at(slot).load_acquire().raw != detail::kClaimPublished) return ::foundation::core::none;
             if (type_ids_.at(slot).load_acquire() != key.type_id) continue;
             if (name_hashes_.at(slot).load_acquire() != key.name_hash) return ::foundation::core::none;
             return ::foundation::core::Option<Slot>::some(slot);
@@ -191,12 +185,11 @@ public:
     // True when a thread parks on the claim of the slot (wait).  The answer
     // changes with the threads, so the read takes the bare tag of Nondet.
     [[nodiscard]] bool has_waiters(Slot slot, ::foundation::core::Nondet /*nondet*/) const noexcept {
-        std::uint32_t const word = states_.at(slot).load_acquire();
-        return word >= detail::claiming_word(1) && (word & detail::kClaimWaitedBit) != 0;
+        return states_.at(slot).is_marked();
     }
 
 private:
-    using StateWord = ::foundation::core::Atomic<std::uint32_t>;
+    using StateWord = SleeperWord<detail::ClaimState>;
     using KeyWord = ::foundation::core::Atomic<std::uint64_t>;
 
     template <class Hold>
@@ -204,21 +197,20 @@ private:
         std::uint32_t const mark = detail::claim_mark_after_arm();
         for (Slot const slot : ::foundation::core::IndexRange<Count>{}) {
             for (;;) {
-                std::uint32_t const seen = states_.at(slot).load_acquire();
-                if (seen == detail::kClaimPublished) break;
-                if (detail::is_claim_of(seen, mark)) {
-                    states_.with_element(
-                        slot, [mark](StateWord& word) noexcept { detail::wait_for_claim_publish(word, mark); });
+                detail::ClaimState const seen = states_.at(slot).load_acquire();
+                if (seen.raw == detail::kClaimPublished) break;
+                if (detail::is_claim_of(seen.raw, mark)) {
+                    states_.with_element(slot, [](StateWord& word) noexcept { detail::wait_for_claim_publish(word); });
                     continue;
                 }
                 // A free slot, or a claim of a parent that a fork stopped,
                 // which no thread of this process ends (fork).
                 bool const is_claimed = states_.with_element(slot, [seen, mark](StateWord& word) noexcept {
-                    return word.cas_acq_rel(seen, detail::claiming_word(mark)).is_ok();
+                    return word.try_take_over(seen, detail::ClaimState{detail::claiming_word(mark)});
                 });
                 if (!is_claimed) continue;
                 hold();
-                publish_(slot, key, mark);
+                publish_(slot, key);
                 return IndexResult{slot};
             }
             if (type_ids_.at(slot).load_acquire() != key.type_id) continue;
@@ -231,13 +223,12 @@ private:
     }
 
     // The stores of the key and the publish of a claimed slot (claim).
-    void publish_(Slot slot, RegistryIds key, std::uint32_t mark) noexcept {
+    void publish_(Slot slot, RegistryIds key) noexcept {
         type_ids_.with_element(slot, [&key](KeyWord& word) noexcept { word.store_release(key.type_id); });
         name_hashes_.with_element(slot, [&key](KeyWord& word) noexcept { word.store_release(key.name_hash); });
-        std::uint32_t const before = states_.with_element(
-            slot, [](StateWord& word) noexcept { return word.exchange_acq_rel(detail::kClaimPublished); });
-        if (before == detail::claiming_waited_word(mark)) [[unlikely]]
-            detail::wake_claim_waiters(states_.at(slot));
+        states_.with_element(slot, [](StateWord& word) noexcept {
+            word.template change_to<detail::ClaimState{detail::kClaimPublished}>();
+        });
     }
 
     ::foundation::core::FixedArray<StateWord, Count> states_{};

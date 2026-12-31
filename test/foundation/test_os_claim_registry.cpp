@@ -7,8 +7,9 @@
 //   - A waiter that meets a claim in the middle parks on its word, and the
 //     publish of the claimer wakes it with the slot of the key.
 //   - A fork while a claim is in the middle copies the claiming word into the
-//     child.  The child takes the slot over and ends with exit code 0, so no
-//     child waits for a claimer that is not in its process.
+//     child, with the mark of a waiter that sleeps in the parent.  The child takes
+//     the slot over and ends with exit code 0, so no child waits for a claimer
+//     that is not in its process.  The waiter of the parent then gets its slot.
 
 #include <foundation/os/ClaimRegistry.h>
 
@@ -204,12 +205,23 @@ void take_the_claim_over_in_the_child() noexcept {
     CRUCIBLE_TEST_ASSERT(child, found_raw(fork_registry, key_of(2)) == 0);
 }
 
-// The parent: once the claim is in the middle, it forks a child, waits for
+// A waiter of the parent: it marks the claim in slot 0 and sleeps until the claimer
+// publishes.  The child gets a copy of the mark, and no thread of the child sleeps there.
+struct ForkHeldWaiter {
+    void operator()() const noexcept {
+        while (fork_claimed.load_acquire() == 0) {
+            CRUCIBLE_SPIN_PAUSE;
+        }
+        CRUCIBLE_TEST_ASSERT(TestRunnerCtx{eff::testing::test()}, raw_of<4>(fork_registry.index_of(key_of(1))) == 0);
+    }
+};
+
+// The parent: once a waiter marked the claim in the middle, it forks a child, waits for
 // its end, and then lets the claimer publish.
 struct ForkingParent {
     void operator()() const noexcept {
         TestRunnerCtx const test{eff::testing::test()};
-        while (fork_claimed.load_acquire() == 0) {
+        while (!fork_registry.has_waiters(core::index<0>(), eff::extract_bare_from_ctx<eff::Effect::Nondet>(test))) {
             CRUCIBLE_SPIN_PAUSE;
         }
         constexpr ::fixy::process::WaitLimit kChildLimit{30000};
@@ -225,9 +237,10 @@ struct ForkingParent {
 
 void child_of_a_fork_takes_a_claim_over(TestRunnerCtx const& test) {
     ::fixy::BgLoadCtx const bg{eff::testing::bg()};
-    ::fixy::thread::run_joined_raw_probe(bg, test, "a claimer and a forking parent share one registry on purpose",
-                                         ::fixy::thread::ThreadOptions{}, ForkHeldClaimer{}, ForkingParent{})
-        .expect("the host starts the claimer and the parent");
+    ::fixy::thread::run_joined_raw_probe(bg, test, "a claimer, a waiter and a parent share one registry on purpose",
+                                         ::fixy::thread::ThreadOptions{}, ForkHeldClaimer{}, ForkHeldWaiter{},
+                                         ForkingParent{})
+        .expect("the host starts the claimer, the waiter and the parent");
     CRUCIBLE_TEST_ASSERT(test, found_raw(fork_registry, key_of(1)) == 0);
     CRUCIBLE_TEST_ASSERT(test, found_raw(fork_registry, key_of(2)) == 4);
     pass(test, "  child_of_a_fork_takes_a_claim_over: PASSED\n");
