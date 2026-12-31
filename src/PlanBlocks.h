@@ -53,7 +53,9 @@ using BlockPiece = ::fixy::HeapArray<RowPack>;
 inline constexpr uint32_t kPieceBlocks = 16;
 
 // The pieces of a list of at most this count of blocks.
-[[nodiscard]] constexpr uint32_t count_pieces(uint32_t blocks) noexcept { return ::fixy::div_ceil(blocks, kPieceBlocks); }
+[[nodiscard]] constexpr uint32_t count_pieces(uint32_t blocks) noexcept {
+    return ::fixy::div_ceil(blocks, kPieceBlocks);
+}
 
 // The head of a block: the ranges of its slots, the highest end of the blocks up to it, the
 // number of the block in the run of the packs, and the count of its slots.
@@ -139,10 +141,10 @@ public:
         {
             auto head = heads_.get_mut(position).expect(kRoom);
             auto piece = pieces_.get_mut(head->block / kPieceBlocks).expect(kRoom);
-            *piece = ::fixy::with_mut(
-                std::move(*piece), [first = first_pack_of_(head->block), count = head->count, &slot](auto packs) noexcept {
-                    plan_rows::insert_row(packs, first, count, slot);
-                });
+            const std::size_t first = first_pack_of_(head->block);
+            *piece = ::fixy::with_mut(std::move(*piece), [first, count = head->count, &slot](auto packs) noexcept {
+                plan_rows::insert_row(packs, first, count, slot);
+            });
             ++head->count;
             head->first_start = ::fixy::min(head->first_start, slot.start);
             head->cover(slot);
@@ -207,10 +209,8 @@ private:
     [[nodiscard]] std::size_t make_room_(::foundation::effects::Alloc alloc, std::size_t position,
                                          PlacedSlot const& slot) noexcept {
         const uint32_t block = heads_.get(position).expect(kRoom)->block;
-        const uint32_t last_start = packs_of_(block)
-                                        .get(kBlockPacks - 1)
-                                        .expect(kRoom)
-                                        ->starts.at(::fixy::index<plan_lives::kLaneCount - 1>());
+        const uint32_t last_start =
+            packs_of_(block).get(kBlockPacks - 1).expect(kRoom)->starts.at(::fixy::index<plan_lives::kLaneCount - 1>());
         if (position + 1 == block_count_ && slot.start >= last_start) {
             open_block_(alloc, block_count_, slot.start);
             return position + 1;

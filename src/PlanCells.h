@@ -33,10 +33,18 @@
 //   round, and a search passes it one time.  begin_round counts the packs that the cells of some
 //   slots hold, and takes the layout from their mean (should_list of src/PlanCells.cpp).
 //
-//   A mean does not show some slots that take many turns among many that take none.  So a round in
+// Slots with many turns
+//   A mean does not show some slots that take many turns among many that take none.  Slots that stand
+//   on each other in the shape of stairs, each one in another cell, make a turn for each slot below.
+//   So a slot whose search made more than kMostSweeps sweeps goes into the list of the far slots, and
+//   not into its cell.  The stairs then stand in one run, and a search passes them one time.  The
+//   other slots keep their cells, because a list serves short lives badly: it holds the slots of all
+//   ops between their offsets.
+//
+//   Slots in the cells can still cost many turns to each long slot above them.  So a round in
 //   cells counts its sweeps.  When they passed the cost of one list, the round begins again with
 //   one list, and the list takes the placed slots over with their offsets
-//   (RoundCounts::has_many_sweeps).  The two layouts give one offset, so no choice changes a plan.
+//   (RoundCounts::has_many_sweeps).  All layouts give one offset, so no choice changes a plan.
 //
 // Search over more than one run
 //   Each run gives the lowest offset from a bound on that is free in this run.  The search
@@ -56,9 +64,9 @@
 //
 // Memory
 //   The round counts its slots before it places them.  So each cell has the packs of its
-//   slots and no more, and a round in cells with no far slot has no list.  A list takes the memory
-//   of its blocks piece by piece, when they open.  A round that begins again gives the memory of its
-//   cells back first, so it never holds the two layouts at one time.
+//   slots and no more.  A list takes the memory of its blocks piece by piece, when they open, so a
+//   list with no slot holds the heads of its blocks alone.  A round that begins again gives the
+//   memory of its cells back first, so it never holds the two layouts at one time.
 
 #include "PlanBlocks.h"
 #include "PlanLives.h"
@@ -211,18 +219,21 @@ struct RoundCounts {
     ::fixy::FixedArray<bool, kLevels> has_slots{};
     bool is_one_list = false;
     uint32_t far_left = 0;
-    // The slots of the round, the ones that the cells took, and the sweeps of the searches for them.
+    // The slots of the round, the ones that a search through the cells placed, and the sweeps of these
+    // searches.
     uint32_t slots = 0;
     uint32_t placed = 0;
     uint64_t sweeps = 0;
 
-    // True when the cells made more sweeps than the searches in one list cost.  A search in one list
-    // costs as much as kSearchSweeps sweeps, and one sweep more for each kSweepSlots slots before it.
+    // True when the searches through the cells made far more sweeps than searches in one list cost.
+    // The bound is kSearchSweeps sweeps for each slot, about four times that cost, and one sweep more
+    // for each kSweepSlots slots before it.  A round can pass the cost itself for a while, until the
+    // slots with many turns stand in the list, and it is then faster in cells.
     // The first part counts each slot of the round, also the ones with no place yet.  The large slots
     // come first, and they can take many turns before many small slots that take none.
     // The numbers are measured, and each other pair gives the same offsets.
     [[nodiscard]] constexpr bool has_many_sweeps() const noexcept {
-        constexpr uint64_t kSearchSweeps = 12;
+        constexpr uint64_t kSearchSweeps = 48;
         constexpr uint64_t kSweepSlots = 64;
         return sweeps > slots * kSearchSweeps + placed * (placed / (2 * kSweepSlots));
     }
@@ -268,6 +279,10 @@ public:
     }
 
 private:
+    // The most sweeps of the search for a slot that goes into its cell.  It is a measured number, and
+    // each other number gives the same offsets.
+    static constexpr uint64_t kMostSweeps = 12;
+
     // A run that a search reads: the packs of a cell, its highest end, and the pack where the
     // search stands.
     struct CellRunPoint {
@@ -279,8 +294,14 @@ private:
 
     [[nodiscard]] uint32_t place_near_(::foundation::effects::Alloc alloc, Level level, uint32_t low, uint32_t span,
                                        OpLife life) noexcept {
+        const uint64_t sweeps_before = counts_.sweeps;
         const uint32_t start = find_near_room_(low, span, life);
         const PlacedSlot slot{.start = start, .end = start + span, .life = life};
+        if (counts_.sweeps - sweeps_before > kMostSweeps) [[unlikely]] {
+            far_.insert(alloc, slot);
+            ++counts_.placed;
+            return start;
+        }
         auto cell = cells_.get_mut(counts_.places.place_of(level, life.birth)).expect(kOpInCell);
         plan_rows::insert_row(cell_packs_, cell->first_pack, cell->count, slot);
         ++cell->count;
@@ -389,33 +410,35 @@ public:
     // Calls body with the RoundSearch of the round.
     template <class Body>
     void with_search(Body const& body) noexcept {
-        static constexpr ::fixy::Fmt<> kParts{"begin_round took the memory of each part"};
-        packs_ = ::fixy::with_mut(std::move(packs_), [this, &body](auto pack_run) noexcept {
-            pieces_ = ::fixy::with_mut(std::move(pieces_), [this, &body, &pack_run](auto piece_run) noexcept {
-                heads_ = ::fixy::with_mut(std::move(heads_), [this, &body, &pack_run,
-                                                              &piece_run](auto head_run) noexcept {
-                    cells_ = ::fixy::with_mut(std::move(cells_), [this, &body, &pack_run, &piece_run,
-                                                                  &head_run](auto cell_run) noexcept {
-                        auto [far_pieces, near_pieces] =
-                            ::fixy::split_at(std::move(piece_run), plan_blocks::count_pieces(far_capacity_))
-                                .expect(kParts);
-                        auto [far_heads, near_heads] =
-                            ::fixy::split_at(std::move(head_run), far_capacity_).expect(kParts);
-                        PlacedBlocks far{std::move(far_pieces), std::move(far_heads), far_blocks_};
-                        PlacedBlocks near{std::move(near_pieces), std::move(near_heads), near_blocks_};
-                        RoundSearch search{std::move(pack_run), std::move(cell_run), std::move(far), std::move(near),
-                                           counts_};
-                        body(search);
-                        far_blocks_ = search.far_blocks();
-                        near_blocks_ = search.near_blocks();
-                        counts_ = search.counts();
-                    });
+        packs_ = ::fixy::with_mut(std::move(packs_), [this, &body](auto packs) noexcept {
+            pieces_ = ::fixy::with_mut(std::move(pieces_), [this, &body, &packs](auto pieces) noexcept {
+                heads_ = ::fixy::with_mut(std::move(heads_), [this, &body, &packs, &pieces](auto heads) noexcept {
+                    cells_ = ::fixy::with_mut(
+                        std::move(cells_), [this, &body, &packs, &pieces, &heads](auto cells) noexcept {
+                            search_in_(body, std::move(packs), std::move(pieces), std::move(heads), std::move(cells));
+                        });
                 });
             });
         });
     }
 
 private:
+    // Calls body with the RoundSearch over the four arrays in their frames, and keeps the counts.
+    template <class Body, class PackRun, class PieceRun, class HeadRun, class CellRun>
+    void search_in_(Body const& body, PackRun packs, PieceRun pieces, HeadRun heads, CellRun cells) noexcept {
+        static constexpr ::fixy::Fmt<> kParts{"begin_round took the memory of each part"};
+        auto [far_pieces, near_pieces] =
+            ::fixy::split_at(std::move(pieces), plan_blocks::count_pieces(far_capacity_)).expect(kParts);
+        auto [far_heads, near_heads] = ::fixy::split_at(std::move(heads), far_capacity_).expect(kParts);
+        PlacedBlocks far{std::move(far_pieces), std::move(far_heads), far_blocks_};
+        PlacedBlocks near{std::move(near_pieces), std::move(near_heads), near_blocks_};
+        RoundSearch search{std::move(packs), std::move(cells), std::move(far), std::move(near), counts_};
+        body(search);
+        far_blocks_ = search.far_blocks();
+        near_blocks_ = search.near_blocks();
+        counts_ = search.counts();
+    }
+
     // Takes cell_packs packs for the cells, a list for the far slots, and a list of near_capacity blocks
     // for the slots of the cells.  A list takes the memory of its blocks when they open.
     void take_memory_(::foundation::effects::Alloc alloc, uint32_t cell_packs, uint32_t near_capacity) noexcept;

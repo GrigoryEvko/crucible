@@ -116,7 +116,8 @@ void RoundRows::begin_list(::foundation::effects::Alloc alloc, uint32_t slot_cou
 }
 
 void RoundRows::take_memory_(::foundation::effects::Alloc alloc, uint32_t cell_packs, uint32_t near_capacity) noexcept {
-    far_capacity_ = plan_blocks::count_most_blocks(counts_.far_left);
+    // Each slot of the round can go to the list of the far slots.
+    far_capacity_ = plan_blocks::count_most_blocks(counts_.slots);
     const uint32_t pieces = plan_blocks::count_pieces(far_capacity_) + plan_blocks::count_pieces(near_capacity);
     packs_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<RowPack>::of_width(cell_packs), RowPack{});
     pieces_ = ::fixy::mint_heap_array_with<BlockPiece>(alloc, ::fixy::HeapCount<BlockPiece>::of_width(pieces),
