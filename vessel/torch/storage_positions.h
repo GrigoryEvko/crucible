@@ -100,7 +100,7 @@ private:
         return ::fixy::narrow<uint32_t>(key.hash() & (slots_.size() - 1)).expect("a home below the count of the slots");
     }
 
-    ::fixy::HeapArray<Slot> slots_;
+    ::fixy::HeapArray<Slot, ::fixy::WithHolder> slots_;
 };
 
 }  // namespace crucible::vessel::replay

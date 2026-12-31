@@ -204,7 +204,7 @@ private:
     alignas(64) Set ready_{};
     alignas(64) Set cold_{};
     alignas(64) LiveTurns live_;
-    core::HeapArray<std::uint32_t> table_;
+    core::HeapArray<std::uint32_t, core::WithHolder> table_;
 };
 
 }  // namespace foundation::alloc

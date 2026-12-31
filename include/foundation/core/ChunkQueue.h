@@ -152,7 +152,8 @@ template <std::size_t N, class... Ts>
 class [[nodiscard]] ChunkQueue final {
     // The rows of one allocation, one array for each column.
     using Chunk = Record<FixedArray<Ts, N>...>;
-    using HeldChunk = Option<Box<Chunk>>;
+    // The growth of the directory and a cut of the queue move a chunk to a different directory.
+    using HeldChunk = Option<Box<Chunk, HandedOn>>;
 
     // The slots of the first directory.
     static constexpr std::size_t kFirstSlots = 4;
