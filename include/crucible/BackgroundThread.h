@@ -15,12 +15,14 @@
 #include <type_traits>
 
 #include <crucible/BackgroundPipelineState.h>
+#include <crucible/CopiedFloors.h>
 #include <crucible/IterationDetector.h>
 #include <crucible/MetaLog.h>
 #include <crucible/MerkleDag.h>
 #include <crucible/RowsInFlight.h>
 #include <crucible/TraceGraph.h>
 #include <crucible/TraceRing.h>
+#include <crucible/ValidatedOp.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/EpochArena.h>
@@ -377,6 +379,12 @@ public:
         return ops_.read<RECORDS>(ops_.first() + index).record_start();
     }
 
+    // The records in the stream from the start of the oldest held op up to the
+    // start of the newest one.  O(1).
+    [[nodiscard]] uint64_t record_span() const noexcept {
+        return size() == 0 ? 0 : record_start(size() - 1).raw() - record_start(0).raw();
+    }
+
     // The counts of the held tails, of their scalars and of the chunks of the
     // three queues, for the tests.
     [[nodiscard]] uint64_t tail_count() const noexcept { return tails_.size(); }
@@ -558,6 +566,34 @@ public:
         // The ops of the parcel, as the region of the parts gives them.
         [[nodiscard]] ::fixy::View<TraceEntry const> ops() const noexcept { return parcel.template view<kOps>(); }
     };
+
+    // The bytes of the first block of the arena of each region past the bytes of its runs: at most the
+    // alignment of the first element of each run, and the RegionNode and the MemoryPlan with theirs.
+    static constexpr size_t FIXED_BYTES = alignof(TraceEntry) + alignof(TensorMeta) + alignof(int64_t)
+                                        + alignof(StorageSource) + alignof(SlotId) + alignof(TensorSlot)
+                                        + alignof(ScalarTailSlot) + sizeof(RegionNode) + alignof(RegionNode)
+                                        + sizeof(MemoryPlan) + alignof(MemoryPlan);
+    // The bytes of the runs for a record: its copy, its source, its slot id and at most one slot.
+    static constexpr size_t RECORD_BYTES =
+        sizeof(TensorMeta) + sizeof(StorageSource) + sizeof(SlotId) + sizeof(TensorSlot);
+    // The most bytes of the runs for an op, past those of its records: its entry, its scalars and its tail.
+    static constexpr size_t MOST_OP_BYTES =
+        sizeof(TraceEntry) + kScalarSlots * sizeof(int64_t) + kScalarTailCapacity * sizeof(ScalarTailSlot);
+
+    // The most bytes of the heap of the arenas of some regions that have at most rows rows together
+    // (RegionRowLimit::rows_of).  An op has at least kUsualRecords rows, so the rows bound the ops too.
+    // The rows of a region leave out the records of its newest op.
+    [[nodiscard]] static constexpr ::fixy::ByteCount most_arena_bytes(::fixy::ElementCount rows,
+                                                                      ::fixy::ElementCount regions) noexcept {
+        using ::foundation::alloc::block_bytes;
+        const size_t ops = rows.raw() / kUsualRecords;
+        const size_t of_rows =
+            ::fixy::strict_add(::fixy::strict_mul(rows.raw(), RECORD_BYTES), ::fixy::strict_mul(ops, MOST_OP_BYTES));
+        const size_t of_each = FIXED_BYTES + kMaxOpRecords * RECORD_BYTES
+                             + block_bytes(::fixy::ByteCount{sizeof(::fixy::BumpArena<DagArena>)}).raw();
+        return ::foundation::alloc::shared_block_bytes(
+            ::fixy::ByteCount{::fixy::strict_add(of_rows, ::fixy::strict_mul(regions.raw(), of_each))}, regions);
+    }
 
     // The region of the parts of a build, which holds their parcel.
     explicit BuiltRegion(Parts&& parts) noexcept
@@ -906,10 +942,10 @@ struct BgBuildWork {
     // region.  Meaningless on a commit-only marker, which holds the default
     // numerics.
     FoldableNumericsHash numerics = kDefaultNumerics;
-    // The floor of the marker: the oldest record that this work or a later one can hold
+    // The floor of the log: the oldest record that this work or a later one can hold
     // (DetectState::meta_floor when the detect stage made the message).  On an iteration
     // it is the first record of its own ops, because the detect stage reads it before
-    // the cut.
+    // the cut.  The build stage stores it when it receives the message (CopiedFloors).
     MetaIndex meta_floor = MetaIndex{0};
     // The first tail of the log that the detect stage did not read
     // (DetectState::tail_cursor).  No work holds a tail in the log.
@@ -935,8 +971,7 @@ struct BgBuildWork {
 //
 // Two shapes flow through the channel, and kind names each one:
 //   Region   region holds a value: an iteration region to publish.
-//   Commit   region is empty: a marker that carries the entry count and the
-//            release floor of the metadata log.
+//   Commit   region is empty: a marker that carries the entry count.
 //
 // The marker has to travel through the publish stage so that total_processed
 // advances only after every region ahead of it has been published.  Bumping
@@ -945,12 +980,11 @@ struct BgBuildWork {
 // compiled mode with no pending region, or an active region whose plan is not
 // finished.
 //
-// The floor travels with the marker, because the publish stage is the one writer
-// of the tail of the metadata log.  Each work that holds a record before the
-// floor went into the channels before the marker, and the build stage copied its
-// records before it sent the marker on, because each channel is FIFO.  So the
-// publish stage releases the log to the floor when the marker comes, also while it
-// packs the region in front of the marker (crucible/CommitMarkers.h).
+// The release floors of the metadata log travel with a message only to the build
+// stage.  That stage stores the floors of each message that it receives, because it
+// copied the records of each work in front of the message.  The publish stage reads
+// them at each turn of its loop (crucible/CopiedFloors.h).  So the regions that wait
+// for that stage hold no record of the log back.
 //
 // One marker can count some batches.  A batch can hold one op, so with one marker
 // for each batch, the markers of 64 ops would fill the channel of the build stage
@@ -969,14 +1003,18 @@ struct BgBuildWork {
 //     marker when the build stage took the last message, or at the end of its input.
 struct BgGraphCommit {
     uint32_t commit_count = 0;
-    // The release floor of the metadata log, and of its tails.
-    MetaIndex meta_floor = MetaIndex{0};
-    TailRecord tail_floor{};
 };
 
 // A message to the publish stage: the parts of a region, or a commit marker.
 // A message of a region holds the parts of its build, which hold their parcel.
 struct BgGraphPublish {
+    // The regions that wait share one limit on their rows (the shared limit of foundation/alloc/Demand.h).
+    using shares_limit_of = RegionRowLimit;
+    [[nodiscard]] static consteval ::fixy::ByteCount most_shared_heap_bytes(::fixy::ElementCount rows,
+                                                                            ::fixy::ElementCount messages) noexcept {
+        return BuiltRegion::most_arena_bytes(rows, messages);
+    }
+
     ::fixy::OneOf<BuiltRegion::Parts, BgGraphCommit> payload;
     // Carried through from the BgBuildWork this came from, so a reset that
     // lands while the build stage is mid-graph is still caught here, one stage
@@ -984,6 +1022,9 @@ struct BgGraphPublish {
     StreamPoint reset_point{};
     // The model of the BgBuildWork this came from.
     IterationDetector::ForwardOwner forward{};
+    // The rows of a region in front of the publish stage (RegionRowLimit::rows_of).
+    // A commit marker holds 0.
+    uint32_t rows = 0;
 };
 
 // The key that a BackgroundThread takes at its construction (the definition
@@ -1796,6 +1837,10 @@ public:
         // The columns that the build stage gathers from the rows of one work.  They stand
         // beside the rows until the last one is gathered.
         gathered_ops = 3,
+        // The regions from the build stage to the publish stage.
+        built_regions = 4,
+        // The region that the publish stage took out of its message, to pack and to publish it.
+        packed_region = 5,
     };
     // The most messages of a part, and the most memory of them (bound_part of
     // foundation/alloc/Demand.h).
@@ -1806,10 +1851,13 @@ public:
     // The parts of the pipeline whose messages have a bound, in the order of the enumerators.
     // The compiler makes each number from the types of the channel, of the message and of what
     // the two stages have in hand.  All rows can be full at one time, so their sum is a bound
-    // too.  These stand in no row, because no type states their most bytes: the messages to the
-    // publish stage with the arena of a built region, the held ops and the history of the
-    // detector, the metadata log, the scratch of the build and the tensor pool.
-    [[nodiscard]] static ::fixy::FixedArray<PartRow, 4> list_bounded_parts() noexcept;
+    // too.  A region holds the records of its iteration, and the log bounds these, so the two rows
+    // of the regions state the bound for a log of the largest budget.  With the log of the default
+    // budget, the regions that wait hold at most RegionRowLimit::kSharedRows rows.  These stand in
+    // no row, because no type states their most bytes: the held ops and the history of the
+    // detector, the metadata log, the scratch of the build, the arrays of the packing, the
+    // region store and the tensor pool.
+    [[nodiscard]] static ::fixy::FixedArray<PartRow, 6> list_bounded_parts() noexcept;
 
 private:
     // The build stage is the one writer.
@@ -1964,8 +2012,20 @@ private:
     // The word takes a fence on both sides, as publish_park_ does.
     alignas(64)::fixy::concurrent::ParkWord detect_park_;
 
-    // The op rows of the works between the detect stage and the build stage.
-    RowsInFlight<DetectStage, BuildStage> rows_in_flight_{};
+    // The word on which the build stage parks while the regions in front of the publish
+    // stage leave no room for its next one (RegionRowLimit).  The publish stage notifies
+    // it after it gives rows back.  The build stage then has a work in hand, so it waits
+    // for nothing else.  The word takes a fence on both sides, as publish_park_ does.
+    alignas(64)::fixy::concurrent::ParkWord build_park_;
+
+    // The op rows of the works between the detect stage and the build stage, and those of
+    // the regions between the build stage and the publish stage.
+    RowsInFlight<DetectStage, BuildStage, WorkRowLimit> rows_in_flight_{};
+    RowsInFlight<BuildStage, PublishStage, RegionRowLimit> region_rows_{};
+
+    // The records and the tails of the log that the build stage copied.  The first floors
+    // release nothing.
+    CopiedFloors<BuildStage, MetaIndex, TailRecord> copied_floors_{MetaIndex{0}, TailRecord{0}};
 
     // Takes the stop signal down for the next run (Stopped).  It reads the
     // owner of the pipeline thread, which a start and a stop write.  So no
@@ -2104,6 +2164,11 @@ public:
     // publish_sleeps.
     [[nodiscard]] uint32_t detect_sleeps(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
         return detect_park_.count_sleeps();
+    }
+
+    // The parks of the build stage that waited for the rows of a region, as publish_sleeps.
+    [[nodiscard]] uint32_t build_sleeps(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
+        return build_park_.count_sleeps();
     }
 
     // The reset.  When compiled replay diverges, the producer requests a
@@ -2572,8 +2637,9 @@ public:
     struct BgPipelineStart {};
 
 public:
-    // The one release of the metadata log.  The publish stage calls it at
-    // each commit marker with the floor of the marker.  It moves the tail to
+    // The one release of the metadata log.  The publish stage calls it at each
+    // turn of its loop with the floor that the build stage stored
+    // (crucible/CopiedFloors.h).  It moves the tail to
     // the floor when the floor is past the tail, which gives the records
     // before the floor back to the foreground.  A floor at or before the tail
     // changes nothing, and a floor past the head ends the process.  The proof
@@ -2581,8 +2647,8 @@ public:
     void release_meta_log(PublishStage const& stage, MetaIndex meta_floor) CRUCIBLE_NO_THREAD_SAFETY;
 
     // The one release of the tails of the log (crucible/ScalarTail.h), with
-    // the rule of release_meta_log.  The publish stage calls it at each commit
-    // marker after the release of the records.
+    // the rule of release_meta_log.  The publish stage calls it after the release
+    // of the records.
     void release_tails(PublishStage const& stage, TailRecord tail_floor) CRUCIBLE_NO_THREAD_SAFETY;
 
     // The provisioner of the metadata log (MetaLog::provision): it makes the

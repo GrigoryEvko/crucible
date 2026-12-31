@@ -115,7 +115,7 @@ budget of an EpochArena           workers of a pool, limit of a cgroup  last use
 | Mint | Counts and the limit |
 | Run | Input sizes, the last use of an arena, whether the bytes of a place are free |
 
-A new type gets its term by its owners, through their Storage facts. A new channel gets its term by `channel_capacity` and its cell. Neither needs a line of code. The contents of one channel can also share one limit on their rows. Each content then names the limit, and `bound_part` counts the rows of all contents one time (the shared limit of `include/foundation/alloc/Demand.h`). The works between the detect stage and the build stage do that with `WorkRowLimit`. The caller gives the type of the object that counts the rows, and without it the part has no bound.
+A new type gets its term by its owners, through their Storage facts. A new channel gets its term by `channel_capacity` and its cell. Neither needs a line of code. The contents of one channel can also share one limit on their rows. Each content then names the limit, and `bound_part` counts the rows of all contents one time (the shared limit of `include/foundation/alloc/Demand.h`). The works between the detect stage and the build stage do that with `WorkRowLimit`, and the regions in front of the publish stage with `RegionRowLimit`. The caller gives the type of the object that counts the rows, and without it the part has no bound.
 
 ## One mechanism
 

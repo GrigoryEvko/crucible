@@ -285,6 +285,8 @@ static_assert(count_slots_of<core::Box<Inner>, Hand>().raw() == 3);
 static_assert(count_slots_of<core::Box<Inner>, DeepHand>().raw() == 3 + 4);
 static_assert(count_slots_of<core::Box<Constant>, Hand>().raw() == 1);
 static_assert(count_slots_of<core::Box<int>, Hand>().raw() == 0);
+static_assert(HoldsNo<Hand, core::Box<int>> && !HoldsNo<Hand, core::Box<Inner>>
+              && !HoldsNo<DeepHand, core::Box<Inner>>);
 static_assert(count_slots_of<core::Box<Inner>, core::Box<Inner>>().raw() == 1);
 // The object of a content out of its Box, its word and its cell are each one slot.  A hand with
 // a member that the walk does not know has no count.
@@ -396,7 +398,8 @@ struct Rowed final {
     using shares_limit_of = RowLimit;
     [[nodiscard]] static consteval core::ByteCount most_shared_heap_bytes(core::ElementCount rows,
                                                                           core::ElementCount contents) noexcept {
-        return core::ByteCount{8 * rows.raw() + 16 * contents.raw()};
+        return core::ByteCount{core::strict_add(core::strict_mul(std::size_t{8}, rows.raw()),
+                                                core::strict_mul(std::size_t{16}, contents.raw()))};
     }
     core::HeapArray<std::uint64_t> values;
 };

@@ -2,10 +2,11 @@
 // the copy of its records that a built graph holds.
 //
 // The foreground appends the tensor metadata of each op to the metadata log.
-// Each commit marker of the pipeline carries a release floor: the oldest
-// record that a later work can hold.  The publish stage moves the tail to the
-// floor of each marker, and it is the one thread that writes the tail.  The
-// publish of a region and a build that meets an overflow move no tail.
+// Each message to the build stage carries a release floor: the oldest record
+// that a later work can hold.  The build stage stores the floor of each message
+// that it receives (crucible/CopiedFloors.h).  The publish stage moves the tail
+// to that floor, and it is the one thread that writes the tail.  The publish of
+// a region and a build that meets an overflow move no tail.
 
 #include "background_thread_run_in_row.h"
 #include "trace_rig.h"

@@ -224,8 +224,8 @@ void test_a_held_build_stage_refuses_no_op(std::uint64_t period, std::uint64_t o
 
 // The iterations of the next two tests: two of them have no room together.
 constexpr std::uint64_t kWidePeriod = 60000;
-using Rows = crucible::RowsInFlight<BackgroundThread::DetectStage, BackgroundThread::BuildStage>;
-static_assert(kWidePeriod <= Rows::kSharedRows && 2 * kWidePeriod > Rows::kSharedRows);
+static_assert(kWidePeriod <= crucible::WorkRowLimit::kSharedRows
+              && 2 * kWidePeriod > crucible::WorkRowLimit::kSharedRows);
 
 // Records three iterations and the ops that cut the third one.  The first two cuts come
 // after two iterations and after three, so the second work waits for the first one.

@@ -294,11 +294,10 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     // RegionNode and the MemoryPlan of the region in the same arena, so the
     // block holds their bytes and their alignments too.  The bytes that do
     // not depend on the counts are a constant above zero, so the block is
-    // too.  A larger run takes a block of its own.
-    constexpr ::fixy::ArenaBlockSize kRegionFixedBytes{::fixy::Quantity<::fixy::unit::Byte, size_t>{
-        alignof(TraceEntry) + alignof(TensorMeta) + alignof(int64_t) + alignof(StorageSource) + alignof(SlotId)
-        + alignof(TensorSlot) + alignof(ScalarTailSlot) + sizeof(RegionNode) + alignof(RegionNode) + sizeof(MemoryPlan)
-        + alignof(MemoryPlan)}};
+    // too.  BuiltRegion::most_arena_bytes counts the same bytes, so a run that
+    // comes here goes there too.
+    constexpr ::fixy::ArenaBlockSize kRegionFixedBytes{
+        ::fixy::Quantity<::fixy::unit::Byte, size_t>{BuiltRegion::FIXED_BYTES}};
     // Each count is a uint32_t and each element holds less than 2^32 bytes, so
     // each run and the sum of the runs fit in 64 bits.
     auto const run_of = [](uint32_t elements, size_t element_bytes) noexcept {

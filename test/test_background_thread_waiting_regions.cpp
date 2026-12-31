@@ -1,0 +1,214 @@
+// The regions that wait for the publish stage hold no record of the metadata log, and their
+// ops have a limit.
+//
+// The region callback runs on the publish stage, and it waits at a gate in the first region.
+// The build stage goes on, so the regions behind the first one wait in the channel.
+//
+//   - The build stage copied the records of each region that waits (crucible/CopiedFloors.h).
+//     So when the gate opens, the publish stage releases the records of all of them before the
+//     next region, and not one region at a time.  A log that fills behind such regions refuses
+//     the records of the program.
+//   - The regions that wait hold at most RegionRowLimit::kSharedRows rows together.  The build
+//     stage sleeps at the limit, and the publish stage wakes it.  Each region comes out whole.
+
+#include <crucible/BackgroundThread.h>
+#include <crucible/IterationDetector.h>
+#include <crucible/MerkleDag.h>
+#include <crucible/MetaLog.h>
+#include <crucible/RowsInFlight.h>
+#include <crucible/TraceRing.h>
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/Time.h>
+#include <foundation/effects/Effect.h>
+
+#include "trace_rig.h"
+
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+namespace eff = ::foundation::effects;
+using crucible::BackgroundThread;
+using crucible::MetaIndex;
+using crucible::TraceRing;
+using crucible::test::TraceRig;
+
+constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
+constexpr std::uint64_t kPollNanos = 100000;
+constexpr std::uint64_t kSchemaBase = 0x4000;
+
+void pause_a_moment() noexcept {
+    static_cast<void>(::fixy::time::mint_bounded_sleep<kPollNanos>(kTest).sleep_for(kPollNanos));
+}
+
+// The gate of the region callback.  The publish stage writes the plain counts, and the test reads
+// them after the join.
+class Gate final {
+public:
+    // Each region has period ops.  From the second region on, the log released each record before
+    // least_released.
+    Gate(TraceRig const& rig, std::uint64_t period, MetaIndex least_released) noexcept
+        : rig_{::fixy::erase_brand(::fixy::to(rig))}, period_{period}, least_released_{least_released} {}
+    Gate(Gate const&) = delete("the callback of one thread names one gate");
+    Gate& operator=(Gate const&) = delete("the callback of one thread names one gate");
+
+    void on_region_ready(crucible::MakeRegionCtx const& /*ctx*/, BackgroundThread::PublishStage const& /*stage*/,
+                         BackgroundThread::PublishedRegion const& ready) noexcept {
+        if (regions == 0) {
+            is_held.store_release(true);
+            while (!is_open.load_acquire())
+                pause_a_moment();
+        } else if (rig_->log_total_released().raw() < least_released_.raw()) {
+            ++held_logs;
+        }
+        // The callsite hash of an op is its position in the stream.
+        crucible::DagRef<crucible::RegionNode const> const region = ready.region;
+        std::uint64_t const first = region->op_at(0).callsite_hash.raw();
+        std::uint64_t place = 0;
+        bool is_whole = region->ops.view().size() == period_;
+        for (crucible::TraceEntry const& op : region->ops.view())
+            is_whole = is_whole && op.callsite_hash.raw() == first + place++;
+        if (!is_whole) ++torn_regions;
+        ++regions;
+    }
+
+    alignas(64)::fixy::Atomic<bool> is_held{false};
+    alignas(64)::fixy::Atomic<bool> is_open{false};
+    std::uint64_t regions = 0;
+    std::uint64_t torn_regions = 0;
+    // The regions that found records of a waiting region in the log.
+    std::uint64_t held_logs = 0;
+
+private:
+    ::fixy::Ref<TraceRig const> rig_;
+    std::uint64_t period_ = 0;
+    MetaIndex least_released_{0};
+};
+
+// Runs body(bt, stopped) with a thread whose region callback is the gate.
+template <class Body>
+void with_gate(TraceRig& rig, Gate& gate, Body const& body) {
+    BackgroundThread::RegionReadyCall const on_ready =
+        BackgroundThread::RegionReadyCall::bind<&Gate::on_region_ready>(gate);
+    crucible::with_background_thread(
+        eff::testing::test().alloc, rig.ring_side(), rig.log_side(),
+        {.on_region_ready = ::fixy::some(::fixy::erase_brand(::fixy::to(on_ready)))},
+        [&body](BackgroundThread const& bt, auto stopped) noexcept { body(bt, std::move(stopped)); });
+}
+
+// The loop of the first test: ten iterations, which the ring holds, and two records an op.
+constexpr std::uint64_t kPeriod = 1000;
+constexpr std::uint64_t kIterations = 10;
+constexpr std::uint64_t kOps = kIterations * kPeriod + crucible::IterationDetector::K;
+constexpr std::uint16_t kRecords = 2;
+static_assert(kOps < TraceRing::CAPACITY);
+
+void record_with_records(TraceRig& rig, std::uint64_t op) noexcept {
+    ::fixy::FixedArray<crucible::TensorMeta, kRecords> records{};
+    for (auto const index : records.indices())
+        records.set(index, crucible::test::synthetic_meta(crucible::SyntheticAddress{(index.raw() + 1) << 16}));
+    TraceRing::Entry entry{};
+    entry.schema_hash = crucible::SchemaHash{kSchemaBase + op % kPeriod};
+    entry.num_inputs = 1;
+    entry.num_outputs = 1;
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         rig.append_entry(entry, rig.append_metas(records.view()), {}, crucible::CallsiteHash{op}));
+}
+
+// Records the loop before the pipeline starts, so the drain stage takes it in a few whole batches.
+// Then runs body(bt, running) and gives the works that the build stage built.
+template <class Body>
+[[nodiscard]] std::uint64_t build_the_loop(TraceRig& rig, Gate& gate, Body const& body) {
+    std::uint64_t built = 0;
+    for (std::uint64_t op = 0; op < kOps; ++op)
+        record_with_records(rig, op);
+    with_gate(rig, gate, [&built, &body](BackgroundThread const& bt, auto stopped) noexcept {
+        auto running = std::move(stopped).start(::fixy::InitLoadCtx{eff::testing::init()});
+        body(bt);
+        CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+        built = bt.works_built();
+        static_cast<void>(std::move(running).stop());
+    });
+    return built;
+}
+
+void test_waiting_regions_hold_no_record() {
+    // The works of the loop, from a run whose gate stands open.
+    std::uint64_t works = 0;
+    {
+        TraceRig rig{};
+        Gate gate{rig, kPeriod, MetaIndex{0}};
+        gate.is_open.store_release(true);
+        works = build_the_loop(rig, gate, [](BackgroundThread const&) noexcept {});
+        CRUCIBLE_TEST_ASSERT(kTest, works >= kIterations - 3 && works == gate.regions);
+    }
+    // The gate opens when each work is built.  The build stage took the last work, so the floors
+    // passed each work in front of it.  The last cut stands K ops into the last iteration.
+    TraceRig rig{};
+    Gate gate{rig, kPeriod, MetaIndex{(kIterations - 2) * kPeriod * kRecords}};
+    std::uint64_t const built = build_the_loop(rig, gate, [&gate, works](BackgroundThread const& bt) noexcept {
+        while (!gate.is_held.load_acquire() || bt.works_built() < works)
+            pause_a_moment();
+        gate.is_open.store_release(true);
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, built == works && gate.regions == works);
+    CRUCIBLE_TEST_ASSERT(kTest, gate.held_logs == 0 && "a region that waits holds records of the log");
+    CRUCIBLE_TEST_ASSERT(kTest, gate.torn_regions == 0);
+    ::fixy::check::pass(kTest, "  test_waiting_regions_hold_no_record: PASSED\n");
+}
+
+// Eight iterations of 60,000 ops give seven works, and four of them fill the limit.
+constexpr std::uint64_t kWidePeriod = 60000;
+constexpr std::uint64_t kWideIterations = 8;
+constexpr std::uint64_t kWideWorks = kWideIterations - 1;
+static_assert((kWideWorks - 2) * crucible::RegionRowLimit::rows_of(kWidePeriod, 0)
+              > crucible::RegionRowLimit::kSharedRows);
+// The most looks of the producer at a full ring behind the closed gate.
+constexpr std::uint32_t kMostLooks = 20000;
+
+// The producer waits for room in the ring, so no op gets lost.  The first region stands at the gate,
+// four regions fill the limit, and the build stage sleeps with the next work in hand.  Then the gate
+// opens.  On a slow host some markers can fill the channel in front of the publish stage before that,
+// and the gate then opens after kMostLooks looks.  In both cases each region comes.
+void test_the_limit_of_the_waiting_regions() {
+    TraceRig rig{};
+    Gate gate{rig, kWidePeriod, MetaIndex{0}};
+    bool is_at_the_limit = false;
+    with_gate(rig, gate, [&rig, &gate, &is_at_the_limit](BackgroundThread const& bt, auto stopped) noexcept {
+        eff::cap::Nondet const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(kTest);
+        auto running = std::move(stopped).start(::fixy::InitLoadCtx{eff::testing::init()});
+        std::uint32_t looks = 0;
+        // One look at the build stage.  It opens the gate when that stage sleeps, or at the last look.
+        auto const look = [&bt, &gate, &looks, &is_at_the_limit, nondet]() noexcept {
+            is_at_the_limit = is_at_the_limit || bt.build_sleeps(nondet) != 0;
+            if (is_at_the_limit || ++looks >= kMostLooks) gate.is_open.store_release(true);
+            pause_a_moment();
+        };
+        for (std::uint64_t op = 0; op < kWideIterations * kWidePeriod + crucible::IterationDetector::K; ++op) {
+            while (!rig.has_room())
+                look();
+            TraceRing::Entry entry{};
+            entry.schema_hash = crucible::SchemaHash{kSchemaBase + op % kWidePeriod};
+            CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry, MetaIndex::none(), {}, crucible::CallsiteHash{op}));
+        }
+        while (!gate.is_open.load_acquire())
+            look();
+        CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+        static_cast<void>(std::move(running).stop());
+    });
+    ::fixy::report(::fixy::Sink::Out, "  the build stage slept at the limit: {}\n", is_at_the_limit);
+    CRUCIBLE_TEST_ASSERT(kTest, gate.regions == kWideWorks && gate.torn_regions == 0);
+    ::fixy::check::pass(kTest, "  test_the_limit_of_the_waiting_regions: PASSED\n");
+}
+
+}  // namespace
+
+int main() {
+    test_waiting_regions_hold_no_record();
+    test_the_limit_of_the_waiting_regions();
+    ::fixy::check::pass(kTest, "test_background_thread_waiting_regions: 2 groups, all passed\n");
+    return 0;
+}

@@ -6,15 +6,10 @@
 // The drain stage sends about one batch in a millisecond, and each batch gives one marker.  The
 // packing of a large region takes longer than the channel can hold its markers, and the build stage
 // would then wait for room with the next graph.  So the publish stage takes the markers between two
-// steps of the packing.  The two parts of a marker have two times:
+// steps of the packing.  The ops of a marker count after the publish of each region in front of it.
+// A flush returns at that count, and it promises those regions.
 //
-//   The floors of the metadata log count when the marker comes.  The build stage copied the records
-//   of each work in front of the marker before it sent the marker on, and the channel is FIFO.  A
-//   region in hand or in the stash holds those copies and no record of the log.  So nobody reads a
-//   record below the floors any more, and the producer gets its room back at once.
-//
-//   The ops count after the publish of each region in front of the marker.  A flush returns at that
-//   count, and it promises those regions.
+// The records of the metadata log do not wait for a publish (crucible/CopiedFloors.h).
 //
 //   WaitingOps waiting{}          no op waits
 //   waiting.add(marker)           the ops of a marker that came
@@ -84,24 +79,21 @@ private:
 inline constexpr uint32_t kMarkersOfTurn = 64;
 
 // Takes the markers that the input holds, up to the first region, the end of the stream or an empty
-// channel.  It gives each marker to release, which gives the records below its floors back, and it
-// adds the ops of the marker to the waiting ones.  A region and the end go into the stash.  With a
-// stash that holds one already, the call takes nothing.  The Box of the message is a parameter, so a
-// test can send regions with no graph.  Complexity: O(kMarkersOfTurn).
-template <class Ctx, class Input, class Item, class Release>
+// channel.  It adds the ops of each marker to the waiting ones.  A region and the end go into the
+// stash.  With a stash that holds one already, the call takes nothing.  The Box of the message is a
+// parameter, so a test can send regions with no graph.  Complexity: O(kMarkersOfTurn).
+template <class Ctx, class Input, class Item>
 void take_markers(Ctx const& ctx, Input& input, WaitingOps& waiting,
-                  ::fixy::Option<::fixy::concurrent::Received<Item>>& stashed, Release const& release) noexcept {
+                  ::fixy::Option<::fixy::concurrent::Received<Item>>& stashed) noexcept {
     using Received = ::fixy::concurrent::Received<Item>;
     for (uint32_t receive = 0; receive < kMarkersOfTurn && stashed.is_none(); ++receive) {
         bool const is_empty = input.try_receive(ctx).match(
-            [&waiting, &stashed, &release](Item item) noexcept {
+            [&waiting, &stashed](Item item) noexcept {
                 ::fixy::Option<BgGraphCommit> const came =
                     item->payload.match([](auto const& /*region*/) noexcept { return ::fixy::Option<BgGraphCommit>{}; },
                                         [](BgGraphCommit const& marker) noexcept { return ::fixy::some(marker); });
-                for (BgGraphCommit const& marker : came) {
-                    release(marker);
+                for (BgGraphCommit const& marker : came)
                     waiting.add(marker);
-                }
                 if (came.is_none()) stashed.fill(Received{std::move(item)});
                 return false;
             },
@@ -118,11 +110,11 @@ void take_markers(Ctx const& ctx, Input& input, WaitingOps& waiting,
 // the turn before, and then one step of the packing.  pack_on takes that step, and it is true while the
 // packing goes on.  When it ends, the region is published, or a reset made it stale.  The turn then
 // gives the waiting ops to count.  True while the packing goes on.
-template <class Ctx, class Input, class Item, class PackOn, class Release, class Count>
+template <class Ctx, class Input, class Item, class PackOn, class Count>
 [[nodiscard]] bool take_packing_turn(Ctx const& ctx, Input& input, WaitingOps& waiting,
                                      ::fixy::Option<::fixy::concurrent::Received<Item>>& stashed, PackOn const& pack_on,
-                                     Release const& release, Count const& count) noexcept {
-    take_markers(ctx, input, waiting, stashed, release);
+                                     Count const& count) noexcept {
+    take_markers(ctx, input, waiting, stashed);
     if (pack_on()) return true;
     uint32_t const ops = waiting.take();
     if (ops != 0) count(ops);

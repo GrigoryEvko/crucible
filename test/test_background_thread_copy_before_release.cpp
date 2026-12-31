@@ -1,14 +1,14 @@
 // The build stage of the pipeline copies the records of a work before the
 // publish stage releases them.
 //
-// The detect stage cuts a work, and then a commit marker whose floor passes
-// the records of the work.  The build stage copies the records of the work
-// (copy_run of MetaLog.h), and then it sends the marker on.  The publish stage
-// moves the tail of the log to the floor of the marker, and the producer then
-// writes new records into the slots of the work.  The channel between the two
-// stages is FIFO, and its push and its pop are a release and an acquire.  So
-// the copy comes before the release of the tail, and the release comes before
-// each write of the producer into the slots.
+// The detect stage cuts a work, and the floors of the next message pass the
+// records of the work.  The build stage copies the records of the work
+// (copy_run of MetaLog.h), and then it receives that message and stores its
+// floors with a release (crucible/CopiedFloors.h).  The publish stage loads the
+// floors with an acquire and moves the tail of the log to them, and the
+// producer then writes new records into the slots of the work.  So the copy
+// comes before the release of the tail, and the release comes before each write
+// of the producer into the slots.
 //
 // The records of the run fill the log two times, so the second lap writes into
 // each slot of the first lap.  The callback of the first region holds the
@@ -23,10 +23,10 @@
 //
 // The test runs two programs.  The regions of the first one have no memory plan.
 // The regions of the second one have 8,192 slots each, and the publish stage packs
-// them in many steps.  It releases the log to the floor of each marker that comes
-// between two steps, so the producer writes the second lap while a region packs.
-// A release up to a floor that no marker brought gives the producer records that
-// the build stage did not copy.
+// them in many steps.  It releases the log between two steps, up to the floors that
+// the build stage stored, so the producer writes the second lap while a region packs.
+// A release past these floors gives the producer records that the build stage did
+// not copy.
 //
 // Under the tsan preset, a release before the copy gives the copy and the
 // write of the producer into a copied slot no order, and ThreadSanitizer stops
@@ -78,8 +78,11 @@ struct Program final {
 constexpr Program kNoPlan{.ops_per_iteration = 8, .slots_per_op = 0};
 constexpr Program kPacked{.ops_per_iteration = 1024, .slots_per_op = 8};
 
-// The records of the run fill the log two times.
-constexpr uint32_t kOpsPerLap = MetaLog::DEFAULT_CAPACITY / kRecordsPerOp;
+// The records of the run fill the log two times.  The pipeline keeps each region to the end of
+// the run, so the log is half of a default one, and it holds four iterations of the larger program.
+constexpr uint32_t kLogRecords = MetaLog::DEFAULT_CAPACITY / 2;
+constexpr ::fixy::ByteCount kLogBudget{uint64_t{kLogRecords} * sizeof(TensorMeta)};
+constexpr uint32_t kOpsPerLap = kLogRecords / kRecordsPerOp;
 constexpr uint32_t kLaps = 2;
 constexpr uint32_t kOps = kLaps * kOpsPerLap;
 
@@ -269,6 +272,22 @@ void append_op(crucible::test::TraceRig& rig, Program const& program, OpNumber o
     return full_waits;
 }
 
+// The regions of the store take at most the bytes that their rows state (BuiltRegion::most_arena_bytes),
+// which bound the memory of the regions that wait for a publish.  A large region takes more than half of
+// them, so the statement is not a loose one.
+void check_region_bytes(Program const& program, BackgroundThread::PublishStageView const& view,
+                        BackgroundThread::PublishStage const& stage) noexcept {
+    const uint64_t regions = view.region_count(stage);
+    const uint64_t rows = crucible::RegionRowLimit::rows_of(program.ops_per_iteration,
+                                                            uint64_t{program.ops_per_iteration} * kRecordsPerOp);
+    const uint64_t most = crucible::BuiltRegion::most_arena_bytes(
+                              ::fixy::ElementCount{::fixy::strict_mul(regions, rows)}, ::fixy::ElementCount{regions})
+                              .raw();
+    const uint64_t bytes = view.region_bytes(stage).raw();
+    CRUCIBLE_TEST_ASSERT(kTest, regions > 0 && bytes <= most);
+    CRUCIBLE_TEST_ASSERT(kTest, program.slots_per_op == 0 || bytes > most / 2);
+}
+
 // Runs a program through the pipeline and compares the copies of its regions.
 void run_program(Program const& program) {
     // The check and the CallRef of its callback come before the frame of the
@@ -276,7 +295,7 @@ void run_program(Program const& program) {
     CopyCheck check{.program = program};
     const BackgroundThread::RegionReadyCall on_ready =
         BackgroundThread::RegionReadyCall::bind<&CopyCheck::on_region_ready>(check);
-    crucible::test::TraceRig rig{};
+    crucible::test::TraceRig rig{MetaIndex{0}, kLogBudget};
     const uint64_t full_waits = crucible::with_background_thread(
         ::foundation::effects::testing::test().alloc, rig.ring_side(), rig.log_side(),
         {.on_region_ready = ::fixy::some(::fixy::erase_brand(::fixy::to(on_ready)))},
@@ -284,12 +303,16 @@ void run_program(Program const& program) {
             auto running = std::move(stopped).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
             const uint64_t waits = record_run(rig, check);
             CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
-            static_cast<void>(std::move(running).stop());
+            auto after = std::move(running).stop();
+            after.run_on_publish_stage([&check](BackgroundThread::PublishStageView& view,
+                                                BackgroundThread::PublishStage const& stage) noexcept {
+                check_region_bytes(check.program, view, stage);
+            });
             return waits;
         });
 
     CRUCIBLE_TEST_ASSERT(kTest, full_waits > 0 && "the producer never met a full log");
-    CRUCIBLE_TEST_ASSERT(kTest, rig.log_total_produced() == MetaIndex{uint64_t{kLaps} * MetaLog::DEFAULT_CAPACITY});
+    CRUCIBLE_TEST_ASSERT(kTest, rig.log_total_produced() == MetaIndex{uint64_t{kLaps} * kLogRecords});
     CRUCIBLE_TEST_ASSERT(kTest, rig.log_total_released() == rig.log_total_produced()
                                     && "the floor of the last commit marker did not release each record");
     CRUCIBLE_TEST_ASSERT(kTest, check.wrong_ops.load_acquire() == 0

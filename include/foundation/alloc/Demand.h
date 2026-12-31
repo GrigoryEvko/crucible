@@ -7,6 +7,7 @@
 //   HasMemoryBound<T>          true when each block of a T has a bound
 //   most_memory_of<T>()        the bound, for a type that has one
 //   count_slots_of<T, Hand>()  the slots for a T in the members of the class Hand
+//   HoldsNo<T, Held>           true when no value of a T holds a Held at any depth
 //   bound_part<Part, Hands...>()
 //                              the bound of a part whose sides have the classes Hands in
 //                              hand
@@ -746,6 +747,21 @@ template <class T, class Hand>
     }
     return core::ElementCount{answer.amount.slots};
 }
+
+namespace detail {
+
+template <class T, class Held>
+[[nodiscard]] consteval bool holds_no_() noexcept {
+    constexpr SlotAnswer answer = slots_in_(bare_of_(^^Held), ^^T, 0, ^^T);
+    return answer.has_number() && answer.amount.slots == 0;
+}
+
+}  // namespace detail
+
+// True when no value of a T holds a Held, at any depth of its members and its blocks.  A T with a
+// member that the walk does not know gives false, so a gate that asks this fails closed.
+template <class T, class Held>
+concept HoldsNo = detail::holds_no_<T, Held>();
 
 namespace detail {
 

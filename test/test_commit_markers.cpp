@@ -3,7 +3,6 @@
 //
 // The first tests drive the turn of the stage with a script in the place of the channel, so
 // each marker, a region, the end of the stream and a reset come at a stated turn.  The stage
-// must release the records of each marker when it takes the marker, before the next step.  It
 // must count the ops of each marker one time, after the publish of the region in front of it.
 //
 // The last tests run the pipeline over regions whose packing takes many steps.  A flush
@@ -13,7 +12,6 @@
 #include <crucible/BackgroundThread.h>
 #include <crucible/CommitMarkers.h>
 #include <crucible/IterationDetector.h>
-#include <crucible/ScalarTail.h>
 #include <crucible/ValidatedOp.h>
 #include <fixy/Aliases.h>
 #include <fixy/Core.h>
@@ -32,8 +30,6 @@ namespace {
 
 using crucible::BackgroundThread;
 using crucible::BgGraphCommit;
-using crucible::MetaIndex;
-using crucible::TailRecord;
 using crucible::detail::WaitingOps;
 
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
@@ -41,8 +37,7 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 // The marker with a number, from 1.  Each count is different, so a marker that is lost, or that
 // counts two times, changes the sum.
 [[nodiscard]] constexpr BgGraphCommit marker_of(uint32_t number) noexcept {
-    return BgGraphCommit{
-        .commit_count = number, .meta_floor = MetaIndex{uint64_t{number} * 10}, .tail_floor = TailRecord{number * 3}};
+    return BgGraphCommit{.commit_count = number};
 }
 
 // The sum of the counts of the first markers.
@@ -102,7 +97,6 @@ private:
 // What the stage of a script did.
 struct Ledger final {
     uint64_t processed = 0;
-    uint32_t released = 0;
     uint32_t published = 0;
     uint32_t stale = 0;
     uint32_t turns = 0;
@@ -111,8 +105,7 @@ struct Ledger final {
 
 // Runs the loop of the publish stage over a script, with a packing in hand at its start.  A packing
 // takes a number of steps.  A reset comes before a step of the first packing, or never with none.
-// A release has the floors of the marker that the stage took last, and each step finds the records of
-// each taken marker released.  Each count holds the ops of all markers that the stage took.
+// Each count holds the ops of all markers that the stage took.
 [[nodiscard]] Ledger run_script(Script const& script, uint32_t steps, ::fixy::Option<uint32_t> reset_before) {
     ScriptInput input{script};
     WaitingOps waiting{};
@@ -121,13 +114,6 @@ struct Ledger final {
     uint32_t steps_left = steps;
     bool is_packing = true;
 
-    auto const release = [&ledger, &input](BgGraphCommit const& marker) noexcept {
-        ++ledger.released;
-        CRUCIBLE_TEST_ASSERT(kTest, ledger.released == input.taken_markers()
-                                        && "the records of a marker are dead when it comes, and not before");
-        CRUCIBLE_TEST_ASSERT(kTest, marker.meta_floor == marker_of(input.taken_markers()).meta_floor);
-        CRUCIBLE_TEST_ASSERT(kTest, marker.tail_floor == marker_of(input.taken_markers()).tail_floor);
-    };
     auto const count = [&ledger, &input, &is_packing, &script](uint32_t ops) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, !is_packing && "the ops of a marker wait for the publish of the region in hand");
         uint32_t const regions_before = input.taken_markers() > script.markers_before ? 2 : 1;
@@ -135,11 +121,8 @@ struct Ledger final {
                                         && "the ops of a marker wait for each region in front of it");
         ledger.processed += ops;
         CRUCIBLE_TEST_ASSERT(kTest, ledger.processed == count_of_first(input.taken_markers()));
-        CRUCIBLE_TEST_ASSERT(kTest, ledger.released == input.taken_markers());
     };
-    auto const pack_on = [&ledger, &input, &steps_left, &is_packing, reset_before, steps]() noexcept {
-        CRUCIBLE_TEST_ASSERT(kTest, ledger.released == input.taken_markers()
-                                        && "the producer gets the records back before the next step");
+    auto const pack_on = [&ledger, &steps_left, &is_packing, reset_before, steps]() noexcept {
         for (uint32_t const step : reset_before) {
             if (ledger.published + ledger.stale == 0 && steps - steps_left == step) {
                 ++ledger.stale;
@@ -156,23 +139,19 @@ struct Ledger final {
     for (;;) {
         ++ledger.turns;
         if (is_packing) {
-            static_cast<void>(
-                crucible::detail::take_packing_turn(kTest, input, waiting, stashed, pack_on, release, count));
+            static_cast<void>(crucible::detail::take_packing_turn(kTest, input, waiting, stashed, pack_on, count));
             continue;
         }
         Received received =
             stashed.is_some() ? stashed.take().expect("the test above found the stash") : input.try_receive(kTest);
         bool const goes_on = std::move(received).match(
-            [&release, &count, &is_packing, &steps_left, steps](Item item) noexcept {
+            [&count, &is_packing, &steps_left, steps](Item item) noexcept {
                 item->payload.match(
                     [&is_packing, &steps_left, steps](ScriptRegion const&) noexcept {
                         is_packing = true;
                         steps_left = steps;
                     },
-                    [&release, &count](BgGraphCommit const& marker) noexcept {
-                        release(marker);
-                        count(marker.commit_count);
-                    });
+                    [&count](BgGraphCommit const& marker) noexcept { count(marker.commit_count); });
                 return true;
             },
             [](::fixy::concurrent::RingEmpty) noexcept { return false; },

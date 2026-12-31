@@ -17,6 +17,7 @@ crucible/CKernel.cpp | 6.7 | ::fixy::tags::admitted_retags, ::foundation::transf
 crucible/CallSiteTable.cpp | 1.4 | ::foundation::transfer::door_probe_contexts, unknown
 crucible/Cipher.cpp | 8.4 | ::fixy::tags::admitted_retags
 crucible/DimHash.cpp | 2.0 | ::fixy::tags::admitted_retags
+crucible/LogPlaces.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 crucible/MerkleDag.cpp | 9.4 | ::foundation::transfer::door_probe_contexts, unknown
 crucible/MetaLogSession.cpp | 5.8 | ::fixy::session::combinators, ::fixy::session::pole_tables
 crucible/PermissionedMetaLog.cpp | 6.7 | ::foundation::transfer::door_probe_contexts, unknown

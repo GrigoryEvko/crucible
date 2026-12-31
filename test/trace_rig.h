@@ -158,11 +158,12 @@ private:
 class RigLog final {
 public:
     // The log starts at the index start, so a test puts its first record near
-    // the end of the buffer, or near the wrap of 32 bits.
-    explicit RigLog(MetaIndex start = MetaIndex{0}) noexcept
+    // the end of the buffer, or near the wrap of 32 bits.  A test that fills
+    // the log can give it a small budget (MetaLog::capacity_of).
+    explicit RigLog(MetaIndex start = MetaIndex{0}, ::fixy::ByteCount budget = MetaLog::DEFAULT_BUDGET) noexcept
         : log_{::fixy::concurrent::mint_held_spsc_split<MetaLog, RigLogSides>(
               ::foundation::effects::testing::test().alloc, ::foundation::effects::testing::test().alloc,
-              ::fixy::WideStart::check_below_limit(start.raw()))} {}
+              ::fixy::WideStart::check_below_limit(start.raw()), budget)} {}
 
     RigLog(RigLog const&) = delete("a BackgroundThread holds the side of a log, so the log does not copy");
     RigLog(RigLog&&) = delete("a BackgroundThread holds the side of a log, so the log does not move");
@@ -570,7 +571,9 @@ private:
 // A ring and a log.
 class TraceRig final {
 public:
-    explicit TraceRig(MetaIndex log_start = MetaIndex{0}) noexcept : log_{log_start} {}
+    explicit TraceRig(MetaIndex log_start = MetaIndex{0},
+                      ::fixy::ByteCount log_budget = MetaLog::DEFAULT_BUDGET) noexcept
+        : log_{log_start, log_budget} {}
 
     TraceRig(TraceRig const&) = delete("a rig holds the one ring and the one log of its test");
     TraceRig(TraceRig&&) = delete("a BackgroundThread holds the sides of a rig, so the rig does not move");

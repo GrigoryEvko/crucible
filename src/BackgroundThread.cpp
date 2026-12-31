@@ -16,6 +16,7 @@
 #include <crucible/CKernel.h>
 #include <crucible/CommitMarkers.h>
 #include <crucible/HostPurgeTurn.h>
+#include <crucible/LogPlaces.h>
 #include <crucible/SchemaTable.h>
 #include <crucible/ValidatedOp.h>
 #include <fixy/Core.h>
@@ -105,6 +106,9 @@ struct GraphPublishTag {};
 //     and on the stage after it (BgGraphCommit, RowsInFlight).  The drain stage
 //     notifies the word after each push and after its close, and the build stage
 //     after each receive and after it gives the rows of a work back.
+//   - A build stage whose next region has no room parks on build_park_ of
+//     BackgroundThread (RegionRowLimit).  The publish stage notifies the word when
+//     it takes a region out of the channel.
 //   - The publish stage parks on publish_park_ of BackgroundThread.  The build
 //     stage notifies the word after each push and after its close, and the post
 //     of an owner job notifies it after the post.
@@ -143,6 +147,12 @@ inline constexpr ::fixy::time::SpinBudget SPIN_BUDGET{80000};
 // The time that the detect stage polls while it keeps a marker or a work
 // (wait_on_word): the time of its receive.
 inline constexpr ::fixy::time::SpinBudget KEPT_SPIN_BUDGET{StagePolicy::time.nanoseconds};
+
+// The publish stage releases the records of a region that still waits for it
+// (crucible/CopiedFloors.h).
+static_assert(NamesNoLogPlace<BgGraphPublish> && NamesNoLogPlace<TraceEntry>,
+              "a message to the publish stage or an op of a region names a record of the metadata log, and the "
+              "producer can write over that record before the publish stage reads it");
 
 // The wait policy of a receive with no spin, for a stage that may share its
 // CPU with another thread.
@@ -362,13 +372,14 @@ template <class Input>
 // mark of a job is one flag.  The handles of the three channels between the
 // stages state the capacities of those channels.
 //
-// The detect stage also waits on the build stage: for the rows of the works before a
-// long one (RowsInFlight).  The loop states that wait as a channel of its own, from the
-// build stage to the detect stage.  In the loop, the detect stage waits after each work
-// until the build stage is through with it.  The code waits less: only for enough
-// rows, and the build stage gives them back before its push.  So a loop that is live
-// with this wait is live with that of the code.  The count of the rows holds each
-// give-back, so the build stage never waits on it.  A kept marker adds no wait, because
+// Two stages also wait on the stage after them for rows (RowsInFlight): the detect stage
+// on the build stage, for the works before a long one, and the build stage on the
+// publish stage, for the regions before a long one.  The loop states each wait as a
+// channel of its own, against the way of the messages.  In the loop, a stage waits after
+// each message until the next stage is through with it.  The code waits less: only for
+// enough rows, and the next stage gives them back before it goes on.  So a loop that is
+// live with these waits is live with those of the code.  The count of the rows holds each
+// give-back, so the next stage never waits on it.  A kept marker adds no wait, because
 // the next batch ends the wait for it too (settle_marker).
 //
 // A proof of the base holds some ends at each call: RecordProof the publish
@@ -416,6 +427,9 @@ struct JobDoneChannel {
     static constexpr uint32_t channel_capacity = 1;
 };
 struct WorkRoomChannel {
+    static constexpr uint32_t channel_capacity = ~uint32_t{0};
+};
+struct RegionRoomChannel {
     static constexpr uint32_t channel_capacity = ~uint32_t{0};
 };
 
@@ -504,29 +518,28 @@ void settle_marker(auto const& ctx, ::fixy::concurrent::ParkWord const& word, Ba
     if (output.is_drained(nondet)) send_marker(output, kept);
 }
 
-// Waits until the works in flight leave room for a work of rows rows, and counts its
-// rows (RowsInFlight).  The build stage needs nothing of the detect stage for the works
-// that it has, so it gives their rows back, and the wait ends.
+// Waits until the messages in flight leave room for one of rows rows (RowsInFlight).  The
+// next stage needs nothing of this one for the messages that it has, so it gives their
+// rows back, and the wait ends.  Only this stage takes rows, so the room stays.
 template <class Rows, class Stage>
-void take_rows(auto const& ctx, ::fixy::concurrent::ParkWord const& word, Rows& in_flight, Stage const& stage,
-               uint64_t rows, bool can_spin) noexcept {
+void wait_for_room(auto const& ctx, ::fixy::concurrent::ParkWord const& word, Rows const& in_flight, Stage const& stage,
+                   uint64_t rows, bool can_spin) noexcept {
     const auto has_room = [&stage, rows](Rows const& counted) noexcept { return counted.has_room_for(stage, rows); };
-    wait_on_word(ctx, word, can_spin, has_room, std::as_const(in_flight));
-    in_flight.take(stage, rows);
+    wait_on_word(ctx, word, can_spin, has_room, in_flight);
 }
 
-// The marker that a message to the build stage carries: its count and its floors.
+// The marker that a message to the build stage carries, for the publish stage: its count.
 [[nodiscard]] BgGraphCommit commit_of(BgBuildWork const& work) noexcept {
-    return BgGraphCommit{
-        .commit_count = work.commit_count, .meta_floor = work.meta_floor, .tail_floor = work.tail_floor};
+    return BgGraphCommit{.commit_count = work.commit_count};
 }
 
 // The commit marker for the publish stage, in the block of the marker that the
-// build stage received.  The count, the floors and the reset point go on
-// unchanged.  The two messages have one size and one alignment, so the Hole of
-// the first one is the storage of the second one.  So the build stage takes no
-// block for a marker and frees none, and the block goes back one time, from the
-// publish stage to the heap of the detect stage.
+// build stage received.  The count and the reset point go on unchanged, and the
+// floors go to the publish stage by themselves (crucible/CopiedFloors.h).  The two
+// messages have one size and one alignment, so the Hole of the first one is the
+// storage of the second one.  So the build stage takes no block for a marker and
+// frees none, and the block goes back one time, from the publish stage to the heap
+// of the detect stage.
 [[nodiscard]] ::fixy::Box<BgGraphPublish> forward_marker(::fixy::Box<BgBuildWork>&& received) noexcept {
     static_assert(sizeof(BgBuildWork) == sizeof(BgGraphPublish) && alignof(BgBuildWork) == alignof(BgGraphPublish),
                   "a commit marker goes on in the block of the work that carried it, so the messages of the two "
@@ -688,10 +701,11 @@ private:
     static void BuildTraceFn(Input&& in, Output&& out, PipelineStageCtx<BuildStage> const& ctx);
 
     // The publish stage packs and publishes each region whose reset point is
-    // the requested point, and discards each stale one.  At each commit marker
-    // it releases the metadata log to the floor of the marker, and it adds the
-    // ops of the marker to total_processed.  It is the one writer of the tail
-    // of the metadata log.
+    // the requested point, and discards each stale one.  At each turn of its loop
+    // it releases the metadata log to the floors of the build stage
+    // (crucible/CopiedFloors.h).  At each commit marker it adds the ops of the
+    // marker to total_processed.  It is the one writer of the tail of the
+    // metadata log.
     //
     // The channel is SPSC FIFO, so a commit marker comes after every region of
     // its batch and of the batches before it.  The ops of a marker that comes
@@ -709,7 +723,7 @@ private:
 };
 
 // The rows are constants, so a type of a message that loses its bound stops the build here.
-::fixy::FixedArray<BackgroundThread::PartRow, 4> BackgroundThread::list_bounded_parts() noexcept {
+::fixy::FixedArray<BackgroundThread::PartRow, 6> BackgroundThread::list_bounded_parts() noexcept {
     using ::foundation::alloc::bound_part;
     using ::foundation::alloc::PartBound;
     using detail::bg_pipeline::BuildHand;
@@ -732,15 +746,28 @@ private:
     // The build stage builds one work at a time.
     static constexpr PartBound gathered{.contents = ::fixy::ElementCount{size_t{1}},
                                         .memory = ::foundation::alloc::most_memory_of<GatheredHand>()};
-    // The publish stage can have two messages in hand (PublishHand).
+    // The build stage waits for the room of a region before it builds the region, and the publish
+    // stage gives the rows back when it opens the message.  So the count holds the rows of each
+    // region in the channel and in a hand.  The publish stage can have two messages in hand
+    // (PublishHand).
     using Published = ::fixy::Box<BgGraphPublish>;
-    static_assert(
-        ::foundation::alloc::count_slots_of<Published, PublishHand<::fixy::concurrent::Received<Published>>>().raw()
-        == 2);
-    return ::fixy::FixedArray<PartRow, 4>{PartRow{.part = MessagePart::trace_ring, .bound = ring},
+    static constexpr PartBound regions =
+        bound_part<Pipeline::GraphPublishChannel, BuildHand, PublishHand<::fixy::concurrent::Received<Published>>,
+                   ::foundation::alloc::SharedLimit<decltype(BackgroundThread::region_rows_)>>();
+    static_assert(regions.contents.raw() == 64 + 1 + 2,
+                  "a stage has another count of regions in hand, or the channel has another count of places, so the "
+                  "most memory of the pipeline changes with this edit");
+    // The publish stage opens the next region only after the publish of the one before it.
+    static constexpr ::fixy::ElementCount one{size_t{1}};
+    static constexpr PartBound packed{.contents = one,
+                                      .memory = {.heap = BuiltRegion::most_arena_bytes(
+                                                     ::fixy::ElementCount{size_t{RegionRowLimit::kMostOfOne}}, one)}};
+    return ::fixy::FixedArray<PartRow, 6>{PartRow{.part = MessagePart::trace_ring, .bound = ring},
                                           PartRow{.part = MessagePart::trace_batches, .bound = batches},
                                           PartRow{.part = MessagePart::build_works, .bound = works},
-                                          PartRow{.part = MessagePart::gathered_ops, .bound = gathered}};
+                                          PartRow{.part = MessagePart::gathered_ops, .bound = gathered},
+                                          PartRow{.part = MessagePart::built_regions, .bound = regions},
+                                          PartRow{.part = MessagePart::packed_region, .bound = packed}};
 }
 
 namespace {
@@ -786,6 +813,8 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
       publish_park_{
           ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.park_seed().with_fenced_sides(); })},
       detect_park_{
+          ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.park_seed().with_fenced_sides(); })},
+      build_park_{
           ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.park_seed().with_fenced_sides(); })},
       build_{std::move(scratch)} {
     // No pipeline runs at the construction, so the constructor owns the state
@@ -1356,7 +1385,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         CRUCIBLE_LET_ELSE(batch, detail::bg_pipeline::receive_for_stage(ctx, input, can_spin), StageStep::End);
         detail::bg_pipeline::DetectHand hand{.batch = std::move(batch)};
         using MadeWork = ::fixy::Option<::fixy::Box<BgBuildWork>>;
-        using WorkRows = RowsInFlight<DetectStage, BuildStage>;
+        using WorkRows = RowsInFlight<DetectStage, BuildStage, WorkRowLimit>;
         // The iteration that the detector reports, with ops_past held ops after
         // it, goes to the build stage, with the marker that the stage keeps.  The cut
         // comes when the works in flight leave room for its rows.  An empty iteration
@@ -1369,7 +1398,11 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
             (void)iterations.bump();
             sources.bump(state.detector.boundary_source());
             const uint32_t work_rows = state.count_rows_of_cut(stage, ops_past);
-            if (work_rows != 0) detail::bg_pipeline::take_rows(ctx, detect_park, in_flight, stage, work_rows, can_spin);
+            if (work_rows != 0) {
+                detail::bg_pipeline::wait_for_room(ctx, detect_park, std::as_const(in_flight), stage, work_rows,
+                                                   can_spin);
+                in_flight.take(stage, work_rows);
+            }
             made = state.prepare_iteration_build_work(stage, alloc, reset.applied_by_detect_stage(stage), ops_past,
                                                       work_rows == 0 ? 0 : kept.take());
             detail::bg_pipeline::push_some(ctx, output, made.take(), can_spin);
@@ -1470,15 +1503,21 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
     // waits for room.
     //
     // Each receive notifies the word of the detect stage, which can keep a marker
-    // until this stage took the last message (BgGraphCommit).
+    // until this stage took the last message (BgGraphCommit).  The stage parks on a word
+    // of its own while its next region has no room (build_park_).
     const bool can_spin = owner.can_stages_spin_.load_acquire();
+    ::fixy::concurrent::ParkWord const& build_park = owner.build_park_;
     ::fixy::concurrent::ParkWord const& publish_park = owner.publish_park_;
     ::fixy::concurrent::ParkWord const& detect_park = owner.detect_park_;
-    const auto build_next = [&owner, &stage, &build, &ctx, &publish_park, &detect_park,
+    const auto build_next = [&owner, &stage, &build, &ctx, &publish_park, &detect_park, &build_park,
                              can_spin](Input& input, Output& sink) noexcept {
         CRUCIBLE_LET_ELSE(item, detail::bg_pipeline::receive_for_stage(ctx, input, can_spin), StageStep::End);
         detect_park.notify();
         detail::bg_pipeline::BuildHand hand{.work = std::move(item)};
+        // The stage is through with each work in front of this message, so the records
+        // before its floors are dead (crucible/CopiedFloors.h).  The store comes before the
+        // push of a marker, so a caller that sees the count of the marker sees the release.
+        owner.copied_floors_.store(stage, hand.work->meta_floor, hand.work->tail_floor);
         if (hand.work->commit_only) {
             // Forward the marker downstream so total_processed advances
             // only after every preceding graph has been published.
@@ -1495,7 +1534,7 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // also for a stale work.  Each region of those batches is in the channel before
         // it.  The publish stage can park, and the notify after this turn comes at the
         // end of the build, so the marker has a notify of its own.  A marker with no op
-        // brings only its floors, and the next marker brings later ones, so it does not go.
+        // counts nothing, so it does not go.
         ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
         if (hand.work->commit_count != 0) {
             hand.made = ::fixy::some(detail::bg_pipeline::marker_in_front(
@@ -1507,17 +1546,27 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // The rows of the work go back when its chunks ended (RowsInFlight), and the
         // detect stage can wait for them.
         const uint64_t work_rows = hand.work->ops.size();
-        const auto give_rows_back = [&stage, &detect_park,
-                                     work_rows](RowsInFlight<DetectStage, BuildStage>& in_flight) noexcept {
-            in_flight.give_back(stage, work_rows);
-            detect_park.notify();
-        };
+        const auto give_rows_back =
+            [&stage, &detect_park, work_rows](RowsInFlight<DetectStage, BuildStage, WorkRowLimit>& in_flight) noexcept {
+                in_flight.give_back(stage, work_rows);
+                detect_park.notify();
+            };
+
+        // The regions in front of the publish stage must leave room for the one of this
+        // work (RegionRowLimit).  The span of the records leaves out those of the newest op,
+        // which are at most kMaxOpRecords.  The wait comes before the look at the reset, so
+        // a work that a reset makes stale in that time gives no region.
+        const uint32_t region_rows =
+            ::fixy::narrow<uint32_t>(RegionRowLimit::rows_of(work_rows, hand.work->ops.record_span()))
+                .expect("a region has at most RegionRowLimit::kMostOfOne rows");
+        detail::bg_pipeline::wait_for_room(ctx, build_park, std::as_const(owner.region_rows_), stage, region_rows,
+                                           can_spin);
 
         // A work cut before the requested reset holds ops recorded before
         // it, so its region would be stale, and the build stage skips it.
         // The publish stage checks the region again, because a request can
-        // come while the build stage is mid-graph.  The commit markers carry
-        // the floor of the metadata log, so a skipped work releases nothing
+        // come while the build stage is mid-graph.  The floors of the next
+        // message pass the records of a skipped work, so it releases nothing
         // of its own.
         if (hand.work->reset_point != owner.requested_reset()) {
             hand.work = ::fixy::with_mut(std::move(hand.work), [](BgBuildWork& cut) noexcept { cut.ops.clear(); });
@@ -1557,8 +1606,8 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         const MetaLogConsumerView meta_log = owner.meta_log_->owner_view();
         build.scratch.arena.with_epoch<TraceGraphPlan>(
             [&build_state, meta_log, alloc, &columns = std::as_const(gathered.columns),
-             &work = std::as_const(hand.work), &publish = hand.made, &is_refused,
-             &refused](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
+             &work = std::as_const(hand.work), &publish = hand.made, &is_refused, &refused,
+             region_rows](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
                 BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, std::move(graph_slot),
                                                columns.ops.view(), columns.tails.view().column(::fixy::index<0>()),
                                                work->numerics)
@@ -1567,7 +1616,8 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
                             publish = ::fixy::some(::fixy::mint_box<BgGraphPublish>(
                                 alloc, BgGraphPublish{.payload = std::move(trace.region),
                                                       .reset_point = work->reset_point,
-                                                      .forward = work->forward}));
+                                                      .forward = work->forward,
+                                                      .rows = region_rows}));
                         },
                         [&is_refused, &refused](BuildRefusal refusal) noexcept {
                             is_refused = true;
@@ -1577,12 +1627,12 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
 
         // A built work counts in works_built, and a refused work counts in
         // the counter of its kind of refusal (works_refused).  A refused work
-        // sends no region.  The floor of a later commit marker releases its
-        // records.
+        // sends no region.  The floors of the next message release its records.
         if (is_refused) {
             owner.count_refused_(refused);
         } else {
             (void)owner.works_built_.bump();
+            owner.region_rows_.take(stage, region_rows);
         }
         detail::bg_pipeline::push_some(ctx, sink, hand.made.take(), can_spin);
         return StageStep::Next;
@@ -1643,22 +1693,21 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
             == StageStep::Pack;
     };
 
-    // Gives the records below the floors of a marker back to the producer.  The records
-    // are dead when the marker comes, also while the region in front of it packs: the
-    // build stage copied the records of each work in front of the marker before it sent
-    // the marker on, and the channel is FIFO.  A region holds the copies and no record of
-    // the log.  A reset does not drop a marker, so its floors release records on each
-    // side of a reset.
-    const auto release_records = [&owner](BgGraphCommit const& marker) noexcept {
-        owner.release_meta_log(PublishStage{}, marker.meta_floor);
-        owner.release_tails(PublishStage{}, marker.tail_floor);
+    // Gives the records that the build stage copied back to the producer, at each turn of
+    // the loop.  So the regions that wait in the channel, and the one that packs, hold no
+    // room of the log (crucible/CopiedFloors.h).
+    const auto release_copied_records = [&owner]() noexcept {
+        owner.release_meta_log(PublishStage{}, owner.copied_floors_.records());
+        owner.release_tails(PublishStage{}, owner.copied_floors_.tails());
     };
     // Counts the ops of a marker, or of the markers that waited for a publish.  The count
     // comes after the publish of each region in front of them, because a flush returns at
     // it.  It comes after the release of their records too, so a caller that sees the
-    // count after a flush sees the tail.  The bump's release pairs with the foreground's
+    // count after a flush sees the tail: the build stage stored the floors of a marker
+    // before it sent the marker on.  The bump's release pairs with the foreground's
     // acquire load.
-    const auto count_ops = [&owner, &ctx](uint32_t ops) noexcept {
+    const auto count_ops = [&owner, &ctx, &release_copied_records](uint32_t ops) noexcept {
+        release_copied_records();
         (void)owner.total_processed.bump_by(PublishStage{}.prove_sole_writer<PublishStageTag>(), ops);
         // The count comes first, and then the notify wakes each flush that parks, only
         // when the count reaches the target of the flushes (BackgroundThread::flush).
@@ -1667,7 +1716,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         owner.provision_meta_log(PublishStage{});
     };
 
-    const auto publish_message = [&owner, &idle, &ctx, &keep_or_publish, &release_records,
+    const auto publish_message = [&owner, &idle, &ctx, &keep_or_publish,
                                   &count_ops](::fixy::Box<BgGraphPublish> item) noexcept {
         idle.reset();
 
@@ -1676,10 +1725,15 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         BgGraphPublish message = std::move(item).consume();
         const StreamPoint reset_point = message.reset_point;
         const IterationDetector::ForwardOwner forward = message.forward;
+        const uint32_t rows = message.rows;
 
         return std::move(message.payload)
             .match(
-                [&owner, &ctx, &keep_or_publish, reset_point, forward](BuiltRegion::Parts parts) noexcept {
+                [&owner, &ctx, &keep_or_publish, reset_point, forward, rows](BuiltRegion::Parts parts) noexcept {
+                    // The region is out of the channel, so its rows go back on each way
+                    // out of this body (RegionRowLimit).  The build stage can wait for them.
+                    owner.region_rows_.give_back(PublishStage{}, rows);
+                    owner.build_park_.notify();
                     // The producer requested a reset at a point after the ops of
                     // this region, so the region describes the shape that failed
                     // to replay.  Publishing it would hand that shape back to a
@@ -1700,8 +1754,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                     return keep_or_publish(RegionPacker::start(ctx.cap().alloc, std::move(parts)), reset_point,
                                            forward);
                 },
-                [&release_records, &count_ops](BgGraphCommit commit) noexcept {
-                    release_records(commit);
+                [&count_ops](BgGraphCommit commit) noexcept {
                     count_ops(commit.commit_count);
                     return StageStep::Next;
                 });
@@ -1738,10 +1791,10 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     StageStep step = StageStep::Next;
     while (step != StageStep::End) {
         owner.serve_owner_mailbox_(PublishStage{});
+        release_copied_records();
         if (step == StageStep::Pack) {
             // A region or the end of the input that comes now stays in the stash.
-            const bool goes_on =
-                detail::take_packing_turn(ctx, in, waiting, hand.stashed, pack_on, release_records, count_ops);
+            const bool goes_on = detail::take_packing_turn(ctx, in, waiting, hand.stashed, pack_on, count_ops);
             step = goes_on ? StageStep::Pack : StageStep::Next;
         } else {
             // The receive wakes the build stage when that stage waits for room.
@@ -1947,7 +2000,8 @@ void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
         using detect_process =
             cc::LoopProcess<loop::DetectName, cc::StageEdges<graph, 1>, cc::ReceivesOn<loop::WorkRoomChannel>>;
         using build_process =
-            cc::LoopProcess<loop::BuildName, cc::StageEdges<graph, 2>, cc::SendsOn<loop::WorkRoomChannel>>;
+            cc::LoopProcess<loop::BuildName, cc::StageEdges<graph, 2>, cc::SendsOn<loop::WorkRoomChannel>,
+                            cc::ReceivesOn<loop::RegionRoomChannel>>;
         using job_foreground =
             cc::LoopProcess<loop::ForegroundName, cc::SendsOn<loop::RingChannel>,
                             cc::SendsOn<loop::OwnerMailboxChannel>, cc::ReceivesOn<loop::JobDoneChannel>,
@@ -1956,19 +2010,22 @@ void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
             cc::LoopProcess<loop::ForegroundName, cc::SendsOn<loop::RingChannel>,
                             cc::ReceivesOn<loop::ProcessedCountChannel>>,
             drain_process, detect_process, build_process,
-            cc::LoopProcess<loop::PublishName, cc::StageEdges<graph, 3>, cc::SendsOn<loop::ProcessedCountChannel>>>;
-        using job_arm = cc::StageLoop<job_foreground, drain_process, detect_process, build_process,
-                                      cc::LoopProcess<loop::PublishName, cc::ReceivesOn<loop::OwnerMailboxChannel>,
-                                                      cc::SendsOn<loop::JobDoneChannel>, cc::StageEdges<graph, 3>,
-                                                      cc::SendsOn<loop::ProcessedCountChannel>>>;
+            cc::LoopProcess<loop::PublishName, cc::StageEdges<graph, 3>, cc::SendsOn<loop::RegionRoomChannel>,
+                            cc::SendsOn<loop::ProcessedCountChannel>>>;
+        using job_arm = cc::StageLoop<
+            job_foreground, drain_process, detect_process, build_process,
+            cc::LoopProcess<loop::PublishName, cc::ReceivesOn<loop::OwnerMailboxChannel>,
+                            cc::SendsOn<loop::JobDoneChannel>, cc::StageEdges<graph, 3>,
+                            cc::SendsOn<loop::RegionRoomChannel>, cc::SendsOn<loop::ProcessedCountChannel>>>;
         using late_job_arm = cc::StageLoop<
             job_foreground, drain_process, detect_process, build_process,
-            cc::LoopProcess<loop::PublishName, cc::StageEdges<graph, 3>, cc::SendsOn<loop::ProcessedCountChannel>,
-                            cc::ReceivesOn<loop::OwnerMailboxChannel>, cc::SendsOn<loop::JobDoneChannel>>>;
+            cc::LoopProcess<loop::PublishName, cc::StageEdges<graph, 3>, cc::SendsOn<loop::RegionRoomChannel>,
+                            cc::SendsOn<loop::ProcessedCountChannel>, cc::ReceivesOn<loop::OwnerMailboxChannel>,
+                            cc::SendsOn<loop::JobDoneChannel>>>;
         cc::ensure_arms_live<flush_arm, job_arm, late_job_arm>();
         // The channels of the flush arm are the ring, the count, the three
-        // channels between the stages and the room of the works, and each takes
-        // the capacity of its type.
+        // channels between the stages, and the room of the works and of the
+        // regions.  Each takes the capacity of its type.
         static_assert([] consteval noexcept {
             constexpr auto marked = cc::marked_system_of_loop<flush_arm>();
             return marked.channels[0].capacity == TraceRing::CAPACITY
@@ -1976,7 +2033,8 @@ void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
                 && marked.channels[2].capacity == Pipeline::TraceBatchChannel::channel_capacity
                 && marked.channels[3].capacity == Pipeline::BuildWorkChannel::channel_capacity
                 && marked.channels[4].capacity == loop::WorkRoomChannel::channel_capacity
-                && marked.channels[5].capacity == Pipeline::GraphPublishChannel::channel_capacity;
+                && marked.channels[5].capacity == Pipeline::GraphPublishChannel::channel_capacity
+                && marked.channels[6].capacity == loop::RegionRoomChannel::channel_capacity;
         }());
 
         // No stage pins to the CPU of the producer.  The stages spin only on

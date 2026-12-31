@@ -3,6 +3,7 @@
 #include <foundation/alloc/Layout.h>
 
 #include <foundation/Lifetime.h>
+#include <foundation/core/Compare.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -488,5 +489,20 @@ static_assert(block_bytes(bytes_of(0)).raw() == 0 && block_bytes(bytes_of(1)).ra
 static_assert(block_bytes(bytes_of(800)).raw() == 896 && block_bytes(bytes_of(4000)).raw() == 4096);
 static_assert(block_bytes(bytes_of(kLargestSlotBytes)).raw() == kLargestSlotBytes);
 static_assert(block_bytes(bytes_of(kLargestSlotBytes + 1)).raw() == kLargestSlotBytes + kMostPageBytes);
+
+// The smallest bytes of a class waste the most of its slot.  No class wastes more than the last
+// one, and a page wastes less.
+static_assert([] consteval {
+    std::size_t most = kMostPageBytes - 1;
+    std::size_t before = 0;
+    for (std::uint8_t value = 1; value <= kSizeClassCount; ++value) {
+        std::size_t const slot = slot_bytes(layout_check::class_at(value)).raw();
+        most = core::max(most, slot - (before + 1));
+        before = slot;
+    }
+    return most == kMostBlockWaste - 1;
+}());
+static_assert(shared_block_bytes(bytes_of(5000), core::ElementCount{std::size_t{2}}).raw()
+              == 5000 + 2 * kMostBlockWaste);
 
 }  // namespace foundation::alloc

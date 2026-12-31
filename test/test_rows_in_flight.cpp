@@ -22,7 +22,7 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 struct Taker final {};
 struct Giver final {};
-using Rows = crucible::RowsInFlight<Taker, Giver>;
+using Rows = crucible::RowsInFlight<Taker, Giver, crucible::WorkRowLimit>;
 
 constexpr std::uint64_t kLongest = crucible::IterationDetector::MAX_PERIOD;
 

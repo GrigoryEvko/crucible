@@ -64,6 +64,9 @@
 //                                  largest base page of the platform
 //   block_bytes(bytes)             the most bytes that a block of the heap
 //                                  takes for so many bytes
+//   shared_block_bytes(bytes, blocks)
+//                                  the most bytes that a count of blocks takes
+//                                  for so many bytes together
 //   slab_kind_of(size_class)       the kind of the slab of the class
 //   slab_slots(size_class)         the slots of one slab of the class
 //   large_run_units(size_class)    the units of 64 KiB of the run of a class
@@ -815,6 +818,18 @@ template <std::same_as<::foundation::core::ByteCount> Bytes>
     if (bytes.raw() == 0) return bytes;
     if (bytes.raw() > kLargestSlotBytes) return whole_pages(bytes);
     return slot_bytes(class_of_rounded_bytes(bytes).expect("bytes up to the largest slot have a size class"));
+}
+
+// The most bytes that a block of the heap takes past the bytes that it holds: the step
+// between the two largest classes.  Each other step and each page is smaller.
+inline constexpr std::size_t kMostBlockWaste = kLargestSlotBytes / 8;
+
+// The most bytes that a count of blocks takes when they hold bytes bytes together, and
+// nothing tells the bytes of each one.
+template <std::same_as<::foundation::core::ByteCount> Bytes>
+[[nodiscard]] constexpr Bytes shared_block_bytes(Bytes bytes, ::foundation::core::ElementCount blocks) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(bytes.raw() <= kMaxBlockBytes && blocks.raw() <= kMaxBlockBytes / kMostBlockWaste);
+    return Bytes{bytes.raw() + blocks.raw() * kMostBlockWaste};
 }
 
 [[nodiscard]] constexpr SlabKind slab_kind_of(SizeClass size_class) noexcept {

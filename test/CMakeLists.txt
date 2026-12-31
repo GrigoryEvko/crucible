@@ -426,6 +426,7 @@ crucible_test(test_background_thread_start_stop)
 crucible_test(test_background_thread_long_forward)
 # The gate of the region callback holds the build stage while the program records.
 crucible_test(test_background_thread_held_build)
+crucible_test(test_background_thread_waiting_regions)
 # The publish stage takes the commit markers between two steps of a packing, and it
 # commits them after the publish of the region in hand.
 crucible_test(test_commit_markers)
@@ -2674,6 +2675,11 @@ crucible_neg_compile_test(neg_build_state_with_the_detect_proof
 crucible_neg_compile_test(neg_built_region_buffer_assignment
   "crucible::BuiltRegion::parcel_. is private within this context"
   "neg_built_region_buffer_assignment\\.cpp:14:[0-9]+: error:")
+# The publish stage releases the records of a region that waits for it, so no
+# message to that stage names a place of the metadata log.
+crucible_neg_compile_test(neg_published_message_with_a_view_of_the_log
+  "static assertion failed"
+  "neg_published_message_with_a_view_of_the_log\\.cpp:20:[0-9]+: error:")
 # The publish takes a planned region with no test of its packing, so only the
 # last step of a packing makes one, and the figures stay beside their own slots.
 crucible_neg_compile_test(neg_planned_region_from_the_parts_of_a_build

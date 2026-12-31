@@ -175,6 +175,55 @@ void test_iterations_that_miss_the_same_ops_give_no_region() {
                                      });
 }
 
+// The forward of a model with kPeriod ops.
+constexpr crucible::IterationDetector::ModelNumber kCutModel{3};
+
+// Records one forward and gives its exit, as the front end does.  No pipeline runs at the entry.
+// Before a cut forward the ring gets full, so it refuses the first op of the forward.  Then the
+// pipeline starts, empties the ring, and takes the other ops.
+template <class Stopped>
+[[nodiscard]] Stopped run_a_forward(TraceRig& rig, BackgroundThread const& bt, Stopped stopped, bool is_cut,
+                                    uint64_t& lone_ops) noexcept {
+    const auto record_op = [&rig](uint64_t schema) noexcept {
+        TraceRing::Entry entry{};
+        entry.schema_hash = crucible::SchemaHash{schema};
+        return rig.append_entry(entry, MetaIndex::none());
+    };
+    // Each op before the forward has a key of its own, so it is part of no iteration.
+    while (is_cut && rig.has_room())
+        CRUCIBLE_TEST_ASSERT(kTest, record_op(kSchemaBase + (uint64_t{1} << 32) + lone_ops++));
+    bt.note_mark(crucible::IterationDetector::MarkKind::forward_entry, rig.ring_total_produced());
+    CRUCIBLE_TEST_ASSERT(kTest, record_op(kSchemaBase) == !is_cut);
+    auto running = std::move(stopped).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+    wait_for_pipeline(bt, rig);
+    for (uint64_t op = 1; op < kPeriod; ++op)
+        CRUCIBLE_TEST_ASSERT(kTest, record_op(kSchemaBase + op));
+    const uint32_t taken = is_cut ? kPeriod - 1 : kPeriod;
+    bt.note_exit({.length = taken, .model = kCutModel, .is_whole = !is_cut, .use = {}}, rig.ring_total_produced());
+    CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+    return std::move(running).stop();
+}
+
+// Two forwards that miss the same op record equal streams, and a region of them would miss that
+// op.  So they give no region.  Two whole forwards of the same model then give one.
+template <class Stopped>
+void check_cut_forwards(TraceRig& rig, BackgroundThread const& bt, Stopped stopped) noexcept {
+    uint64_t lone_ops = 0;
+    auto after_one = run_a_forward(rig, bt, std::move(stopped), true, lone_ops);
+    auto after_two = run_a_forward(rig, bt, std::move(after_one), true, lone_ops);
+    CRUCIBLE_TEST_ASSERT(kTest, bt.uncompiled_regions().total() == 0 && "a region misses the op that the ring refused");
+    auto after_three = run_a_forward(rig, bt, std::move(after_two), false, lone_ops);
+    static_cast<void>(run_a_forward(rig, bt, std::move(after_three), false, lone_ops));
+    CRUCIBLE_TEST_ASSERT(kTest, bt.uncompiled_regions().total() == 1 && "two whole forwards gave no region");
+}
+
+void test_forwards_that_a_full_ring_cut_give_no_region() {
+    TraceRig rig{};
+    crucible::with_background_thread(
+        ::foundation::effects::testing::test().alloc, rig.ring_side(), rig.log_side(), {},
+        [&rig](BackgroundThread const& bt, auto stopped) noexcept { check_cut_forwards(rig, bt, std::move(stopped)); });
+}
+
 // Records an op with a tail of one scalar.  Returns false when the tail ring refused it.
 [[nodiscard]] bool record_tailed(TraceRig& rig, uint64_t schema) {
     TraceRing::Entry entry{};
@@ -296,6 +345,7 @@ void test_refused_ops_give_no_wrong_region() {
 int main() {
     test_refused_ops_give_no_wrong_region();
     test_iterations_that_miss_the_same_ops_give_no_region();
+    test_forwards_that_a_full_ring_cut_give_no_region();
     test_gaps_inside_a_batch_give_no_region();
     test_an_ask_at_a_gap_frees_the_records();
     return 0;

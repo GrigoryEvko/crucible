@@ -192,4 +192,22 @@ struct HandWithABatchAhead final {
 static_assert(::foundation::alloc::count_slots_of<::fixy::Box<BgTraceBatch>, HandOfOneBatch>().raw() == 1);
 static_assert(::foundation::alloc::count_slots_of<::fixy::Box<BgTraceBatch>, HandWithABatchAhead>().raw() == 2);
 
+// The runs of a region have one element of each type of its parcel for a record or for an op, so a
+// run that a later change adds makes the two counts different.
+static_assert(BuiltRegion::RECORD_BYTES + BuiltRegion::MOST_OP_BYTES - (kScalarSlots - 1) * sizeof(int64_t)
+                  - (kScalarTailCapacity - 1) * sizeof(ScalarTailSlot)
+              == []<class Brand, class... Elements>(
+                     std::type_identity<::foundation::core::ArenaParcel<Brand, Elements...>>) consteval {
+                     return (sizeof(Elements) + ...);
+                 }(std::type_identity<BuiltRegion::Parcel>{}));
+// The regions that wait hold at most the records of one log of the default budget: 176 MiB of records, and
+// the other bytes of their rows, less than one and a half times that.
+static_assert(size_t{RegionRowLimit::kSharedRows} * sizeof(TensorMeta) == size_t{176} << 20);
+static_assert([] consteval {
+    size_t const bytes = BuiltRegion::most_arena_bytes(::fixy::ElementCount{size_t{RegionRowLimit::kSharedRows}},
+                                                       ::fixy::ElementCount{size_t{67}})
+                             .raw();
+    return bytes > size_t{176} << 20 && bytes < size_t{440} << 20;
+}());
+
 }  // namespace crucible
