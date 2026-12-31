@@ -10,7 +10,7 @@
 //   - A thread with no heap gives a slot and a span back.
 //   - A refusal of the host gives the address 0.
 //   - The heap tells its slots and its spans from the memory of another owner, also when a map of that owner starts where
-//     a span does.
+//     a span does and holds the words that stand in front of a block.
 //   - A second release of a span, an address inside of one and an address outside of the allocator end the process.
 
 #include <foundation/alloc/HeapState.h>
@@ -318,6 +318,10 @@ void heap_knows_its_own_addresses(TestRunnerCtx const& test) {
             .expect("the host maps 4 MiB");
     std::uint64_t const start = other.address_of(other.whole());
     CRUCIBLE_TEST_ASSERT(test, start % kUnitBytes == 0 && !holds(start + 64) && !holds(start));
+    // The words that src/foundation/alloc/AddressBlock.cpp writes in front of a block, in the memory of that owner.
+    RawHeap::write_first_word(test.cap(), alloc::AddressWord{start}, 4 * kMiB);
+    RawHeap::write_first_word(test.cap(), alloc::AddressWord{start + 8}, start ^ 0x6B9F3D1C57A2E84DU);
+    CRUCIBLE_TEST_ASSERT(test, !holds(start + 64));
     pass(test, "  heap_knows_its_own_addresses: PASSED\n");
 }
 

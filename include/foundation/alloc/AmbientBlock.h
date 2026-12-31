@@ -65,8 +65,8 @@
 //   The release by the address asks no count of the owner, so no wrong count can reach it.  An address inside of a slot
 //   reaches the bin of the class, and the flush of the bin ends the process.
 //   Foreign code can mix the blocks of two allocators, and holds_address tells them apart.  No other allocator gets an
-//   address of the window.  A span can lie where a map of the C library could lie, so its mark decides, and the mark
-//   holds the address of the span.
+//   address of the window.  A span can lie where a map of the C library could lie, so the unit table of the spans decides
+//   (foundation/alloc/Spans.h).  The mark tells a live block from one that went back, and it holds the address of the span.
 //
 // Refusals
 //   No take ends the process at a refusal, whatever part of the allocator

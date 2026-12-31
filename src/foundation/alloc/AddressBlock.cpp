@@ -32,16 +32,18 @@ struct SpanFront final {
     return span ^ kSalt;
 }
 void write_front(std::uint64_t span, SpanFront front) noexcept { *__builtin_bit_cast(SpanFront*, span) = front; }
-// The two words, before the mark tells if a span is live there.  AddressSanitizer poisons a free span, and its report
-// would end the process in place of the refusal of this file.  So it checks no read here.
+// The two words of a span of the source, before the mark tells if the span is live.  AddressSanitizer poisons a free
+// span, and its report would end the process in place of the refusal of this file.  So it checks no read here.
 [[nodiscard, gnu::no_sanitize_address]] SpanFront read_front(std::uint64_t span) noexcept {
     return *__builtin_bit_cast(SpanFront const*, span);
 }
 // The front of the span whose block starts at the address, or none when no such block starts there.  A span starts at a
-// whole count of 2 MiB.  So the two words lie in the page of the first byte of the block, which its owner can read.
+// whole count of 2 MiB, and the unit table names each span of the source.  So this reads no memory of another owner, who
+// can write it at that time.  The mark refuses a block that went back, because a free span keeps its record.
 [[nodiscard]] core::Option<SpanFront> front_of_block(std::uint64_t address) noexcept {
-    if (address % core::kHugePageBytes.raw() != kSpanFrontBytes) return core::none;
+    if (address % core::kHugePageBytes.raw() != kSpanFrontBytes || !alloc_root_.is_ready()) return core::none;
     std::uint64_t const span = address - kSpanFrontBytes;
+    if (process_span_source_().record_at(AddressWord{span}).is_none()) return core::none;
     SpanFront const front = read_front(span);
     if (front.mark != mark_of_span(span)) return core::none;
     return core::Option<SpanFront>::some(front);
