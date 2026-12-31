@@ -14,13 +14,18 @@
 // A slot goes into the last block that starts at its start or below, so it moves less than
 // one block of slots.  A full block becomes two halves.  A slot behind each slot of the
 // list opens a block of its own when the last block is full.  So each block but the last
-// one holds at least half of its rows, and count_most_blocks gives the bound of the memory
+// one holds at least half of its rows, and count_most_blocks gives the bound of the blocks
 // from that.
+//
+// Memory
+//   Most lists fill much less than the bound.  So the packs of the blocks stand in pieces of
+//   kPieceBlocks blocks, and a piece comes from the heap when its first block opens.
 
 #include "PlanLives.h"
 #include "PlanRows.h"
 
 #include <fixy/Core.h>
+#include <foundation/effects/Effect.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -40,6 +45,15 @@ inline constexpr uint32_t kBlockPacks = kBlockRows / plan_lives::kLaneCount;
 [[nodiscard]] constexpr uint32_t count_most_blocks(uint32_t count) noexcept {
     return count == 0 ? 0 : count / (kBlockRows / 2) + 1;
 }
+
+// The packs of kPieceBlocks blocks, one block after the other.  A piece with no pack is one that
+// the list did not open.
+using BlockPiece = ::fixy::HeapArray<RowPack>;
+
+inline constexpr uint32_t kPieceBlocks = 16;
+
+// The pieces of a list of at most this count of blocks.
+[[nodiscard]] constexpr uint32_t count_pieces(uint32_t blocks) noexcept { return ::fixy::div_ceil(blocks, kPieceBlocks); }
 
 // The head of a block: the ranges of its slots, the highest end of the blocks up to it, the
 // number of the block in the run of the packs, and the count of its slots.
@@ -64,17 +78,17 @@ struct BlockPoint {
     uint32_t pack = 0;
 };
 
-// A list over two writable runs of the caller.  The run of the packs holds kBlockPacks
-// packs for each block, and the run of the heads holds one head for each block, in the order
-// of the starts.  Each of the two has room for the blocks of count_most_blocks, and each
-// pack that no block took is free.
-template <class PackRun, class HeadRun>
+// A list over two writable runs of the caller.  The run of the heads holds one head for each
+// block of count_most_blocks, in the order of the starts, and the run of the pieces holds
+// the pieces of these blocks.  Each pack that no block took is free.
+template <class PieceRun, class HeadRun>
 class PlacedBlocks {
 public:
     // The first block_count heads of the run are the blocks of the list, as block_count() of an
-    // earlier object over the same two runs gave them, or zero for an empty list.
-    PlacedBlocks(PackRun packs, HeadRun heads, std::size_t block_count) noexcept
-        : packs_{std::move(packs)}, heads_{std::move(heads)}, block_count_{block_count} {}
+    // earlier object over the same two runs gave them, or zero for an empty list, whose pieces hold
+    // no pack.
+    PlacedBlocks(PieceRun pieces, HeadRun heads, std::size_t block_count) noexcept
+        : pieces_{std::move(pieces)}, heads_{std::move(heads)}, block_count_{block_count} {}
 
     [[nodiscard]] std::size_t block_count() const noexcept { return block_count_; }
 
@@ -90,39 +104,45 @@ public:
         // No block before the first one behind the offset holds a unit from the offset on.
         const std::size_t passed =
             ::fixy::find_lower_bound_by_key(heads, [](BlockHead const& head) noexcept { return head.reach; }, low + 1);
-        if (passed != 0) point = BlockPoint{.head = point.head + passed, .pack = 0};
+        // The place of the search and the pieces stay in the frame, so the loop reads no word of the
+        // list again behind a write of the point.
+        BlockPoint reached{.head = point.head + passed, .pack = passed == 0 ? point.pack : 0};
+        const ::fixy::View<BlockPiece const> pieces = pieces_.view();
         for (BlockHead const& head : heads.window(passed, heads.size() - passed).expect(kRoom)) {
             if (head.first_start >= low + span) break;
             if (head.highest_end > low && lives_overlap(head.lives, life)) {
-                const ::fixy::View<RowPack const> packs =
-                    packs_.view().window(first_pack_of_(head.block), kBlockPacks).expect(kRoom);
-                const plan_rows::SweepPoint swept =
-                    plan_rows::sweep_packs(packs, {.low = low, .pack = point.pack}, span, life);
+                const plan_rows::SweepPoint swept = plan_rows::sweep_packs(
+                    packs_of_(pieces, head.block), {.low = low, .pack = reached.pack}, span, life);
                 low = swept.low;
-                point.pack = swept.pack;
+                reached.pack = swept.pack;
                 // The free rows of a block end the block, and the next one can hold a slot behind them.
                 if (swept.next_start != plan_rows::kFree) break;
             }
-            point = BlockPoint{.head = point.head + 1, .pack = 0};
+            reached = BlockPoint{.head = reached.head + 1, .pack = 0};
         }
+        point = reached;
         return low;
     }
 
     // Puts the slot behind each slot with its start or a lower one.  Complexity:
     // O(kBlockPacks) moves of a pack, and O(the blocks) moves of a head for a new block.
-    void insert(PlacedSlot const& slot) noexcept {
-        if (block_count_ == 0) open_block_(0, slot.start);
+    void insert(::foundation::effects::Alloc alloc, PlacedSlot const& slot) noexcept {
+        if (block_count_ == 0) open_block_(alloc, 0, slot.start);
         // The last block that starts at the start or below, or the first block.
         const std::size_t after = ::fixy::find_lower_bound_by_key(
             heads_.view().window(0, block_count_).expect(kRoom),
             [](BlockHead const& head) noexcept { return head.first_start; }, slot.start + 1);
         const std::size_t found = after == 0 ? 0 : after - 1;
         const std::size_t position =
-            heads_.get(found).expect(kRoom)->count == kBlockRows ? make_room_(found, slot) : found;
+            heads_.get(found).expect(kRoom)->count == kBlockRows ? make_room_(alloc, found, slot) : found;
 
         {
             auto head = heads_.get_mut(position).expect(kRoom);
-            plan_rows::insert_row(packs_, first_pack_of_(head->block), head->count, slot);
+            auto piece = pieces_.get_mut(head->block / kPieceBlocks).expect(kRoom);
+            *piece = ::fixy::with_mut(
+                std::move(*piece), [first = first_pack_of_(head->block), count = head->count, &slot](auto packs) noexcept {
+                    plan_rows::insert_row(packs, first, count, slot);
+                });
             ++head->count;
             head->first_start = ::fixy::min(head->first_start, slot.start);
             head->cover(slot);
@@ -138,17 +158,43 @@ public:
 private:
     static constexpr ::fixy::Fmt<> kRoom{"count_most_blocks bounds the blocks of a list"};
 
+    // The first pack of a block in its piece.
     [[nodiscard]] static constexpr std::size_t first_pack_of_(uint32_t block) noexcept {
-        return std::size_t{block} * kBlockPacks;
+        return std::size_t{block % kPieceBlocks} * kBlockPacks;
     }
 
-    // Opens an empty block at the position of a head, and moves the heads from there on.
-    void open_block_(std::size_t position, uint32_t first_start) noexcept {
-        const uint32_t reach = position == 0 ? 0 : heads_.get(position - 1).expect(kRoom)->reach;
-        ::fixy::copy_within(heads_, ::fixy::CopySource{::fixy::ElementCount{position}},
-                            ::fixy::ElementCount{block_count_ - position},
-                            ::fixy::CopyTarget{::fixy::ElementCount{position + 1}})
+    // The packs of an open block.
+    [[nodiscard]] CRUCIBLE_INLINE static ::fixy::View<RowPack const> packs_of_(::fixy::View<BlockPiece const> pieces,
+                                                                               uint32_t block) noexcept {
+        return pieces.get(block / kPieceBlocks)
+            .expect(kRoom)
+            ->view()
+            .window(first_pack_of_(block), kBlockPacks)
             .expect(kRoom);
+    }
+    [[nodiscard]] CRUCIBLE_INLINE ::fixy::View<RowPack const> packs_of_(uint32_t block) const noexcept {
+        return packs_of_(pieces_.view(), block);
+    }
+
+    void set_pack_(uint32_t block, uint32_t pack, RowPack const& value) noexcept {
+        auto piece = pieces_.get_mut(block / kPieceBlocks).expect(kRoom);
+        piece->set(first_pack_of_(block) + pack, value);
+    }
+
+    // Opens an empty block at the position of a head, and moves the heads from there on.  The first
+    // block of a piece takes the memory of the piece.
+    void open_block_(::foundation::effects::Alloc alloc, std::size_t position, uint32_t first_start) noexcept {
+        if (block_count_ % kPieceBlocks == 0) {
+            const std::size_t blocks = ::fixy::min(std::size_t{kPieceBlocks}, heads_.size() - block_count_);
+            auto piece = pieces_.get_mut(block_count_ / kPieceBlocks).expect(kRoom);
+            *piece = ::fixy::mint_heap_array(
+                alloc, ::fixy::HeapCount<RowPack>::expect_fits(blocks * kBlockPacks, kRoom), RowPack{});
+        }
+        const uint32_t reach = position == 0 ? 0 : heads_.get(position - 1).expect(kRoom)->reach;
+        const auto moved_heads = ::fixy::copy_within(heads_, ::fixy::CopySource{::fixy::ElementCount{position}},
+                                                     ::fixy::ElementCount{block_count_ - position},
+                                                     ::fixy::CopyTarget{::fixy::ElementCount{position + 1}});
+        CRUCIBLE_FATAL_INVARIANT(moved_heads.is_ok());
         auto head = heads_.get_mut(position).expect(kRoom);
         *head = BlockHead{.first_start = first_start,
                           .reach = reach,
@@ -158,26 +204,24 @@ private:
 
     // Gives the position of a block with room for the slot, beside the full block at the
     // position.
-    [[nodiscard]] std::size_t make_room_(std::size_t position, PlacedSlot const& slot) noexcept {
+    [[nodiscard]] std::size_t make_room_(::foundation::effects::Alloc alloc, std::size_t position,
+                                         PlacedSlot const& slot) noexcept {
         const uint32_t block = heads_.get(position).expect(kRoom)->block;
-        const uint32_t last_start = packs_.get(first_pack_of_(block) + kBlockPacks - 1)
+        const uint32_t last_start = packs_of_(block)
+                                        .get(kBlockPacks - 1)
                                         .expect(kRoom)
                                         ->starts.at(::fixy::index<plan_lives::kLaneCount - 1>());
         if (position + 1 == block_count_ && slot.start >= last_start) {
-            open_block_(block_count_, slot.start);
+            open_block_(alloc, block_count_, slot.start);
             return position + 1;
         }
         constexpr uint32_t kHalf = kBlockPacks / 2;
-        const auto upper = packs_.get(first_pack_of_(block) + kHalf).expect(kRoom);
-        const uint32_t upper_start = upper->starts.at(::fixy::index<0>());
-        open_block_(position + 1, upper_start);
+        const uint32_t upper_start = packs_of_(block).get(kHalf).expect(kRoom)->starts.at(::fixy::index<0>());
+        open_block_(alloc, position + 1, upper_start);
         const uint32_t opened = heads_.get(position + 1).expect(kRoom)->block;
         for (uint32_t pack = 0; pack < kHalf; ++pack) {
-            auto source = packs_.get_mut(first_pack_of_(block) + kHalf + pack).expect(kRoom);
-            const RowPack moved = *source;
-            *source = RowPack{};
-            auto target = packs_.get_mut(first_pack_of_(opened) + pack).expect(kRoom);
-            *target = moved;
+            set_pack_(opened, pack, *packs_of_(block).get(kHalf + pack).expect(kRoom));
+            set_pack_(block, kHalf + pack, RowPack{});
         }
         settle_(position);
         settle_(position + 1);
@@ -190,7 +234,7 @@ private:
         const uint32_t reach_before = position == 0 ? 0 : heads_.get(position - 1).expect(kRoom)->reach;
         auto held = heads_.get_mut(position).expect(kRoom);
         BlockHead head{.first_start = held->first_start, .block = held->block, .count = kBlockRows / 2};
-        for (RowPack const& pack : packs_.view().window(first_pack_of_(head.block), kBlockPacks / 2).expect(kRoom)) {
+        for (RowPack const& pack : packs_of_(head.block).window(0, kBlockPacks / 2).expect(kRoom)) {
             for (const auto row : pack.starts.indices()) {
                 head.cover(PlacedSlot{.start = pack.starts.at(row),
                                       .end = pack.ends.at(row),
@@ -201,7 +245,7 @@ private:
         *held = head;
     }
 
-    PackRun packs_;
+    PieceRun pieces_;
     HeadRun heads_;
     std::size_t block_count_ = 0;
 };

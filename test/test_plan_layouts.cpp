@@ -35,13 +35,15 @@ using crucible::SlotId;
 using crucible::SlotPacking;
 using crucible::TensorSlot;
 using crucible::plan_blocks::BlockHead;
+using crucible::plan_blocks::BlockPiece;
 using crucible::plan_blocks::BlockPoint;
 using crucible::plan_blocks::count_most_blocks;
+using crucible::plan_blocks::count_pieces;
 using crucible::plan_blocks::kBlockPacks;
+using crucible::plan_blocks::kPieceBlocks;
 using crucible::plan_blocks::PlacedBlocks;
 using crucible::plan_lives::OpLife;
 using crucible::plan_rows::PlacedSlot;
-using crucible::plan_rows::RowPack;
 using ::crucible::test::PhiloxStream;
 
 using Slots = ::fixy::HeapArray<TensorSlot>;
@@ -237,13 +239,15 @@ void test_one_list_beside_a_plain_walk() {
         const uint32_t largest = set % 3 == 0 ? 3 : set % 3 == 1 ? 40 : 2000;
         const uint32_t ops = set % 2 == 0 ? 20 : 400;
         const uint32_t blocks = count_most_blocks(count);
-        auto packs =
-            ::fixy::mint_heap_array(kAlloc, ::fixy::HeapCount<RowPack>::of_width(blocks * kBlockPacks), RowPack{});
+        auto pieces = ::fixy::mint_heap_array_with<BlockPiece>(
+            kAlloc, ::fixy::HeapCount<BlockPiece>::of_width(count_pieces(blocks)),
+            [](auto /*position*/) noexcept { return BlockPiece{}; });
         auto heads = ::fixy::mint_heap_array(kAlloc, ::fixy::HeapCount<BlockHead>::of_width(blocks), BlockHead{});
         auto placed = ::fixy::mint_heap_array(kAlloc, ::fixy::HeapCount<PlacedSlot>::of_width(count), PlacedSlot{});
-        packs = ::fixy::with_mut(std::move(packs), [&](auto pack_run) noexcept {
+        std::size_t used = 0;
+        pieces = ::fixy::with_mut(std::move(pieces), [&](auto piece_run) noexcept {
             heads = ::fixy::with_mut(std::move(heads), [&](auto head_run) noexcept {
-                PlacedBlocks list{std::move(pack_run), std::move(head_run), 0};
+                PlacedBlocks list{std::move(piece_run), std::move(head_run), 0};
                 uint32_t highest = 0;
                 for (uint32_t slot = 0; slot < count; ++slot) {
                     const Life drawn = clamp_life(stream.next_word() % ops, stream.next_word() % 30, ops);
@@ -266,13 +270,23 @@ void test_one_list_beside_a_plain_walk() {
                     // that starts behind it.
                     if (set % 4 >= 2) start = stream.next_word() % (highest + 1);
                     const PlacedSlot next{.start = start, .end = start + span, .life = life};
-                    list.insert(next);
+                    list.insert(kAlloc, next);
                     placed.set(slot, next);
                     highest = ::fixy::max(highest, next.end);
                 }
-                CRUCIBLE_TEST_ASSERT(kTest, list.block_count() <= blocks);
+                used = list.block_count();
             });
         });
+        CRUCIBLE_TEST_ASSERT(kTest, used <= blocks);
+        // The list holds the pieces of its blocks and no more.
+        std::size_t opened = 0;
+        std::size_t packs = 0;
+        for (BlockPiece const& piece : pieces) {
+            opened += piece.size() == 0 ? 0U : 1U;
+            packs += piece.size();
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, opened == ::fixy::div_ceil(used, std::size_t{kPieceBlocks}));
+        CRUCIBLE_TEST_ASSERT(kTest, packs <= std::size_t{blocks} * kBlockPacks);
     }
     ::fixy::check::pass(kTest, "  test_one_list_beside_a_plain_walk: PASSED\n");
 }

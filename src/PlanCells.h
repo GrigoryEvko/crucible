@@ -56,8 +56,9 @@
 //
 // Memory
 //   The round counts its slots before it places them.  So each cell has the packs of its
-//   slots and no more, and a round in cells with no far slot has no list.  A round that begins
-//   again gives the memory of its cells back first, so it never holds the two layouts at one time.
+//   slots and no more, and a round in cells with no far slot has no list.  A list takes the memory
+//   of its blocks piece by piece, when they open.  A round that begins again gives the memory of its
+//   cells back first, so it never holds the two layouts at one time.
 
 #include "PlanBlocks.h"
 #include "PlanLives.h"
@@ -74,6 +75,7 @@
 namespace crucible::plan_cells {
 
 using plan_blocks::BlockHead;
+using plan_blocks::BlockPiece;
 using plan_blocks::BlockPoint;
 using plan_blocks::PlacedBlocks;
 using plan_lives::OpLife;
@@ -233,10 +235,10 @@ struct RoundCounts {
 };
 
 // The slots of the round in a frame: the doors of the packing.
-template <class PackRun, class HeadRun, class CellRun>
+template <class PackRun, class PieceRun, class HeadRun, class CellRun>
 class RoundSearch {
 public:
-    using Blocks = PlacedBlocks<PackRun, HeadRun>;
+    using Blocks = PlacedBlocks<PieceRun, HeadRun>;
 
     RoundSearch(PackRun cell_packs, CellRun cells, Blocks far, Blocks near, RoundCounts const& counts) noexcept
         : cell_packs_{std::move(cell_packs)},
@@ -250,18 +252,19 @@ public:
     [[nodiscard]] RoundCounts const& counts() const noexcept { return counts_; }
 
     // Takes a slot over that has its offset.  Only a round with one list takes one.
-    [[gnu::noinline]] void adopt(PlacedSlot const& slot) noexcept {
+    [[gnu::noinline]] void adopt(::foundation::effects::Alloc alloc, PlacedSlot const& slot) noexcept {
         CRUCIBLE_PRE(counts_.is_one_list);
-        far_.insert(slot);
+        far_.insert(alloc, slot);
         --counts_.far_left;
     }
 
     // Puts a slot of the round at the lowest offset from low on at which span units are free
-    // over its life, and gives that offset.
-    [[nodiscard]] uint32_t place(uint32_t low, uint32_t span, OpLife life) noexcept {
+    // over its life, and gives that offset.  A list can take memory for the slot.
+    [[nodiscard]] uint32_t place(::foundation::effects::Alloc alloc, uint32_t low, uint32_t span,
+                                 OpLife life) noexcept {
         return counts_.level_of(life).match(
-            [this, low, span, life](Level level) noexcept { return place_near_(level, low, span, life); },
-            [this, low, span, life]() noexcept { return place_far_(low, span, life); });
+            [this, alloc, low, span, life](Level level) noexcept { return place_near_(alloc, level, low, span, life); },
+            [this, alloc, low, span, life]() noexcept { return place_far_(alloc, low, span, life); });
     }
 
 private:
@@ -274,7 +277,8 @@ private:
         uint32_t pack = 0;
     };
 
-    [[nodiscard]] uint32_t place_near_(Level level, uint32_t low, uint32_t span, OpLife life) noexcept {
+    [[nodiscard]] uint32_t place_near_(::foundation::effects::Alloc alloc, Level level, uint32_t low, uint32_t span,
+                                       OpLife life) noexcept {
         const uint32_t start = find_near_room_(low, span, life);
         const PlacedSlot slot{.start = start, .end = start + span, .life = life};
         auto cell = cells_.get_mut(counts_.places.place_of(level, life.birth)).expect(kOpInCell);
@@ -282,13 +286,14 @@ private:
         ++cell->count;
         cell->highest_end = ::fixy::max(cell->highest_end, slot.end);
         ++counts_.placed;
-        if (counts_.far_left != 0) near_.insert(slot);
+        if (counts_.far_left != 0) near_.insert(alloc, slot);
         return start;
     }
 
-    [[nodiscard]] uint32_t place_far_(uint32_t low, uint32_t span, OpLife life) noexcept {
+    [[nodiscard]] uint32_t place_far_(::foundation::effects::Alloc alloc, uint32_t low, uint32_t span,
+                                      OpLife life) noexcept {
         const uint32_t start = find_far_room_(low, span, life);
-        far_.insert(PlacedSlot{.start = start, .end = start + span, .life = life});
+        far_.insert(alloc, PlacedSlot{.start = start, .end = start + span, .life = life});
         --counts_.far_left;
         return start;
     }
@@ -386,42 +391,45 @@ public:
     void with_search(Body const& body) noexcept {
         static constexpr ::fixy::Fmt<> kParts{"begin_round took the memory of each part"};
         packs_ = ::fixy::with_mut(std::move(packs_), [this, &body](auto pack_run) noexcept {
-            heads_ = ::fixy::with_mut(std::move(heads_), [this, &body, &pack_run](auto head_run) noexcept {
-                cells_ = ::fixy::with_mut(std::move(cells_), [this, &body, &pack_run,
-                                                              &head_run](auto cell_run) noexcept {
-                    auto [cell_packs, list_packs] = ::fixy::split_at(std::move(pack_run), cell_packs_).expect(kParts);
-                    auto [far_packs, near_packs] =
-                        ::fixy::split_at(std::move(list_packs), far_capacity_ * plan_blocks::kBlockPacks)
-                            .expect(kParts);
-                    auto [far_heads, near_heads] = ::fixy::split_at(std::move(head_run), far_capacity_).expect(kParts);
-                    PlacedBlocks far{std::move(far_packs), std::move(far_heads), far_blocks_};
-                    PlacedBlocks near{std::move(near_packs), std::move(near_heads), near_blocks_};
-                    RoundSearch search{std::move(cell_packs), std::move(cell_run), std::move(far), std::move(near),
-                                       counts_};
-                    body(search);
-                    far_blocks_ = search.far_blocks();
-                    near_blocks_ = search.near_blocks();
-                    counts_ = search.counts();
+            pieces_ = ::fixy::with_mut(std::move(pieces_), [this, &body, &pack_run](auto piece_run) noexcept {
+                heads_ = ::fixy::with_mut(std::move(heads_), [this, &body, &pack_run,
+                                                              &piece_run](auto head_run) noexcept {
+                    cells_ = ::fixy::with_mut(std::move(cells_), [this, &body, &pack_run, &piece_run,
+                                                                  &head_run](auto cell_run) noexcept {
+                        auto [far_pieces, near_pieces] =
+                            ::fixy::split_at(std::move(piece_run), plan_blocks::count_pieces(far_capacity_))
+                                .expect(kParts);
+                        auto [far_heads, near_heads] =
+                            ::fixy::split_at(std::move(head_run), far_capacity_).expect(kParts);
+                        PlacedBlocks far{std::move(far_pieces), std::move(far_heads), far_blocks_};
+                        PlacedBlocks near{std::move(near_pieces), std::move(near_heads), near_blocks_};
+                        RoundSearch search{std::move(pack_run), std::move(cell_run), std::move(far), std::move(near),
+                                           counts_};
+                        body(search);
+                        far_blocks_ = search.far_blocks();
+                        near_blocks_ = search.near_blocks();
+                        counts_ = search.counts();
+                    });
                 });
             });
         });
     }
 
 private:
-    // Takes the packs of the cells, a list for the far slots, and near_capacity blocks for the slots
-    // of the cells.
-    void take_memory_(::foundation::effects::Alloc alloc, std::size_t near_capacity) noexcept;
+    // Takes cell_packs packs for the cells, a list for the far slots, and a list of near_capacity blocks
+    // for the slots of the cells.  A list takes the memory of its blocks when they open.
+    void take_memory_(::foundation::effects::Alloc alloc, uint32_t cell_packs, uint32_t near_capacity) noexcept;
 
     RoundCounts counts_;
-    // The frame of with_search takes each of the three arrays and gives it back.
+    // The frame of with_search takes each of the four arrays and gives it back.
     ::fixy::HeapArray<Cell, ::fixy::HandedOn> cells_;
-    // The packs of the cells, then the ones of the list of the far slots, then the ones of
-    // the list of the slots of the cells.
+    // The packs of the cells.
     ::fixy::HeapArray<RowPack, ::fixy::HandedOn> packs_{};
+    // The pieces of the list of the far slots, and then the ones of the list of the slots of the cells.
+    ::fixy::HeapArray<BlockPiece, ::fixy::HandedOn> pieces_{};
     // The heads of the two lists, in the same order.
     ::fixy::HeapArray<BlockHead, ::fixy::HandedOn> heads_{};
-    std::size_t cell_packs_ = 0;
-    std::size_t far_capacity_ = 0;
+    uint32_t far_capacity_ = 0;
     std::size_t far_blocks_ = 0;
     std::size_t near_blocks_ = 0;
 };

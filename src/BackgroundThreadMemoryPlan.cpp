@@ -166,12 +166,13 @@ void sort_for_search(::foundation::effects::Alloc a, SlotIds& ids, ::fixy::View<
 // largest pool.  The search starts at the highest top over the life, and the slot raises
 // each top that it stands on.  Complexity: the complexity of RoundSearch::place.
 template <class Tops, class Search>
-[[nodiscard]] ::fixy::Option<uint32_t> place_slot(TensorSlot& slot, Tops& tops, Search& search) noexcept {
+[[nodiscard]] ::fixy::Option<uint32_t> place_slot(::foundation::effects::Alloc a, TensorSlot& slot, Tops& tops,
+                                                  Search& search) noexcept {
     const OpLife life = life_of(slot);
     if (span_of(slot) > PoolAllocator::kMaxPoolBytes) [[unlikely]]
         return ::fixy::none;
     const uint32_t span = units_of(span_of(slot));
-    const uint32_t start = search.place(tops.highest_over(life), span, life);
+    const uint32_t start = search.place(a, tops.highest_over(life), span, life);
     const uint32_t end = start + span;
     if (end > plan_lives::kMaxPoolUnits) [[unlikely]]
         return ::fixy::none;
@@ -225,7 +226,7 @@ void SlotPacking::begin_round_(::foundation::effects::Alloc a, ::fixy::View<Tens
             begin_round_(a, slots);
             return ::fixy::none;
         case Part::search:
-            return search_(slots, pace);
+            return search_(a, slots, pace);
         case Part::raise:
             raise_round_(slots, pace);
             return ::fixy::none;
@@ -239,23 +240,23 @@ void SlotPacking::begin_round_(::foundation::effects::Alloc a, ::fixy::View<Tens
     }
 }
 
-::fixy::Option<SlotPacking::End> SlotPacking::search_(::fixy::View<TensorSlot> slots,
+::fixy::Option<SlotPacking::End> SlotPacking::search_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots,
                                                       PackingPace const& pace) noexcept {
     const std::size_t round_end = round_end_();
     const ::fixy::View<uint32_t const> order = ids_.view();
     bool is_in_pool = true;
     bool has_many_sweeps = false;
-    tops_.with_writer([&rows = rows_, &next = next_, &pool_end = pool_end_, &is_in_pool, &has_many_sweeps, slots, order,
-                       round_end, known_end = known_end_, &pace](auto& tops) noexcept {
+    tops_.with_writer([a, &rows = rows_, &next = next_, &pool_end = pool_end_, &is_in_pool, &has_many_sweeps, slots,
+                       order, round_end, known_end = known_end_, &pace](auto& tops) noexcept {
         rows.with_search([&](auto& search) noexcept {
             for (std::size_t placed_here = 1; next < round_end; ++placed_here) {
                 const uint32_t id = *order.get(next).expect("the round ends in the ids");
                 TensorSlot& slot = *slots.get(id).expect("each id is a position of the slots");
                 if (next < known_end) {
-                    search.adopt(placed_slot_of(slot));
+                    search.adopt(a, placed_slot_of(slot));
                     ++next;
                 } else {
-                    place_slot(slot, tops, search)
+                    place_slot(a, slot, tops, search)
                         .match(
                             [&pool_end, &next](uint32_t end) noexcept {
                                 pool_end = ::fixy::max(pool_end, end);

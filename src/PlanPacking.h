@@ -106,7 +106,8 @@ private:
                          plan_cells::RoundRows&& rows) noexcept;
 
     void begin_round_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot const> slots) noexcept;
-    [[nodiscard]] ::fixy::Option<End> search_(::fixy::View<TensorSlot> slots, PackingPace const& pace) noexcept;
+    [[nodiscard]] ::fixy::Option<End> search_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots,
+                                              PackingPace const& pace) noexcept;
     void raise_round_(::fixy::View<TensorSlot const> slots, PackingPace const& pace) noexcept;
     void sort_for_proof_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot const> slots) noexcept;
     [[nodiscard]] ::fixy::Option<End> prove_(::fixy::View<TensorSlot const> slots, PackingPace const& pace) noexcept;

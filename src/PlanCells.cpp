@@ -102,10 +102,9 @@ void RoundRows::begin_round(::foundation::effects::Alloc alloc, ::fixy::View<Ten
         begin_list(alloc, slot_count);
         return;
     }
-    cell_packs_ = cell_packs;
     counts_.slots = slot_count;
     counts_.far_left = ::fixy::strict_sub(slot_count, near_slots);
-    take_memory_(alloc, counts_.far_left == 0 ? 0 : plan_blocks::count_most_blocks(near_slots));
+    take_memory_(alloc, cell_packs, counts_.far_left == 0 ? 0 : plan_blocks::count_most_blocks(near_slots));
 }
 
 void RoundRows::begin_list(::foundation::effects::Alloc alloc, uint32_t slot_count) noexcept {
@@ -113,21 +112,22 @@ void RoundRows::begin_list(::foundation::effects::Alloc alloc, uint32_t slot_cou
     counts_.is_one_list = true;
     counts_.slots = slot_count;
     counts_.far_left = slot_count;
-    take_memory_(alloc, 0);
+    take_memory_(alloc, 0, 0);
 }
 
-void RoundRows::take_memory_(::foundation::effects::Alloc alloc, std::size_t near_capacity) noexcept {
+void RoundRows::take_memory_(::foundation::effects::Alloc alloc, uint32_t cell_packs, uint32_t near_capacity) noexcept {
     far_capacity_ = plan_blocks::count_most_blocks(counts_.far_left);
-    const std::size_t blocks = far_capacity_ + near_capacity;
-    static constexpr ::fixy::Fmt<> kFits{"a round has less than 2^32 slots"};
-    packs_ = ::fixy::mint_heap_array(
-        alloc, ::fixy::HeapCount<RowPack>::expect_fits(cell_packs_ + blocks * plan_blocks::kBlockPacks, kFits),
-        RowPack{});
-    heads_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<BlockHead>::expect_fits(blocks, kFits), BlockHead{});
+    const uint32_t pieces = plan_blocks::count_pieces(far_capacity_) + plan_blocks::count_pieces(near_capacity);
+    packs_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<RowPack>::of_width(cell_packs), RowPack{});
+    pieces_ = ::fixy::mint_heap_array_with<BlockPiece>(alloc, ::fixy::HeapCount<BlockPiece>::of_width(pieces),
+                                                       [](auto /*position*/) noexcept { return BlockPiece{}; });
+    heads_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<BlockHead>::of_width(far_capacity_ + near_capacity),
+                                     BlockHead{});
 }
 
 void RoundRows::end_round() noexcept {
     packs_ = ::fixy::HeapArray<RowPack>{};
+    pieces_ = ::fixy::HeapArray<BlockPiece>{};
     heads_ = ::fixy::HeapArray<BlockHead>{};
     counts_.has_slots = ::fixy::FixedArray<bool, kLevels>{};
     counts_.is_one_list = false;
@@ -135,7 +135,6 @@ void RoundRows::end_round() noexcept {
     counts_.slots = 0;
     counts_.placed = 0;
     counts_.sweeps = 0;
-    cell_packs_ = 0;
     far_capacity_ = 0;
     far_blocks_ = 0;
     near_blocks_ = 0;
