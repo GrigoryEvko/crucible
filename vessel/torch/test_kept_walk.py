@@ -13,8 +13,9 @@ walk few steps for one call, so a small model has the tries of a large one.
                 object: a later change of the new one shows in the next call
     lost        a program that writes the state after each call loses each walk, and it gets a
                 plan as soon as it stops
-    unanswered  a program whose writes end each plan of a walk in parts before its first answer
-                gets each walk in one call, so its plans answer some calls again
+    later       only the first plan of a model comes of a walk in parts: a program that writes
+                the state or changes the size of its input each few calls gets each later plan
+                in one call
     imports     an import between two tries ends the walk only when the forward reads the name
     refused    the calls that walk a part of the state take no call from the try of a refused
                 input, so a long walk brings the plan in one try
@@ -256,29 +257,33 @@ def judge_lost() -> list[str]:
     return problems
 
 
-def judge_unanswered() -> list[str]:
-    """Write the state of a model after so many calls that a plan of a walk in parts ends before its first answer, and look
-    that some calls replay."""
-    (model, _, put), source, problems = make_held("attribute"), torch.randn(4, WIDTH), []
-    with walk_in_parts(), CrucibleNative() as ctx, torch.no_grad():
-        ctx.enable_region_replay(model)
-        kept, rows = ctx._live_forwards()[0].kept_walk, []
-        for _ in range(8):
-            plans, before = ctx.prepare_outcomes[ReplayOutcome.DONE], ctx.replay_outcomes[ReplayOutcome.DONE]
-            calls = 0
-            while ctx.prepare_outcomes[ReplayOutcome.DONE] == plans and calls < MOST_CALLS:
-                model(source)
-                wait_for_regions(ctx, 1) if calls == 1 and not rows else ctx.flush()
-                calls += 1
-            # The plan takes three follows first, and a walk of one call leaves the time for some answers.
-            for _ in range(max(6 - calls, 0)):
-                model(source)
-                ctx.flush()
-            rows.append((calls, ctx.replay_outcomes[ReplayOutcome.DONE] - before, kept.most is None))
-            put(Config(2.0))
-    if not any(replays for _, replays, _ in rows[-4:]) or not rows[-1][2] or rows[0][2]:
-        problems.append(f"the periods take {rows}, each with the calls up to the plan, the replays after it, and whether the "
-                        f"session keeps no walk")
+def judge_later() -> list[str]:
+    """Write the state of a model after each few calls, or give it inputs of two sizes in rows, and count the calls that each
+    plan after the first one takes."""
+    problems = []
+    for way in ("a write", "another size"):
+        (model, _, put), sources, rows = make_held("attribute"), [torch.randn(rows, WIDTH) for rows in (3, 4)], []
+        with walk_in_parts(), CrucibleNative() as ctx, torch.no_grad():
+            ctx.enable_region_replay(model)
+            for period in range(12):
+                source = sources[period % 2 if way == "another size" else 0]
+                plans, before = ctx.prepare_outcomes[ReplayOutcome.DONE], ctx.replay_outcomes[ReplayOutcome.DONE]
+                calls = 0
+                while ctx.prepare_outcomes[ReplayOutcome.DONE] == plans and calls < MOST_CALLS:
+                    model(source)
+                    wait_for_regions(ctx, 1) if calls == 1 and not rows else ctx.flush()
+                    calls += 1
+                # A new plan compares its first two calls with the forward, so four of these calls replay.
+                for _ in range(6):
+                    model(source)
+                    ctx.flush()
+                rows.append((calls, ctx.replay_outcomes[ReplayOutcome.DONE] - before))
+                if way == "a write":
+                    put(Config(2.0))
+        # A region of another size takes two calls more for its first plan.
+        late = [row for row in rows[1:] if row[0] > (1 if way == "a write" else 4) or row[1] != 4]
+        if rows[0][0] < 5 or late or (way == "another size" and any(calls > 2 for calls, _ in rows[2:])):
+            problems.append(f"{way}: the periods take {rows}, each with the calls up to the plan and the replays after it")
     return problems
 
 
@@ -308,7 +313,7 @@ def judge_imports() -> list[str]:
                 if ctx.prepare_outcomes[ReplayOutcome.DONE] > 0:
                     break
                 load(name)
-            is_lost, plans = ctx._live_forwards()[0].kept_walk.most is None, ctx.prepare_outcomes[ReplayOutcome.DONE]
+            is_lost, plans = ctx._live_forwards()[0].kept_walk._lost > 0, ctx.prepare_outcomes[ReplayOutcome.DONE]
         del sys.modules[name]
         sys.modules.pop(read_name, None)
         if is_lost is not loses or plans != 1:
@@ -524,7 +529,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "same": judge_same,
     "writes": judge_writes,
     "lost": judge_lost,
-    "unanswered": judge_unanswered,
+    "later": judge_later,
     "imports": judge_imports,
     "refused": judge_refused,
     "steps": judge_steps,

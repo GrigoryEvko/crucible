@@ -872,8 +872,8 @@ CALLS_BETWEEN_VERIFIES = 1024
 REGIONS_WITH_A_PACE = 16
 OTHER_REGIONS = -1
 
-# The walks in a row with no answered call after which the session keeps no walk of the model (KeptWalk).  One of them can
-# come from a library that makes a table at its first use.
+# The lost walks after which the session keeps no walk of the model (KeptWalk).  One of them can come from a library that
+# makes a table at its first use.
 LOST_WALKS = 2
 
 # The most calls from one try of a refused input to the next one (InputHistory).
@@ -1172,9 +1172,10 @@ class KeptWalk:
     to the next try.  A plan of the replay module that answers no call watches all that the walk read
     (ReplayPins.walked_state), and a write of it ends the walk.
 
-    A model whose state changes after some calls can lose each walk before its end, or each plan before its first answer.
-    So after LOST_WALKS such walks in a row the session keeps no walk of the model, and each walk runs to its end in one
-    call.
+    This is for the first plan of a model alone.  A program that changes the state or the size of the input each few calls
+    needs a new plan as often, and each call of a walk in parts is one that the plan could answer.  So after the first plan
+    each walk runs to its end in one call, and the session keeps none.  The same holds after LOST_WALKS lost walks, for a
+    program that writes the state before each plan.
 
     The model holds the walk through its forward, and the walk holds the model.  The garbage collector sees this cycle, also
     through the plan.
@@ -1184,14 +1185,13 @@ class KeptWalk:
         most: The most steps of a walk in one call, or None for a model whose walks the session keeps no more
     """
 
-    __slots__ = ("is_split", "most", "_lost", "_has_plan", "_pins", "_watch")
+    __slots__ = ("is_split", "most", "_lost", "_pins", "_watch")
 
     def __init__(self) -> None:
         """Start with no walk."""
         self.is_split = False
         self.most: int | None = STEPS_OF_CALL
-        # The lost walks since the last plan that answered a call, and whether the last try gave a plan.
-        self._lost, self._has_plan = 0, False
+        self._lost = 0
         self._pins: ReplayPins | None = None
         self._watch: Any = None
 
@@ -1221,20 +1221,11 @@ class KeptWalk:
         return None
 
     def note_plan(self) -> None:
-        """Keep that the walk of the last try gave a plan."""
-        self._has_plan = True
-
-    def judge_plan(self, has_answered: bool) -> None:
-        """Take the end of the last plan, if there is one, and whether it answered a call.  The walk of a plan with no answer
-        is a lost one, because the parts of the walk took the calls that the plan could answer."""
-        if has_answered:
-            self._lost = 0
-        elif self._has_plan:
-            self._note_loss()
-        self._has_plan = False
+        """Let each later walk of the model run to its end in one call, because the model has a plan now."""
+        self.most = None
 
     def _note_loss(self) -> None:
-        """Count a walk that gave no answer."""
+        """Count a walk that a write ended or that nothing can watch."""
         self._lost += 1
         if self._lost == LOST_WALKS:
             self.most = None
@@ -4816,17 +4807,15 @@ class CrucibleNative:
             After some verifies in a row that gave no gain, a call can run
             with no verify (VerifyPace).
 
-            A walk with many steps takes some calls, whose forward runs with no
+            Before the first plan, a walk with many steps takes some calls, whose forward runs with no
             trace.  A try that tells the walk what more to read keeps it for the
             next one (KeptWalk).  The first try of a model with much code only
             finds the code that its forward runs.
             """
-            has_answered = since_prepare[0] > follow.first + 1
-            if has_answered:
+            if since_prepare[0] > follow.first + 1:
                 reasons.note_answered()
                 pace.note_answered(plan_region[0])
                 history.note_answered()
-            kept_walk.judge_plan(has_answered)
             since_prepare[0] = 0
             before = vessel.status(self._handle)
             call_input = input_of(*args)
