@@ -348,11 +348,11 @@ _MOST_ITEMS = 256
 _STEPS_OF_CODE = 8
 # The most steps of a walk of all code.  A model with more gets a walk of the code that its forwards ran.  A model of some
 # layers and helpers takes less than 100 steps, and one of a library such as transformers takes many thousands.
-_MOST_STEPS_OF_ALL_CODE = 200
-# The most steps of a walk in one call, so that a call of the program takes no more than some 30 ms for them, and the most
+_MOST_STEPS_OF_ALL_CODE = 400
+# The most steps of a walk in one call, so that a call of the program takes no more than some 40 ms for them, and the most
 # steps in a call that also runs its forward under a trace.
 STEPS_OF_CALL = 2_000
-STEPS_BESIDE_TRACE = 200
+STEPS_BESIDE_TRACE = 400
 # The most names of classes and of functions that a replay compares, for each op of its region and in all.  One name takes
 # 1.4 ns up to some thousand names, and more when they leave the cache of the CPU.  The replay of one small layer saves
 # 2,000 ns, and its record holds 15 ops.  An op of a recurrent layer saves less, so the count has an end.
