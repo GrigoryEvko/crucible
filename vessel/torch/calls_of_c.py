@@ -47,7 +47,7 @@ from typing import Any, NamedTuple
 
 import torch
 
-from tensor_names import known_functions, known_tensor_names
+from tensor_names import is_known_function, is_known_tensor_name
 
 # The versions of CPython and of PyTorch that the entries hold for.
 READ_FOR = ("3.14", "2.16")
@@ -320,11 +320,7 @@ METHODS_FOR_PLAIN = frozenset(name for group in GROUPS if isinstance(group.owner
                               for name in group.names.split()) - WHOLE_NAMES - {"__call__"}
 
 
-@functools.cache
-def _calls_of_torch() -> frozenset[str]:
-    """The name of each function of C of torch that a forward can call."""
-    listed = (name for names in CALLS_OF_TORCH.values() for name in names.split())
-    return known_functions() | known_tensor_names() | frozenset(listed)
+_LISTED_CALLS = frozenset(name for names in CALLS_OF_TORCH.values() for name in names.split())
 
 
 def kind_of(function: Any) -> CallKind | None:
@@ -345,7 +341,8 @@ def kind_in_torch(name: str) -> CallKind | None:
     """The kind of a function of C of torch with a name, or None for one that the table does not hold."""
     if name in MAKERS_OF_TENSORS:
         return CallKind.MAKER
-    return CallKind.QUIET if name in _calls_of_torch() else None
+    is_known = name in _LISTED_CALLS or is_known_function(name) or is_known_tensor_name(name)
+    return CallKind.QUIET if is_known else None
 
 
 def is_array(value: Any) -> bool:

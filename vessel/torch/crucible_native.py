@@ -68,7 +68,6 @@ from call_form import MOST_FORMS, CallForm, CallForms
 from replay_pins import (STEPS_BESIDE_TRACE, STEPS_OF_CALL, ForwardTrace, LargeWalkError, NameRecorder, Refusal, RefusalReach,
                          ReplayPins, StateLog, Told, is_error_of_session, place_of, place_of_name, touches)
 from result_form import NoFormError, ResultForm, read_result
-from tensor_names import known_functions, silent_names
 
 if TYPE_CHECKING:
     import torch.nn as nn
@@ -4357,9 +4356,6 @@ class CrucibleNative:
         if dispatch is None:
             raise RuntimeError("enable_region_replay needs the dispatch library of the session")
         dispatch.replay_module()
-        # The tables of names, which each trace reads.  The first trace would fill them inside of a call of the program.
-        silent_names()
-        known_functions()
         # A second call for one model starts its replay again.
         self.disable_region_replay(model)
         self.replay_refusal = None

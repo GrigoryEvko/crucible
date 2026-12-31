@@ -10,6 +10,8 @@ size, and it compares each result with the one of eager.
     census      the name of an operator of ATen that runs no op has its reason in
                 the tables of tensor_names.py, or it is a refused one, and each
                 listed name exists
+    names       one question for a name gives the answer of the list of each operator that the
+                dispatcher holds
     compared    no result is wrong, and the calls with the first tensor replay
     refused     no result is wrong, and the refusal holds the name
     identity    each form that asks for the identity of a tensor is refused
@@ -48,8 +50,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from case_runner import run_cases
 from crucible_native import CrucibleNative, ReplayOutcome
 from replay_pins import Read, ReadKind, reads_of
-from tensor_names import (AUTOGRAD_CALLS, FACT_CALLS, KNOWN_FUNCTIONS, KNOWN_NAMES, TENSOR_FACTS, known_functions,
-                          known_tensor_names, refused_names)
+from tensor_names import (AUTOGRAD_CALLS, FACT_CALLS, KNOWN_FUNCTIONS, KNOWN_NAMES, TENSOR_FACTS, compared_names,
+                          is_known_function, is_known_tensor_name, is_silent_name, refused_names, silent_names)
 
 SIZE = 4
 CALLS = 80
@@ -105,9 +107,10 @@ def judge_census() -> list[str]:
     functions = [name for names in KNOWN_FUNCTIONS.values() for name in names.split()]
     judged = refused_names() | set(listed) | set(functions)
     quiet = {name for name in dir(torch.Tensor)
-             if name in known_tensor_names() - judged and runs_no_op(read_or_call(name))}
+             if name not in judged and is_known_tensor_name(name) and runs_no_op(read_or_call(name))}
     owner = torch._C._VariableFunctions
-    quiet |= {name for name in dir(owner) if name in known_functions() - judged and runs_no_op(getattr(owner, name))}
+    quiet |= {name for name in dir(owner)
+              if name not in judged and is_known_function(name) and runs_no_op(getattr(owner, name))}
     problems = [f"{name} runs no op and has no reason.  Put it into a table of tensor_names.py: a known name when the "
                 f"plan compares its fact or when it is the same for each tensor, and else a refused one"
                 for name in sorted(quiet)]
@@ -118,6 +121,31 @@ def judge_census() -> list[str]:
                  if not any(hasattr(owner, name) for owner in (torch, torch._C, torch._C._nn,
                                                                torch._C._dynamo.eval_frame, type))]
     return problems
+
+
+def judge_names() -> list[str]:
+    """Compare the answer for one name with the list of each operator of the dispatcher, for each name of a tensor, of a
+    function of torch, of the tables, of an operator and of the table of torch.jit, which holds more names.
+
+    Linear in the names.
+    """
+    listed = {name for names in KNOWN_NAMES.values() for name in names.split()}
+    functions = {name for names in KNOWN_FUNCTIONS.values() for name in names.split()}
+    operators = {name.removeprefix("aten::").partition(".")[0]
+                 for name in torch._C._dispatch_get_all_op_names() if name.startswith("aten::")}
+    of_jit = {schema.name.removeprefix("aten::") for schema in torch._C._jit_get_all_schemas()
+              if schema.name.startswith("aten::")}
+    others = {"", "add.Tensor", "aten::add", "no name", "a_name_of_no_one"}
+    asked = {*dir(torch.Tensor), *dir(torch._C._VariableFunctions), *dir(torch._C), *dir(torch._C._nn), *refused_names(),
+             *listed, *functions, *operators, *of_jit, *others}
+    known, known_calls = (operators | listed) - refused_names(), (operators | functions) - refused_names()
+    problems = [] if len(operators) > 1_000 and of_jit - operators else [f"PyTorch lists {len(operators)} operators"]
+    for question, answers in ((is_known_tensor_name, known), (is_known_function, known_calls),
+                              (is_silent_name, known - compared_names())):
+        wrong = sorted(name for name in asked if question(name) is not (name in answers))
+        problems += [f"{question.__name__} gives another answer than the list for {len(wrong)} of {len(asked)} names, such as "
+                     f"{wrong[:5]}"] if wrong else []
+    return problems + ([] if silent_names() == known - compared_names() else ["silent_names leaves an asked name out"])
 
 
 def judge_no_signature() -> list[str]:
@@ -442,6 +470,7 @@ def judge_replayed() -> list[str]:
 
 CASES: dict[str, Callable[[], list[str]]] = {
     "census": judge_census,
+    "names": judge_names,
     "no signature": judge_no_signature,
     "compared": judge_compared,
     "refused": judge_refused,

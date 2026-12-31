@@ -33,7 +33,7 @@ from typing import NamedTuple
 import torch
 
 # The known names of torch.Tensor, by the reason.  Each name of an operator of
-# ATen is a known one too, because it runs its op (known_tensor_names).
+# ATen is a known one too, because it runs its op (is_known_tensor_name).
 KNOWN_NAMES = {
     "an op runs under the name of another operator, or Python finds no operand":
         "H T __abs__ __add__ __delitem__ __div__ __eq__ __floordiv__ __ge__ __getitem__ __gt__ __iadd__ __idiv__ "
@@ -176,23 +176,10 @@ TENSOR_FACTS = {
 }
 
 
+@functools.cache
 def refused_names() -> frozenset[str]:
     """Each refused name of a tensor and of a function that takes one."""
     return HOST_READS | FACT_CALLS | AUTOGRAD_CALLS | TENSOR_FACTS.keys()
-
-
-@functools.cache
-def _operator_names() -> frozenset[str]:
-    """The name of each operator of ATen, such as add for aten::add.Tensor."""
-    return frozenset(name.removeprefix("aten::").partition(".")[0]
-                     for name in torch._C._dispatch_get_all_op_names() if name.startswith("aten::"))
-
-
-@functools.cache
-def known_tensor_names() -> frozenset[str]:
-    """Each name that a forward can ask of a tensor in a replay."""
-    listed = (name for names in KNOWN_NAMES.values() for name in names.split())
-    return (_operator_names() | frozenset(listed)) - refused_names()
 
 
 @functools.cache
@@ -204,14 +191,48 @@ def compared_names() -> frozenset[str]:
                      if reason.startswith(("the plan compares", "the tensor itself"))) | {"data", "type", "type_as"}
 
 
-@functools.cache
+_LISTED_NAMES = frozenset(name for names in KNOWN_NAMES.values() for name in names.split()) - refused_names()
+_LISTED_FUNCTIONS = frozenset(name for names in KNOWN_FUNCTIONS.values() for name in names.split()) - refused_names()
+# The names that is_silent_name knows as silent so far.  No PyTorch has more of them than names of operators.
+_SILENT_NAMES = set(_LISTED_NAMES - compared_names())
+
+
+@functools.lru_cache(maxsize=4096)
+def _is_operator(name: str) -> bool:
+    """True for the name of an operator of ATen, such as add for aten::add.Tensor.
+
+    A forward asks for some tens of names, and one question takes some 10 us.  The list of each overload of each operator
+    takes 5 ms.  The dispatcher finds an operator only by its name and its overload together.  The table of torch.jit gives
+    the overloads of a name, also for some names that are no operator of the dispatcher, such as append.  So the dispatcher
+    tells about each overload.  _dispatch_has_kernel looks an operator up there, with no error for an unknown one.
+    """
+    if not name.isidentifier():
+        return False
+    _, overloads = torch._C._jit_get_operation(f"aten::{name}")
+    return any(torch._C._dispatch_has_kernel(f"aten::{name}.{overload}" if overload else f"aten::{name}")
+               for overload in overloads or ())
+
+
+def is_known_tensor_name(name: str) -> bool:
+    """True for a name that a forward can ask of a tensor in a replay."""
+    return name in _LISTED_NAMES or (name not in refused_names() and _is_operator(name))
+
+
+def is_known_function(name: str) -> bool:
+    """True for the name of a function of C of torch that a forward can give a tensor to in a replay."""
+    return name in _LISTED_FUNCTIONS or (name not in refused_names() and _is_operator(name))
+
+
+def is_silent_name(name: str) -> bool:
+    """True for a known name whose answer needs no compare."""
+    if name not in _SILENT_NAMES:
+        if name in compared_names() or not is_known_tensor_name(name):
+            return False
+        _SILENT_NAMES.add(name)
+    return True
+
+
 def silent_names() -> frozenset[str]:
-    """Each known name whose answer needs no compare, so the reader of names tells nobody of it."""
-    return known_tensor_names() - compared_names()
-
-
-@functools.cache
-def known_functions() -> frozenset[str]:
-    """The name of each function of C of torch that a forward can give a tensor to in a replay."""
-    listed = (name for names in KNOWN_FUNCTIONS.values() for name in names.split())
-    return (_operator_names() | frozenset(listed)) - refused_names()
+    """The names that is_silent_name knows as silent so far, of which the reader of names tells nobody.  It tells the trace
+    of each other name, and the trace asks is_silent_name."""
+    return frozenset(_SILENT_NAMES)

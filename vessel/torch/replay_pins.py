@@ -130,7 +130,7 @@ from calls_of_c import (CALLED_PARAMETERS, FRAME_NAMES, MAKERS_OF_TENSORS, METHO
                         REFUSED_FORMS, WHOLE_NAMES, CallKind, is_array, is_class_of_numbers, kind_in_torch, kind_of, names_asked)
 from code_reader import Instruction, instructions_of, operators_of, units_of, value_of
 from tensor_names import (AUTOGRAD_CALLS, FACT_CALLS, FACT_FUNCTIONS, HOST_READS, TENSOR_FACTS, compared_names,
-                          known_functions, known_tensor_names, refused_names, silent_names)
+                          is_known_function, is_known_tensor_name, is_silent_name, refused_names, silent_names)
 
 if TYPE_CHECKING:
     from torch import nn
@@ -332,6 +332,8 @@ _STEP_ERRORS = frozenset({AssertionError, AttributeError, IndexError, KeyError, 
 _OWN_NAMES = ("__name__", "__qualname__", "__module__", "__doc__", "__annotations__")
 # The ones of a class among them.
 _NAMES_OF_CLASS = _OWN_NAMES[:2]
+# The files of the code that a trace itself runs inside of the forward: this one and the one of the known names.
+_FILES_OF_TRACE = frozenset({__file__, is_silent_name.__code__.co_filename})
 # The code of libraries that copies these fields of a function to a new object.  A read of the copy has the name in the
 # code that reads it, and it counts there.
 _COPYING_CODES = frozenset({contextlib._GeneratorContextManagerBase.__init__.__code__, functools.update_wrapper.__code__})
@@ -1527,8 +1529,9 @@ def _facts_of(function: Any) -> _CallFacts | None:
     is_quiet = (kind_in_torch(name) if in_table is None else in_table) is CallKind.QUIET and not names_asked(function)
     is_listed = not is_quiet or any(function is one for one in listed) or any(name in table for table in names) or (
         name.startswith(_FLAG_NAMES) and not is_held_flag)
-    facts = _CallFacts(function, name, is_listed, name in known_tensor_names() and name in known_functions(),
-                       name in known_functions(), is_held_flag, in_table is not None, is_quiet)
+    is_known = is_known_function(name)
+    facts = _CallFacts(function, name, is_listed, is_known and is_known_tensor_name(name), is_known, is_held_flag,
+                       in_table is not None, is_quiet)
     _CALL_FACTS[id(function)] = facts
     return facts
 
@@ -2129,11 +2132,6 @@ class ForwardTrace:
 
     def __enter__(self) -> Self:
         """Take a tool id and start the events, or stay inactive when each id is in use."""
-        # The first call of each function fills its table, which must stay out of the trace.
-        silent: frozenset[str] = frozenset()
-        if self._last_op is None:
-            silent = silent_names()
-            known_functions()
         monitoring = sys.monitoring
         self._thread = threading.get_ident()
         if self._generation_at is not None:
@@ -2163,7 +2161,7 @@ class ForwardTrace:
         try:
             if judges and self._module is not None and self._module.reads_names:
                 gc.callbacks.append(self._on_collect)
-                self.reads_names = self._module.read_names(id(self), silent, self._on_name)
+                self.reads_names = self._module.read_names(id(self), silent_names(), self._on_name)
         except BaseException:
             self.end()
             raise
@@ -2248,14 +2246,14 @@ class ForwardTrace:
 
     def _on_start(self, code: types.CodeType, _offset: int, *_: Any) -> Any:
         """Keep the code object of a function that starts or goes on, such as a generator that the program made before,
-        and its globals, and the first hash of a tensor that a line of the program asks for.  The code of this file, such
-        as the recorder of the names, gives no event again.
+        and its globals, and the first hash of a tensor that a line of the program asks for.  The code of the trace, such
+        as the recorder of the names, gives no event again (_FILES_OF_TRACE).
 
         Only the lines and the returns of the program count, so only its code
         objects get these two events.  CPython then puts no line event into the
         code of a library, which most of the code of a forward is.
         """
-        if code.co_filename == __file__:
+        if code.co_filename in _FILES_OF_TRACE:
             # CPython takes no DISABLE for the event of a throw.
             return None if _ else sys.monitoring.DISABLE
         if threading.get_ident() != self._thread or (id(code) in self._started and code is not _TENSOR_HASH):
@@ -2427,9 +2425,12 @@ class ForwardTrace:
 
         The answer for a name that the class does not have, and for one that the
         program gave the tensor, can change later.  The pins watch the tensors of
-        the model for these names.  A name of the session itself is none.
+        the model for these names.  A name of the session itself is none.  The
+        reader also tells the first silent names of the process (silent_names).
         """
-        is_known = name in known_tensor_names()
+        if is_silent_name(name):
+            return
+        is_known = is_known_tensor_name(name)
         if is_known and id(tensor) not in self._held and not self._is_unheld(tensor):
             return
         asker = sys._getframe(1)
@@ -2531,7 +2532,7 @@ class ForwardTrace:
             if name in compared_names():
                 # The event does not tell the tensor, so each held one can be it.
                 self.asked_tensors.update(self._held)
-            if name is not None and name not in known_tensor_names() and (
+            if name is not None and not is_known_tensor_name(name) and (
                     name not in TENSOR_FACTS or not _is_a(first, torch.Tensor)
                     or TENSOR_FACTS[name].has_fact(first)) and not _is_vessel_file(code.co_filename):
                 self._refuse_name(name, 4)
@@ -2541,7 +2542,7 @@ class ForwardTrace:
         """The name that super() reads from an object of a class of tensors, "super" for an object that a variable
         holds, or None for an object of another class.  A class of tensors can derive from the class of the call."""
         name = _names_of_super(code).get(offset, "super")
-        if name in known_tensor_names() and name not in compared_names():
+        if is_silent_name(name):
             return None
         # The frames between are _judge_direct_read, _judge_call and _on_call.
         cls = first if _is_a(first, type) else sys._getframe(4).f_locals.get("__class__")
@@ -2559,16 +2560,16 @@ class ForwardTrace:
         if _is_a(owner, torch.Generator):
             # The caller keeps each call of a generator (flag_read).
             return
-        if name in known_tensor_names() and name in known_functions():
+        if is_known_tensor_name(name) and is_known_function(name):
             # It is a known one as a method and as a function.
             is_known = True
         elif _is_a(owner, torch.Tensor) or _find_in_class(torch.Tensor, name) is function:
-            is_known = name in known_tensor_names()
+            is_known = is_known_tensor_name(name)
         else:
             # An operator of a program, such as torch.ops.name.op, has another module, and it runs its op.
             module = _module_of(function)
             is_of_torch = _is_a(function, _C_CALLABLES) and (module == "torch" or module.startswith("torch._C"))
-            is_known = not is_of_torch or name in known_functions()
+            is_known = not is_of_torch or is_known_function(name)
         if (is_known and not is_identity) or _is_vessel_file(code.co_filename):
             return
         if not is_identity:
@@ -2582,7 +2583,7 @@ class ForwardTrace:
         by a keyword, and no event tells it."""
         text = function.__doc__
         if _can_take_a_tensor(function.__name__, text if type(text) is str else "") and (
-                function.__name__ not in known_functions() and function.__name__ not in _HELD_FLAGS
+                not is_known_function(function.__name__) and function.__name__ not in _HELD_FLAGS
                 and _module_of(function).startswith("torch")
                 and not _is_vessel_file(code.co_filename)):
             self._refuse_name(function.__name__)
@@ -2773,7 +2774,7 @@ class ForwardTrace:
         name, given = _parts_of_caller(caller)
         method = _ABSENT if target is None or target is sys.monitoring.MISSING else _attribute_of(target, name)
         if method is _ABSENT:
-            is_known = name in METHODS_FOR_PLAIN or name in known_tensor_names() - WHOLE_NAMES
+            is_known = name in METHODS_FOR_PLAIN or (name not in WHOLE_NAMES and is_known_tensor_name(name))
             return is_known and all(map(_is_data if name in MAKERS_OF_TENSORS else _is_plain, given))
         kind = _kind_of_call(_unwrap_call(method, None)[0])
         return (kind is CallKind.QUIET or kind is CallKind.SHOWS) and self._judge_handed(code, method)
@@ -2808,13 +2809,13 @@ class ForwardTrace:
         return True
 
     def _on_call(self, code: types.CodeType, offset: int, function: Any, first: Any) -> Any:
-        """Judge a call of the forward.  A call of the session itself is none, and the code of this file gives no event
-        again.
+        """Judge a call of the forward.  A call of the session itself is none, and the code of the trace gives no event
+        again (_FILES_OF_TRACE).
 
         Most calls of a forward are ones in which no judge finds anything, such
         as len() in code of torch.  _is_quiet knows many of these at once.
         """
-        if code.co_filename == __file__:
+        if code.co_filename in _FILES_OF_TRACE:
             return sys.monitoring.DISABLE
         is_judged = threading.get_ident() == self._thread and not _is_vessel_file(code.co_filename)
         try:
@@ -2875,7 +2876,7 @@ class ForwardTrace:
         if not (module == "torch" or module.startswith("torch.")) or name in HOST_READS:
             return False
         tensors = [value for value in (first, function.__self__ if is_method else None) if _is_a(value, torch.Tensor)]
-        if tensors and name not in known_tensor_names() and (
+        if tensors and not is_known_tensor_name(name) and (
                 is_method and tensors[-1] is function.__self__ or _find_in_class(torch.Tensor, name) is function):
             return False
         if is_method:
