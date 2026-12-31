@@ -4590,6 +4590,12 @@ foundation_neg_compile_test(neg_alloc_most_memory_of_a_private_count
 foundation_neg_compile_test(neg_alloc_bound_of_a_part_with_many_starters
   "static assertion failed: bound_part: many threads start or end the contents of this part, and each one has a hand"
   "In instantiation of .consteval foundation::alloc::PartBound foundation::alloc::bound_part\\(\\)")
+foundation_neg_compile_test(neg_alloc_bound_of_a_part_with_a_missing_limit
+  "static assertion failed: bound_part: the contents of this part share a limit, and the caller gives no such limit"
+  "In instantiation of .consteval foundation::alloc::PartBound foundation::alloc::bound_part\\(\\)")
+foundation_neg_compile_test(neg_alloc_bound_of_a_part_with_an_unnamed_limit
+  "static assertion failed: bound_part: the contents of this part name no shared limit"
+  "In instantiation of .consteval foundation::alloc::PartBound foundation::alloc::bound_part\\(\\)")
 foundation_neg_compile_test(neg_alloc_bound_of_a_part_with_no_places
   "no matching function for call to .bound_part<.anonymous.::Endless>"
   "required for the satisfaction of .StatesPlaces<Part>.")

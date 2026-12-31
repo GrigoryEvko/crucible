@@ -11,6 +11,7 @@
 //                              the bound of a part whose sides have the classes Hands in
 //                              hand
 //   EachOf<Hand, Count>        the hands of Count threads of one side, for bound_part
+//   SharedLimit<Limit>         the limit on the rows of all contents of a part, for bound_part
 //
 // Number or refusal
 //   The walk gives a number only for what it counted.  Each class is one of a closed list of
@@ -65,6 +66,25 @@
 //   hand that holds a run of contents with a count of the run time stops the build.
 //   bound_part does not add the other blocks of a hand.
 //
+// Shared limit
+//   The contents of a part can hold rows of a count of the run time, and a limit beside the
+//   part can bound the rows of all contents together.  Each content then names that limit, and
+//   it states the bytes of some contents that share a count of rows:
+//
+//       using shares_limit_of = Limit;
+//       static consteval core::ByteCount most_shared_heap_bytes(core::ElementCount rows,
+//                                                               core::ElementCount contents) noexcept;
+//
+//   The limit states the most rows of all contents (most_rows).  The bytes of some contents do
+//   not follow from those of one content, because a block can have slots for more rows than it
+//   holds.  The statement counts each block that a content holds, as most_memory() does.
+//
+//   The caller of bound_part gives SharedLimit<Limit> beside the hands, with the type of the
+//   object that counts the rows, as in SharedLimit<decltype(Owner::rows_)>.  That type is the
+//   limit or derives from it.  Without it, the part has no bound: a limit that no part of the
+//   pipeline holds bounds nothing.  The code of that object proves that each content in the
+//   part and in a hand has its rows in the count.
+//
 // Limits
 //   These are in no bound:
 //     - The bytes of the value itself.  They stand in its owner.
@@ -109,6 +129,10 @@ namespace foundation::alloc {
 template <class Hand, std::size_t Count>
 struct EachOf final {};
 
+// The limit that the contents of a part share (bound_part).
+template <class Limit>
+struct SharedLimit final {};
+
 namespace detail {
 
 // What a class states of its blocks.  Each concept asks for the exact form.
@@ -126,6 +150,11 @@ concept StatesMemory = requires {
 template <class T>
 concept StatesHeapBytesOfRows = requires {
     { T::most_heap_bytes(core::ElementCount{std::size_t{1}}) } noexcept -> std::same_as<core::ByteCount>;
+};
+template <class T>
+concept StatesSharedLimit = requires(core::ElementCount count) {
+    requires StatesMostRows<typename T::shares_limit_of>;
+    { T::most_shared_heap_bytes(count, count) } noexcept -> std::same_as<core::ByteCount>;
 };
 
 // Why the walk has no number for a type.
@@ -248,6 +277,7 @@ struct OwnStatements final {
     bool has_memory = false;
     bool has_heap_bytes = false;
     bool has_places = false;
+    bool has_shared_limit = false;
     bool has_release_body = false;
 };
 // Complexity: linear in the members of the class.
@@ -264,6 +294,7 @@ struct OwnStatements final {
                 found.has_memory = found.has_memory || has_identifier_named(member, "most_memory");
                 found.has_heap_bytes = found.has_heap_bytes || has_identifier_named(member, "most_heap_bytes");
                 found.has_places = found.has_places || has_identifier_named(member, "place_facts");
+                found.has_shared_limit = found.has_shared_limit || has_identifier_named(member, "shares_limit_of");
             }
             return false;
         }));
@@ -729,13 +760,59 @@ struct HandSlots<T, EachOf<Hand, Count>> final {
     static constexpr std::size_t count = core::strict_mul(count_slots_of<T, Hand>().raw(), Count);
     static constexpr bool tells_threads = true;
 };
+// A limit holds no content.
+template <class T, class Limit>
+struct HandSlots<T, SharedLimit<Limit>> final {
+    static constexpr std::size_t count = 0;
+    static constexpr bool tells_threads = false;
+};
+
+template <class Hand>
+inline constexpr bool is_shared_limit_v = false;
+template <class Limit>
+inline constexpr bool is_shared_limit_v<SharedLimit<Limit>> = true;
+
+// The most rows of the contents of the class Object by one hand: those of a SharedLimit of the
+// limit that the class names, or of a class that derives from it, and kNoRows for each other hand.
+template <class Object, class Hand>
+inline constexpr std::size_t shared_rows_v = kNoRows;
+template <class Object, StatesMostRows Limit>
+    requires std::is_base_of_v<typename Object::shares_limit_of, Limit>
+inline constexpr std::size_t shared_rows_v<Object, SharedLimit<Limit>> = Limit::most_rows.raw();
+
+// The object of a content: the T of a Box<T>, and each other content itself.
+template <class Content>
+using ObjectOf = [:object_of_(bare_of_(^^Content)):];
+
+// True for the object of a content whose class names a shared limit itself.
+template <class Object>
+[[nodiscard]] consteval bool names_shared_limit_() {
+    if constexpr (std::is_class_v<Object>) {
+        return own_statements_v<Object>.has_shared_limit;
+    } else {
+        return false;
+    }
+}
+
+// The blocks of a part and of Count contents that hold at most Rows rows together: the blocks of
+// the part with no content, the Box of each content, and the bytes that the content states.
+template <class Part, class Content, std::size_t Count, std::size_t Rows>
+[[nodiscard]] consteval MemoryAnswer memory_with_shared_limit_() {
+    using Object = ObjectOf<Content>;
+    MemoryAnswer const part = memory_of_parts_<Part>(Around{.content = box_of_word_(bare_of_(^^Content))});
+    std::size_t const box = std::is_same_v<Object, Content> ? 0 : block_bytes(core::ByteCount{sizeof(Object)}).raw();
+    core::ByteCount const held = Object::most_shared_heap_bytes(core::ElementCount{Rows}, core::ElementCount{Count});
+    MemoryBound const contents{.heap = core::ByteCount{core::strict_add(core::strict_mul(box, Count), held.raw())}};
+    return add_(part, answer_of_(contents, ^^Object), ^^Part);
+}
 
 }  // namespace detail
 
 // The bound of a part whose sides have the classes Hands in hand (part).  With no hand, it is the
 // bound of the part alone.  A side with many threads gives EachOf of its hand and of the count of
-// its threads.  A borrow of a part holds no content, and a derived class states no places, so the
-// caller names the part itself.
+// its threads.  Contents that share a limit need that limit among the hands (shared limit).  A
+// borrow of a part holds no content, and a derived class states no places, so the caller names the
+// part itself.
 template <StatesPlaces Part, class... Hands>
 [[nodiscard]] consteval PartBound bound_part() noexcept {
     static_assert(detail::own_statements_v<Part>.has_places,
@@ -748,11 +825,47 @@ template <StatesPlaces Part, class... Hands>
                       || (detail::HandSlots<Content, Hands>::tells_threads || ...),
                   "bound_part: many threads start or end the contents of this part, and each one has a hand.  Give "
                   "EachOf<Hand, Count> with the count of the threads for that side");
-    std::size_t in_hand = 0;
-    ((in_hand = core::strict_add(in_hand, detail::HandSlots<Content, Hands>::count)), ...);
-    std::size_t const inside = detail::room_of_<Part>();
-    return PartBound{.contents = core::ElementCount{core::strict_add(inside, in_hand)},
-                     .memory = most_memory_of<Part>() + most_memory_of<Content>().times(core::ElementCount{in_hand})};
+    constexpr std::size_t in_hand = [] consteval {
+        std::size_t slots = 0;
+        ((slots = core::strict_add(slots, detail::HandSlots<Content, Hands>::count)), ...);
+        return slots;
+    }();
+    constexpr std::size_t contents = core::strict_add(detail::room_of_<Part>(), in_hand);
+    using Object = detail::ObjectOf<Content>;
+    if constexpr (!detail::names_shared_limit_<Object>()) {
+        static_assert(!(detail::is_shared_limit_v<Hands> || ...),
+                      "bound_part: the contents of this part name no shared limit, so the limit bounds none of their "
+                      "blocks.  Name it as shares_limit_of in the class of the content");
+        return PartBound{.contents = core::ElementCount{contents},
+                         .memory =
+                             most_memory_of<Part>() + most_memory_of<Content>().times(core::ElementCount{in_hand})};
+    } else if constexpr (!detail::StatesSharedLimit<Object>) {
+        static_assert(
+            detail::StatesSharedLimit<Object>,
+            "bound_part: the contents name shares_limit_of in a wrong form.  Name a limit with most_rows, and "
+            "write `static consteval ByteCount most_shared_heap_bytes(ElementCount rows, ElementCount "
+            "contents) noexcept`, both in the public part of the class");
+        return PartBound{};
+    } else {
+        constexpr std::size_t rows = [] consteval {
+            std::size_t most = detail::kNoRows;
+            ((most = core::max(most, detail::shared_rows_v<Object, Hands>)), ...);
+            return most;
+        }();
+        if constexpr (rows == detail::kNoRows) {
+            static_assert(rows != detail::kNoRows,
+                          "bound_part: the contents of this part share a limit, and the caller gives no such limit.  "
+                          "Give SharedLimit with the type of the object that counts the rows");
+            return PartBound{};
+        } else {
+            constexpr detail::MemoryAnswer shared = detail::memory_with_shared_limit_<Part, Content, contents, rows>();
+            if constexpr (!shared.has_number()) {
+                detail::explain_gap_<shared.gap>();
+                static_assert(shared.has_number(), std::meta::display_string_of(shared.culprit));
+            }
+            return PartBound{.contents = core::ElementCount{contents}, .memory = shared.amount};
+        }
+    }
 }
 
 }  // namespace foundation::alloc

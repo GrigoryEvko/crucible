@@ -379,5 +379,48 @@ struct MergeHand final {
 };
 }  // namespace demand_check
 static_assert(bound_part<Merge, EachOf<MergeHand, 16>, MergeHand>().contents.raw() == 8 + 16 + 1);
+// Contents that share a limit take the bytes of all their rows one time, and a Box each.  The
+// limit can be a base of the class that counts, which can state fewer rows.
+namespace demand_check {
+struct RowLimit {
+    static constexpr core::ElementCount most_rows{std::size_t{1000}};
+};
+struct RowCount final : RowLimit {
+    std::uint64_t taken = 0;
+};
+struct SmallerCount final : RowLimit {
+    static constexpr core::ElementCount most_rows{std::size_t{10}};
+};
+struct Rowed final {
+    static constexpr core::ElementCount most_rows{std::size_t{1000}};
+    using shares_limit_of = RowLimit;
+    [[nodiscard]] static consteval core::ByteCount most_shared_heap_bytes(core::ElementCount rows,
+                                                                          core::ElementCount contents) noexcept {
+        return core::ByteCount{8 * rows.raw() + 16 * contents.raw()};
+    }
+    core::HeapArray<std::uint64_t> values;
+};
+struct RowedShelf final {
+    using value_type = core::Box<Rowed>;
+    static constexpr NoLoss no_loss = NoLoss::starter_keeps_content;
+    [[nodiscard]] static consteval PlaceFacts place_facts() noexcept {
+        return PlaceFacts{.places = core::ElementCount{std::size_t{8}}};
+    }
+    core::Option<core::Box<Rowed>> kept;
+};
+struct RowedHand final {
+    core::Option<core::Box<Rowed>> made;
+};
+inline constexpr std::size_t kRowedBox = block_bytes(core::ByteCount{sizeof(Rowed)}).raw();
+}  // namespace demand_check
+static_assert(bound_part<RowedShelf, RowedHand, SharedLimit<RowLimit>>().contents.raw() == 9);
+static_assert(bound_part<RowedShelf, RowedHand, SharedLimit<RowLimit>>().memory
+              == MemoryBound{.heap = core::ByteCount{9 * kRowedBox + 8 * 1000 + 16 * 9}});
+static_assert(bound_part<RowedShelf, RowedHand, SharedLimit<RowCount>>().memory
+              == bound_part<RowedShelf, RowedHand, SharedLimit<RowLimit>>().memory);
+static_assert(bound_part<RowedShelf, SharedLimit<SmallerCount>>().memory
+              == MemoryBound{.heap = core::ByteCount{8 * kRowedBox + 8 * 10 + 16 * 8}});
+// The walk of one content alone still takes the most rows of each.
+static_assert(most_memory_of<Rowed>().heap == block_bytes(core::ByteCount{std::size_t{8 * 1000}}));
 
 }  // namespace foundation::alloc

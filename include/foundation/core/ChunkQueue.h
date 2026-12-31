@@ -43,6 +43,9 @@
 //   most_heap_bytes(rows)
 //                       the most bytes of the heap of a queue of at most rows
 //                       rows (foundation/alloc/Demand.h)
+//   most_shared_heap_bytes(rows, queues)
+//                       the same for some queues that hold at most rows rows
+//                       together
 //
 // Front of a queue
 //   After front = queue.take_front(alloc, position), front holds the rows from
@@ -153,6 +156,17 @@ class [[nodiscard]] ChunkQueue final {
 
     // The slots of the first directory.
     static constexpr std::size_t kFirstSlots = 4;
+
+    // The slots of the directory of a count of chunks, and the bytes of a directory of so many
+    // slots beside the smaller one that it replaces.
+    [[nodiscard]] static consteval std::size_t slots_of_chunks_(std::size_t chunks) noexcept {
+        return bit_ceil(chunks).expect("the most rows of a queue lie in fewer than 2^63 chunks");
+    }
+    [[nodiscard]] static consteval std::size_t directory_bytes_(std::size_t slots) noexcept {
+        std::size_t const bytes = strict_mul(slots, sizeof(HeldChunk));
+        return strict_add(::foundation::alloc::block_bytes(ByteCount{bytes}).raw(),
+                          ::foundation::alloc::block_bytes(ByteCount{bytes / 2}).raw());
+    }
 
     // The brand of the holder of the directory.  Each body of its doors is code
     // of this class.
@@ -335,13 +349,27 @@ public:
     // replaces.  The rows are above zero.
     [[nodiscard]] static consteval ByteCount most_heap_bytes(ElementCount rows) noexcept {
         std::size_t const chunks = strict_add(strict_sub(rows.raw(), std::size_t{1}), N - 1) / N + 1;
-        std::size_t const slots =
-            max(bit_ceil(chunks).expect("the most rows of a queue lie in fewer than 2^63 chunks"), kFirstSlots);
-        std::size_t const directory = strict_mul(slots, sizeof(HeldChunk));
-        std::size_t const directories = strict_add(::foundation::alloc::block_bytes(ByteCount{directory}).raw(),
-                                                   ::foundation::alloc::block_bytes(ByteCount{directory / 2}).raw());
+        std::size_t const slots = max(slots_of_chunks_(chunks), kFirstSlots);
         std::size_t const chunk = ::foundation::alloc::block_bytes(ByteCount{sizeof(Chunk)}).raw();
-        return ByteCount{strict_add(strict_mul(chunk, chunks), directories)};
+        return ByteCount{strict_add(strict_mul(chunk, chunks), directory_bytes_(slots))};
+    }
+
+    // The most bytes of the heap of some queues that hold at most rows rows together.  A queue
+    // of r rows has at most (r + N - 1) / N + 1 chunks, so each queue adds fewer than two chunks
+    // to those of the rows.  A directory with more than kFirstSlots slots has more chunks than
+    // half of its slots.  So such directories take at most a constant count of bytes for each
+    // chunk, and each queue adds one directory of kFirstSlots slots.
+    [[nodiscard]] static consteval ByteCount most_shared_heap_bytes(ElementCount rows, ElementCount queues) noexcept {
+        std::size_t const chunks =
+            strict_add(strict_add(rows.raw(), strict_mul(queues.raw(), N - 1)) / N, queues.raw());
+        std::size_t const most_slots = slots_of_chunks_(chunks);
+        std::size_t for_each_chunk = ::foundation::alloc::block_bytes(ByteCount{sizeof(Chunk)}).raw();
+        std::size_t for_its_directory = 0;
+        for (std::size_t slots = 2 * kFirstSlots; slots <= most_slots; slots *= 2)
+            for_its_directory = max(for_its_directory, directory_bytes_(slots) / (slots / 2) + 1);
+        for_each_chunk = strict_add(for_each_chunk, for_its_directory);
+        return ByteCount{
+            strict_add(strict_mul(for_each_chunk, chunks), strict_mul(directory_bytes_(kFirstSlots), queues.raw()))};
     }
 
     // Puts a row after the newest one.  Complexity: O(1), and one chunk for

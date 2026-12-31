@@ -22,6 +22,33 @@ static_assert(sizeof(Queue) == 4 * sizeof(std::uint64_t));
 static_assert(Queue{}.size() == 0 && Queue{}.first() == 0 && Queue{}.end() == 0 && !Queue{}.holds(0));
 static_assert(Queue{}.chunk_count() == 0);
 
+// The bytes of some queues that share a count of rows hold each division of the rows: all rows in
+// one queue and one row in each other one, and equal parts.  They hold empty queues too.  For
+// long queues they stay near the bytes of one queue with all rows.
+template <class Shared>
+[[nodiscard]] consteval bool holds_each_division(std::size_t rows, std::size_t queues) {
+    ElementCount const one{std::size_t{1}};
+    std::size_t const shared = Shared::most_shared_heap_bytes(ElementCount{rows}, ElementCount{queues}).raw();
+    std::size_t const long_one = Shared::most_heap_bytes(ElementCount{rows - (queues - 1)}).raw();
+    std::size_t const short_ones = (queues - 1) * Shared::most_heap_bytes(one).raw();
+    std::size_t const equal_ones = queues * Shared::most_heap_bytes(ElementCount{rows / queues}).raw();
+    return shared >= long_one + short_ones && shared >= equal_ones;
+}
+template <class Shared>
+[[nodiscard]] consteval bool holds_each_count_of_rows() {
+    for (std::size_t const queues : {1uz, 2uz, 5uz, 66uz}) {
+        for (std::size_t rows = queues; rows < 20000; rows += 1 + rows / 9) {
+            if (!holds_each_division<Shared>(rows, queues)) return false;
+        }
+    }
+    return true;
+}
+static_assert(holds_each_count_of_rows<Queue>());
+static_assert(holds_each_count_of_rows<ChunkQueue<1, int>>());
+static_assert(holds_each_count_of_rows<ChunkQueue<256, std::uint64_t, std::uint64_t>>());
+static_assert(Queue::most_shared_heap_bytes(ElementCount{std::size_t{1} << 20}, ElementCount{std::size_t{66}}).raw()
+              < 2 * Queue::most_heap_bytes(ElementCount{std::size_t{1} << 20}).raw());
+
 // A queue stays in its place, so one name reaches its chunks.
 static_assert(!std::is_copy_constructible_v<Queue> && !std::is_copy_assignable_v<Queue>);
 static_assert(!std::is_move_constructible_v<Queue> && !std::is_move_assignable_v<Queue>);
