@@ -24,19 +24,18 @@
 //     each other mark beside it.
 //
 // Place of a life in the order
-//     Each life shows the lives that enclose it in its own definition, and two rules
-//     read them (enclosing_row_v):
-//       - A call encloses each life whose type arguments name it, such as a call
-//         whose body holds a loan of the other call.  No value that names a call
-//         leaves the door of that call (the check file of foundation/core/Frame.h
-//         lists the places).  So the outer call is open when the inner life starts,
-//         and it stays open until the inner life ends.
-//       - A named tag encloses each life that states it as outlived_by (statement).
+//     Each life shows the lives that enclose it in its own definition (enclosing_row_v).
+//     A call encloses each life whose type arguments name it, such as a call whose body
+//     holds a loan of the other call.  No value that names a call leaves the door of that
+//     call (the check file of foundation/core/Frame.h lists the places).  So the outer
+//     call is open when the inner life starts, and it stays open until the inner life
+//     ends.
 //     Two arenas can have one tag, so a name of a tag proves nothing about the arena
-//     of a loan, and the first rule reads calls alone.  For the same reason a tag does
-//     not enclose its epochs (EpochOf<Tag>).  The arena of an epoch lends no object
-//     with the brand Tag, so a loan with that brand is of a different arena, which can
-//     end first.
+//     of a loan, and only a call encloses a life.  For the same reason a tag does not
+//     enclose its epochs (EpochOf<Tag>).  The arena of an epoch lends no object with the
+//     brand Tag, so a loan with that brand is of a different arena, which can end first.
+//     No person states an order of two arenas.  An object that needs an object of a
+//     different arena owns a share of that arena (foundation/core/ArenaShare.h).
 //
 // Order
 //     Outlives is true for the life of the process, for a life that encloses the other
@@ -44,25 +43,10 @@
 //     process.  A named tag can name many arenas at one time, so it does not outlive
 //     itself.  The order goes on through a call: a call in the middle is open, and so
 //     is each call around it.  A call with a bare scope brand names no body, so it
-//     shows no call around it, and the order ends there.  It does not go on through a
-//     tag, because no arena of that tag must be alive.  With no proof the answer is
+//     shows no call around it, and the order ends there.  With no proof the answer is
 //     false, so a check that asks it refuses.  A class that is only declared is no
 //     life, and a unit keeps that answer.  So a tag has its definition before its first
 //     use.
-//
-// Statement
-//     outlived_by<Other> on a tag is the one order that a person states: each arena
-//     of Other outlives each arena of the tag.  Two statements in a chain prove
-//     nothing about the two ends.  With no arena of the tag in the middle, both are
-//     true, and the last arena can end before the first one.  So the order does not go
-//     on through a tag, and an arena refuses a loan of the far end of a chain.  A tag
-//     whose arenas keep such a loan states the far tag itself, when that is true.  A
-//     chain of statements that leads from a tag back to it stops the build
-//     (check_statements_), also for a tag that states itself.  The check runs when a
-//     gate asks what encloses a tag from which the statements lead there.  It reads the
-//     statements of each tag that the unit defines.  So a ring of three tags passes when
-//     each unit defines two of them and only declares the third one.  A statement about
-//     an epoch is no order.
 //
 // Row
 //     A row names the lives of the loans that a value can hold.  Only a call in a row is
@@ -104,20 +88,6 @@ namespace detail {
 
 using LifeList = ::foundation::reflect::ConstevalList<std::meta::info>;
 
-// The refusal of a cycle of statements (statement).  Only the check of such a tag
-// instantiates it, and the error names the tag and the stated tag that leads back.  The
-// condition depends on Tag and is false for each class.
-template <class Tag, class Stated>
-consteval bool refuse_statement_cycle_() {
-    static_assert(sizeof(Tag) == 0,
-                  "outlived_by: the statements of these tags of arenas lead from the first tag back to it, so an "
-                  "arena would outlive itself.  One of the statements is wrong (foundation/core/Life.h)");
-    return true;
-}
-
-template <class Tag, class Stated>
-inline constexpr bool refuses_statement_cycle_v = refuse_statement_cycle_<Tag, Stated>();
-
 // True for a class with a mark of the family life.
 template <class Brand>
 inline constexpr bool is_marked_life_v =
@@ -143,49 +113,6 @@ inline constexpr bool is_marked_life_v =
 
 consteval void push_once_(LifeList& list, std::meta::info life) {
     if (!list.contains(life)) list.push(life);
-}
-
-// The lives that the life states as outlived_by.  Only a named tag counts: an epoch
-// ends before its arena, so a statement of it is no order.
-[[nodiscard]] consteval LifeList read_stated_lives_(std::meta::info life) {
-    LifeList stated;
-    for (std::meta::info const annotation : ::foundation::reflect::read_annotations(life)) {
-        std::meta::info const statement = std::meta::dealias(std::meta::remove_cv(std::meta::type_of(annotation)));
-        if (!std::meta::has_template_arguments(statement)) continue;
-        if (std::meta::template_of(statement) != ^^::foundation::brand::outlived_by) continue;
-        std::meta::info const other = std::meta::dealias(::foundation::reflect::template_argument_at(statement, 0));
-        if (is_arena_tag_(other)) push_once_(stated, other);
-    }
-    return stated;
-}
-
-// Puts each tag on the list that a chain of statements reaches from the tags on it.
-consteval void follow_statements_(LifeList& reached) {
-    for (std::size_t next = 0; next < reached.size(); ++next) {
-        for (std::meta::info const stated : read_stated_lives_(reached[next])) {
-            push_once_(reached, stated);
-        }
-    }
-}
-
-// Stops the build when a chain of statements that starts at the tag holds a cycle
-// (statement).  The error names a tag of the cycle and the tag that it states there.
-// Complexity: the statements of the reached tags, times the count of those statements.
-consteval void check_statements_(std::meta::info tag) {
-    LifeList tags;
-    tags.push(tag);
-    follow_statements_(tags);
-    for (std::meta::info const first : tags) {
-        for (std::meta::info const stated : read_stated_lives_(first)) {
-            LifeList onward;
-            onward.push(stated);
-            follow_statements_(onward);
-            if (!onward.contains(first)) continue;
-            std::meta::info const arguments[] = {first, stated};
-            static_cast<void>(std::meta::extract<bool>(std::meta::substitute(^^refuses_statement_cycle_v, arguments)));
-            return;
-        }
-    }
 }
 
 // The walk "which calls does the type name".  It puts the brand of each call that it
@@ -220,8 +147,7 @@ consteval void list_named_calls_(LifeList& enclosing, std::meta::info argument) 
 // order).
 template <class Enclosed>
 [[nodiscard]] consteval std::meta::info read_enclosing_row_() {
-    LifeList enclosing = read_stated_lives_(^^Enclosed);
-    if (!enclosing.is_empty()) check_statements_(^^Enclosed);
+    LifeList enclosing;
     if (std::meta::has_template_arguments(^^Enclosed)) {
         // The first argument of the life of a call names that call itself.
         bool is_own_name = ::foundation::reflect::is_call_life(^^Enclosed);

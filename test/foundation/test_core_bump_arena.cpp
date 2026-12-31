@@ -281,22 +281,6 @@ void test_named_body_shows_the_calls_of_its_captures() {
     CRUCIBLE_FATAL_INVARIANT(total == 14);
 }
 
-// The tag of a node states the regions, and the tag of a region states the kernels.  No
-// node keeps a loan of a kernel, so the tag of a node states nothing about the kernels.
-struct[[= ::foundation::brand::arena_family_brand{}]] KernelFamily final {};
-struct[[= ::foundation::brand::arena_family_brand{}]][[= ::foundation::brand::outlived_by<KernelFamily>{}]]
-    RegionFamily final {};
-struct[[= ::foundation::brand::arena_family_brand{}]][[= ::foundation::brand::outlived_by<RegionFamily>{}]]
-    NodeFamily final {};
-void test_node_keeps_a_loan_of_a_region_in_a_chain_of_tags() {
-    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    BumpArena<RegionFamily> regions = ::foundation::core::mint_bump_arena<RegionFamily>(Bytes{4096});
-    BumpArena<NodeFamily> nodes = ::foundation::core::mint_bump_arena<NodeFamily>(Bytes{4096});
-    using Loan = Ref<std::uint32_t, RegionFamily>;
-    Ref<Loan, NodeFamily> const kept = nodes.make<Loan>(alloc, regions.make<std::uint32_t>(alloc, 7U));
-    CRUCIBLE_FATAL_INVARIANT(**kept == 7);
-}
-
 // A class outside the base with the mark of an epoch is a life that names no single run,
 // because a local object of a class can state it as its brand.
 struct[[= ::foundation::brand::epoch_brand{}]] StatedEpoch final {};
@@ -1027,7 +1011,6 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_loan_of_an_outer_scope_leaves_an_inner_call();
     test_object_of_an_inner_scope_keeps_a_loan_of_an_outer_one();
     test_named_body_shows_the_calls_of_its_captures();
-    test_node_keeps_a_loan_of_a_region_in_a_chain_of_tags();
     test_window_keeps_the_run();
     test_empty_array_takes_no_bytes();
     test_build_array_builds_each_element();

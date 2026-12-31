@@ -55,9 +55,7 @@ The shortest life is the weakest claim. In `Graded`, a grade moves only toward t
 
 A named tag can name many arenas at one time, so it does not outlive itself.
 
-The compiler derives each case. No class can state that it lives as long as the process, or that its brand names one run. The one statement by hand is `outlived_by`, which `DagArena` makes about `KernelArena`. It goes away in step 5.
-
-A chain of two such statements proves nothing about its ends, because no arena in the middle must be alive. Thus, a tag also states each tag that a stated tag states. If it leaves one out, the build stops.
+The compiler derives each case. No class can state that it lives as long as the process, that its brand names one run, or that one arena outlives a different one. An object that needs an object of a different arena owns a share of that arena.
 
 Each check asks about its own life:
 
@@ -319,7 +317,7 @@ The work goes from the shortest life to the longest. Each step lands alone.
    - `Option` and the other containers hold an owner that stays in its place.
    - Each member in the library gets its word, in one change of about 440 lines.
    - The end of a tensor pool gives its empty storage to the next pool.
-5. **Lease.** Each region arena holds a share of its kernel arena, and `outlived_by` goes away. The last release calls the end door.
+5. **Lease.** Each region arena holds a share of its kernel arena (`foundation/core/ArenaShare.h`), and no tag states the order of two arenas. The last release ends the arena.
 6. **Process.** Each check accepts a borrow of an object that really is static. `LifetimeLattice` gets its name of durability.
 
 Three parts go beside these steps:

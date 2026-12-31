@@ -5726,17 +5726,6 @@ foundation_neg_compile_test(neg_core_epoch_build_array_of_erased_refs
 foundation_neg_compile_test(neg_core_epoch_build_array_linear_make
   "use of deleted function .void foundation::alloc::Epoch<Brand>::build_array\\(this foundation::alloc::Epoch<Brand>&, Marker, foundation::core::ElementCount, Make&&\\) \\[with T = int. .*Brand = foundation::alloc::EpochOf<Owner::Scratch>.*\\]."
   "the body holds a linear value by value, and the door calls it with no consume")
-# The statements of the tags hold no cycle: of two tags, also when the question starts
-# outside it, of three tags, and of one tag alone.
-foundation_neg_compile_test(neg_core_life_tags_state_each_other
-  "static assertion failed: outlived_by: the statements of these tags of arenas lead from the first tag back to it"
-  "refuse_statement_cycle_\\(\\) \\[with Tag = FirstTag; Stated = SecondTag\\].")
-foundation_neg_compile_test(neg_core_life_tags_state_a_ring
-  "static assertion failed: outlived_by: the statements of these tags of arenas lead from the first tag back to it"
-  "refuse_statement_cycle_\\(\\) \\[with Tag = SecondTag; Stated = FirstTag\\].")
-foundation_neg_compile_test(neg_core_life_tag_states_itself
-  "static assertion failed: outlived_by: the statements of these tags of arenas lead from the first tag back to it"
-  "refuse_statement_cycle_\\(\\) \\[with Tag = OwnTag; Stated = OwnTag\\].")
 # A class that states the brand of static storage can have local objects, so to()
 # gives an object of it a fresh brand, which is not the brand of static storage.
 foundation_neg_compile_test(neg_core_to_of_a_stated_static_brand
@@ -5906,10 +5895,10 @@ foundation_neg_compile_test(neg_core_bump_arena_outer_scope_keeps_an_inner_loan
 foundation_neg_compile_test(neg_core_bump_arena_family_keeps_a_loan_of_a_call
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = foundation::core::Ref<int, foundation::brand::CallLife<.*Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
-# Three false statements of a life.  A chain of outlived_by proves nothing about its
-# ends, the mark of an epoch does not make a tag name one arena, and the mark of a life
-# does not make a local object live longer.
-foundation_neg_compile_test(neg_core_bump_arena_keeps_a_loan_by_a_chain
+# Three loans with no proof of their order.  An arena of kernels can end before an arena
+# of nodes, the mark of an epoch does not make a tag name one arena, and the mark of a
+# life does not make a local object live longer.
+foundation_neg_compile_test(neg_core_bump_arena_keeps_a_loan_of_an_ended_arena
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = foundation::core::Ref<int, Kernel>. .*Arena = foundation::core::BumpArena<Node>; Brand = Node\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_bump_arena_tag_with_the_mark_of_an_epoch

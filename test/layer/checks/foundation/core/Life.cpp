@@ -20,16 +20,10 @@ using ::foundation::brand::arena_family_brand;
 using ::foundation::brand::arena_member_brand;
 using ::foundation::brand::CallLife;
 using ::foundation::brand::DefaultBrand;
-using ::foundation::brand::outlived_by;
 
-// Three arenas in an order that the statements of their tags give, and an arena whose
-// tag states nothing.  The tag of a node states both of the others.  A second tag at the
-// end of the chain states the region alone, and a chain of two statements proves nothing
-// about its ends (the fixture neg_core_bump_arena_keeps_a_loan_by_a_chain).
+// Three tags of arenas.  No tag tells how long its arenas live.
 struct[[= arena_family_brand{}]] KernelTag final {};
-struct[[= arena_family_brand{}]][[= outlived_by<KernelTag>{}]] RegionTag final {};
-struct[[= arena_family_brand{}]][[= outlived_by<RegionTag>{}]][[= outlived_by<KernelTag>{}]] NodeTag final {};
-struct[[= arena_family_brand{}]][[= outlived_by<RegionTag>{}]] ChainTag final {};
+struct[[= arena_family_brand{}]] RegionTag final {};
 struct[[= arena_family_brand{}]] LoneTag final {};
 
 // A tag with no name, whose call operator has the mark of a scope brand.  It names many
@@ -41,18 +35,15 @@ using UnnamedTag = std::remove_const_t<decltype(unnamed_tag)>;
 static_assert(is_arena_tag_(^^UnnamedTag) && !is_scope_brand_(^^UnnamedTag));
 static_assert(Life<UnnamedTag> && !Outlives<UnnamedTag, UnnamedTag>);
 
-// An owner with an epoch arena, whose tag states the kernel arena too.
+// An owner with an epoch arena.
 struct Stage {
-    struct[[= arena_member_brand{}]][[= outlived_by<KernelTag>{}]] Tag final {
+    struct[[= arena_member_brand{}]] Tag final {
         static consteval ByteCount epoch_budget() noexcept { return ByteCount{4096}; }
     };
     ::foundation::alloc::EpochArena<Tag> arena =
         ::foundation::alloc::mint_epoch_arena<Tag>(Quantity<unit::Byte, std::size_t>{4096});
 };
 using StageEpoch = ::foundation::alloc::EpochOf<Stage::Tag>;
-
-// A tag that states an epoch.  An epoch is no named tag, so the statement is no order.
-struct[[= arena_family_brand{}]][[= outlived_by<StageEpoch>{}]] StatesAnEpoch final {};
 
 // A body of a call that holds one value of each type.
 template <class... Held>
@@ -102,25 +93,21 @@ static_assert(ends_the_order_at_a_bare_scope_brand());
 
 // ── The place of a life in the order ──────────────────────────────────
 
-// A tag states each arena that outlives its own arena.
-static_assert(Outlives<KernelTag, RegionTag> && !Outlives<RegionTag, KernelTag>);
-static_assert(Outlives<RegionTag, NodeTag> && Outlives<KernelTag, NodeTag>);
-static_assert(!Outlives<LoneTag, RegionTag> && !Outlives<KernelTag, LoneTag>);
-static_assert(Outlives<RegionTag, ChainTag> && !Outlives<KernelTag, ChainTag>);
+// No arena of a tag outlives an arena of a different tag.
+static_assert(!Outlives<KernelTag, RegionTag> && !Outlives<RegionTag, KernelTag>);
+static_assert(!Outlives<KernelTag, Stage::Tag> && !Outlives<Stage::Tag, KernelTag>);
 
 // A tag that is only declared is no life, and a unit keeps that answer.  So a tag has its
 // definition before its first use, and a use that comes too early refuses.
 struct LateTag;
-struct[[= arena_family_brand{}]][[= outlived_by<LateTag>{}]] StatesLateTag final {};
-static_assert(!Life<LateTag> && !Outlives<LateTag, StatesLateTag>);
+static_assert(!Life<LateTag>);
 struct[[= arena_family_brand{}]] LateTag final {};
-static_assert(!Life<LateTag> && !Outlives<LateTag, StatesLateTag>);
+static_assert(!Life<LateTag>);
 
 // A loan with the tag of an epoch arena is of a different arena, so the tag does not
-// outlive the epoch, and what the tag states does not reach the epoch.
+// outlive the epoch.
 static_assert(!Outlives<Stage::Tag, StageEpoch> && !Outlives<StageEpoch, Stage::Tag>);
-static_assert(Outlives<KernelTag, Stage::Tag> && !Outlives<KernelTag, StageEpoch>);
-static_assert(Life<StatesAnEpoch> && !Outlives<StageEpoch, StatesAnEpoch>);
+static_assert(!Outlives<KernelTag, StageEpoch>);
 
 // A brand that names one run outlives itself.  A named tag can name many arenas at one
 // time, so it does not.
@@ -136,21 +123,16 @@ static_assert(Life<MarkedTwice> && !Outlives<MarkedTwice, MarkedTwice> && !Outli
 static_assert(Life<StatedLife> && !Outlives<StatedLife, StatedLife> && !Outlives<StatedLife, KernelTag>);
 static_assert(!Outlives<StatedLife, Lives<>> && Outlives<StaticStorageBrand const, StatedLife>);
 
-// The order goes on through a call and not through a tag.  A tag whose argument names a
-// call is inside the call.  A second tag that states the first one shows nothing about
-// the call, because no arena of the first tag must be alive.
+// A tag whose argument names a call is inside the call, and it outlives nothing there.
 template <class Owner>
 struct[[= arena_family_brand{}]] ShelfTag final {};
-template <class Outer>
-consteval bool ends_the_order_at_a_tag() {
-    struct[[= arena_family_brand{}]][[= outlived_by<ShelfTag<Outer>>{}]] BesideTag final {};
-    return Outlives<Outer, ShelfTag<Outer>> && Outlives<ShelfTag<Outer>, BesideTag> && !Outlives<Outer, BesideTag>;
-}
-consteval bool ends_the_order_at_a_tag_of_a_call() {
+consteval bool puts_a_tag_of_a_call_inside_it() {
     using Name = CRUCIBLE_SCOPE_BRAND;
-    return ends_the_order_at_a_tag<CallLife<Name, Body<int>>>();
+    using Outer = CallLife<Name, Body<int>>;
+    return Outlives<Outer, ShelfTag<Outer>> && !Outlives<ShelfTag<Outer>, Outer>
+        && !Outlives<ShelfTag<Outer>, ShelfTag<Outer>>;
 }
-static_assert(ends_the_order_at_a_tag_of_a_call());
+static_assert(puts_a_tag_of_a_call_inside_it());
 
 // The head of a door takes the life of its own name and bodies, and no other one.
 consteval bool takes_the_life_of_its_own_call() {
@@ -222,18 +204,11 @@ template <std::same_as<std::meta::info>... Each>
     return list;
 }
 
-// A tag that states the shelf of a call, and that names the call nowhere itself.
-template <class Outer>
-[[nodiscard]] consteval std::meta::info tag_beside_a_shelf() {
-    struct[[= arena_family_brand{}]][[= outlived_by<ShelfTag<Outer>>{}]] BesideTag final {};
-    return ^^BesideTag;
-}
-
-// A call, the tag of an arena inside it, and a tag that states that tag.
+// A call, and the tag of an arena inside it.
 [[nodiscard]] consteval LifeList sample_shelf() {
     using Name = CRUCIBLE_SCOPE_BRAND;
     using Outer = CallLife<Name, Body<int>>;
-    return list_of(^^Outer, ^^ShelfTag<Outer>, tag_beside_a_shelf<Outer>());
+    return list_of(^^Outer, ^^ShelfTag<Outer>);
 }
 
 // Two calls, the second one inside the first, and a call beside them.
@@ -246,10 +221,9 @@ template <class Outer>
     return list_of(^^Outer, ^^Inner, ^^CallLife<BesideName, Body<int>>);
 }
 
-// The lives that the laws read: each kind, with the chains and with lives of no order.
+// The lives that the laws read: each kind, with lives of no order.
 [[nodiscard]] consteval LifeList sample_lives() {
-    LifeList lives = list_of(kProcess, ^^KernelTag, ^^RegionTag, ^^NodeTag, ^^ChainTag, ^^LoneTag, ^^Stage::Tag,
-                             ^^StageEpoch, ^^StatesAnEpoch, ^^UnnamedTag);
+    LifeList lives = list_of(kProcess, ^^KernelTag, ^^RegionTag, ^^LoneTag, ^^Stage::Tag, ^^StageEpoch, ^^UnnamedTag);
     for (std::meta::info const life : sample_shelf()) {
         lives.push(life);
     }
@@ -289,9 +263,8 @@ template <class Outer>
 }
 
 // The laws of the order.  A life outlives itself exactly when its brand names one run,
-// no two lives outlive each other, and the order goes through a third life that is no
-// tag of an arena.  The process outlives each life, and only the process outlives the
-// process.
+// no two lives outlive each other, and the order goes through a third life.  The process
+// outlives each life, and only the process outlives the process.
 consteval bool obeys_the_laws_of_an_order() {
     LifeList const lives = sample_lives();
     for (std::meta::info const one : lives) {
@@ -299,7 +272,7 @@ consteval bool obeys_the_laws_of_an_order() {
         if (one != kProcess && outlives_(one, kProcess)) return false;
         for (std::meta::info const two : lives) {
             if (one != two && outlives_(one, two) && outlives_(two, one)) return false;
-            if (is_arena_tag_(two) || !outlives_(one, two)) continue;
+            if (!outlives_(one, two)) continue;
             for (std::meta::info const three : lives) {
                 if (outlives_(two, three) && !outlives_(one, three)) return false;
             }
@@ -331,8 +304,8 @@ consteval bool obeys_the_laws_of_a_join(LifeList const& lives) {
     }
     return true;
 }
-static_assert(obeys_the_laws_of_a_join(list_of(kProcess, ^^KernelTag, ^^RegionTag, ^^ChainTag)));
-static_assert(obeys_the_laws_of_a_join(list_of(^^RegionTag, ^^NodeTag, ^^LoneTag, ^^StageEpoch)));
+static_assert(obeys_the_laws_of_a_join(list_of(kProcess, ^^KernelTag, ^^RegionTag, ^^Stage::Tag)));
+static_assert(obeys_the_laws_of_a_join(list_of(^^RegionTag, ^^UnnamedTag, ^^LoneTag, ^^StageEpoch)));
 static_assert(obeys_the_laws_of_a_join(sample_calls()));
 static_assert(obeys_the_laws_of_a_join(sample_shelf()));
 
@@ -345,12 +318,12 @@ consteval bool keeps_the_inner_call() {
 }
 static_assert(keeps_the_inner_call());
 static_assert(__is_same(join_lives_t<KernelTag, RegionTag>, Lives<KernelTag, RegionTag>));
-static_assert(!Outlives<join_lives_t<KernelTag, RegionTag>, ChainTag>);
+static_assert(!Outlives<join_lives_t<KernelTag, RegionTag>, LoneTag>);
 
 // A brand alone as the shorter side is the arena or the epoch that keeps a value.  The same
 // brand in a row proves nothing, alone and beside a different life.
-static_assert(Outlives<KernelTag, RegionTag> && !Outlives<KernelTag, Lives<RegionTag>>);
-static_assert(!Outlives<KernelTag, Lives<RegionTag, LoneTag>> && !Outlives<StageEpoch, Lives<StageEpoch>>);
+static_assert(Outlives<StageEpoch, StageEpoch> && !Outlives<StageEpoch, Lives<StageEpoch>>);
+static_assert(!Outlives<StageEpoch, Lives<StageEpoch, LoneTag>>);
 static_assert(Outlives<StaticStorageBrand, Lives<RegionTag>>);
 
 // A row holds the lives of its two parts, and it drops the process.
@@ -363,7 +336,7 @@ static_assert(Outlives<Lives<>, StaticStorageBrand> && Outlives<StaticStorageBra
 // Only the process outlives such a brand.
 static_assert(!Outlives<DefaultBrand, DefaultBrand> && !Outlives<KernelTag, DefaultBrand>);
 static_assert(Outlives<StaticStorageBrand, DefaultBrand>);
-static_assert(Outlives<KernelTag, RegionTag> && !Outlives<join_lives_t<KernelTag, DefaultBrand>, RegionTag>);
+static_assert(!Outlives<join_lives_t<StageEpoch, DefaultBrand>, StageEpoch>);
 
 }  // namespace detail::life_checks
 

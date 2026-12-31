@@ -146,23 +146,30 @@ static_assert(std::is_same_v<decltype(std::declval<MemberEpoch&>().build_array<P
                                  std::declval<core::Alloc>(), core::ElementCount{2}, std::declval<MakesPlain>())),
                              EpochSpend<Plain, EpochOf<Member>>>);
 
-// An object of an epoch keeps only borrows of that epoch and of static storage, also
-// when the member tag of its arena states a tag.  An arena of a family keeps no borrow
-// of an epoch.
+// An object of an epoch keeps only borrows of that epoch and of static storage.  An
+// arena of a family keeps no borrow of an epoch.
 using EpochRef = core::Ref<int, EpochOf<Member>>;
-struct StatingOwner {
-    struct[[= ::foundation::brand::arena_member_brand{}]][[= ::foundation::brand::outlived_by<Family>{}]] Tag final {
+struct OtherOwner {
+    struct[[= ::foundation::brand::arena_member_brand{}]] Tag final {
         static consteval core::ByteCount epoch_budget() noexcept { return core::ByteCount{4096}; }
     };
     EpochArena<Tag> arena = mint_epoch_arena<Tag>(Bytes{4096});
 };
 static_assert(core::ArenaKeeps<EpochRef, EpochOf<Member>> && !core::ArenaKeeps<EpochRef, Family>);
-static_assert(!core::ArenaKeeps<EpochRef, Member> && !core::ArenaKeeps<EpochRef, EpochOf<StatingOwner::Tag>>);
+static_assert(!core::ArenaKeeps<EpochRef, Member> && !core::ArenaKeeps<EpochRef, EpochOf<OtherOwner::Tag>>);
 static_assert(!core::ArenaKeeps<core::Ref<int, Family>, EpochOf<Member>>);
 static_assert(!core::ArenaKeeps<core::ArenaRun<int, Member>, EpochOf<Member>>);
 static_assert(core::ArenaKeeps<core::Ref<int, core::StaticStorageBrand>, EpochOf<Member>>);
-static_assert(core::ArenaKeeps<core::Ref<int, Family>, StatingOwner::Tag>
-              && !core::ArenaKeeps<core::Ref<int, Family>, EpochOf<StatingOwner::Tag>>);
+
+// An epoch has no list of the slots that own a share, so it builds no object with one.
+struct KeepsAShare final {
+    explicit KeepsAShare(core::ArenaBuildKey<Family, KeepsAShare> /*key*/) noexcept
+        : slot{core::kept_slot_key<KeepsAShare, Family>{}, *this} {}
+    core::KeptSlot<int const, Member> slot;
+};
+static_assert(core::ArenaMakes<KeepsAShare, Family, core::Alloc>);
+static_assert(!core::ArenaMakes<KeepsAShare, EpochOf<Member>, core::Alloc>);
+static_assert(core::SlotHolder<KeepsAShare, Family> && !core::SlotHolder<KeepsAShare, EpochOf<Member>>);
 
 // An epoch keeps no borrow of the arena of a scope, and the arena of a scope keeps no
 // borrow of an epoch, also when its body names one.
@@ -175,11 +182,7 @@ static_assert(core::ArenaKeeps<core::Ref<int, Family>, StatingOwner::Tag>
 }
 static_assert(keeps_no_scope_brand_in_an_epoch());
 
-// A statement of a tag admits no epoch brand, and an epoch brand is no arena
-// tag.
-struct[[= ::foundation::brand::arena_family_brand{}]][[= ::foundation::brand::outlived_by<EpochOf<Member>>{}]]
-    StatesAnEpoch final {};
-static_assert(!core::ArenaKeeps<EpochRef, StatesAnEpoch>);
+// An epoch brand is no arena tag.
 static_assert(!core::detail::is_arena_tag_(^^EpochOf<Member>));
 static_assert(core::detail::arena_brand_kind_(^^EpochOf<Member>) == core::detail::ArenaBrandKind::epoch);
 

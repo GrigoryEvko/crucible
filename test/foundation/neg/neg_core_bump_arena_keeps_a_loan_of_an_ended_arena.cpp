@@ -1,8 +1,7 @@
-// The tag of a node states that each region outlives it, and the tag of a region states
-// that each kernel outlives it.  Both statements are true here, because no arena of a
-// region exists.  The arena of the kernel ends first, so a loan of it in an arena of a
-// node would dangle.  The order does not go on through the tag of a region, so make refuses
-// the loan (statement of foundation/core/Life.h).  The object leaves the function as a
+// An arena of nodes keeps a loan of a kernel, and the arena of the kernel ends first.  No
+// tag states an order of two arenas, so make refuses the loan (objects of an arena of
+// foundation/core/BumpArena.h).  A node that needs the kernel owns a share of its arena
+// (KeptSlot of foundation/core/ArenaShare.h).  The object leaves the function as a
 // position, which names no borrow.
 
 #include <foundation/core/BumpArena.h>
@@ -15,8 +14,7 @@
 using Bytes = ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>;
 
 struct[[= ::foundation::brand::arena_family_brand{}]] Kernel final {};
-struct[[= ::foundation::brand::arena_family_brand{}]][[= ::foundation::brand::outlived_by<Kernel>{}]] Region final {};
-struct[[= ::foundation::brand::arena_family_brand{}]][[= ::foundation::brand::outlived_by<Region>{}]] Node final {};
+struct[[= ::foundation::brand::arena_family_brand{}]] Node final {};
 
 using Loan = ::foundation::core::Ref<int, Kernel>;
 

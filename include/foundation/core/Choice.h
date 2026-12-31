@@ -1519,8 +1519,7 @@ template <class Arm, class Payload>
 // of the base passes there when the brand of its owner (owner_brand of
 // foundation/core/TypeParts.h) outlives keeper (the order of
 // foundation/core/Life.h): the brand of the same call or the same epoch, the brand of
-// a call that encloses the call of the arena, a named tag that the tag of the arena
-// states as outlived_by, and the brand of static storage.  A slot of a frame
+// a call that encloses the call of the arena, and the brand of static storage.  A slot of a frame
 // (is_frame_slot of foundation/core/TypeParts.h) of the brand keeper passes too,
 // whatever the brand is, and the walk reads no part of a slot.  With no keeper no
 // borrow and no slot passes, so a clear answer holds for each arena.  A brand of

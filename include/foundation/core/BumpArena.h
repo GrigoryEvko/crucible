@@ -75,12 +75,11 @@
 //   element by value, at each depth:
 //     - A Ref, a Link, an ArenaRun and a run of an ArenaRunSet pass when the
 //       life of their owner outlives the life of the arena (Outlives of
-//       foundation/core/Life.h): a loan of static storage, a loan of a named tag
-//       that the tag of the arena states as outlived_by (foundation/Brand.h),
-//       and, in the arena of a scope, a loan of an outer call that the body of
-//       the scope names in a capture.  They do not pass with the tag of the arena
-//       itself, because two arenas can have one tag, and the other one can end
-//       first.  The walk reads the brand of a borrow as owner_brand of
+//       foundation/core/Life.h): a loan of static storage, and, in the arena of a
+//       scope, a loan of an outer call that the body of the scope names in a
+//       capture.  They do not pass with a named tag, also not with the tag of the
+//       arena itself, because two arenas can have one tag, and the other one can
+//       end first.  The walk reads the brand of a borrow as owner_brand of
 //       foundation/core/TypeParts.h
 //     - A KeptSlot of foundation/core/ArenaShare.h passes, because it owns a share
 //       of the arena of its object
@@ -119,13 +118,9 @@
 //   The walk trusts the brand of a Ref.  A type that states an arena tag as its
 //   brand_type gives a Ref of that tag for each of its objects (to() of
 //   foundation/core/Ref.h), so only an arena of the tag builds such an object: each
-//   constructor takes the build key that make gives (ArenaBuildKey).
-//   The walk trusts an outlived_by too: no mint proves that an arena of the
-//   stated tag outlives an arena of the tag that states it.  So each statement
-//   tells who keeps the two arenas in that order.  It is the one statement that the
-//   walk trusts: no mark tells how long a life is (foundation/core/Life.h).
-//   One limit follows: a body can open its own arena of the stated tag and put a
-//   loan of it into an object of the arena, and the loan ends with the body.
+//   constructor takes the build key that make gives (ArenaBuildKey).  The walk trusts
+//   no statement about the order of two arenas, because no mark tells how long a life
+//   is (foundation/core/Life.h).
 //
 // Brands of an arena
 //   The brand of an arena is its first template argument, and each Ref and
@@ -472,8 +467,8 @@ concept ArenaKeeps = !detail::holds_loose_borrow_(^^T, ^^Brand);
     "the target from one arena (FrameLink of foundation/core/ArenaFrame.h).  An object of a scope or of an epoch " \
     "holds a Ref, a Link or an ArenaRun of that scope or epoch.  An object of a scope also holds one of an outer " \
     "call that the body of the scope names in a capture, and an object of each arena holds one of static "         \
-    "storage.  Hold a copy of the value, and not a View, a Ref of the erased brand or a pointer.  A named tag "    \
-    "states each other arena tag that its objects keep a borrow of (outlived_by of foundation/Brand.h).  No "      \
+    "storage.  Hold a copy of the value, and not a View, a Ref of the erased brand or a pointer.  An object that " \
+    "needs one of a different arena owns a share of that arena (KeptSlot of foundation/core/ArenaShare.h).  No "   \
     "class with a loan of a call as a member passes, also no Option and no Record of one: make each loan as an "   \
     "object, as an element of an array or as a Link of its own"
 

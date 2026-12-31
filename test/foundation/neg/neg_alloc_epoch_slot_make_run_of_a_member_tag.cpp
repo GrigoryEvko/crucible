@@ -1,8 +1,6 @@
 // The slot of an epoch builds an object that holds a run of an arena of a
 // member tag.  The owner of that arena can end before the epoch, so the run
-// would dangle.  The member tag of the epoch arena states the other tag, and an
-// epoch has no tag, so the statement admits nothing in an epoch (objects of an
-// arena of foundation/core/BumpArena.h).
+// would dangle (objects of an arena of foundation/core/BumpArena.h).
 
 #include <foundation/alloc/EpochArena.h>
 #include <foundation/effects/Effect.h>
@@ -17,8 +15,7 @@ struct Other {
     ::foundation::core::BumpArena<Values> values = ::foundation::core::mint_bump_arena<Values>(Bytes{4096});
 };
 struct Owner {
-    struct[[= ::foundation::brand::arena_member_brand{}]][[= ::foundation::brand::outlived_by<Other::Values>{}]]
-        Scratch final {
+    struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {
         static consteval ::foundation::core::ByteCount epoch_budget() noexcept {
             return ::foundation::core::ByteCount{4096};
         }
