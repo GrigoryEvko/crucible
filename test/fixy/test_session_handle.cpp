@@ -1450,9 +1450,9 @@ constexpr ::foundation::core::TextView kSecondEndText{"second end"};
     namespace watch = s::watch;
     const ::foundation::core::Site site{};
     const watch::endpoint_id first =
-        watch::claim<kFirstEndText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet);
+        watch::claim<^^kFirstEndText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet);
     const watch::endpoint_id second =
-        watch::claim<kSecondEndText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet);
+        watch::claim<^^kSecondEndText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet);
     watch::link(first, second);
     const auto owner_of = [](watch::endpoint_id endpoint) noexcept {
         return watch::detail::read_owner_(watch::record_index(endpoint));

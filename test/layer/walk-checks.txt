@@ -205,6 +205,7 @@ foundation/core/Sealed.cpp | 0.6 | ::foundation::transfer::door_probe_contexts, 
 foundation/core/SegmentList.cpp | 1.8 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/SharedArena.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/SharedRow.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/StaticText.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Storage.cpp | 11.2 | ::foundation::core::detail::owner, ::foundation::core::detail::still_owner
 foundation/core/Strided.cpp | 1.8 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/TypeParts.cpp | 2.4 | ::foundation::transfer::door_probe_contexts, unknown

@@ -133,6 +133,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <meta>
 #include <new>
 #include <type_traits>
 #include <utility>
@@ -148,11 +149,11 @@ concept RefTarget = std::is_object_v<T> && !std::is_array_v<T> && !std::is_volat
 template <RefTarget T, ::foundation::brand::IsBrand Brand = ::foundation::brand::DefaultBrand>
 class Ref;
 
-// The brand of a Ref that ref_of_static gives.  The template argument of that door
-// names an object of static storage, which lives for the whole process, so such a Ref
-// never dangles.  Only that door gives the brand.  A class can state it as its
-// brand_type, but the statement proves no static storage, because code can build a
-// local object of the class (BrandStatement::of_process).
+// The brand of a Ref that ref_of_static gives.  That door proves that its object is in
+// place from the start of the process, and that nothing ends it, so such a Ref never
+// dangles.  Only that door gives the brand.  A class can state it as its brand_type,
+// but the statement proves no static storage, because code can build a local object of
+// the class (BrandStatement::of_process).
 struct StaticStorageBrand final {};
 
 namespace detail {
@@ -166,6 +167,11 @@ namespace detail {
 // of the doors of the niche statement reads its parameter (the check of the
 // statement of foundation/core/Choice.h).
 //
+// A Ref with the brand of static storage does not widen.  So a const target of
+// that brand tells that the object itself is const, and that no thread writes it.
+// SendableBeside and SendableOwned of foundation/Transfer.h read that fact.  A Ref
+// that widened would name an object that a second Ref can still write.
+//
 // The two constructors are private and user-provided, and the class has no
 // friend.  So std::bit_cast and a lifetime start over bytes build no
 // NoWidening either.
@@ -177,8 +183,12 @@ public:
     NoWidening& operator=(NoWidening const&) = delete("a Ref of a target with no const widens from nothing");
 };
 
+// True when a Ref<T, Brand> widens from a Ref with no const.
 template <class T, class Brand>
-using WidenedFrom = std::conditional_t<std::is_const_v<T>, Ref<std::remove_const_t<T>, Brand>, NoWidening>;
+concept Widens = std::is_const_v<T> && (!std::is_same_v<std::remove_cv_t<Brand>, StaticStorageBrand>);
+
+template <class T, class Brand>
+using WidenedFrom = std::conditional_t<Widens<T, Brand>, Ref<std::remove_const_t<T>, Brand>, NoWidening>;
 
 // The tag of the null value of a Ref.  Each caller can build the tag, but the
 // constructor of a Ref from it is private, and only the niche door of a Ref
@@ -211,6 +221,12 @@ public:
 };
 
 }  // namespace detail
+
+// True when a Ref<T, Brand> gives a Ref<T const, Brand>: the Ref of each const target, and
+// each Ref that widens (WidenedFrom).  The Ref of an object of the process that is not
+// const gives none, because a second Ref can still write the object.
+template <class T, class Brand>
+concept GivesConstRef = std::is_const_v<T> || detail::Widens<T const, Brand>;
 
 // The door of an arena and of an epoch (foundation/core/BumpArena.h), which
 // builds the key of each build.  The epochs of foundation/alloc/EpochArena.h
@@ -620,10 +636,11 @@ public:
     constexpr Ref(T& object, detail::RefKey const& /*key*/) noexcept : object_{__builtin_addressof(object)} {}
 
     // Adds a const to the target, and keeps the brand.  For a target with no
-    // const the constraint fails, so members_of lists no such constructor,
-    // and NoWidening needs no mark of a key for the check of the statement.
+    // const and for the brand of static storage the constraint fails, so
+    // members_of lists no such constructor, and NoWidening needs no mark of a key
+    // for the check of the statement.
     constexpr Ref(detail::WidenedFrom<T, Brand> other) noexcept
-        requires std::is_const_v<T>
+        requires detail::Widens<T, Brand>
         : object_{__builtin_addressof(*other)} {}
 
     [[nodiscard]] constexpr T& operator*() const noexcept { return *object_; }
@@ -675,11 +692,40 @@ concept ErasableBrand =
 template <RefTarget T, ErasableBrand Brand>
 [[nodiscard]] constexpr auto erase_brand(Ref<T, Brand> ref) noexcept;
 
-// The Ref of an object of static storage (the definition below).  RefDoor
-// names it as a friend, so this declaration stands before the door.
-template <auto& Object>
-    requires RefTarget<std::remove_reference_t<decltype(Object)>>
-[[nodiscard]] constexpr Ref<std::remove_reference_t<decltype(Object)>, StaticStorageBrand> ref_of_static() noexcept;
+// The door of an object that lives as long as the process (the definition below).
+// Object is the reflection of the object, such as ^^kTable.  RefDoor names the door as
+// a friend, so this declaration stands before the door.
+template <std::meta::info Object>
+    requires(std::meta::is_variable(Object))
+[[nodiscard]] constexpr auto ref_of_static() noexcept;
+
+// The key of the door of a holder that never ends its object, such as an Immortal and
+// a ProcessLazy.  Only ref_of_static builds it, after its proof that the holder itself
+// has static storage.  So a holder in a frame lends no object with the brand of static
+// storage.  Both constructors are user-provided and private, so std::bit_cast and a
+// lifetime start over bytes build no key.
+class [[nodiscard]] StaticHolderKey final {
+    template <std::meta::info Object>
+        requires(std::meta::is_variable(Object))
+    friend constexpr auto ::foundation::core::ref_of_static() noexcept;
+
+    constexpr StaticHolderKey() noexcept {}
+    constexpr StaticHolderKey(StaticHolderKey const&) noexcept {}
+
+public:
+    StaticHolderKey& operator=(StaticHolderKey const&) = delete("a key of a holder lives for one loan");
+};
+
+namespace detail {
+
+// A holder of the base that lends the object inside it to ref_of_static.  A class of the
+// program with such a member gets no key, because the member could give the key on to a
+// holder in its own frame.
+template <class Holder>
+concept LendsHeldObject = ::foundation::reflect::is_class_of_the_base_(^^Holder)
+                       && requires(Holder& holder, StaticHolderKey const& key) { holder.lend_static(key); };
+
+}  // namespace detail
 
 // Doors of the owners above this header
 // An owner in a header above this one makes a Ref of an object that it holds,
@@ -725,8 +771,9 @@ namespace detail {
 //     calls it.
 //   - ref_of_word_ takes the key of the word of a cell, and only a cell builds
 //     the key, from a word that to_atomic_word gave for a Ref of the brand.
-//   - ref_of_static takes the object as its template argument, which proves
-//     static storage, and gives the one brand of static storage.
+//   - ref_of_static takes the reflection of the object as its template argument,
+//     proves that the object lives as long as the process, and gives the one brand
+//     of static storage.
 //   - The door class of each owner above this header lends the objects of its
 //     owner (the doors of the owners above this header).
 // So no other code of the base makes a Ref of a brand that it names.  An
@@ -749,10 +796,9 @@ class RefDoor final : ::foundation::NoObject<RefDoor> {
     friend class ::foundation::core::BoxCell;
     template <RefTarget T, ::foundation::brand::IsBrand Brand>
     friend constexpr auto ref_of_word_(atomic_word_key<Ref<T, Brand>> const& key, T* word) noexcept -> Ref<T, Brand>;
-    template <auto& Object>
-        requires RefTarget<std::remove_reference_t<decltype(Object)>>
-    friend constexpr auto ::foundation::core::ref_of_static() noexcept
-        -> Ref<std::remove_reference_t<decltype(Object)>, StaticStorageBrand>;
+    template <std::meta::info Object>
+        requires(std::meta::is_variable(Object))
+    friend constexpr auto ::foundation::core::ref_of_static() noexcept;
 
     friend class ::foundation::core::RegionRefDoor;
     friend class ::foundation::core::BrandedRefDoor;
@@ -885,21 +931,58 @@ template <RefTarget T, ErasableBrand Brand>
     return detail::RefDoor::lend<::foundation::brand::DefaultBrand>(object);
 }
 
-// The Ref of Object with the brand of static storage.  A template argument
-// of a reference type names an object of static storage, so the object lives
-// for the whole process, and the Ref never dangles.  A local object and a
-// temporary are no template argument, so their call does not compile.  GCC
-// takes a thread_local object as an argument, against the standard, but its
-// address is no constant.  So the constant in the body refuses it: each thread
-// has an object of its own, which ends with the thread.  The constraint
-// refuses a function, which a reference argument also names.  An object of
-// static or thread storage can hold such a Ref (the statics of the rule
-// view-escape).
-template <auto& Object>
-    requires RefTarget<std::remove_reference_t<decltype(Object)>>
-[[nodiscard]] constexpr Ref<std::remove_reference_t<decltype(Object)>, StaticStorageBrand> ref_of_static() noexcept {
-    [[maybe_unused]] static constexpr auto* address = __builtin_addressof(Object);
-    return detail::RefDoor::lend<StaticStorageBrand>(Object);
+// The one door of a borrow that lives as long as the process: ref_of_static<^^kTable>()
+// gives the Ref of kTable with the brand of static storage.  Each check of a life takes
+// such a Ref: it leaves each scope, an arena and a static keep it, and it crosses to a
+// thread that nothing joins.
+//
+// The object stands at namespace scope or is a static data member, and nothing ends it.
+// The door reads each fact from the reflection of the object, and each other object is
+// a compile error:
+//   - An object of thread storage ends with its thread.
+//   - A static object of a function starts at the first call of the function, so a
+//     borrow could come before its start.
+//   - An object with a destructor ends at the exit, while a detached thread can still
+//     read it.  An Immortal of foundation/core/Immortal.h and a ProcessLazy of
+//     fixy/handle/Once.h never end the object that they hold.  For such a holder the
+//     door lends the object inside it, as the get() of the holder does, and it lends the
+//     holder itself to nobody.
+// A reflection names a whole object and no part of one, because the owner of a part can
+// have a destructor of its own.  Take a part through the Ref of its owner.  The object of
+// a template argument of a class type has no reflection of its own, so the door gives no
+// Ref of it.
+//
+// The target is const exactly when the declaration of the object is const, and the Ref
+// does not widen (WidenedFrom).
+//
+// Limits:
+//   - No query of reflection tells whether an object of namespace scope has a constant
+//     initializer.  Declare the object constinit or constexpr, so that it is in place
+//     before any code runs.
+//   - A const declaration of an object that another unit defines with no const breaks the
+//     one-definition rule.  No check sees it, and two threads can then race on the object.
+template <std::meta::info Object>
+    requires(std::meta::is_variable(Object))
+[[nodiscard]] constexpr auto ref_of_static() noexcept {
+    using Held = [:std::meta::type_of(Object):];
+    static_assert(RefTarget<Held>, "ref_of_static: a Ref names one object that is no reference, no array and not "
+                                   "volatile: name the object itself, or hold the elements in a FixedArray");
+    static_assert(!std::meta::has_thread_storage_duration(Object),
+                  "ref_of_static: an object of thread storage ends with its thread, and the borrow would outlive it: "
+                  "keep the object in static storage, or lend it for one call with to()");
+    // An object of the language linkage of C has no parent, and it stands at namespace scope.
+    static_assert(!std::meta::has_parent(Object) || !std::meta::is_function(std::meta::parent_of(Object)),
+                  "ref_of_static: an object of a function is not in place for the whole process: a local one ends "
+                  "with its block, and a static one starts at the first call.  Put the object at namespace scope");
+    static_assert(std::is_trivially_destructible_v<Held>,
+                  "ref_of_static: this object has a destructor, so it ends at the exit of the process, while a "
+                  "detached thread can still read it: hold it in an Immortal of foundation/core/Immortal.h or in a "
+                  "ProcessLazy of fixy/handle/Once.h, which never end it, and name the holder");
+    if constexpr (detail::LendsHeldObject<Held>) {
+        return [:Object:].lend_static(StaticHolderKey{});
+    } else {
+        return detail::RefDoor::lend<StaticStorageBrand>([:Object:]);
+    }
 }
 
 namespace detail {

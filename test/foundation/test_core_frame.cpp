@@ -178,7 +178,7 @@ constinit int list_ends = 0;
 // ends one time, and the moved-from list holds no element.
 void test_fixed_list() {
     int& ends = list_ends;
-    auto const counter = ::foundation::core::ref_of_static<list_ends>();
+    auto const counter = ::foundation::core::ref_of_static<^^list_ends>();
     using Element = Counted<std::remove_const_t<decltype(counter)>>;
     {
         FixedList<Element, 4> list{};
@@ -237,6 +237,30 @@ void test_reads_two_values_of_an_outer_frame() {
             return sum;
         });
     CRUCIBLE_TEST_ASSERT(kTest, total == 33);
+}
+
+// The numbers of the process that a body of the next test picks from.
+inline constexpr int kLowLimit = 3;
+inline constexpr int kHighLimit = 8;
+
+// A body of a frame gives a loan of an object of the process back, alone and in a sum.  The
+// process encloses the frame, so the loan stays good after it.
+void test_body_gives_a_loan_of_the_process() {
+    using Loan = ::foundation::core::Ref<int const, ::foundation::core::StaticStorageBrand>;
+    FixedList<int, 2> numbers{};
+    static_cast<void>(numbers.append(4).expect("the list has room"));
+    static_cast<void>(numbers.append(5).expect("the list has room"));
+    auto [limit, back] = with_mut(std::move(numbers), [](auto out) noexcept {
+        return sum_of(out) > 8 ? ::foundation::core::ref_of_static<^^kHighLimit>()
+                               : ::foundation::core::ref_of_static<^^kLowLimit>();
+    });
+    static_assert(std::is_same_v<decltype(limit), Loan>);
+    CRUCIBLE_TEST_ASSERT(kTest, *limit == 8 && same_object(limit, ::foundation::core::ref_of_static<^^kHighLimit>()));
+    auto [given, again] = with_mut(std::move(back), [](auto) noexcept {
+        return ::foundation::core::some(::foundation::core::ref_of_static<^^kLowLimit>());
+    });
+    int const low = given.match([](Loan const& loan) noexcept { return *loan; }, [] noexcept { return -1; });
+    CRUCIBLE_TEST_ASSERT(kTest, low == 3 && again.size() == 2);
 }
 
 // The frame door of an Option runs the arm of its state in place.  A full
@@ -1158,6 +1182,7 @@ int main() {
     test_masked_array();
     test_fixed_list();
     test_reads_two_values_of_an_outer_frame();
+    test_body_gives_a_loan_of_the_process();
     test_option();
     test_result();
     test_one_of();

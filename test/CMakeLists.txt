@@ -2524,15 +2524,15 @@ crucible_neg_compile_test(neg_ckernel_singleton_raw_pointer
 crucible_neg_compile_test(neg_ckernel_singleton_cross_tag
   "could not convert .external. from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::External>."
   "to .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::Singleton>.")
-# The readers keep the address of the published table, so the table is the
-# template argument of a reference type of publish_static_ckernel_table, and a
-# temporary table and a local table are no such argument.
+# The readers keep the address of the published table, so
+# publish_static_ckernel_table takes the reflection of a table that lives as long as
+# the process.  A temporary table has no reflection, and a local table ends.
 crucible_neg_compile_test(neg_publish_static_ckernel_table_temporary
   "no matching function for call to .publish_static_ckernel_table<crucible::StaticCKernelTable"
-  "cannot bind non-const lvalue reference of type .crucible::StaticCKernelTable&. to an rvalue")
+  "from .crucible::StaticCKernelTable. to .std::meta::info.")
 crucible_neg_compile_test(neg_publish_static_ckernel_table_local
-  "no matching function for call to .publish_static_ckernel_table<local>\\(\\)."
-  "the address of .local. is not a valid template argument because it does not have static storage duration")
+  "ref_of_static: an object of a function is not in place for the whole process"
+  ".const crucible::StaticCKernelTable local. declared here")
 
 # SchemaTable::lookup() returns an Option of
 # LookupName = Tagged<CText, source::Interned>.

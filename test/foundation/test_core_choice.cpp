@@ -486,8 +486,9 @@ void test_stated_niche() {
     static_assert(sizeof(Option<CellRef>) == sizeof(std::uintptr_t));
     StatedCell first{8};
     using Loan = ::foundation::core::Ref<int const, ::foundation::core::StaticStorageBrand>;
-    Option<Loan> held = Option<Loan>::some(::foundation::core::ref_of_static<kFirstLoan>());
-    held.with_mut([](auto slot) noexcept { *slot = ::foundation::core::ref_of_static<kSecondLoan>(); }, [] noexcept {});
+    Option<Loan> held = Option<Loan>::some(::foundation::core::ref_of_static<^^kFirstLoan>());
+    held.with_mut([](auto slot) noexcept { *slot = ::foundation::core::ref_of_static<^^kSecondLoan>(); },
+                  [] noexcept {});
     CRUCIBLE_FATAL_INVARIANT(*static_cast<Option<Loan>&&>(held).expect("the Ref was built") == 9);
     Option<CellRef> filled{};
     filled.fill(::foundation::core::to(first));

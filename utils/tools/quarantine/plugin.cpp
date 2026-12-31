@@ -998,10 +998,12 @@ tree annotation_class(tree attribute) {
 }
 
 // The first annotation of ATTRIBUTES whose class is the class
-// foundation::SPACE::NAME, or a specialization of the template of that name,
-// or null.  Complexity: linear in the attributes.
+// foundation::SPACE::NAME or foundation::SPACE::detail::NAME, or a
+// specialization of the template of that name, or null.  Complexity: linear in
+// the attributes.
 tree base_annotation_attribute(tree attributes, tree name, tree space) {
     static tree const foundation = get_identifier("foundation");
+    static tree const detail = get_identifier("detail");
     for (tree attribute = attributes; attribute != NULL_TREE; attribute = TREE_CHAIN(attribute)) {
         tree annotation = annotation_class(attribute);
         tree decl = annotation != NULL_TREE ? TYPE_NAME(annotation) : NULL_TREE;
@@ -1010,6 +1012,9 @@ tree base_annotation_attribute(tree attributes, tree name, tree space) {
         }
         tree scope = CP_DECL_CONTEXT(decl);
         if (space != NULL_TREE) {
+            if (scope != NULL_TREE && TREE_CODE(scope) == NAMESPACE_DECL && DECL_NAME(scope) == detail) {
+                scope = CP_DECL_CONTEXT(scope);
+            }
             if (scope == NULL_TREE || TREE_CODE(scope) != NAMESPACE_DECL || DECL_NAME(scope) != space) {
                 continue;
             }

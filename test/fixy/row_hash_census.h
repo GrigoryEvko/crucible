@@ -1494,6 +1494,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::SoleWriter,
      "the proof of the one writer of a cell: a token with no bytes, which makes no claim about a value"},
     {^^::foundation::core::sole_writer_key, kPasskey},
+    {^^::foundation::core::StaticHolderKey, kPasskey},
     {^^::foundation::core::atomic_word, kMetafunction},
     {^^::foundation::core::atomic_word_key,
      "the proof that a cell makes a value from a word: it lives for one call, and holds nothing"},

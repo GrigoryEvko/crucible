@@ -1550,6 +1550,7 @@ witness <foundation/core/LendCount.h> private | foundation::core::LendCount<unsi
 # from an object comes through the door.
 witness <foundation/core/Ref.h> no-match | foundation::core::Ref<int, forge::brand> | foundation::core::Ref<int, forge::brand>{forge::rvalue<int*>()}
 witness <foundation/core/Ref.h> private | foundation::core::detail::RefKey | foundation::core::detail::RefKey{}
+witness <foundation/core/Ref.h> private | foundation::core::StaticHolderKey | foundation::core::StaticHolderKey{}
 # Only the door of an arena builds the key of the build of an object.
 witness <foundation/core/Ref.h> private | foundation::core::ArenaBuildKey<forge::brand, int> | foundation::core::ArenaBuildKey<forge::brand, int>{}
 # Only mint_family_role builds the role of a class of a family, from a build key.

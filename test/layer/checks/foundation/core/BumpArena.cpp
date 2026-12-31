@@ -454,8 +454,10 @@ static_assert(!ArenaKeeps<FixedList<View<int const>, 2>, Family>);
 static_assert(!ArenaKeeps<Atomic<Option<Ref<int const, Unmarked>>>, Family>);
 static_assert(!ArenaKeeps<RunSet<std::uint16_t, RunOf<int const, 0>>, Family>);
 static_assert(!ArenaKeeps<CallRef<int() noexcept>, Family>);
-static_assert(!ArenaKeeps<RunAddress, Family> && !ArenaKeeps<StaticText, Family>,
-              "each holds a pointer that its type arguments do not name");
+static_assert(!ArenaKeeps<RunAddress, Family>, "it holds a pointer that its type arguments do not name");
+// The pointer of a StaticText names static storage (refers_static{} of
+// foundation/Transfer.h), so an arena keeps it.
+static_assert(ArenaKeeps<StaticText, Family>);
 
 // A reference member, a pointer to an object and an incomplete class are
 // refusals.  A pointer to a function and a pointer to member pass.  A void*

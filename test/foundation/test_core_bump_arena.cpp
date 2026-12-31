@@ -261,7 +261,7 @@ void test_object_of_an_inner_scope_keeps_a_loan_of_an_outer_one() {
     BumpArena<TestFamily> arena = ::foundation::core::mint_bump_arena<TestFamily>(Bytes{4096});
     using StaticLoan = Ref<std::uint32_t const, ::foundation::core::StaticStorageBrand>;
     Ref<StaticLoan, TestFamily> const constant =
-        arena.make<StaticLoan>(alloc, ::foundation::core::ref_of_static<kStaticNumber>());
+        arena.make<StaticLoan>(alloc, ::foundation::core::ref_of_static<^^kStaticNumber>());
     CRUCIBLE_FATAL_INVARIANT(**constant == 100);
 }
 

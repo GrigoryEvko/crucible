@@ -3,6 +3,7 @@
 //   - A fill builds the payload in the storage and gives the Ref of it, and
 //     get() reads it through a Ref, also from a const holder.
 //   - The proof read of a holder with a proof class gives the same object.
+//   - ref_of_static of a holder of static storage gives the object inside it.
 //   - The end of a holder runs no destructor of its payload.
 //   - A thread that reads the holder beside the fill sees the whole payload,
 //     and ThreadSanitizer sees no race.
@@ -95,6 +96,23 @@ void proof_read_gives_the_object(TestRunnerCtx const& test) {
     pass(test, "  proof_read_gives_the_object: PASSED\n");
 }
 
+// A holder of static storage, for an object with a destructor.
+constinit core::Immortal<Counted> process_holder{};
+
+// ref_of_static of a holder gives the object inside it, with the brand of static storage.
+// An empty holder ends the process, as for get().
+void process_holder_lends_its_object(TestRunnerCtx const& test) {
+    expect_dies(
+        test, [] noexcept { static_cast<void>(core::ref_of_static<^^process_holder>()->word); },
+        core::TextView{"a read of an Immortal came before its fill"});
+    process_holder.fill(std::uint64_t{0x99});
+    core::Ref<Counted, core::StaticStorageBrand> const lent = core::ref_of_static<^^process_holder>();
+    CRUCIBLE_TEST_ASSERT(test, lent->word == 0x99);
+    lent->word = 0x9A;
+    CRUCIBLE_TEST_ASSERT(test, process_holder.get()->word == 0x9A);
+    pass(test, "  process_holder_lends_its_object: PASSED\n");
+}
+
 void end_runs_no_destructor(TestRunnerCtx const& test) {
     std::uint32_t const before = ended;
     {
@@ -109,12 +127,13 @@ void end_runs_no_destructor(TestRunnerCtx const& test) {
 constinit core::Immortal<Counted> filled_beside_a_reader{};
 
 // The reader waits on is_filled() alone, so only the order of the holder makes
-// the payload whole for it.
+// the payload whole for it.  It reads through the loan of the process too.
 void reader_beside_the_fill_sees_the_payload(TestRunnerCtx const& test) {
     auto read = [] noexcept {
         while (!filled_beside_a_reader.is_filled())
             CRUCIBLE_SPIN_PAUSE;
-        return filled_beside_a_reader.get()->word;
+        std::uint64_t const lent = core::ref_of_static<^^filled_beside_a_reader>()->word;
+        return lent == filled_beside_a_reader.get()->word ? lent : 0;
     };
     auto fill = [] noexcept { filled_beside_a_reader.fill(std::uint64_t{0x99}); };
     auto const results = ::fixy::thread::run_joined(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
@@ -154,6 +173,7 @@ int main() {
     fill_then_read(test);
     fill_gives_the_object(test);
     proof_read_gives_the_object(test);
+    process_holder_lends_its_object(test);
     end_runs_no_destructor(test);
     reader_beside_the_fill_sees_the_payload(test);
     second_fill_dies(test);

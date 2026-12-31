@@ -39,6 +39,11 @@
 // it, so a Link of a target that is not const is Sendable only when two
 // threads can write the object.  A Link of a const target is Sendable when
 // two threads can read the object.
+//
+// A Ref of an object of the process that is not const does not widen
+// (GivesConstRef of foundation/core/Ref.h).  So a const Link of such a target
+// tells only whether it refers to an object, and each door that gives the
+// object as const is a deleted function with that reason.
 
 #include <foundation/Brand.h>
 #include <foundation/Linear.h>
@@ -128,16 +133,28 @@ public:
     // The Link as an Option of a Ref.  A const Link gives a Ref of const.
     [[nodiscard]] constexpr Option<Ref<T, Brand>> option() & noexcept { return target_; }
     [[nodiscard]] constexpr Option<Ref<T, Brand>> option() && noexcept { return target_; }
-    [[nodiscard]] constexpr Option<Ref<T const, Brand>> option() const& noexcept {
+    [[nodiscard]] constexpr Option<Ref<T const, Brand>> option() const& noexcept
+        requires GivesConstRef<T, Brand>
+    {
         return target_.match([](Ref<T, Brand> const& object) noexcept { return some(Ref<T const, Brand>{object}); },
                              []() noexcept { return Option<Ref<T const, Brand>>{}; });
     }
+    void option() const&
+        requires(!GivesConstRef<T, Brand>)
+    = delete(CRUCIBLE_WRITTEN_PROCESS_OBJECT_REFUSAL);
 
     // The Ref, or the end of the process with the reason why.  A const Link
     // gives a Ref of const.
     [[nodiscard]] constexpr Ref<T, Brand> expect(Fmt<> why) & noexcept { return option().expect(why); }
     [[nodiscard]] constexpr Ref<T, Brand> expect(Fmt<> why) && noexcept { return option().expect(why); }
-    [[nodiscard]] constexpr Ref<T const, Brand> expect(Fmt<> why) const& noexcept { return option().expect(why); }
+    [[nodiscard]] constexpr Ref<T const, Brand> expect(Fmt<> why) const& noexcept
+        requires GivesConstRef<T, Brand>
+    {
+        return option().expect(why);
+    }
+    void expect(Fmt<> why) const&
+        requires(!GivesConstRef<T, Brand>)
+    = delete(CRUCIBLE_WRITTEN_PROCESS_OBJECT_REFUSAL);
 
     // on_some with the Ref, or on_none.  A const Link gives on_some a Ref of
     // const.  The match borrows a copy of the Link, so on_some takes the Ref
@@ -165,7 +182,7 @@ public:
         return target.match(std::forward<OnSome>(on_some), std::forward<OnNone>(on_none));
     }
     template <class OnSome, class OnNone>
-        requires ::foundation::linear::LentCall<OnSome, Ref<T const, Brand> const&>
+        requires GivesConstRef<T, Brand> && ::foundation::linear::LentCall<OnSome, Ref<T const, Brand> const&>
               && ::foundation::linear::LentCall<OnNone> && ArmsHoldNoLinearValue<OnSome, OnNone>
               && LentArmStoresNoBorrow<OnSome, Ref<T const, Brand>>
     constexpr auto match(OnSome&& on_some, OnNone&& on_none) const& {
@@ -185,8 +202,11 @@ public:
         requires(!ArmsHoldNoLinearValue<OnSome, OnNone>)
     void match(OnSome&& on_some, OnNone&& on_none) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class OnSome, class OnNone>
-        requires(!ArmsHoldNoLinearValue<OnSome, OnNone>)
+        requires GivesConstRef<T, Brand> && (!ArmsHoldNoLinearValue<OnSome, OnNone>)
     void match(OnSome&& on_some, OnNone&& on_none) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class OnSome, class OnNone>
+        requires(!GivesConstRef<T, Brand>)
+    void match(OnSome&& on_some, OnNone&& on_none) const& = delete(CRUCIBLE_WRITTEN_PROCESS_OBJECT_REFUSAL);
 
     // An on_some that stores a borrow of the Ref outside the match binds to
     // these overloads, so the refusal gives its reason.
@@ -199,7 +219,7 @@ public:
                   && ::foundation::linear::LentCall<OnNone> && (!LentArmStoresNoBorrow<OnSome, Ref<T, Brand>>)
     void match(OnSome&& on_some, OnNone&& on_none) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class OnSome, class OnNone>
-        requires ArmsHoldNoLinearValue<OnSome, OnNone>
+        requires GivesConstRef<T, Brand> && ArmsHoldNoLinearValue<OnSome, OnNone>
                   && ::foundation::linear::LentCall<OnSome, Ref<T const, Brand> const&>
                   && ::foundation::linear::LentCall<OnNone> && (!LentArmStoresNoBorrow<OnSome, Ref<T const, Brand>>)
     void match(OnSome&& on_some, OnNone&& on_none) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
@@ -210,7 +230,7 @@ public:
     // stores no borrow of the Ref outside the call, as for is_some_and of an
     // Option (LentArmStoresNoBorrow of foundation/core/Choice.h).
     template <class Holds>
-        requires ::foundation::linear::LentCallTo<bool, Holds&, Ref<T const, Brand> const&>
+        requires GivesConstRef<T, Brand> && ::foundation::linear::LentCallTo<bool, Holds&, Ref<T const, Brand> const&>
               && ArmsHoldNoLinearValue<Holds> && LentArmStoresNoBorrow<Holds, Ref<T const, Brand>>
     [[nodiscard]] constexpr bool is_some_and(Holds&& holds) const {
         ::foundation::linear::lend_kept(holds);
@@ -220,13 +240,16 @@ public:
     // A holds that holds a linear value by value binds to this overload, so
     // the refusal gives its reason.
     template <class Holds>
-        requires(!ArmsHoldNoLinearValue<Holds>)
+        requires GivesConstRef<T, Brand> && (!ArmsHoldNoLinearValue<Holds>)
     void is_some_and(Holds&& holds) const = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Holds>
+        requires(!GivesConstRef<T, Brand>)
+    void is_some_and(Holds&& holds) const = delete(CRUCIBLE_WRITTEN_PROCESS_OBJECT_REFUSAL);
 
     // A holds that stores a borrow of the Ref outside the call binds to this
     // overload, so the refusal gives its reason (LentArmStoresNoBorrow).
     template <class Holds>
-        requires ArmsHoldNoLinearValue<Holds>
+        requires GivesConstRef<T, Brand> && ArmsHoldNoLinearValue<Holds>
                   && ::foundation::linear::LentCallTo<bool, Holds&, Ref<T const, Brand> const&>
                   && (!LentArmStoresNoBorrow<Holds, Ref<T const, Brand>>)
     void is_some_and(Holds&& holds) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
@@ -237,10 +260,22 @@ public:
     [[nodiscard]] constexpr LinkCursor<T, Brand> end() & noexcept { return LinkCursor<T, Brand>{}; }
     [[nodiscard]] constexpr LinkCursor<T, Brand> begin() && noexcept { return LinkCursor<T, Brand>{target_}; }
     [[nodiscard]] constexpr LinkCursor<T, Brand> end() && noexcept { return LinkCursor<T, Brand>{}; }
-    [[nodiscard]] constexpr LinkCursor<T const, Brand> begin() const& noexcept {
+    [[nodiscard]] constexpr LinkCursor<T const, Brand> begin() const& noexcept
+        requires GivesConstRef<T, Brand>
+    {
         return LinkCursor<T const, Brand>{option()};
     }
-    [[nodiscard]] constexpr LinkCursor<T const, Brand> end() const& noexcept { return LinkCursor<T const, Brand>{}; }
+    [[nodiscard]] constexpr LinkCursor<T const, Brand> end() const& noexcept
+        requires GivesConstRef<T, Brand>
+    {
+        return LinkCursor<T const, Brand>{};
+    }
+    void begin() const&
+        requires(!GivesConstRef<T, Brand>)
+    = delete(CRUCIBLE_WRITTEN_PROCESS_OBJECT_REFUSAL);
+    void end() const&
+        requires(!GivesConstRef<T, Brand>)
+    = delete(CRUCIBLE_WRITTEN_PROCESS_OBJECT_REFUSAL);
 
 private:
     Option<Ref<T, Brand>> target_{};

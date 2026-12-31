@@ -19,7 +19,7 @@ constexpr fc::FixedArray<int, 3> kTable{1, 2, 3};
 constexpr IntView kTableView = kTable.view();
 constexpr IntView kEmpty{};
 constexpr int kValue = 7;
-constinit fc::Ref<int const, fc::StaticStorageBrand> static_ref = fc::ref_of_static<kValue>();
+constinit fc::Ref<int const, fc::StaticStorageBrand> static_ref = fc::ref_of_static<^^kValue>();
 constinit fc::Option<fc::Ref<int const, fc::StaticStorageBrand>> static_option{};
 constinit fc::FixedList<int, 4> owner{};
 

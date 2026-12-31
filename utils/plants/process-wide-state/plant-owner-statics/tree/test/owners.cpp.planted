@@ -75,6 +75,6 @@ struct BoxRefHolder {
     core::Ref<core::Box<int>, core::StaticStorageBrand> box;
 };
 
-BoxRefHolder const g_box_by_ref{core::ref_of_static<g_box>()};
+BoxRefHolder const g_box_by_ref{decltype(g_box_ref){g_box_ref}.expect("a Ref")};
 
 }  // namespace planted

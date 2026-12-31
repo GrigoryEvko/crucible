@@ -47,8 +47,10 @@
 // the gates and are no arms of the door (CRUCIBLE_SUM_FRAME_ARM_REFUSAL), a
 // body that reaches its keyed holder (CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL),
 // a body or an element that reaches an erased object
-// (CRUCIBLE_ERASED_BODY_REFUSAL, CRUCIBLE_ERASED_ELEMENT_REFUSAL) and an owner
-// that the caller did not move (CRUCIBLE_NAMED_OWNER_REFUSAL).
+// (CRUCIBLE_ERASED_BODY_REFUSAL, CRUCIBLE_ERASED_ELEMENT_REFUSAL), an owner
+// that the caller did not move (CRUCIBLE_NAMED_OWNER_REFUSAL) and an object of
+// the process that is not const at a door that gives it as const
+// (CRUCIBLE_WRITTEN_PROCESS_OBJECT_REFUSAL).
 // It also holds the reason of a body of the read frame of a Box that reaches
 // a writer of a Box of its type (CRUCIBLE_BOX_WRITER_BODY_REFUSAL).
 //
@@ -297,7 +299,15 @@ concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
 // The two reasons below end with this text, so one place holds it.
 #define CRUCIBLE_FRAME_RESULT_REFUSAL                                                                              \
     "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand " \
-    "of the frame: give a plain value"
+    "of the frame: give a plain value, a loan of an outer call, or the Ref of ref_of_static for an object of the " \
+    "process"
+
+// The reason of the twin of a door that gives an object only as const: the object is one
+// of the process, and its declaration is not const (GivesConstRef of
+// foundation/core/Ref.h).
+#define CRUCIBLE_WRITTEN_PROCESS_OBJECT_REFUSAL                                                                    \
+    "a const Ref with the brand of static storage tells that no thread writes the object, and the declaration of " \
+    "this object is not const: read it through the Ref of ref_of_static, or declare the object const"
 
 // The reason of the refused twin of a frame door: the body does not take the
 // ViewMut, it can throw, or its result does not leave the frame.

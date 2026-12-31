@@ -35,6 +35,8 @@ The table shows the usual order. Two lives have an order in the types only when 
 
 A brand is a proof only when a door of that life gave the object its place. The class of an object can state the brand of an outer call, or of static storage, while the object itself is a local one. Thus, no borrow of such an object gets the brand that its class states.
 
+`ref_of_static<^^object>()` is the one door of the process. It reads from the reflection that the object stands at namespace scope and that nothing ends it. An object with a destructor stands in an `Immortal` or a `ProcessLazy`, and the door lends the object in the holder. A const target of that brand is an object that no thread writes.
+
 ## Shortest life first
 
 1. The compiler starts with the shortest life that the type of a value names.
@@ -318,7 +320,7 @@ The work goes from the shortest life to the longest. Each step lands alone.
    - Each member in the library gets its word, in one change of about 440 lines.
    - The end of a tensor pool gives its empty storage to the next pool.
 5. **Lease.** Each region arena holds a share of its kernel arena (`foundation/core/ArenaShare.h`), and no tag states the order of two arenas. The last release ends the arena.
-6. **Process.** Each check accepts a borrow of an object that really is static. `LifetimeLattice` gets its name of durability.
+6. **Process.** Each check accepts the borrow that `ref_of_static` gives (`foundation/core/Ref.h`). The objects behind a function move to namespace scope. `LifetimeLattice` gets its name of durability.
 
 Three parts go beside these steps:
 

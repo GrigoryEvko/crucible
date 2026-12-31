@@ -2,6 +2,8 @@
 //
 //   end_before_the_wait     The filler fills first.  try_take gives the completion back before the
 //                           fill, and wait gives the value and the held object after it.
+//   end_with_a_loan_of_the_process
+//                           The end is the Ref of an object that lives as long as the process.
 //   wait_for_a_thread       A thread in the role of the outside writes the held buffer through its
 //                           address, and it fills with a report.  The waiter reads each word of the
 //                           report and of the buffer.  One policy parks at once and one spins, so
@@ -108,6 +110,29 @@ void end_before_the_wait() noexcept {
         return value + 1;
     });
     CRUCIBLE_TEST_ASSERT(kTest, got == 42U);
+}
+
+// The two outcomes of a request, which live as long as the process.
+struct Outcome final {
+    std::uint64_t mark = 0;
+};
+constexpr Outcome kRefused{};
+constexpr Outcome kFinished{.mark = 3};
+
+// The end of a request is a loan of an object of the process.  The waiter reads the object after
+// the filler gave the loan, and no thread writes it.
+void end_with_a_loan_of_the_process() noexcept {
+    using Loan = ::fixy::Ref<Outcome const, ::fixy::StaticStorageBrand>;
+    WorkerCtx const ctx{eff::testing::bg()};
+    std::uint64_t const mark = c::mint_completion<ParkAtOnce, Loan>([&ctx](auto& /*cell*/, auto source) noexcept {
+        auto [completion, filler] = std::move(source).hold(buffer_of(3U));
+        static_cast<void>(std::move(filler).fill(ctx, ::fixy::ref_of_static<^^kFinished>()));
+        auto [end, own_buffer] = std::move(completion).wait(ctx);
+        CRUCIBLE_TEST_ASSERT(kTest, is_buffer_of(own_buffer, 3U));
+        CRUCIBLE_TEST_ASSERT(kTest, !::fixy::same_object(end, ::fixy::ref_of_static<^^kRefused>()));
+        return end->mark;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, mark == 3);
 }
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[outside-writes-the-buffer]: a request writes a buffer through its address")
@@ -343,6 +368,7 @@ void lose_a_filler() noexcept {
 
 int main() {
     end_before_the_wait();
+    end_with_a_loan_of_the_process();
     refuse_the_request();
     start_no_request();
     ::fixy::check::expect_dies(kTest, lose_a_completion, "fatal invariant failed: !end_.is_open()");

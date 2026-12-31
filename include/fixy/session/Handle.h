@@ -3691,7 +3691,7 @@ constexpr watch::session_ref HandleFactory::claim_(MintSite site) noexcept {
     watch::session_ref session{};
     if constexpr (Policy::checks_abandonment) {
         if !consteval {
-            const watch::endpoint_id endpoint = watch::claim<type_display_text_v<Proto>>(
+            const watch::endpoint_id endpoint = watch::claim<^^type_display_text_v<Proto>>(
                 site.watch_site(), resource_priority, watch::holder_on_claim::calling_thread);
             session = {endpoint, watch::current_thread_slot()};
         }
@@ -3869,9 +3869,9 @@ template <typename SelfProto, typename PeerProto, AbandonmentPolicy Policy, watc
 [[nodiscard]] inline channel_records claim_channel_(MintSite site) noexcept {
     if constexpr (Policy::checks_abandonment) {
         const watch::endpoint_id self =
-            watch::claim<type_display_text_v<SelfProto>>(site.watch_site(), Order, watch::holder_on_claim::none_yet);
+            watch::claim<^^type_display_text_v<SelfProto>>(site.watch_site(), Order, watch::holder_on_claim::none_yet);
         const watch::endpoint_id peer =
-            watch::claim<type_display_text_v<PeerProto>>(site.watch_site(), Order, watch::holder_on_claim::none_yet);
+            watch::claim<^^type_display_text_v<PeerProto>>(site.watch_site(), Order, watch::holder_on_claim::none_yet);
         watch::link(self, peer);
         return {self, peer};
     } else {

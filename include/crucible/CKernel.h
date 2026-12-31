@@ -20,6 +20,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <meta>
 #include <type_traits>
 
 namespace crucible {
@@ -352,13 +353,14 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::Atomic<::fixy::Option<StaticCKern
 // so before the background thread classifies one.  The background thread can
 // start first: Python creates the Vigil before it loads the adapter.
 //
-// The table must outlive the process's classifying readers.  The table is the
-// template argument Table, so it is an object of static storage: a local
-// table, a temporary and a thread_local table are no template argument, and
-// their publication does not compile.  The table is const, so no write
-// changes it under a reader.
-template <auto& Table>
-    requires std::is_same_v<std::remove_reference_t<decltype(Table)>, const StaticCKernelTable>
+// The table must outlive the process's classifying readers.  Table is the
+// reflection of the table, and ref_of_static proves that the table lives as
+// long as the process: the publication of a local table and of a thread_local
+// one does not compile, and a temporary has no reflection.  The table is const,
+// so no write changes it under a reader.
+template <std::meta::info Table>
+    requires(std::meta::is_variable(Table)
+             && std::meta::dealias(std::meta::type_of(Table)) == ^^StaticCKernelTable const)
 inline void publish_static_ckernel_table() noexcept {
     detail::static_ckernel_table_.store_release(
         ::fixy::Option<StaticCKernelTableRef>::some(::fixy::ref_of_static<Table>()));

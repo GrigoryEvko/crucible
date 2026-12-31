@@ -282,8 +282,17 @@ using ::fixy::thread::ThreadOptions;
 using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 using Bytes = ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>;
 
-// The object of the loan with the erased brand.
+// The objects of the process that the bodies borrow: a const number, a cell that two threads
+// write, a value that its first use builds and that no code writes after it, and an int
+// that one thread writes.
 inline constexpr std::uint32_t kStaticNumber = 100;
+constexpr ::foundation::core::FixedArray<std::uint32_t, 3> kStaticTable{1, 2, 3};
+struct HostLimits final {
+    std::uint32_t most_threads = 0;
+};
+constinit Atomic<std::uint32_t> process_cell{0};
+constinit ::fixy::handle::ProcessLazy<HostLimits const> process_limits{};
+constinit std::uint32_t written_number = 1;
 
 // A call site for the value types of the doors.
 struct TestSite {};
@@ -560,9 +569,50 @@ void test_a_body_gives_a_loan_of_an_outer_call() {
     CRUCIBLE_FATAL_INVARIANT(sum == 24);
 
     auto gives_an_erased_loan = []() noexcept {
-        return ::foundation::core::erase_brand(::foundation::core::ref_of_static<kStaticNumber>());
+        return ::foundation::core::erase_brand(::foundation::core::ref_of_static<^^kStaticNumber>());
     };
     static_assert(!::fixy::thread::JoinedBody<decltype(gives_an_erased_loan), WorkerCtx>);
+}
+
+// A body beside the caller takes loans of objects of the process, and it gives one back.  The
+// caller writes the cell at the same time, and it reads the value of the lazy cell through
+// the loan after the join.  A View of a static table has no brand, so a thread takes the
+// loan of the table and not the View.  No thread takes the loan of a plain int that code
+// can write.
+void test_bodies_take_loans_of_the_process() {
+    using ::foundation::core::ref_of_static;
+    using ::foundation::core::StaticStorageBrand;
+    WorkerCtx const ctx{eff::testing::bg()};
+    CRUCIBLE_FATAL_INVARIANT(ref_of_static<^^process_limits>().is_none());
+    static_cast<void>(process_limits.get_or_init(kTestRunner, []() noexcept { return HostLimits{.most_threads = 7}; }));
+    auto const limits = ref_of_static<^^process_limits>().expect("the call above builds the value");
+    static_assert(
+        std::is_same_v<decltype(limits), ::foundation::core::Ref<HostLimits const, StaticStorageBrand> const>);
+
+    auto body = [limits, number = ref_of_static<^^kStaticNumber>(), cell = ref_of_static<^^process_cell>()]() noexcept {
+        static_cast<void>(cell->fetch_add_acq_rel(*number));
+        return limits;
+    };
+    auto continuation = [cell = ref_of_static<^^process_cell>()]() noexcept {
+        static_cast<void>(cell->fetch_add_acq_rel(1));
+    };
+    auto [given, nothing] = ::fixy::thread::run_beside(ctx, ThreadOptions{}, std::move(body), continuation)
+                                .expect("the door starts a thread beside the caller with the default options");
+    static_assert(std::is_same_v<decltype(nothing), ::foundation::core::Unit>);
+    CRUCIBLE_FATAL_INVARIANT(given->most_threads == 7 && process_cell.load_acquire() == kStaticNumber + 1);
+
+    auto gives_the_table = []() noexcept { return ref_of_static<^^kStaticTable>(); };
+    auto [table] = ::fixy::thread::run_joined(ctx, ThreadOptions{}, std::move(gives_the_table))
+                       .expect("the door starts a thread with the default options");
+    CRUCIBLE_FATAL_INVARIANT(table->view().size() == 3);
+    auto gives_a_view_of_the_table = []() noexcept { return kStaticTable.view(); };
+    auto gives_a_written_number = []() noexcept { return ref_of_static<^^written_number>(); };
+    static_assert(!::fixy::thread::JoinedBody<decltype(gives_a_view_of_the_table), WorkerCtx>);
+    static_assert(!::fixy::thread::JoinedBody<decltype(gives_a_written_number), WorkerCtx>);
+    using TableLoan = decltype(ref_of_static<^^kStaticTable>());
+    static_assert(::foundation::transfer::SendableBeside<TableLoan>
+                  && ::foundation::transfer::SendableOwned<TableLoan>);
+    static_assert(!::foundation::transfer::SendableBeside<decltype(kStaticTable.view())>);
 }
 
 // The body runs on a thread of its own beside the continuation, which runs on
@@ -1207,6 +1257,7 @@ int main() {
     test_a_body_takes_the_context_of_its_thread();
     test_each_body_gives_its_value();
     test_a_body_gives_a_loan_of_an_outer_call();
+    test_bodies_take_loans_of_the_process();
     test_a_body_runs_beside_the_continuation();
     test_each_index_runs_beside_the_continuation();
     test_a_count_past_the_padded_list_limit_runs_each_index();

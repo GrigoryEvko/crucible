@@ -214,6 +214,9 @@ void test_fork_inline_inside_the_door(::fixy::TestRunnerCtx const& test) {
     ::foundation::linear::drop(std::move(config_back));
 }
 
+// An object of the process that a body of the next test lends.
+inline constexpr int kForkLimit = 12;
+
 // A body of a borrow and of a fork gives its value back (the value of a
 // body): the borrow gives the value beside the token, and the fork gives the
 // value of each body in child order, with Unit for a body that gives
@@ -225,7 +228,14 @@ void test_fork_gives_the_value_of_each_body(::fixy::TestRunnerCtx const& test) {
         with_write_view(eff::testing::foreground(), std::move(left),
                         [](WriteView<fork_tags::Left, LeftBrand> const&, HotFgCtx const&) noexcept { return 7; });
     CRUCIBLE_TEST_ASSERT(test, lent_value == 7);
-    ::foundation::linear::drop(std::move(left_back));
+    // The process encloses the borrow, so a loan of an object of the process leaves it.
+    auto [limit, left_again] =
+        with_write_view(eff::testing::foreground(), std::move(left_back),
+                        [](WriteView<fork_tags::Left, LeftBrand> const&, HotFgCtx const&) noexcept {
+                            return ::foundation::core::ref_of_static<^^kForkLimit>();
+                        });
+    CRUCIBLE_TEST_ASSERT(test, *limit == 12);
+    ::foundation::linear::drop(std::move(left_again));
 
     auto whole = mint_permission_root<fork_tags::Whole>();
     using WholeBrand = ::foundation::brand::brand_of_t<decltype(whole)>;

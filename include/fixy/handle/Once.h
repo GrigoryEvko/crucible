@@ -9,7 +9,9 @@
 //                    variable of it runs no code at the start of the
 //                    process, and its destructor is trivial, so the value
 //                    lives until the end of the process and no unit
-//                    registers an end with the C library
+//                    registers an end with the C library.
+//                    ref_of_static<^^cell>() of foundation/core/Ref.h lends the
+//                    value with the brand of static storage
 
 #include <foundation/Brand.h>
 #include <foundation/Linear.h>
@@ -364,6 +366,21 @@ public:
         using Held = ::foundation::core::Ref<T const, Brand>;
         if (!once_.done()) return ::foundation::core::Option<Held>{::foundation::core::none};
         return ::foundation::core::Option<Held>::some(::foundation::core::LazyRefDoor::lend_<Brand>(*storage_ptr_()));
+    }
+
+    // The value of a ProcessLazy as a Ref with the brand of static storage, or none
+    // before the end of the build.  Only ref_of_static<^^cell>() of
+    // foundation/core/Ref.h builds the key, and it proves that the cell itself has
+    // static storage.  A ProcessLazy of a const T gives only const access, so its Ref
+    // crosses to each thread that can read a T.  One acquire load of the gate.
+    [[nodiscard]] ::foundation::core::Option<::foundation::core::Ref<T, ::foundation::core::StaticStorageBrand>>
+    lend_static(::foundation::core::StaticHolderKey const& /*key*/) noexcept
+        requires(End == detail::LazyEnd::never)
+    {
+        using Held = ::foundation::core::Ref<T, ::foundation::core::StaticStorageBrand>;
+        if (!once_.done()) return ::foundation::core::Option<Held>{::foundation::core::none};
+        return ::foundation::core::Option<Held>::some(
+            ::foundation::core::LazyRefDoor::lend_<::foundation::core::StaticStorageBrand>(*storage_ptr_()));
     }
 
     [[nodiscard]] bool initialized() const noexcept { return once_.done(); }

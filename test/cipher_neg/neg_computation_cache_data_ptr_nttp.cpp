@@ -29,6 +29,6 @@ inline crucible::cipher::CompiledBody body_global{};
 int main() {
     // &data_global is `int*` — IsCacheableFunction must reject:
     // is_function_v<int> is false.
-    crucible::cipher::insert_computation_cache<&data_global>(::fixy::ref_of_static<body_global>());
+    crucible::cipher::insert_computation_cache<&data_global>(::fixy::ref_of_static<^^body_global>());
     return 0;
 }

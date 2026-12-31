@@ -44,6 +44,7 @@
 #include <fixy/handle/ProofCell.h>
 #include <foundation/Brand.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Ref.h>
 
 #include <type_traits>
@@ -61,6 +62,12 @@ template <class Proof, class T>
 concept CanPublish = StageToken<Proof> && requires { typename Proof::published_type; }
                   && std::is_same_v<typename Proof::published_type, T> && ::foundation::transfer::Shareable<T const>;
 
+// The proof publishes the object of a Ref<T, Brand>, and the Ref gives the object as
+// const.  The Ref of an object of the process that is not const gives none (GivesConstRef
+// of foundation/core/Ref.h).
+template <class Proof, class T, class Brand>
+concept CanPublishRef = CanPublish<Proof, std::remove_const_t<T>> && ::foundation::core::GivesConstRef<T, Brand>;
+
 template <class Const, ::foundation::brand::IsFreshBrand Brand>
     requires std::is_const_v<Const>
 class PublishedObject;
@@ -69,7 +76,7 @@ template <class T, ::foundation::brand::IsFreshBrand Brand>
 using Published = PublishedObject<T const, Brand>;
 
 template <class Proof, class T, ::foundation::brand::IsFreshBrand Brand>
-    requires CanPublish<Proof, std::remove_const_t<T>>
+    requires CanPublishRef<Proof, T, Brand>
 [[nodiscard]] constexpr Published<std::remove_const_t<T>, Brand>
 mint_published(Proof const& proof, ::foundation::core::Ref<T, Brand> object) noexcept;
 
@@ -79,7 +86,7 @@ class published_key final {
     constexpr published_key() noexcept {}
 
     template <class Proof, class T, ::foundation::brand::IsFreshBrand Brand>
-        requires CanPublish<Proof, std::remove_const_t<T>>
+        requires CanPublishRef<Proof, T, Brand>
     friend constexpr Published<std::remove_const_t<T>, Brand>
     fixy::handle::mint_published(Proof const& proof, ::foundation::core::Ref<T, Brand> object) noexcept;
 
@@ -119,12 +126,19 @@ private:
 // time.  The caller calls it after the last write of the object.  The
 // Published keeps the brand of the Ref.
 template <class Proof, class T, ::foundation::brand::IsFreshBrand Brand>
-    requires CanPublish<Proof, std::remove_const_t<T>>
+    requires CanPublishRef<Proof, T, Brand>
 [[nodiscard]] constexpr Published<std::remove_const_t<T>, Brand>
 mint_published(Proof const& /*proof*/, ::foundation::core::Ref<T, Brand> object) noexcept {
     ::foundation::core::Ref<std::remove_const_t<T> const, Brand> const target = object;
     return Published<std::remove_const_t<T>, Brand>{published_key{}, target};
 }
+
+// An object of the process that is not const binds to this overload, so the refusal
+// gives its reason.
+template <class Proof, class T, ::foundation::brand::IsFreshBrand Brand>
+    requires CanPublish<Proof, std::remove_const_t<T>> && (!::foundation::core::GivesConstRef<T, Brand>)
+void mint_published(Proof const& proof,
+                    ::foundation::core::Ref<T, Brand> object) = delete(CRUCIBLE_WRITTEN_PROCESS_OBJECT_REFUSAL);
 
 // A class that names the published type and that each caller can build binds to
 // this overload, so the refusal gives its reason.

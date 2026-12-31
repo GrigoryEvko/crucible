@@ -3806,17 +3806,56 @@ foundation_neg_compile_test(neg_core_slot_map_ref_door_private
 foundation_neg_compile_test(neg_core_segment_ref_door_private
   "static constexpr foundation::core::Ref<T, Brand> foundation::core::SegmentRefDoor::lend_\\(T&\\) \\[with Brand = ArenaBrand; T = int\\]. is private within this context"
   "SegmentList\\.h:[0-9]+:[0-9]+: note: declared private here")
+# ref_of_static reads from the reflection of an object that the object is in place for the
+# whole process.  An object of a function, an object of a thread and an object with a
+# destructor are not, and each refusal gives its reason.
 foundation_neg_compile_test(neg_core_ref_of_static_local
-  "the address of .local. is not a valid template argument because it does not have static storage duration"
-  "no matching function for call to .ref_of_static<local>\\(\\).")
-# GCC takes an object of one thread as a template argument, and the constant in the
-# door refuses its address.
+  "ref_of_static: an object of a function is not in place for the whole process: a local one ends with its block"
+  "use of local variable with automatic storage from containing function")
+foundation_neg_compile_test(neg_core_ref_of_static_before_the_first_call
+  "ref_of_static: an object of a function is not in place for the whole process"
+  "a static one starts at the first call.  Put the object at namespace scope")
 foundation_neg_compile_test(neg_core_ref_of_static_thread_local
-  "each_thread. is not a constant expression"
-  "foundation::core::ref_of_static\\(\\) \\[with auto& Object = [^;]*each_thread;")
+  "ref_of_static: an object of thread storage ends with its thread, and the borrow would outlive it"
+  "ref_of_static\\(\\) .with std::meta::info Object = \\^\\^[^;]*each_thread")
 foundation_neg_compile_test(neg_core_ref_of_static_thread_local_member
-  "Counter::own. is not a constant expression"
-  "foundation::core::ref_of_static\\(\\) \\[with auto& Object = Counter::own;")
+  "ref_of_static: an object of thread storage ends with its thread, and the borrow would outlive it"
+  "ref_of_static\\(\\) .with std::meta::info Object = \\^\\^Counter::own")
+foundation_neg_compile_test(neg_core_ref_of_static_with_a_destructor
+  "ref_of_static: this object has a destructor, so it ends at the exit of the process"
+  "hold it in an Immortal of foundation/core/Immortal.h or in a ProcessLazy of fixy/handle/Once.h")
+# A holder lends its object with the brand of static storage only to ref_of_static, which
+# proves the storage of the holder.
+foundation_neg_compile_test(neg_core_immortal_lends_from_a_frame
+  "foundation::core::StaticHolderKey::StaticHolderKey\\(\\). is private within this context"
+  "Ref\\.h:[0-9]+:[0-9]+: note: declared private here")
+# A class of the program with a member lend_static gets no key.
+foundation_neg_compile_test(neg_core_ref_of_static_own_holder
+  "conversion from .Ref<.anonymous.::OwnHolder,\\[\\.\\.\\.\\]>. to non-scalar type .Ref<int,\\[\\.\\.\\.\\]>. requested"
+  "neg_core_ref_of_static_own_holder\\.cpp:[0-9]+:[0-9]+: error: ")
+# The rule view-escape trusts the brand of static storage only on a borrow of the base.
+foundation_neg_compile_test(neg_core_static_brand_on_a_class_of_the_program
+  "neg_core_static_brand_on_a_class_of_the_program\\.cpp:[0-9]+:[0-9]+: error: this function gives back a borrow of the local local"
+  "that object ends with the frame of the function")
+# The rule view-escape reads that brand as the owner of a borrow, and never as its element.
+foundation_neg_compile_test(neg_core_view_of_static_brands_leaves_its_function
+  "neg_core_view_of_static_brands_leaves_its_function\\.cpp:[0-9]+:[0-9]+: error: this function gives back a borrow of the local local"
+  "that object ends with the frame of the function")
+foundation_neg_compile_test(neg_core_static_keeps_a_view_of_static_brands
+  "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_brands"
+  "neg_core_static_keeps_a_view_of_static_brands\\.cpp:[0-9]+:[0-9]+: error")
+# The rule also reads the object that an Immortal keeps in its raw words.
+foundation_neg_compile_test(neg_core_static_immortal_keeps_a_view
+  "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_keeper"
+  "neg_core_static_immortal_keeps_a_view\\.cpp:[0-9]+:[0-9]+: error")
+# A door takes the loan of an object of the process.  A borrow with a similar form whose
+# object can end, or start late, has no brand of static storage, so the door refuses it.
+foundation_neg_compile_test(neg_core_list_frame_gives_a_ref_of_a_function_static
+  "neg_core_list_frame_gives_a_ref_of_a_function_static\\.cpp:[0-9]+:[0-9]+: error: use of deleted function .void foundation::core::with_mut\\(Owner&&, Body&&\\)"
+  "give a plain value, a loan of an outer call, or the Ref of ref_of_static for an object of the process")
+foundation_neg_compile_test(neg_with_write_view_gives_a_ref_of_a_replaced_payload
+  "no matching function for call to .with_write_view\\("
+  "required for the satisfaction of .LentValue<")
 # The door of the key of the frame doors is private to the door classes of the
 # owners above Frame.h: a unit that is no friend and a class with the name of a
 # friend in another namespace do not reach it.  The member of the door class
@@ -6066,6 +6105,9 @@ foundation_neg_compile_test(neg_core_link_match_linear_arm
 foundation_neg_compile_test(neg_core_link_other_brand
   "no match for .operator=. \\(operand types are .foundation::core::Link<\\{anonymous\\}::Node, \\{anonymous\\}::First>. and .const foundation::core::Ref<\\{anonymous\\}::Node, \\{anonymous\\}::Second>.\\)"
   "neg_core_link_other_brand.cpp:[0-9]+:[0-9]+: error")
+foundation_neg_compile_test(neg_core_link_const_of_a_written_process_object
+  "use of deleted function .void foundation::core::Link<T, Brand>::is_some_and\\(Holds&&\\) const"
+  "a const Ref with the brand of static storage tells that no thread writes the object")
 foundation_neg_compile_test(neg_core_ref_drops_const
   "no matching function for call to .foundation::core::Ref<int, foundation::core::<lambda\\(\\)> >::Ref\\(<brace-enclosed initializer list>\\)."
   "the expression .is_const_v<T> \\[with T = int\\]. evaluated to .false.")

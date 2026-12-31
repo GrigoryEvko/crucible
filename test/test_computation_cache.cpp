@@ -133,7 +133,7 @@ cipher::CompiledBody race_body{};
 // The Ref of the body of one worker of one race.
 template <Race Which, Worker Who>
 [[nodiscard]] cipher::StaticBodyRef race_ref() noexcept {
-    return ::fixy::ref_of_static<race_body<Which, Who>>();
+    return ::fixy::ref_of_static<^^race_body<Which, Who>>();
 }
 
 // True when the slot holds body.
@@ -207,10 +207,10 @@ bool computation_cache_smoke_test() noexcept {
     ok = ok && cipher::lookup_computation_cache<&p_unary, float>().is_none();
     ok = ok && cipher::lookup_computation_cache<&p_binary, int, double>().is_none();
 
-    cipher::insert_computation_cache<&p_unary, int>(::fixy::ref_of_static<smoke_body_a>());
+    cipher::insert_computation_cache<&p_unary, int>(::fixy::ref_of_static<^^smoke_body_a>());
     ok = ok && holds(cipher::lookup_computation_cache<&p_unary, int>(), smoke_body_a);
 
-    cipher::insert_computation_cache<&p_unary, int>(::fixy::ref_of_static<smoke_body_b>());
+    cipher::insert_computation_cache<&p_unary, int>(::fixy::ref_of_static<^^smoke_body_b>());
     ok = ok && holds(cipher::lookup_computation_cache<&p_unary, int>(), smoke_body_a);
 
     ok = ok && cipher::lookup_computation_cache<&p_unary, float>().is_none();
@@ -220,7 +220,7 @@ bool computation_cache_smoke_test() noexcept {
     // must still instantiate as a template rather than collapse onto
     // a plain function.
     ok = ok && cipher::lookup_computation_cache<&p_void>().is_none();
-    cipher::insert_computation_cache<&p_void>(::fixy::ref_of_static<smoke_body_c>());
+    cipher::insert_computation_cache<&p_void>(::fixy::ref_of_static<^^smoke_body_c>());
     ok = ok && holds(cipher::lookup_computation_cache<&p_void>(), smoke_body_c);
     ok = ok && holds(cipher::lookup_computation_cache<&p_unary, int>(), smoke_body_a);
 
@@ -229,7 +229,7 @@ bool computation_cache_smoke_test() noexcept {
     // must not be folded onto one symbol.
     ok = ok && cipher::lookup_computation_cache<&p_throwing, int>().is_none();
     ok = ok && cipher::lookup_computation_cache<&p_noexcept, int>().is_none();
-    cipher::insert_computation_cache<&p_throwing, int>(::fixy::ref_of_static<smoke_body_d>());
+    cipher::insert_computation_cache<&p_throwing, int>(::fixy::ref_of_static<^^smoke_body_d>());
     ok = ok && holds(cipher::lookup_computation_cache<&p_throwing, int>(), smoke_body_d);
     ok = ok && cipher::lookup_computation_cache<&p_noexcept, int>().is_none();
 
@@ -254,7 +254,7 @@ void test_lookup_before_insert_misses(::fixy::TestRunnerCtx const& test) {
 }
 
 void test_insert_then_lookup_roundtrips(::fixy::TestRunnerCtx const& test) {
-    cipher::insert_computation_cache<&test_fn_a, int>(::fixy::ref_of_static<round_trip_body>());
+    cipher::insert_computation_cache<&test_fn_a, int>(::fixy::ref_of_static<^^round_trip_body>());
     CRUCIBLE_TEST_ASSERT(test, holds(cipher::lookup_computation_cache<&test_fn_a, int>(), round_trip_body));
 }
 
@@ -263,7 +263,7 @@ void test_second_insert_is_idempotent(::fixy::TestRunnerCtx const& test) {
     // insert must not displace what it put there.
     CRUCIBLE_TEST_ASSERT(test, holds(cipher::lookup_computation_cache<&test_fn_a, int>(), round_trip_body));
 
-    cipher::insert_computation_cache<&test_fn_a, int>(::fixy::ref_of_static<overwrite_body>());
+    cipher::insert_computation_cache<&test_fn_a, int>(::fixy::ref_of_static<^^overwrite_body>());
 
     CRUCIBLE_TEST_ASSERT(test, holds(cipher::lookup_computation_cache<&test_fn_a, int>(), round_trip_body));
     CRUCIBLE_TEST_ASSERT(test, !holds(cipher::lookup_computation_cache<&test_fn_a, int>(), overwrite_body));
@@ -278,7 +278,7 @@ void test_distinct_instantiations_are_isolated(::fixy::TestRunnerCtx const& test
 
     CRUCIBLE_TEST_ASSERT(test, cipher::lookup_computation_cache<&test_fn_c, int>().is_none());
 
-    cipher::insert_computation_cache<&test_fn_b, int, double>(::fixy::ref_of_static<isolated_body>());
+    cipher::insert_computation_cache<&test_fn_b, int, double>(::fixy::ref_of_static<^^isolated_body>());
     CRUCIBLE_TEST_ASSERT(test, holds(cipher::lookup_computation_cache<&test_fn_b, int, double>(), isolated_body));
 
     CRUCIBLE_TEST_ASSERT(test, holds(cipher::lookup_computation_cache<&test_fn_a, int>(), round_trip_body));
@@ -401,7 +401,7 @@ void test_row_aware_slots_are_isolated_by_row(::fixy::TestRunnerCtx const& test)
     CRUCIBLE_TEST_ASSERT(test, cipher::lookup_computation_cache_in_row<&test_fn_a, BgR, int>().is_none());
     CRUCIBLE_TEST_ASSERT(test, cipher::lookup_computation_cache_in_row<&test_fn_a, IOR, int>().is_none());
 
-    cipher::insert_computation_cache_in_row<&test_fn_a, EmptyR, int>(::fixy::ref_of_static<empty_row_body>());
+    cipher::insert_computation_cache_in_row<&test_fn_a, EmptyR, int>(::fixy::ref_of_static<^^empty_row_body>());
 
     CRUCIBLE_TEST_ASSERT(test,
                          holds(cipher::lookup_computation_cache_in_row<&test_fn_a, EmptyR, int>(), empty_row_body));
@@ -416,7 +416,8 @@ void test_row_aware_slots_are_isolated_by_row(::fixy::TestRunnerCtx const& test)
 void test_row_blind_and_row_aware_slots_disjoint(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, cipher::lookup_computation_cache_in_row<&test_fn_b, EmptyR, int, double>().is_none());
 
-    cipher::insert_computation_cache_in_row<&test_fn_b, EmptyR, int, double>(::fixy::ref_of_static<blind_pair_body>());
+    cipher::insert_computation_cache_in_row<&test_fn_b, EmptyR, int, double>(
+        ::fixy::ref_of_static<^^blind_pair_body>());
 
     CRUCIBLE_TEST_ASSERT(
         test, holds(cipher::lookup_computation_cache_in_row<&test_fn_b, EmptyR, int, double>(), blind_pair_body));
@@ -433,7 +434,7 @@ void test_row_aware_slot_id_is_type_driven_not_hash_driven(::fixy::TestRunnerCtx
     CRUCIBLE_TEST_ASSERT(
         test, cipher::computation_cache_key_in_row<&test_fn_a, BgIOR, int>
                   == cipher::computation_cache_key_in_row<&test_fn_a, eff::Row<eff::Effect::IO, eff::Effect::Bg>, int>);
-    cipher::insert_computation_cache_in_row<&test_fn_a, BgIOR, int>(::fixy::ref_of_static<bg_io_body>());
+    cipher::insert_computation_cache_in_row<&test_fn_a, BgIOR, int>(::fixy::ref_of_static<^^bg_io_body>());
     CRUCIBLE_TEST_ASSERT(test, holds(cipher::lookup_computation_cache_in_row<&test_fn_a, BgIOR, int>(), bg_io_body));
     // A distinct type is a distinct slot.
     CRUCIBLE_TEST_ASSERT(

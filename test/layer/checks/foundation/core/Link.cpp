@@ -82,6 +82,35 @@ static_assert(std::is_same_v<decltype(std::declval<NodeLink const&>().option()),
 static_assert(std::is_same_v<decltype(*std::declval<NodeLink&>().begin()), Ref<Node, Chain>>);
 static_assert(std::is_same_v<decltype(*std::declval<NodeLink const&>().begin()), Ref<Node const, Chain>>);
 
+// A Ref of an object of the process that is not const does not widen.  So a const Link of
+// such an object answers no door that gives the object, and each other Link of the process
+// answers each door.
+struct ReadsNumber {
+    constexpr bool operator()(auto const& number) const noexcept { return *number > 0; }
+};
+template <class Target>
+concept GivesObject = requires(Target link) {
+    static_cast<Target>(link).option();
+    static_cast<Target>(link).expect("");
+    static_cast<Target>(link).begin();
+    static_cast<Target>(link).end();
+    static_cast<Target>(link).match(ReadsNumber{}, []() noexcept { return false; });
+};
+template <class Target>
+concept GivesOneDoor =
+    requires(Target link) { static_cast<Target>(link).option(); }
+    || requires(Target link) { static_cast<Target>(link).expect(""); }
+    || requires(Target link) { static_cast<Target>(link).begin(); }
+    || requires(Target link) { static_cast<Target>(link).end(); }
+    || requires(Target link) { static_cast<Target>(link).is_some_and(ReadsNumber{}); }
+    || requires(Target link) { static_cast<Target>(link).match(ReadsNumber{}, []() noexcept { return false; }); };
+using WrittenLink = Link<int, StaticStorageBrand>;
+using FixedLink = Link<int const, StaticStorageBrand>;
+static_assert(GivesObject<WrittenLink&> && GivesObject<WrittenLink&&> && !GivesOneDoor<WrittenLink const&>);
+static_assert(GivesObject<FixedLink&> && GivesObject<FixedLink const&>);
+static_assert(requires(FixedLink const& link) { link.is_some_and(ReadsNumber{}); });
+static_assert(requires(WrittenLink const& link) { link.is_some(); });
+
 // The match calls one arm, and a call is no consume, so an arm that holds a
 // linear value by value binds to the deleted twin of each match.
 struct[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]] LinearEnd {

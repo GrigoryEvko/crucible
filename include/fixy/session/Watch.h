@@ -182,6 +182,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <meta>
 #include <type_traits>
 #include <utility>
 
@@ -927,15 +928,16 @@ struct claimed_record {
 }  // namespace detail
 
 /// Claims a record for a session that starts at the protocol whose text is
-/// Protocol, minted at `site`, with the priority of its Resource.  The text
-/// is a template argument, so it is an object of static storage, and the
+/// Protocol, minted at `site`, with the priority of its Resource.  Protocol is
+/// the reflection of a TextView that lives as long as the process, so the
 /// record never names a text that ends before it.  ref_of_static of
-/// foundation/core/Ref.h takes the text as its template argument too, and it
-/// gives the Ref with the brand of static storage.  The site is a constant
-/// Site, so the file of the record is a static text too.  The body is one
-/// function for each text.  A full table gives endpoint_id::none, and the
-/// session is then not tracked.
-template <::foundation::core::TextView const& Protocol>
+/// foundation/core/Ref.h proves that, and it gives the Ref with the brand of
+/// static storage.  The site is a constant Site, so the file of the record is a
+/// static text too.  The body is one function for each text.  A full table gives
+/// endpoint_id::none, and the session is then not tracked.
+template <std::meta::info Protocol>
+    requires(std::meta::is_variable(Protocol)
+             && std::meta::dealias(std::meta::type_of(Protocol)) == ^^::foundation::core::TextView const)
 [[nodiscard]] inline endpoint_id claim(::foundation::core::Site site, priority order, holder_on_claim holder) noexcept {
     return detail::claim_with_text(::foundation::core::ref_of_static<Protocol>(), site, order, holder);
 }

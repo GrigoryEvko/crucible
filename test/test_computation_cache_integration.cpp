@@ -111,7 +111,7 @@ cipher::CompiledBody population_body{};
 // The Ref of one body of a population.
 template <Population Path, Member Which>
 [[nodiscard]] cipher::StaticBodyRef population_ref() noexcept {
-    return ::fixy::ref_of_static<population_body<Path, Which>>();
+    return ::fixy::ref_of_static<^^population_body<Path, Which>>();
 }
 
 // The bodies that the scenarios insert.  Each object lives as long as the
@@ -157,7 +157,7 @@ int main() {
 
         ASSERT_TRUE(cipher::lookup_computation_cache<&ic_unary, int>().is_none());
 
-        cipher::insert_computation_cache<&ic_unary, int>(::fixy::ref_of_static<fast_path_body>());
+        cipher::insert_computation_cache<&ic_unary, int>(::fixy::ref_of_static<^^fast_path_body>());
 
         // Looking up repeatedly, because a slot that reset itself would
         // pass a single probe.
@@ -175,14 +175,14 @@ int main() {
     {
         ::fixy::report(::fixy::Sink::Err, "  scenario 2 (row_blind_aware_disjoint): ");
 
-        cipher::insert_computation_cache_in_row<&ic_binary, EmptyR, int, double>(::fixy::ref_of_static<aware_body>());
+        cipher::insert_computation_cache_in_row<&ic_binary, EmptyR, int, double>(::fixy::ref_of_static<^^aware_body>());
 
         ASSERT_TRUE(cipher::lookup_computation_cache<&ic_binary, int, double>().is_none());
         ASSERT_TRUE(holds(cipher::lookup_computation_cache_in_row<&ic_binary, EmptyR, int, double>(), aware_body));
 
         // With both slots occupied by different bodies, each lookup
         // still finds its own.
-        cipher::insert_computation_cache<&ic_binary, int, double>(::fixy::ref_of_static<blind_body>());
+        cipher::insert_computation_cache<&ic_binary, int, double>(::fixy::ref_of_static<^^blind_body>());
 
         ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_binary, int, double>(), blind_body));
         ASSERT_TRUE(holds(cipher::lookup_computation_cache_in_row<&ic_binary, EmptyR, int, double>(), aware_body));
@@ -198,9 +198,9 @@ int main() {
     {
         ::fixy::report(::fixy::Sink::Err, "  scenario 3 (cross_row_body_isolation): ");
 
-        cipher::insert_computation_cache_in_row<&ic_void, EmptyR>(::fixy::ref_of_static<empty_row_body>());
-        cipher::insert_computation_cache_in_row<&ic_void, BgR>(::fixy::ref_of_static<bg_row_body>());
-        cipher::insert_computation_cache_in_row<&ic_void, IOR>(::fixy::ref_of_static<io_row_body>());
+        cipher::insert_computation_cache_in_row<&ic_void, EmptyR>(::fixy::ref_of_static<^^empty_row_body>());
+        cipher::insert_computation_cache_in_row<&ic_void, BgR>(::fixy::ref_of_static<^^bg_row_body>());
+        cipher::insert_computation_cache_in_row<&ic_void, IOR>(::fixy::ref_of_static<^^io_row_body>());
 
         ASSERT_TRUE(holds(cipher::lookup_computation_cache_in_row<&ic_void, EmptyR>(), empty_row_body));
         ASSERT_TRUE(holds(cipher::lookup_computation_cache_in_row<&ic_void, BgR>(), bg_row_body));
@@ -316,7 +316,7 @@ int main() {
     // the second block only compares against.
     {
         ::fixy::report(::fixy::Sink::Err, "  scenario 5a (lifetime_persist_insert): ");
-        cipher::insert_computation_cache<&ic_lifetime, int>(::fixy::ref_of_static<lifetime_body>());
+        cipher::insert_computation_cache<&ic_lifetime, int>(::fixy::ref_of_static<^^lifetime_body>());
         ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_lifetime, int>(), lifetime_body));
         ::fixy::report(::fixy::Sink::Err, "PASSED\n");
     }
@@ -389,7 +389,7 @@ int main() {
     {
         ::fixy::report(::fixy::Sink::Err, "  scenario 7 (hot_loop_hit_rate): ");
 
-        cipher::insert_computation_cache<&ic_hotloop, int>(::fixy::ref_of_static<hot_body>());
+        cipher::insert_computation_cache<&ic_hotloop, int>(::fixy::ref_of_static<^^hot_body>());
 
         for (int i = 0; i < 1024; ++i) {
             ASSERT_TRUE(holds(cipher::lookup_computation_cache<&ic_hotloop, int>(), hot_body));

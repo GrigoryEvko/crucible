@@ -1,14 +1,14 @@
 // Negative-compile test. This file must fail to compile.
 //
 // The readers of the process keep the address of the published table.  The
-// lifetime of a temporary table stops at the end of the statement.  The table
-// is the template argument of a reference type of the door, and a temporary is
-// no such argument.
+// lifetime of a temporary table stops at the end of the statement.  The door
+// takes the reflection of the table as its template argument, and a temporary
+// has no reflection.
 //
 // Distinct mismatch class from
 // test/kernel_neg/neg_publish_static_ckernel_table_local.cpp:
 //   * This fixture: the template argument is a temporary.
-//   * Companion: the template argument is a local object.
+//   * Companion: the template argument is the reflection of a local object.
 
 #include <crucible/CKernel.h>
 

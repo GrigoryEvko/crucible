@@ -57,7 +57,7 @@ void fill_the_table(Records& records) noexcept {
     ::foundation::core::Site const site{};
     for (;;) {
         watch::endpoint_id const endpoint =
-            watch::claim<kFillerText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet);
+            watch::claim<^^kFillerText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet);
         if (!watch::names_a_record(endpoint)) return;
         static_cast<void>(records.append(endpoint).expect("the list holds each record of the table"));
     }
@@ -123,7 +123,7 @@ void test_channel_with_one_free_record_is_refused(::fixy::TestRunnerCtx const& t
     std::uint32_t const live_after = watch::live_count();
     ::foundation::core::Site const site{};
     watch::endpoint_id const again =
-        watch::claim<kFillerText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet);
+        watch::claim<^^kFillerText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet);
     const bool is_free_again = watch::names_a_record(again);
     watch::release(again);
     release_each_record(records);
@@ -171,9 +171,9 @@ void claim_count_does_not_wrap(::fixy::TestRunnerCtx const& test) {
     watch::detail::g_registry.next_unused.store_release(~std::uint32_t{0});
     ::foundation::core::Site const site{};
     bool const is_first_refused = !watch::names_a_record(
-        watch::claim<kFillerText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet));
+        watch::claim<^^kFillerText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet));
     bool const is_second_refused = !watch::names_a_record(
-        watch::claim<kFillerText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet));
+        watch::claim<^^kFillerText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet));
     std::uint32_t const live = watch::live_count();
     release_each_record(records);
     CRUCIBLE_TEST_ASSERT(test, records.size() == watch::endpoint_capacity && "the table did not fill");
@@ -198,7 +198,7 @@ void child_of_a_fork_takes_records_again(::fixy::TestRunnerCtx const& test) {
         [] noexcept {
             ::foundation::core::Site const site{};
             if (watch::names_a_record(
-                    watch::claim<kFillerText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet))) {
+                    watch::claim<^^kFillerText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet))) {
                 ::fixy::fatal("the child of a fork took a record");
             }
         },
@@ -225,7 +225,7 @@ void inherited_key_changes_no_record_of_the_child(::fixy::TestRunnerCtx const& t
     static_cast<void>(watch::mint_watch_hooks(::fixy::ColdInitCtx{::foundation::effects::testing::init()}));
     ::foundation::core::Site const site{};
     watch::endpoint_id const inherited =
-        watch::claim<kFillerText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet);
+        watch::claim<^^kFillerText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet);
     CRUCIBLE_TEST_ASSERT(test, watch::names_a_record(inherited) && "the parent took no record");
     expect_dies(
         test,
@@ -234,7 +234,7 @@ void inherited_key_changes_no_record_of_the_child(::fixy::TestRunnerCtx const& t
             watch::endpoint_id own = watch::endpoint_id::none;
             for (;;) {
                 watch::endpoint_id const taken =
-                    watch::claim<kFillerText>(child_site, watch::priority::lowest, watch::holder_on_claim::none_yet);
+                    watch::claim<^^kFillerText>(child_site, watch::priority::lowest, watch::holder_on_claim::none_yet);
                 if (!watch::names_a_record(taken)) {
                     ::fixy::fatal("no record of the child has the index of the inherited key");
                 }
@@ -246,7 +246,7 @@ void inherited_key_changes_no_record_of_the_child(::fixy::TestRunnerCtx const& t
             watch::release(inherited);
             if (!watch::is_live(own)) ::fixy::fatal("the release of an inherited key ended a session of the child");
             watch::endpoint_id const next =
-                watch::claim<kFillerText>(child_site, watch::priority::lowest, watch::holder_on_claim::none_yet);
+                watch::claim<^^kFillerText>(child_site, watch::priority::lowest, watch::holder_on_claim::none_yet);
             if (watch::record_index(next) == watch::record_index(own)) {
                 ::fixy::fatal("two live sessions of the child share one record");
             }

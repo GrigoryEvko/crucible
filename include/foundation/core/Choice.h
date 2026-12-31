@@ -1463,10 +1463,13 @@ template <class Arm, class Payload>
 //   in_outer_call  a value that leaves a call and can hold a loan of an outer
 //                  call (BorrowsOnlyFromCalls)
 //
-// in_outer_call is the rule of in_result with one difference.  A class that
+// in_outer_call is the rule of in_result with two differences.  A class that
 // states a refers mark passes when the brand of its owner (owner_brand of
 // foundation/core/TypeParts.h) is the brand of a call (is_call_brand_ of that
-// header).
+// header) or the brand of static storage.  The process encloses each call, so it
+// counts as the outermost one.  An own pointer of a class of the base that states
+// refers_static{} of foundation/Transfer.h, such as a StaticText, names static
+// storage, so it passes too, here and in in_arena.
 //
 // What each other rule does with a node.  "Its parts" is each base and each
 // member.
@@ -1608,6 +1611,27 @@ struct HoldsBorrow {
         return false;
     }
 
+    // Lists each member of a class that states refers_static{} of
+    // foundation/Transfer.h, such as a StaticText, without its own pointers.  Each of
+    // those pointers names static storage, which the check of the statement proves.
+    // True when a member is a reference.
+    [[nodiscard]] static consteval bool lists_held_beside_static_(TypeWalk& walk, WalkNode const& node) {
+        HeldRun const held = walk.held_parts(node);
+        for (std::size_t index = 0; index < held.size(); ++index) {
+            TypePart const part = held[index];
+            if (part.has(PartFact::was_reference)) return true;
+            if (!std::meta::is_pointer_type(part.type)) walk.push_held(part, node.region);
+        }
+        return false;
+    }
+
+    // True for a borrow whose owner has the brand of a call or of static storage.  The
+    // process encloses each call, so its loan stays good after each of them.
+    [[nodiscard]] static consteval bool is_loan_of_an_open_life_(TypeParts const& parts) {
+        if (parts.owner_brand == std::meta::info{}) return false;
+        return is_call_brand_(std::meta::dealias(parts.owner_brand)) || is_process_brand_(parts.owner_brand);
+    }
+
     // True for a borrow that an arena of keeper keeps.  Only a store of a frame
     // fills a slot of a frame, with a holder and a target in one arena
     // (foundation/core/ArenaFrame.h).  So a slot of the brand keeper passes.
@@ -1646,6 +1670,8 @@ struct HoldsBorrow {
         for (std::size_t index = parts.member_start; index < parts.size; ++index) {
             TypePart const part = run[index];
             if (part.has(PartFact::was_reference)) return true;
+            // An own pointer of a class that states refers_static{} names static storage.
+            if (parts.refers_static && std::meta::is_pointer_type(part.type)) continue;
             if (!part.has(PartFact::is_plain)) walk.push_held(part, in_arena);
         }
         return false;
@@ -1664,11 +1690,8 @@ struct HoldsBorrow {
         if (is_sum_(type)) return lists_payloads_(walk, node);
         if (is_closure_class_(type)) return lists_held_(walk, node);
         TypeParts const parts = walk.open(node);
-        if (parts.is_borrow) {
-            bool const is_loan_of_a_call =
-                parts.owner_brand != std::meta::info{} && is_call_brand_(std::meta::dealias(parts.owner_brand));
-            return node.region != in_outer_call || !is_loan_of_a_call;
-        }
+        if (parts.is_borrow) return node.region != in_outer_call || !is_loan_of_an_open_life_(parts);
+        if (parts.refers_static && node.region == in_outer_call) return lists_held_beside_static_(walk, node);
         if (node.region != in_bytes && parts.is_storage_owner) return lists_owned_(walk, parts, node.region);
         // An owner that holds its value in its own raw words, such as a Lazy,
         // has no member of the type of the value, so in_bytes reads its type
@@ -1948,8 +1971,9 @@ template <class Given>
 concept HoldsNoBorrow =
     std::is_arithmetic_v<Given> || std::is_enum_v<Given> || std::is_void_v<Given> || !detail::holds_borrow_(^^Given);
 
-// A value whose each borrow is a loan of a call: a Ref, a Link or an ArenaRun
-// whose owner has the brand of a call (HoldsBorrow in in_outer_call).  A value
+// A value whose each borrow is a loan of a call or of the process: a Ref, a Link or an
+// ArenaRun whose owner has the brand of a call or of static storage, and a StaticText
+// (HoldsBorrow in in_outer_call).  The process is the outermost call.  A value
 // with no borrow passes with no second walk.  A reference, an address, a View and
 // a Ref with the erased brand or with the fresh brand of an object are no such
 // loan.  A Ref whose brand only names a call in an argument, such as
@@ -2192,9 +2216,10 @@ using SumLends = LendCount<unsigned char, LendCountStep::plain>;
 //   gaps of the check.
 
 // The mark of a class that keeps an object of its first type argument in raw
-// words, and that names the object only through a pointer.  Only the walk of
-// the process-wide objects reads it.  It states no ownership to the gates of a
-// borrow, which read the pointer.
+// words, and that names the object only through a pointer.  The walk of the
+// process-wide objects reads it, and so does the kind static-borrow of the rule
+// view-escape, which finds a borrow in the object.  It states no ownership to
+// the gates of a borrow, which read the pointer.
 struct object_in_raw_words final {};
 
 // The depth of the walk of a marked object.  A walk deeper than it counts as

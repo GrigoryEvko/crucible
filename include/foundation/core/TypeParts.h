@@ -122,10 +122,6 @@ struct stated_address final {};
 // so it counts in each class.
 struct calls_erased final {};
 
-// The brand of a Ref that ref_of_static gives.  The definition is in
-// foundation/core/Ref.h.
-struct StaticStorageBrand;
-
 }  // namespace foundation::core
 
 namespace foundation::core::detail {

@@ -128,8 +128,8 @@ template <uint32_t Count>
 
 inline constexpr auto kClassifiedRows = classified_rows<classified_row_count()>();
 
-// Static storage duration, which is what publish_static_ckernel_table needs of
-// the array it takes the address of.
+// The table lives as long as the process, which publish_static_ckernel_table asks
+// of the object whose address it keeps.
 inline constexpr crucible::StaticCKernelTable kStaticCKernelTable{.entries = kClassifiedRows.view()};
 
 static_assert(kClassifiedRows.size() > crucible::CKERNEL_TABLE_CAP,
@@ -230,7 +230,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[block-pytorch-registers]: the block of PyTorch registers the kernel of each operator struct of at::_ops")
 TORCH_LIBRARY_IMPL(aten, Crucible, m) {
     if constexpr (crucible::vessel::kShard == 0)
-        crucible::publish_static_ckernel_table<crucible::vessel::kStaticCKernelTable>();
+        crucible::publish_static_ckernel_table<^^crucible::vessel::kStaticCKernelTable>();
 
     crucible::vessel::ShardRegistrar registrar{m};
     crucible::vessel::register_aten_ops(registrar);

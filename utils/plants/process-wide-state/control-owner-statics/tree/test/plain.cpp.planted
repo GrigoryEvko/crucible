@@ -47,6 +47,6 @@ struct ConstBoxRefHolder {
     core::Ref<core::Box<int> const, core::StaticStorageBrand> box;
 };
 
-ConstBoxRefHolder const g_const_box_ref{core::ref_of_static<g_constant>()};
+ConstBoxRefHolder const g_const_box_ref{decltype(g_read){g_read}.expect("a Ref")};
 
 }  // namespace planted

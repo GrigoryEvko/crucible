@@ -7780,6 +7780,11 @@ fixy_neg_compile_test(neg_mint_completion_result_holds_the_source
 fixy_neg_compile_test(neg_mint_completion_body_looks_at_the_source
   "use of deleted function .void fixy::concurrent::mint_completion\\("
   "It takes the object by reference and the list of the rights by value")
+# The value of an end crosses to a waiter that can outlive the thread of the filler.  It takes the
+# loan of an object of the process, and no borrow of the payload that a replace in such an object ends.
+fixy_neg_compile_test(neg_completion_of_a_ref_of_a_replaced_payload
+  "no matching function for call to .mint_completion<ParkAtOnce, ReplacedLimit>\\("
+  "required for the satisfaction of .SendableOwned<Value>.")
 # A request owns its buffer until it ends, and its completion is the one way back to the buffer.
 fixy_neg_compile_test(neg_completion_holds_a_view
   "use of deleted function .void fixy::concurrent::CompletionSource<Cell>::hold\\(Held\\) &&"
@@ -8920,6 +8925,9 @@ fixy_neg_compile_test(neg_published_mint_of_a_shared_write
 fixy_neg_compile_test(neg_published_mint_of_an_erased_ref
   "no matching function for call to .mint_published"
   "required for the satisfaction of .IsFreshBrand<Brand>. \\[with Brand = foundation::brand::DefaultBrand\\]")
+fixy_neg_compile_test(neg_published_mint_of_a_written_process_object
+  "use of deleted function .void fixy::handle::mint_published\\(const Proof&, foundation::core::Ref<T, Brand>\\)"
+  "a const Ref with the brand of static storage tells that no thread writes the object")
 fixy_neg_compile_test(neg_handle_lazy_channel_mint_context_lacks_io
   "no matching function for call to .fixy::channels::LazyEstablishedChannel<.*>::mint_established_session"
   "CtxFitsSession")
@@ -11970,6 +11978,18 @@ fixy_neg_compile_test(neg_thread_raw_probe_reason_of_no_literal
 fixy_neg_compile_test(neg_thread_run_beside_reads_through_a_const_borrow
   "static assertion failed: run_beside: the body captures .read_limit. \\(field [_a-z]+, type const int&\\)"
   "The caller runs at the same time as the body")
+# A thread reads an object of the process through the Ref of ref_of_static when no thread writes
+# the object.  A static local behind a function has no such Ref, and an int that the continuation
+# writes has a Ref whose target is not const.  A joined body gives no Ref of a static local back.
+fixy_neg_compile_test(neg_thread_run_beside_reads_a_ref_of_a_function_static
+  "static assertion failed: run_beside: the body captures .limit. \\(field [_a-z]+, type foundation::core::Ref<const int, "
+  "its type is not SendableBeside")
+fixy_neg_compile_test(neg_thread_run_beside_reads_a_written_object_of_the_process
+  "static assertion failed: run_beside: the body captures .limit. \\(field [_a-z]+, type foundation::core::Ref<int, foundation::core::StaticStorageBrand>\\)"
+  "its type is not SendableBeside")
+fixy_neg_compile_test(neg_thread_joined_body_gives_a_ref_of_a_function_static
+  "no matching function for call to .run_joined\\("
+  "required for the satisfaction of .JoinedBodies<Ctx, Site, Bodies \\.\\.\\.>.")
 fixy_neg_compile_test(neg_thread_run_beside_reads_an_unsealed_list
   "static assertion failed: run_beside: the body captures .read_list. \\(field [_a-z]+, type const foundation::core::SegmentList<int>&\\)"
   "The caller runs at the same time as the body")

@@ -91,6 +91,15 @@ consteval bool names_its_object() {
 }
 static_assert(names_its_object());
 
+// The object of the process that a declaration makes const publishes, and one that code
+// can write does not.
+inline constexpr Plain fixed_object{.value = 4};
+static_assert(CanPublishRef<PublishesPlain, Plain const, ::foundation::core::StaticStorageBrand>);
+static_assert(!CanPublishRef<PublishesPlain, Plain, ::foundation::core::StaticStorageBrand>);
+static_assert(CanPublishRef<PublishesPlain, Plain const, Store> && CanPublishRef<PublishesPlain, Plain, Store>);
+static_assert(mint_published(PublishesPlain::open(), ::foundation::core::ref_of_static<^^fixed_object>()).get().value
+              == 4);
+
 }  // namespace detail::published_checks
 
 }  // namespace fixy::handle

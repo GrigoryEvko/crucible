@@ -107,6 +107,13 @@
 //   drops its pointers from the borrow this way, and the rule base-namespace
 //   keeps each such class in the base.
 //
+// Objects of the process
+//   Only ref_of_static of foundation/core/Ref.h gives the brand of static storage,
+//   and nothing ends its object.  So a return of a value whose each borrow has an owner
+//   of that brand gives no finding (can_hold_ending_borrow).  The rule reads the brand
+//   at the position of the owner alone (owner_brand_of): an element of a View can be a
+//   StaticStorageBrand, and that View names its elements and no object of the process.
+//
 // Finding
 //   escaped-borrow   a return whose value has an origin that ends with the
 //                    frame: a local of automatic storage, a parameter by
@@ -287,9 +294,10 @@
 //   A borrow type is a class that states refers, refers_unique or
 //   refers_deep of foundation/Transfer.h.  The walk reads the bases and the
 //   fields of a class and the type arguments that an owner holds, as the walk
-//   of the borrow does, and it reads no pointer and no reference, which the
-//   rule quarantine counts.  Two borrows name an object of static storage,
-//   and the kind admits them:
+//   of the borrow does.  It also reads the first type argument of a class that
+//   states object_in_raw_words{}, as an Immortal does.  It reads no pointer and
+//   no reference, which the rule quarantine counts.  Two borrows name an
+//   object of static storage, and the kind admits them:
 //     * a borrow type whose template arguments name StaticStorageBrand of
 //       foundation/core/Ref.h, such as the Ref of ref_of_static, whose door
 //       proves the static storage of its object
@@ -346,11 +354,13 @@ struct EscapeNames {
 
 EscapeNames escape_names;
 
-// The answers of holds_borrow and of holds_unstatic_borrow (ReachWalk), by
-// TYPE_UID, which no collection reuses.  A walk keeps only a final answer, and
-// no collection runs inside a walk, so the tables hold no tree and each answer
-// holds to the end of the unit (the collections of plugin.h).
+// The answers of holds_borrow, of can_hold_ending_borrow and of
+// holds_unstatic_borrow (ReachWalk), by TYPE_UID, which no collection reuses.  A
+// walk keeps only a final answer, and no collection runs inside a walk, so the
+// tables hold no tree and each answer holds to the end of the unit (the collections
+// of plugin.h).
 ReachAnswers borrow_classes;
+ReachAnswers ending_borrow_classes;
 ReachAnswers unstatic_borrow_classes;
 
 bool carries_mark(tree type, tree name) {
@@ -482,34 +492,80 @@ bool is_standard_owner(tree type) {
     return !has_function_argument;
 }
 
-// Which borrows a walk of the borrow reads: each borrow, a pointer, a reference
-// and a borrow class (holds_borrow), or a borrow class of the base whose
-// template arguments name no StaticStorageBrand (holds_unstatic_borrow).  The
-// rule quarantine counts each pointer and reference of a static.
+// Which borrows a walk of the borrow reads:
+//   each      a pointer, a reference and a borrow class (holds_borrow)
+//   ending    the same without a borrow of the base whose owner has the brand
+//             StaticStorageBrand, which names no object that ends
+//             (can_hold_ending_borrow)
+//   unstatic  a borrow class alone, without each class that names StaticStorageBrand
+//             after its target (holds_unstatic_borrow).  The rule quarantine counts
+//             each pointer and reference of a static
 enum class BorrowReach : std::uint8_t {
     each,
+    ending,
     unstatic,
 };
 
-// True when the class TYPE names StaticStorageBrand of foundation/core/Ref.h
-// as a template argument (the statics).
-bool names_static_brand(tree type) {
+// True when TYPE is StaticStorageBrand of foundation/core/Ref.h, with or without a
+// const.
+bool is_static_brand(tree type) {
     static tree const brand = get_identifier("StaticStorageBrand");
+    tree const main = type != NULL_TREE && CLASS_TYPE_P(type) ? TYPE_MAIN_VARIANT(type) : NULL_TREE;
+    return main != NULL_TREE && TYPE_IDENTIFIER(main) == brand && is_of_base_namespace(main);
+}
+
+// True when the class TYPE names StaticStorageBrand as a type argument after the first
+// one (the statics).  The first one is the target of a borrow, so a View whose element is
+// a StaticStorageBrand names no object of the process.
+bool names_static_brand(tree type) {
     bool is_named = false;
+    int position = 0;
     visit_type_arguments(type, [&](tree argument) {
-        tree main = CLASS_TYPE_P(argument) ? TYPE_MAIN_VARIANT(argument) : NULL_TREE;
-        is_named = is_named || (main != NULL_TREE && TYPE_IDENTIFIER(main) == brand && is_of_base_namespace(main));
+        is_named = is_named || (position > 0 && is_static_brand(argument));
+        ++position;
     });
     return is_named;
+}
+
+// The brand of the owner of the borrow class TYPE: the second type argument of a class
+// of the base that states names_owner_second{} of foundation/core/TypeParts.h, as
+// owner_brand of that header reads it.  Null for each other class, such as a View, whose
+// arguments name its element and no owner.  Complexity: linear in the template
+// arguments.
+tree owner_brand_of(tree type) {
+    static tree const mark = get_identifier("names_owner_second");
+    static tree const core = get_identifier("core");
+    if (!is_of_base_namespace(type) || !carries_base_annotation(TYPE_ATTRIBUTES(type), mark, core)) {
+        return NULL_TREE;
+    }
+    tree brand = NULL_TREE;
+    int position = 0;
+    visit_type_arguments(type, [&](tree argument) {
+        if (position == 1) {
+            brand = argument;
+        }
+        ++position;
+    });
+    return brand;
+}
+
+// True for a class that states object_in_raw_words{} of foundation/core/Choice.h, such
+// as an Immortal: an object of its first type argument stands in its raw words, and no
+// member has the type of that object.
+bool holds_object_in_raw_words(tree type) {
+    static tree const mark = get_identifier("object_in_raw_words");
+    static tree const core = get_identifier("core");
+    return carries_base_annotation(TYPE_ATTRIBUTES(type), mark, core);
 }
 
 // The type arguments that a walk of the statics reads in the class TYPE: the
 // positions of its by_arguments mark, which the walk trusts in each class
 // because it also reads the bases and the members, the first argument of a
-// payload cell, and each argument of an owner on OwnerCore.
+// payload cell and of a class with its object in raw words, and each argument
+// of an owner on OwnerCore.
 OwnedPositions unstatic_owned_arguments(tree type) {
     OwnedPositions owned = owned_positions(type);
-    if (!owned.is_stated && carries_mark(type, escape_names.payload_cell)) {
+    if (!owned.is_stated && (carries_mark(type, escape_names.payload_cell) || holds_object_in_raw_words(type))) {
         owned = OwnedPositions::first();
     }
     if (!owned.is_stated && is_owner_core_class(type)) {
@@ -532,7 +588,7 @@ bool reaches_borrow(tree type, ReachWalk& walk, int depth, BorrowReach reach) {
         return true;
     }
     if (TREE_CODE(type) == REFERENCE_TYPE || TREE_CODE(type) == POINTER_TYPE) {
-        return reach == BorrowReach::each && TREE_CODE(TREE_TYPE(type)) != FUNCTION_TYPE
+        return reach != BorrowReach::unstatic && TREE_CODE(TREE_TYPE(type)) != FUNCTION_TYPE
             && TREE_CODE(TREE_TYPE(type)) != METHOD_TYPE;
     }
     if (TREE_CODE(type) == ARRAY_TYPE) {
@@ -548,15 +604,20 @@ bool reaches_borrow(tree type, ReachWalk& walk, int depth, BorrowReach reach) {
     }
     // The pointers of a class of the base that states refers_static{}, such as
     // a StaticText, name static storage, so it holds no borrow.
-    if (reach == BorrowReach::each && names_static_storage(type)) {
+    if (reach != BorrowReach::unstatic && names_static_storage(type)) {
         return walk.leave(type, false);
     }
+    // A borrow of the base with the brand of static storage names an object that nothing
+    // ends, as a StaticText does.  Only ref_of_static of foundation/core/Ref.h gives that
+    // brand.  A class of the program can take the brand and name a local.
     if (is_borrow_class(type)) {
-        return walk.leave(type, reach == BorrowReach::each || !names_static_brand(type));
+        bool const names_process =
+            reach == BorrowReach::unstatic ? names_static_brand(type) : is_static_brand(owner_brand_of(type));
+        return walk.leave(type, reach == BorrowReach::each || !names_process);
     }
     bool is_held = false;
     auto const read = [&](tree argument) { is_held = is_held || reaches_borrow(argument, walk, depth + 1, reach); };
-    if (reach == BorrowReach::each) {
+    if (reach != BorrowReach::unstatic) {
         // The pointers of an owner of its storage in the base, such as an arena
         // or a SegmentList, name its own blocks, so they hold no borrow.  Its
         // elements can hold one, so the walk reads its type arguments, as for an
@@ -667,6 +728,15 @@ BorrowAnswer borrow_answer(tree type) {
 // True when TYPE can hold a borrow, and true when it can hold none.
 bool can_hold_borrow(tree type) { return borrow_answer(type).can_hold; }
 bool can_hold_no_borrow(tree type) { return borrow_answer(type).can_hold_none; }
+
+// True when TYPE can hold a borrow of an object that ends.  The return of a value of
+// another type gives no finding, whatever the arguments of the call are that gives the
+// value: a Ref of an object of the process names no local (the frame doors of
+// foundation/core/Array.h).
+bool can_hold_ending_borrow(tree type) {
+    ReachResult const reach = kept_reach(type, ending_borrow_classes, BorrowReach::ending);
+    return reach.holds || (reach.is_open && open_answer == OpenAnswer::each);
+}
 
 // True for a function of the namespace std that gives a reference.
 bool is_standard_reference(tree function) {
@@ -3292,7 +3362,7 @@ tree collect_body_node(tree* node, int*, void* data) {
 void read_body(tree function) {
     begin_route_reading(open_answer == OpenAnswer::each);
     tree body = DECL_SAVED_TREE(function);
-    bool const returns_borrow = can_hold_borrow(TREE_TYPE(DECL_RESULT(function)));
+    bool const returns_borrow = can_hold_ending_borrow(TREE_TYPE(DECL_RESULT(function)));
     std::vector<tree> nodes;
     visit_body(body, collect_body_node, &nodes);
     std::vector<Store> stores;

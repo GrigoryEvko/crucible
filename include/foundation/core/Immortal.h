@@ -13,6 +13,9 @@
 //   holder.get()         a Ref to the T, with the fresh brand of the call
 //   holder.get(proof)    the same Ref with no test of the fill (the proof
 //                        read)
+//   ref_of_static<^^holder>()
+//                        a Ref to the T with the brand of static storage, for a
+//                        holder of static storage (foundation/core/Ref.h)
 //   holder.is_filled()   true after the fill
 //
 // Storage
@@ -35,8 +38,8 @@
 //   read needs no test.  The Ref has the brand that to() gives for a T.  A T
 //   that states a brand of its own thus gives its Ref that brand, so a holder
 //   of automatic storage can keep the Ref.
-//   A holder of static storage calls get(), because the rule view-escape
-//   refuses a borrow with no brand of static storage there.  get() of an empty
+//   A static that keeps a borrow takes it from ref_of_static, because the rule
+//   view-escape refuses each other brand there.  get() of an empty
 //   holder ends the process.  Each check is one test of the address and a
 //   branch to a cold call of the fatal exit, as each access of a Box has, so
 //   get() is one load of the address and its test.  The holder does not copy or
@@ -179,6 +182,14 @@ public:
     [[nodiscard]] Ref<T, ::foundation::brand::undeducible_brand_t<Fresh>>
     get(immortal_proof_t<Proof> const& /*proof*/) noexcept {
         return ImmortalRefDoor::lend_<Fresh>(*object_);
+    }
+
+    // The T as a Ref with the brand of static storage.  Only
+    // ref_of_static<^^holder>() of foundation/core/Ref.h builds the key, and it proves
+    // that the holder itself has static storage.  An empty holder ends the process, as
+    // for get().
+    [[nodiscard]] Ref<T, StaticStorageBrand> lend_static(StaticHolderKey const& /*key*/) noexcept {
+        return ImmortalRefDoor::lend_<StaticStorageBrand>(*held_());
     }
 
 private:

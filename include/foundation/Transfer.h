@@ -20,10 +20,10 @@
 //                      write each object that the value refers to, so each
 //                      such object is Synchronized (the value beside its
 //                      sender).
-//     SendableOwned<T> a value of T holds no borrow, so it can move to a
-//                      thread that uses it after its sender ends, as a value
-//                      of a channel does (the value that outlives its
-//                      sender).
+//     SendableOwned<T> a value of T holds no borrow of an object that ends, so
+//                      it can move to a thread that uses it after its sender
+//                      ends, as a value of a channel does (the value that
+//                      outlives its sender).
 //
 // Rules
 //     The walk asks one property of one type, and the first rule that applies
@@ -132,8 +132,8 @@
 //     synchronized{} answers for the values that its own doors give.
 //
 // Value that outlives its sender
-//     SendableOwned is Sendable with a rule 1 that refuses each borrow.  A
-//     reference, and a class that states refers{}, refers_unique{} or
+//     SendableOwned is Sendable with a rule 1 that refuses each borrow of an object
+//     that can end.  A reference, and a class that states refers{}, refers_unique{} or
 //     refers_deep{}, name an object that can end before the value does, so
 //     they do not hold it.  Each other rule is the rule of Sendable, and
 //     sendable{}, not_sendable{} and thread_bound{} state it as they state
@@ -141,6 +141,20 @@
 //     owns holds it.  A channel asks it of its values: a producer can push a
 //     value and end before a consumer on another thread pops the value.  Rust
 //     asks Send and 'static of such a value for the same reason.
+//
+// Object of the process
+//     One borrow has a rule 1 of its own for the two stricter properties: a Ref
+//     with the brand of static storage, which only ref_of_static of
+//     foundation/core/Ref.h gives.  Its object is in place for the whole process,
+//     so it ends before no value.  The life of the object does not tell who
+//     writes it, so one of these two conditions holds too:
+//       - the target is const.  Such a Ref does not widen from a Ref with no
+//         const, so the object itself is const and no thread writes it.  The
+//         target is Shareable, and it holds the property of the goal itself, so
+//         a View inside of it refuses, as in a value.
+//       - two threads can write the target (the shared write), and each value in
+//         a cell of it holds the property of the goal.
+//     A View and a Ref with each other brand keep the rules above.
 //
 // Annotations
 //     A class states a property that its fields hide with one annotation, the
@@ -436,6 +450,14 @@
 #include <cstddef>
 #include <meta>
 
+namespace foundation::core {
+
+// The brand of the Ref of an object of the process.  The definition is in
+// foundation/core/Ref.h.
+struct StaticStorageBrand;
+
+}  // namespace foundation::core
+
 namespace foundation::transfer {
 
 // The annotations (the annotations).
@@ -451,8 +473,9 @@ struct by_arguments final {};
 // The three statements of a borrow, refers, refers_unique and refers_deep,
 // and their reader borrow_target_of are in foundation/BorrowStatement.h.
 // A borrow class whose doors name one object, as a Ref does, and no run of
-// objects, as a View does.  Only the quarantine plugin reads the mark, and only
-// on a class of the base: a move through such a door is a move of that object.
+// objects, as a View does.  The quarantine plugin reads the mark on a class of the
+// base: a move through such a door is a move of that object.  The walk reads it for
+// the object of the process.
 struct names_one_object final {};
 struct refers_static final {};
 struct thread_bound final {};
@@ -921,8 +944,9 @@ consteval void check_synchronized_statement(std::meta::info type, GoalList& open
 // write).  A class answers for a member that refuses, so the answer names
 // the class that holds a reference, or the class of a const member that is
 // not Shareable.  moved is the property that each value in a cell of the object
-// holds: Send, or SendBeside for an object beside its sender (the value beside
-// its sender), where each const member holds it too.  reach tells whether the root is
+// holds: Send, SendBeside for an object beside its sender (the value beside its
+// sender), or SendOwned for an object of the process.  For the last two, each const
+// member holds it too.  reach tells whether the root is
 // the base subobject of a class that a walk around this one reads (rule 9).  Only
 // first_shared_write_refusal calls the walk.  Complexity: linear in the number of
 // distinct parts.
@@ -976,10 +1000,11 @@ consteval void check_synchronized_statement(std::meta::info type, GoalList& open
             // A member that is a reference is not held by value.
             if (!part.is_held_by_value) return type;
             // No write reaches a const member, so a read is all it must allow.
-            // Beside its sender, the member also refers to no plain object.
+            // Beside its sender, the member also refers to no plain object, and after
+            // the end of its sender, to no object that ends.
             if (part.was_const) {
                 if (first_refusal_in(part.type, Property::Share, open) != std::meta::info{}) return type;
-                if (moved == Property::SendBeside && first_refusal_in(part.type, moved, open) != std::meta::info{}) {
+                if (moved != Property::Send && first_refusal_in(part.type, moved, open) != std::meta::info{}) {
                     return type;
                 }
                 continue;
@@ -2225,6 +2250,33 @@ struct ReferenceAnswer {
     return ReferenceAnswer{.is_refused = !is_shared_writable(target.type, Property::Send, open)};
 }
 
+// True for a borrow of one object with the brand of static storage, such as the Ref
+// that ref_of_static of foundation/core/Ref.h gives (the object of the process).  The
+// brand is the second type argument of the class, and the walk trusts it only on a
+// class of the base.
+[[nodiscard]] consteval bool lends_from_process(std::meta::info borrow) {
+    namespace refl = ::foundation::reflect;
+    if (!std::meta::has_template_arguments(borrow) || !refl::is_class_of_the_base_(borrow)) return false;
+    const refl::TypeNodeList arguments = refl::argument_components_of(refl::TypeNode{borrow, true});
+    if (arguments.size() < 2) return false;
+    const refl::TypeNode& brand = *(arguments.begin() + 1);
+    return !brand.is_value_argument
+        && std::meta::dealias(std::meta::remove_cv(brand.type)) == ^^::foundation::core::StaticStorageBrand;
+}
+
+// Puts the goals of the object of the process on the list, for SendableBeside and for
+// SendableOwned.  False when the object refuses.  A const target is an object that no
+// thread writes, so two threads can read it, and each part of it holds the property
+// too.  A target that is not const is one that two threads can write, and each value in
+// a cell of it holds the property.  open is the list of first_refusal_in.
+[[nodiscard]] consteval bool push_process_object(::foundation::reflect::TypeNode target, Property property,
+                                                 GoalList& pending, GoalList& open) {
+    if (!target.was_const) return is_shared_writable(target.type, property, open);
+    pending.push(Goal{target.type, Property::Share});
+    pending.push(Goal{target.type, property});
+    return true;
+}
+
 // Puts the goal of each type argument of a specialization that rule 8 reads on
 // the list: a reference argument through rule 1, and each other type argument
 // as a tag goal of the same property.  The type of a value argument names no
@@ -2567,6 +2619,11 @@ consteval void check_sendable_statement(std::meta::info type) {
         if (marks.has(^^refers)) {
             const detail::BorrowTarget target = detail::borrow_target_of(bare);
             if (!target.is_found) return bare;
+            const bool asks_its_life = goal.property == Property::SendBeside || goal.property == Property::SendOwned;
+            if (asks_its_life && marks.has(^^names_one_object) && detail::lends_from_process(bare)) {
+                if (!detail::push_process_object(target.node, goal.property, pending, open)) return bare;
+                continue;
+            }
             const detail::ReferenceAnswer answer = detail::answer_reference(target.node, goal.property, open);
             if (answer.is_refused) return bare;
             if (answer.has_next) pending.push(answer.next);
@@ -2779,8 +2836,8 @@ concept Shareable = holds(^^T, Property::Share);
 template <class T>
 concept SendableBeside = holds(^^T, Property::SendBeside);
 
-// A value of T holds no borrow, so it can move to a thread that uses it after
-// its sender ends (the value that outlives its sender).
+// A value of T holds no borrow of an object that ends, so it can move to a thread
+// that uses it after its sender ends (the value that outlives its sender).
 template <class T>
 concept SendableOwned = holds(^^T, Property::SendOwned);
 

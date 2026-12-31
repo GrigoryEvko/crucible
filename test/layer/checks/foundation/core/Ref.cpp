@@ -410,21 +410,56 @@ concept ReachesRefDoor = requires(int& object) { detail::RefDoor::lend<Brand>(ob
 static_assert(!ReachesRefDoor<CheckBrand>);
 static_assert(requires(int& object) { to(object); });
 inline constexpr int static_target = 7;
-static_assert(*ref_of_static<static_target>() == 7);
-static_assert(std::is_same_v<decltype(ref_of_static<static_target>()), Ref<int const, StaticStorageBrand>>);
-// A member of a static object, a static member and a static local are objects of static
-// storage too.
+static_assert(*ref_of_static<^^static_target>() == 7);
+static_assert(std::is_same_v<decltype(ref_of_static<^^static_target>()), Ref<int const, StaticStorageBrand>>);
+// A static data member and a variable template are objects of the process too.  The
+// target is const exactly when the declaration of the object is.
 struct StaticParts {
     int part = 8;
     static constexpr int shared = 9;
 };
-inline constexpr StaticParts static_object{};
-static_assert(*ref_of_static<static_object.part>() == 8 && *ref_of_static<StaticParts::shared>() == 9);
-consteval int read_static_local() {
-    static constexpr int local = 12;
-    return *ref_of_static<local>();
-}
-static_assert(read_static_local() == 12);
+template <int Value>
+inline constinit StaticParts static_family{Value};
+inline constinit StaticParts written_object{};
+static_assert(*ref_of_static<^^StaticParts::shared>() == 9);
+// An object of the language linkage of C has no parent for a reflection.
+extern "C" inline constexpr int crucible_check_number_of_c = 10;
+static_assert(*ref_of_static<^^crucible_check_number_of_c>() == 10);
+static_assert(std::is_same_v<decltype(ref_of_static<^^static_family<3>>()), Ref<StaticParts, StaticStorageBrand>>);
+static_assert(std::is_same_v<decltype(ref_of_static<^^written_object>()), Ref<StaticParts, StaticStorageBrand>>);
+// Each check of a life takes the Ref of a const object.  The object that code can write
+// keeps the second condition of the two properties of a thread: two threads can write
+// an Atomic, and they cannot write an int.
+using ConstLoan = decltype(ref_of_static<^^static_target>());
+using WrittenLoan = decltype(ref_of_static<^^written_object>());
+inline constinit Atomic<int> shared_cell{};
+using CellLoan = decltype(ref_of_static<^^shared_cell>());
+static_assert(::foundation::transfer::SendableBeside<ConstLoan> && ::foundation::transfer::SendableOwned<ConstLoan>);
+static_assert(::foundation::transfer::SendableBeside<CellLoan> && ::foundation::transfer::SendableOwned<CellLoan>);
+static_assert(!::foundation::transfer::SendableBeside<WrittenLoan>
+              && !::foundation::transfer::SendableOwned<WrittenLoan>);
+static_assert(BorrowsOnlyFromCalls<ConstLoan> && BorrowsOnlyFromCalls<WrittenLoan> && !HoldsNoBorrow<ConstLoan>);
+// So the Ref of an object that code can write gives no Ref of a const target, which
+// would name that object as one that no thread writes.
+static_assert(!std::is_constructible_v<Ref<StaticParts const, StaticStorageBrand>, WrittenLoan>);
+static_assert(!std::is_constructible_v<Ref<StaticParts const, StaticStorageBrand const>,
+                                       Ref<StaticParts, StaticStorageBrand const>>);
+static_assert(!GivesConstRef<StaticParts, StaticStorageBrand> && GivesConstRef<StaticParts const, StaticStorageBrand>);
+static_assert(GivesConstRef<StaticParts, CheckBrand> && GivesConstRef<StaticParts const, CheckBrand>);
+// A const object can hold a View of ints that a thread writes.  Then the object does not
+// cross, as a value with that View does not.
+struct HoldsView {
+    View<int const> numbers{};
+};
+inline constexpr HoldsView holds_view{};
+using ViewLoan = decltype(ref_of_static<^^holds_view>());
+static_assert(::foundation::transfer::Sendable<ViewLoan> && !::foundation::transfer::SendableBeside<ViewLoan>
+              && !::foundation::transfer::SendableOwned<ViewLoan>);
+// A cell can hold a borrow of an object that ends.  A thread could take that borrow out
+// of the cell, so the Ref of the cell does not cross.
+using BorrowCellLoan = Ref<Atomic<Option<Ref<int const, CheckBrand>>>, StaticStorageBrand>;
+static_assert(!::foundation::transfer::SendableBeside<BorrowCellLoan>
+              && !::foundation::transfer::SendableOwned<BorrowCellLoan>);
 static_assert(!std::is_default_constructible_v<detail::RefDoor>);
 static_assert(!std::is_trivially_copyable_v<detail::RefDoor>);
 
