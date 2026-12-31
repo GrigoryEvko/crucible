@@ -50,7 +50,6 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[disk-of-synced-bytes]: a handler of trapped
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
 #include <functional>
@@ -580,7 +579,7 @@ private:
         if (maps == nullptr) end_model("the maps of the process do not read");
         char line[512]{};
         while (std::fgets(line, sizeof line, maps) != nullptr) {
-            if (std::strstr(line, "io_uring") == nullptr) continue;
+            if (!std::string{line}.contains("io_uring")) continue;
             unsigned long first = 0;
             unsigned long end = 0;
             unsigned long offset = 0;

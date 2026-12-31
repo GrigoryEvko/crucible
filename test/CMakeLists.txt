@@ -675,6 +675,14 @@ if(CRUCIBLE_DISK_MODEL STREQUAL "long")
 else()
   target_compile_definitions(test_cipher_lost_sync PRIVATE CRUCIBLE_DISK_MODEL_SEEDS=8)
 endif()
+# The handler of the model allocates.  It runs only for a trapped call of the
+# store, where the thread holds no lock of the allocator.  ThreadSanitizer
+# reports each allocation in a handler, so this test turns off that report.
+# Each race still ends the test.
+if(CRUCIBLE_TSAN)
+  set_tests_properties(test_cipher_lost_sync PROPERTIES ENVIRONMENT
+    "TSAN_OPTIONS=halt_on_error=1:report_signal_unsafe=0")
+endif()
 crucible_test(test_kernel_cache_levels)
 # One claim of a slot of the kernel cache gives its one writer.  Two threads
 # insert one content hash at the same time, and the tsan preset runs them.
