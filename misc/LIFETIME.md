@@ -279,7 +279,7 @@ The design has two limits. The memory of PyTorch is foreign, so a descriptor giv
 ## Lives in the foundations
 
 - **Row:** the row of lives stands beside the effect row. The effect row states what the code does, and the row of lives states what must be alive. The join is the union, without each life that outlives a different life of the row.
-- **Axis:** `Axis::Lifetime` takes the atom `within<Life>` in place of `in_region`, which no check reads.
+- **Axis:** `Axis::Lifetime` takes the atom `within<Life>`. The gate of a binding asks that each borrow in the payload outlives that life.
 - **Numbers:** a memory plan uses the same order with steps. A `TensorSlot` lives from `birth_op` to `death_op`.
 - **Order of ends:** it selects the place of the blocks.
 

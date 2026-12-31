@@ -422,41 +422,8 @@ private:
     [[no_unique_address]] ConstCopyGate<T> gate_{};
 };
 
-namespace detail {
-
-// True when an object of the type holds a borrow of a different owner than an
-// arena, as the rules of the objects of an arena read it: the predicate
-// HoldsBorrow of foundation/core/Choice.h in its region in_arena, on the walk
-// engine.  brand is the brand of the arena that keeps the object.  A borrow of
-// the base passes when the brand of its owner outlives each object of the
-// arena (foundation/core/Life.h), and a slot of a frame when it names the brand.
-// That owner is owner_brand of
-// foundation/core/TypeParts.h: the second type argument of a borrow of the base
-// that states names_owner_second, such as a Ref, a Link and an ArenaRun.  The
-// store check of an epoch body reads the owner of a borrow there too
-// (StoresNoEpochBorrowOutside of foundation/core/CaptureStore.h).  A void* is a
-// borrow with no type, unless a class of the base states it as an address that
-// no reader follows (is_stated_address_ of foundation/core/TypeParts.h), which
-// that store check reads too.  A reference is a leaf here, as an arithmetic
-// type is.
-//
-// The kept answer of the form with no brand serves each arena: a type that is
-// clear there holds no borrow at all.  Only a type that is not clear walks one
-// time with the brand of its arena, and the concept ArenaKeeps keeps that
-// answer for the pair.  It is a function that is no template, so no unit can
-// specialize what it admits.  Complexity: one read of a kept answer, one walk
-// of each type in a unit, and one more walk for each pair of a type that holds
-// a borrow and a brand.
-[[nodiscard]] consteval bool holds_loose_borrow_(std::meta::info type, std::meta::info brand) {
-    std::meta::info const held = std::meta::remove_all_extents(std::meta::dealias(type));
-    if (is_leaf_(held)) return false;
-    if (is_clear_named_root_<HoldsBorrow>(held, HoldsBorrow::in_arena)) return false;
-    return run_walk_(HoldsBorrow{brand}, held, HoldsBorrow::in_arena);
-}
-
-}  // namespace detail
-
-// An object type that an arena of the brand can keep (objects of an arena).
+// An object type that an arena of the brand can keep (objects of an arena): each borrow
+// in it outlives the arena (holds_loose_borrow_ of foundation/core/Choice.h).
 template <class T, class Brand>
 concept ArenaKeeps = !detail::holds_loose_borrow_(^^T, ^^Brand);
 

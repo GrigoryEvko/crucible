@@ -177,16 +177,41 @@ template <class T, class... Atoms>
 concept RefinementDefinedOnPayload =
     detail::reject::PredicateDefinedOn<detail::reject::refinement_predicate_t<Atoms...>, T>;
 
-// ---------------------------------------------------------------------
-// The whole gate.  This is what the negative corpus asserts against and
-// what the mint factories put in their signatures.  The refinement half
-// reads one grade on the Refinement axis, so it comes after the tiers that
-// make each entry an atom and each axis carry one grade.
+// The payload half of a life.  within<Span> states that the value is good during the
+// whole of Span.  So each borrow in the payload outlives Span (BorrowsOutlive of
+// foundation/core/Choice.h).  A payload with no borrow passes for each life, and a pack
+// with no within passes.  The grade comes on the path of the refinement half.
+namespace detail::reject {
+
+// The grade of the pack on the Lifetime axis.
+template <class... Atoms>
+    requires AllAtomsWellFormed<Atoms...>
+using lifetime_grade_t = ::fixy::collision::detail::grade_on_t<Axis::Lifetime, Atoms...>;
+
+// The life that the pack states, or void for a pack with no within.
+template <class... Atoms>
+using stated_life_t = [:atom::stated_life_of(^^lifetime_grade_t<Atoms...>):];
+
+// True for void, which states no life, and for a life that each borrow in the payload
+// outlives.
+template <class T, class Span>
+concept PayloadOutlives = std::is_void_v<Span> || ::foundation::core::BorrowsOutlive<T, Span>;
+
+}  // namespace detail::reject
 
 template <class T, class... Atoms>
-concept IsAccepted =
-    IsAcceptedPayload<T> && AllAtomsWellFormed<Atoms...> && UniqueAtomPerAxis<Atoms...>
-    && RefinementDefinedOnPayload<T, Atoms...> && NotInCorpus<T, Atoms...> && ValidComposition<T, Atoms...>;
+concept PayloadOutlivesStatedLife = detail::reject::PayloadOutlives<T, detail::reject::stated_life_t<Atoms...>>;
+
+// ---------------------------------------------------------------------
+// The whole gate.  This is what the negative corpus asserts against and
+// what the mint factories put in their signatures.  The refinement half and
+// the life half each read one grade on one axis, so they come after the tiers
+// that make each entry an atom and each axis carry one grade.
+
+template <class T, class... Atoms>
+concept IsAccepted = IsAcceptedPayload<T> && AllAtomsWellFormed<Atoms...> && UniqueAtomPerAxis<Atoms...>
+                  && RefinementDefinedOnPayload<T, Atoms...> && PayloadOutlivesStatedLife<T, Atoms...>
+                  && NotInCorpus<T, Atoms...> && ValidComposition<T, Atoms...>;
 
 // ---------------------------------------------------------------------
 // The diagnostics.
@@ -382,8 +407,8 @@ template <class T, class... Atoms>
         return Tier::Malformed;
     } else if constexpr (!UniqueAtomPerAxis<Atoms...>) {
         return Tier::Duplicate;
-    } else if constexpr (!RefinementDefinedOnPayload<T, Atoms...> || !NotInCorpus<T, Atoms...>
-                         || !ValidComposition<T, Atoms...>) {
+    } else if constexpr (!RefinementDefinedOnPayload<T, Atoms...> || !PayloadOutlivesStatedLife<T, Atoms...>
+                         || !NotInCorpus<T, Atoms...> || !ValidComposition<T, Atoms...>) {
         return Tier::Composition;
     } else {
         return Tier::Ok;
@@ -507,6 +532,13 @@ template <class T, class... Atoms>
             text.append_display_string(^^T);
             text.append(", so the mint cannot check the fact that the refinement states.  Give the predicate one call "
                         "operator that takes the payload, as fixy/Predicates.h does.  ");
+        }
+        if constexpr (!PayloadOutlivesStatedLife<T, Atoms...>) {
+            text.append("The payload ");
+            text.append_display_string(^^T);
+            text.append(" holds a borrow that can end before the life that within states.  Give it a borrow whose "
+                        "brand outlives that life, such as the Ref of ref_of_static, or a payload that owns its parts, "
+                        "or state a shorter life.  ");
         }
         if constexpr (!std::is_void_v<Entry>) {
             text.append("Corpus entry ");

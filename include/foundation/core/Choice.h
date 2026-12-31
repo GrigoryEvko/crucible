@@ -1528,7 +1528,7 @@ template <class Arm, class Payload>
 // borrow and no slot passes, so a clear answer holds for each arena.  A brand of
 // with_bump_arena is new at each call, so the kept answer is the answer with no
 // keeper, and only a type that is not clear there walks with its keeper
-// (holds_loose_borrow_ of foundation/core/BumpArena.h).
+// (holds_loose_borrow_ below).
 //
 // cut is the element type of an owner, or a null reflection.  The walk reads
 // each node of that type as clear, so it judges the owner outside its
@@ -1719,6 +1719,32 @@ struct HoldsBorrow {
 // sees no object outside them.
 [[nodiscard]] consteval bool holds_address_(std::meta::info type) {
     return std::meta::is_reference_type(type) || !is_clear_named_root_<HoldsBorrow>(type, HoldsBorrow::in_bytes);
+}
+
+// True when an object of the type holds a borrow that no brand proves to outlive the
+// life of brand: the predicate HoldsBorrow in its region in_arena.  ArenaKeeps of
+// foundation/core/BumpArena.h asks it with the brand of an arena, and BorrowsOutlive
+// below with each life.  A borrow of the base passes when the brand of its owner
+// outlives that life (foundation/core/Life.h), and a slot of a frame when it names the
+// brand.  That owner is owner_brand of foundation/core/TypeParts.h: the second type
+// argument of a borrow of the base that states names_owner_second, such as a Ref, a
+// Link and an ArenaRun.  The store check of an epoch body reads the owner of a borrow
+// there too (StoresNoEpochBorrowOutside of foundation/core/CaptureStore.h).  A void* is
+// a borrow with no type, unless a class of the base states it as an address that no
+// reader follows (is_stated_address_ of foundation/core/TypeParts.h), which that store
+// check reads too.  A reference is a leaf here, as an arithmetic type is.
+//
+// The kept answer of the form with no brand serves each life: a type that is clear
+// there holds no borrow at all.  Only a type that is not clear walks one time with the
+// brand, and the concept that asks keeps that answer for the pair.  It is a function
+// that is no template, so no unit can specialize what it admits.  Complexity: one read
+// of a kept answer, one walk of each type in a unit, and one more walk for each pair of
+// a type that holds a borrow and a brand.
+[[nodiscard]] consteval bool holds_loose_borrow_(std::meta::info type, std::meta::info brand) {
+    std::meta::info const held = std::meta::remove_all_extents(std::meta::dealias(type));
+    if (is_leaf_(held)) return false;
+    if (is_clear_named_root_<HoldsBorrow>(held, HoldsBorrow::in_arena)) return false;
+    return run_walk_(HoldsBorrow{brand}, held, HoldsBorrow::in_arena);
 }
 
 // The type of an object as a part: the bare type of an element, with no alias,
@@ -1992,6 +2018,13 @@ concept BorrowsOnlyFromCalls =
     HoldsNoBorrow<Given>
     || (!std::is_reference_v<Given>
         && detail::is_clear_named_root_<detail::HoldsBorrow>(^^Given, detail::HoldsBorrow::in_outer_call));
+
+// A value whose each borrow outlives the life of Span: the scope brand of a call, the tag
+// of an arena, the brand of an epoch, or StaticStorageBrand for the whole process.  A
+// value with no borrow passes for each life.  A reference, an address, a View and a Ref
+// with a fresh or an erased brand prove no life, so they do not pass.
+template <class Value, class Span>
+concept BorrowsOutlive = Life<Span> && (!std::is_reference_v<Value>) && !detail::holds_loose_borrow_(^^Value, ^^Span);
 
 // A result of a door that borrows no part of an object that the door ends,
 // such as the payload of an rvalue match and its arms (the ends).  A borrow of

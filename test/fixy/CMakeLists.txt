@@ -1473,6 +1473,17 @@ fixy_neg_compile_test(neg_atom_refined_with_wrong_argument_type
   "${_fixy_tier5_reason}"
   "The predicate of refined_with has no sealed call on the payload int"
   "fixy::atom::refined_with<ratio_is_non_negative> >::tier5_composition_ok_.+ evaluates to false")
+# within states the life of a value, and tier 5 asks that each borrow in the payload
+# outlives it.  The atom takes only a life of foundation/core/Life.h.
+fixy_neg_compile_test(neg_fn_within_shorter_borrow
+  "${_fixy_tier5_reason}"
+  "The payload foundation::core::Ref<const int, neg_fn_within_shorter_borrow_types::BufferTag> holds a borrow that can end before the life that within states")
+fixy_neg_compile_test(neg_fn_within_view_payload
+  "${_fixy_tier5_reason}"
+  "The payload neg_fn_within_view_payload_types::Frame holds a borrow that can end before the life that within states")
+fixy_neg_compile_test(neg_atom_within_no_life
+  "template constraint failure for .template<class Span> +requires +Life<Span> struct fixy::atom::within."
+  "is_life_.+ \\[with Brand = neg_atom_within_no_life_types::PlainTag\\]. evaluated to .false.")
 # The answer of tier 5 on the predicate comes through alias templates and
 # concepts, which have no specialization.  A unit that states the answer
 # yes in an explicit specialization of the concept is refused by the

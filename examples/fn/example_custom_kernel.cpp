@@ -120,14 +120,16 @@ template <class T, class Brand, std::size_t Count>
 // value.
 //
 // The pack names no cost.  A GEMM is O(M N K), and the Complexity atoms
-// state a constant, a linear or a quadratic cost only.  The pack names no
-// lifetime either.  The one Lifetime atom is in_region, and no atom
-// states the whole program, so a free function states no lifetime.
+// state a constant, a linear or a quadratic cost only.
+//
+// The kernel is a free function of the program, so it is good for the whole
+// process, and within names the brand of static storage.
 template <class Kernel>
 using UserBgKernel = ::fixy::fn<Kernel,
                                 at::copy,  // a function pointer is free to copy
                                 at::with_bg,  // the kernel runs on the background thread only
                                 at::as_public,  // the pointer holds no secret
+                                at::within<::fixy::StaticStorageBrand>,  // the function stays for the process
                                 at::from_source<source::FromUser>,  // the user supplied the kernel
                                 at::trust<trust_level::Tested>,  // the user has tests, and no proof
                                 at::precision_f32,  // the kernel accumulates in FP32
@@ -148,6 +150,7 @@ static_assert(sizeof(BoundGemm) == sizeof(GemmFp32Ptr),
 static_assert(std::is_same_v<BoundGemm::grade_on<Axis::Usage>, at::copy>);
 static_assert(std::is_same_v<BoundGemm::grade_on<Axis::Effect>, at::with_bg>);
 static_assert(std::is_same_v<BoundGemm::grade_on<Axis::Security>, at::as_public>);
+static_assert(std::is_same_v<BoundGemm::grade_on<Axis::Lifetime>, at::within<::fixy::StaticStorageBrand>>);
 static_assert(std::is_same_v<BoundGemm::grade_on<Axis::Provenance>, at::from_source<source::FromUser>>);
 static_assert(std::is_same_v<BoundGemm::grade_on<Axis::Trust>, at::trust<trust_level::Tested>>);
 static_assert(std::is_same_v<BoundGemm::grade_on<Axis::Precision>, at::precision_f32>);

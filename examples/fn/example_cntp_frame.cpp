@@ -34,12 +34,12 @@
 #include <cstdint>
 #include <type_traits>
 
-// The region of the network buffer that holds the frame.  in_region names
-// the region by a value, and the name of an atom is its key in the row
+// The life of the network buffer that holds the frame.  within names a life,
+// and the tag of an arena is one.  The name of an atom is its key in the row
 // hash.  So the tag needs a name that is the same in each translation
 // unit, and it has a named namespace, not the anonymous namespace below.
 namespace example_cntp_frame {
-struct NetworkBufferTag final {};
+struct[[= ::foundation::brand::arena_family_brand{}]] NetworkBufferTag final {};
 }  // namespace example_cntp_frame
 
 namespace {
@@ -80,7 +80,7 @@ inline constexpr std::uint16_t cntp_version = 1;
 // and Trust are the two axes that the retag changes.
 //
 // The Usage is borrow.  The frame is a view over storage that the
-// network buffer owns, and in_region names that buffer.  A borrow cannot
+// network buffer owns, and within names the life of that buffer.  A borrow cannot
 // cross into a background context, because the buffer can die first:
 // rule L007 of fixy/Collision.h refuses a borrow with a Bg row.
 //
@@ -98,7 +98,7 @@ template <class Header, class Source, class Trust>
 using CntpFrame = ::fixy::fn<Header,
                              at::borrow,  // a view over the storage of the network buffer
                              at::as_public,  // the header is visible on the wire
-                             at::in_region<example_cntp_frame::NetworkBufferTag{}>,  // the buffer owns the storage
+                             at::within<example_cntp_frame::NetworkBufferTag>,  // good while the buffer lives
                              at::from_source<Source>,  // the retag changes this axis
                              Trust,  // and this one
                              at::repr<::fixy::pole::ReprKind::Packed>,  // no padding, as [[gnu::packed]] says

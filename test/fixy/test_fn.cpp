@@ -25,6 +25,7 @@
 #include <fixy/atoms/Syscall.h>
 #include <fixy/check/Check.h>
 
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
@@ -35,6 +36,12 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+
+// The tag of an epoch arena, which within names below.  The argument of an atom has
+// external linkage, so the tag stands outside of the unnamed namespace.
+namespace fn_test_lives {
+struct[[= ::foundation::brand::arena_member_brand{}]] StageTag final {};
+}  // namespace fn_test_lives
 
 namespace {
 
@@ -397,6 +404,24 @@ static_assert(every_axis_resolves<fn<int>>());
 struct not_an_atom {};
 
 static_assert(IsAccepted<int>);
+// within states a life, and each borrow in the payload outlives it.  A payload with no
+// borrow passes for each life.  The loan of an epoch passes for that epoch and not for the
+// process, and the loan of the process passes for each life.  Two arenas can have one tag,
+// so a loan of an arena passes for no life of its tag.  A pack with no within asks nothing
+// of a borrow.
+using StageEpoch = ::foundation::alloc::EpochOf<fn_test_lives::StageTag>;
+using WithinArena = ::fixy::atom::within<fn_test_lives::StageTag>;
+using WithinEpoch = ::fixy::atom::within<StageEpoch>;
+using WithinProcess = ::fixy::atom::within<::fixy::StaticStorageBrand>;
+using ArenaLoan = ::fixy::Ref<int const, fn_test_lives::StageTag>;
+using EpochLoan = ::fixy::Ref<int const, StageEpoch>;
+using ProcessLoan = ::fixy::Ref<int const, ::fixy::StaticStorageBrand>;
+static_assert(IsAccepted<int, WithinArena> && IsAccepted<int, WithinEpoch> && IsAccepted<int, WithinProcess>);
+static_assert(IsAccepted<EpochLoan, WithinEpoch> && !IsAccepted<EpochLoan, WithinProcess>);
+static_assert(!IsAccepted<EpochLoan, WithinArena> && !IsAccepted<ArenaLoan, WithinArena>);
+static_assert(IsAccepted<ProcessLoan, WithinArena> && IsAccepted<ProcessLoan, WithinEpoch>);
+static_assert(IsAccepted<ProcessLoan, WithinProcess>);
+static_assert(IsAccepted<::fixy::View<int const>> && !IsAccepted<::fixy::View<int const>, WithinEpoch>);
 static_assert(IsAccepted<int, ::fixy::atom::copy>);
 static_assert(IsAccepted<int, ::fixy::atom::copy, ::fixy::atom::mut_append, ::fixy::atom::reentrant>);
 

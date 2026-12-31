@@ -826,8 +826,8 @@ inline constexpr corpus_entry rule_corpus[] = {
      "reads an exact-decimal payload against overflow_wrap. The tree has no decimal type, so the premise has no "
      "type to read and no witness to arm"},
     {"L004", Disposition::Absent,
-     "reads a linear in_region binding that holds no Permission for its region. The Permission is an argument "
-     "at the call, and a binding sees no call. in_region names its region by a value and Permission by a type"},
+     "reads a linear binding of a region that holds no Permission for its region. The Permission is an argument "
+     "at the call, and a binding sees no call. within names a life, and no atom names the tag of a Permission"},
 
     // Three hold across several bindings.  The verdict reads one binding,
     // so a relation over a set of bindings has no place here.
@@ -835,7 +835,7 @@ inline constexpr corpus_entry rule_corpus[] = {
      "every binding in one frame names the same Security grade. A Stage names a function pointer and a "
      "context, and no gate in the tree takes a set of fixy::fn bindings"},
     {"L005", Disposition::Absent,
-     "no two linear bindings in one frame name the same in_region tag. The rule needs the set of bindings "
+     "no two linear bindings in one frame name the same region. The rule needs the set of bindings "
      "that F001 needs, and no gate takes one"},
     {"S004", Disposition::Absent,
      "walks the init-dependency graph of every singleton for a cycle. global::singleton<Tag> names no edge. "

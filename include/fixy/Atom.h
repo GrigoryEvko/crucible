@@ -19,6 +19,7 @@
 #include <fixy/Axis.h>
 #include <fixy/Predicates.h>
 #include <fixy/Tags.h>
+#include <foundation/core/Life.h>
 #include <foundation/core/Text.h>
 #include <foundation/diag/CanonicalIdentity.h>
 #include <foundation/effects/Effect.h>
@@ -771,8 +772,15 @@ template <typename Proto>
     requires IsSessionProtocol<Proto>
 struct protocol final : atom_of<Axis::Protocol> {};
 
-template <auto RegionTag>
-struct in_region final : atom_of<Axis::Lifetime> {};
+// The value is good during the whole of Span, a life of foundation/core/Life.h: the tag
+// of an arena, the brand of an epoch, or StaticStorageBrand for the whole process.  The
+// gate of fixy/Reject.h proves the claim on the payload: each borrow in it outlives Span.
+// Two arenas can have one tag, so a loan of an arena proves nothing for its own tag.  A
+// payload with no borrow passes for each life, and so does a loan of the process.  A loan
+// of an epoch passes for the brand of that epoch.  The scope brand of a call has no stable
+// identity, so no atom names a call.
+template <::foundation::core::Life Span>
+struct within final : atom_of<Axis::Lifetime> {};
 
 template <typename Source>
     requires IsProvenanceSource<Source>
@@ -880,6 +888,16 @@ struct refined_with final : atom_of<Axis::Refinement> {};
 [[nodiscard]] consteval std::meta::info refinement_predicate_of(std::meta::info grade) {
     const std::meta::info named = std::meta::dealias(grade);
     if (!::fixy::refined::is_specialization_of(named, ^^refined_with)) return ^^void;
+    return std::meta::dealias(::fixy::refined::argument_of(named, 0));
+}
+
+// The life that a Lifetime grade states, or the reflection of void for the
+// strict pole, which states none.  within is the one atom of the axis.
+// fixy/Reject.h reads this to ask whether each borrow in the payload outlives
+// that life.
+[[nodiscard]] consteval std::meta::info stated_life_of(std::meta::info grade) {
+    const std::meta::info named = std::meta::dealias(grade);
+    if (!::fixy::refined::is_specialization_of(named, ^^within)) return ^^void;
     return std::meta::dealias(::fixy::refined::argument_of(named, 0));
 }
 
@@ -1121,8 +1139,7 @@ template <std::meta::info Ns, class Roster>
 // elaborated `struct X` written inline forward-declares instead, which the
 // concept rejects.  Three local witnesses, defined here rather than
 // borrowed from a production tag tree so the roster does not couple to
-// one.  `in_region` takes a non-type `auto` parameter, so it witnesses
-// with a value rather than one of these tags.
+// one.  `within` takes a life, so it witnesses with the brand of the process.
 struct atom_axis_witness_proto final {};
 struct atom_axis_witness_source final {};
 // The predicate witness has a call operator on an int, so a binding over
@@ -1134,19 +1151,18 @@ struct atom_axis_witness_predicate final {
 
 // The roster of this header: every atom above, one instantiation per
 // parametric atom.
-using core_atom_roster =
-    Pack<affine, copy, ghost, borrow, capability_usage, with<>, with<::foundation::effects::Effect::IO>,
-         with<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::IO>,
-         declassify<::fixy::tags::secret_policy::AuditedLogging>, as_unclassified, as_public, as_internal,
-         as_classified, as_secret, constant_time, protocol<atom_axis_witness_proto>,
-         protocol<::fixy::pole::proto::None>, in_region<0>, from_source<atom_axis_witness_source>,
-         from_source<::fixy::tags::source::FromUser>, from_source<::fixy::tags::source::ForgePhase<'F'>>,
-         trust_assumed<0>, trust<::fixy::tags::trust::Verified>, trust<::fixy::tags::trust::Tested>,
-         trust<::fixy::tags::trust::Unverified>, trust<::fixy::tags::trust::External>, repr<::fixy::pole::ReprKind::C>,
-         cost_constant, cost_linear<1>, cost_quadratic<1>, cost_unbounded, precision_f32, precision_f64,
-         precision_higham<1>, space_bounded<1>, space_unbounded, overflow_wrap, overflow_saturate, overflow_widen,
-         mut_mutable, mut_append, mut_monotonic, reentrant, coroutine, sized_at<1>, productive, version<3>, stale_to<5>,
-         refined_with<atom_axis_witness_predicate>>;
+using core_atom_roster = Pack<
+    affine, copy, ghost, borrow, capability_usage, with<>, with<::foundation::effects::Effect::IO>,
+    with<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::IO>,
+    declassify<::fixy::tags::secret_policy::AuditedLogging>, as_unclassified, as_public, as_internal, as_classified,
+    as_secret, constant_time, protocol<atom_axis_witness_proto>, protocol<::fixy::pole::proto::None>,
+    within<::foundation::core::StaticStorageBrand>, from_source<atom_axis_witness_source>,
+    from_source<::fixy::tags::source::FromUser>, from_source<::fixy::tags::source::ForgePhase<'F'>>, trust_assumed<0>,
+    trust<::fixy::tags::trust::Verified>, trust<::fixy::tags::trust::Tested>, trust<::fixy::tags::trust::Unverified>,
+    trust<::fixy::tags::trust::External>, repr<::fixy::pole::ReprKind::C>, cost_constant, cost_linear<1>,
+    cost_quadratic<1>, cost_unbounded, precision_f32, precision_f64, precision_higham<1>, space_bounded<1>,
+    space_unbounded, overflow_wrap, overflow_saturate, overflow_widen, mut_mutable, mut_append, mut_monotonic,
+    reentrant, coroutine, sized_at<1>, productive, version<3>, stale_to<5>, refined_with<atom_axis_witness_predicate>>;
 
 }  // namespace detail
 
