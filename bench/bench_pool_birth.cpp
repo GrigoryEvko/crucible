@@ -9,11 +9,11 @@
 //                 and the start of the first call
 //   first pool birth
 //                 the same time for the first pool of the process, so the row has one
-//                 sample.  That pool also measures the price of a wake for its waits
-//                 (fixy/os/WakeProbe.h), and it starts the first thread of the process
+//                 sample.  That pool also starts the first thread of the process, takes the
+//                 first block of the heap, and reads the CPU limit
 //   Each other sample makes a new thread or a new pool and ends it.  utils/known-gaps.txt
-//   has the time of a bare thread of the C library beside the pool birth, and the time with
-//   no probe beside the first pool birth.
+//   has the time of a bare thread of the C library beside the pool birth, and the time of a
+//   pool with a known price of a wake beside the first pool birth.
 //
 // First walks
 //   The first walks of a pool of the program can start before its workers ran, so they wait
