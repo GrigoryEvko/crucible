@@ -24,11 +24,11 @@ The walk (ReplayPins)
     the options of torch.set_printoptions and the level of a logger.  So the walk
     follows what the code of the program can read there, and what the code of a
     library read in an earlier forward (_follow_library_state).
-    A walk of all code is only for a model with little of it.  The first try of each
-    other model finds the code that its forward runs, and the walk takes this code.
-    Before the first plan of a model, no call of the program walks more than
-    STEPS_OF_CALL steps, so a long walk takes some calls, and a later try goes on with
-    the walk of the one before (KeptWalk of crucible_native.py).
+    A walk of all code is only for a model with at most _MOST_FUNCTIONS functions.  The
+    first try of each other model finds the code that its forward runs, and the walk
+    takes this code.  Up to the first plan of a model, a later try goes on with the walk
+    of the one before, and such a walk can take some calls (KeptWalk of
+    crucible_native.py).
 
 The trace (ForwardTrace)
     The forward that can build a plan runs under sys.monitoring.  The trace
@@ -367,11 +367,15 @@ _MOST_ITEMS = 256
 # The steps of a walk: 1 for each value and for each function, and _STEPS_OF_CODE for each code object that counts, which
 # the first walk of a process decodes.  One step takes some 12 us.
 _STEPS_OF_CODE = 8
-# The most steps of a walk of all code.  A model with more gets a walk of the code that its forwards ran.  A model of some
-# layers and helpers takes less than 100 steps, and one of a library such as transformers takes many thousands.
-_MOST_STEPS_OF_ALL_CODE = 400
-# The most steps of a walk in one call, so that a call of the program takes no more than some 40 ms for them, and the most
-# steps in a call that also runs its forward under a trace.
+# The most values and functions of a walk of all code.  A model with more, such as one of the library transformers, gets a
+# walk of the code that its forwards ran.
+_MOST_VALUES = 4_000
+_MOST_FUNCTIONS = 1_000
+# The steps after which a walk of all code counts the functions that it would reach (_has_more_functions).  Most models with
+# some layers and helpers take fewer.
+_STEPS_BEFORE_COUNT = 400
+# The most steps of a walk in a call with no trace, so that a call of the program takes no more than some 40 ms for them, and
+# the most steps in a call that also runs its forward under a trace, while a later call can run it (KeptWalk).
 STEPS_OF_CALL = 2_000
 STEPS_BESIDE_TRACE = 400
 # The most names of classes and of functions that a replay compares, for each op of its region and in all.  One name takes
@@ -3498,16 +3502,78 @@ class Told(NamedTuple):
         reads_namespaces: True when code of a library read a whole namespace
         codes: The code that they ran, or None for a walk of all code
         state_readers: The code of a library that read a state, each with its globals (unknown_state_readers)
+        library_code: Each code of a library that the first forward of a large model ran, with its globals.  It can read a
+            state behind a class that only the walk finds
     """
 
     names: frozenset[str] = frozenset()
     reads_namespaces: bool = False
     codes: frozenset[types.CodeType] | None = None
     state_readers: Mapping[types.CodeType, dict[str, Any]] = types.MappingProxyType({})
+    library_code: Mapping[types.CodeType, dict[str, Any]] = types.MappingProxyType({})
 
 
 class LargeWalkError(Exception):
-    """The walk takes more steps than one of all code does (_MOST_STEPS_OF_ALL_CODE)."""
+    """The walk reaches more values or functions than one of all code takes (_MOST_VALUES, _MOST_FUNCTIONS)."""
+
+
+# The operations that load a global and that give the next one a larger argument.
+_LOAD_GLOBAL, _EXTENDED_ARG = dis.opmap["LOAD_GLOBAL"], dis.EXTENDED_ARG
+
+
+def _loaded_globals(code: types.CodeType) -> Iterator[str]:
+    """The names of the globals that a code object loads, from its bytes alone.  Linear in the bytes."""
+    units, names = code.co_code, code.co_names
+    place = units.find(_LOAD_GLOBAL)
+    while place >= 0:
+        if place % 2 == 0:
+            argument, before, shift = units[place + 1], place - 2, 8
+            while before >= 0 and units[before] == _EXTENDED_ARG:
+                argument |= units[before + 1] << shift
+                before, shift = before - 2, shift + 8
+            yield names[argument >> 1]
+        place = units.find(_LOAD_GLOBAL, place + 1)
+
+
+def _has_more_functions(classes: Iterable[type], bound: int) -> bool:
+    """True when a walk of all code from some classes surely reaches more functions than a bound.
+
+    The count takes the functions of each class and what their code loads as a global: a
+    function, one that it wraps, and a class of the program.  A walk takes these too
+    (_PinWalk), and it takes more, so False says nothing.  The count decodes no code, so one
+    function costs some 10 us.  It reads the state with no door, because its answer changes
+    only the way to a plan and nothing that a plan holds.  Linear in the functions.
+    """
+    seen: set[int] = set()
+    functions: dict[int, types.FunctionType] = {}
+    pending: list[types.FunctionType] = []
+
+    def add(value: Any) -> None:
+        """Take a function, or the functions of a class with the ones of its bases."""
+        if type(value) is types.FunctionType:
+            if id(value) not in functions:
+                functions[id(value)] = value
+                pending.append(value)
+        elif _is_a(value, type):
+            for base in _class_field(value, "__mro__"):
+                if id(base) not in seen and _class_field(base, "__flags__") & _HEAP_CLASS:
+                    seen.add(id(base))
+                    space = _class_field(base, "__dict__")
+                    for function in (space.get("forward"),) if _is_library(base) else _functions_of_class(base):
+                        if type(function) is types.FunctionType:
+                            add(function)
+
+    for cls in classes:
+        add(cls)
+    while pending and len(functions) <= bound:
+        function = pending.pop()
+        add(vars(function).get("__wrapped__"))
+        if not is_library_code(function.__code__):
+            for code in nested_codes(function.__code__):
+                for value in map(function.__globals__.get, _loaded_globals(code)):
+                    if type(value) is types.FunctionType or (_is_a(value, type) and not _is_library(value)):
+                        add(value)
+    return len(functions) > bound
 
 
 class _PinWalk:
@@ -3548,7 +3614,7 @@ class _PinWalk:
         self.door, self._hear, self._hear_class, self._hear_namespace = door, door.hear, door.hear_class, door.hear_namespace
         self._ran = told.codes
         # The steps of the walk so far, and the most ones of a walk of all code.
-        self.steps, self._most_steps = 0, _MOST_STEPS_OF_ALL_CODE
+        self.steps, self._values, self._has_count = 0, 0, False
         self.dicts: dict[int, dict] = {}
         self.places: dict[int, str] = {}
         self.types: dict[int, type] = {}
@@ -3664,6 +3730,8 @@ class _PinWalk:
             while self._pending or self._wanted:
                 if last is not None and self.steps >= last:
                     return False
+                if self._ran is None:
+                    self._look_at_size()
                 if self._pending:
                     self._walk_function(self._pending.pop())
                 else:
@@ -3677,9 +3745,7 @@ class _PinWalk:
 
     def extend(self, told: Told) -> None:
         """Take what more forwards told, for the next go_on.  told holds all that the walk knows too.  The memos count from
-        here on, because each traced forward counts the ones that it calls.  A walk of all code gets the steps of one more
-        call.  Linear in the walked functions."""
-        self._most_steps += STEPS_OF_CALL
+        here on, because each traced forward counts the ones that it calls.  Linear in the walked functions."""
         self.names |= told.names
         self.reads_namespaces = self.reads_namespaces or told.reads_namespaces
         self._state_readers = told.state_readers
@@ -3737,16 +3803,24 @@ class _PinWalk:
         self._walk_later(_functions_of_class(cls))
         self.holders.append(_Holder(vars(cls), cls.__qualname__, frozenset(), set(), None))
 
-    def _count_steps(self, steps: int) -> None:
-        """Count some steps, and raise LargeWalkError when a walk of all code has too many."""
-        self.steps += steps
-        if self._ran is None and self.steps > self._most_steps:
+    def _look_at_size(self) -> None:
+        """Raise LargeWalkError when a walk of all code passes a bound, or when a count of the functions that it would reach
+        shows early that it does."""
+        is_large = self._values > _MOST_VALUES or len(self.functions) > _MOST_FUNCTIONS
+        if not is_large and not self._has_count and self.steps > _STEPS_BEFORE_COUNT:
+            self._has_count = True
+            is_large = _has_more_functions(self.classes, _MOST_FUNCTIONS)
+        if is_large:
             raise LargeWalkError
 
     def _codes_of(self, function: types.FunctionType) -> tuple[types.CodeType, ...]:
         """The code objects of a function whose reads count."""
         codes = nested_codes(function.__code__)
-        return codes if self._ran is None else tuple(code for code in codes if code in self._ran)
+        if self._ran is None:
+            return codes
+        if len(codes) == 1:
+            return codes if codes[0] in self._ran else ()
+        return tuple(code for code in codes if code in self._ran)
 
     def _has_run(self, function: Any) -> bool:
         """True when some code of a function of a class counts, and for a callable object of another kind."""
@@ -3939,7 +4013,8 @@ class _PinWalk:
         if id(type(value)) in _PLAIN_CONSTANTS or id(value) in self._tree or (id(value), reader) in self._seen:
             return
         self._seen[id(value), reader] = value
-        self._count_steps(1)
+        self.steps += 1
+        self._values += 1
         if type(value) is types.FunctionType:
             # Most values are functions.
             self._pending.append(value)
@@ -4148,12 +4223,14 @@ class _PinWalk:
 
     def _walk_codes(self, function: types.FunctionType) -> None:
         """Walk the code of a function that counts and that the walk did not take before: its names and its imports."""
-        known, codes = self._counted.get(id(function), ()), self._codes_of(function)
-        self._counted[id(function)] = codes
-        codes = tuple(code for code in codes if code not in known)
+        key = id(function)
+        known, codes = self._counted.get(key), self._codes_of(function)
+        self._counted[key] = codes
+        if known:
+            codes = tuple(code for code in codes if code not in known)
         if not codes:
             return
-        self._count_steps(_STEPS_OF_CODE * len(codes))
+        self.steps += _STEPS_OF_CODE * len(codes)
         self.codes.update(codes)
         owner = function.__globals__
         self.globals.setdefault(id(owner), (owner, set()))[1].update(*(_names_of(code).globals for code in codes))
@@ -4178,7 +4255,7 @@ class _PinWalk:
             self._walk_codes(function)
         while _is_a(function, types.FunctionType) and id(function) not in self.functions:
             self.functions[id(function)] = function
-            self._count_steps(1)
+            self.steps += 1
             self._hear(function.__globals__)
             self._walk_codes(function)
             is_library = is_library_code(function.__code__)
@@ -4253,6 +4330,26 @@ def _with_bytes_of(tensors: Iterable[Any], others: Iterable[torch.Tensor]) -> li
     with torch._C.DisableTorchFunction():
         addresses = set(map(address_of, others)) - {0}
         return [tensor for tensor in tensors if address_of(tensor) in addresses]
+
+
+def library_code_of(trace: ForwardTrace) -> dict[types.CodeType, dict[str, Any]]:
+    """The code of a library that a traced forward ran, each with its globals.  Linear in the code that ran."""
+    return {code: space for code, space in trace.namespaces.items()
+            if is_library_code(code) and not _is_vessel_file(code.co_filename)}
+
+
+def _find_readers(readers: dict[types.CodeType, dict[str, Any]], holders: tuple[Any, ...], watched: AbstractSet[int],
+                  door: _Door | None = None) -> dict[types.CodeType, dict[str, Any]]:
+    """The code among some readers that can read a state of a library, each with its globals (_states_read_by).
+
+    Args:
+        readers: The code of a library, each with its globals
+        holders: The classes and the modules that the walk reached
+        watched: The ids of the dicts that the pins watch, whose states do not count
+        door: The door of the walk, or None for a look with no walk
+    """
+    return {state.code: readers[state.code] for state in _states_read_by(readers, holders, {}, door)
+            if id(state.value) not in watched}
 
 
 def touches(events: list[LogEvent], state: tuple[tuple[Any, ...], ...]) -> bool:
@@ -4422,15 +4519,27 @@ class ReplayPins:
         """Walk on for about most steps, and take what the walk found when it is at its end and this call has the time for a
         trace too (is_ready)."""
         self.has_library_read = told.reads_namespaces
-        self.state_readers = told.state_readers
         # The code that the walk took, or None when it took all code.
         self.ran = told.codes
-        before = self._walk.steps
-        is_at_end = self._walk.go_on(most)
-        self.steps = self._walk.steps - before
+        walk, before = self._walk, self._walk.steps
+        is_at_end = walk.go_on(most)
+        while is_at_end and (readers := self._find_late_readers(told)):
+            told = told._replace(state_readers={**told.state_readers, **readers})
+            walk.extend(told)
+            is_at_end = walk.go_on(None if most is None else before + most - walk.steps)
+        self.state_readers = told.state_readers
+        self.steps = walk.steps - before
         self.is_ready = is_at_end and (most is None or self.steps <= STEPS_BESIDE_TRACE)
         if self.is_ready:
             self._take(self._walk, dict(self._tree_state))
+
+    def _find_late_readers(self, told: Told) -> dict[types.CodeType, dict[str, Any]]:
+        """The code of a library that an earlier forward ran, and that can read a state behind a class which the walk found
+        since then, each with its globals.  Without this, the next forward would find it, and that try would give no plan."""
+        walk = self._walk
+        readers = {code: space for code, space in told.library_code.items() if code not in told.state_readers}
+        return {} if not readers else _find_readers(
+            readers, (*walk.types.values(), *walk.libraries.values()), {*self._tree_state, *walk.dicts}, walk.door)
 
     def go_on(self, told: Told, listen: Callable[[Any], None], most: int | None) -> None:
         """Go on with the walk of an earlier call, when nothing wrote what it read (walked_state), with what more the
@@ -4558,7 +4667,7 @@ class ReplayPins:
                                             if field == _ANNOTATIONS_FIELD}
         self._hold_attributes([(f"the tensor {name}", door.dict_of(tensor)) for name, tensor in tensors.values()
                                if door.dict_of(tensor) is not None]
-                              + [(f"the function {function.__qualname__}", door.dict_of_function(function))
+                              + [(f"the function {function.__qualname__}", door.function_dicts[id(function)][2])
                                  for function in attributed] + list(walk.loggers.values()), walk.reads_namespaces)
 
     def _hold_attributes(self, holders: list[tuple[str, dict[str, Any]]], is_whole: bool) -> None:
@@ -4618,11 +4727,8 @@ class ReplayPins:
         The walk does not know before the forward which code of a library runs.  So the
         next walk follows what this code reads.  Linear in the names of the code.
         """
-        watched, libraries = {id(owner) for owner in self.dicts}, {}
-        readers = {code: namespace for code, namespace in trace.namespaces.items()
-                   if code not in self.state_readers and is_library_code(code) and not _is_vessel_file(code.co_filename)}
-        return {state.code: readers[state.code] for state in _states_read_by(readers, (*self.types, *self.libraries), libraries)
-                if id(state.value) not in watched}
+        readers = {code: space for code, space in library_code_of(trace).items() if code not in self.state_readers}
+        return _find_readers(readers, (*self.types, *self.libraries), {id(owner) for owner in self.dicts})
 
     def learn(self, asked: frozenset[str]) -> bool:
         """Take the names that a forward computed and that the walk did not know, or return False when one of them has a

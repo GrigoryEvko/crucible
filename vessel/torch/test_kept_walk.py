@@ -25,6 +25,8 @@ walk few steps for one call, so a small model has the tries of a large one.
     imports     an import between two tries ends the walk only when the forward reads the name
     refused    the calls that walk a part of the state take no call from the try of a refused
                 input, so a long walk brings the plan in one try
+    calls      no model gets its first plan later than with a walk that starts again in each try
+    count      the early count of the functions of a large model finds no more than its walk
     layers     a write of the layers in the middle of a try, as of another thread, and a forward
                 that gives an object with slots another class are no defect of the session
     steps      no call walks more steps than its bound, and a call with a trace walks few
@@ -44,6 +46,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import copy
 import functools
 import gc
 import logging
@@ -58,6 +61,7 @@ from unittest import mock
 
 import torch
 from torch import nn
+from torch.utils import _pytree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -81,9 +85,17 @@ MOST_CALLS = 120
 
 @contextlib.contextmanager
 def walk_in_parts(steps: int = FEW_STEPS) -> Iterator[None]:
-    """Give each model a walk of the code that ran, with few steps for one call."""
-    with mock.patch.object(replay_pins, "_MOST_STEPS_OF_ALL_CODE", -1), mock.patch.object(
-            crucible_native, "STEPS_OF_CALL", steps), mock.patch.object(replay_pins, "STEPS_BESIDE_TRACE", steps):
+    """Give each model a walk of the code that ran, with few steps for one call and with as many calls as it needs."""
+    note_first_forward = KeptWalk.note_first_forward
+
+    def spare_calls(kept: KeptWalk, *args: Any) -> None:
+        """Take the first forward, and give the walk many calls with no trace."""
+        note_first_forward(kept, *args)
+        kept.spare_calls = MOST_CALLS
+
+    with mock.patch.object(replay_pins, "_MOST_FUNCTIONS", -1), mock.patch.object(
+            crucible_native, "STEPS_OF_CALL", steps), mock.patch.object(replay_pins, "STEPS_BESIDE_TRACE", steps), mock.patch.object(
+            KeptWalk, "note_first_forward", spare_calls):
         yield
 
 
@@ -512,6 +524,59 @@ def judge_refused() -> list[str]:
     return problems
 
 
+def make_program(helpers: int, kinds: frozenset[str]) -> nn.Module:
+    """A model whose code names some helper functions, and whose forward learns some kinds of facts: the code of a library that
+    reads a state (readers), and a whole namespace that code of a library reads (namespace)."""
+    space: dict[str, Any] = {"nn": nn, "torch": torch, "tree_map": _pytree.tree_map, "copy": copy, "Config": Config}
+    names = [f"helper_{place}" for place in range(helpers)]
+    lines = [f"def {name}(x): return x" for name in names]
+    lines.append(f"def select(x): return x if x is not None else [{', '.join(names)}]")
+    result = "select(self.lin(x)) * " + ("copy.copy(self.config).scale" if "namespace" in kinds else "self.config.scale")
+    lines += ["class Program(nn.Module):", "    def __init__(self):", "        super().__init__()",
+              f"        self.lin, self.config = nn.Linear({WIDTH}, {WIDTH}), Config(2.0)", "    def forward(self, x):",
+              f"        return tree_map(lambda value: value, [{result}])[0]" if "readers" in kinds else f"        return {result}"]
+    exec(compile("\n".join(lines), "/program/helpers.py", "exec"), space)
+    return space["Program"]().eval()
+
+
+def judge_calls() -> list[str]:
+    """Count the calls up to the first plan.  Two calls give the region.  A session that walks again in each try spends one try
+    on the code of a large model, one on each kind of facts, and the last one gives the plan.  A walk in parts gets no other
+    call than these."""
+    problems, source = [], torch.randn(4, WIDTH)
+    for kinds in (frozenset(), {"readers"}, {"namespace"}, {"readers", "namespace"}):
+        for helpers in (4, 120, 1_100):
+            model, most = make_program(helpers, frozenset(kinds)), 3 + len(kinds) + (helpers > replay_pins._MOST_FUNCTIONS)
+            with CrucibleNative() as ctx, torch.no_grad():
+                ctx.enable_region_replay(model)
+                for calls in range(1, 20):
+                    model(source)
+                    wait_for_regions(ctx, 1) if calls == 2 else ctx.flush()
+                    if ctx.prepare_outcomes[ReplayOutcome.DONE] > 0:
+                        break
+            if calls > most:
+                problems.append(f"a model with {helpers} helpers and the facts {sorted(kinds)} gets its plan after {calls} calls, and "
+                                f"{most} are enough: {dict(ctx.replay_refusals)}")
+    return problems
+
+
+def judge_count() -> list[str]:
+    """Compare the early count of the functions with a whole walk, for a part of the programs of test_late_writes.py and for
+    chains of helpers."""
+    problems, counts = [], []
+    models = {name: test_late_writes.make_space(test_late_writes.CASES[name])["model"]
+              for name in list(test_late_writes.CASES)[::PROGRAMS_OF_ONE]}
+    models |= {f"{helpers} helpers": make_program(helpers, frozenset({"readers"})) for helpers in (300, 900)}
+    for name, model in models.items():
+        reached = len(ReplayPins(model, frozenset())._walk.functions)
+        classes = [type(module) for module in model.modules()]
+        counted = next(bound for bound in range(reached + 2) if not replay_pins._has_more_functions(classes, bound))
+        counts.append((counted, reached))
+        if counted > reached or (name.endswith("helpers") and counted < int(name.split()[0])):
+            problems.append(f"{name}: the count finds {counted} functions, and the walk reaches {reached}")
+    return problems + ([] if any(counted > 0 for counted, _ in counts) else ["the count finds no function"])
+
+
 class Machine(nn.Module):
     """A forward that moves an object with slots from one class to another one, as a state machine does."""
 
@@ -599,8 +664,10 @@ def judge_steps() -> list[str]:
             ctx.flush()
         if ctx.replay_outcomes[ReplayOutcome.DONE] == 0:
             problems.append(f"no call replays: {dict(ctx.replay_refusals)}, {ctx.replay_refusal}")
+    if rows[0][:2] != [None, 0]:
+        problems.append(f"the first try, which finds the code of the forward alone, walks {rows[0]}")
     # The last function of a call, with the values that it reads, can take some steps past the bound.
-    over = [row for row in rows if row[0] != bound or row[1] > bound + 24 or (row[2] and row[1] > bound)]
+    over = [row for row in rows[1:] if row[0] != bound or row[1] > bound + 24 or (row[2] and row[1] > bound)]
     if over or not any(steps >= bound and not has_trace for _, steps, has_trace in rows):
         problems.append(f"the calls walk {rows}, each with the bound, the steps and whether it runs a trace")
     return problems
@@ -748,6 +815,8 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "later": judge_later,
     "imports": judge_imports,
     "refused": judge_refused,
+    "calls": judge_calls,
+    "count": judge_count,
     "layers": judge_layers,
     "steps": judge_steps,
     "ends": judge_ends,

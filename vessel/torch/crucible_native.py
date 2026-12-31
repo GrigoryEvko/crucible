@@ -66,7 +66,7 @@ from torch.optim.optimizer import register_optimizer_step_post_hook
 
 from call_form import MOST_FORMS, CallForm, CallForms
 from replay_pins import (STEPS_OF_CALL, ForwardTrace, LargeWalkError, NameRecorder, Refusal, RefusalReach, ReplayPins, StateLog,
-                         Told, is_error_of_session, place_of, place_of_name, touches)
+                         Told, is_error_of_session, library_code_of, place_of, place_of_name, touches)
 from result_form import NoFormError, ResultForm, read_result
 
 if TYPE_CHECKING:
@@ -1172,34 +1172,51 @@ class KeptWalk:
     to the next try.  A plan of the replay module that answers no call watches all that the walk read
     (ReplayPins.walked_state), and a write of it ends the walk.
 
-    This is for the first plan of a model alone.  A program that changes the state or the size of the input each few calls
-    needs a new plan as often, and each call of a walk in parts is one that the plan could answer.  So after the first plan
-    each walk runs to its end in one call, and the session keeps none.  The same holds after LOST_WALKS lost walks, for a
-    program that writes the state before each plan.
+    Each call before a plan is one that the plan could answer.  So a walk takes a call with no trace only in the place of a
+    try that would tell one kind of fact and give no plan.  The first forward of a large model tells these kinds at once
+    (note_first_forward), and each of them gives one such call (spare_calls).  Each other walk runs to its end in one call.
+
+    This is for the first plan of a model alone.  A later one finds each kind known, so the session keeps no walk after the
+    first plan.  The same holds after LOST_WALKS lost walks, for a program that writes the state before each plan.
 
     The model holds the walk through its forward, and the walk holds the model.  The garbage collector sees this cycle, also
     through the plan.
 
     Attributes:
         is_split: True when the last call left a part of its walk or its trace for the next call
-        most: The most steps of a walk in one call, or None for a model whose walks the session keeps no more
+        spare_calls: The calls that can walk a part of the state with no trace
+        library_code: The code of a library that the first forward of a large model ran (Told)
     """
 
-    __slots__ = ("is_split", "most", "_lost", "_pins", "_watch")
+    __slots__ = ("is_split", "spare_calls", "library_code", "_is_open", "_lost", "_pins", "_watch")
 
     def __init__(self) -> None:
         """Start with no walk."""
         self.is_split = False
-        self.most: int | None = STEPS_OF_CALL
-        self._lost = 0
+        self.spare_calls = 0
+        self.library_code: dict[types.CodeType, dict[str, Any]] = {}
+        # False once the session keeps no walk of the model any more.
+        self._is_open, self._lost = True, 0
         self._pins: ReplayPins | None = None
         self._watch: Any = None
+
+    @property
+    def most(self) -> int | None:
+        """The most steps of the walk of the next try in one call, or None for a walk up to its end."""
+        return STEPS_OF_CALL if self.spare_calls > 0 else None
+
+    def note_first_forward(self, trace: ForwardTrace, has_readers: bool, misses_names: bool) -> None:
+        """Take what the first forward of a large model told: whether code of a library read a state that no walk follows yet,
+        and whether the forward computes a name for getattr or reads a whole namespace."""
+        if self._is_open:
+            self.library_code, self.spare_calls = library_code_of(trace), int(has_readers) + int(misses_names)
 
     def put(self, pins: ReplayPins, state_log: StateLog, module: Any, handle: int, is_split: bool = False) -> None:
         """Keep the walk of pins, when nothing wrote what it read since the start of the log of this try.  The watch starts
         before the end of the log, so no write is without one of the two."""
-        if self.most is None:
+        if not self._is_open:
             return
+        self.spare_calls -= is_split
         state = pins.walked_state()
         watch = None if state is None else module.keep(handle, state)
         has_each = state_log.end()
@@ -1220,15 +1237,16 @@ class KeptWalk:
         self._note_loss()
         return None
 
-    def note_plan(self) -> None:
-        """Let each later walk of the model run to its end in one call, because the model has a plan now."""
-        self.most = None
+    def end(self) -> None:
+        """Keep no walk any more, as after the first plan of the model."""
+        self.clear()
+        self._is_open, self.spare_calls, self.library_code = False, 0, {}
 
     def _note_loss(self) -> None:
         """Count a walk that a write ended or that nothing can watch."""
         self._lost += 1
         if self._lost == LOST_WALKS:
-            self.most = None
+            self.end()
 
     def clear(self) -> None:
         """Keep no walk, and end its watch."""
@@ -4763,16 +4781,18 @@ class CrucibleNative:
             """Walk the state of the model for the pins of a plan, or go on with the walk of the last try.  The log hears
             each write from here on."""
             state_log.begin()
-            told = Told(frozenset(learned), needs_namespaces[0], known_codes[0], dict(state_readers))
+            told = Told(frozenset(learned), needs_namespaces[0], known_codes[0], dict(state_readers), kept_walk.library_code)
             pins = kept_walk.take(module, session_hooks)
-            if pins is not None:
-                try:
+            try:
+                if pins is not None:
                     pins.go_on(told, state_log.listen, kept_walk.most)
-                    return pins
-                except LargeWalkError:
-                    # The first forward of a new walk tells the code that it runs.
-                    pass
-            return ReplayPins(model, session_hooks, told, constants, state_log.listen, kept_walk.most)
+            except LargeWalkError:
+                # The first forward of a new walk tells the code that it runs.
+                pins = None
+            if pins is None:
+                pins = ReplayPins(model, session_hooks, told, constants, state_log.listen, kept_walk.most)
+            state_readers.update(pins.state_readers)
+            return pins
 
         def keep_walk(pins: ReplayPins, state_log: StateLog, result: Any) -> Any:
             """Keep the walk of a try with no plan for the next one (KeptWalk), and give the result of the call."""
@@ -4810,10 +4830,10 @@ class CrucibleNative:
             After some verifies in a row that gave no gain, a call can run
             with no verify (VerifyPace).
 
-            Before the first plan, a walk with many steps takes some calls, whose forward runs with no
-            trace.  A try that tells the walk what more to read keeps it for the
-            next one (KeptWalk).  The first try of a model with much code only
-            finds the code that its forward runs.
+            Before the first plan, a try that tells the walk what more to read
+            keeps it for the next one, and a walk with many steps can take some
+            calls, whose forward runs with no trace (KeptWalk).  The first try of
+            a model with much code only finds the code that its forward runs.
             """
             if since_prepare[0] > follow.first + 1:
                 reasons.note_answered()
@@ -4941,6 +4961,8 @@ class CrucibleNative:
             unknown, unknown_readers = pins.unknown_codes(trace), pins.unknown_state_readers(trace)
             known_codes[0] = None if pins.ran is None else pins.ran | unknown
             state_readers.update(unknown_readers)
+            if finds_code:
+                kept_walk.note_first_forward(trace, bool(unknown_readers), misses_names or misses_namespaces)
             if finds_code or unknown or unknown_readers:
                 reasons.note("unknown code" if finds_code or unknown else "state of a library")
                 return keep_walk(pins, state_log, result)
@@ -5012,7 +5034,7 @@ class CrucibleNative:
                         "(enable_region_replay)", type(model).__name__, follow.every - 1)
                 pins.plan, pins.form, pins.build = prepared.plan, form, form.compile_builder()
                 pins.end_walk()
-                kept_walk.note_plan()
+                kept_walk.end()
                 planned[0] = pins
                 plan_region[0] = region
                 planned_region[0] = after.active_content_hash
