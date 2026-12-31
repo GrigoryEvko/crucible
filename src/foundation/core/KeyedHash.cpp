@@ -688,26 +688,88 @@ template <std::size_t Count>
     return row;
 }
 
-// One round of Groups vectors of stacked rows, one group after the other, so
-// the groups run side by side.
-template <std::size_t Round, std::size_t Count, std::size_t Groups>
-[[gnu::always_inline]] inline void
-blake3_round_groups_(Blake3Rows<Count> (&first)[Groups], Blake3Rows<Count> (&second)[Groups],
-                     Blake3Rows<Count> (&third)[Groups], Blake3Rows<Count> (&fourth)[Groups],
-                     Blake3Rows<Count> (&word0)[Groups], Blake3Rows<Count> (&word1)[Groups],
-                     Blake3Rows<Count> (&word2)[Groups], Blake3Rows<Count> (&word3)[Groups]) noexcept {
+// The words that the half round Half of the round Round adds to the first row:
+// one word for each column, or for each diagonal in its place after the turn.
+// In the round 0, words holds the block.  In each round after it, words holds
+// the four results of the round before, and the round takes a fixed permutation
+// of them.  So a round needs 9 shuffles and 2 blends, where the picks from
+// words in the order of the block need 15 shuffles.  The inputs side by side
+// keep the shuffle units of the core busy, so each shuffle counts here.
+template <std::size_t Round, int Half, std::size_t Count>
+[[nodiscard, gnu::always_inline]] inline Blake3Rows<Count>
+blake3_permute_words_(Blake3Rows<Count> const (&words)[4]) noexcept {
+    if constexpr (Round == 0) {
+        if constexpr (Half == 0) return blake3_pick_<0, 2, 4, 6, Count>(words[0], words[1]);
+        if constexpr (Half == 1) return blake3_pick_<1, 3, 5, 7, Count>(words[0], words[1]);
+        if constexpr (Half == 2) return blake3_pick_<6, 0, 2, 4, Count>(words[2], words[3]);
+        if constexpr (Half == 3) return blake3_pick_<7, 1, 3, 5, Count>(words[2], words[3]);
+    } else if constexpr (Half == 0) {
+        Blake3Rows<Count> const picked = blake3_pick_<2, 1, 5, 7, Count>(words[0], words[1]);
+        return blake3_pick_<1, 2, 3, 0, Count>(picked, picked);
+    } else if constexpr (Half == 1) {
+        return blake3_pick_<0, 5, 2, 7, Count>(blake3_pick_<3, 3, 0, 0, Count>(words[0], words[0]),
+                                               blake3_pick_<2, 2, 7, 7, Count>(words[2], words[3]));
+    } else if constexpr (Half == 2) {
+        Blake3Rows<Count> const picked =
+            blake3_pick_<0, 1, 2, 7, Count>(blake3_pick_<0, 1, 4, 5, Count>(words[3], words[1]), words[2]);
+        return blake3_pick_<0, 2, 3, 1, Count>(picked, picked);
+    } else {
+        Blake3Rows<Count> const picked =
+            blake3_pick_<0, 4, 1, 5, Count>(words[2], blake3_pick_<2, 6, 3, 7, Count>(words[1], words[3]));
+        return blake3_pick_<2, 3, 1, 0, Count>(picked, picked);
+    }
+}
+
+// One half of the g functions of a step in each of Groups groups of four rows.
+template <std::size_t Round, int Half, std::size_t Count, std::size_t Groups>
+[[gnu::always_inline]] inline void blake3_half_round_groups_(Blake3Rows<Count> (&rows)[Groups][4],
+                                                             Blake3Rows<Count> const (&words)[Groups][4],
+                                                             Blake3Rows<Count> (&mixed)[Groups][4]) noexcept {
     for (std::size_t group = 0; group < Groups; ++group) {
-        blake3_round_rows_<Round, Count>(first[group], second[group], third[group], fourth[group], word0[group],
-                                         word1[group], word2[group], word3[group]);
+        mixed[group][Half] = blake3_permute_words_<Round, Half, Count>(words[group]);
+    }
+    for (std::size_t group = 0; group < Groups; ++group) {
+        Blake3Rows<Count>(&row)[4] = rows[group];
+        row[0] = row[0] + mixed[group][Half] + row[1];
+        row[3] = blake3_rotr_row_<Half % 2 == 0 ? 16 : 8, Count>(row[3] ^ row[0]);
+        row[2] = row[2] + row[3];
+        row[1] = blake3_rotr_row_<Half % 2 == 0 ? 12 : 7, Count>(row[1] ^ row[2]);
+    }
+}
+
+// One round of Groups groups of stacked rows, one half round of a group after
+// the same half round of the group before, so the groups run side by side.
+// The rows turn as in the round of one input.
+template <std::size_t Round, std::size_t Count, std::size_t Groups>
+[[gnu::always_inline]] inline void blake3_round_groups_(Blake3Rows<Count> (&rows)[Groups][4],
+                                                        Blake3Rows<Count> (&words)[Groups][4]) noexcept {
+    Blake3Rows<Count> mixed[Groups][4] = {};
+    blake3_half_round_groups_<Round, 0, Count, Groups>(rows, words, mixed);
+    blake3_half_round_groups_<Round, 1, Count, Groups>(rows, words, mixed);
+    for (Blake3Rows<Count>(&row)[4] : rows) {
+        row[0] = blake3_pick_<3, 0, 1, 2, Count>(row[0], row[0]);
+        row[2] = blake3_pick_<1, 2, 3, 0, Count>(row[2], row[2]);
+        row[3] = blake3_pick_<2, 3, 0, 1, Count>(row[3], row[3]);
+    }
+    blake3_half_round_groups_<Round, 2, Count, Groups>(rows, words, mixed);
+    blake3_half_round_groups_<Round, 3, Count, Groups>(rows, words, mixed);
+    for (Blake3Rows<Count>(&row)[4] : rows) {
+        row[0] = blake3_pick_<1, 2, 3, 0, Count>(row[0], row[0]);
+        row[2] = blake3_pick_<3, 0, 1, 2, Count>(row[2], row[2]);
+        row[3] = blake3_pick_<2, 3, 0, 1, Count>(row[3], row[3]);
+    }
+    for (std::size_t group = 0; group < Groups; ++group) {
+        for (std::size_t word = 0; word < 4; ++word) {
+            words[group][word] = mixed[group][word];
+        }
     }
 }
 
 template <std::size_t Count, std::size_t Groups, std::size_t... Rounds>
-[[gnu::always_inline]] inline void blake3_rounds_groups_(
-    Blake3Rows<Count> (&first)[Groups], Blake3Rows<Count> (&second)[Groups], Blake3Rows<Count> (&third)[Groups],
-    Blake3Rows<Count> (&fourth)[Groups], Blake3Rows<Count> (&word0)[Groups], Blake3Rows<Count> (&word1)[Groups],
-    Blake3Rows<Count> (&word2)[Groups], Blake3Rows<Count> (&word3)[Groups], std::index_sequence<Rounds...>) noexcept {
-    (blake3_round_groups_<Rounds, Count, Groups>(first, second, third, fourth, word0, word1, word2, word3), ...);
+[[gnu::always_inline]] inline void blake3_rounds_groups_(Blake3Rows<Count> (&rows)[Groups][4],
+                                                         Blake3Rows<Count> (&words)[Groups][4],
+                                                         std::index_sequence<Rounds...>) noexcept {
+    (blake3_round_groups_<Rounds, Count, Groups>(rows, words), ...);
 }
 
 // The chaining values of count inputs, at most Groups times Count / 4, in
@@ -765,10 +827,8 @@ inline void blake3_run_rows_(Blake3Cv key, Blake3Input const* inputs, std::size_
         second[group] = key_high;
     }
     for (std::size_t step = 0; step < steps; ++step) {
-        Rows third[Groups] = {};
         Rows fourth[Groups] = {};
         for (std::size_t group = 0; group < Groups; ++group) {
-            third[group] = iv;
             fourth[group] = fourth_base[group];
         }
         if (step <= longest_wait) {
@@ -797,22 +857,21 @@ inline void blake3_run_rows_(Blake3Cv key, Blake3Input const* inputs, std::size_
             }
         }
         std::size_t const offset = step * blake3_block_bytes;
-        Rows word0[Groups] = {};
-        Rows word1[Groups] = {};
-        Rows word2[Groups] = {};
-        Rows word3[Groups] = {};
+        Rows rows[Groups][4] = {};
+        Rows words[Groups][4] = {};
         for (std::size_t group = 0; group < Groups; ++group) {
-            std::byte const* const* const group_firsts = firsts + group * stacked;
-            word0[group] = blake3_load_stacked_<Count>(group_firsts, offset);
-            word1[group] = blake3_load_stacked_<Count>(group_firsts, offset + 16);
-            word2[group] = blake3_load_stacked_<Count>(group_firsts, offset + 32);
-            word3[group] = blake3_load_stacked_<Count>(group_firsts, offset + 48);
+            rows[group][0] = first[group];
+            rows[group][1] = second[group];
+            rows[group][2] = iv;
+            rows[group][3] = fourth[group];
+            for (std::size_t row = 0; row < 4; ++row) {
+                words[group][row] = blake3_load_stacked_<Count>(firsts + group * stacked, offset + 16 * row);
+            }
         }
-        blake3_rounds_groups_<Count, Groups>(first, second, third, fourth, word0, word1, word2, word3,
-                                             std::make_index_sequence<7>{});
+        blake3_rounds_groups_<Count, Groups>(rows, words, std::make_index_sequence<7>{});
         for (std::size_t group = 0; group < Groups; ++group) {
-            first[group] = first[group] ^ third[group];
-            second[group] = second[group] ^ fourth[group];
+            first[group] = rows[group][0] ^ rows[group][2];
+            second[group] = rows[group][1] ^ rows[group][3];
         }
     }
     for (std::size_t input = 0; input < count; ++input) {
