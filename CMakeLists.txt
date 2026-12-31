@@ -1145,6 +1145,14 @@ if(NOT CRUCIBLE_MEMORY_HARNESS MATCHES "^(split|whole)$")
   message(FATAL_ERROR "CRUCIBLE_MEMORY_HARNESS is ${CRUCIBLE_MEMORY_HARNESS}: give split or whole")
 endif()
 
+# The scope of the store on a disk whose syncs fail (test/test_cipher_lost_sync.cpp):
+# short, some seeds of the random calls, or long, many seeds.  The preset no-bpf of
+# the nightly takes long.
+set(CRUCIBLE_DISK_MODEL "short" CACHE STRING "The scope of the store on a disk whose syncs fail: short or long")
+if(NOT CRUCIBLE_DISK_MODEL MATCHES "^(short|long)$")
+  message(FATAL_ERROR "CRUCIBLE_DISK_MODEL is ${CRUCIBLE_DISK_MODEL}: give short or long")
+endif()
+
 # The pointer pair checks of AddressSanitizer.  Each place that puts
 # -fsanitize=address on a unit also gives it these flags: crucible_dialect
 # below, the fuzz harnesses (test/fuzz/CMakeLists.txt) and the debug set of

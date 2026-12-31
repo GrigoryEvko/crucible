@@ -667,6 +667,14 @@ crucible_test(test_cipher_sync_dirs)
 # the owner before each system call of it.
 crucible_test(test_cipher_commit_regions)
 crucible_test(test_cipher_cut_commit)
+# A store on a model of a disk that keeps only what a sync covered.  CRUCIBLE_DISK_MODEL gives the count of
+# the seeds of its random calls.
+crucible_test(test_cipher_lost_sync)
+if(CRUCIBLE_DISK_MODEL STREQUAL "long")
+  target_compile_definitions(test_cipher_lost_sync PRIVATE CRUCIBLE_DISK_MODEL_SEEDS=150)
+else()
+  target_compile_definitions(test_cipher_lost_sync PRIVATE CRUCIBLE_DISK_MODEL_SEEDS=8)
+endif()
 crucible_test(test_kernel_cache_levels)
 # One claim of a slot of the kernel cache gives its one writer.  Two threads
 # insert one content hash at the same time, and the tsan preset runs them.
