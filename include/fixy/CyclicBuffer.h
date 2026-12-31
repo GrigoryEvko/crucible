@@ -243,25 +243,17 @@ private:
     // an assignment, such as an element with a counter that only goes up,
     // recycles its slots.  Value initialization zeroes an element with no
     // user-provided default constructor first, so each padding byte of such an
-    // element is zero.
+    // element is zero.  The element starts at its own address, so an element that
+    // keeps its address, such as one of a pinned class, names itself.
     //
     // The end and the start of an element can be code that reaches the ring
     // through a second name.  No body of a door of a held ring reaches the ring,
     // and a held ring does not copy, so that code finds no open door of the
-    // ring.  An element that is trivially copyable starts in a local object,
-    // whose bytes go into the slot.  The local ends in this call, so the slot is
-    // the one holder of the element, and the element can hold an address or a
-    // byte with no name.
+    // ring.
     [[nodiscard]] T& fresh_slot_() noexcept {
         T* const slot = __builtin_addressof(slot_at_(claim_slot_()));
-        if constexpr (std::is_trivially_copyable_v<T>) {
-            T const fresh = T();
-            __builtin_memcpy(static_cast<void*>(slot), static_cast<void const*>(__builtin_addressof(fresh)), sizeof(T));
-            return *__builtin_launder(slot);
-        } else {
-            slot->~T();
-            return *::new(static_cast<void*>(slot)) T();
-        }
+        slot->~T();
+        return *::new(static_cast<void*>(slot)) T();
     }
 
 public:

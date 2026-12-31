@@ -8,6 +8,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/CyclicBuffer.h>
 #include <fixy/check/Check.h>
+#include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/effects/Effect.h>
 
@@ -288,6 +289,24 @@ struct Owned {
     return 0;
 }
 
+// An element of a pinned class that keeps its own address.  No code copies or
+// moves it, and GCC calls it trivially copyable.
+struct SelfNamed final : ::foundation::Pinned<SelfNamed> {
+    std::uint64_t own_address = ::fixy::mint_address_key(this).hash();
+    [[nodiscard]] bool names_itself() const noexcept { return own_address == ::fixy::mint_address_key(this).hash(); }
+};
+static_assert(std::is_trivially_copyable_v<SelfNamed> && !std::is_copy_constructible_v<SelfNamed>);
+
+// A fresh claim starts its element in the slot, so a pinned element names the
+// slot, and not a local object of the door that ended.
+[[nodiscard]] int fresh_claim_starts_a_pinned_element_in_place() {
+    auto ring = ::fixy::mint_keyed(::fixy::cyclic_buffer_owner<SelfNamed, 2>);
+    for (int claim = 0; claim < 3; ++claim) {
+        if (!ring.with_fresh_claim([](SelfNamed& fresh) noexcept { return fresh.names_itself(); })) return 1 + claim;
+    }
+    return 0;
+}
+
 // A held ring writes in place through its doors, which take no key: a claim,
 // a push, a slot door that gives the result of its body, and a pass that keeps
 // the element of the slot that it claims.
@@ -326,5 +345,6 @@ int main() {
     if (const int failed = update_of_an_element_with_no_assignment(); failed != 0) return 100 + failed;
     if (const int failed = fresh_claim_of_a_trivial_element(); failed != 0) return 110 + failed;
     if (const int failed = push_new_of_an_owner_element(); failed != 0) return 120 + failed;
+    if (const int failed = fresh_claim_starts_a_pinned_element_in_place(); failed != 0) return 130 + failed;
     return 0;
 }
