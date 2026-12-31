@@ -81,12 +81,33 @@ def wait_for_regions(ctx: Any, count: int) -> int:
     Returns:
         The count of the regions at the end, which is less after MOST_WAITS questions
     """
-    module, found = ctx._dispatch.replay_module(), 0
+    found = 0
     for _ in range(MOST_WAITS):
         ctx.flush()
-        numbers = [entry.number for entry in ctx._live_forwards() if entry.number is not None]
-        found = sum(module.region_of(ctx._handle, number) != 0 for number in numbers)
+        found = sum(region != 0 for region in regions_of(ctx))
         if found >= count:
+            break
+        os.sched_yield()
+    return found
+
+
+def regions_of(ctx: Any) -> list[int]:
+    """The region of each model and of each form of a session, in the order of their start, with 0 for none."""
+    module = ctx._dispatch.replay_module()
+    return [module.region_of(ctx._handle, entry.number) for entry in ctx._live_forwards() if entry.number is not None]
+
+
+def wait_for_other_region(ctx: Any, known: int = 0) -> int:
+    """Wait until the last model or form of a session has a region, and another one than a known region (wait_for_regions).
+
+    Returns:
+        The region at the end, which is 0 or the known one after MOST_WAITS questions
+    """
+    found = known
+    for _ in range(MOST_WAITS):
+        ctx.flush()
+        found = regions_of(ctx)[-1]
+        if found not in (0, known):
             break
         os.sched_yield()
     return found

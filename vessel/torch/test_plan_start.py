@@ -213,13 +213,17 @@ def judge_results() -> list[str]:
         model, twin = Gate(reason).eval(), Gate(reason).eval()
         with CrucibleNative() as ctx, torch.no_grad():
             ctx.enable_region_replay(model)
+            source = torch.randn(4, WIDTH)
             for call in range(REFUSED_CALLS):
-                source = torch.randn(4, WIDTH)
+                # A mask gives one size for one source, so the third call runs the region of the two before.
+                source = source if call < 3 else torch.randn(4, WIDTH)
                 result = model(source)
                 with ctx.unrecorded():
                     if not torch.equal(result, twin(source)) or not torch.equal(model.total, twin.total):
                         problems.append(f"{reason}: the call {call} gives a wrong result")
                         break
+                if call == 1:
+                    wait_for_regions(ctx, 1)
             ctx.flush()
             tried = ctx.prepare_outcomes[REASONS[reason][0]]
             kept, model.reason, errors = model.reason, "error", 0
