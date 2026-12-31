@@ -1044,13 +1044,18 @@ private:
     // its bin ready looks at either.
     [[nodiscard, gnu::always_inline]] ::foundation::core::ElementCount
     sort_linked_inbox_(::foundation::core::Option<SizeClass> wanted) noexcept {
-        HeapInboxConsumer consumer{};
-        if (!inbox_.queue_.has_linked_node(consumer)) [[likely]] {
-            if (!has_returned_()) [[likely]] {
-                return ::foundation::core::ElementCount{std::size_t{0}};
-            }
-        }
+        if (!has_mail_()) [[likely]]
+            return ::foundation::core::ElementCount{std::size_t{0}};
         return sort_inbox_(wanted, EnvelopeBudget{kSlowPathEnvelopes});
+    }
+
+    // True when the inbox has a linked envelope or a block for this heap.  Only the
+    // holder of the heap calls it.  Complexity: O(1), four loads of two lines.
+    [[nodiscard, gnu::always_inline]] bool has_mail_() noexcept {
+        HeapInboxConsumer consumer{};
+        if (inbox_.queue_.has_linked_node(consumer)) [[unlikely]]
+            return true;
+        return has_returned_();
     }
 
     // True when a block that came home with no envelope waits for its give-back: in

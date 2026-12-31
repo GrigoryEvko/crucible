@@ -128,9 +128,13 @@ struct HeapStateDoor {
 
     // Takes the blocks that waited in the inbox of an adopted orphan, and
     // gives its empty chunks to the source.  The bins of an orphan are empty,
-    // so each block goes to its slab.  Complexity: linear in the envelopes of
-    // the inbox, and the give-back.
+    // so each block goes to its slab.  The detach of the last thread left no
+    // waiting envelope and no empty chunk (empty), so only the mail of the inbox
+    // can bring one, and an orphan with no mail is settled.  Complexity: O(1) with
+    // no mail, else linear in the envelopes of the inbox, and the give-back.
     static void settle_orphan(HeapState& heap, ChunkSource& source) noexcept {
+        if (!heap.has_mail_()) [[likely]]
+            return;
         heap.give_back_all_waiting_();
         give_empty_chunks(heap, source);
     }
@@ -537,8 +541,7 @@ struct RootDoor {
         // table keeps for the life of the process.
         tls_heap_ = &HeapStateDoor::front_of(heap);
         HeapStateDoor::start_ticks(heap);
-        // A fresh heap has no chunk and an empty inbox, so both steps then
-        // read a few words and end.
+        // A fresh heap has no chunk and an empty inbox, so it is settled too.
         HeapStateDoor::settle_orphan(heap, *root.host_source_.get());
         return core::Unit{};
     }
