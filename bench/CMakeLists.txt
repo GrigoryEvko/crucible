@@ -579,6 +579,8 @@ crucible_bench(bench_trace_ring)
 crucible_bench(bench_concurrent_queues)
 crucible_bench(bench_concurrent_saturation)
 crucible_bench(bench_pipeline_dispatch)
+# The program and the five threads of the pipeline of its Vigil, each on a core of its own.
+crucible_bench(bench_pipeline_load CORES 6)
 # The measuring thread and the eight threads of the largest parallel arm, each
 # on a core of its own.
 crucible_bench(bench_no_regression CORES 9)
