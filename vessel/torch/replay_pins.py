@@ -1466,14 +1466,14 @@ class _CallFacts(NamedTuple):
     is bound to and the class that defines it, and the tables of this module hold
     for the process.  So these facts hold as long as the object lives, and it
     stands here too, so no other object gets its id.  A program can write its
-    __module__, so that is none of them, and each call reads it again.
+    __module__, so that is none of them, and each call reads it again.  Whether
+    PyTorch knows the name is none of them, because most functions need no answer
+    and the first question for a name takes some time (tensor_names.py).
 
     Attributes:
         function: The function itself
         name: Its name
         is_listed: True when a table holds it or its name, so that some judge can find something in each call of it
-        is_known: True for the name of a known method of a tensor that is a known function too
-        is_known_function: True for the name of a known function
         is_held_flag: True for a flag of torch that each plan compares (_HELD_FLAGS)
         is_in_table: True when the table of calls_of_c.py holds the function itself, and not only a name of torch
         is_quiet: True when the table knows it as a quiet one that asks no mapping for its names
@@ -1482,8 +1482,6 @@ class _CallFacts(NamedTuple):
     function: Any
     name: str
     is_listed: bool
-    is_known: bool
-    is_known_function: bool
     is_held_flag: bool
     is_in_table: bool
     is_quiet: bool
@@ -1529,9 +1527,7 @@ def _facts_of(function: Any) -> _CallFacts | None:
     is_quiet = (kind_in_torch(name) if in_table is None else in_table) is CallKind.QUIET and not names_asked(function)
     is_listed = not is_quiet or any(function is one for one in listed) or any(name in table for table in names) or (
         name.startswith(_FLAG_NAMES) and not is_held_flag)
-    is_known = is_known_function(name)
-    facts = _CallFacts(function, name, is_listed, is_known and is_known_tensor_name(name), is_known, is_held_flag,
-                       in_table is not None, is_quiet)
+    facts = _CallFacts(function, name, is_listed, is_held_flag, in_table is not None, is_quiet)
     _CALL_FACTS[id(function)] = facts
     return facts
 
@@ -2560,10 +2556,7 @@ class ForwardTrace:
         if _is_a(owner, torch.Generator):
             # The caller keeps each call of a generator (flag_read).
             return
-        if is_known_tensor_name(name) and is_known_function(name):
-            # It is a known one as a method and as a function.
-            is_known = True
-        elif _is_a(owner, torch.Tensor) or _find_in_class(torch.Tensor, name) is function:
+        if _is_a(owner, torch.Tensor) or _find_in_class(torch.Tensor, name) is function:
             is_known = is_known_tensor_name(name)
         else:
             # An operator of a program, such as torch.ops.name.op, has another module, and it runs its op.
@@ -2583,9 +2576,8 @@ class ForwardTrace:
         by a keyword, and no event tells it."""
         text = function.__doc__
         if _can_take_a_tensor(function.__name__, text if type(text) is str else "") and (
-                not is_known_function(function.__name__) and function.__name__ not in _HELD_FLAGS
-                and _module_of(function).startswith("torch")
-                and not _is_vessel_file(code.co_filename)):
+                _module_of(function).startswith("torch") and function.__name__ not in _HELD_FLAGS
+                and not _is_vessel_file(code.co_filename) and not is_known_function(function.__name__)):
             self._refuse_name(function.__name__)
 
     def _judge_call_of_c(self, code: types.CodeType, offset: int, called: Any, given: Any) -> None:
@@ -2851,13 +2843,13 @@ class ForwardTrace:
         if not is_of_torch and not (module == "builtins" and facts.is_in_table):
             return False
         if _is_a(first, torch.Tensor):
-            if not facts.is_known:
+            if not (is_known_function(facts.name) and is_known_tensor_name(facts.name)):
                 return False
             self._note_held(first, facts.name)
             return True
         # A function of torch with no argument reads a flag, and one that is not known can take a tensor in a list.
         return kind is types.MethodDescriptorType or not is_of_torch or facts.is_held_flag or (
-            facts.is_known_function and first is not sys.monitoring.MISSING)
+            first is not sys.monitoring.MISSING and is_known_function(facts.name))
 
     def _is_quiet_in_python(self, function: Any, first: Any) -> bool:
         """_is_quiet for a function or a method of Python code.  Its code gives its own events, so only its name and its
@@ -2876,8 +2868,8 @@ class ForwardTrace:
         if not (module == "torch" or module.startswith("torch.")) or name in HOST_READS:
             return False
         tensors = [value for value in (first, function.__self__ if is_method else None) if _is_a(value, torch.Tensor)]
-        if tensors and not is_known_tensor_name(name) and (
-                is_method and tensors[-1] is function.__self__ or _find_in_class(torch.Tensor, name) is function):
+        if tensors and (is_method and tensors[-1] is function.__self__ or _find_in_class(torch.Tensor, name) is function) and (
+                not is_known_tensor_name(name)):
             return False
         if is_method:
             for tensor in tensors:

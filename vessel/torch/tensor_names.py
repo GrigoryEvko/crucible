@@ -201,23 +201,32 @@ _SILENT_NAMES = set(_LISTED_NAMES - compared_names())
 def _is_operator(name: str) -> bool:
     """True for the name of an operator of ATen, such as add for aten::add.Tensor.
 
-    A forward asks for some tens of names, and one question takes some 10 us.  The list of each overload of each operator
-    takes 5 ms.  The dispatcher finds an operator only by its name and its overload together.  The table of torch.jit gives
-    the overloads of a name, also for some names that are no operator of the dispatcher, such as append.  So the dispatcher
-    tells about each overload.  _dispatch_has_kernel looks an operator up there, with no error for an unknown one.
+    A forward asks for some tens of names.  The list of each overload of each operator takes 5 ms.  The dispatcher finds an
+    operator only by its name and its overload together, in some 2 us, and most operators have one with no name of an
+    overload.  _dispatch_has_kernel looks it up with no error for an unknown one.  For another name the table of torch.jit
+    gives the overloads, in some 20 us, also for some names that are no operator of the dispatcher, such as append.  So the
+    dispatcher tells about each overload.
     """
     if not name.isidentifier():
         return False
+    try:
+        if torch._C._dispatch_has_kernel(f"aten::{name}"):
+            return True
+    except RuntimeError:
+        # PyTorch reads the name with the parser of its schemas, which refuses its own words, such as None.  The same parser
+        # reads the schema of each operator, so none has such a name.
+        return False
     _, overloads = torch._C._jit_get_operation(f"aten::{name}")
-    return any(torch._C._dispatch_has_kernel(f"aten::{name}.{overload}" if overload else f"aten::{name}")
-               for overload in overloads or ())
+    return any(torch._C._dispatch_has_kernel(f"aten::{name}.{overload}") for overload in overloads or () if overload)
 
 
+@functools.lru_cache(maxsize=4096)
 def is_known_tensor_name(name: str) -> bool:
     """True for a name that a forward can ask of a tensor in a replay."""
     return name in _LISTED_NAMES or (name not in refused_names() and _is_operator(name))
 
 
+@functools.lru_cache(maxsize=4096)
 def is_known_function(name: str) -> bool:
     """True for the name of a function of C of torch that a forward can give a tensor to in a replay."""
     return name in _LISTED_FUNCTIONS or (name not in refused_names() and _is_operator(name))
