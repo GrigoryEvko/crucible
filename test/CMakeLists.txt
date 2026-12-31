@@ -6424,9 +6424,10 @@ crucible_script_test(NAME plugin_moved_use_growth
 # plugin_borrow_programs — random programs with owners, homes and Views get the
 # same answer from the kind stale-borrow of the rule view-escape
 # (utils/tools/quarantine/live.cpp, the homes of an owner) and from their run
-# under AddressSanitizer.  The test makes two files with fixed seeds, with 90
-# programs in each one, and the step borrow-programs of `loop nightly` makes 800
-# files.  A build with no AddressSanitizer or with no plugin gives 77.
+# under AddressSanitizer.  Programs with regions get the answer of a model.  The
+# test has two fixed seeds, with 120 programs for each one, and the step
+# borrow-programs of `loop nightly` has 800 seeds.  A build with no
+# AddressSanitizer or with no plugin gives 77.
 crucible_script_test(NAME plugin_borrow_programs
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.guard.engines.plugin.test_borrow_programs
           --build-dir ${CMAKE_BINARY_DIR})

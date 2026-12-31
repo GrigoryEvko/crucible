@@ -32,3 +32,8 @@ finding consumed quarantine raw-pointer-object src/consumed.cpp:19:11 | ring
 compile owners src/owners.cpp
 flag owners -freflection
 exit owners pass
+
+# In the unit values the View beside a region by a value names a different region, or no run.
+compile values src/values.cpp must-consume=on
+flag values -freflection
+exit values pass

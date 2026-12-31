@@ -333,7 +333,7 @@ STEPS = (
             "1000",
             BUILD_OPTION,
         ),
-        "compares the answers of the kind stale-borrow for 72,000 random programs with their runs under AddressSanitizer",
+        "compares the answers of the rule view-escape for 96,000 random programs with a model and with their runs",
         preset="default",
     ),
     Step(

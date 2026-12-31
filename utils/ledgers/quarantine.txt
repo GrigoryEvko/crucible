@@ -413,7 +413,7 @@ test/dag_neg/ | region | 1 | PROBE[main] | -
 test/dag_neg/ | region | 1 | PROBE[raw-pointer-typed] | -
 test/dag_neg/ | region | 1 | PROBE[reads-typed-result] | -
 test/fixy/ | c-array-object | 57 | - | -
-test/fixy/ | c-library-call | 837 | - | -
+test/fixy/ | c-library-call | 831 | - | -
 test/fixy/ | c-library-object | 6 | - | -
 test/fixy/ | door-header | 7 | - | -
 test/fixy/ | enum-cast | 5 | - | a cast of a number into an enumeration with enumerators that a test makes on purpose: the kind enum-cast of the plugin counts each one
@@ -423,7 +423,6 @@ test/fixy/ | opted-out | 7 | ORACLE[half-casts-gcc] | the storage float tests re
 test/fixy/ | opted-out | 3 | ORACLE[kernel-header-library] | the test of the perf event door compares the record of its attributes with struct perf_event_attr of <linux/perf_event.h>, and it reads the close-on-exec flag of a descriptor through fcntl of the C library
 test/fixy/ | opted-out | 6 | ORACLE[library-reports-attributes] | -
 test/fixy/ | opted-out | 10 | ORACLE[limit-address-space] | a test region of an ORACLE: a child of the thread door test limits its address space with setrlimit, so a thread start fails
-test/fixy/ | opted-out | 2 | ORACLE[limit-the-size-of-a-file] | the base has no door for the limit of the size of a file, and under this limit the kernel writes a part of a buffer and gives no error, so the test sees that the end of such a write is short
 test/fixy/ | opted-out | 3 | ORACLE[limit-threads-user] | a test region of an ORACLE: a child of the fork test limits the threads of its user with setrlimit, so a thread start fails
 test/fixy/ | opted-out | 11 | ORACLE[limits-of-the-process] | the test compares the end of a write past the limit of the file size, and of an open past the limit of the open files, with what the kernel gives at these limits: a short count, EFBIG or EMFILE. The base has no type for a limit of a process, because the product sets none, so only setrlimit, prlimit and signal of the C library can set the state of the comparison
 test/fixy/ | opted-out | 15 | ORACLE[no-free-thread-key] | the test takes each thread key of the C library, and only its own calls make and delete a key, start a foreign thread, cancel a thread and end it
@@ -562,7 +561,6 @@ test/fixy/ | region | 1 | ORACLE[half-casts-gcc] | the storage float tests read 
 test/fixy/ | region | 1 | ORACLE[kernel-header-library] | the test of the perf event door compares the record of its attributes with struct perf_event_attr of <linux/perf_event.h>, and it reads the close-on-exec flag of a descriptor through fcntl of the C library
 test/fixy/ | region | 1 | ORACLE[library-reports-attributes] | -
 test/fixy/ | region | 1 | ORACLE[limit-address-space] | a test region of an ORACLE: a child of the thread door test limits its address space with setrlimit, so a thread start fails
-test/fixy/ | region | 1 | ORACLE[limit-the-size-of-a-file] | the base has no door for the limit of the size of a file, and under this limit the kernel writes a part of a buffer and gives no error, so the test sees that the end of such a write is short
 test/fixy/ | region | 1 | ORACLE[limit-threads-user] | a test region of an ORACLE: a child of the fork test limits the threads of its user with setrlimit, so a thread start fails
 test/fixy/ | region | 1 | ORACLE[limits-of-the-process] | the test compares the end of a write past the limit of the file size, and of an open past the limit of the open files, with what the kernel gives at these limits: a short count, EFBIG or EMFILE. The base has no type for a limit of a process, because the product sets none, so only setrlimit, prlimit and signal of the C library can set the state of the comparison
 test/fixy/ | region | 1 | ORACLE[no-free-thread-key] | the test takes each thread key of the C library, and only its own calls make and delete a key, start a foreign thread, cancel a thread and end it

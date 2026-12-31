@@ -8943,6 +8943,17 @@ private:
                                                              + type_text(object)});
     }
 
+    // The object of the parameter by a value that ARGUMENT gives its object to, when PLACE is a part of it,
+    // or kNoPlace.
+    int parameter_with(const Argument& argument, int place) const {
+        if (is_indirect_type(argument.parameter)) {
+            return kNoPlace;
+        }
+        auto const found = std::find_if(argument.places.begin(), argument.places.end(),
+                                        [&](int one) { return places_.overlaps(one, place); });
+        return found != argument.places.end() ? *found : kNoPlace;
+    }
+
     // A call whose two arguments name one object of a linear class or of a unique
     // borrow class, and one of them can write or move it (the two names).  One
     // argument names the object itself, and the other one names it itself too, or
@@ -8997,18 +9008,23 @@ private:
                 for (const Binding& binding : bindings) {
                     // A loan of a store holds only when the callee stores the borrow,
                     // and only the end of the unit knows that (the stores of a borrow).
+                    // An object that the call takes by a value took its loans into the parameter already, so
+                    // a loan at the parameter names the object of the argument too.
+                    int const taken = parameter_with(arguments[named], binding.place);
+                    int const place = taken != kNoPlace ? taken : places[named];
                     if (binding.loan < 0 || loans_[binding.loan].store.source >= 0
-                        || !places_.overlaps(places[named], binding.place)
+                        || !places_.overlaps(place, binding.place)
                         || !(is_writing(arguments[named]) || binding.is_write)) {
                         continue;
                     }
                     bool const is_moved_target = is_assignment && named == 0 && loans_[binding.loan].is_moved;
                     bool is_linear = false;
-                    tree const object = two_names_class(places[named], binding.place, is_linear);
+                    tree const object = two_names_class(place, binding.place, is_linear);
                     if (is_moved_target || object == NULL_TREE) {
                         continue;
                     }
-                    int const inner = places_.holds(places[named], binding.place) ? binding.place : places[named];
+                    int const inner =
+                        taken == kNoPlace && places_.holds(place, binding.place) ? binding.place : places[named];
                     add_two_names(callee,
                                   "argument " + std::to_string(named) + " and "
                                       + (binding.is_capture ? "a capture of argument " : "a loan of argument ")

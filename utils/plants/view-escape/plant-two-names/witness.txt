@@ -94,3 +94,15 @@ text owners | the argument 0 is the object of the member function
 text owners | with one object for the two, this line of the callee can give back the storage of a borrow that it took before
 text owners | the callee reads a borrow here after it can end the borrowed object under the other name
 text owners | give the callee two different objects.  Or change the callee: let it read the borrow before the line that ends the object
+
+# In the unit values a call gets a region by a value and a View of it, in both orders of the arguments
+# (31, 36) and after a move of the region to a new name (42).
+compile values src/values.cpp must-consume=on
+flag values -freflection
+exit values fail
+finding values view-escape two-names src/values.cpp:31:25 | argument 0 and a loan of argument 1 of planted::write_beside name run, a linear fixy::OwnedRegion<int, planted::RunTag, foundation::brand::DefaultBrand>
+finding values view-escape two-names src/values.cpp:36:31 | argument 1 and a loan of argument 0 of planted::read_and_give_back name run, a linear fixy::OwnedRegion<int, planted::RunTag, foundation::brand::DefaultBrand>
+finding values view-escape two-names src/values.cpp:42:25 | argument 0 and a loan of argument 1 of planted::write_beside name next, a linear fixy::OwnedRegion<int, planted::RunTag, foundation::brand::DefaultBrand>
+error values src/values.cpp:31 | this call gives one object to two parameters: argument 0 and a loan of argument 1 of planted::write_beside name run, a linear fixy::OwnedRegion<int, planted::RunTag, foundation::brand::DefaultBrand>
+error values src/values.cpp:36 | this call gives one object to two parameters: argument 1 and a loan of argument 0 of planted::read_and_give_back name run, a linear fixy::OwnedRegion<int, planted::RunTag, foundation::brand::DefaultBrand>
+error values src/values.cpp:42 | this call gives one object to two parameters: argument 0 and a loan of argument 1 of planted::write_beside name next, a linear fixy::OwnedRegion<int, planted::RunTag, foundation::brand::DefaultBrand>

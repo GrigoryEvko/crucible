@@ -1,4 +1,4 @@
-"""The test of the kind stale-borrow on random programs: the plugin and AddressSanitizer must give the same answer.
+"""The test of the rule view-escape on random programs: the plugin must give the answer of a model and of the run.
 
 usage: guard selftest tests.guard.engines.plugin.test_borrow_programs [--files N] [--first SEED] [--plugin PATH]
                                                                       --build-dir DIR
@@ -14,6 +14,13 @@ Model
     elements stay.  So a program that takes an element out of a list has no clear static answer.  The plugin can
     accept such a program when it is stale, and it can never refuse it when it is right.
 
+Regions
+    A second file of each seed holds REGION_PROGRAMS functions with two regions and two Views.  A region holds the right
+    to write a run and no storage, so no run shows a defect, and the model alone tells the answer.  A read of a View
+    after the end of its region is stale.  A call that gets a region by a value and a View of this region in a different
+    argument gives one object two names, in both orders of the arguments.  The plugin must refuse exactly the programs
+    with such a step.
+
 Answers
     The test compiles each file two times: with the plugin, and with no plugin as a program.  It runs each function
     under AddressSanitizer.  These answers fail the test:
@@ -23,10 +30,10 @@ Answers
     The text of each failure holds the seed, the number and the lines of the program.
 
 The compile flags come from the compile of FLAGS_SOURCE in the build DIR.  A build with no AddressSanitizer or with no
-plugin gives SKIPPED.  The ctest test plugin_borrow_programs runs DEFAULT_FILES files, and the step borrow-programs of
+plugin gives SKIPPED.  The ctest test plugin_borrow_programs runs DEFAULT_FILES seeds, and the step borrow-programs of
 the plan of `loop nightly` (assay.loop.plan) runs many more.
 
-Complexity: two compiles for each file, one run for each program, and linear in the steps.
+Complexity: three compiles for each seed, one run for each program with storage, and linear in the steps.
 """
 
 import argparse
@@ -47,10 +54,12 @@ from assay.readers import compdb
 VOICE = "borrow programs"
 FLAGS_SOURCE = "/test/fixy/test_completion.cpp"
 PROGRAMS = 90
+REGION_PROGRAMS = 30
 DEFAULT_FILES = 2
 JOBS = 8
 RUN_LIMIT_S = 60
 STALE_TEXT = "reads a borrow of"
+NAMES_TEXT = "gives one object to two parameters"
 # The arguments of the plugin that the test takes from the build, by their names.  The test gives the root and the
 # rules itself.
 KEPT_ARGUMENTS = ("padded-list-limit=", "must-consume=")
@@ -142,6 +151,47 @@ template <class Owner>
 
 """
 
+REGION_PRELUDE = """// Random programs with regions and Views of their runs.
+#include <fixy/Core.h>
+#include <fixy/OwnedRegion.h>
+#include <foundation/Linear.h>
+#include <foundation/core/Region.h>
+#include <foundation/effects/Effect.h>
+
+#include <cstdint>
+#include <utility>
+
+namespace {
+struct RunTag final {
+    using permission_row = ::foundation::effects::Row<>;
+};
+using Region = ::fixy::OwnedRegion<std::uint32_t, RunTag>;
+using View = ::fixy::View<std::uint32_t const>;
+}  // namespace
+
+// The functions with no body stand for the ones of a different unit.
+void hand_on(Region region) noexcept;
+[[nodiscard]] Region pass_on(Region region) noexcept;
+[[nodiscard]] Region pass_value_first(Region region, View view) noexcept;
+[[nodiscard]] Region pass_view_first(View view, Region region) noexcept;
+void write_run(Region& region) noexcept;
+
+namespace {
+[[maybe_unused, nodiscard]] std::size_t size_of(View view) noexcept { return view.size(); }
+[[maybe_unused]] void end(Region region) noexcept { ::foundation::linear::drop(std::move(region).release()); }
+[[maybe_unused, nodiscard]] Region give_back(Region region) noexcept { return region; }
+[[maybe_unused, nodiscard]] Region take_value_first(Region region, View view) noexcept {
+    static_cast<void>(view.size());
+    return region;
+}
+[[maybe_unused, nodiscard]] Region take_view_first(View view, Region region) noexcept {
+    static_cast<void>(view.size());
+    return region;
+}
+}  // namespace
+
+"""
+
 MAIN = """
 int main(int count, char** words) {
     static_cast<void>(count);
@@ -209,10 +259,16 @@ class Program:
     lines: tuple[str, ...]
     is_stale: bool
     is_unclear: bool
+    has_regions: bool = False
 
     def text(self) -> str:
         """Return the function of the program."""
         body = "\n    ".join(self.lines)
+        if self.has_regions:
+            return (
+                f"void {self.name}(Region one, Region two) noexcept {{\n    View early{{}};\n    View late{{}};\n"
+                f"    {body}\n}}\n"
+            )
         return (
             f"[[nodiscard]] std::uint32_t {self.name}() noexcept {{\n    std::uint32_t sink = 0;\n"
             "    O one{};\n    O two{};\n    ::fixy::FixedList<O, 2> list{};\n    Wrap<O> scratch{};\n"
@@ -394,6 +450,55 @@ def write_program(name: str, source: random.Random) -> Program:
     return Program(name, tuple(writer.lines), writer.model.is_stale, writer.model.is_unclear)
 
 
+def write_region_program(name: str, source: random.Random) -> Program:
+    """Return a random program with two regions, whose answer the model tells."""
+    model = Model(blocks=2, names={"one": 1, "two": 2}, views={"early": None, "late": None})
+    lines: list[str] = []
+    is_refused = False
+    for turn in range(source.randint(3, 9)):
+        owner = source.choice([name for name, block in model.names.items() if block is not None])
+        view = source.choice(["early", "late"])
+        after = f"after_{turn}"
+        step = source.choice(["view", "view", "rename", "back", "beside", "beside", "write", "read", "end"])
+        if step == "view":
+            lines.append(f"{view} = ::fixy::mint_borrowed({owner});")
+            model.views[view] = model.names[owner]
+        elif step in ("rename", "back"):
+            door = source.choice(["give_back", "pass_on"])
+            value = f"std::move({owner})" if step == "rename" else f"{door}(std::move({owner}))"
+            lines.append(f"Region {after} = {value};")
+            model.move(owner, after)
+        elif step == "beside":
+            door = source.choice(["take", "pass"])
+            is_value_first = source.random() < 0.5
+            words = [f"std::move({owner})", view] if is_value_first else [view, f"std::move({owner})"]
+            order = "value_first" if is_value_first else "view_first"
+            lines.append(f"Region {after} = {door}_{order}({', '.join(words)});")
+            model.read(view)
+            is_refused = is_refused or model.views[view] == model.names[owner]
+            model.move(owner, after)
+        elif step == "write":
+            lines.append(f"write_run({owner});")
+        elif step == "read":
+            lines.append(f"static_cast<void>(size_of({view}));")
+            model.read(view)
+        elif sum(block is not None for block in model.names.values()) > 1:
+            lines.append(f"{source.choice(['end', 'hand_on'])}(std::move({owner}));")
+            model.end(owner)
+    for view in ("early", "late"):
+        lines.append(f"static_cast<void>(size_of({view}));")
+        model.read(view)
+    lines.extend(f"end(std::move({name}));" for name, block in model.names.items() if block is not None)
+    return Program(name, tuple(lines), model.is_stale or is_refused, is_unclear=False, has_regions=True)
+
+
+def write_region_file(seed: int) -> tuple[str, list[Program]]:
+    """Return the source of the region programs of one seed, and the programs."""
+    source = random.Random(f"regions {seed}")
+    programs = [write_region_program(f"region_{number}", source) for number in range(REGION_PROGRAMS)]
+    return REGION_PRELUDE + "\n".join(program.text() for program in programs), programs
+
+
 def write_file(seed: int) -> tuple[str, list[Program]]:
     """Return the source of one file and its programs.
 
@@ -463,13 +568,15 @@ def lines_of(programs: list[Program], text: str) -> list[tuple[int, int]]:
     """Return the first and the last line of each program in the source `text`."""
     found = []
     for program in programs:
-        start = text[: text.index(f" {program.name}() noexcept {{")].count("\n") + 1
+        start = text[: text.index(f" {program.name}(")].count("\n") + 1
         found.append((start, start + program.text().count("\n")))
     return found
 
 
-def refused_programs(tools: Tools, source: Path, spans: list[tuple[int, int]]) -> set[int] | str:
-    """Return the number of each program that the plugin refuses, or the text of an error of a different kind."""
+def refused_programs(
+    tools: Tools, source: Path, spans: list[tuple[int, int]], texts: tuple[str, ...]
+) -> set[int] | str:
+    """Return the number of each program that the plugin refuses with one of `texts`, or a different error."""
     argument = runner.PLUGIN_ARGUMENT
     root = source.parent.parent
     words = [
@@ -487,7 +594,7 @@ def refused_programs(tools: Tools, source: Path, spans: list[tuple[int, int]]) -
     refused: set[int] = set()
     for line in done.stderr.splitlines():
         match = re.search(rf"{re.escape(source.name)}:(\d+):\d+: error: (.*)", line)
-        if match and STALE_TEXT in match[2]:
+        if match and any(text in match[2] for text in texts):
             refused.update(number for number, (first, last) in enumerate(spans) if first <= int(match[1]) <= last)
         elif (
             "internal compiler error" in line
@@ -560,7 +667,7 @@ def judge_file(tools: Tools, seed: int) -> tuple[list[str], int]:
     source = folder / "src" / "programs.cpp"
     source.write_text(text, encoding="utf-8")
     with ThreadPoolExecutor(2) as pool:
-        refusing = pool.submit(refused_programs, tools, source, lines_of(programs, text))
+        refusing = pool.submit(refused_programs, tools, source, lines_of(programs, text), (STALE_TEXT,))
         running = pool.submit(stale_runs, tools, source, len(programs))
         refused, stale = refusing.result(), running.result()
     for answer, side in ((refused, "the compile with the plugin"), (stale, "the compile and the run with no plugin")):
@@ -582,13 +689,31 @@ def judge_file(tools: Tools, seed: int) -> tuple[list[str], int]:
             failures.append(f"seed {seed}, {program.name}: {', and '.join(reasons)}\n        {shown}")
     for path in folder.rglob("programs*"):
         path.unlink()
-    return failures, len(stale)
+    return failures + judge_regions(tools, seed, folder), len(stale)
+
+
+def judge_regions(tools: Tools, seed: int, folder: Path) -> list[str]:
+    """Return the failures of the region programs of one seed: each answer that is not the one of the model."""
+    text, programs = write_region_file(seed)
+    source = folder / "src" / "regions.cpp"
+    source.write_text(text, encoding="utf-8")
+    refused = refused_programs(tools, source, lines_of(programs, text), (STALE_TEXT, NAMES_TEXT))
+    source.unlink()
+    if isinstance(refused, str):
+        return [f"seed {seed}: the compile of the regions with the plugin fails: {refused}"]
+    failures = []
+    for number, program in enumerate(programs):
+        if (number in refused) != program.is_stale:
+            reason = "refuses a right program" if number in refused else "accepts a wrong program"
+            shown = "\n        ".join(program.lines)
+            failures.append(f"seed {seed}, {program.name}: the plugin {reason}\n        {shown}")
+    return failures
 
 
 def main(argv: list[str]) -> int:
     """Judge the files of the seeds, and print each failure."""
     parser = argparse.ArgumentParser(
-        prog="test_borrow_programs", description="random programs against the kind stale-borrow"
+        prog="test_borrow_programs", description="random programs against the rule view-escape"
     )
     parser.add_argument("--files", type=int, default=DEFAULT_FILES, help="the number of files")
     parser.add_argument("--first", type=int, default=1, metavar="SEED", help="the seed of the first file")
@@ -610,7 +735,7 @@ def main(argv: list[str]) -> int:
         check_report.write_line(f"{VOICE}: {text}", is_error=True)
     stale = sum(count for _, count in judged)
     check_report.write_line(
-        f"{VOICE}: {options.files * PROGRAMS} programs of {options.files} files, {stale} of them stale, "
-        f"{len(failures)} failures"
+        f"{VOICE}: {options.files * PROGRAMS} programs of {options.files} seeds, {stale} of them stale, "
+        f"{options.files * REGION_PROGRAMS} programs with regions, {len(failures)} failures"
     )
     return ExitCode.FINDINGS if failures else ExitCode.OK

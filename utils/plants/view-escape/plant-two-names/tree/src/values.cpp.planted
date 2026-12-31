@@ -1,0 +1,45 @@
+// A call gets a region by a value and a View of the same region in a different argument.  The View
+// goes with the region into the parameter, so the callee can write the run while the View reads.
+#include <fixy/OwnedRegion.h>
+#include <foundation/Linear.h>
+#include <foundation/core/Region.h>
+#include <foundation/effects/Effect.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct RunTag final {
+    using permission_row = ::foundation::effects::Row<>;
+};
+using Run = ::fixy::OwnedRegion<int, RunTag>;
+using View = fc::View<int const>;
+
+[[nodiscard]] Run write_beside(Run run, View view) noexcept;
+
+[[nodiscard]] Run read_and_give_back(View view, Run run) noexcept {
+    static_cast<void>(view.size());
+    return run;
+}
+
+void end_run(Run run) noexcept { ::foundation::linear::drop(std::move(run).release()); }
+
+void value_before_its_view(Run run) noexcept {
+    View const view = ::fixy::mint_borrowed(run);
+    end_run(write_beside(std::move(run), view));
+}
+
+void view_before_its_value(Run run) noexcept {
+    View const view = ::fixy::mint_borrowed(run);
+    end_run(read_and_give_back(view, std::move(run)));
+}
+
+void view_that_went_to_a_new_name(Run run) noexcept {
+    View const view = ::fixy::mint_borrowed(run);
+    Run next = std::move(run);
+    end_run(write_beside(std::move(next), view));
+}
+
+}  // namespace planted
