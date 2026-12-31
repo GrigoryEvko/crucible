@@ -251,7 +251,7 @@ that the axis does not apply to the row.
 | `mint_central_barrier` | `include/fixy/concurrent/Barrier.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_chase_lev_ends` | `include/fixy/concurrent/ChaseLevDeque.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_chase_lev_stealer` | `include/fixy/concurrent/ChaseLevDeque.h` | Y | - | Y | Y | token | · | HS14: 2 |
-| `mint_completion` | `include/fixy/concurrent/Completion.h` | Y | - | Y | Y | token | · | HS14: 10 |
+| `mint_completion` | `include/fixy/concurrent/Completion.h` | Y | - | Y | Y | token | · | HS14: 15 |
 | `mint_count_latch` | `include/fixy/concurrent/CountLatch.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_fenced_fence` | `include/fixy/concurrent/AsymmetricFence.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_held_spsc_split(T0_2, T0_3&& ...)` | `include/fixy/concurrent/SpscEnds.h` | Y | - | Y | Y | token | · | HS14: 28 |
@@ -271,6 +271,7 @@ that the axis does not apply to the row.
 | `mint_pipeline` | `include/fixy/concurrent/Pipeline.h` | Y | Y | Y | Y | ctx | Y | HS14: 19 |
 | `mint_pipeline_dag` | `include/fixy/concurrent/Pipeline.h` | Y | Y | Y | Y | ctx | Y | HS14: 6 |
 | `mint_pool_host` | `include/fixy/concurrent/PoolHost.h` | Y | - | Y | Y | ctx | Y | HS14: 10 |
+| `mint_ring_requests` | `include/fixy/concurrent/RingRequests.h` | Y | - | Y | Y | ctx | Y | HS14: 8 |
 | `mint_spawn` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 7 |
 | `mint_spawn_on_host` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_spsc_split` | `include/fixy/concurrent/SpscEnds.h` | Y | - | Y | Y | token | · | HS14: 42 |
@@ -534,4 +535,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 90 | 51 | 29 | 10 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 280 | 114 | 161 | 5 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 281 | 115 | 161 | 5 | 0 | 0 |

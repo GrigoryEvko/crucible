@@ -417,6 +417,7 @@ test/fixy/ | opted-out | 7 | ORACLE[half-casts-gcc] | the storage float tests re
 test/fixy/ | opted-out | 3 | ORACLE[kernel-header-library] | the test of the perf event door compares the record of its attributes with struct perf_event_attr of <linux/perf_event.h>, and it reads the close-on-exec flag of a descriptor through fcntl of the C library
 test/fixy/ | opted-out | 6 | ORACLE[library-reports-attributes] | -
 test/fixy/ | opted-out | 10 | ORACLE[limit-address-space] | a test region of an ORACLE: a child of the thread door test limits its address space with setrlimit, so a thread start fails
+test/fixy/ | opted-out | 2 | ORACLE[limit-the-size-of-a-file] | the base has no door for the limit of the size of a file, and under this limit the kernel writes a part of a buffer and gives no error, so the test sees that the end of such a write is short
 test/fixy/ | opted-out | 3 | ORACLE[limit-threads-user] | a test region of an ORACLE: a child of the fork test limits the threads of its user with setrlimit, so a thread start fails
 test/fixy/ | opted-out | 15 | ORACLE[no-free-thread-key] | the test takes each thread key of the C library, and only its own calls make and delete a key, start a foreign thread, cancel a thread and end it
 test/fixy/ | opted-out | 4 | ORACLE[pytorch-tables-f16c] | the storage float tests read the PyTorch tables through #embed, run the conversion instructions and the half casts of the host, and take the arguments of main
@@ -536,6 +537,7 @@ test/fixy/ | opted-out | 1 | PROBE[static-text](loan-key-static) | An oracle of 
 test/fixy/ | opted-out | 8 | PROBE[stream-copy-publish] | a raw copy past the caches in one thread, which a release store publishes, tests that the store fence of the copy keeps the order of a plain copy, because each thread door of the base checks that a body shares no plain buffer
 test/fixy/ | opted-out | 7 | PROBE[stream-store-race] | Raw stores past the caches in one thread and a raw store of one byte in another, with no order, test that ThreadSanitizer sees each store past the caches.
 test/fixy/ | opted-out | 1 | PROBE[sum-segments-offsets](stale-borrow) | a probe of the run-time compare of reads(), which the compile-time borrow rules refuse
+test/fixy/ | opted-out | 3 | PROBE[thread-outlives-its-scope] | each thread door of the base joins its thread inside of its call, so only a raw thread can still wait for a request when the scope of its ring ends, and the test starts one and sees that the scope waits for the request
 test/fixy/ | opted-out | 4 | PROBE[threads-happens-edge] | -
 test/fixy/ | opted-out | 23 | PROBE[timer-signal-sa] | the test of the open doors raises a timer signal with no SA_RESTART during an open of a FIFO with no writer, and the test of the sendfile door gives SIGPIPE its default action in a child, through the C library, because the base has no door that sets a signal handler, a timer or a FIFO
 test/fixy/ | opted-out | 10 | PROBE[unmaps-page-binds] | -
@@ -553,6 +555,7 @@ test/fixy/ | region | 1 | ORACLE[half-casts-gcc] | the storage float tests read 
 test/fixy/ | region | 1 | ORACLE[kernel-header-library] | the test of the perf event door compares the record of its attributes with struct perf_event_attr of <linux/perf_event.h>, and it reads the close-on-exec flag of a descriptor through fcntl of the C library
 test/fixy/ | region | 1 | ORACLE[library-reports-attributes] | -
 test/fixy/ | region | 1 | ORACLE[limit-address-space] | a test region of an ORACLE: a child of the thread door test limits its address space with setrlimit, so a thread start fails
+test/fixy/ | region | 1 | ORACLE[limit-the-size-of-a-file] | the base has no door for the limit of the size of a file, and under this limit the kernel writes a part of a buffer and gives no error, so the test sees that the end of such a write is short
 test/fixy/ | region | 1 | ORACLE[limit-threads-user] | a test region of an ORACLE: a child of the fork test limits the threads of its user with setrlimit, so a thread start fails
 test/fixy/ | region | 1 | ORACLE[no-free-thread-key] | the test takes each thread key of the C library, and only its own calls make and delete a key, start a foreign thread, cancel a thread and end it
 test/fixy/ | region | 1 | ORACLE[pytorch-tables-f16c] | the storage float tests read the PyTorch tables through #embed, run the conversion instructions and the half casts of the host, and take the arguments of main
@@ -669,6 +672,7 @@ test/fixy/ | region | 1 | PROBE[static-text](loan-key-static) | An oracle of the
 test/fixy/ | region | 1 | PROBE[stream-copy-publish] | a raw copy past the caches in one thread, which a release store publishes, tests that the store fence of the copy keeps the order of a plain copy, because each thread door of the base checks that a body shares no plain buffer
 test/fixy/ | region | 1 | PROBE[stream-store-race] | Raw stores past the caches in one thread and a raw store of one byte in another, with no order, test that ThreadSanitizer sees each store past the caches.
 test/fixy/ | region | 1 | PROBE[sum-segments-offsets](stale-borrow) | a probe of the run-time compare of reads(), which the compile-time borrow rules refuse
+test/fixy/ | region | 1 | PROBE[thread-outlives-its-scope] | each thread door of the base joins its thread inside of its call, so only a raw thread can still wait for a request when the scope of its ring ends, and the test starts one and sees that the scope waits for the request
 test/fixy/ | region | 1 | PROBE[threads-happens-edge] | -
 test/fixy/ | region | 1 | PROBE[timer-signal-sa] | the test of the open doors raises a timer signal with no SA_RESTART during an open of a FIFO with no writer, and the test of the sendfile door gives SIGPIPE its default action in a child, through the C library, because the base has no door that sets a signal handler, a timer or a FIFO
 test/fixy/ | region | 1 | PROBE[unmaps-page-binds] | -

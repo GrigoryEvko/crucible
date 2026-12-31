@@ -22,6 +22,13 @@
 //       true when the filter is in place.  From then on, each mremap of the
 //       calling thread with MREMAP_FIXED gives enomem, and it leaves at its new
 //       place what `left` names.  False as for filter_call.
+//   split_ring_calls()
+//       true when the filter is in place.  From then on, each first of two calls of the calling
+//       thread that enter a ring of io_uring gives eintr and does nothing.  Each second one runs, but
+//       of more than one request it submits the first alone and does not wait.  False as for
+//       filter_call.
+//   count_split_calls()
+//       the count of the calls that split_ring_calls answered.
 //   last_refused_move()
 //       the new place of the last move that refuse_moves refused.
 //   holds_foreign_word(move)
@@ -57,9 +64,12 @@ enum class FilteredSyscall : std::uint8_t {
     brk,
     futex,
     getrusage,
+    io_uring_enter,
+    io_uring_setup,
     madvise,
     mbind,
     mprotect,
+    mremap,
     munmap,
     prctl,
     process_madvise,
@@ -73,6 +83,9 @@ enum class CallArgument : std::uint8_t {
     first,
     second,
     third,
+    fourth,
+    fifth,
+    sixth,
 };
 
 // The calls that a filter answers, and its answer.
@@ -118,6 +131,19 @@ struct MoveTrap final {
 
 [[nodiscard]] inline RefusedMove last_refused_move() noexcept { return MoveTrap::of_process().last; }
 
+// The state of the handler of split_ring_calls, which one thread uses, as for MoveTrap.
+struct RingCallTrap final {
+    std::uint32_t split = 0;
+
+    // The one trap of the process.
+    [[nodiscard]] static RingCallTrap& of_process() noexcept {
+        static constinit RingCallTrap trap{};
+        return trap;
+    }
+};
+
+[[nodiscard]] inline std::uint32_t count_split_calls() noexcept { return RingCallTrap::of_process().split; }
+
 // The word that the foreign map holds in its first bytes, and the bytes of that map:
 // one page of each size of a page.
 inline constexpr std::uint64_t kForeignWord = 0x6A09E667F3BCC909;
@@ -151,12 +177,18 @@ namespace crucible::test {
             return SYS_futex;
         case FilteredSyscall::getrusage:
             return SYS_getrusage;
+        case FilteredSyscall::io_uring_enter:
+            return SYS_io_uring_enter;
+        case FilteredSyscall::io_uring_setup:
+            return SYS_io_uring_setup;
         case FilteredSyscall::madvise:
             return SYS_madvise;
         case FilteredSyscall::mbind:
             return SYS_mbind;
         case FilteredSyscall::mprotect:
             return SYS_mprotect;
+        case FilteredSyscall::mremap:
+            return SYS_mremap;
         case FilteredSyscall::munmap:
             return SYS_munmap;
         case FilteredSyscall::prctl:
@@ -216,14 +248,32 @@ namespace crucible::test {
 #endif
 }
 
-// The registers of the third and of the fifth argument of a call, and of its result.
+// The place of the register of an argument of a call, and the place of its result.
 #if defined(__x86_64__)
-inline constexpr std::size_t kThirdArgument = place_of_register(REG_RDX);
-inline constexpr std::size_t kFifthArgument = place_of_register(REG_R8);
+[[nodiscard]] constexpr std::size_t place_of_argument(CallArgument argument) noexcept {
+    switch (argument) {
+        case CallArgument::first:
+            return place_of_register(REG_RDI);
+        case CallArgument::second:
+            return place_of_register(REG_RSI);
+        case CallArgument::third:
+            return place_of_register(REG_RDX);
+        case CallArgument::fourth:
+            return place_of_register(REG_R10);
+        case CallArgument::fifth:
+            return place_of_register(REG_R8);
+        case CallArgument::sixth:
+            return place_of_register(REG_R9);
+        default:
+            break;
+    }
+    ::foundation::core::unreachable();
+}
 inline constexpr std::size_t kCallResult = place_of_register(REG_RAX);
 #else
-inline constexpr std::size_t kThirdArgument = place_of_register(2);
-inline constexpr std::size_t kFifthArgument = place_of_register(4);
+[[nodiscard]] constexpr std::size_t place_of_argument(CallArgument argument) noexcept {
+    return place_of_register(static_cast<std::size_t>(argument));
+}
 inline constexpr std::size_t kCallResult = place_of_register(0);
 #endif
 
@@ -232,14 +282,34 @@ inline constexpr std::size_t kCallResult = place_of_register(0);
     return *__builtin_bit_cast(std::uint64_t volatile*, address);
 }
 
+// The word that a call gives for an error.
+[[nodiscard]] constexpr std::uint64_t word_of_error(std::uint64_t number) noexcept {
+    return ::fixy::wrapping_sub(std::uint64_t{0}, number);
+}
+
+// The handler of the signal that comes in place of a call.  Answer gets the address of the record with
+// the registers of the call, and it writes the result there.
+template <void (*Answer)(std::uint64_t record) noexcept>
+void answer_in_a_handler(int /*signal*/, ::siginfo_t* /*info*/, void* context) noexcept {
+    Answer(__builtin_bit_cast(std::uint64_t, context));
+}
+
+// Makes Answer the answer of each call that a filter traps.  True when the kernel took the handler.
+template <void (*Answer)(std::uint64_t record) noexcept>
+[[nodiscard]] bool answer_trapped_calls() noexcept {
+    struct ::sigaction action{};
+    action.sa_sigaction = answer_in_a_handler<Answer>;
+    action.sa_flags = SA_SIGINFO;
+    return ::sigaction(SIGSYS, &action, nullptr) == 0;
+}
+
 // Does the work of a refused move.  The third and the fifth argument of the call are the
 // new count of bytes and the new place, and the register of the result takes the error.
-inline void answer_a_move(int /*signal*/, ::siginfo_t* /*info*/, void* context) noexcept {
+inline void answer_a_move(std::uint64_t record) noexcept {
     namespace os = ::foundation::os;
-    std::uint64_t const record = __builtin_bit_cast(std::uint64_t, context);
-    RefusedMove const move{.first = word_at(record + kFifthArgument), .bytes = word_at(record + kThirdArgument)};
-    word_at(record + kCallResult) =
-        ::fixy::wrapping_sub(std::uint64_t{0}, std::uint64_t{static_cast<std::uint16_t>(os::Errno::enomem)});
+    RefusedMove const move{.first = word_at(record + place_of_argument(CallArgument::fifth)),
+                           .bytes = word_at(record + place_of_argument(CallArgument::third))};
+    word_at(record + kCallResult) = word_of_error(static_cast<std::uint16_t>(os::Errno::enomem));
     MoveTrap& trap = MoveTrap::of_process();
     trap.last = move;
     if (trap.left == RefusedPlace::kept) return;
@@ -253,20 +323,36 @@ inline void answer_a_move(int /*signal*/, ::siginfo_t* /*info*/, void* context) 
 
 [[nodiscard]] inline bool refuse_moves(RefusedPlace left) noexcept {
     MoveTrap::of_process().left = left;
-    struct ::sigaction action{};
-    action.sa_sigaction = answer_a_move;
-    action.sa_flags = SA_SIGINFO;
-    if (::sigaction(SIGSYS, &action, nullptr) != 0) return false;
-    constexpr std::uint32_t kFourthArgument = offsetof(::seccomp_data, args) + 3 * sizeof(std::uint64_t);
-    ::sock_filter filter[] = {
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(::seccomp_data, nr)),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_mremap, 0, 3),
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, kFourthArgument),
-        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, ::foundation::os::kRemapFixed, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-    };
-    return install_filter(::sock_fprog{.len = 6, .filter = filter});
+    return answer_trapped_calls<answer_a_move>()
+        && answer_call({.call = FilteredSyscall::mremap,
+                        .argument = CallArgument::fourth,
+                        .mask = ::foundation::os::kRemapFixed,
+                        .value = ::foundation::os::kRemapFixed},
+                       SECCOMP_RET_TRAP);
+}
+
+// The bytes of a signal mask.  The kernel reads them only with a mask, so they mark the call of the
+// handler, which the filter lets through.
+inline constexpr std::uint64_t kMarkOfTheHandler = 8;
+
+// Answers a call that enters a ring (split_ring_calls).
+inline void answer_a_ring_call(std::uint64_t record) noexcept {
+    std::uint64_t const queued = word_at(record + place_of_argument(CallArgument::second));
+    std::uint64_t waits = word_at(record + place_of_argument(CallArgument::third));
+    std::uint64_t flags = word_at(record + place_of_argument(CallArgument::fourth));
+    word_at(record + kCallResult) = word_of_error(static_cast<std::uint16_t>(::foundation::os::Errno::eintr));
+    if (RingCallTrap::of_process().split++ % 2 == 0) return;
+    // A call that did not take each request gives their count and does not wait.
+    if (queued > 1) waits = flags = 0;
+    long const taken = ::syscall(SYS_io_uring_enter, word_at(record + place_of_argument(CallArgument::first)),
+                                 queued > 1 ? std::uint64_t{1} : queued, waits, flags, nullptr, kMarkOfTheHandler);
+    // A call that gives an error counts as interrupted, and the ring calls again.
+    if (taken >= 0) word_at(record + kCallResult) = ::fixy::wrapping_narrow<std::uint64_t>(taken);
+}
+
+[[nodiscard]] inline bool split_ring_calls() noexcept {
+    return answer_trapped_calls<answer_a_ring_call>()
+        && answer_call({.call = FilteredSyscall::io_uring_enter, .argument = CallArgument::sixth}, SECCOMP_RET_TRAP);
 }
 
 [[nodiscard]] inline bool holds_foreign_word(RefusedMove move) noexcept { return word_at(move.first) == kForeignWord; }

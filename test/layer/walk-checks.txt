@@ -122,6 +122,7 @@ fixy/concurrent/Phaser.cpp | unmeasured | ::foundation::transfer::door_probe_con
 fixy/concurrent/Pipeline.cpp | 0.9 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/PoolHost.cpp | unmeasured | ::foundation::effects::cap, ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/ProducerPool.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/RingRequests.cpp | unmeasured | ::foundation::effects::cap, ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/SequenceCells.cpp | 0.4 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/SlotScope.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/Spawn.cpp | 0.4 | ::foundation::effects::cap, ::foundation::transfer::door_probe_contexts, unknown
@@ -137,7 +138,7 @@ fixy/handle/PublishOnce.cpp | 0.3 | ::foundation::transfer::door_probe_contexts,
 fixy/handle/Published.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/os/Fs.cpp | 0.2 | ::fixy::session::combinators, unknown
 fixy/os/Handle.cpp | 0.3 | ::fixy::os::kind, ::foundation::transfer::door_probe_contexts, unknown
-fixy/os/Io.cpp | 0.3 | ::fixy::session::combinators, unknown
+fixy/os/Io.cpp | 0.3 | ::fixy::session::combinators, ::foundation::transfer::door_probe_contexts, unknown
 fixy/os/LockedMmap.cpp | 0.7 | ::foundation::permissions::permission_rows
 fixy/os/Mmap.cpp | 0.5 | unknown
 fixy/os/OwnedMmap.cpp | 0.9 | ::fixy::detail::owner

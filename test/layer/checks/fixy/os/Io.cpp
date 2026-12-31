@@ -2,6 +2,7 @@
 
 #include <fixy/os/Io.h>
 
+#include <foundation/Transfer.h>
 #include <foundation/core/LendTable.h>
 
 #include <type_traits>
@@ -48,6 +49,7 @@ using A_Cq16 = ::fixy::atom::io::cq_entries<16>;
 using A_Sendfile = ::fixy::atom::io::zerocopy<zerocopy::Sendfile>;
 using A_IoPoll = ::fixy::atom::io::ring_flag<ring_flag::IoPoll>;
 using A_SqPoll = ::fixy::atom::io::ring_flag<ring_flag::SqPoll>;
+using A_SingleIssuer = ::fixy::atom::io::ring_flag<ring_flag::SingleIssuer>;
 using A_FutureFlag = ::fixy::atom::io::ring_flag<FutureRingFlag>;
 using A_FutureEngine = ::fixy::atom::io::engine<FutureEngine>;
 
@@ -66,6 +68,20 @@ static_assert(!sq_entries_is_pow2_v<A_Engine, A_Sq7>);
 static_assert(cq_entries_is_pow2_or_default_v<A_Engine, A_Sq8>);
 static_assert(cq_entries_of_v<A_Engine, A_Sq8> == 0, "no cq atom means the kernel default, which is a zero here.");
 static_assert(cq_entries_of_v<A_Engine, A_Sq8, A_Cq16> == 16);
+
+static_assert(!cq_entries_is_pow2_or_default_v<A_Engine, ::fixy::atom::io::sq_entries<32>, A_Cq16>,
+              "the kernel refuses a completion queue that is smaller than the submission queue.");
+
+// The type of a ring holds its counts and its flags, and the order of the atoms changes no type.
+using CheckRing = RingOf<A_Engine, A_Sq8, A_Cq16>;
+static_assert(CheckRing::shape == RingShape{.sq_entries = 8, .cq_entries = 16, .flag_bits = 0});
+static_assert(CheckRing::sq_entries().raw() == 8 && CheckRing::cq_entries().raw() == 16);
+static_assert(std::is_same_v<RingOf<A_Sq8, A_Engine>, CheckRing>, "the kernel gives twice the submission count.");
+static_assert(std::is_same_v<RingOf<A_Engine, A_Sq8, A_IoPoll, A_SqPoll>, RingOf<A_SqPoll, A_Engine, A_IoPoll, A_Sq8>>);
+static_assert(!std::is_same_v<RingOf<A_Engine, A_Sq8, A_SingleIssuer>, CheckRing>);
+
+// A ring stays on the thread that set it up, as its handle does.
+static_assert(!::foundation::transfer::Sendable<CheckRing> && !::foundation::transfer::Synchronized<CheckRing>);
 
 // The repeat rule reads the pack.  One flag named two times is a repeat,
 // and two different flags fold together.
@@ -115,13 +131,13 @@ static_assert(CtxFitsSendfileTransfer<IoBlockCtx, A_Sendfile> && !CtxFitsCopyRan
 // and the constructor that claims them is private with the mint as its
 // sole friend.  A ring holds the key of munmap of its mint, so it has no
 // default.
-static_assert(!std::is_default_constructible_v<IoUringRing>);
+static_assert(!std::is_default_constructible_v<CheckRing>);
 static_assert(!std::is_default_constructible_v<RingMaps>);
-static_assert(std::is_nothrow_move_constructible_v<IoUringRing>);
-static_assert(std::is_nothrow_move_assignable_v<IoUringRing>);
-static_assert(!std::is_copy_constructible_v<IoUringRing>);
-static_assert(!std::is_copy_assignable_v<IoUringRing>);
-static_assert(!std::is_constructible_v<IoUringRing, IoRingHandle&&, RingMaps&&>,
+static_assert(std::is_nothrow_move_constructible_v<CheckRing>);
+static_assert(std::is_nothrow_move_assignable_v<CheckRing>);
+static_assert(!std::is_copy_constructible_v<CheckRing>);
+static_assert(!std::is_copy_assignable_v<CheckRing>);
+static_assert(!std::is_constructible_v<CheckRing, IoRingHandle&&, RingMaps&&>,
               "the constructor that claims a descriptor and three mappings must not be public: a caller who never "
               "called io_uring_setup could hand it numbers and the destructor would close and unmap them.");
 
@@ -138,7 +154,7 @@ static_assert(!std::is_constructible_v<RingMaps, RingParts const&> && !std::is_c
 // The friends of RingMaps give no address back: set_up_ of IoRingDoor gives
 // a ring, and no member of IoUringRing gives a pointer.
 static_assert(::foundation::core::ReachesNoErasedObject<RingParts>);
-static_assert(::foundation::core::ReachesNoErasedObject<IoUringRing>);
+static_assert(::foundation::core::ReachesNoErasedObject<CheckRing>);
 
 // The ring gives the borrow of its descriptor, with the right ring_enter
 // alone, so no door of a file reads, writes or maps the ring.  The borrow of a
@@ -147,8 +163,8 @@ template <class Ring>
 concept GivesARef = requires(Ring const& ring) { ring.ref(); };
 template <class Ring>
 concept GivesARefOfATemporary = requires(Ring&& ring) { static_cast<Ring&&>(ring).ref(); };
-static_assert(GivesARef<IoUringRing> && !GivesARefOfATemporary<IoUringRing>);
-static_assert(std::is_same_v<decltype(std::declval<IoUringRing const&>().ref()), IoRingRef>);
+static_assert(GivesARef<CheckRing> && !GivesARefOfATemporary<CheckRing>);
+static_assert(std::is_same_v<decltype(std::declval<CheckRing const&>().ref()), IoRingRef>);
 static_assert(IoRingRef::rights == ::fixy::os::RightSet::ring_enter);
 static_assert(!::fixy::os::HoldsRights<IoRingRef::rights, ::fixy::os::RightSet::read>
               && !::fixy::os::HoldsRights<IoRingRef::rights, ::fixy::os::RightSet::write>
@@ -164,14 +180,14 @@ static_assert(!::fixy::os::HoldsRights<IoRingRef::rights, ::fixy::os::RightSet::
 //   rule                           agrees
 // The borrow holds the stamp of the descriptor, so a read after the end of
 // the ring gives ebadf at run time and makes no call.
-static_assert(!::foundation::core::GivesBorrowOut<IoUringRing>);
-static_assert(::foundation::core::holds_row<IoUringRing>(::foundation::core::LendClass::gives_out,
-                                                         ::foundation::core::StorageMark::bare,
-                                                         ::foundation::core::LendStep::flow_kind,
-                                                         ::foundation::core::LendRule::agrees));
-static_assert(!::foundation::core::holds_row<IoUringRing>(::foundation::core::LendClass::gives_out,
-                                                          ::foundation::core::StorageMark::bare,
-                                                          ::foundation::core::LendStep::storage_stays,
-                                                          ::foundation::core::LendRule::agrees));
+static_assert(!::foundation::core::GivesBorrowOut<CheckRing>);
+static_assert(::foundation::core::holds_row<CheckRing>(::foundation::core::LendClass::gives_out,
+                                                       ::foundation::core::StorageMark::bare,
+                                                       ::foundation::core::LendStep::flow_kind,
+                                                       ::foundation::core::LendRule::agrees));
+static_assert(!::foundation::core::holds_row<CheckRing>(::foundation::core::LendClass::gives_out,
+                                                        ::foundation::core::StorageMark::bare,
+                                                        ::foundation::core::LendStep::storage_stays,
+                                                        ::foundation::core::LendRule::agrees));
 
 }  // namespace fixy::io::detail::io_surface_invariants

@@ -5,7 +5,7 @@
 
 #include <fixy/os/Io.h>
 
-fixy::io::IoUringRing take_ring() noexcept;
+fixy::io::IoUringRing<fixy::io::RingShape{.sq_entries = 8, .cq_entries = 16}> take_ring() noexcept;
 
 int main() {
     [[maybe_unused]] fixy::io::IoRingRef const dangling = take_ring().ref();

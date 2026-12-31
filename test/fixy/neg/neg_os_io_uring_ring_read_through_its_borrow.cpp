@@ -13,13 +13,14 @@ namespace eff = foundation::effects;
 namespace {
 // Admits IO and Block: the row of each call of the file surface.
 using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+using Ring = fixy::io::IoUringRing<fixy::io::RingShape{.sq_entries = 8, .cq_entries = 16}>;
 }  // namespace
 
-fixy::io::IoUringRing const& held_ring() noexcept;
+Ring const& held_ring() noexcept;
 
 int main() {
     IoBlockCtx ctx{eff::testing::test()};
-    fixy::io::IoUringRing const& ring = held_ring();
+    Ring const& ring = held_ring();
     auto bytes = foundation::core::mint_keyed(foundation::core::fixed_array_owner<std::byte, 4>);
     bytes.with_mut([&ctx, &ring](auto run) noexcept {
         [[maybe_unused]] auto read = fixy::fs::read_full(ctx, ring.ref(), std::move(run));

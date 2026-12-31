@@ -31,7 +31,8 @@
 //     kernel gave, and only the setup call can make that claim.  The ring
 //     holds its descriptor in a Handle of the kind IoRing (fixy/os/Handle.h)
 //     and gives only its borrow, with the right ring_enter.  No member gives
-//     an address of a map.
+//     an address of a map.  RingQueueDoor reaches the queues, for the requests
+//     of fixy/concurrent/RingRequests.h.
 //
 //  4. The ring flags are a closed table, as the mapping tags are.  A
 //     flag with no row is refused, so the mint never sets up a ring
@@ -48,11 +49,12 @@
 //     side::DestinationOffset), so a call cannot swap them.
 //
 //  6. The door file src/fixy/os/Io.cpp holds the setup of the ring, its
-//     maps and its release, and the two transfers.  It issues them with
-//     the raw primitive of foundation/os/Syscall.h, and it is the one
-//     includer of <linux/io_uring.h>.  This header includes no system
-//     header.  The setup of a ring and copy_file_range are feature calls
-//     of foundation/os/KernelFloor.h: an older kernel gives enosys.
+//     maps and its release, its two queues, and the two transfers.  It
+//     issues them with the raw primitive of foundation/os/Syscall.h, and it
+//     is the one includer of <linux/io_uring.h>.  This header includes no
+//     system header.  The setup of a ring, the call that enters it and
+//     copy_file_range are feature calls of foundation/os/KernelFloor.h: an
+//     older kernel gives enosys.
 
 #include <fixy/Qtt.h>
 #include <fixy/atoms/Os.h>
@@ -63,14 +65,20 @@
 #include <fixy/os/Handle.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/algebra/Graded.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Frame.h>
+#include <foundation/core/Index.h>
 #include <foundation/core/Quantity.h>
+#include <foundation/core/Record.h>
+#include <foundation/core/Region.h>
 #include <foundation/core/Side.h>
 #include <foundation/core/Values.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/Fork.h>
+#include <foundation/reflect/Members.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -80,6 +88,17 @@
 
 namespace fixy::io {
 
+// The facts of a ring, which its setup asks the kernel for and which the type of the ring holds: the
+// counts of the entries of the two queues, and the IORING_SETUP_* bits.
+struct RingShape final {
+    std::uint32_t sq_entries = 0;
+    std::uint32_t cq_entries = 0;
+    std::uint32_t flag_bits = 0;
+
+    friend constexpr bool operator==(RingShape const&, RingShape const&) noexcept = default;
+};
+
+template <RingShape Shape>
 class IoUringRing;
 
 // The two roles of an end and of an offset of a transfer.
@@ -299,9 +318,12 @@ template <typename... Atoms>
 inline constexpr bool sq_entries_is_pow2_v =
     has_sq_entries_atom_v<Atoms...> && is_pow2_(sq_entries_of_v<Atoms...>) && sq_entries_of_v<Atoms...> <= 32768;
 
+// The kernel refuses a completion queue that is smaller than the submission queue.
 template <typename... Atoms>
 inline constexpr bool cq_entries_is_pow2_or_default_v =
-    !has_cq_entries_atom_v<Atoms...> || (is_pow2_(cq_entries_of_v<Atoms...>) && cq_entries_of_v<Atoms...> <= 65536);
+    !has_cq_entries_atom_v<Atoms...>
+    || (is_pow2_(cq_entries_of_v<Atoms...>) && cq_entries_of_v<Atoms...> <= 65536
+        && cq_entries_of_v<Atoms...> >= sq_entries_of_v<Atoms...>);
 
 template <typename A>
 [[nodiscard]] consteval std::uint32_t atom_ring_flag_bits() noexcept {
@@ -333,7 +355,21 @@ inline constexpr bool ring_flag_atom_is_known_v =
 template <typename... Atoms>
 inline constexpr bool all_ring_flags_known_v = (ring_flag_atom_is_known_v<Atoms> && ... && true);
 
+// The shape of a ring with the atoms.  With no atom of the completion count, the kernel gives twice
+// the submission count.
+template <typename... Atoms>
+[[nodiscard]] consteval RingShape ring_shape_of() noexcept {
+    return RingShape{.sq_entries = sq_entries_of_v<Atoms...>,
+                     .cq_entries =
+                         has_cq_entries_atom_v<Atoms...> ? cq_entries_of_v<Atoms...> : 2 * sq_entries_of_v<Atoms...>,
+                     .flag_bits = fold_ring_flags<Atoms...>()};
+}
+
 }  // namespace detail
+
+// The ring that mint_io_uring_ring of the atoms gives.
+template <typename... Atoms>
+using RingOf = IoUringRing<detail::ring_shape_of<Atoms...>()>;
 
 // A ring engages one engine, one submission count and at most one
 // completion count.  A ring flag may appear once each, and two different
@@ -404,8 +440,10 @@ struct RingLayout final {
 namespace detail {
 
 // The maps of a ring that the kernel gave: the address and the count of bytes
-// of each of the three maps, and the two counts of entries.  When cq_map is
-// in_submission_map, cq_ring is sq_ring, and the map holds the two rings.
+// of each of the three maps.  When cq_map is in_submission_map, cq_ring is
+// sq_ring, and the map holds the two rings.  The four addresses after the maps
+// lie inside of them: the tail and the order of the submission queue, and the
+// head and the tail of the completion queue with its entries.
 //
 // The mark names_data_bytes (the erased object of foundation/core/Frame.h):
 // each pointer to void names a map that the kernel shares with the ring, and
@@ -418,8 +456,11 @@ struct[[= ::foundation::core::names_data_bytes{}]] RingParts {
     std::size_t cq_size = 0;
     void* sqes = nullptr;
     std::size_t sqes_size = 0;
-    std::uint32_t sq_entries = 0;
-    std::uint32_t cq_entries = 0;
+    void* sq_tail = nullptr;
+    void* sq_order = nullptr;
+    void* cq_head = nullptr;
+    void* cq_tail = nullptr;
+    void* cqes = nullptr;
     CompletionMap cq_map = CompletionMap::own_map;
 };
 
@@ -436,6 +477,8 @@ class RingMaps final {
     [[no_unique_address]] detail::RingUnmapKey unmap_key_;
 
     friend class IoRingDoor;
+    friend class RingQueueDoor;
+    template <RingShape Shape>
     friend class IoUringRing;
 
     // Unmaps each map of parts_ that is not null, and the map of the
@@ -479,16 +522,37 @@ public:
 // only the right ring_enter, so no door of a file reads or writes the ring.
 // A ring holds the key of munmap of its maps, so no empty ring exists outside
 // a move.
+//
+// The type holds the counts and the flags of the ring, and the setup compares
+// the counts with the ones that the kernel gave.  So a door of the requests
+// asks for a flag at compile time and reads no count.
+//
+// A ring stays on its thread, as its handle does.  A ring with the flag
+// SingleIssuer needs that: the kernel takes the calls of the thread that set
+// it up and refuses each other thread.
+//
+// A child after a fork has a copy of the ring, and the maps of the copy are the
+// memory of the ring of the parent.  So the ring keeps the process that set it
+// up (OwnerProcess of foundation/os/Fork.h), and is_of_this_process is false in
+// the child.  The requests ask it before each use of the queues.  The end of
+// the copy unmaps the maps of the child and closes its descriptor, and the ring
+// of the parent goes on.
+template <RingShape Shape>
 class [[nodiscard]] IoUringRing {
+    ::foundation::os::OwnerProcess process_;
     // The handle first, so the maps end before the close.
     IoRingHandle ring_{};
     RingMaps maps_;
 
-    IoUringRing(IoRingHandle&& ring, RingMaps&& maps) noexcept : ring_{std::move(ring)}, maps_{std::move(maps)} {}
+    IoUringRing(::foundation::os::OwnerProcess process, IoRingHandle&& ring, RingMaps&& maps) noexcept
+        : process_{process}, ring_{std::move(ring)}, maps_{std::move(maps)} {}
 
     friend class IoRingDoor;
+    friend class RingQueueDoor;
 
 public:
+    static constexpr RingShape shape = Shape;
+
     IoUringRing(IoUringRing const&) = delete("a ring has one owner: a copy would close and unmap it two times");
     IoUringRing&
     operator=(IoUringRing const&) = delete("a ring has one owner: a copy would close and unmap it two times");
@@ -500,14 +564,17 @@ public:
 
     [[nodiscard]] bool is_open() const noexcept { return ring_.is_open(); }
 
+    // True in the process that set the ring up, and false in a child after a fork.  A program in the
+    // child sets up a ring of its own.  Complexity: one acquire load, and no call of the kernel.
+    [[nodiscard]] bool is_of_this_process() const noexcept { return process_.is_caller(); }
+
     // The borrow of the descriptor of the ring (the borrow of fixy/os/Handle.h).
     [[nodiscard]] IoRingRef ref() const& noexcept { return ring_.ref(); }
     void ref() const&& = delete("the borrow of a temporary ring dangles at the end of the full expression");
 
-    // The counts of entries that the kernel gave.  The kernel rounds a count up
-    // to a power of two.  The empty ring gives zero.
-    [[nodiscard]] RingEntryCount sq_entries() const noexcept { return RingEntryCount{maps_.parts_.sq_entries}; }
-    [[nodiscard]] RingEntryCount cq_entries() const noexcept { return RingEntryCount{maps_.parts_.cq_entries}; }
+    // The counts of entries that the kernel gave.
+    [[nodiscard]] static constexpr RingEntryCount sq_entries() noexcept { return RingEntryCount{Shape.sq_entries}; }
+    [[nodiscard]] static constexpr RingEntryCount cq_entries() noexcept { return RingEntryCount{Shape.cq_entries}; }
 
     // The counts of bytes of the maps.  The empty ring gives zero counts.
     [[nodiscard]] RingLayout layout() const noexcept {
@@ -520,9 +587,14 @@ public:
 
 // Declared before the door so the door can name it as its one friend.  The
 // result holds the ring, or the error of the setup of the kernel.
+//
+// A kernel can refuse the setup in three ways, and the caller then makes the
+// plain calls of fixy/os/Fs.h: enosys for a kernel with no io_uring, eperm for
+// one that forbids it, as many containers do, and einval for one that is older
+// than a flag of the ring.
 template <typename... Atoms, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsIoUringMint<Ctx, Atoms...>
-[[nodiscard]] ::foundation::core::Result<Linear<IoUringRing>, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::Result<Linear<RingOf<Atoms...>>, ::foundation::os::Errno>
 mint_io_uring_ring(Ctx const&) noexcept;
 
 // The door to the setup of a ring.  No object of it exists.  Its member is
@@ -535,34 +607,148 @@ class IoRingDoor final : ::foundation::NoObject<IoRingDoor> {
     template <typename... FriendAtoms, ::foundation::effects::IsCtx FriendCtx>
         requires CtxFitsIoUringMint<FriendCtx, FriendAtoms...>
     friend auto mint_io_uring_ring(FriendCtx const&) noexcept
-        -> ::foundation::core::Result<Linear<IoUringRing>, ::foundation::os::Errno>;
+        -> ::foundation::core::Result<Linear<RingOf<FriendAtoms...>>, ::foundation::os::Errno>;
 
-    // The setup of a ring, in src/fixy/os/Io.cpp.  It makes a ring with
-    // SQ_ENTRIES submission entries, CQ_ENTRIES completion entries or the
-    // default of the kernel for zero, and the IORING_SETUP_* bits flags.  It
-    // maps the submission ring, the completion ring and the submission
-    // entries, and it gives only what the kernel gave.  The layout that the
-    // kernel gives is outside data, so the door checks it once: each count is
-    // not zero, and each field of a ring lies inside the ring.  A layout that
-    // fails the check gives eproto.  On an error the parts that it made end,
-    // and it gives the error.
+    // The descriptor and the maps of a ring that the kernel gave.
+    using Resources = ::foundation::core::Record<IoRingHandle, RingMaps>;
+
+    // The setup of a ring, in src/fixy/os/Io.cpp.  It makes a ring with the
+    // counts and the flags of shape.  It maps the submission ring, the
+    // completion ring and the submission entries, and it gives only what the
+    // kernel gave.  The layout that the kernel gives is outside data, so the
+    // door checks it once: each count is the count of the shape, and each field
+    // of a ring lies inside the ring.  A layout that fails the check gives
+    // eproto.  On an error the parts that it made end, and it gives the error.
     // KEYS are the keys of the calls of the setup and of the end of the ring.
-    [[nodiscard]] static ::foundation::core::Result<Linear<IoUringRing>, ::foundation::os::Errno>
-    set_up_(detail::RingSetupKeys keys, std::uint32_t sq_entries, std::uint32_t cq_entries,
-            std::uint32_t flags) noexcept;
+    [[nodiscard]] static ::foundation::core::Result<Resources, ::foundation::os::Errno>
+    set_up_(detail::RingSetupKeys keys, RingShape shape) noexcept;
+
+    // The ring of the shape Shape from that setup.  It takes the process first, so a child of a fork in
+    // the setup never owns the ring of its parent.
+    template <RingShape Shape>
+    [[nodiscard]] static ::foundation::core::Result<Linear<IoUringRing<Shape>>, ::foundation::os::Errno>
+    make_(detail::RingSetupKeys keys) noexcept {
+        CRUCIBLE_TRY(process, ::foundation::os::OwnerProcess::try_begin());
+        CRUCIBLE_TRY(made, set_up_(keys, Shape));
+        auto [handle, maps] = std::move(made);
+        return mint_linear<IoUringRing<Shape>>(IoUringRing<Shape>{process, std::move(handle), std::move(maps)});
+    }
 };
 
 template <typename... Atoms, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsIoUringMint<Ctx, Atoms...>
-[[nodiscard]] ::foundation::core::Result<Linear<IoUringRing>, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::Result<Linear<RingOf<Atoms...>>, ::foundation::os::Errno>
 mint_io_uring_ring(Ctx const& ctx) noexcept {
     detail::RingSetupKeys const keys{.setup =
                                          ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::io_uring_setup>(ctx),
                                      .map = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::mmap>(ctx),
                                      .unmap = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::munmap>(ctx)};
-    return IoRingDoor::set_up_(keys, detail::sq_entries_of_v<Atoms...>, detail::cq_entries_of_v<Atoms...>,
-                               detail::fold_ring_flags<Atoms...>());
+    return IoRingDoor::make_<detail::ring_shape_of<Atoms...>()>(keys);
 }
+
+// The key of the call that submits the requests of a ring and waits for their ends.
+using RingEnterKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::io_uring_enter>;
+
+// The end of a transfer that did not move each byte of its buffer.  With an error, the kernel gives no
+// count, and a part of the bytes can have moved.  With no error, it moved the first bytes and stopped: a
+// read at the end of the file, a write at a limit of the size of a file, on a full device or before a
+// device error, and each transfer of more bytes than one call of the kernel moves.
+struct ShortTransfer final {
+    ::foundation::core::ByteCount moved{0};
+    ::foundation::core::Option<::foundation::os::Errno> error{::foundation::core::none};
+};
+
+// The end of a transfer that a ring made.  The value states that each byte of the buffer moved, and it is
+// their count.  So a caller cannot take a short write for a whole one.
+using TransferEnd = ::foundation::core::Result<::foundation::core::ByteCount, ShortTransfer>;
+
+namespace detail {
+
+// What a request of a ring does with its bytes.
+enum class RingTransfer : std::uint8_t {
+    // It reads the file and writes the bytes.
+    read_file,
+    // It reads the bytes and writes the file.
+    write_file,
+};
+
+// The end of one request that the kernel reports: the number that the request had in its entry, and
+// the count of the bytes that it moved or its error.
+struct RingReport final {
+    std::uint64_t request = 0;
+    ::foundation::core::Result<::foundation::core::ByteCount, ::foundation::os::Errno> moved{
+        ::foundation::core::ByteCount{0}};
+};
+
+}  // namespace detail
+
+// The class whose key opens the queues of a ring: a class of the base, which counts the requests that
+// the kernel has.  RingRequests of fixy/concurrent/RingRequests.h is the one that makes its key for
+// this door.
+template <class Requests>
+concept CountsRingRequests = std::is_class_v<Requests> && ::foundation::reflect::is_class_of_the_base_(^^Requests);
+
+// The door to the queues of a ring, in src/fixy/os/Io.cpp.  No object of it exists.  Each public member
+// takes a key that only the class of the requests makes.
+//
+// A request has the number of its entry in the submission queue.  The ring has no thread of the kernel
+// that reads the queue, so the kernel reads it only in enter.  Each member runs on the thread of the
+// ring, in the process of the ring: the queues in a child after a fork are the ones of the parent.  The
+// class of the requests asks is_of_this_process first.
+class RingQueueDoor final : ::foundation::NoObject<RingQueueDoor> {
+    template <CountsRingRequests Requests>
+    using Key = ::foundation::algebra::grade_key<Requests>;
+
+public:
+    // Writes the entry of a request, and puts it at the end of the submission queue.  The entry holds
+    // the address of the bytes as a number, and it names no file yet.  No request that the kernel did
+    // not take yet has the same number.  The kernel moves at most the largest count of one call, so a
+    // longer run gives a short count.
+    template <CountsRingRequests Requests, RingShape Shape>
+    static void queue(Key<Requests> const& /*key*/, IoUringRing<Shape>& ring, detail::RingTransfer transfer,
+                      ::foundation::core::Index<Shape.sq_entries> request,
+                      ::foundation::core::View<std::byte const> bytes, ::fixy::fs::FileOffset offset) noexcept {
+        queue_entry_(ring.maps_.parts_, Shape.sq_entries - 1, transfer, request.raw(), bytes, offset);
+    }
+
+    // Takes the last request off the end of the submission queue, which holds one that the kernel did
+    // not take, and gives its number.
+    template <CountsRingRequests Requests, RingShape Shape>
+    [[nodiscard]] static std::uint32_t unqueue(Key<Requests> const& /*key*/, IoUringRing<Shape>& ring) noexcept {
+        return unqueue_entry_(ring.maps_.parts_, Shape.sq_entries - 1);
+    }
+
+    // Gives the last QUEUED requests of the submission queue to the kernel, and waits until the
+    // completion queue holds WAITS ends.  It first writes the number of the file into each entry, from
+    // the stamp of the request.  A stamp that is not current gives -1, and the request then ends with
+    // ebadf.  The value is the count of the requests that the kernel took.
+    template <CountsRingRequests Requests, RingShape Shape>
+    [[nodiscard]] static ::foundation::core::Result<RingEntryCount, ::foundation::os::Errno>
+    enter(Key<Requests> const& /*key*/, RingEnterKey enter_key, IoUringRing<Shape>& ring,
+          ::foundation::core::View<::fixy::fs::DescriptorStamp const, Shape.sq_entries> files, RingEntryCount queued,
+          RingEntryCount waits) noexcept {
+        return enter_queue_(enter_key, ring.ring_, ring.maps_.parts_, files, queued, waits);
+    }
+
+    // Takes the first end off the completion queue, or gives no value for an empty one.
+    template <CountsRingRequests Requests, RingShape Shape>
+    [[nodiscard]] static ::foundation::core::Option<detail::RingReport> take_end(Key<Requests> const& /*key*/,
+                                                                                 IoUringRing<Shape>& ring) noexcept {
+        return take_report_(ring.maps_.parts_, Shape.cq_entries - 1);
+    }
+
+private:
+    static void queue_entry_(detail::RingParts const& parts, std::uint32_t mask, detail::RingTransfer transfer,
+                             std::size_t request, ::foundation::core::View<std::byte const> bytes,
+                             ::fixy::fs::FileOffset offset) noexcept;
+    [[nodiscard]] static std::uint32_t unqueue_entry_(detail::RingParts const& parts, std::uint32_t mask) noexcept;
+    [[nodiscard]] static ::foundation::core::Result<RingEntryCount, ::foundation::os::Errno>
+    enter_queue_(RingEnterKey key, IoRingHandle const& ring, detail::RingParts const& parts,
+                 ::foundation::core::View<::fixy::fs::DescriptorStamp const> files, RingEntryCount queued,
+                 RingEntryCount waits) noexcept;
+    [[nodiscard]] static ::foundation::core::Option<detail::RingReport> take_report_(detail::RingParts const& parts,
+                                                                                     std::uint32_t mask) noexcept;
+};
 
 // A transfer moves the bytes of one descriptor to another inside the
 // kernel.  It is not a mint: it acts on two descriptors that the caller

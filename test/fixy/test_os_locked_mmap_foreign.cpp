@@ -410,8 +410,8 @@ void check_an_io_uring_ring() {
     using Sq8 = ::fixy::atom::io::sq_entries<8>;
     using Cq16 = ::fixy::atom::io::cq_entries<16>;
     ::fixy::io::mint_io_uring_ring<Engine, Sq8, Cq16>(kCtx).match(
-        [](::fixy::Linear<::fixy::io::IoUringRing> made) noexcept {
-            ::fixy::io::IoUringRing const ring = std::move(made).consume();
+        [](::fixy::Linear<::fixy::io::RingOf<Engine, Sq8, Cq16>> made) noexcept {
+            auto const ring = std::move(made).consume();
             expect_the_verdict_of_the_oracle(perm::mint_permission_root<PageRegion>(),
                                              mmap::ForeignDescriptor{ring.ref().abi_descriptor()});
         },

@@ -2056,7 +2056,7 @@ witness <fixy/os/OwnedMmap.h> private | fixy::OwnedMmap<int, fixy::mmap::prot::R
 witness <fixy/os/OwnedMmap.h> deleted | fixy::mmap::detail::MappingReleaseKey | fixy::mmap::detail::MappingReleaseKey{}
 # A ring of io_uring owns a descriptor and three maps that the setup call
 # gave.  Its constructor is private, and its one friend is IoRingDoor.
-witness <fixy/os/Io.h> private | fixy::io::IoUringRing | fixy::io::IoUringRing{forge::rvalue<fixy::io::IoRingHandle>(), forge::rvalue<fixy::io::RingMaps>()}
+witness <fixy/os/Io.h> private | fixy::io::IoUringRing<fixy::io::RingShape{8, 16, 0}> | fixy::io::IoUringRing<fixy::io::RingShape{8, 16, 0}>{forge::rvalue<foundation::os::OwnerProcess>(), forge::rvalue<fixy::io::IoRingHandle>(), forge::rvalue<fixy::io::RingMaps>()}
 # The owner of the maps of a ring unmaps them at its end with the key of
 # munmap of the mint.  Its constructor from the key is private, and its
 # friends are IoRingDoor and IoUringRing.
@@ -2064,6 +2064,13 @@ witness <fixy/os/Io.h> private | fixy::io::RingMaps | fixy::io::RingMaps{forge::
 # The door of a ring.  No object of it exists, its member is private, and
 # its one friend is mint_io_uring_ring, which sets up the ring.
 witness <fixy/os/Io.h> deleted | fixy::io::IoRingDoor | fixy::io::IoRingDoor{}
+# The door of the queues of a ring.  No object of it exists, and each member
+# takes the key of RingRequests, which counts the requests.
+witness <fixy/os/Io.h> deleted | fixy::io::RingQueueDoor | fixy::io::RingQueueDoor{}
+# The requests of a ring come only from their mint, which waits for each one, and
+# the right to a request comes only from them.
+witness <fixy/concurrent/RingRequests.h> no-match | fixy::concurrent::RingRequests<fixy::io::RingShape{8, 16, 12288}, forge::brand> | fixy::concurrent::RingRequests<fixy::io::RingShape{8, 16, 12288}, forge::brand>{foundation::core::Unit{}}
+witness <fixy/concurrent/RingRequests.h> no-match | fixy::concurrent::RingRequest<fixy::concurrent::RingRequests<fixy::io::RingShape{8, 16, 12288}, forge::brand>, fixy::concurrent::CompletionCell<fixy::concurrent::SpinFor<fixy::concurrent::SpinTime{}>, fixy::io::TransferEnd, forge::brand>, foundation::core::HeapArray<std::byte>> | fixy::concurrent::RingRequest<fixy::concurrent::RingRequests<fixy::io::RingShape{8, 16, 12288}, forge::brand>, fixy::concurrent::CompletionCell<fixy::concurrent::SpinFor<fixy::concurrent::SpinTime{}>, fixy::io::TransferEnd, forge::brand>, foundation::core::HeapArray<std::byte>>{forge::rvalue<fixy::concurrent::RequestCompletion<fixy::concurrent::CompletionCell<fixy::concurrent::SpinFor<fixy::concurrent::SpinTime{}>, fixy::io::TransferEnd, forge::brand>, foundation::core::HeapArray<std::byte>>>()}
 # An opened descriptor is a number that a door of an open gave, below the
 # slots of the generations, with a file of the type of its template argument.
 # Its constructor is private, and its one friend is the door that refuses a

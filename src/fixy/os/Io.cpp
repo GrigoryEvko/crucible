@@ -1,5 +1,5 @@
 // The io_uring door of fixy (fixy/os/Io.h): the setup of a ring, its maps
-// and its release, and the two transfers between descriptors.  It issues
+// and its release, its two queues, and the two transfers between descriptors.  It issues
 // the raw primitive of foundation/os/Syscall.h, and it is the one includer of
 // <linux/io_uring.h>.  It includes no header of the C library, because some
 // declarations of the two kinds of header conflict.
@@ -8,6 +8,7 @@
 
 #include <fixy/os/Fs.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/MapWords.h>
@@ -70,18 +71,47 @@ void unmap_part(detail::RingUnmapKey key, void* address, std::size_t bytes) noex
 }
 
 // True when the layout of PARAMS is one that the ring reads: each count is
-// not zero, each field of the submission ring lies inside its map of
+// the count of SHAPE, each field of the submission ring lies inside its map of
 // SQ_MAP_BYTES bytes, and each field of the completion ring lies before its
 // entries.  The layout comes from the kernel, so the setup checks it once.
-[[nodiscard]] bool is_readable_layout(::io_uring_params const& params, std::size_t sq_map_bytes) noexcept {
+[[nodiscard]] bool is_readable_layout(::io_uring_params const& params, RingShape shape,
+                                      std::size_t sq_map_bytes) noexcept {
     ::io_sqring_offsets const& sq = params.sq_off;
     ::io_cqring_offsets const& cq = params.cq_off;
-    return params.sq_entries != 0 && params.cq_entries != 0 && holds_word(sq_map_bytes, sq.head)
-        && holds_word(sq_map_bytes, sq.tail) && holds_word(sq_map_bytes, sq.ring_mask)
-        && holds_word(sq_map_bytes, sq.ring_entries) && holds_word(sq_map_bytes, sq.flags)
-        && holds_word(sq_map_bytes, sq.dropped) && holds_word(cq.cqes, cq.head) && holds_word(cq.cqes, cq.tail)
-        && holds_word(cq.cqes, cq.ring_mask) && holds_word(cq.cqes, cq.ring_entries) && holds_word(cq.cqes, cq.overflow)
-        && holds_word(cq.cqes, cq.flags);
+    return params.sq_entries == shape.sq_entries && params.cq_entries == shape.cq_entries
+        && holds_word(sq_map_bytes, sq.head) && holds_word(sq_map_bytes, sq.tail)
+        && holds_word(sq_map_bytes, sq.ring_mask) && holds_word(sq_map_bytes, sq.ring_entries)
+        && holds_word(sq_map_bytes, sq.flags) && holds_word(sq_map_bytes, sq.dropped) && holds_word(cq.cqes, cq.head)
+        && holds_word(cq.cqes, cq.tail) && holds_word(cq.cqes, cq.ring_mask) && holds_word(cq.cqes, cq.ring_entries)
+        && holds_word(cq.cqes, cq.overflow) && holds_word(cq.cqes, cq.flags);
+}
+
+// The address of the byte at OFFSET of a map of a ring.
+[[nodiscard]] void* part_at(void* map, std::uint32_t offset) noexcept { return static_cast<std::byte*>(map) + offset; }
+
+// The words at ADDRESS in a map of a ring.  The kernel and the ring share them.
+[[nodiscard]] std::uint32_t* words_at(void* address) noexcept { return __builtin_bit_cast(std::uint32_t*, address); }
+
+// The entry of the request REQUEST.  The mask keeps the place inside of the map.
+[[nodiscard]] ::io_uring_sqe& entry_of(detail::RingParts const& parts, std::uint32_t mask,
+                                       std::size_t request) noexcept {
+    return __builtin_bit_cast(::io_uring_sqe*, parts.sqes)[request & mask];
+}
+
+// The most bytes of one request.  The length of an entry has 32 bits, and one call of the kernel
+// moves at most this count, less than 2 GiB.
+constexpr std::size_t kLargestTransfer = 0x7FFFF000;
+
+[[nodiscard]] constexpr std::uint8_t operation_of(detail::RingTransfer transfer) noexcept {
+    switch (transfer) {
+        case detail::RingTransfer::read_file:
+            return IORING_OP_READ;
+        case detail::RingTransfer::write_file:
+            return IORING_OP_WRITE;
+        default:
+            break;
+    }
+    core::unreachable();
 }
 
 // One step of a transfer: the count that it moved, zero at the end of the
@@ -100,19 +130,19 @@ template <typename MakeStep>
 
 }  // namespace
 
-core::Result<Linear<IoUringRing>, os::Errno> IoRingDoor::set_up_(detail::RingSetupKeys keys, std::uint32_t sq_entries,
-                                                                 std::uint32_t cq_entries,
-                                                                 std::uint32_t flags) noexcept {
+core::Result<IoRingDoor::Resources, os::Errno> IoRingDoor::set_up_(detail::RingSetupKeys keys,
+                                                                   RingShape shape) noexcept {
     ::io_uring_params params{};
-    params.flags = flags;
-    if (cq_entries != 0) {
-        params.cq_entries = cq_entries;
+    params.flags = shape.flag_bits;
+    // With no flag, the kernel gives twice the submission count.
+    if (shape.cq_entries != 2 * shape.sq_entries) {
+        params.cq_entries = shape.cq_entries;
         params.flags |= IORING_SETUP_CQSIZE;
     }
     // The handle owns the descriptor from here on, so each error path below
     // closes it at the end of the handle.
     CRUCIBLE_TRY(ring, ::fixy::fs::detail::OpenedDescriptorDoor::admit<::fixy::fs::OpenedType::of_call>(
-                           os::result_of(os::raw_syscall(::fixy::granted_call(keys.setup), sq_entries,
+                           os::result_of(os::raw_syscall(::fixy::granted_call(keys.setup), shape.sq_entries,
                                                          static_cast<void const*>(&params)))
                                .map([](std::uint64_t made) noexcept { return static_cast<int>(made); }),
                            [](::fixy::fs::OpenedDescriptor<::fixy::fs::OpenedType::of_call> opened) noexcept {
@@ -136,15 +166,13 @@ core::Result<Linear<IoUringRing>, os::Errno> IoRingDoor::set_up_(detail::RingSet
         (params.features & IORING_FEAT_SINGLE_MMAP) != 0 ? CompletionMap::in_submission_map : CompletionMap::own_map;
     std::size_t const sq_map_bytes =
         cq_map == CompletionMap::in_submission_map && cq_ring_bytes > sq_ring_bytes ? cq_ring_bytes : sq_ring_bytes;
-    if (!is_readable_layout(params, sq_map_bytes)) {
+    if (!is_readable_layout(params, shape, sq_map_bytes)) {
         return core::err(os::Errno::eproto);
     }
 
     // Each map goes into the owner of the maps at once, so a failed map
     // returns, and the maps before it end with the owner.
     RingMaps maps{keys.unmap};
-    maps.parts_.sq_entries = params.sq_entries;
-    maps.parts_.cq_entries = params.cq_entries;
     maps.parts_.cq_map = cq_map;
     CRUCIBLE_TRY(sq_address, map_part(keys.map, descriptor, sq_map_bytes, IORING_OFF_SQ_RING));
     maps.parts_.sq_ring = sq_address;
@@ -162,7 +190,70 @@ core::Result<Linear<IoUringRing>, os::Errno> IoRingDoor::set_up_(detail::RingSet
     maps.parts_.sqes = sqes_address;
     maps.parts_.sqes_size = sqes_bytes;
 
-    return mint_linear<IoUringRing>(IoUringRing{std::move(ring), std::move(maps)});
+    maps.parts_.sq_tail = part_at(maps.parts_.sq_ring, params.sq_off.tail);
+    maps.parts_.sq_order = part_at(maps.parts_.sq_ring, params.sq_off.array);
+    maps.parts_.cq_head = part_at(maps.parts_.cq_ring, params.cq_off.head);
+    maps.parts_.cq_tail = part_at(maps.parts_.cq_ring, params.cq_off.tail);
+    maps.parts_.cqes = part_at(maps.parts_.cq_ring, params.cq_off.cqes);
+
+    return Resources{std::move(ring), std::move(maps)};
+}
+
+// The tail of the submission queue and the head of the completion queue belong to the thread of the
+// ring, so it reads them with no order.  Each store that the kernel reads has release order, and the
+// tail of the completion queue is read with acquire order.
+
+void RingQueueDoor::queue_entry_(detail::RingParts const& parts, std::uint32_t mask, detail::RingTransfer transfer,
+                                 std::size_t request, core::View<std::byte const> bytes,
+                                 ::fixy::fs::FileOffset offset) noexcept {
+    std::size_t const length = bytes.size() < kLargestTransfer ? bytes.size() : kLargestTransfer;
+    ::io_uring_sqe& entry = entry_of(parts, mask, request);
+    entry = ::io_uring_sqe{};
+    entry.opcode = operation_of(transfer);
+    entry.fd = -1;
+    entry.off = __builtin_bit_cast(std::uint64_t, offset.raw());
+    entry.addr = __builtin_bit_cast(std::uint64_t, first_of_(core::detail::BaseLayerRead{}, bytes));
+    entry.len = core::wrapping_narrow<std::uint32_t>(length);
+    entry.user_data = request;
+    std::uint32_t const tail = __atomic_load_n(words_at(parts.sq_tail), __ATOMIC_RELAXED);
+    words_at(parts.sq_order)[tail & mask] = core::wrapping_narrow<std::uint32_t>(request);
+    __atomic_store_n(words_at(parts.sq_tail), tail + 1U, __ATOMIC_RELEASE);
+}
+
+std::uint32_t RingQueueDoor::unqueue_entry_(detail::RingParts const& parts, std::uint32_t mask) noexcept {
+    std::uint32_t const last = __atomic_load_n(words_at(parts.sq_tail), __ATOMIC_RELAXED) - 1U;
+    __atomic_store_n(words_at(parts.sq_tail), last, __ATOMIC_RELEASE);
+    return words_at(parts.sq_order)[last & mask];
+}
+
+core::Result<RingEntryCount, os::Errno> RingQueueDoor::enter_queue_(RingEnterKey key, IoRingHandle const& ring,
+                                                                    detail::RingParts const& parts,
+                                                                    core::View<::fixy::fs::DescriptorStamp const> files,
+                                                                    RingEntryCount queued,
+                                                                    RingEntryCount waits) noexcept {
+    std::uint32_t const mask = core::wrapping_narrow<std::uint32_t>(files.size()) - 1U;
+    std::uint32_t const tail = __atomic_load_n(words_at(parts.sq_tail), __ATOMIC_RELAXED);
+    for (std::uint32_t back = queued.raw(); back != 0; --back) {
+        std::uint32_t const request = words_at(parts.sq_order)[(tail - back) & mask] & mask;
+        entry_of(parts, mask, request).fd =
+            files.get(request).expect("a request has a number below the count of the entries")->current_number();
+    }
+    return os::result_of(os::raw_syscall(::fixy::granted_call(key),
+                                         ::fixy::os::detail::HandleDoor::owned_descriptor_of(ring), queued.raw(),
+                                         waits.raw(), waits.raw() == 0 ? 0U : IORING_ENTER_GETEVENTS))
+        .map([](std::uint64_t taken) noexcept { return RingEntryCount{core::wrapping_narrow<std::uint32_t>(taken)}; });
+}
+
+core::Option<detail::RingReport> RingQueueDoor::take_report_(detail::RingParts const& parts,
+                                                             std::uint32_t mask) noexcept {
+    std::uint32_t const head = __atomic_load_n(words_at(parts.cq_head), __ATOMIC_RELAXED);
+    if (head == __atomic_load_n(words_at(parts.cq_tail), __ATOMIC_ACQUIRE)) return core::none;
+    ::io_uring_cqe const& entry = __builtin_bit_cast(::io_uring_cqe const*, parts.cqes)[head & mask];
+    detail::RingReport const report{
+        .request = entry.user_data,
+        .moved = os::result_of(entry.res).map([](std::uint64_t moved) noexcept { return core::ByteCount{moved}; })};
+    __atomic_store_n(words_at(parts.cq_head), head + 1U, __ATOMIC_RELEASE);
+    return core::some(report);
 }
 
 void RingMaps::unmap_() noexcept {

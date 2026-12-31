@@ -1,8 +1,8 @@
 // Written by `loop derive witness-fixtures --write` from the witness row of
-// fixy::io::IoUringRing in utils/rule-table.txt.  Edit the row, not this file.
+// fixy::io::IoUringRing<fixy::io::RingShape{8, 16, 0}> in utils/rule-table.txt.  Edit the row, not this file.
 // clang-format off: the writer owns this layout, and --check compares it byte for byte.
 //
-// fixy::io::IoUringRing attests to a fact that it cannot see.  The expression below is
+// fixy::io::IoUringRing<fixy::io::RingShape{8, 16, 0}> attests to a fact that it cannot see.  The expression below is
 // the raw data that a forger gives its constructor, and the fixture keeps the door
 // shut: the compiler must refuse the construction with "is private within this context".
 //
@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::io::IoUringRing{forge::rvalue<fixy::io::IoRingHandle>(), forge::rvalue<fixy::io::RingMaps>()};
+    [[maybe_unused]] auto forged = fixy::io::IoUringRing<fixy::io::RingShape{8, 16, 0}>{forge::rvalue<foundation::os::OwnerProcess>(), forge::rvalue<fixy::io::IoRingHandle>(), forge::rvalue<fixy::io::RingMaps>()};
     return 0;
 }

@@ -56,6 +56,7 @@
 #include <fixy/concurrent/Phaser.h>
 #include <fixy/concurrent/Pipeline.h>
 #include <fixy/concurrent/PoolHost.h>
+#include <fixy/concurrent/RingRequests.h>
 #include <fixy/concurrent/RingValue.h>
 #include <fixy/concurrent/Spawn.h>
 #include <fixy/concurrent/SpscEnds.h>
@@ -2575,9 +2576,13 @@ inline constexpr StatedZero kZeros[] = {
      "it is never a template argument of a kernel signature"},
 
     {^^::fixy::io::IoUringRing, kDescriptor},
+    {^^::fixy::io::RingShape,
+     "the facts of a ring that its type holds: a value of the compile time, never a value in a kernel signature"},
     {^^::fixy::io::RingLayout, kPayload},
+    {^^::fixy::io::ShortTransfer, kPayload},
     {^^::fixy::io::RingMaps, kDescriptor},
     {^^::fixy::io::IoRingDoor, kDescriptorDoor},
+    {^^::fixy::io::RingQueueDoor, kDescriptorDoor},
     {^^::fixy::os::Handle, kDescriptor},
     {^^::fixy::os::HandleRef, kDescriptor},
     {^^::fixy::os::HandleInTransit, kDescriptor},
@@ -3024,6 +3029,11 @@ inline constexpr StatedZero kZeros[] = {
      "signature"},
     {^^::fixy::concurrent::FillerPlace,
      "the place of the filler of one request, which its holder keeps in place, never a value in a kernel signature"},
+    {^^::fixy::concurrent::RingRequests,
+     "the requests of one ring in one scope, which the thread of the ring holds in place, never a value in a kernel "
+     "signature"},
+    {^^::fixy::concurrent::RingRequest,
+     "the right to the end of one request of a ring with its buffer, never a value in a kernel signature"},
     {^^::fixy::concurrent::LatchArrival,
      "the right of one slot to arrive at a latch, which its thread holds, never a value in a kernel signature"},
     {^^::fixy::concurrent::CountLatch,

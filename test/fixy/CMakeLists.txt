@@ -6118,6 +6118,11 @@ set_tests_properties(test_concurrent_barrier test_concurrent_phaser PROPERTIES P
 # The completion of a request that runs outside: a thread takes the role of the outside.
 fixy_test(test_completion)
 set_tests_properties(test_completion PROPERTIES PROCESSORS 2)
+# The requests of a ring of io_uring, with files in a scratch directory.  The children of the second test
+# run with a filter that refuses a call of the ring, as a container does.
+fixy_test(test_ring_requests)
+fixy_test(test_ring_requests_refused)
+set_tests_properties(test_ring_requests PROPERTIES PROCESSORS 2)
 # test_slot_right_last_touch ends a count latch while the thread of its last arrival still runs, a
 # phaser while the thread of a party that left still runs, and the cell of a request while the
 # thread of its filler still runs.  With an argument, that thread also
@@ -7801,6 +7806,35 @@ fixy_neg_compile_test(neg_completion_dropped
 fixy_neg_compile_test(neg_completion_wait_ctx_cannot_park
   "no matching function for call to .fixy::concurrent::RequestCompletion<.*::wait\\("
   "CtxFitsWaitPolicy")
+# The requests of a ring of io_uring: one thread submits and collects, and no buffer ends or is read
+# while the kernel uses it.
+fixy_neg_compile_test(neg_mint_ring_requests_ring_without_its_flags
+  "use of deleted function .void fixy::concurrent::mint_ring_requests\\("
+  "Set the ring up with the ring flags SingleIssuer and DeferTaskrun")
+fixy_neg_compile_test(neg_mint_ring_requests_result_holds_a_completion
+  "use of deleted function .void fixy::concurrent::mint_ring_requests\\("
+  "Its result holds no right and no borrow, because the object ends with the call")
+fixy_neg_compile_test(neg_ring_request_cell_of_the_caller
+  "template constraint failure for .*class fixy::concurrent::CompletionSource"
+  "the expression .is_completion_cell\\(.*with Cell = EagerCell.* evaluated to .false.")
+fixy_neg_compile_test(neg_ring_request_forgotten
+  "a linear sum can end with a payload that no consumer took: .*forgotten .foundation::core::Option<fixy::concurrent::RingRequest<"
+  "neg_ring_request_forgotten\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_ring_request_waits_at_another_ring
+  "no matching function for call to .fixy::concurrent::RingRequests<.*::wait\\("
+  "neg_ring_request_waits_at_another_ring\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_ring_request_buffer_read_while_it_runs
+  "neg_ring_request_buffer_read_while_it_runs\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of buffer in bytes"
+  "after a call of fixy::concurrent::RingRequests::read")
+fixy_neg_compile_test(neg_ring_requests_on_another_thread
+  "static assertion failed: run_beside: the body captures .requests. .field __requests, type fixy::concurrent::RingRequests<"
+  "The caller runs at the same time as the body")
+fixy_neg_compile_test(neg_ring_requests_write_a_read_only_file
+  "no matching function for call to .fixy::concurrent::RingRequests<.*::write\\("
+  "HoldsRights")
+fixy_neg_compile_test(neg_ring_requests_wait_ctx_cannot_block
+  "no matching function for call to .fixy::concurrent::RingRequests<.*::wait_for_each\\("
+  "CtxFitsRingWait")
 fixy_neg_compile_test(neg_mint_tree_barrier_body_stores_the_barrier
   "use of deleted function .void fixy::concurrent::mint_tree_barrier\\("
   "no capture of it can store a borrow outside the call")
@@ -9755,7 +9789,7 @@ fixy_neg_compile_test(neg_os_io_uring_ring_read_through_its_borrow
   "no matching function for call to .read_full\\(\\{anonymous\\}::IoBlockCtx&, fixy::io::IoRingRef"
   "the expression .\\(.*\\) == .* \\[with Held = fixy::os::RightSet::ring_enter; Needed = fixy::os::RightSet::read\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_os_io_uring_ring_borrow_of_a_temporary
-  "use of deleted function .void fixy::io::IoUringRing::ref\\(\\) const &&."
+  "use of deleted function .void fixy::io::IoUringRing<Shape>::ref\\(\\) const &&"
   "the borrow of a temporary ring dangles at the end of the full expression")
 fixy_neg_compile_test(neg_os_io_uring_ring_repeated_flag
   "no matching function for call to .mint_io_uring_ring<\\{anonymous\\}::Engine, \\{anonymous\\}::Sq8, \\{anonymous\\}::SqPoll, \\{anonymous\\}::SqPoll>\\(const \\{anonymous\\}::IoBlockCtx&\\)."

@@ -50,7 +50,8 @@ using IoBlockCtx =
 
 using Engine = fixy::atom::io::engine<fixy::io::engine::IoUring>;
 using Sq8 = fixy::atom::io::sq_entries<8>;
-using Cq16 = fixy::atom::io::cq_entries<16>;
+// Four times the submission count, which no ring gets with no atom of its own.
+using Cq32 = fixy::atom::io::cq_entries<32>;
 using Sendfile = fixy::atom::io::zerocopy<fixy::io::zerocopy::Sendfile>;
 using CopyFileRange = fixy::atom::io::zerocopy<fixy::io::zerocopy::CopyFileRange>;
 
@@ -67,7 +68,8 @@ struct TransferFiles final {
 };
 
 using MadeFiles = fixy::Result<TransferFiles, foundation::os::Errno>;
-using MadeRing = fixy::Result<fixy::io::IoUringRing, foundation::os::Errno>;
+using Ring = fixy::io::RingOf<Engine, Sq8, Cq32>;
+using MadeRing = fixy::Result<Ring, foundation::os::Errno>;
 
 // The file of a mint, or the Errno of the open that failed.  The door gives
 // the Errno in its Result and does not set errno.
@@ -80,7 +82,7 @@ descriptor_of(fixy::Result<fixy::Linear<File>, foundation::os::Errno> minted) {
 }
 
 // The ring of a mint, out of its Linear, or the Errno of the setup.
-[[nodiscard]] MadeRing ring_of(fixy::Result<fixy::Linear<fixy::io::IoUringRing>, foundation::os::Errno> minted) {
+[[nodiscard]] MadeRing ring_of(fixy::Result<fixy::Linear<Ring>, foundation::os::Errno> minted) {
     CRUCIBLE_TRY(made, std::move(minted));
     return std::move(made).consume();
 }
@@ -138,7 +140,7 @@ constinit foundation::core::FixedText<kMapsBytes> maps_text{};
 
     // The ring leaves the Linear in ring_of, and it keeps the descriptor
     // and the mappings, so the release happens once, when this returns.
-    MadeRing ring = ring_of(fixy::io::mint_io_uring_ring<Engine, Sq8, Cq16>(ctx));
+    MadeRing ring = ring_of(fixy::io::mint_io_uring_ring<Engine, Sq8, Cq32>(ctx));
     if (ring.is_err()) {
         // ENOSYS: no io_uring in this kernel.  EPERM: disabled by
         // sysctl or refused by a seccomp filter.
@@ -146,23 +148,18 @@ constinit foundation::core::FixedText<kMapsBytes> maps_text{};
                      foundation::os::error_number_of(ring));
         return 0;
     }
-    fixy::io::IoUringRing owned = std::move(ring).expect("the setup gave a ring");
+    Ring owned = std::move(ring).expect("the setup gave a ring");
 
     if (!owned.is_open() || owned.ref().abi_descriptor() < 0) {
         fixy::report(fixy::Sink::Err, "a successful setup gave a ring with no descriptor\n");
         return 1;
     }
 
-    // The kernel rounds the submission count up to a power of two and
-    // may give more than asked.  Fewer would mean the ring cannot hold
-    // what the caller sized it for.
-    std::uint32_t const sq_entries = owned.sq_entries().raw();
-    std::uint32_t const cq_entries = owned.cq_entries().raw();
-    if (sq_entries < 8 || cq_entries < sq_entries) {
-        fixy::report(fixy::Sink::Err, "the ring has {} submission and {} completion entries, fewer than asked for\n",
-                     sq_entries, cq_entries);
-        return 1;
-    }
+    // The counts are facts of the type, and the setup compared them with the
+    // ones that the kernel gave.
+    constexpr std::uint32_t sq_entries = Ring::sq_entries().raw();
+    constexpr std::uint32_t cq_entries = Ring::cq_entries().raw();
+    static_assert(sq_entries == 8 && cq_entries == 32);
 
     // Each map holds the entries that the ring claims.  When the kernel gives
     // one map for the two rings (SINGLE_MMAP), that map holds the two rings.
@@ -186,11 +183,11 @@ constinit foundation::core::FixedText<kMapsBytes> maps_text{};
     // A move takes the descriptor and the three maps, and the ring that the
     // move emptied gives the empty value.
     {
-        fixy::io::IoUringRing const moved = std::move(owned);
+        Ring const moved = std::move(owned);
         fixy::io::RingLayout const emptied = owned.layout();
-        bool const is_emptied = !owned.is_open() && owned.ref().abi_descriptor() < 0 && owned.sq_entries().raw() == 0
-                             && owned.cq_entries().raw() == 0 && emptied.submission_ring.raw() == 0
-                             && emptied.completion_ring.raw() == 0 && emptied.submission_entries.raw() == 0;
+        bool const is_emptied = !owned.is_open() && owned.ref().abi_descriptor() < 0
+                             && emptied.submission_ring.raw() == 0 && emptied.completion_ring.raw() == 0
+                             && emptied.submission_entries.raw() == 0;
         if (!is_emptied || !moved.is_open()) {
             fixy::report(fixy::Sink::Err, "a moved-from ring answered with a part of the ring\n");
             return 1;
