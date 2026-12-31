@@ -13,7 +13,8 @@ walk few steps for one call, so a small model has the tries of a large one.
                 object: a later change of the new one shows in the next call
     lost        a program that writes the state after each call loses each walk, and it gets a
                 plan as soon as it stops
-    refused     the calls that walk a part of the state take no call from the try of a refused
+    imports     an import between two tries ends the walk only when the forward reads the name
+    refused    the calls that walk a part of the state take no call from the try of a refused
                 input, so a long walk brings the plan in one try
     steps      no call walks more steps than its bound, and a call with a trace walks few
     ends        the kept walk of a model ends with the model, with its wrap and with the
@@ -253,6 +254,40 @@ def judge_lost() -> list[str]:
     return problems
 
 
+def judge_imports() -> list[str]:
+    """Import another module after each try of a model, or the one that its forward reads, and count the lost walks."""
+    problems, read_name = [], "rate_of_the_walk"
+
+    def load(name: str) -> None:
+        """Put a new module with a number into the loaded ones."""
+        sys.modules[name] = types.ModuleType(name)
+        sys.modules[name].config = Config(2.0)
+
+    def read(_model: nn.Module) -> float:
+        """The number of the module."""
+        import rate_of_the_walk
+        return rate_of_the_walk.config.scale
+
+    for name, loses in (("another_module_of_the_walk", False), (read_name, True)):
+        (model, *_), source = make_held("attribute"), torch.randn(4, WIDTH)
+        model.read = read
+        load(read_name)
+        with walk_in_parts(), CrucibleNative() as ctx, torch.no_grad():
+            ctx.enable_region_replay(model)
+            for _ in range(MOST_CALLS):
+                model(source)
+                ctx.flush()
+                if ctx.prepare_outcomes[ReplayOutcome.DONE] > 0:
+                    break
+                load(name)
+            is_lost, plans = ctx._live_forwards()[0].kept_walk.most is None, ctx.prepare_outcomes[ReplayOutcome.DONE]
+        del sys.modules[name]
+        sys.modules.pop(read_name, None)
+        if is_lost is not loses or plans != 1:
+            problems.append(f"an import of {name} after each try loses the walk: {is_lost}, and the model gets {plans} plans")
+    return problems
+
+
 def wrap(inner: Callable[[Config], float]) -> Callable[[Config], float]:
     """A function that calls another one."""
     return lambda config: inner(config)
@@ -461,6 +496,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "same": judge_same,
     "writes": judge_writes,
     "lost": judge_lost,
+    "imports": judge_imports,
     "refused": judge_refused,
     "steps": judge_steps,
     "ends": judge_ends,

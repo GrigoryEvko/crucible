@@ -3344,6 +3344,8 @@ class _PinWalk:
         # Each module and each class of a library that the walked code can
         # read, also one in an attribute, a closure cell, a default or a dict.
         self.libraries: dict[int, Any] = {}
+        # The keys of sys.modules that the walk read.
+        self.imported: set[str] = set()
         # Each closure cell with its name and its content, and the ones of the functions of a library, which no forward of
         # the program names.
         self.cells: list[tuple[str, types.CellType, Any]] = []
@@ -3608,6 +3610,9 @@ class _PinWalk:
                     self._hold(value, namespace, f"{_name_of_namespace(holder)}.{name}", is_lazy=True)
             known |= names
         if self._state_readers:
+            self._hear(sys.modules)
+            self.imported.update(key for code, namespace in self._state_readers.items() for name in _names_of(code).imports
+                                 for key in _module_names(name, namespace))
             for value, code, place in _states_read_by(self._state_readers, holders, self._are_libraries, self._hear_namespace):
                 self._follow(value, code, place)
         return True
@@ -3951,6 +3956,7 @@ class _PinWalk:
         """Follow each module that the code of a function imports."""
         for read in reads:
             self._hear(sys.modules)
+            self.imported.update(_module_names(read.name, namespace))
             modules = _imported_modules(read.name, namespace)
             if not modules:
                 self.unwatched.append(UnwatchedState(
@@ -4193,7 +4199,7 @@ class ReplayPins:
 
         A plan holds the state that a forward reads.  This state also holds what only the walk read: each name of a
         module of a library, each list and each slot.  An event for a name that the walk does not read in the globals of
-        the program changes nothing.  Linear in what the walk reached.
+        the program changes nothing, and so does the import of another module.  Linear in what the walk reached.
         """
         walk = self._walk
         if walk.has_empty_cell:
@@ -4204,12 +4210,12 @@ class ReplayPins:
                  if not (_is_library_name(owner.get("__name__")) or (walk.reads_namespaces and key in walk.namespaces))}
         spaces = {**{key: named[key] for key in walk.namespaces & named.keys()},
                   **{id(fields): fields for _, fields in walk.loggers.values() if id(fields) in named}}
-        whole = {key: owner for key, owner in self._hearing.dicts.items() if key not in named}
+        whole = {key: owner for key, owner in self._hearing.dicts.items() if key not in named and owner is not sys.modules}
         tensors = {id(tensor): tensor for tensor in (*self.bound, *(tensor for _, tensor in walk.tensors.values()))}
         lists = {id(rows): (rows, items) for held in (*self.tree_tables, *walk.lists.values()) for rows, items in held.parts}
         return (tuple((self._tree_state | walk.dicts | whole).values()),
                 (*((owner, frozenset(walk.globals[key][1])) for key, owner in named.items()),
-                 *((owner, asked) for owner in spaces.values())),
+                 *((owner, asked) for owner in spaces.values()), (sys.modules, frozenset(walk.imported))),
                 tuple((walk.types | self._hearing.classes).values()), tuple(walk.functions.values()),
                 (*chain((0, cell, content) for _, cell, content in (*walk.cells, *walk.library_cells)),
                  *chain(held.references() for held in walk.slots.values())),
