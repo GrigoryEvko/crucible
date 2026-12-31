@@ -206,6 +206,52 @@ static void test_counters_pass_two_to_the_32() {
     ::fixy::check::pass(kTest, "  test_counters_pass_2_to_the_32: PASSED\n");
 }
 
+// walk_run lends the records of a run in their order: in one part, or in two parts when the
+// run passes the end of the buffer.  A run with no record makes no call, and the walk ends at
+// the first part whose call gives false.
+static void test_walk_run_lends_the_records_in_their_order() {
+    const uint32_t near_end = MetaLog::DEFAULT_CAPACITY - 3;
+    crucible::test::OpenLog log{MetaIndex{near_end}};
+    ::fixy::FixedArray<TensorMeta, 5> records{};
+    for (const auto index : records.indices())
+        records.set(index, crucible::test::synthetic_meta(SyntheticAddress{0x5000 + index.raw() * 0x100}));
+    CRUCIBLE_TEST_ASSERT(kTest, log.try_append(mint_meta_run(records.view())) == MetaIndex{near_end});
+
+    const MetaLogConsumerView view = log.view();
+    // Walks the records from first to the one before end, and gives the count of the parts.
+    const auto count_parts = [view, near_end, &records](uint32_t first, uint32_t end) noexcept {
+        uint32_t parts = 0;
+        uint32_t position = first;
+        const PublishedRun run =
+            mint_published_run(view, MetaIndex{near_end + first}, MetaIndex{near_end + end}).expect("the log holds it");
+        const bool is_whole =
+            view->walk_run(run, [&parts, &position, &records](::fixy::View<TensorMeta const> part) noexcept {
+                ++parts;
+                for (const TensorMeta& record : part) {
+                    CRUCIBLE_TEST_ASSERT(kTest, record == *records.get(position).expect("the run holds five records"));
+                    ++position;
+                }
+                return true;
+            });
+        CRUCIBLE_TEST_ASSERT(kTest, is_whole && position == end);
+        return parts;
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, count_parts(0, 5) == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, count_parts(0, 3) == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, count_parts(3, 5) == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, count_parts(2, 2) == 0);
+
+    uint32_t calls = 0;
+    const PublishedRun whole =
+        mint_published_run(view, MetaIndex{near_end}, MetaIndex{near_end + 5}).expect("the log holds it");
+    CRUCIBLE_TEST_ASSERT(kTest, !view->walk_run(whole, [&calls](::fixy::View<TensorMeta const> /*part*/) noexcept {
+        ++calls;
+        return false;
+    }));
+    CRUCIBLE_TEST_ASSERT(kTest, calls == 1);
+    ::fixy::check::pass(kTest, "  test_walk_run_lends_the_records_in_their_order: PASSED\n");
+}
+
 // A run longer than the buffer holds records that the producer wrote over.
 // The copy refuses such a run before it reads a slot.  The copy runs in a
 // child through expect_dies of the Check family.
@@ -641,11 +687,12 @@ int main() {
     test_tail_advance_frees_capacity();
     test_reset_zeroes_both_pointers();
     test_copy_run_across_the_end();
+    test_walk_run_lends_the_records_in_their_order();
     test_counters_pass_two_to_the_32();
     test_spsc_concurrent_integrity();
     test_try_append_pure();
     test_try_append_pure_concurrent();
     test_tail_ring_appends_copies_and_releases();
-    ::fixy::check::pass(test, "test_meta_log: 15 groups, all passed\n");
+    ::fixy::check::pass(test, "test_meta_log: all groups passed\n");
     return 0;
 }

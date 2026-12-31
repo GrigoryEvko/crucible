@@ -934,6 +934,26 @@ public:
         dst.put_run(parts.at(::fixy::index<1>()));
     }
 
+    // Lends the records of the published run to body in their place, and copies none.  body
+    // gets a View of const of the records before the end of the buffer, and then one of the
+    // records after it, in the order of the run.  A part with no record makes no call.  body
+    // gives true to go on, and the walk ends at the first false, which is also the answer.
+    //
+    // The records stay while the consumer releases none of them, so the caller keeps the rule
+    // of a published run up to the end of the call.  The View ends with the call of body.
+    // Complexity: O(1) beside the calls.
+    template <class Body>
+        requires std::is_nothrow_invocable_r_v<bool, Body&, ::fixy::View<TensorMeta const>>
+    [[nodiscard]] bool walk_run(PublishedRun run, Body&& body) const CRUCIBLE_NO_THREAD_SAFETY {
+        const uint64_t count = run.count();
+        if (count == 0) return true;
+        const auto parts = records_.window_parts(run.start().raw(), count);
+        const ::fixy::View<TensorMeta const> front = parts.at(::fixy::index<0>());
+        const ::fixy::View<TensorMeta const> back = parts.at(::fixy::index<1>());
+        if (front.size() != 0 && !::foundation::linear::call_lent(body, front)) return false;
+        return back.size() == 0 || ::foundation::linear::call_lent(body, back);
+    }
+
     // Copies the record at the position index of the published run, with the
     // rule of copy_run.
     [[nodiscard]] TensorMeta copy_record(PublishedRun run, MetaIndex index) const CRUCIBLE_NO_THREAD_SAFETY {
