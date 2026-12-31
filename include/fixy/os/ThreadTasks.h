@@ -130,14 +130,13 @@
 // Wait at a start gate
 //     A new thread spins at its gate for kShortSpin of
 //     foundation/os/WaitBudget.h, about one wake cost, so a gate that opens at
-//     once costs no call of the kernel.  Then it sleeps on the word of the gate
-//     with a futex wait (fixy/os/Futex.h).  A start can take long while the
-//     door starts the other threads of the call, such as under
-//     ThreadSanitizer or on a loaded host, and a spin for that whole time
-//     would burn the CPU that the door needs.  The thread moves the word
-//     from wait to parked before it sleeps, and the door wakes the waiters of
-//     a gate that it finds parked when it opens or closes the gate.  A start
-//     is cold, so the wait is on no hot path.
+//     once costs no call of the kernel.  Then it sleeps on the word of the gate,
+//     whose protocol loses no wake (SleeperWord of foundation/os/SleeperWord.h).
+//     A start can take long while the door starts the other threads of the call,
+//     such as under ThreadSanitizer or on a loaded host, and a spin for that whole
+//     time would burn the CPU that the door needs.  The door that opens or closes
+//     a gate makes a system call only when the thread sleeps there.  A start is
+//     cold, so the wait is on no hot path.
 //
 // End of a thread
 //     Each thread starts joinable, and the task holds its handle.  A join is one
@@ -458,7 +457,6 @@
 //     A first start that fails runs no body.  Its error is a RefusedStart with
 //     the list of the rights, in their order, and the continuation.
 
-#include <fixy/os/Futex.h>
 #include <fixy/os/TalkingBodies.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/Brand.h>
@@ -487,6 +485,7 @@
 #include <foundation/os/Errno.h>
 #include <foundation/os/GuardedRegion.h>
 #include <foundation/os/SchedWords.h>
+#include <foundation/os/SleeperWord.h>
 #include <foundation/os/ThreadExit.h>
 
 #include <cstddef>
@@ -656,14 +655,11 @@ namespace detail {
 
 // The start gate of one task (the errors): the new thread runs its task only
 // after the door writes run, and it ends with no task when the door writes
-// cancel.  A thread that sleeps on the gate writes parked (the wait at a start
-// gate).  The door writes the gate with an exchange, and the thread reads it
-// with an acquire load.
+// cancel (the wait at a start gate).
 enum class StartGate : std::uint32_t {
-    wait,
-    run,
-    cancel,
-    parked,
+    wait[[= ::foundation::os::waited_on{}]],
+    run[[= ::foundation::os::ends_waits{}]],
+    cancel[[= ::foundation::os::ends_waits{}]],
 };
 
 // One task.  The caller writes the work, and it can write the name of the
@@ -672,12 +668,12 @@ enum class StartGate : std::uint32_t {
 // task with the function that takes exactly that frame (ErasedCall of
 // foundation/core/CallRef.h).  The frame and the name live in the frame of the
 // caller, which waits in the door until each thread has joined.  The gate is a
-// state word (StateWord of fixy/os/Futex.h), so only a state reaches it, and a
+// SleeperWord (foundation/os/SleeperWord.h), so only a state reaches it, and a
 // task does not copy or move: a caller builds each task in its place.
 struct thread_task {
     ::foundation::core::ErasedCall work{};
     ThreadName const* name = nullptr;
-    ::fixy::futex::StateWord<StartGate> start_gate{StartGate::run};
+    ::foundation::os::SleeperWord<StartGate> start_gate{StartGate::run};
     std::uint32_t gate_padding{0};
     // The pthread_t of the thread, which the start writes and the join gives
     // to pthread_join.  The source of fixy/os/RawThread.h holds that the two

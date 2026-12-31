@@ -11912,8 +11912,13 @@ fixy_test(test_thread_door_holders)
 fixy_test(test_dispatch_door)
 fixy_test(test_os_owned_thread)
 # test_os_start_report lets a thread tell its start, a refusal and nothing, and the
-# starter waits for each one.
+# starter waits for each one.  test_os_start_gate holds the thread door until a thread
+# sleeps at its gate, which then opens or closes.  Both look for a thread that sleeps, as
+# test_os_thread_tasks does.
 fixy_test(test_os_start_report)
+crucible_test_reads_emulator(test_os_start_report)
+fixy_test(test_os_start_gate)
+crucible_test_reads_emulator(test_os_start_gate)
 # A fatal signal inside the install of the handlers of fixy/os/Signal.h.  The wrapper
 # of the raw door of a signal action sends it.  The name is the symbol of the door, so
 # a door with another signature fails the test.

@@ -36,6 +36,11 @@
 //       filter_call.
 //   count_late_wakes()
 //       the count of the wakes that refuse_late_wakes answered.
+//   run_before_protects<&step>()
+//       true when the filter is in place.  From then on, each mprotect of the calling thread that
+//       gives a range the rights to read and write first runs step(bytes) with the size of the
+//       range, on that thread.  The step gives an Option of an Errno.  The call gives the error of
+//       the step, and it does its work when the step gives none.  False as for filter_call.
 //   last_refused_move()
 //       the new place of the last move that refuse_moves refused.
 //   holds_foreign_word(move)
@@ -58,6 +63,7 @@
 
 #include <fixy/Core.h>
 #include <foundation/Quarantine.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/FutexWords.h>
 #include <foundation/os/MapWords.h>
@@ -403,6 +409,33 @@ inline void answer_a_late_wake(std::uint64_t record) noexcept {
         && answer_call({.call = FilteredSyscall::futex,
                         .argument = CallArgument::second,
                         .value = ::foundation::os::kFutexWakePrivate},
+                       SECCOMP_RET_TRAP);
+}
+
+// Answers a call that gives a range the rights to read and write (run_before_protects).  The handler
+// does the work with a second call, which has the same effect with no key and which the filter lets
+// through (pkey_mprotect).
+template <auto Step>
+void answer_a_protect(std::uint64_t record) noexcept {
+    constexpr long kNoKey = -1;
+    std::uint64_t const bytes = word_at(record + place_of_argument(CallArgument::second));
+    for (::foundation::os::Errno const refused : Step(::foundation::core::ByteCount{std::size_t{bytes}})) {
+        word_at(record + kCallResult) = word_of_error(static_cast<std::uint16_t>(refused));
+        return;
+    }
+    long const answer =
+        issue_past_filter(SYS_pkey_mprotect, std::uint64_t{word_at(record + place_of_argument(CallArgument::first))},
+                          bytes, ::foundation::os::kProtectReadWrite, kNoKey);
+    CRUCIBLE_FATAL_INVARIANT(answer == 0);
+    word_at(record + kCallResult) = 0;
+}
+
+template <auto Step>
+[[nodiscard]] bool run_before_protects() noexcept {
+    return answer_trapped_calls<answer_a_protect<Step>>()
+        && answer_call({.call = FilteredSyscall::mprotect,
+                        .argument = CallArgument::third,
+                        .value = ::foundation::os::kProtectReadWrite},
                        SECCOMP_RET_TRAP);
 }
 

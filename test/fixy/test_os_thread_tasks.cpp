@@ -26,18 +26,13 @@
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Link.h>
-#include <foundation/core/Parse.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Text.h>
-#include <foundation/core/TextJoin.h>
 #include <foundation/effects/Ctx.h>
-#include <foundation/os/Directory.h>
 #include <foundation/os/Errno.h>
-#include <foundation/os/File.h>
 #include <foundation/os/GuardedRegion.h>
 #include <foundation/os/PageSource.h>
-#include <foundation/os/PathText.h>
 #include <foundation/os/PrctlWords.h>
 #include <foundation/os/SchedWords.h>
 #include <foundation/Transfer.h>
@@ -49,6 +44,7 @@
 #include <utility>
 
 #include "../door_keys.h"
+#include "../sleeping_thread.h"
 
 namespace {
 
@@ -350,39 +346,6 @@ void test_starts_and_joins_past_the_count_of_the_slots() {
     }
 }
 
-// qemu user mode gives the call of the emulator in /proc/self/task/ID/syscall, and its
-// arguments are the ones of the emulator.
-constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
-
-// True when the kernel holds the thread in a futex wait with no deadline.  The file syscall of
-// a sleeping thread gives the number of its call and then the arguments, and the fourth
-// argument of a futex wait is the address of the deadline.  The file of a thread that runs
-// holds "running".
-[[nodiscard]] bool sleeps_with_no_deadline(std::uint32_t thread) noexcept {
-    ::foundation::core::FixedText<256> call{};
-    auto read_call = [&call, thread](::foundation::os::DirectoryEntry const& entry) noexcept {
-        if (::foundation::core::parse<std::uint32_t>(entry.name().view()).value_or(0) != thread)
-            return ::foundation::os::Visit::proceed;
-        auto const path =
-            ::foundation::os::join_absolute_path<320>(::foundation::core::TextLiteral{"proc/self/task/"}, entry.name(),
-                                                      ::foundation::core::TextLiteral{"/syscall"});
-        static_cast<void>(
-            ::foundation::os::read_file(kTestRunner.cap().io, kTestRunner.cap().block, path.c_text(), call));
-        return ::foundation::os::Visit::stop;
-    };
-    static_cast<void>(::foundation::os::for_each_entry(kTestRunner.cap().io, kTestRunner.cap().block,
-                                                       kTestRunner.cap().nondet, "/proc/self/task", read_call));
-    std::uint32_t word = 0;
-    ::foundation::core::FixedText<32> deadline{};
-    for (char const character : call.view()) {
-        if (character == ' ')
-            ++word;
-        else if (word == 4)
-            static_cast<void>(deadline.append(character));
-    }
-    return deadline.view() == ::foundation::core::TextView{"0x0"};
-}
-
 // A joiner sleeps in the kernel while the tail of the thread runs, and it uses no CPU time
 // there.  The sleep has no deadline, so no length of a tail ends the wait or the process.
 // The tail here is the destructor of a thread key, which runs after the body.
@@ -396,10 +359,10 @@ void test_a_joiner_sleeps_through_a_slow_tail_and_a_cancellation() {
     constexpr std::uint32_t kRestTries = 1000;
     constexpr std::uint64_t kPauseNanos = 10000000;
     Atomic<std::uint64_t> joiner{0};
-    Atomic<std::uint32_t> joiner_id{0};
+    Atomic<::fixy::process::ThreadId> joiner_id{::fixy::process::ThreadId{}};
     Atomic<bool> has_returned{false};
     auto joins = [&joiner, &joiner_id, &has_returned](auto const& thread_ctx) noexcept {
-        joiner_id.store_release(std::to_underlying(::fixy::process::current_thread(kTestRunner)));
+        joiner_id.store_release(::fixy::process::current_thread(kTestRunner));
         joiner.store_release(calling_thread());
         CRUCIBLE_FATAL_INVARIANT(::fixy::thread::run_joined(thread_ctx, ThreadOptions{}, []() noexcept {
                                      CRUCIBLE_FATAL_INVARIANT(take_a_held_tail());
@@ -411,17 +374,17 @@ void test_a_joiner_sleeps_through_a_slow_tail_and_a_cancellation() {
         auto clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::ThreadCpu>(kTestRunner);
         while (!has_tail_begun.load_acquire())
             CRUCIBLE_SPIN_PAUSE;
-        std::uint32_t const thread = joiner_id.load_acquire();
+        ::fixy::process::ThreadId const thread = joiner_id.load_acquire();
         auto const used = [&clock, thread]() noexcept {
-            return clock.read_of(kTestRunner.cap().nondet, ::fixy::process::ThreadId{thread})
+            return clock.read_of(kTestRunner.cap().nondet, thread)
                 .expect("the kernel gives the CPU time of a thread that runs");
         };
         bool has_rested = false;
         for (std::uint32_t tries = 0; tries < kRestTries && !has_rested; ++tries) {
-            bool const was_asleep = sleeps_with_no_deadline(thread);
+            bool const was_asleep = ::crucible::test::sleeps_with_no_deadline(thread);
             auto const before = used();
             CRUCIBLE_FATAL_INVARIANT(pause.sleep_for(kPauseNanos).is_ok());
-            has_rested = was_asleep && used() == before && sleeps_with_no_deadline(thread);
+            has_rested = was_asleep && used() == before && ::crucible::test::sleeps_with_no_deadline(thread);
         }
         CRUCIBLE_FATAL_INVARIANT(cancel_thread(joiner.load_acquire()));
         can_tail_end.store_release(true);
@@ -1264,7 +1227,7 @@ int main() {
     test_a_join_returns_after_the_slot_of_the_thread_is_free();
     test_starts_and_joins_past_the_count_of_the_slots();
     test_the_stacks_of_ended_threads_are_freed();
-    if (!kIsUnderEmulator) test_a_joiner_sleeps_through_a_slow_tail_and_a_cancellation();
+    if (!::crucible::test::kIsUnderEmulator) test_a_joiner_sleeps_through_a_slow_tail_and_a_cancellation();
     test_a_fork_after_a_join_holds_no_ended_thread();
     test_a_join_frees_the_stack_for_the_next_start();
     return 0;

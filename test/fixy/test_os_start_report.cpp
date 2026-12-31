@@ -5,13 +5,14 @@
 //   - A thread that ends with no word gives ecanceled, so the wait ends.
 //   - A second report of one thread is a refusal, because a thread has one record of its end.
 //   - The report serves a later start again.
-//   - The starter gets the word also when it sleeps.
+//   - The starter gets each outcome before its wait, in its spin and in its sleep.
 
 #include <fixy/os/StartReport.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/effects/Effect.h>
@@ -19,6 +20,9 @@
 
 #include <cstdint>
 #include <utility>
+
+#include "../bounded_wait.h"
+#include "../sleeping_thread.h"
 
 namespace {
 
@@ -80,8 +84,52 @@ void a_second_report_of_a_thread_is_a_refusal() {
     ::fixy::check::pass(kTest, "  a_second_report_of_a_thread_is_a_refusal: PASSED\n");
 }
 
-// The threads of this case tell after the spin of the starter, which then sleeps.  Some rounds meet each order of the
-// sleep and of the word.
+// The starter waits only after the word is there, so its wait ends with no sleep.
+void a_word_before_the_wait_ends_it() {
+    StartReport report{};
+    report.rearm();
+    auto [ended, outcome] = ::fixy::thread::run_beside(
+                                kBg, ::fixy::thread::ThreadOptions{},
+                                [&report]() noexcept {
+                                    CRUCIBLE_FATAL_INVARIANT(report.keep_to_the_end(kBg));
+                                    report.tell_started(kBg);
+                                },
+                                [&report]() noexcept {
+                                    bounded_wait::wait_for("the word of the thread",
+                                                           [&report]() noexcept { return report.outcome().is_ok(); });
+                                    return report.wait(kBg);
+                                })
+                                .expect("the host starts the thread of the test");
+    static_cast<void>(ended);
+    CRUCIBLE_TEST_ASSERT(kTest, outcome.is_ok());
+    ::fixy::check::pass(kTest, "  a_word_before_the_wait_ends_it: PASSED\n");
+}
+
+// Each thread tells only after the starter sleeps on the report, so each of the three outcomes wakes it.
+void each_outcome_wakes_a_sleeping_starter() {
+    ::fixy::process::ThreadId const starter = ::fixy::process::current_thread(kTest);
+    auto const wait_until_asleep = [starter]() noexcept {
+        bounded_wait::wait_for("the sleep of the starter",
+                               [starter]() noexcept { return ::crucible::test::sleeps_with_no_deadline(starter); });
+    };
+    auto const starts = [wait_until_asleep](StartReport& told) noexcept {
+        wait_until_asleep();
+        told.tell_started(kBg);
+    };
+    auto const is_refused = [wait_until_asleep](StartReport& told) noexcept {
+        wait_until_asleep();
+        told.tell_refused(kBg, Errno::eagain);
+    };
+    auto const tells_nothing = [wait_until_asleep](StartReport& /*told*/) noexcept { wait_until_asleep(); };
+    StartReport report{};
+    CRUCIBLE_TEST_ASSERT(kTest, outcome_of(report, starts).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, outcome_of(report, is_refused).err() == ::fixy::some(Errno::eagain));
+    CRUCIBLE_TEST_ASSERT(kTest, outcome_of(report, tells_nothing).err() == ::fixy::some(Errno::ecanceled));
+    ::fixy::check::pass(kTest, "  each_outcome_wakes_a_sleeping_starter: PASSED\n");
+}
+
+// The threads of this case tell after a longer time in each round, so some rounds meet each order of the sleep and of
+// the word.
 void a_sleeping_starter_wakes() {
     StartReport report{};
     for (std::uint32_t round = 0; round < 64; ++round) {
@@ -101,6 +149,8 @@ int main() {
     each_word_reaches_the_starter();
     a_thread_with_no_word_ends_the_wait();
     a_second_report_of_a_thread_is_a_refusal();
+    a_word_before_the_wait_ends_it();
+    if (!::crucible::test::kIsUnderEmulator) each_outcome_wakes_a_sleeping_starter();
     a_sleeping_starter_wakes();
     ::fixy::check::pass(kTest, "test_os_start_report: PASSED\n");
     return 0;
