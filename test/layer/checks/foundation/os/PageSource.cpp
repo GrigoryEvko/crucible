@@ -47,6 +47,8 @@ static_assert(Placement::on_node(NumaNodeId::constant<5>()) != Placement::on_nod
 static_assert(Placement::interleaved(set_of_node_one()).kind() == PlacementKind::interleaved);
 static_assert(Placement::interleaved(set_of_node_one()).nodes() == set_of_node_one());
 static_assert(Placement{} == Placement::unknown());
+static_assert(Placement::first_touch().kind() == PlacementKind::first_touch);
+static_assert(Placement::first_touch() != Placement::unknown() && Placement::first_touch().nodes().is_empty());
 
 // Only the turn of a refused take makes the key of a sleep, and the key costs no byte.
 static_assert(!std::is_default_constructible_v<RefusalSleepKey> && std::is_empty_v<RefusalSleepKey>);

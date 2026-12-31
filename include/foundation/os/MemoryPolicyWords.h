@@ -27,6 +27,10 @@ inline constexpr int kMemoryPolicyBind = 2;
 // one page on each node (MPOL_INTERLEAVE).
 inline constexpr int kMemoryPolicyInterleave = 3;
 
+// The policy that takes each page from the node of the CPU that first touches
+// it, whatever policy the thread has (MPOL_LOCAL).  It takes no mask.
+inline constexpr int kMemoryPolicyLocal = 4;
+
 // The flag of mbind that fails the call when a page of the range is not on a
 // node of the policy after the call (MPOL_MF_STRICT).
 inline constexpr unsigned kMemoryPolicyStrict = 1U << 0;

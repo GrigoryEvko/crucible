@@ -62,8 +62,9 @@
 //   decommit_each(ranges, owners)
 //                          the same call for ranges of more than one
 //                          reservation
-//   bind(range, placement) mbind with MPOL_PREFERRED for one node or
-//                          MPOL_INTERLEAVE for a set of nodes
+//   bind(range, placement) mbind with MPOL_PREFERRED for one node,
+//                          MPOL_INTERLEAVE for a set of nodes, or MPOL_LOCAL for
+//                          the node of each first touch (the balancing)
 //   advise_huge(range)     MADV_HUGEPAGE
 //   advise_no_huge(range)  MADV_NOHUGEPAGE
 //   advise_wipe_on_fork(range)
@@ -153,6 +154,18 @@
 //   mapping for each 32 MiB, or one for each span above that size.
 //   A place is no promise for each pair: the places come back after 15 spans,
 //   and a span that a caller takes again can meet any older one.
+//
+// Balancing
+//   A kernel with more than one node takes the pages of a process away from time to
+//   time, to learn which node uses them (kernel.numa_balancing).  The next touch of
+//   each page is then a fault, on the thread that touches it, and the walk over the
+//   pages runs on a thread of the process too.  The kernel passes over a range that has
+//   a policy of its own.  So the owner of a range that a hot path reads or writes binds
+//   the range before its first touch, one time for each map.  Placement::first_touch
+//   puts each page on the node where a thread with no policy puts it.
+//
+//   The kernel moves no page of a bound range to a thread that went to another node.  A
+//   decommit, a commit and a child of fork() keep the policy.
 //
 // Fallbacks
 //   A request that cannot fail stays a request that cannot fail.  Each call
@@ -440,16 +453,26 @@ enum class PlacementKind : std::uint8_t {
     node,
     // The pages come from the nodes of a set in turn (MPOL_INTERLEAVE).
     interleaved,
+    // Each page comes from the node of the CPU that touches it first, whatever
+    // policy the thread has (MPOL_LOCAL).
+    first_touch,
 };
 
-// The NUMA placement of a range: unknown, one node, or the nodes of a set.
-// A placement is a plain value, and the default one is the unknown
-// placement.
+// The NUMA placement of a range: unknown, one node, the nodes of a set, or
+// the node of each first touch.  A placement is a plain value, and the
+// default one is the unknown placement.
 class Placement final {
 public:
     constexpr Placement() noexcept = default;
 
     [[nodiscard]] static constexpr Placement unknown() noexcept { return Placement{}; }
+
+    // The placement that keeps a range out of the balancing.
+    [[nodiscard]] static constexpr Placement first_touch() noexcept {
+        Placement placement{};
+        placement.kind_ = PlacementKind::first_touch;
+        return placement;
+    }
 
     [[nodiscard]] static constexpr Placement on_node(NumaNodeId node) noexcept {
         Placement placement{};

@@ -135,7 +135,10 @@ static_assert(range_policy_kind_of(2).is_some_and([](RangePolicyKind kind) { ret
 static_assert(range_policy_kind_of(3).is_some_and([](RangePolicyKind kind) {
     return kind == RangePolicyKind::interleave;
 }));
-static_assert(range_policy_kind_of(4).is_none(), "MPOL_LOCAL is a policy that the door does not name.");
+static_assert(range_policy_kind_of(4).is_some_and([](RangePolicyKind kind) {
+    return kind == RangePolicyKind::first_touch;
+}));
+static_assert(range_policy_kind_of(6).is_none(), "MPOL_WEIGHTED_INTERLEAVE is a policy that the door does not name.");
 static_assert(range_policy_kind_of(2 | (1 << 15)).is_none(), "a word with a mode flag is no plain policy.");
 static_assert(RangeMemoryPolicy{} == RangeMemoryPolicy{.kind = RangePolicyKind::follows_thread, .nodes = nodes()});
 static_assert(!(RangeMemoryPolicy{.kind = RangePolicyKind::bind, .nodes = nodes(0)}

@@ -58,6 +58,11 @@
 //   which proves that no writer and no reader is in the segment.  The
 //   destructor unmaps the whole range.
 //
+//   The mint gives the range the placement first_touch before a page has a
+//   frame, so no access of a record takes a fault of the NUMA balancing of the
+//   kernel (the balancing of foundation/os/PageSource.h).  The kernel then
+//   moves no page of the ring to a writer that went to another node.
+//
 // Room
 //   Two doors of the Owner write a slot.  put_run tests nothing: the Owner proves
 //   that the slots of the run hold no record that it keeps, such as a buffer that
@@ -501,7 +506,8 @@ struct ReservedRingBuild {
 // Least, the bound that each write relies on (the room).  The mint takes the
 // allocation capability (foundation/core/AllocTag.h), because the ring takes
 // pages of memory.  The reserve and the commit give the error of the kernel.
-// Complexity: two calls of the kernel.
+// A kernel that refuses the placement leaves the ring as it is.
+// Complexity: three calls of the kernel.
 template <ReservedRingElement T, class Owner, std::uint64_t Least = 1>
     requires(Least >= 1)
 [[nodiscard]] core::Result<ReservedRing<T, Owner, Least>, os::Errno>
@@ -510,6 +516,7 @@ mint_reserved_ring(core::Alloc /*allocation*/, RingRecords capacity, RingRecords
     CRUCIBLE_PRE(segment <= capacity);
     CRUCIBLE_PRE(capacity.value() <= (std::uint64_t{1} << 40) / sizeof(T));
     CRUCIBLE_TRY(reservation, os::reserve(core::ByteCount{capacity.value() * sizeof(T)}, os::ReserveAlignment::page));
+    static_cast<void>(reservation.bind(reservation.whole(), os::Placement::first_touch()));
     CRUCIBLE_TRY(committed, reservation.commit(reservation.whole()));
     return detail::ReservedRingBuild::build<T, Owner, Least>(static_cast<os::Reservation&&>(reservation), committed,
                                                              capacity, segment);

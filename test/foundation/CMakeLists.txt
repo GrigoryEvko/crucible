@@ -4533,6 +4533,10 @@ foundation_neg_compile_test(neg_alloc_ring_run_of_an_extent_past_its_most
 # a mint over a dirty span.
 foundation_test(test_alloc_span_cache)
 target_link_libraries(test_alloc_span_cache PRIVATE fixy)
+# The placement of the pages of a ring, a box and an array: the policy that the
+# kernel holds for them, a child of a fork, and a refused bind.
+foundation_test(test_alloc_first_touch)
+target_link_libraries(test_alloc_first_touch PRIVATE fixy)
 # A Locked runs each body under its lock, with_turns gives up after its turns
 # while another thread holds the lock, sixteen threads add with no lost add,
 # and a take by the holder ends the process.

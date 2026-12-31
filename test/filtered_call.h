@@ -58,6 +58,7 @@ enum class FilteredSyscall : std::uint8_t {
     futex,
     getrusage,
     madvise,
+    mbind,
     mprotect,
     munmap,
     prctl,
@@ -152,6 +153,8 @@ namespace crucible::test {
             return SYS_getrusage;
         case FilteredSyscall::madvise:
             return SYS_madvise;
+        case FilteredSyscall::mbind:
+            return SYS_mbind;
         case FilteredSyscall::mprotect:
             return SYS_mprotect;
         case FilteredSyscall::munmap:

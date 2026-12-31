@@ -716,10 +716,14 @@ enum class RangePolicyKind : std::uint8_t {
     // Each page on the one node of the mask, or on another node when that
     // node is low on free memory (MPOL_PREFERRED).
     preferred,
+    // Each page on the node of the CPU that first touches it, whatever policy
+    // the thread has (MPOL_LOCAL).  The policy has no nodes.  The page source
+    // of the base sets it (Placement::first_touch of foundation/os/PageSource.h).
+    first_touch,
 };
 
-// The memory policy of a range: its kind and its nodes.  follows_thread has
-// no nodes, and each other kind has at least one.
+// The memory policy of a range: its kind and its nodes.  follows_thread and
+// first_touch have no nodes, and each other kind has at least one.
 struct RangeMemoryPolicy final {
     RangePolicyKind kind = RangePolicyKind::follows_thread;
     NumaNodeSet nodes{};
@@ -742,6 +746,8 @@ struct RangeMemoryPolicy final {
             return Option<RangePolicyKind>::some(RangePolicyKind::interleave);
         case ::foundation::os::kMemoryPolicyPreferred:
             return Option<RangePolicyKind>::some(RangePolicyKind::preferred);
+        case ::foundation::os::kMemoryPolicyLocal:
+            return Option<RangePolicyKind>::some(RangePolicyKind::first_touch);
         default:
             return none;
     }
@@ -753,8 +759,8 @@ enum class RangePolicyFault : std::uint8_t {
     // empty.  The error is efault.
     not_mapped,
     // The kernel holds a policy that the door does not name: a policy of a
-    // later kernel, such as MPOL_LOCAL or MPOL_WEIGHTED_INTERLEAVE, or a word
-    // with a mode flag.  The error is eopnotsupp.
+    // later kernel, such as MPOL_WEIGHTED_INTERLEAVE, or a word with a mode
+    // flag.  The error is eopnotsupp.
     unnamed_policy,
     // The mask holds a node past the nodes that NumaNodeId names.  The error
     // is eoverflow.

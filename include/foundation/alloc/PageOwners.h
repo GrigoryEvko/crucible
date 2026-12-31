@@ -64,6 +64,12 @@
 //   decides.  The alignment of a huge page lets such a policy advise the
 //   range.
 //
+//   A new span gets the placement first_touch before its first page, so no
+//   access of the owner takes a fault of the NUMA balancing of the kernel
+//   (the balancing of foundation/os/PageSource.h).  A cached span has it
+//   already.  The kernel then moves no page of the span to an owner that went
+//   to another node.
+//
 // Owner
 //   Each owner moves and does not copy.  A move takes the span, whose pages
 //   keep their address, so the pointer of the object stays valid.  The end of
@@ -337,11 +343,13 @@ struct PageOwnerBuild {
 
     // Reserves and commits the bytes of the key.  With each_page, the mint
     // stores one zero in each page, so each page faults in through the lock
-    // of its own area.  Complexity: two calls of the kernel, and one fault for
-    // each page.
+    // of its own area.  A kernel that refuses the placement leaves the span as
+    // it is.  Complexity: three calls of the kernel, and one fault for each
+    // page.
     [[nodiscard]] static core::Result<ResidentSpan, os::Errno> take_new(SpanShape const& key,
                                                                         FirstTouch touch) noexcept {
         CRUCIBLE_TRY(reservation, os::reserve_read_write(core::ByteCount{key.bytes}, key.alignment));
+        static_cast<void>(reservation.bind(reservation.whole(), os::Placement::first_touch()));
         CRUCIBLE_TRY(committed, reservation.commit(reservation.whole()));
         if (touch == FirstTouch::each_page) {
             std::size_t const page = reservation.page_size().raw();
@@ -383,7 +391,7 @@ struct PageOwnerBuild {
 // The N elements of T{} on resident pages with a zero in each byte, with no
 // write of an element: T{} has a zero in each byte, so the lifetime of each
 // element starts over the zero bytes.  Complexity: a take of the cache and a
-// memset of the span, or two calls of the kernel and one fault for each page.
+// memset of the span, or three calls of the kernel and one fault for each page.
 template <class T, std::size_t N>
     requires CanMintZeroPageArray<T, N>
 [[nodiscard]] core::Result<PageArray<T, N>, os::Errno> mint_zero_page_array(core::Alloc /*allocation*/,
@@ -399,7 +407,7 @@ template <class T, std::size_t N>
 // holds, and each other build gets a span that a memset zeroed.  The build
 // runs through call_lent of foundation/Linear.h, as the build of a Sealed
 // does.  Complexity: the cost of build, and a take of the cache and at most a
-// memset of the span, or two calls of the kernel and one fault for each page.
+// memset of the span, or three calls of the kernel and one fault for each page.
 template <class T, class Build>
     requires CanMintPageBox<T, Build>
 [[nodiscard]] core::Result<PageBox<T>, os::Errno> mint_page_box(core::Alloc /*allocation*/,

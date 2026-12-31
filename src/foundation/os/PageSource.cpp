@@ -555,12 +555,13 @@ DecommitRangeSet decommit_each(DecommitRanges const& ranges, DecommitOwners cons
 Placement Reservation::bind(ReservedRange const& range, Placement placement) noexcept {
     std::uint8_t* const first = first_of_(range);
     if (placement.kind() == PlacementKind::unknown) return Placement::unknown();
+    // Only an interleaved placement holds a set, and MPOL_LOCAL asks for the empty one.
     NumaNodeSet nodes = placement.nodes();
-    int policy = kMemoryPolicyInterleave;
+    int policy = kMemoryPolicyPreferred;
     if (placement.kind() == PlacementKind::node) {
-        nodes = NumaNodeSet{};
         nodes.set(placement.node());
-        policy = kMemoryPolicyPreferred;
+    } else {
+        policy = placement.kind() == PlacementKind::first_touch ? kMemoryPolicyLocal : kMemoryPolicyInterleave;
     }
     // mbind reads maxnode - 1 bits of the mask, so a mask of kMaskWords words
     // takes their bits + 1.  No flag: the policy applies to each page at its
