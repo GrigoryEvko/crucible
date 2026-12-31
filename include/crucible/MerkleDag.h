@@ -257,6 +257,10 @@ public:
     // reason (OpHashFacts).
     struct HashRule;
 
+    // The fields of an op that the compare of two iterations does not take from the class
+    // (crucible/RegionBase.h).
+    struct IterationRule;
+
     bool grad_enabled = false;
 
     // The inference mode, the mutability (an op in place or with an out=
@@ -387,6 +391,16 @@ public:
     [[gnu::always_inline]] static constexpr void require_each_run(Stored const&... stored) noexcept {
         decltype(arrays_)::require_each_run(stored...);
     }
+};
+
+struct TraceEntry::IterationRule {
+    using left_out = ::foundation::core::LeftOut<
+        // The compare reads each array and its count by itself.
+        ^^TraceEntry::arrays_,
+        // The row of the kernel table for the schema, and the compare reads the schema.
+        ^^TraceEntry::kernel_id,
+        // A byte that is always zero.
+        ^^TraceEntry::pad0>;
 };
 
 // The condition a BranchNode checks to select an arm.  The hash of the

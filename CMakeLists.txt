@@ -1015,6 +1015,7 @@ target_link_libraries(crucible PUBLIC crucible_perf)
 # is in libfixy.a, so this library links fixy, and fixy links foundation.
 add_library(crucible_vigil STATIC
   src/BackgroundThread.cpp
+  src/BackgroundThreadEqualIteration.cpp
   src/BackgroundThreadMemoryPlan.cpp
   src/BackgroundThreadPurge.cpp
   src/BackgroundThreadTraceBuild.cpp

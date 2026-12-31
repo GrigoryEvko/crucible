@@ -368,8 +368,10 @@ RegionPacker::Step RegionPacker::start(::foundation::effects::Alloc a, BuiltRegi
             if (slots.size() == 0) return ::fixy::none;
             return ::fixy::some(begin_slots(a, slots.view()));
         });
-    BuiltRegion::Parts parts{
-        .parcel = std::move(parcel), .content_hash = built.content_hash, .numerics = built.numerics};
+    BuiltRegion::Parts parts{.parcel = std::move(parcel),
+                             .content_hash = built.content_hash,
+                             .numerics = built.numerics,
+                             .slot_keys = built.slot_keys};
     CRUCIBLE_LET_ELSE(first, std::move(begun), Step{PlannedRegion{std::move(parts), ::fixy::Option<PlanFigures>{}}});
     return std::move(first).match(
         [&parts](SlotPacking packing) noexcept { return Step{PlanPacking{std::move(parts), std::move(packing)}}; },
@@ -390,8 +392,10 @@ RegionPacker::Step RegionPacker::step(PlanPacking packing, ::foundation::effects
                 if (packed.is_some() || pace.is_over()) return packed;
             }
         });
-    BuiltRegion::Parts parts{
-        .parcel = std::move(parcel), .content_hash = packing.parts_.content_hash, .numerics = packing.parts_.numerics};
+    BuiltRegion::Parts parts{.parcel = std::move(parcel),
+                             .content_hash = packing.parts_.content_hash,
+                             .numerics = packing.parts_.numerics,
+                             .slot_keys = packing.parts_.slot_keys};
     if (end.is_none()) return PlanPacking{std::move(parts), std::move(packing.packing_)};
     return PlannedRegion{std::move(parts), std::move(end).expect("the test above found the end").ok()};
 }
@@ -404,9 +408,11 @@ PlannedRegion RegionPacker::run(::foundation::effects::Alloc a, BuiltRegion::Par
             if (slots.size() == 0) return ::fixy::none;
             return run_slots(a, slots.view(), steps).ok();
         });
-    return PlannedRegion{
-        BuiltRegion::Parts{.parcel = std::move(parcel), .content_hash = built.content_hash, .numerics = built.numerics},
-        figures};
+    return PlannedRegion{BuiltRegion::Parts{.parcel = std::move(parcel),
+                                            .content_hash = built.content_hash,
+                                            .numerics = built.numerics,
+                                            .slot_keys = built.slot_keys},
+                         figures};
 }
 
 SlotPacking::End RegionPacker::run_slots(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots,
@@ -441,8 +447,10 @@ void BackgroundThread::write_plan_fields_(MemoryPlan& plan, PlanTarget const& ta
 // The node and the plan go into the arena of the parts of the region.  The
 // memory goes to a slot of the region store before the region becomes
 // visible, so each region that a holder can name has an owner.  When a full
-// store has no room after its sweep, the publish discards the region, as a
-// reset discards a stale region, and counts it in regions_dropped_full_.
+// store has no room after its sweep, the publish counts the region in
+// regions_dropped_full_ and gives it back, and the publish stage keeps its
+// memory while the build stage can read it (DroppedRegion of
+// src/BackgroundThread.cpp).
 //
 // The parcel moves out of the parts into a frame for the build of the node
 // and the plan, and back in before the parts move to the store.  The Box of
@@ -455,11 +463,12 @@ void BackgroundThread::write_plan_fields_(MemoryPlan& plan, PlanTarget const& ta
 // the queue finds the key before its region is in the store.
 //
 // Complexity: O(1) for the insert, and the sweep (sweep_regions_).
-void BackgroundThread::publish_region(MakeRegionCtx const& ctx, PublishStage const& stage, PlannedRegion planned,
-                                      StreamPoint reset_point, IterationDetector::ForwardOwner forward) {
+::fixy::Option<PlannedRegion> BackgroundThread::publish_region(MakeRegionCtx const& ctx, PublishStage const& stage,
+                                                               PlannedRegion planned, StreamPoint reset_point,
+                                                               IterationDetector::ForwardOwner forward) {
     if (!has_room_after_sweep_(stage)) [[unlikely]] {
         ++regions_dropped_full_;
-        return;
+        return ::fixy::some(std::move(planned));
     }
 
     // The parts of a build hold their parcel by value, so the frame takes it
@@ -487,47 +496,70 @@ void BackgroundThread::publish_region(MakeRegionCtx const& ctx, PublishStage con
             return node.weaken();
         });
     const DagRef<RegionNode> region = made.at(::fixy::index<0>());
-    BuiltRegion parts{BuiltRegion::Parts{
-        .parcel = std::move(made.at(::fixy::index<1>())), .content_hash = content_hash, .numerics = numerics}};
+    BuiltRegion parts{BuiltRegion::Parts{.parcel = std::move(made.at(::fixy::index<1>())),
+                                         .content_hash = content_hash,
+                                         .numerics = numerics,
+                                         .slot_keys = built.slot_keys}};
 
     // The sweep reads the new region, and the region that its push took out of
     // the queue.  The build captures the queue and no part of this object, so
     // it reaches no map of the store (the gate of insert_with_key).
     ::fixy::Option<RegionKey> pushed_out{};
-    auto build_memory = [&queue = uncompiled_regions_, &stage, &pushed_out, &parts, region, reset_point,
-                         forward](RegionKey own) noexcept {
+    auto build_memory = [&queue = uncompiled_regions_, &stage, &pushed_out, &parts, region](RegionKey own) noexcept {
         QueuePush<RegionKey> pushed = queue.push(stage, region, own);
         pushed_out = pushed.pushed_out;
-        return RegionMemory{
-            .parts = std::move(parts),
-            .queued = std::move(pushed.queued),
-            .published = PublishedRegion{.key = own, .region = region, .reset_point = reset_point, .forward = forward}};
+        return RegionMemory{.parts = std::move(parts),
+                            .queued = std::move(pushed.queued),
+                            .stored = StoredRegion{.key = own, .region = region}};
     };
     // The test of a full store above runs before the build of the node, so
-    // the insert finds a free slot.  A NoFreeSlot discards the region as the
-    // test does, and the parts end here.
+    // the insert finds a free slot.
     region_store_
         .with(stage, [build = std::move(build_memory)](
                          RegionStore& store) mutable noexcept { return store.insert_with_key(std::move(build)); })
         .match(
-            [this, &ctx, &stage, &pushed_out](RegionKey key) noexcept {
+            [this, &ctx, &stage, &pushed_out, reset_point, forward](RegionKey key) noexcept {
                 // The arm writes this owner, so the match reads a copy of
                 // the key: the owner holds sums of the type of the key.
                 ::fixy::Option<RegionKey>{pushed_out}.match(
                     [this, &stage](RegionKey out) noexcept { list_for_sweep_(stage, out); }, [] noexcept {});
                 append_swept_key_(key);
                 last_published_ = ::fixy::some(key);
-
-                // The callback gets a proof of its own, which dies with the
-                // call, and the record in the slot of the store, whose address
-                // it can keep while the store holds the region.
-                region_store_.with(stage, [ready = region_ready_, &ctx, key](RegionStore& store) noexcept {
-                    (*ready)(ctx, PublishStage{},
-                             store.get(key).expect("the insert above put the region in the store")->published);
-                });
-                sweep_regions_(stage, (*region_marks_)(PublishStage{}));
+                give_to_owner_(ctx, stage, key, reset_point, forward);
             },
-            [this](auto /*no_free_slot*/) noexcept { ++regions_dropped_full_; });
+            [](auto /*no_free_slot*/) noexcept {
+                ::fixy::fatal("the publish stage is the one writer of the region store, and it found a free slot");
+            });
+    return ::fixy::none;
+}
+
+void BackgroundThread::publish_again_(MakeRegionCtx const& ctx, PublishStage const& stage, StreamPoint reset_point,
+                                      IterationDetector::ForwardOwner forward) noexcept {
+    // The sweep keeps the base region in the store, so its key names one.
+    RegionKey const key = ::fixy::Option<RegionKey>{base_region_}.expect(
+        "the build stage names the last region that it sent, and the publish stage published or kept it");
+    last_published_ = ::fixy::some(key);
+    list_for_sweep_(stage, key);
+    give_to_owner_(ctx, stage, key, reset_point, forward);
+}
+
+// The callback gets a proof of its own, which dies with the call, and the
+// record in the slot of the store, whose address it can keep while the store
+// holds the region.
+void BackgroundThread::give_to_owner_(MakeRegionCtx const& ctx, PublishStage const& stage, RegionKey key,
+                                      StreamPoint reset_point, IterationDetector::ForwardOwner forward) noexcept {
+    region_store_.with(stage,
+                       [ready = region_ready_, &ctx, key, reset_point, forward](RegionStore const& store) noexcept {
+                           const auto memory = store.get(key).expect("the store holds the region of each publication");
+                           StoredRegion const& stored = memory->stored;
+                           (*ready)(ctx, PublishStage{},
+                                    PublishedRegion{.key = key,
+                                                    .region = stored.region,
+                                                    .stored = ::fixy::erase_brand(::fixy::to(stored)),
+                                                    .reset_point = reset_point,
+                                                    .forward = forward});
+                       });
+    sweep_regions_(stage, (*region_marks_)(PublishStage{}));
 }
 
 // The caller stores the slots in the plan with the frame of the plan, so the

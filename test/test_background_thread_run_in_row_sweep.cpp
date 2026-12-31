@@ -33,7 +33,7 @@ namespace {
 
 using Count = ::fixy::Quantity<::fixy::unit::Element, uint32_t>;
 
-using RecordLink = ::fixy::Option<::fixy::Ref<BackgroundThread::PublishedRegion const>>;
+using RecordLink = ::fixy::Option<::fixy::Ref<BackgroundThread::StoredRegion const>>;
 using Key = BackgroundThread::RegionKey;
 
 // What an owner of a test has: a foreground that writes the cells of the test,
@@ -121,7 +121,8 @@ public:
                   BackgroundThread::PublishedRegion const& published) noexcept {
         newest_ = ConstRegionLink::some(published.region);
         newest_key_ = ::fixy::some(published.key);
-        newest_record_ = ::fixy::some(::fixy::erase_brand(::fixy::to(published)));
+        newest_record_ = ::fixy::some(published.stored);
+        newest_point_ = published.reset_point;
         if (on_publish_ == OnPublish::FillsTheSlot) hand(newest_record_);
     }
 
@@ -211,6 +212,8 @@ public:
     [[nodiscard]] ConstRegionLink newest() const noexcept { return newest_; }
     [[nodiscard]] ::fixy::Option<Key> newest_key() const noexcept { return newest_key_; }
     [[nodiscard]] RecordLink newest_record() const noexcept { return newest_record_; }
+    // The reset point of the last publish.
+    [[nodiscard]] crucible::StreamPoint newest_point() const noexcept { return newest_point_; }
 
 private:
     // The keys of the log, in a list of the capacity of the marks, as an
@@ -229,6 +232,7 @@ private:
     ConstRegionLink newest_{};
     ::fixy::Option<Key> newest_key_{};
     RecordLink newest_record_{};
+    crucible::StreamPoint newest_point_{};
 };
 
 // Builds a region of one op with no tensor and two scalar arguments, so each
@@ -274,8 +278,11 @@ void publish(Handle& handle, BuiltRegion::Parts region,
     crucible::PlannedRegion planned = test_background_thread_run_in_row::plan_parts(std::move(region));
     handle.run_on_publish_stage([&planned, point](BackgroundThread::PublishStageView& owner,
                                                   BackgroundThread::PublishStage const& stage) noexcept {
-        owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(planned), point,
-                             {});
+        // A full store gives the region back, and its memory ends here.
+        static_cast<void>(owner
+                              .publish_region(test_background_thread_run_in_row::make_region_ctx(), stage,
+                                              std::move(planned), point, {})
+                              .is_none());
     });
 }
 
@@ -421,9 +428,6 @@ struct WalkedRegion final {
     ConstRegionLink region{};
     ::fixy::Option<Key> key{};
     RecordLink record{};
-    // The reset point of the record.  Each publish of a run gives another one,
-    // so it tells that the record is the record of this region.
-    crucible::StreamPoint point{};
     crucible::ContentHash hash{};
     uint64_t pushes_before = 0;
     uint64_t left_generation = NOT_LEFT;
@@ -563,7 +567,9 @@ public:
             CRUCIBLE_TEST_ASSERT(kTest, (lookups.at(position) == KeyLookup::value) == walked.is_live);
             if (!walked.is_live) continue;
             for (const auto& record : walked.record)
-                CRUCIBLE_TEST_ASSERT(kTest, record->reset_point == walked.point);
+                CRUCIBLE_TEST_ASSERT(kTest,
+                                     walked.key == ::fixy::some(record->key)
+                                         && ::fixy::same_target(walked.region, ConstRegionLink::some(record->region)));
             CRUCIBLE_TEST_ASSERT(kTest, ConstRegionLink{walked.region}.expect("a live region has a node")->content_hash
                                             == walked.hash);
         }
@@ -643,10 +649,10 @@ void publish_and_compare(Stopped& stopped, crucible::MetaLogConsumerView log, Fo
     const bool is_admitted = oracle.admits(foreground.marks(), counts);
     publish(stopped, std::move(region), point);
     if (is_admitted) {
+        CRUCIBLE_TEST_ASSERT(kTest, foreground.newest_point() == point);
         oracle.add(WalkedRegion{.region = foreground.newest(),
                                 .key = foreground.newest_key(),
                                 .record = foreground.newest_record(),
-                                .point = point,
                                 .hash = hash});
         oracle.walk(foreground.marks(), counts);
     }

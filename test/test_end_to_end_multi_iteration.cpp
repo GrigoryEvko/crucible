@@ -37,7 +37,14 @@ void check_second_region(crucible::test::TraceRig& rig, BackgroundThread const& 
         e.num_inputs = 1;
         e.num_outputs = 1;
 
-        const ::fixy::FixedArray<TensorMeta, 2> metas{make_meta(fake_ptr(2, i - 1)), make_meta(fake_ptr(2, i))};
+        // The storages of this iteration are larger than the ones of the first.  An equal
+        // iteration would get the first region again (crucible/RegionBase.h).
+        const auto make_larger = [](uint32_t op) noexcept {
+            TensorMeta meta = make_meta(fake_ptr(2, op));
+            meta.storage_nbytes += 64;
+            return meta;
+        };
+        const ::fixy::FixedArray<TensorMeta, 2> metas{make_larger(i - 1), make_larger(i)};
 
         auto ms = rig.append_metas(metas.view());
         CRUCIBLE_TEST_ASSERT(kTest, ms.is_valid());

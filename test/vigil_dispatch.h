@@ -75,6 +75,7 @@ void test_switch_to_a_cached_region_makes_it_active();
 // (test_vigil_dispatch_alignment.cpp).
 void test_alignment_continues_inside_the_matched_ops();
 void test_alignment_ends_after_its_bound();
+void test_equal_iterations_after_an_alignment_with_no_match_replay();
 void test_alignment_bound_returns_to_replay();
 
 // The entry and the exit of a forward (test_vigil_dispatch_exits.cpp).

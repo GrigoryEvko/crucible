@@ -317,6 +317,14 @@ struct RunningPacking {
     IterationDetector::ForwardOwner forward{};
 };
 
+// The last region that came to the publish stage and that the stage did not publish, because a
+// reset made it stale or the store was full.  The build stage can still compare iterations with
+// it, so its memory stays here until a later region comes (crucible/RegionBase.h).  An iteration
+// that is equal to it goes on from the step that the region reached: the parts of its build, a
+// packing that is not finished, or its offsets.  The stage has a packing in hand or a dropped
+// region, and never both, so it has the memory of one region at most.
+using DroppedRegion = ::fixy::OneOf<BuiltRegion::Parts, PlanPacking, PlannedRegion>;
+
 // What each stage has in hand of the contents of its channels: the message that it received,
 // and the message that it made and did not push.  A stage keeps such a message only in its
 // class, so the slots of the class bound the messages outside of the channels (count_slots_of
@@ -1091,7 +1099,8 @@ void BackgroundThread::list_for_sweep_(PublishStage const& stage, RegionKey key)
 // regions of the keys of swept_keys_ only.  The list holds the key of each
 // region that a sweep can change:
 //   - each region that a sweep did not mark left: the last published region,
-//     the handed region, and a region that the owner kept (keep_region)
+//     the base of the build stage, the handed region, and a region that the
+//     owner kept (keep_region)
 //   - each region that left the uncompiled queue.
 // Each other region is out of the view of the foreground and has its mark, and
 // the queue holds it.  No sweep changes it before it leaves the queue, and the
@@ -1142,16 +1151,17 @@ void BackgroundThread::sweep_regions_(PublishStage const& stage, RegionMarks con
 }
 
 bool BackgroundThread::sweep_key_(PublishStage const& stage, RegionMarks const& marks, RegionKey key) noexcept {
-    // The body names the two parts of the thread that it reads, each as const,
-    // and not the thread.  The thread holds the store, so a body that reaches
-    // it could open the store a second time (the door of
-    // fixy/handle/ProofCell.h).
-    return region_store_.with(stage, [&last_published = std::as_const(last_published_),
+    // The base region, for the time of this call.  The body names the two other
+    // parts of the thread that it reads, each as const, and not the thread.  The
+    // thread holds the store, so a body that reaches it could open the store a
+    // second time (the door of fixy/handle/ProofCell.h).
+    const ::fixy::Option<RegionKey> base = base_region_;
+    return region_store_.with(stage, [&last_published = std::as_const(last_published_), &base,
                                       &uncompiled = std::as_const(uncompiled_regions_), &stage, &marks,
                                       key](RegionStore& store) noexcept {
         auto memory = store.get(key).expect("each listed key names a region of the store");
         const bool is_queued = uncompiled.holds(stage, memory->queued);
-        switch (find_sweep_step_(stage, marks, key, *memory, last_published, uncompiled)) {
+        switch (find_sweep_step_(stage, marks, key, *memory, last_published, base, uncompiled)) {
             case SweepStep::Keep:
                 memory->left_generation = RegionMemory::NOT_LEFT;
                 return true;
@@ -1184,10 +1194,12 @@ bool BackgroundThread::sweep_key_(PublishStage const& stage, RegionMarks const& 
 BackgroundThread::SweepStep
 BackgroundThread::find_sweep_step_(PublishStage const& stage, RegionMarks const& marks, RegionKey key,
                                    RegionMemory const& memory, ::fixy::Option<RegionKey> const& last_published,
+                                   ::fixy::Option<RegionKey> const& base,
                                    UncompiledRegionQueue<PublishStage, RegionKey> const& uncompiled) noexcept {
     using Foreground = RegionMarks::Foreground;
     const auto is_key = [key](RegionKey other) noexcept { return other == key; };
-    if (last_published.is_some_and(is_key) || marks.handed.is_some_and(is_key)) return SweepStep::Keep;
+    const bool is_kept_here = last_published.is_some_and(is_key) || base.is_some_and(is_key);
+    if (is_kept_here || marks.handed.is_some_and(is_key)) return SweepStep::Keep;
     if (marks.foreground == Foreground::Writing) return SweepStep::Wait;
     const bool has_read_foreground = marks.foreground == Foreground::Read;
     if (has_read_foreground && memory.left_generation == RegionMemory::NOT_LEFT) return SweepStep::MarkLeft;
@@ -1207,7 +1219,7 @@ ConstRegionLink BackgroundThread::PublishStageView::keep_region(PublishStage con
         return store.get(key).match(
             [](auto memory) noexcept {
                 memory->left_generation = RegionMemory::NOT_LEFT;
-                return ConstRegionLink::some(memory->published.region);
+                return ConstRegionLink::some(memory->stored.region);
             },
             []() noexcept -> ConstRegionLink { return ::fixy::none; });
     });
@@ -1601,6 +1613,23 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
                 detect_park.notify();
             };
 
+        // An iteration that is equal to the last region of this stage gets no build and no
+        // memory (crucible/RegionBase.h).  Its message holds no region, so it waits for no
+        // room.  The publish stage looks at the reset point of each message, so a compare of a
+        // stale work costs its time only.
+        const MetaLogConsumerView meta_log = owner.meta_log_->owner_view();
+        if (equals_base_(build, meta_log, alloc, *hand.work)) {
+            hand.made = ::fixy::some(
+                ::fixy::mint_box<BgGraphPublish>(alloc, BgGraphPublish{.payload = RepeatedRegion{},
+                                                                       .reset_point = hand.work->reset_point,
+                                                                       .forward = hand.work->forward}));
+            hand.work = ::fixy::with_mut(std::move(hand.work), [](BgBuildWork& cut) noexcept { cut.ops.clear(); });
+            give_rows_back(owner.rows_in_flight_);
+            (void)owner.works_repeated_.bump();
+            detail::bg_pipeline::push_some(ctx, sink, hand.made.take(), can_spin);
+            return StageStep::Next;
+        }
+
         // The regions in front of the publish stage must leave room for the one of this
         // work (RegionRowLimit).  The span of the records leaves out those of the newest op,
         // which are at most kMaxOpRecords.  The wait comes before the look at the reset, so
@@ -1652,7 +1681,6 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         bool is_refused = false;
         BuildRefusal refused = BuildRefusal::MetaLogOverflow;
         TraceBuildState& build_state = build.trace;
-        const MetaLogConsumerView meta_log = owner.meta_log_->owner_view();
         build.scratch.arena.with_epoch<TraceGraphPlan>(
             [&build_state, meta_log, alloc, &columns = std::as_const(gathered.columns),
              &work = std::as_const(hand.work), &publish = hand.made, &is_refused, &refused,
@@ -1682,6 +1710,11 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         } else {
             (void)owner.works_built_.bump();
             owner.region_rows_.take(stage, region_rows);
+            // The message tells the publish stage that this stage left the base before, so the
+            // stage takes its new base before the push.
+            build.base = hand.made.match(
+                [](::fixy::Box<BgGraphPublish> const& message) noexcept { return base_of_message_(*message); },
+                [] noexcept { return RegionBase{}; });
         }
         detail::bg_pipeline::push_some(ctx, sink, hand.made.take(), can_spin);
         return StageStep::Next;
@@ -1691,6 +1724,9 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
     // notify is one load.
     while (build_next(in, out) == StageStep::Next)
         publish_park.notify();
+    // The publish stage can let the memory of the base go after the close, so the stage leaves
+    // the base here, and its next run starts with none (crucible/RegionBase.h).
+    build.base = RegionBase{};
     std::move(out).close(ctx);
     publish_park.notify();
     std::move(in).close(ctx);
@@ -1711,28 +1747,40 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     // The packing in hand: one while the step of the loop is Pack, and else none.  The
     // markers that come in that time stand behind its region, so their ops wait for the
     // publish (crucible/CommitMarkers.h).
+    using detail::bg_pipeline::DroppedRegion;
     using detail::bg_pipeline::RunningPacking;
     ::fixy::Option<RunningPacking> running{};
+    ::fixy::Option<DroppedRegion> dropped{};
     detail::WaitingOps waiting{};
-    // Keeps a packing that is not finished, or publishes the region.
-    const auto keep_or_publish = [&owner, &ctx, &running](RegionPacker::Step packed, StreamPoint reset_point,
+    // Publishes the region, or keeps it when the store is full.
+    const auto publish_or_drop = [&owner, &ctx, &dropped](PlannedRegion planned, StreamPoint reset_point,
                                                           IterationDetector::ForwardOwner forward) noexcept {
+        owner.publish_region(ctx, PublishStage{}, std::move(planned), reset_point, forward)
+            .match([&dropped](PlannedRegion kept) noexcept { dropped.fill(DroppedRegion{std::move(kept)}); },
+                   [&owner]() noexcept { owner.base_region_ = owner.last_published_; });
+        return StageStep::Next;
+    };
+    // Keeps a packing that is not finished, or publishes the region.
+    const auto keep_or_publish = [&running, &publish_or_drop](RegionPacker::Step packed, StreamPoint reset_point,
+                                                              IterationDetector::ForwardOwner forward) noexcept {
         return std::move(packed).match(
             [&running, reset_point, forward](PlanPacking packing) noexcept {
                 running.fill(
                     RunningPacking{.packing = std::move(packing), .reset_point = reset_point, .forward = forward});
                 return StageStep::Pack;
             },
-            [&owner, &ctx, reset_point, forward](PlannedRegion planned) noexcept {
-                owner.publish_region(ctx, PublishStage{}, std::move(planned), reset_point, forward);
-                return StageStep::Next;
+            [&publish_or_drop, reset_point, forward](PlannedRegion planned) noexcept {
+                return publish_or_drop(std::move(planned), reset_point, forward);
             });
     };
     // Takes one step of the packing in hand, and it is true while the packing goes on.  A
-    // reset makes its region stale, and the memory of the region then ends here.
-    const auto pack_on = [&owner, &ctx, &running, &keep_or_publish]() noexcept {
+    // reset makes its region stale, and the packing then stops where it is.
+    const auto pack_on = [&owner, &ctx, &running, &dropped, &keep_or_publish]() noexcept {
         RunningPacking in_hand = running.take().expect("the step Pack comes with a packing in hand");
-        if (in_hand.reset_point != owner.requested_reset()) return false;
+        if (in_hand.reset_point != owner.requested_reset()) {
+            dropped.fill(DroppedRegion{std::move(in_hand.packing)});
+            return false;
+        }
         const ::foundation::effects::cap::Nondet nondet =
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
         return keep_or_publish(
@@ -1771,7 +1819,57 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         owner.provision_meta_log(PublishStage{});
     };
 
-    const auto publish_message = [&owner, &idle, &ctx, &keep_or_publish,
+    // Packs and publishes the parts of a build, or keeps them.
+    //
+    // The producer requested a reset at a point after the ops of this region, so the region
+    // describes the shape that failed to replay.  Publishing it would hand that shape back to
+    // a foreground that has already fallen back to recording.
+    //
+    // The stale check sits here rather than at the build stage, so it also catches a reset
+    // requested while the build stage was mid-graph.  A request can come between this check
+    // and the publication, so the foreground does the same check when it takes a region.
+    const auto pack_parts = [&owner, &ctx, &dropped,
+                             &keep_or_publish](BuiltRegion::Parts parts, StreamPoint reset_point,
+                                               IterationDetector::ForwardOwner forward) noexcept {
+        const bool is_stale = reset_point != owner.requested_reset();
+        // A region with no room in the store gets no packing.
+        const bool has_no_room = !is_stale && !owner.has_room_after_sweep_(PublishStage{});
+        if (has_no_room) [[unlikely]]
+            ++owner.regions_dropped_full_;
+        if (is_stale || has_no_room) {
+            dropped.fill(DroppedRegion{std::move(parts)});
+            return StageStep::Next;
+        }
+        return keep_or_publish(RegionPacker::start(ctx.cap().alloc, std::move(parts)), reset_point, forward);
+    };
+
+    // Publishes the last region again for an iteration that is equal to it.  A region that the
+    // stage did not publish goes on from the step that it reached.
+    const auto publish_repeated = [&owner, &ctx, &running, &dropped, &pack_parts, &publish_or_drop](
+                                      StreamPoint reset_point, IterationDetector::ForwardOwner forward) noexcept {
+        if (reset_point != owner.requested_reset()) return StageStep::Next;
+        return dropped.take().match(
+            [&running, &pack_parts, &publish_or_drop, reset_point, forward](DroppedRegion region) noexcept {
+                return std::move(region).match(
+                    [&pack_parts, reset_point, forward](BuiltRegion::Parts parts) noexcept {
+                        return pack_parts(std::move(parts), reset_point, forward);
+                    },
+                    [&running, reset_point, forward](PlanPacking packing) noexcept {
+                        running.fill(RunningPacking{
+                            .packing = std::move(packing), .reset_point = reset_point, .forward = forward});
+                        return StageStep::Pack;
+                    },
+                    [&publish_or_drop, reset_point, forward](PlannedRegion planned) noexcept {
+                        return publish_or_drop(std::move(planned), reset_point, forward);
+                    });
+            },
+            [&owner, &ctx, reset_point, forward]() noexcept {
+                owner.publish_again_(ctx, PublishStage{}, reset_point, forward);
+                return StageStep::Next;
+            });
+    };
+
+    const auto publish_message = [&owner, &idle, &dropped, &pack_parts, &publish_repeated,
                                   &count_ops](::fixy::Box<BgGraphPublish> item) noexcept {
         idle.reset();
 
@@ -1784,34 +1882,22 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
 
         return std::move(message.payload)
             .match(
-                [&owner, &ctx, &keep_or_publish, reset_point, forward, rows](BuiltRegion::Parts parts) noexcept {
+                [&owner, &dropped, &pack_parts, reset_point, forward, rows](BuiltRegion::Parts parts) noexcept {
                     // The region is out of the channel, so its rows go back on each way
                     // out of this body (RegionRowLimit).  The build stage can wait for them.
                     owner.region_rows_.give_back(PublishStage{}, rows);
                     owner.build_park_.notify();
-                    // The producer requested a reset at a point after the ops of
-                    // this region, so the region describes the shape that failed
-                    // to replay.  Publishing it would hand that shape back to a
-                    // foreground that has already fallen back to recording.
-                    //
-                    // The stale check sits here rather than at the build stage, so
-                    // it also catches a reset requested while the build stage was
-                    // mid-graph.  A request can come between this check and the
-                    // publication, so the foreground does the same check when it
-                    // takes a region.  The region memory frees when its parts end
-                    // here.
-                    if (reset_point != owner.requested_reset()) return StageStep::Next;
-                    // A region with no room in the store gets no packing.
-                    if (!owner.has_room_after_sweep_(PublishStage{})) [[unlikely]] {
-                        ++owner.regions_dropped_full_;
-                        return StageStep::Next;
-                    }
-                    return keep_or_publish(RegionPacker::start(ctx.cap().alloc, std::move(parts)), reset_point,
-                                           forward);
+                    // The build stage left the region before this one, so its memory can go.
+                    dropped = ::fixy::none;
+                    owner.base_region_ = ::fixy::none;
+                    return pack_parts(std::move(parts), reset_point, forward);
                 },
                 [&count_ops](BgGraphCommit commit) noexcept {
                     count_ops(commit.commit_count);
                     return StageStep::Next;
+                },
+                [&publish_repeated, reset_point, forward](RepeatedRegion) noexcept {
+                    return publish_repeated(reset_point, forward);
                 });
     };
     const auto park = [](::fixy::concurrent::RingEmpty) noexcept { return StageStep::Park; };
@@ -1889,6 +1975,8 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
             }
         }
     }
+    // The build stage left its base before it closed the input.
+    owner.base_region_ = ::fixy::none;
     // The sink takes each value at its first push.
     const bool is_taken = out.try_push(BgPipelineDone{});
     CRUCIBLE_FATAL_INVARIANT(is_taken);

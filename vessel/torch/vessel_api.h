@@ -854,6 +854,8 @@ typedef struct {
 // Export the active compiled region as .crtrace binary, in one call.
 // Flushes the ring first, then serializes the RegionNode's TraceEntry
 // data to disk.  Format: 16B header + 88B/op + 176B/meta + schema table.
+// Some equal iterations in a row have one region (crucible/RegionBase.h), and the file
+// then shows the first one of them, with its data scalars and its tensor versions.
 // The file goes to a temporary file in the directory of path, and a rename
 // puts it at path, so a reader of path sees the whole old file or the whole
 // new file.  A stop of the process in the export can leave the temporary file

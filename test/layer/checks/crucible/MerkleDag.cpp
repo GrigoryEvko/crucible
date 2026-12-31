@@ -2,12 +2,15 @@
 
 #include <crucible/MerkleDag.h>
 
+#include <crucible/TensorFields.h>
 #include <fixy/concurrent/ErasedJob.h>
 #include <foundation/Closure.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/FieldPairs.h>
 #include <foundation/reflect/EnumPins.h>
 
+#include <meta>
 #include <type_traits>
 #include <utility>
 
@@ -201,6 +204,17 @@ consteval bool can_half_walk() {
 static_assert(can_half_walk<TraceNode const>() && can_half_walk<RegionNode const>());
 static_assert(can_half_walk<BranchNode const>() && can_half_walk<LoopNode const>());
 static_assert(!can_half_walk<TraceNode>() && !can_half_walk<RegionNode>());
+
+// The compare of two iterations leaves out only what the content hash leaves out
+// (crucible/RegionBase.h).  Two equal iterations have one region, so they must have one name.
+// A field that a person adds to a list of the compare, and that the hash reads, stops the build.
+template <class HashRule, std::meta::info... Fields>
+[[nodiscard]] consteval bool does_hash_leave_out(::foundation::core::LeftOut<Fields...> /*compare*/) {
+    return (::foundation::core::keeps_field_out<HashRule>(Fields) && ...);
+}
+static_assert(does_hash_leave_out<TensorHashRule>(ChangesEachIteration{}));
+static_assert(does_hash_leave_out<TraceEntry::HashRule>(TraceEntry::IterationRule::left_out{}));
+static_assert(!does_hash_leave_out<TensorHashRule>(::foundation::core::LeftOut<^^TensorMeta::dtype>{}));
 
 // The guard hash, the merkle hash of a loop and the header of a serialized
 // node fold the values of these enums.  A value pin holds each value and lets

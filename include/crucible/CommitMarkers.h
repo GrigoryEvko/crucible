@@ -79,9 +79,10 @@ private:
 inline constexpr uint32_t kMarkersOfTurn = 64;
 
 // Takes the markers that the input holds, up to the first region, the end of the stream or an empty
-// channel.  It adds the ops of each marker to the waiting ones.  A region and the end go into the
-// stash.  With a stash that holds one already, the call takes nothing.  The Box of the message is a
-// parameter, so a test can send regions with no graph.  Complexity: O(kMarkersOfTurn).
+// channel.  It adds the ops of each marker to the waiting ones.  A region, an iteration that is equal
+// to the region in hand, and the end go into the stash.  With a stash that holds one already, the call
+// takes nothing.  The Box of the message is a parameter, so a test can send regions with no graph.
+// Complexity: O(kMarkersOfTurn).
 template <class Ctx, class Input, class Item>
 void take_markers(Ctx const& ctx, Input& input, WaitingOps& waiting,
                   ::fixy::Option<::fixy::concurrent::Received<Item>>& stashed) noexcept {
@@ -91,7 +92,8 @@ void take_markers(Ctx const& ctx, Input& input, WaitingOps& waiting,
             [&waiting, &stashed](Item item) noexcept {
                 ::fixy::Option<BgGraphCommit> const came =
                     item->payload.match([](auto const& /*region*/) noexcept { return ::fixy::Option<BgGraphCommit>{}; },
-                                        [](BgGraphCommit const& marker) noexcept { return ::fixy::some(marker); });
+                                        [](BgGraphCommit const& marker) noexcept { return ::fixy::some(marker); },
+                                        [](RepeatedRegion) noexcept { return ::fixy::Option<BgGraphCommit>{}; });
                 for (BgGraphCommit const& marker : came)
                     waiting.add(marker);
                 if (came.is_none()) stashed.fill(Received{std::move(item)});

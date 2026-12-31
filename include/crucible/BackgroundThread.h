@@ -20,6 +20,7 @@
 #include <crucible/MarkQueue.h>
 #include <crucible/MetaLog.h>
 #include <crucible/MerkleDag.h>
+#include <crucible/RegionBase.h>
 #include <crucible/RowsInFlight.h>
 #include <crucible/TraceGraph.h>
 #include <crucible/TraceRing.h>
@@ -88,13 +89,20 @@ using ::fixy::concurrent::operator""_us;
 //                     region.  A queue of zero regions keeps none and only
 //                     counts
 //
-// With the default limits, the holders of the regions name at most 64 + 16 +
-// 12 + 2 regions: the uncompiled queue, the transaction log of a Vigil, the
-// leases of its foreground, and the last published region with the handed
-// region.  The store of 128 regions keeps a margin above that count.
+// With the default limits, the holders of the regions name at most 4 + 4 +
+// 12 + 3 regions: the uncompiled queue, the transaction log of a Vigil, the
+// leases of its foreground, and then the last published region, the base of
+// the build stage and the handed region.  The store of 128 regions keeps a
+// margin above that count.
 struct PipelineLimits {
     static constexpr uint32_t DEFAULT_REGION_STORE = 128;
-    static constexpr uint32_t DEFAULT_UNCOMPILED_QUEUE = 64;
+    // Each region of the queue keeps its whole arena, about 1,000 bytes for a usual op.  While
+    // the queue fills, each build writes into pages that the process never had, and their
+    // faults take more than half of the time of the build.  After that, a build gets the pages
+    // of the region that left.  With a queue of 64 regions, a program with a new iteration of
+    // 60,000 ops each 60 ms outran the build stage before the queue was full.  With 4, a build
+    // took 23 ms in place of 62, and the program lost no op.
+    static constexpr uint32_t DEFAULT_UNCOMPILED_QUEUE = 4;
 
     ::fixy::Quantity<::fixy::unit::Byte, size_t> scratch_retained{
         ::fixy::EpochArena<TraceScratch::Arena>::default_retained_bytes_limit};
@@ -386,6 +394,35 @@ public:
         return size() == 0 ? 0 : record_start(size() - 1).raw() - record_start(0).raw();
     }
 
+    // A copy of the facts of one held op.
+    struct HeldOp {
+        TraceRing::Entry entry{};
+        // The position of its first record, or none for an op with no tensor.
+        MetaIndex meta_start = MetaIndex::none();
+        ScopeHash scope_hash{};
+        CallsiteHash callsite_hash{};
+        OpDepth depth{};
+        bool has_tail = false;
+    };
+
+    // The op at index, counted from the oldest held op.  The index is below size().  The
+    // columns of gather() hold the same facts, and this read needs no copy of them.  O(1).
+    [[nodiscard]] HeldOp read_op(uint64_t index) const noexcept {
+        const uint64_t position = ops_.first() + index;
+        return HeldOp{.entry = ops_.read<ENTRY>(position),
+                      .meta_start = ops_.read<RECORDS>(position).meta_start(),
+                      .scope_hash = ops_.read<SCOPE_HASH>(position),
+                      .callsite_hash = ops_.read<CALLSITE_HASH>(position),
+                      .depth = ops_.read<DEPTH>(position),
+                      .has_tail = ops_.read<TAIL>(position).has_tail()};
+    }
+
+    // The tail of the op at index, which has one (HeldOp::has_tail).  O(the scalars of the
+    // tail).
+    [[nodiscard]] ScalarTail read_tail_of(uint64_t index) const noexcept {
+        return read_tail_(tail_position_(ops_.first() + index));
+    }
+
     // The counts of the held tails, of their scalars and of the chunks of the
     // three queues, for the tests.
     [[nodiscard]] uint64_t tail_count() const noexcept { return tails_.size(); }
@@ -563,9 +600,17 @@ public:
         Parcel parcel;
         ContentHash content_hash{};
         FoldableNumericsHash numerics = kDefaultNumerics;
+        // The packing takes the parcel out and builds the parts again, so it states this fact too.
+        SlotKeys slot_keys;
+        ::fixy::FixedArray<uint8_t, 7> pad{};
 
         // The ops of the parcel, as the region of the parts gives them.
         [[nodiscard]] ::fixy::View<TraceEntry const> ops() const noexcept { return parcel.template view<kOps>(); }
+
+        // The base of a compare with a later iteration.  The arena of the parcel is on the
+        // heap, so the runs of the base stay where they are when the parts move.
+        // The body is in src/BackgroundThreadEqualIteration.cpp.
+        [[nodiscard]] RegionBase base() const noexcept;
     };
 
     // The bytes of the first block of the arena of each region past the bytes of its runs: at most the
@@ -762,7 +807,7 @@ enum class SweepListing : uint8_t {
 // ends with the arena.  The parts are one BuiltRegion, so no code assigns one
 // buffer of them.
 //
-// Record is the record of the region, BackgroundThread::PublishedRegion, which
+// Record is the record of the region, BackgroundThread::StoredRegion, which
 // holds the key of the slot.  The key names the member tag of the store, which
 // nests in BackgroundThread, so the memory takes the record as a parameter and
 // stands outside that class (the classes above BackgroundThread).
@@ -775,9 +820,9 @@ struct RegionMemoryOf {
     BuiltRegion parts{};
     // The push of the region, which holds the link of its RegionNode.
     QueuedRegion queued{};
-    // The record that the region callback gets, and that the owner can
-    // publish to its foreground.
-    Record published;
+    // The record of the region, which each publication names and which the owner can
+    // give to its foreground.
+    Record stored;
     // The foreground generation at the first sweep that found the region
     // neither the last published region nor the handed region, or NOT_LEFT.
     uint64_t left_generation = NOT_LEFT;
@@ -793,11 +838,10 @@ struct RegionMemoryOf {
 // grows for the whole life of the process.  Bounding it keeps the hand-off
 // point while making the retention constant.
 //
-// A backend that keeps pace with the publish stage never has more than one
-// graph-publish channel's worth of regions outstanding, so the default bound
-// is that channel's depth (PipelineLimits).  A backend further behind than
-// that is not catching up, and the regions it missed describe shapes the model
-// has already moved past.
+// The default bound is a few regions (PipelineLimits), because each one keeps its whole
+// memory.  A backend further behind than that is not catching up, and the regions it
+// missed describe shapes the model has already moved past.  An iteration that is equal to
+// the one before it adds no entry.
 //
 // The publish stage is the sole writer, and push takes its proof, the Stage.
 // Each thread can read total(), size() and capacity().  at() and holds() read
@@ -961,7 +1005,7 @@ struct BgBuildWork {
     IterationDetector::ForwardOwner forward{};
     // A commit marker goes on in the block of its work, so a work has the size of
     // a message to the publish stage.
-    ::fixy::FixedArray<uint8_t, 20> pad{};
+    ::fixy::FixedArray<uint8_t, 28> pad{};
 };
 
 // Lifetime: a Box owns each message.  The producing stage owns the Box until
@@ -971,9 +1015,12 @@ struct BgBuildWork {
 // marker keeps one block from the detect stage to the publish stage: the build
 // stage ends the marker that it received and builds the next one in its storage.
 //
-// Two shapes flow through the channel, and kind names each one:
-//   Region   region holds a value: an iteration region to publish.
-//   Commit   region is empty: a marker that carries the entry count.
+// Three shapes flow through the channel (BgGraphPublish::payload):
+//   BuiltRegion::Parts   the region of an iteration, to pack and to publish
+//   BgGraphCommit        a marker that carries the count of some ops
+//   RepeatedRegion       an iteration that is equal to the last region in front of it in the
+//                        channel (crucible/RegionBase.h).  The publish stage publishes that
+//                        region again, with the reset point and the forward of the message
 //
 // The marker has to travel through the publish stage so that total_processed
 // advances only after every region ahead of it has been published.  Bumping
@@ -1007,6 +1054,9 @@ struct BgGraphCommit {
     uint32_t commit_count = 0;
 };
 
+// The payload of an iteration that is equal to the last region of the build stage.
+struct RepeatedRegion final {};
+
 // A message to the publish stage: the parts of a region, or a commit marker.
 // A message of a region holds the parts of its build, which hold their parcel.
 struct BgGraphPublish {
@@ -1017,7 +1067,7 @@ struct BgGraphPublish {
         return BuiltRegion::most_arena_bytes(rows, messages);
     }
 
-    ::fixy::OneOf<BuiltRegion::Parts, BgGraphCommit> payload;
+    ::fixy::OneOf<BuiltRegion::Parts, BgGraphCommit, RepeatedRegion> payload;
     // Carried through from the BgBuildWork this came from, so a reset that
     // lands while the build stage is mid-graph is still caught here, one stage
     // later.
@@ -1177,18 +1227,30 @@ struct[[= ::foundation::transfer::synchronized{}]] BackgroundThread {
     // holds.
     using RegionWord = RegionKey::word_type;
 
-    // A region that the publish stage gives to its owner: its key in the
-    // store, its node, and the point of the last reset that the detect stage
-    // applied before the first op of the region.  Only a publish builds one,
-    // so the record names a region.  The region store holds the record with
-    // its region, so the address of the record lives as long as the region.
-    // No code writes a published region, so the record names a const region,
-    // and a reader of the record on another thread reads it only.
+    // A region of the store: its key and its node.  Only a publish builds one, so the
+    // record names a region.  The region store holds the record with its region, so the
+    // address of the record lives as long as the region.  No code writes the record or its
+    // region after that, so the record names a const region, and a reader on another thread
+    // reads the two at any time.
+    struct StoredRegion {
+        RegionKey key;
+        DagRef<RegionNode const> region;
+    };
+
+    // One publication, which the region callback gets for the time of its call.  A region has
+    // one publication for each iteration that it stands for: the one of its build, and one
+    // for each later iteration that is equal to it (publish_again_).  The reset point and the
+    // forward belong to the iteration and not to the region, so a reader that needs them
+    // after the call copies them.
     struct PublishedRegion {
         RegionKey key;
         DagRef<RegionNode const> region;
+        // The record of the region in the store.
+        ::fixy::Ref<StoredRegion const> stored;
+        // The point of the last reset that the detect stage applied before the first op of
+        // the iteration.
         StreamPoint reset_point{};
-        // The model whose forward the region is (BgBuildWork::forward).
+        // The model whose forward the iteration is (BgBuildWork::forward).
         IterationDetector::ForwardOwner forward{};
     };
 
@@ -1339,7 +1401,8 @@ public:
     // runs it.  A callee that acts under a background context narrows that
     // one, and never builds its own.  It also receives the publish-stage
     // proof, which is what lets it write state that the publish stage owns.
-    // The record of the region lives in the region store.
+    // The publication lives for the time of the call, and its record of the region
+    // lives in the region store.
     using RegionReadyCall =
         ::fixy::CallRef<void(MakeRegionCtx const&, PublishStage const&, PublishedRegion const&) noexcept>;
 
@@ -1843,6 +1906,10 @@ public:
     // diagnostics.
     [[nodiscard]] uint64_t works_built() const noexcept { return works_built_.get(); }
 
+    // The works that got no build, because their iteration is equal to the last built region
+    // (crucible/RegionBase.h).
+    [[nodiscard]] uint64_t works_repeated() const noexcept { return works_repeated_.get(); }
+
     // A part of the pipeline that holds messages.
     enum class MessagePart : uint8_t {
         // The ops from the record path to the drain stage.
@@ -1877,8 +1944,9 @@ public:
     [[nodiscard]] static ::fixy::FixedArray<PartRow, 6> list_bounded_parts() noexcept;
 
 private:
-    // The build stage is the one writer.
+    // The build stage is the one writer of the two.
     ::fixy::AtomicMonotonic<uint64_t> works_built_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+    ::fixy::AtomicMonotonic<uint64_t> works_repeated_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
 
     // The retained limit of the scratch arena of the build stage.  Only the
     // constructor writes it, so each thread reads it.
@@ -1886,7 +1954,7 @@ private:
 
 public:
     // The memory of one published region (RegionMemoryOf).
-    using RegionMemory = RegionMemoryOf<PublishedRegion>;
+    using RegionMemory = RegionMemoryOf<StoredRegion>;
 
 private:
     // The memory of each live region, in a SlotMap of PipelineLimits::region_store
@@ -1907,6 +1975,10 @@ private:
     ::fixy::handle::ProofCell<RegionStore, PublishStage> region_store_;
     // The key of the last published region, or none before the first publish.
     ::fixy::Option<RegionKey> last_published_{};
+    // The key of the region that the build stage can compare an iteration with
+    // (crucible/RegionBase.h), or none.  The sweep keeps that region.  It is the last
+    // published region, unless a job of the owner published another one.
+    ::fixy::Option<RegionKey> base_region_{};
     uint64_t regions_dropped_full_ = 0;
 
     // The keys of the regions that the next sweep reads (the keys of a sweep,
@@ -1920,7 +1992,7 @@ private:
 
     // What a sweep does with one region (find_sweep_step_).
     enum class SweepStep : uint8_t {
-        Keep,  // the last published region or the handed region
+        Keep,  // the last published region, the base of the build stage or the handed region
         Wait,  // a holder names the region, or the region waits for a write of the foreground
         MarkLeft,  // the first sweep that found the region out of the view of the foreground
         Settle,  // the queue holds the region, so nothing changes before it leaves the queue
@@ -1949,7 +2021,7 @@ private:
     // are at most 2 * RegionMarks::CAP.
     [[nodiscard]] static SweepStep
     find_sweep_step_(PublishStage const& stage, RegionMarks const& marks, RegionKey key, RegionMemory const& memory,
-                     ::fixy::Option<RegionKey> const& last_published,
+                     ::fixy::Option<RegionKey> const& last_published, ::fixy::Option<RegionKey> const& base,
                      UncompiledRegionQueue<PublishStage, RegionKey> const& uncompiled) noexcept;
 
     // Lists the key of a region for the next sweep, unless the list holds it.
@@ -2720,12 +2792,27 @@ public:
     // store.  The context of the publish stage allocates the node and the plan,
     // and is handed to the region callback, which runs on the same thread.
     // After the callback, the sweep releases each region that no holder names.
-    // The record of the region carries reset_point and forward, the point and
-    // the model of its work.
-    void publish_region(MakeRegionCtx const& ctx, PublishStage const& stage, PlannedRegion planned,
-                        StreamPoint reset_point, IterationDetector::ForwardOwner forward) CRUCIBLE_NO_THREAD_SAFETY;
+    // The publication carries reset_point and forward, the point and the model of
+    // its work.  A full store takes no region, and the call then gives the region
+    // back, with its offsets.
+    [[nodiscard]] ::fixy::Option<PlannedRegion> publish_region(MakeRegionCtx const& ctx, PublishStage const& stage,
+                                                               PlannedRegion planned, StreamPoint reset_point,
+                                                               IterationDetector::ForwardOwner forward)
+        CRUCIBLE_NO_THREAD_SAFETY;
 
 private:
+    // Publishes the base region one time more, for an iteration that is equal to it
+    // (crucible/RegionBase.h).  The region keeps its slot, its key and its
+    // place in the queue, so the store and the queue do not grow.  Complexity: the
+    // callback and the sweep.
+    void publish_again_(MakeRegionCtx const& ctx, PublishStage const& stage, StreamPoint reset_point,
+                        IterationDetector::ForwardOwner forward) noexcept CRUCIBLE_NO_THREAD_SAFETY;
+
+    // Gives the region of a key to the owner of the pipeline, and sweeps the store
+    // after that.
+    void give_to_owner_(MakeRegionCtx const& ctx, PublishStage const& stage, RegionKey key, StreamPoint reset_point,
+                        IterationDetector::ForwardOwner forward) noexcept CRUCIBLE_NO_THREAD_SAFETY;
+
     // Makes room in a full store with one sweep and fresh marks.  False when the
     // sweep frees no slot, and the caller then discards its region.
     // Complexity: O(1) with a free slot, and else the sweep (sweep_regions_).
@@ -2877,7 +2964,7 @@ public:
                 const auto memory = store.get(key);
                 return memory.match(
                     [&body](auto const& found) noexcept {
-                        return answer_region_read(*found->published.region, static_cast<Body&&>(body));
+                        return answer_region_read(*found->stored.region, static_cast<Body&&>(body));
                     },
                     []() noexcept { return RegionReadAnswer<Body>{}; });
             });
@@ -2927,10 +3014,12 @@ public:
         [[nodiscard]] ::fixy::Quantity<::fixy::unit::Byte, size_t>
         region_bytes(PublishStage const& stage) const noexcept;
 
-        void publish_region(MakeRegionCtx const& ctx, PublishStage const& stage, PlannedRegion planned,
-                            StreamPoint reset_point, IterationDetector::ForwardOwner forward)
+        // Publishes the region, or gives it back when the store is full.
+        [[nodiscard]] ::fixy::Option<PlannedRegion> publish_region(MakeRegionCtx const& ctx, PublishStage const& stage,
+                                                                   PlannedRegion planned, StreamPoint reset_point,
+                                                                   IterationDetector::ForwardOwner forward)
             CRUCIBLE_NO_THREAD_SAFETY {
-            owner_.publish_region(ctx, stage, std::move(planned), reset_point, forward);
+            return owner_.publish_region(ctx, stage, std::move(planned), reset_point, forward);
         }
 
         void release_meta_log(PublishStage const& stage, MetaIndex meta_floor) CRUCIBLE_NO_THREAD_SAFETY {
@@ -3089,7 +3178,30 @@ private:
 
         // The state of the trace build.
         TraceBuildState trace{};
+
+        // The last region that the stage built, or no base (crucible/RegionBase.h).
+        RegionBase base{};
     };
+
+    // True when the iteration of the work is equal to the base of the build stage
+    // (crucible/RegionBase.h), so its region is the last region that the stage sent.  The
+    // compare reads the held ops in their chunks and the records in the log, and it copies
+    // none of them.  It runs in an epoch of the build scratch, and it uses the map of the build
+    // only when a storage moved.  Complexity: O(the ops, their records and the slots), and it
+    // ends soon after the first difference.  The body is in
+    // src/BackgroundThreadEqualIteration.cpp.
+    [[nodiscard]] static bool equals_base_(BuildState& build, MetaLogConsumerView meta_log,
+                                           ::foundation::effects::Alloc a, BgBuildWork const& work) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY;
+    // The base of the region of a message, or no base for a message with no region.
+    [[nodiscard]] static RegionBase base_of_message_(BgGraphPublish const& message) noexcept;
+    // True when no two keys are equal.
+    [[nodiscard]] static bool has_one_slot_for_each_key_(TraceBuildState& state, ::foundation::effects::Alloc a,
+                                                         ::fixy::View<StorageKey const> keys) noexcept;
+    // The number of the storage of a tensor with no address, where next is its place among
+    // these tensors.  The map holds the numbers of the storages before it.
+    [[nodiscard]] static uint32_t number_storage_(TraceBuildState& state, ::foundation::effects::Alloc a,
+                                                  StorageGeneration generation, uint32_t next) noexcept;
 
     // The state of the build stage (BuildState).
     StageState<BuildStage, BuildState> build_;
@@ -3459,6 +3571,8 @@ private:
         uint32_t num_edges = 0;
         uint32_t num_slots = 0;
         ContentHash content_hash{};
+        // The fill starts with no slot, and it changes this at the first key that gets a second one.
+        SlotKeys slot_keys{SlotKeys::Found::one_slot_for_each_key};
         // The refusal of the fill, or no value when it filled each run.
         ::fixy::Option<BuildRefusal> refusal{};
     };

@@ -241,6 +241,14 @@ void Vigil::refuse_call_outside_replay_() noexcept {
     ::fixy::fatal("a Vigil registers an external slot only while its context replays a region");
 }
 
+bool Vigil::is_region_of_active_tx_(BackgroundThread::PublishStage const& stage,
+                                    BackgroundThread::RegionKey key) const noexcept {
+    CRUCIBLE_LET_ELSE(active, tx_log_.active(stage), false);
+    return tx_log_.region_of(stage, active)
+        .expect("the log keeps the slot of the active transaction")
+        .is_some_and([key](BackgroundThread::RegionKey held) noexcept { return held == key; });
+}
+
 void Vigil::on_region_ready(MakeRegionCtx const& ctx, BackgroundThread::PublishStage const& stage,
                             BackgroundThread::PublishedRegion const& published) noexcept {
     RegionNode const& region = *published.region;
@@ -248,18 +256,23 @@ void Vigil::on_region_ready(MakeRegionCtx const& ctx, BackgroundThread::PublishS
     // reserved.  The background thread is the sole writer.
     const ::fixy::session::StepId step{step_.bump()};
 
-    // The draft is the one writer of the new transaction, and the commit
-    // consumes it.  The merkle root goes through the checked accessor so the
-    // non-zero invariant is witnessed at this call site: its precondition
-    // fires here if the hash was never recomputed.  The log holds the key of
-    // the region in the store.
-    const MerkleHash merkle_root = ::crucible::make_merkle_root(region.computed_merkle_hash());
-    const auto committed =
-        tx_log_.commit(stage, tx_log_.begin_tx(stage, step), published.key, region.content_hash, merkle_root)
-            .expect("no claim runs between the claim of this call and its commit");
-    // The activation of the transaction that this call committed finds it
-    // committed and in its slot, so it gives no refusal.
-    static_cast<void>(tx_log_.activate(stage, committed).expect("the transaction of this commit is fresh"));
+    // A publication of the region of the active transaction makes no new one, because a
+    // rollback goes back to another region.  With one for each of some equal iterations,
+    // the log would soon hold no other region.
+    if (!is_region_of_active_tx_(stage, published.key)) {
+        // The draft is the one writer of the new transaction, and the commit
+        // consumes it.  The merkle root goes through the checked accessor so the
+        // non-zero invariant is witnessed at this call site: its precondition
+        // fires here if the hash was never recomputed.  The log holds the key of
+        // the region in the store.
+        const MerkleHash merkle_root = ::crucible::make_merkle_root(region.computed_merkle_hash());
+        const auto committed =
+            tx_log_.commit(stage, tx_log_.begin_tx(stage, step), published.key, region.content_hash, merkle_root)
+                .expect("no claim runs between the claim of this call and its commit");
+        // The activation of the transaction that this call committed finds it
+        // committed and in its slot, so it gives no refusal.
+        static_cast<void>(tx_log_.activate(stage, committed).expect("the transaction of this commit is fresh"));
+    }
 
     // Publishing the region signals the foreground, which picks it up
     // on its next dispatch.  The mode stays RECORDING here.  The
@@ -268,7 +281,8 @@ void Vigil::on_region_ready(MakeRegionCtx const& ctx, BackgroundThread::PublishS
     // never reports a replay that has not started.  An observer that
     // waits for this publication reads has_pending_region.  The slot holds
     // the record, so the foreground can compare the reset point.
-    pending_region_.store_release(PendingRegion::some(::fixy::erase_brand(::fixy::to(published))));
+    pending_region_.give(stage, published.stored,
+                         PublicationTerms{.reset_point = published.reset_point, .forward = published.forward});
 
     // The observation is presented with the context of the publish stage,
     // because this runs on the region-publishing thread, not the foreground.
@@ -296,8 +310,8 @@ void Vigil::on_region_ready(MakeRegionCtx const& ctx, BackgroundThread::PublishS
 // RegionMarks::CAP, so widen_list takes each with no check.
 BackgroundThread::RegionMarks Vigil::read_region_marks_(BackgroundThread::PublishStage const& stage) noexcept {
     using Marks = BackgroundThread::RegionMarks;
-    const ::fixy::Option<BackgroundThread::RegionKey> handed = pending_region_.load_acquire().match(
-        [](auto record) noexcept { return ::fixy::Option<BackgroundThread::RegionKey>::some(record->key); },
+    const ::fixy::Option<BackgroundThread::RegionKey> handed = pending_region_.stored(stage).match(
+        [](auto stored) noexcept { return ::fixy::Option<BackgroundThread::RegionKey>::some(stored->key); },
         [] noexcept { return ::fixy::Option<BackgroundThread::RegionKey>{::fixy::none}; });
     return HeldRegions::CellReader::try_read(held_regions_)
         .match(

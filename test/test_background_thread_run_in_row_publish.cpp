@@ -98,14 +98,13 @@ void Gate::on_region_ready(crucible::MakeRegionCtx const&, BackgroundThread::Pub
 static constexpr crucible::SchemaHash kDivergentSchema{0x00D00000ULL};
 static constexpr crucible::ShapeHash kDivergentShape{0x5000ULL};
 
-static void push(crucible::test::TraceRig& rig, uint64_t family, uint32_t op) {
+static void push(crucible::test::TraceRig& rig, uint64_t family, uint32_t op, crucible::CallsiteHash callsite = {}) {
     crucible::TraceRing::Entry e{};
     e.schema_hash = crucible::SchemaHash{family | op};
     e.shape_hash = crucible::ShapeHash{0x5000ULL + op};
     while (!rig.has_room())
         CRUCIBLE_SPIN_PAUSE;
-    CRUCIBLE_TEST_ASSERT(
-        kTest, rig.append_entry(e, crucible::MetaIndex::none(), crucible::ScopeHash{0}, crucible::CallsiteHash{0}));
+    CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(e, crucible::MetaIndex::none(), crucible::ScopeHash{0}, callsite));
 }
 
 // Enough repeats of one signature for the detector to confirm it and then
@@ -116,11 +115,12 @@ static constexpr uint32_t A_ITERS = 6;
 // More regions than the two channels behind the publish stage hold.
 static constexpr uint32_t BACKLOG_ITERS = 400;
 
-// Pushes the ops of the iterations of family A.
+// Pushes the ops of the iterations of family A.  Each iteration calls its ops from another
+// place, so each one gets a region of its own (crucible/RegionBase.h).
 static void push_family_a(crucible::test::TraceRig& rig, uint32_t iters) {
     for (uint32_t iter = 0; iter < iters; ++iter)
         for (uint32_t op = 0; op < OPS_PER_ITER; ++op)
-            push(rig, Gate::FAMILY_A, op);
+            push(rig, Gate::FAMILY_A, op, crucible::CallsiteHash{uint64_t{iter} + 1});
 }
 
 // What the callback of a gate does with the first region.

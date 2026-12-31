@@ -132,6 +132,43 @@ void test_alignment_ends_after_its_bound() {
     ::fixy::check::pass(kTest, "  test_alignment_ends_after_its_bound: PASSED\n");
 }
 
+// The alignment on the region of the loop finds no match within its bound, so the
+// region goes to the cache and the foreground records again.  It asks the pipeline for
+// nothing.  Then the program goes on with the loop, and each iteration is equal to the
+// region.  So the pipeline builds no region, but it publishes the one that it has, and the
+// program reaches its replay.  With no publication for an equal iteration, the program
+// would record for ever.
+void test_equal_iterations_after_an_alignment_with_no_match_replay() {
+    Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+    feed_record(vigil, 0);
+    feed_record(vigil, 1);
+    feed_trigger(vigil, 2);
+    flush_and_wait_region_published(kTest, vigil);
+    const uint32_t bound = Vigil::alignment_bound(NUM_OPS);
+    for (uint32_t i = 0; i < bound; i++)
+        CRUCIBLE_TEST_ASSERT(kTest, dispatch_foreign(vigil, 3).is_record());
+    CRUCIBLE_TEST_ASSERT(kTest, !vigil.has_pending_region() && !vigil.is_compiled());
+
+    const auto dispatch_loop = [&vigil](uint32_t iter, uint32_t first) {
+        for (uint32_t i = first; i < NUM_OPS; i++) {
+            const OpData d = make_op(iter, i);
+            static_cast<void>(crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas));
+        }
+    };
+    // The rest of the iteration that the recording left open, and then whole ones.
+    dispatch_loop(2, IterationDetector::K);
+    uint32_t iterations = 0;
+    while (!vigil.is_compiled()) {
+        CRUCIBLE_TEST_ASSERT(kTest, iterations < 4 && "the program records and reaches no replay");
+        dispatch_loop(3 + iterations, 0);
+        ++iterations;
+        CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.region_store_count() == 1 && "an equal iteration got a region of its own");
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.diverged_count() == 0);
+    ::fixy::check::pass(kTest, "  test_equal_iterations_after_an_alignment_with_no_match_replay: PASSED\n");
+}
+
 // The stream changes to a new trace while the region of the old trace waits
 // for alignment.  The bound ends the alignment, the background publishes a
 // region of the new trace, and replay starts on it.  Before the flush, the

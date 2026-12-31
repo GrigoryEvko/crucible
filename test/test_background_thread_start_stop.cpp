@@ -136,9 +136,13 @@ constexpr uint64_t kOpsAfterRestart = 8 * kPeriod;
 constexpr uint64_t kStreamOps = kOpsBeforeStop + kOpsWhileStopped + kOpsAfterRestart;
 
 // The metadata of the output tensor of the op at index.  The op has no data
-// pointer, so the build gives it no slot of the memory plan.
+// pointer, so the build gives it no slot of the memory plan.  Each iteration has
+// storages of another size, so each one gets a build.  An iteration that is equal
+// to the one before it gets a build only after a stop, which ends the base of the
+// compare (crucible/RegionBase.h), and the two pipelines would then differ.
 [[nodiscard]] crucible::TensorMeta output_meta(uint64_t index) noexcept {
     crucible::TensorMeta meta{};
+    meta.storage_nbytes = 4096 + 64 * (index / kPeriod);
     meta.set_shape(crucible::vector_tensor_shape(crucible::tensor_dim(static_cast<int64_t>(64 + index % kPeriod))));
     meta.dtype = crucible::ScalarType::Float;
     meta.device_type = crucible::DeviceType::CPU;

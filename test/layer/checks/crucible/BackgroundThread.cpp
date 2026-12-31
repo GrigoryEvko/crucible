@@ -8,6 +8,7 @@
 #include <foundation/core/LendTable.h>
 
 #include <type_traits>
+#include <utility>
 
 namespace crucible {
 
@@ -157,6 +158,22 @@ static_assert(!::foundation::core::MoveRunsCode<BackgroundThread::RegionMemory>
               && ::foundation::core::EndRunsCode<BackgroundThread::RegionMemory>);
 static_assert(!::foundation::core::MoveRunsCode<BuiltRegion> && ::foundation::core::EndRunsCode<BuiltRegion>);
 static_assert(!::foundation::core::MoveRunsCode<QueuedRegion> && !::foundation::core::EndRunsCode<QueuedRegion>);
+
+// The packing takes the parcel out of the parts of a region and builds the parts again.  The
+// compiler refuses parts that do not state whether each storage key has one slot (SlotKeys of
+// crucible/RegionBase.h).
+template <class Parts>
+concept BuildsWithSlotKeys = requires(BuiltRegion::Parcel parcel, SlotKeys slot_keys) {
+    Parts{.parcel = std::move(parcel),
+          .content_hash = ContentHash{},
+          .numerics = kDefaultNumerics,
+          .slot_keys = slot_keys};
+};
+template <class Parts>
+concept BuildsWithNoSlotKeys = requires(BuiltRegion::Parcel parcel) {
+    Parts{.parcel = std::move(parcel), .content_hash = ContentHash{}, .numerics = kDefaultNumerics};
+};
+static_assert(BuildsWithSlotKeys<BuiltRegion::Parts> && !BuildsWithNoSlotKeys<BuiltRegion::Parts>);
 
 // The lend row of the background thread (foundation/core/LendTable.h).  It
 // gives a reference to the queue of the published regions out of a call, and

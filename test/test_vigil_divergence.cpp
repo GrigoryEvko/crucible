@@ -21,8 +21,15 @@ void* fake_ptr(uint32_t iter, uint32_t op) {
     return std::bit_cast<void*>(static_cast<std::uintptr_t>((iter + 1) * 0x100000 + (op + 1) * 0x1000));
 }
 
-crucible::TensorMeta meta_at(void* data_ptr) {
+// The program changes the size of its storages after each four iterations.  The guard words do
+// not hold that size, so each iteration has the ops of the one before.  But two iterations with
+// two sizes are not equal (crucible/RegionBase.h).  So two calls of feed_one_region whose first
+// iterations are four apart give two different regions.
+constexpr uint32_t kIterationsOfOneSize = 4;
+
+crucible::TensorMeta meta_at(uint32_t iter, void* data_ptr) {
     crucible::TensorMeta m{};
+    m.storage_nbytes = uint64_t{4096} * (1 + iter / kIterationsOfOneSize);
     m.set_shape(::crucible::vector_tensor_shape(::crucible::tensor_dim(1024)));
     m.dtype = crucible::ScalarType::Float;
     m.device_type = crucible::DeviceType::CPU;
@@ -45,10 +52,10 @@ OpData op_at(uint32_t iter, uint32_t op_idx) {
         uint16_t idx = 0;
         if (op_idx > 0) {
             auto input = run.get_mut(idx++).expect("a test reads an element at or past the count of its array");
-            *input = meta_at(fake_ptr(iter, op_idx - 1));
+            *input = meta_at(iter, fake_ptr(iter, op_idx - 1));
         }
         auto output = run.get_mut(idx++).expect("a test reads an element at or past the count of its array");
-        *output = meta_at(fake_ptr(iter, op_idx));
+        *output = meta_at(iter, fake_ptr(iter, op_idx));
     });
     made.n_metas = static_cast<uint16_t>(made.entry.num_inputs + made.entry.num_outputs);
     return made;
@@ -350,7 +357,10 @@ void test_rollback_drops_the_region_on_its_way() {
             entry.schema_hash = crucible::SchemaHash{0x5000ULL + place};
             entry.shape_hash = crucible::ShapeHash{0x9000ULL + place};
             entry.num_outputs = 1;
-            const ::fixy::FixedArray<crucible::TensorMeta, 1> output{divrig::meta_at(divrig::fake_ptr(place, 0))};
+            // Each iteration has storages of another size, so each one gets a region.
+            const uint32_t size_of_iteration = op / kLongPeriod * divrig::kIterationsOfOneSize;
+            const ::fixy::FixedArray<crucible::TensorMeta, 1> output{
+                divrig::meta_at(size_of_iteration, divrig::fake_ptr(place, 0))};
             CRUCIBLE_TEST_ASSERT(kTest, crucible::test::record_synthetic(vigil, entry, output, 1));
         }
     };
@@ -417,10 +427,16 @@ namespace {
 // The op of the rig, with schema hashes that no other cycle uses.  A
 // divergence refutes the period of the region that diverged, with its body,
 // so each cycle gives the detector a new body.  Each region of a cycle then
-// has its own content hash too, and the region cache takes a new entry.
+// has its own content hash too, and the region cache takes a new entry.  Each iteration
+// has storages of another size, so each one gets a region of its own.
 divrig::OpData cycle_op(uint32_t cycle, uint32_t iter, uint32_t op_idx) {
     divrig::OpData made = divrig::op_at(iter, op_idx);
     made.entry.schema_hash = crucible::SchemaHash{divrig::SCHEMA[op_idx].raw() + (uint64_t{cycle} + 1) * 0x10000};
+    for (const auto index : made.metas.indices()) {
+        crucible::TensorMeta meta = made.metas.at(index);
+        meta.storage_nbytes = uint64_t{4096} + iter;
+        made.metas.set(index, meta);
+    }
     return made;
 }
 
@@ -453,7 +469,8 @@ void test_region_store_stays_bounded() {
     constexpr uint32_t CYCLES = 120;
     // The uncompiled queue, the transaction log, the cells of the foreground,
     // and the last published region with the handed region.
-    constexpr uint32_t MAX_HELD = crucible::PipelineLimits::DEFAULT_UNCOMPILED_QUEUE + 16 + 11 + 2;
+    constexpr uint32_t MAX_HELD =
+        crucible::PipelineLimits::DEFAULT_UNCOMPILED_QUEUE + crucible::Vigil::TRANSACTIONS_KEPT + 11 + 2;
 
     crucible::Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
     uint32_t base = 0;
@@ -537,7 +554,8 @@ void diverge(crucible::Vigil& vigil, uint32_t iter) {
 void check_store_publishes_again(crucible::Vigil& vigil, uint32_t base) {
     // The uncompiled queue, the transaction log, the cells of the foreground,
     // and the last published region with the handed region.
-    constexpr uint32_t MAX_HELD = crucible::PipelineLimits::DEFAULT_UNCOMPILED_QUEUE + 16 + 11 + 2;
+    constexpr uint32_t MAX_HELD =
+        crucible::PipelineLimits::DEFAULT_UNCOMPILED_QUEUE + crucible::Vigil::TRANSACTIONS_KEPT + 11 + 2;
     const uint64_t dropped_before = vigil.region_store_drops();
     for (uint32_t cycle = 1; cycle <= 3; ++cycle, base += 8) {
         const uint64_t step_before = vigil.current_step();

@@ -70,8 +70,16 @@ void* fake_ptr(uint32_t iter, uint32_t op) {
     return std::bit_cast<void*>(static_cast<std::uintptr_t>((iter + 1) * 0x100000 + (op + 1) * 0x1000));
 }
 
-crucible::TensorMeta meta_at(void* data_ptr) {
+// The program changes the size of its storages after each four iterations.  The guard words do
+// not hold that size, so each iteration has the ops of the one before.  But two iterations with
+// two sizes are not equal (crucible/RegionBase.h), so two calls of feed_one_region whose first
+// iterations are four apart give two different regions, and a rollback goes from the second one
+// to the first one.
+constexpr uint32_t kIterationsOfOneSize = 4;
+
+crucible::TensorMeta meta_at(uint32_t iter, void* data_ptr) {
     crucible::TensorMeta m{};
+    m.storage_nbytes = uint64_t{4096} * (1 + iter / kIterationsOfOneSize);
     m.set_shape(::crucible::vector_tensor_shape(::crucible::tensor_dim(1024)));
     m.dtype = crucible::ScalarType::Float;
     m.device_type = crucible::DeviceType::CPU;
@@ -91,10 +99,10 @@ OpData op_at(uint32_t iter, uint32_t op_idx) {
         uint16_t idx = 0;
         if (op_idx > 0) {
             auto input = run.get_mut(idx++).expect("a test reads an element at or past the count of its array");
-            *input = meta_at(fake_ptr(iter, op_idx - 1));
+            *input = meta_at(iter, fake_ptr(iter, op_idx - 1));
         }
         auto output = run.get_mut(idx++).expect("a test reads an element at or past the count of its array");
-        *output = meta_at(fake_ptr(iter, op_idx));
+        *output = meta_at(iter, fake_ptr(iter, op_idx));
     });
     made.n_metas = static_cast<uint16_t>(made.entry.num_inputs + made.entry.num_outputs);
     return made;

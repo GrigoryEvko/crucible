@@ -101,6 +101,16 @@ inline TensorShape::TensorShape(UncheckedTensorMeta const& checked_fields) noexc
 using TensorMetaLeftOut =
     ::foundation::core::LeftOut<^^TensorMeta::data_ptr, ^^TensorMeta::storage_generation, ^^UncheckedTensorMeta::pad0>;
 
+// The fields of a record that change from one iteration of a program to the next one, while
+// the program does the same.  The compare of two iterations leaves these out
+// (crucible/RegionBase.h), and it takes each other field, a new one too.
+using ChangesEachIteration = ::foundation::core::LeftOut<
+    // The address and the generation of a storage.  The compare reads their pattern: which
+    // tensors share a storage.
+    ^^TensorMeta::data_ptr, ^^TensorMeta::storage_generation,
+    // The count of the writes to the storage, which grows at each step of an optimizer.
+    ^^TensorMeta::version>;
+
 // The rule of the pairs of decode_tensor_meta.  Each call that gives no value refuses
 // the descriptor.
 //

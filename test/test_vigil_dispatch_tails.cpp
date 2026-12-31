@@ -482,6 +482,9 @@ private:
         return bare;
     }
 
+    // Records one held forward.  Only the second one of a Vigil comes to the gate, so a Vigil can
+    // fill its tail ring one time.  The first gives no region.  A later one is equal to the
+    // second, so the build stage makes no graph for it (crucible/RegionBase.h).
     void record_held_forward_() {
         enter_forward(kHeldModel);
         for (uint32_t op = 0; op < NUM_OPS; ++op)

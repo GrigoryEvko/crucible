@@ -5413,6 +5413,10 @@ class CrucibleNative:
         process all pending entries, then serializes the RegionNode to disk
         (crucible_export_crtrace).
 
+        Some equal iterations in a row have one region.  The file then shows the
+        first one of them, with its data scalars, such as a learning rate, and
+        with the versions of its tensors.
+
         Requires at least 2 complete iterations for the IterationDetector
         to have built a region.  Returns True on success.
 

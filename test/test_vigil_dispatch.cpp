@@ -106,6 +106,7 @@ int main() {
     test_switch_to_a_cached_region_makes_it_active();
     test_alignment_continues_inside_the_matched_ops();
     test_alignment_ends_after_its_bound();
+    test_equal_iterations_after_an_alignment_with_no_match_replay();
     test_alignment_bound_returns_to_replay();
     test_a_region_is_one_forward();
     test_a_replayed_forward_wakes_no_drain();

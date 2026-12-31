@@ -48,16 +48,17 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 // A region of a script holds no graph.
 struct ScriptRegion final {};
 struct ScriptMessage final {
-    ::fixy::OneOf<ScriptRegion, BgGraphCommit> payload;
+    ::fixy::OneOf<ScriptRegion, BgGraphCommit, crucible::RepeatedRegion> payload;
 };
 using Item = ::fixy::Box<ScriptMessage>;
 using Received = ::fixy::concurrent::Received<Item>;
 
-// The input of a script: some markers, then perhaps a region and more markers, and then the end
-// of the stream, or an empty channel.
+// The input of a script: some markers, then perhaps a region or an iteration that is equal to the
+// region in hand, and more markers, and then the end of the stream, or an empty channel.
 struct Script final {
     uint32_t markers_before = 0;
     bool has_region = false;
+    bool is_repeated = false;
     uint32_t markers_after = 0;
     bool has_end = false;
 };
@@ -71,6 +72,10 @@ public:
         if (markers_ < script_.markers_before) return give_marker_();
         if (script_.has_region && !gave_region_) {
             gave_region_ = true;
+            if (script_.is_repeated) {
+                return Received{::fixy::mint_box<ScriptMessage>(kTest.cap().alloc,
+                                                                ScriptMessage{.payload = crucible::RepeatedRegion{}})};
+            }
             return Received{
                 ::fixy::mint_box<ScriptMessage>(kTest.cap().alloc, ScriptMessage{.payload = ScriptRegion{}})};
         }
@@ -145,13 +150,15 @@ struct Ledger final {
         Received received =
             stashed.is_some() ? stashed.take().expect("the test above found the stash") : input.try_receive(kTest);
         bool const goes_on = std::move(received).match(
-            [&count, &is_packing, &steps_left, steps](Item item) noexcept {
+            [&count, &ledger, &is_packing, &steps_left, steps](Item item) noexcept {
                 item->payload.match(
                     [&is_packing, &steps_left, steps](ScriptRegion const&) noexcept {
                         is_packing = true;
                         steps_left = steps;
                     },
-                    [&count](BgGraphCommit const& marker) noexcept { count(marker.commit_count); });
+                    [&count](BgGraphCommit const& marker) noexcept { count(marker.commit_count); },
+                    // The region in front of it is published, so this publish takes no packing.
+                    [&ledger](crucible::RepeatedRegion) noexcept { ++ledger.published; });
                 return true;
             },
             [](::fixy::concurrent::RingEmpty) noexcept { return false; },
@@ -210,10 +217,15 @@ void test_a_region_keeps_its_place() {
     for (uint32_t const before : kWaiting.view()) {
         for (uint32_t const after : kWaiting.view()) {
             for (uint32_t const steps : kSteps.view()) {
-                Script const script{.markers_before = before, .has_region = true, .markers_after = after};
-                Ledger const ledger = run_script(script, steps, ::fixy::none);
-                CRUCIBLE_TEST_ASSERT(kTest, ledger.published == 2);
-                CRUCIBLE_TEST_ASSERT(kTest, ledger.processed == count_of_first(before + after));
+                for (bool const is_repeated : ::fixy::FixedArray<bool, 2>{false, true}) {
+                    Script const script{.markers_before = before,
+                                        .has_region = true,
+                                        .is_repeated = is_repeated,
+                                        .markers_after = after};
+                    Ledger const ledger = run_script(script, steps, ::fixy::none);
+                    CRUCIBLE_TEST_ASSERT(kTest, ledger.published == 2);
+                    CRUCIBLE_TEST_ASSERT(kTest, ledger.processed == count_of_first(before + after));
+                }
             }
         }
     }
@@ -251,20 +263,36 @@ constexpr uint64_t kIterations = 6;
 
 struct Published final {
     ::fixy::Atomic<uint32_t> regions{0U};
+    // The publish stage writes it, and the test reads it after a flush.
+    uint32_t regions_with_no_plan = 0;
     void on_region_ready(crucible::MakeRegionCtx const& /*ctx*/, BackgroundThread::PublishStage const& /*stage*/,
-                         BackgroundThread::PublishedRegion const& /*ready*/) noexcept {
+                         BackgroundThread::PublishedRegion const& ready) noexcept {
+        regions_with_no_plan += ready.region->plan.is_none() ? 1U : 0U;
         static_cast<void>(regions.fetch_add_acq_rel(1U));
     }
 };
 
+// The two loops.  An iteration of the first one is equal to the one before it, so it gets no build
+// (crucible/RegionBase.h).  In the second one each iteration has storages of another size, so each one
+// gets a region.
+enum class Loop : uint8_t {
+    equal,
+    changing,
+};
+
 // Records some ops of the loop, from the op first on.  Each op makes one tensor, which the next op reads.
 // The program waits while the ring is full, so the ring refuses no op.
-void record_ops(crucible::test::TraceRig& rig, uint64_t first, uint64_t count) {
+void record_ops(crucible::test::TraceRig& rig, uint64_t first, uint64_t count, Loop loop) {
     for (uint64_t op = first; op < first + count; ++op) {
         uint64_t const place = op % kPeriod;
-        ::fixy::FixedArray<crucible::TensorMeta, 2> const records{
-            crucible::test::synthetic_meta(crucible::SyntheticAddress{(place == 0 ? 1 : place) << 24}),
-            crucible::test::synthetic_meta(crucible::SyntheticAddress{(place + 1) << 24})};
+        uint64_t const bytes = loop == Loop::equal ? 1 : op / kPeriod + 1;
+        const auto record_at = [bytes](uint64_t storage) noexcept {
+            crucible::TensorMeta meta = crucible::test::synthetic_meta(crucible::SyntheticAddress{storage << 24});
+            meta.storage_nbytes = bytes;
+            return meta;
+        };
+        ::fixy::FixedArray<crucible::TensorMeta, 2> const records{record_at(place == 0 ? 1 : place),
+                                                                  record_at(place + 1)};
         crucible::TraceRing::Entry entry{};
         entry.schema_hash = crucible::SchemaHash{0x1000 + place};
         entry.shape_hash = crucible::ShapeHash{0x9000 + place};
@@ -280,7 +308,9 @@ void record_ops(crucible::test::TraceRig& rig, uint64_t first, uint64_t count) {
 }
 
 // Records some whole iterations of the loop.
-void record_iterations(crucible::test::TraceRig& rig, uint64_t iterations) { record_ops(rig, 0, iterations * kPeriod); }
+void record_iterations(crucible::test::TraceRig& rig, uint64_t iterations) {
+    record_ops(rig, 0, iterations * kPeriod, Loop::changing);
+}
 
 // Runs the body with a running pipeline that counts its published regions.
 template <class Body>
@@ -334,20 +364,25 @@ void test_a_reset_of_the_pipeline_counts_each_op() {
 // each step, so it drops the region in hand.  The build stage ends the region first, and each empty job
 // runs between two messages or two steps, so the stage has the region in hand at the job of the mark.
 // The count of the regions holds in each schedule.
-void test_a_mark_of_a_job_drops_the_region_in_hand() {
+//
+// In the equal loop, the region that the stage dropped is the region of the next iterations too.  The
+// stage keeps its packing, and each round goes on with it from the step before.  After the last mark, an
+// iteration gives that region its publish.
+void test_a_mark_of_a_job_drops_the_region_in_hand(Loop loop) {
     with_counted_regions(
-        [](crucible::test::TraceRig& rig, BackgroundThread const& bt, Published& published, auto running) noexcept {
+        [loop](crucible::test::TraceRig& rig, BackgroundThread const& bt, Published& published, auto running) noexcept {
             const auto run_empty_job = [&running]() noexcept {
                 running.run_on_publish_stage(
                     [](BackgroundThread::PublishStageView&, BackgroundThread::PublishStage const&) noexcept {});
             };
+            const auto count_works = [&bt]() noexcept { return bt.works_built() + bt.works_repeated(); };
             uint64_t next = kPeriod + crucible::IterationDetector::K;
-            record_ops(rig, 0, next);
+            record_ops(rig, 0, next, loop);
             for (uint64_t round = 0; round < kIterations; ++round) {
-                uint64_t const built = bt.works_built();
-                record_ops(rig, next, kPeriod);
+                uint64_t const works = count_works();
+                record_ops(rig, next, kPeriod, loop);
                 next += kPeriod;
-                while (bt.works_built() == built && bt.total_processed.load_acquire() < rig.ring_total_produced())
+                while (count_works() == works && bt.total_processed.load_acquire() < rig.ring_total_produced())
                     CRUCIBLE_SPIN_PAUSE;
                 run_empty_job();
                 run_empty_job();
@@ -361,7 +396,13 @@ void test_a_mark_of_a_job_drops_the_region_in_hand() {
                                                 && "a region that was cut before the mark came after the job");
                 CRUCIBLE_TEST_ASSERT(kTest, bt.total_processed.load_acquire() == rig.ring_total_produced());
             }
-            CRUCIBLE_TEST_ASSERT(kTest, bt.works_built() >= kIterations - 1);
+            CRUCIBLE_TEST_ASSERT(kTest, count_works() >= kIterations - 1);
+            CRUCIBLE_TEST_ASSERT(kTest, loop == Loop::changing || bt.works_built() == 1);
+            uint32_t const before_the_last = published.regions.load_acquire();
+            record_ops(rig, next, kPeriod, loop);
+            CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+            CRUCIBLE_TEST_ASSERT(kTest, published.regions.load_acquire() == before_the_last + 1);
+            CRUCIBLE_TEST_ASSERT(kTest, published.regions_with_no_plan == 0);
             static_cast<void>(std::move(running).stop());
         });
 }
@@ -390,7 +431,8 @@ int main() {
     test_an_end_between_two_steps_waits_for_the_publish();
     test_a_flush_waits_for_each_region();
     test_a_reset_of_the_pipeline_counts_each_op();
-    test_a_mark_of_a_job_drops_the_region_in_hand();
+    test_a_mark_of_a_job_drops_the_region_in_hand(Loop::changing);
+    test_a_mark_of_a_job_drops_the_region_in_hand(Loop::equal);
     test_a_stop_publishes_each_region_that_was_cut();
     ::fixy::report(::fixy::Sink::Out, "test_commit_markers: all tests passed\n");
     return 0;

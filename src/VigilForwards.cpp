@@ -54,14 +54,14 @@ void Vigil::take_region_of_model_(VigilFgCtx const& fg, IterationDetector::Model
 
 ContentHash Vigil::find_region_of_model(VigilFgCtx const& /*fg*/, IterationDetector::ModelNumber model) noexcept {
     if (!is_between_forwards_) return ContentHash{};
-    if (pending_region_.load_acquire().is_some()) consume_pending_region_();
+    if (pending_region_.has_region()) consume_pending_region_();
     const ContentHash wanted = regions_of_models_.at(place_of_model_(model));
     const bool is_kept = wanted && (wanted == hash_in_context_() || region_cache_.find(wanted).is_some());
     return is_kept ? wanted : ContentHash{};
 }
 
 void Vigil::forget_model(VigilFgCtx const& /*fg*/, IterationDetector::ModelNumber model) noexcept {
-    if (is_between_forwards_ && pending_region_.load_acquire().is_some()) consume_pending_region_();
+    if (is_between_forwards_ && pending_region_.has_region()) consume_pending_region_();
     const ContentHash own = regions_of_models_.exchange(place_of_model_(model), ContentHash{});
     waited_regions_.set(place_of_model_(model), ContentHash{});
     waited_since_.set(place_of_model_(model), 0);

@@ -428,6 +428,11 @@ crucible_test(test_background_thread_long_forward)
 crucible_test(test_background_thread_held_build)
 crucible_test(test_background_thread_drain_rest)
 crucible_test(test_background_thread_waiting_regions)
+# Each published region is the region that a build of its iteration alone gives.
+crucible_test(test_background_thread_equal_iterations)
+# A read of the newest region finds it beside each publication, and so does a child of a fork
+# that came inside a give.
+crucible_test(test_publication_slot)
 # The publish stage takes the commit markers between two steps of a packing, and it
 # commits them after the publish of the region in hand.
 crucible_test(test_commit_markers)

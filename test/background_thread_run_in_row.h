@@ -39,6 +39,15 @@ namespace test_background_thread_run_in_row {
     return ::crucible::PlannedRegion::pack(::foundation::effects::testing::test().alloc, std::move(parts));
 }
 
+// Publishes the region, in a job of the publish stage whose store has room for it.
+inline void publish_planned(::crucible::BackgroundThread::PublishStageView& owner,
+                            ::crucible::BackgroundThread::PublishStage const& stage,
+                            ::crucible::PlannedRegion planned) {
+    const bool is_taken =
+        owner.publish_region(make_region_ctx(), stage, std::move(planned), ::crucible::StreamPoint{}, {}).is_none();
+    CRUCIBLE_FATAL_INVARIANT(is_taken);
+}
+
 // The drain loop behind run_in_row
 // (test_background_thread_run_in_row_drain.cpp).
 void test_t04_runtime_smoke();

@@ -113,7 +113,7 @@ model_test(test_model_turn_lines)
 model_test(test_model_stream_ring count_apart takes words)
 model_test(test_model_atomic_snapshot)
 # The headers of the product that a model test includes.  They take only names of the base.
-foreach(_name IN ITEMS test_model_copied_floors test_model_mark_queue)
+foreach(_name IN ITEMS test_model_copied_floors test_model_mark_queue test_model_publication_slot)
   model_test(${_name})
   target_include_directories(${_name} PRIVATE ${CMAKE_SOURCE_DIR}/include)
 endforeach()

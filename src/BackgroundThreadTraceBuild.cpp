@@ -16,6 +16,9 @@
 #include <crucible/Types.h>
 #include <fixy/Core.h>
 
+#include "EntryFacts.h"
+#include "TraceBuildMap.h"
+
 #include <cstddef>
 #include <utility>
 
@@ -136,15 +139,6 @@ CRUCIBLE_COLD void BackgroundThread::TraceBuildState::grow_map(::foundation::eff
         grown.write_masked(probe, held);
     }
     scratch_map_.replace(grown.take());
-}
-
-CRUCIBLE_INLINE BackgroundThread::InsertResult
-BackgroundThread::TraceBuildState::insert_storage(::foundation::effects::Alloc a, PtrMapKey key, StorageSource source,
-                                                  SlotId slot_id) noexcept {
-    if (uint64_t{map_entries_} * 2 >= scratch_map_.size()) [[unlikely]]
-        grow_map(a);
-    ++map_entries_;
-    return ptr_map_insert(scratch_map_, map_gen_, key, source, slot_id);
 }
 
 BackgroundThread::TraceBuild BackgroundThread::build_trace_(TraceBuildState& state, MetaLogConsumerView meta_log,
@@ -365,7 +359,8 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
             return TraceBuild{BuiltTrace{.graph = graph,
                                          .region = BuiltRegion::Parts{.parcel = std::move(parcel),
                                                                       .content_hash = graph->content_hash,
-                                                                      .numerics = numerics}}};
+                                                                      .numerics = numerics,
+                                                                      .slot_keys = fill.slot_keys}}};
         });
 }
 
@@ -487,18 +482,11 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
         TraceEntry& te = *op;
         if (re.schema_hash == kOpaqueOpSchema) last_hidden_read = OpIndex{i};
 
-        te.schema_hash = re.schema_hash;
-        te.shape_hash = re.shape_hash;
-        te.scope_hash = scope_data.at(index);
-        te.callsite_hash = callsite_data.at(index);
-        te.depth = depth_data.at(index);
-        te.grad_enabled = re.op_flags.is_grad_enabled();
+        write_entry_facts(te, re,
+                          EntryPlace{.scope_hash = scope_data.at(index),
+                                     .callsite_hash = callsite_data.at(index),
+                                     .depth = depth_data.at(index)});
         te.kernel_id = classify_kernel(re.schema_hash);
-
-        // The flag bits are ground truth captured at the dispatch site
-        // from the schema, thread-local state and dispatch keys, not
-        // reconstructed here by heuristic.
-        te.flags = StoredOpFlags::of(re.op_flags);
 
         // The scalars of each op go into its entry, also for an op with no
         // tensors, so they fold into the content hash.  The part holds the
@@ -511,8 +499,6 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
         ::fixy::copy(scalars.view(), re.scalar_values.view().prefix_up_to(scalars.size()))
             .expect("the two runs hold the scalars of the op");
         const auto stored_scalars = TraceEntry::set_scalar_args(frame, op, scalars);
-        // The tags and the data slots of the copied slots.
-        te.scalar_kinds = re.scalar_kinds();
         // The tail of the op, in its window of the run of the tails.  The
         // scan counted each slot of each tail, so each window fits.
         const auto stored_tail = tail_data.at(index).index().match(
@@ -805,6 +791,8 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
                 slot_info->layout = output_meta.layout;
                 output_slot = new_slot;
             }
+            // The key of a dead storage names a new one from here, so two slots have one key.
+            if (found.is_some()) fill.slot_keys = SlotKeys{SlotKeys::Found::two_slots_with_one_key};
             found.match(
                 [&state, written, new_output = output_slot](uint64_t position) noexcept {
                     state.scratch_map_.with_masked(position, [written, new_output](PtrSlot& slot) noexcept {

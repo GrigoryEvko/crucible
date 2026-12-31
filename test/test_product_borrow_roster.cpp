@@ -37,7 +37,7 @@
 
 namespace {
 
-constexpr std::size_t kRosterRows = 101;
+constexpr std::size_t kRosterRows = 104;
 
 using ::borrow_roster::BorrowForm;
 using ::borrow_roster::forms_of;
@@ -66,9 +66,12 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     RosterRow{"crucible::TraceGraph", forms_of(link_in_region),
               "The four runs of its edges and offsets are ArenaRuns of the epoch of the scratch arena, which also "
               "holds the graph.  So the graph and its runs end with the epoch."},
-    RosterRow{"crucible::BackgroundThread::PublishedRegion", forms_of(link_in_region),
+    RosterRow{"crucible::BackgroundThread::StoredRegion", forms_of(link_in_region),
               "The region store holds the record with its region, so the link of the region ends with the arena "
               "of the record.  The key of the record gives no value after the store releases the region."},
+    RosterRow{"crucible::BackgroundThread::PublishedRegion", forms_of(call_value),
+              "One publication, which lives for the call of the region callback.  The store holds the region and its "
+              "record for that time."},
     RosterRow{"crucible::BuiltRegion", forms_of(link_in_region),
               "The parcel owns the arena of the region, and its DAG elements hold frame slots of that arena.  The "
               "predicate reads such an element as a borrow (foundation/core/ArenaFrame.h)."},
@@ -125,8 +128,14 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     RosterRow{"crucible::BackgroundThread", forms_of(stage_handle, link_in_region, through_rows),
               "ring_ and meta_log_ name the rings of the Vigil, and region_ready_ and region_marks_ name the calls "
               "of its holder, which outlive the thread.  owner_mailbox_ names a job in the frame of a caller that "
-              "waits for it.  last_published_ is a key of its own region store.  The region store and the "
-              "uncompiled queue have rows of their own."},
+              "waits for it.  last_published_ and base_region_ are keys of its own region store.  The region store, "
+              "the uncompiled queue and the state of the build stage have rows of their own."},
+    RosterRow{"crucible::BackgroundThread::BuildState", forms_of(through_rows),
+              "base is the RegionBase of the build stage, which has a row of its own."},
+    RosterRow{"crucible::RegionBase", forms_of(stage_handle),
+              "Its three Views name runs of the last region that the build stage sent.  The publish stage keeps the "
+              "memory of that region until it receives a later one, and the build stage takes its new base before "
+              "it sends that one.  So the channel orders the end of the Views and the end of the memory."},
     RosterRow{"crucible::Vigil", forms_of(stage_handle, through_rows),
               "pending_region_ names the record of a region of the region store of its background thread, which it "
               "holds as its last member.  The store keeps the record of the slot as the handed region, and the take "

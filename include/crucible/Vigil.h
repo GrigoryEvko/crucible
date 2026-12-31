@@ -35,6 +35,7 @@
 #include <crucible/LoadError.h>
 #include <crucible/MetaLog.h>
 #include <crucible/MerkleDag.h>
+#include <crucible/PublicationSlot.h>
 #include <crucible/RegionCache.h>
 #include <crucible/SchemaTable.h>
 #include <crucible/TraceRing.h>
@@ -100,6 +101,21 @@ struct VigilRingSides final {
 struct VigilLogSides final {
     using producer_proof = RecordProof;
     using consumer_proof = BackgroundThread::PublishStage;
+};
+
+// The part of a publication that belongs to the iteration and not to its region
+// (BackgroundThread::PublishedRegion).
+struct PublicationTerms final {
+    StreamPoint reset_point{};
+    IterationDetector::ForwardOwner forward{};
+    uint32_t pad = 0;
+};
+
+// The types of the publication slot of a Vigil (crucible/PublicationSlot.h).
+struct VigilPublicationParts final {
+    using Stage = BackgroundThread::PublishStage;
+    using Stored = BackgroundThread::StoredRegion;
+    using Terms = PublicationTerms;
 };
 
 // The context that starts a Vigil: the startup load context of the init door.
@@ -491,7 +507,7 @@ private:
                 // miss the store for one op and record it instead of
                 // aligning, which costs an extra op before alignment
                 // completes.
-                if (pending_region_.load_acquire().is_some() || pending_activation_.is_held()) [[unlikely]]
+                if (pending_region_.has_region() || pending_activation_.is_held()) [[unlikely]]
                     return dispatch_transition_(fg, op, scope_hash, callsite_hash, depth);
 
                 return record_dispatched_(fg, op, scope_hash, callsite_hash, depth);
@@ -595,7 +611,7 @@ private:
             [this, &fg, &source, scope_hash, callsite_hash, depth] [[gnu::always_inline]] () -> DispatchResult {
                 // The acquire load pairs with the release store of the
                 // background thread, as in dispatch_op.
-                if (pending_region_.load_acquire().is_some() || pending_activation_.is_held()) [[unlikely]]
+                if (pending_region_.has_region() || pending_activation_.is_held()) [[unlikely]]
                     return transit_built_(fg, source, scope_hash, callsite_hash, depth);
 
                 record_built_(fg, source, scope_hash, callsite_hash, depth);
@@ -796,7 +812,7 @@ public:
     // dispatch and aligns to it before replay can start, so this is true
     // earlier than is_compiled.  The acquire load pairs with the release
     // publish, and flush() orders that publish before it returns.
-    [[nodiscard]] bool has_pending_region() const noexcept { return pending_region_.load_acquire().is_some(); }
+    [[nodiscard]] bool has_pending_region() const noexcept { return pending_region_.has_region(); }
 
     // The newest region of the Vigil: the region in the publication slot when
     // its reset point is the requested point, or else the region that the
@@ -874,8 +890,15 @@ public:
         return bg_.shared().count_processed_ring_ops() >= ring_total_produced();
     }
 
+    // The transactions that the log keeps.  Each one keeps the whole memory of its region.  A
+    // rollback restores the region before the last published one, so it needs two, and four is
+    // the least that the log takes.
+    static constexpr uint32_t TRANSACTIONS_KEPT = 4;
+
     // Makes the previously superseded transaction active again, restoring
-    // the replay state to match.
+    // the replay state to match.  The rollback goes back to another region, and not to an
+    // earlier iteration of the same one: some equal iterations in a row have one region and
+    // one transaction (crucible/RegionBase.h).
     //
     // The publish stage owns the transaction log, and on_region_ready writes
     // it for every region it publishes.  So the rollback runs there, as a job
@@ -1504,7 +1527,7 @@ private:
                     [this, &fg, &op, &tail]() -> DispatchResult { return handle_divergence_(fg, op, tail); });
             },
             [this, &fg, &op, &tail, scope_hash, callsite_hash, depth]() -> DispatchResult {
-                if (pending_region_.load_acquire().is_some() || pending_activation_.is_held())
+                if (pending_region_.has_region() || pending_activation_.is_held())
                     return dispatch_transition_(fg, op, scope_hash, callsite_hash, depth, tail);
                 (void)record_proven_tailed_(fg, op, scope_hash, callsite_hash, depth, tail);
                 return DispatchResult::record();
@@ -1593,11 +1616,10 @@ private:
     template <class Body>
         requires RegionReadBody<Body>
     [[nodiscard]] RegionReadAnswer<Body> with_newest_region_(VigilFgCtx const& /*fg*/, Body&& body) const noexcept {
-        const PendingRegion pending = pending_region_.load_acquire();
-        for (const auto& published : pending) {
+        for (PendingRegion::Publication const& published : pending_region_.look()) {
             // The foreground reads a region of the pipeline only as const.
-            if (published->reset_point == bg_.shared().requested_reset())
-                return answer_region_read(*published->region, static_cast<Body&&>(body));
+            if (published.terms.reset_point == bg_.shared().requested_reset())
+                return answer_region_read(*published.stored->region, static_cast<Body&&>(body));
         }
         return held_regions_.with_region(taken_, static_cast<Body&&>(body));
     }
@@ -1637,11 +1659,15 @@ private:
     // over its own context, so the observation acts under a context the
     // caller holds, not one built here.
     //
-    // Commits and activates a transaction for the region, publishes the
-    // region to the foreground, and observes the watchdog when it is
-    // loaded.  The body is in src/Vigil.cpp.
+    // Commits and activates a transaction for a region that is not the one of the
+    // active transaction, publishes the region to the foreground, and observes
+    // the watchdog when it is loaded.  The body is in src/Vigil.cpp.
     [[gnu::cold]] void on_region_ready(MakeRegionCtx const& ctx, BackgroundThread::PublishStage const& stage,
                                        BackgroundThread::PublishedRegion const& published) noexcept;
+
+    // True when the active transaction holds the region of the key.
+    [[gnu::cold, nodiscard]] bool is_region_of_active_tx_(BackgroundThread::PublishStage const& stage,
+                                                          BackgroundThread::RegionKey key) const noexcept;
 
     // Gives the regions that this Vigil holds to a sweep of the region store,
     // on the publish stage (BackgroundThread::RegionMarksCall).
@@ -2241,7 +2267,7 @@ private:
         // region with other ops restarts the alignment from zero, because
         // the old partial match means nothing for it.  A region with the same
         // ops keeps the walk (take_published_region_).
-        if (pending_region_.load_acquire().is_some()) consume_pending_region_();
+        if (pending_region_.has_region()) consume_pending_region_();
 
         // An alignment that completes activates the region, and the next op
         // is the first op that replays: the front end reads its eager word.
@@ -2291,24 +2317,25 @@ private:
         IterationDetector::ForwardOwner forward{};
     };
 
-    // Takes the record out of the publication slot, or none.  The record is
-    // alive at the exchange: the slot holds the record of the last region
-    // that the region callback gave, because each callback replaces it.  So
-    // at the exchange the region is the last published region, or a later
-    // publish made it leave that place after the exchange.  The store frees
-    // such a region only after a later write of the leases of the foreground
-    // that does not name it (BackgroundThread::RegionMarks).  The caller
-    // copies the record before its next write of the leases, and that write
-    // takes the lease of the region (take_published_region_ and
-    // cache_pending_region_).
+    // Takes the record out of the publication slot, or none from an empty
+    // slot.  The record is alive at the moment of the take, when the word of
+    // the slot changes: the slot holds the record of the last region that the
+    // region callback gave, because each callback replaces it.  So at that
+    // moment the region is the last published region, or a later publish made
+    // it leave that place after the take.  The store frees such a region only
+    // after a later write of the leases of the foreground that does not name
+    // it (BackgroundThread::RegionMarks).  The caller copies the record before
+    // its next write of the leases, and that write takes the lease of the
+    // region (take_published_region_ and cache_pending_region_).  Each
+    // publication is taken one time (crucible/PublicationSlot.h), so the count
+    // of the waits of the models counts it one time (keep_waited_region_).
     [[nodiscard]] ::fixy::Option<TakenRecord> take_record_() noexcept {
-        const PendingRegion taken = pending_region_.exchange_acq_rel(::fixy::none);
-        return taken.match(
-            [](::fixy::Ref<const BackgroundThread::PublishedRegion> const& record) noexcept {
-                return ::fixy::Option<TakenRecord>::some(TakenRecord{.word = record->key.word(),
-                                                                     .region = record->region,
-                                                                     .reset_point = record->reset_point,
-                                                                     .forward = record->forward});
+        return pending_region_.take().match(
+            [](PendingRegion::Publication taken) noexcept {
+                return ::fixy::Option<TakenRecord>::some(TakenRecord{.word = taken.stored->key.word(),
+                                                                     .region = taken.stored->region,
+                                                                     .reset_point = taken.terms.reset_point,
+                                                                     .forward = taken.terms.forward});
             },
             [] noexcept { return ::fixy::Option<TakenRecord>{::fixy::none}; });
     }
@@ -2402,7 +2429,7 @@ private:
     // region of the alignment goes to the cache.  It is the region of no model
     // (take_published_region_), and an entry starts only the region of its model.
     [[gnu::cold]] void end_alignment_() noexcept {
-        if (pending_region_.load_acquire().is_some()) consume_pending_region_();
+        if (pending_region_.has_region()) consume_pending_region_();
         if (!pending_activation_.is_held()) return;
         keep_region_(pending_activation_);
         held_regions_.drop(pending_activation_);
@@ -2760,7 +2787,7 @@ private:
     ::fixy::concurrent::SpscHeldSplit<MetaLog, VigilLogSides> meta_log_;
     // Owned by the publish stage: each member takes that stage's proof, and
     // the foreground reaches the log only through run_on_publish_stage.
-    TransactionLog<16, BackgroundThread::PublishStage, BackgroundThread::RegionKey> tx_log_;
+    TransactionLog<TRANSACTIONS_KEPT, BackgroundThread::PublishStage, BackgroundThread::RegionKey> tx_log_;
     // The store, when the configuration names a path.  A Box holds it, so
     // this header only declares the class.  The member has no initializer
     // here: an initializer makes each unit that includes this header define
@@ -2790,18 +2817,13 @@ private:
     ::fixy::FixedArray<::fixy::Option<LoadedRegion>, HeldRegions::LOAD_SLOTS> loads_{};
 
     // The publication slot: the region that the publish stage gave to the
-    // foreground and that the foreground did not take yet.  The store is
-    // release on the background side and the load is acquire on the
-    // foreground side, so the region data written before the store is
-    // visible after the load.  It is a reusable latest-wins slot rather than
-    // a publish-once cell because divergence recovery publishes several
-    // regions over one process lifetime.  The slot holds the record of the
-    // region in the region store, which carries its reset point.  The
-    // foreground copies the record out at the take and keeps no Ref of it
-    // (take_record_).  The slot has its own cache line, because the publish
-    // stage writes it while the foreground reads its neighbours.
-    using PendingRegion = ::fixy::Option<::fixy::Ref<const BackgroundThread::PublishedRegion>>;
-    alignas(64)::fixy::Atomic<PendingRegion> pending_region_{};
+    // foreground and that the foreground did not take yet
+    // (crucible/PublicationSlot.h).  It is a reusable latest-wins slot rather
+    // than a publish-once cell because divergence recovery publishes several
+    // regions over one process lifetime.  The foreground copies the record out
+    // at the take and keeps no Ref of it (take_record_).
+    using PendingRegion = PublicationSlot<VigilPublicationParts>;
+    PendingRegion pending_region_{};
     // The six below are foreground-only.  The lease of the region that the
     // producer thread took last or switched to (active_region), and the lease
     // of the region of the alignment walk.

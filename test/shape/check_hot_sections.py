@@ -18,7 +18,11 @@ Claim
 
     GCC can also put a whole function of HOT into its one caller.  The lambdas in
     its body can then stand alone, with the name of the function in their own, so
-    each of them counts as a body of the function.
+    each of them counts as a body of the function.  When GCC puts these lambdas
+    into the caller too, no body is left.  The caller of a stage is the body of
+    its thread, whose name holds the name of the stage, and the check reads the
+    section of that body as well.  So a stage with no body passes when the body of
+    a thread names it, and a stage that no thread names does not.
 
 Objects
     The compile database of the build names the object of each source of HOT.
@@ -39,15 +43,20 @@ import argparse
 import sys
 from pathlib import Path
 
-# The hot functions of each source: the body of the thread of a stage, which holds the stage, and the two stages that
-# stand out of it as functions of their own.  A name with its scopes names one function or template.  A name with no
-# scope names a member of a class template, whose symbol holds the arguments of the class before the name.
+# The body of the thread of a stage.  Its symbol holds the name of each stage of its pipeline.
+THREAD = "run_threaded_stage_"
+# The hot functions of each source: the body of the thread of a stage, which holds the stage, the two stages that can
+# stand out of it as functions of their own, and the work of the build stage in its other sources.  A name with its
+# scopes names one function or template.  A name with no scope names a member of a class template, whose symbol holds
+# the arguments of the class before the name.
 HOT = {
     "src/BackgroundThread.cpp": (
-        "run_threaded_stage_",
+        THREAD,
         "crucible::BackgroundThread::Pipeline::BuildTraceFn",
         "crucible::BackgroundThread::Pipeline::MakeRegionFn",
     ),
+    "src/BackgroundThreadEqualIteration.cpp": ("crucible::BackgroundThread::equals_base_",),
+    "src/BackgroundThreadTraceBuild.cpp": ("crucible::BackgroundThread::build_trace_",),
 }
 COLD_SECTION = ".text.unlikely"
 # The suffixes of the parts that GCC splits off a function: the cold part, and the rare half of a partial inline.
@@ -61,6 +70,12 @@ def is_body_of(symbol: str, name: str) -> bool:
     scopes = name.split("::")
     mangled = "".join(f"{len(scope)}{scope}" for scope in scopes)
     return mangled in symbol if len(scopes) == 1 else symbol.startswith((f"_ZN{mangled}", f"_ZZN{mangled}"))
+
+
+def is_named_by_thread(symbol: str, name: str) -> bool:
+    """Return True for the body of a thread whose symbol holds the name of a function, which can be in that body."""
+    last = name.split("::")[-1]
+    return is_body_of(symbol, THREAD) and f"{len(last)}{last}" in symbol
 
 
 def object_of(build: Path, source: Path) -> Path | None:
@@ -86,7 +101,7 @@ def problems_of(build: Path, root: Path, source: str, names: tuple[str, ...]) ->
     problems: list[str] = []
     for name in names:
         bodies = [symbol for symbol in functions if is_body_of(symbol.name, name)]
-        if not bodies:
+        if not bodies and not any(is_named_by_thread(symbol.name, name) for symbol in functions):
             problems.append(f"{source}: the object holds no body of {name}.  Correct its row of HOT")
         cold = [symbol for symbol in bodies if sections[symbol.section].name.startswith(COLD_SECTION)]
         if cold:
