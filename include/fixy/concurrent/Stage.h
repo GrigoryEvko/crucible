@@ -121,6 +121,13 @@ template <auto FnPtr>
     return effect_mask_of_bare_tag(type) != 0;
 }
 
+// True for a type whose value can hold a different value or name one, so the walk
+// below reads it.  A number and an enumeration cannot.
+[[nodiscard]] consteval bool can_hold_a_value(std::meta::info type) {
+    return std::meta::is_class_type(type) || std::meta::is_pointer_type(type) || std::meta::is_array_type(type)
+        || std::meta::is_union_type(type);
+}
+
 // True when a value of the type root reaches a value that gives an effect:
 // through its bases and its data members, an array, a reference or a pointer.
 // The walk reads no template argument, because a handle can name a context in
@@ -133,9 +140,10 @@ template <auto FnPtr>
 // payload reaches nothing.  The root is complete.
 //
 // The walk asks should_skip of each class that it reaches through a borrow, and
-// it reads no part of a class that should_skip names.  Complexity: linear in
-// the distinct types that the two types reach, times the scan of the visited
-// list, at compile time only.
+// it reads no part of a class that should_skip names.  The list holds no type that
+// can hold no value, because most members are numbers and each scan would read
+// them.  Complexity: linear in the distinct types that the two types reach, times
+// the scan of the visited list, at compile time only.
 template <class Skip>
 [[nodiscard]] consteval bool reaches_an_effect(std::meta::info root, std::meta::info payload, Skip should_skip) {
     namespace refl = ::foundation::reflect;
@@ -149,10 +157,11 @@ template <class Skip>
             listed.push_back(refl::TypeNode{refl::bare_type(root), true, true});
             is_root_listed = true;
         }
-        const refl::TypeNode node = listed.begin()[next];
+        const refl::TypeNode* const nodes = listed.begin();
+        const refl::TypeNode node = nodes[next];
         bool was_read = false;
         for (std::size_t earlier = 0; earlier < next && !was_read; ++earlier) {
-            was_read = listed.begin()[earlier].type == node.type;
+            was_read = nodes[earlier].type == node.type;
         }
         if (was_read) continue;
         if (std::meta::is_pointer_type(node.type)) {
@@ -168,7 +177,7 @@ template <class Skip>
         if (is_root_listed && (!is_readable || gives_an_effect(node.type))) return true;
         if (!is_readable || (!node.is_held_by_value && should_skip(node.type))) continue;
         for (const refl::TypeNode& part : refl::member_components_of(node, read)) {
-            listed.push_back(part);
+            if (can_hold_a_value(part.type)) listed.push_back(part);
         }
     }
 }
