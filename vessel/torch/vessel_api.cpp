@@ -774,6 +774,7 @@ struct ActiveRegionFigures {
     status.metalog_refused_tails = log_figures.refused_tails;
     status.metalog_late_segments = log_figures.late_segments;
     status.metalog_populate_refusals = log_figures.populate_refusals;
+    status.lost_forwards = ::fixy::saturating_narrow<uint32_t>(vigil.lost_forwards());
     const ActiveRegionFigures region_figures =
         vigil
             .with_active_region(vigil.mint_producer_context(),

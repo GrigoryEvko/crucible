@@ -54,6 +54,17 @@ constexpr VigilFgCtx kVigilForeground = ::foundation::effects::testing::foregrou
         pipeline_cores, [] { return mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {}); });
 }
 
+// The result of body(vigil) on a Vigil in a Box, as the product holds it.  A
+// Vigil has some 80 KB, and GCC puts the frame of each row into the one frame
+// of main.  The body gets a reference, so a timed loop makes no test of the Box.
+template <class Result = bench::Report, class Body>
+[[nodiscard]] Result with_boxed_vigil(::fixy::AffinityMask const& pipeline_cores, Body const& body) {
+    ::fixy::Box<Vigil> box =
+        ::fixy::mint_box_built<Vigil>(::foundation::effects::testing::test().alloc,
+                                      [&pipeline_cores]() noexcept { return make_vigil(pipeline_cores); });
+    return body(*box);
+}
+
 // The most records of each kind of an op of this file: one input and one
 // output.
 constexpr uint32_t kRecordCeiling = 1;
@@ -406,8 +417,7 @@ void wait_region_published(Vigil& vigil) {
 // The time of the op at which a Vigil starts the first replay of a region of num_ops ops, in
 // ns.  The producer builds the pool there and gives each external slot its storage, so the
 // program stops for that time.  The rows at three sizes show how it grows.
-[[nodiscard]] double first_replay_ns(::fixy::AffinityMask const& pipeline_cores, uint32_t num_ops) {
-    Vigil vigil = make_vigil(pipeline_cores);
+[[nodiscard]] double first_replay_ns(Vigil& vigil, uint32_t num_ops) {
     const auto record = [&vigil](uint64_t iter, uint32_t count) {
         for (uint32_t op = 0; op < count; ++op) {
             const OpData d = make_wide_op(iter, op);
@@ -434,7 +444,10 @@ void wait_region_published(Vigil& vigil) {
                                                 uint32_t num_ops) {
     ::fixy::HeapArray<double> samples = ::fixy::mint_heap_array_with<double>(
         ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<double>::constant<5>(),
-        [&pipeline_cores, num_ops](std::size_t) noexcept { return first_replay_ns(pipeline_cores, num_ops); });
+        [&pipeline_cores, num_ops](std::size_t) noexcept {
+            return with_boxed_vigil<double>(
+                pipeline_cores, [num_ops](Vigil& vigil) noexcept { return first_replay_ns(vigil, num_ops); });
+        });
     return bench::report_of_samples(bench::name_of(name), ::fixy::ElementCount{1}, samples);
 }
 
@@ -706,14 +719,13 @@ int main() {
         return r;
     }());
 
-    bench::add_report(reports, [&] {
-        Vigil vigil = make_vigil(pipeline_cores);
-        CRUCIBLE_BENCH_CHECK(setup_compiled_vigil(vigil) == 0);
-        return bench::run("Vigil::is_compiled() [true]", [&] {
-            bench::do_not_optimize(vigil);
-            bench::do_not_optimize(vigil.context().is_compiled());
-        });
-    }());
+    bench::add_report(reports, with_boxed_vigil(pipeline_cores, [](Vigil& vigil) noexcept {
+                          CRUCIBLE_BENCH_CHECK(setup_compiled_vigil(vigil) == 0);
+                          return bench::run("Vigil::is_compiled() [true]", [&] {
+                              bench::do_not_optimize(vigil);
+                              bench::do_not_optimize(vigil.context().is_compiled());
+                          });
+                      }));
 
     // ── Isolated engine / context ──────────────────────────────────
     bench::print("\n--- isolated engine/context ---\n");
@@ -808,44 +820,45 @@ int main() {
     // detector finds no iteration and the Vigil stays in the RECORD mode.
     // The seal of a copy of the entry with the hash is the one cost that this
     // adds.
-    bench::add_report(reports, [&] {
-        Vigil vigil = make_vigil(pipeline_cores);
-        uint64_t refused = 0;
-        uint64_t tick = 0;
-        auto report = bench::Run("Vigil::record_op (0 metas, profiler hook)")
-                          .warmup(RECORD_WARMUP)
-                          .samples(RECORD_SAMPLES)
-                          .batch(RECORD_BATCH)
-                          .core(bench::env_core())
-                          .measure([&] {
-                              const TraceRing::SealedEntry entry = seal_hook_entry(SchemaHash{0x1000000u + tick++});
-                              const bool took = vigil.record_op(certify_synthetic_op(entry));
-                              refused += static_cast<uint64_t>(!took);
-                              bench::do_not_optimize(took);
-                          });
-        CRUCIBLE_BENCH_CHECK(refused == 0);
-        return report;
-    }());
+    bench::add_report(reports, with_boxed_vigil(pipeline_cores, [](Vigil& vigil) noexcept {
+                          uint64_t refused = 0;
+                          uint64_t tick = 0;
+                          auto report = bench::Run("Vigil::record_op (0 metas, profiler hook)")
+                                            .warmup(RECORD_WARMUP)
+                                            .samples(RECORD_SAMPLES)
+                                            .batch(RECORD_BATCH)
+                                            .core(bench::env_core())
+                                            .measure([&] {
+                                                const TraceRing::SealedEntry entry =
+                                                    seal_hook_entry(SchemaHash{0x1000000u + tick++});
+                                                const bool took = vigil.record_op(certify_synthetic_op(entry));
+                                                refused += static_cast<uint64_t>(!took);
+                                                bench::do_not_optimize(took);
+                                            });
+                          CRUCIBLE_BENCH_CHECK(refused == 0);
+                          return report;
+                      }));
 
-    bench::add_report(reports, [&] {
-        Vigil vigil = make_vigil(pipeline_cores);
-        auto d = make_op(0, 1);
-        uint64_t refused = 0;
-        uint64_t tick = 0;
-        auto report = bench::Run("Vigil::record_op (2 metas)")
-                          .warmup(RECORD_WARMUP)
-                          .samples(RECORD_SAMPLES)
-                          .batch(RECORD_BATCH)
-                          .core(bench::env_core())
-                          .measure([&] {
-                              const TraceRing::SealedEntry entry = seal_body_entry(SchemaHash{0x1000000u + tick++});
-                              const bool took = vigil.record_op(certify_synthetic_op(entry, d.records));
-                              refused += static_cast<uint64_t>(!took);
-                              bench::do_not_optimize(took);
-                          });
-        CRUCIBLE_BENCH_CHECK(refused == 0);
-        return report;
-    }());
+    bench::add_report(reports, with_boxed_vigil(pipeline_cores, [](Vigil& vigil) noexcept {
+                          auto d = make_op(0, 1);
+                          uint64_t refused = 0;
+                          uint64_t tick = 0;
+                          auto report = bench::Run("Vigil::record_op (2 metas)")
+                                            .warmup(RECORD_WARMUP)
+                                            .samples(RECORD_SAMPLES)
+                                            .batch(RECORD_BATCH)
+                                            .core(bench::env_core())
+                                            .measure([&] {
+                                                const TraceRing::SealedEntry entry =
+                                                    seal_body_entry(SchemaHash{0x1000000u + tick++});
+                                                const bool took =
+                                                    vigil.record_op(certify_synthetic_op(entry, d.records));
+                                                refused += static_cast<uint64_t>(!took);
+                                                bench::do_not_optimize(took);
+                                            });
+                          CRUCIBLE_BENCH_CHECK(refused == 0);
+                          return report;
+                      }));
 
     // ── dispatch_op RECORDING ──────────────────────────────────────
     bench::print("\n--- dispatch_op RECORDING ---\n");
@@ -853,25 +866,26 @@ int main() {
     // The answer of dispatch_op does not tell a refusal of the ring.  The run
     // stays below the room of the ring, so no body meets a full ring.  The
     // count of RECORD answers shows that the Vigil stayed in the RECORD mode.
-    bench::add_report(reports, [&] {
-        Vigil vigil = make_vigil(pipeline_cores);
-        auto d = make_op(0, 1);
-        uint64_t recorded = 0;
-        uint64_t tick = 0;
-        auto report = bench::Run("dispatch_op [RECORDING, no pending]")
-                          .warmup(RECORD_WARMUP)
-                          .samples(RECORD_SAMPLES)
-                          .batch(RECORD_BATCH)
-                          .core(bench::env_core())
-                          .measure([&] {
-                              const TraceRing::SealedEntry entry = seal_body_entry(SchemaHash{0x1000000u + tick++});
-                              const auto r = vigil.dispatch_op(certify_synthetic_op(entry, d.records));
-                              recorded += static_cast<uint64_t>(r.is_record());
-                              bench::do_not_optimize(r);
-                          });
-        CRUCIBLE_BENCH_CHECK(recorded == tick);
-        return report;
-    }());
+    bench::add_report(reports, with_boxed_vigil(pipeline_cores, [](Vigil& vigil) noexcept {
+                          auto d = make_op(0, 1);
+                          uint64_t recorded = 0;
+                          uint64_t tick = 0;
+                          auto report = bench::Run("dispatch_op [RECORDING, no pending]")
+                                            .warmup(RECORD_WARMUP)
+                                            .samples(RECORD_SAMPLES)
+                                            .batch(RECORD_BATCH)
+                                            .core(bench::env_core())
+                                            .measure([&] {
+                                                const TraceRing::SealedEntry entry =
+                                                    seal_body_entry(SchemaHash{0x1000000u + tick++});
+                                                const auto r =
+                                                    vigil.dispatch_op(certify_synthetic_op(entry, d.records));
+                                                recorded += static_cast<uint64_t>(r.is_record());
+                                                bench::do_not_optimize(r);
+                                            });
+                          CRUCIBLE_BENCH_CHECK(recorded == tick);
+                          return report;
+                      }));
 
     // The record door of a kernel (with_recorded_source of
     // crucible/ValidatedOp.h) as the vessel calls it: the dispatch builds the
@@ -881,39 +895,39 @@ int main() {
     // schema hash that no other body gives, so the Vigil stays in the RECORD
     // mode, and the run stays below the room of the ring.  One nest is open for
     // the run, so the time holds the dispatch and no open or close of a nest.
-    bench::add_report(reports, [&] {
-        Vigil vigil = make_vigil(pipeline_cores);
-        ::foundation::core::WindowStack<TensorMeta, 2> slots{};
-        uint64_t recorded = 0;
-        uint64_t tick = 0;
-        auto report = vigil.with_op_nest([&](crucible::VigilOpNest const& nest) {
-            return bench::Run("dispatch_op [RECORDING, built by the record door]")
-                .warmup(RECORD_WARMUP)
-                .samples(RECORD_SAMPLES)
-                .batch(RECORD_BATCH)
-                .core(bench::env_core())
-                .measure([&] {
-                    const SchemaHash schema{0x2000000u + tick++};
-                    slots.template with_foreign_window<2>(
-                        [&nest, &recorded, schema](auto run) noexcept {
-                            crucible::with_recorded_source<2>(
-                                std::move(run), crucible::OpRecordCounts{.inputs = 1, .outputs = 1},
-                                [schema](TraceRing::Entry& built, ::fixy::View<const TensorMeta>) noexcept {
-                                    built.schema_hash = schema;
-                                    built.shape_hash = SHAPE.at(::fixy::index<1>());
-                                },
-                                [&nest, &recorded](auto const& source) noexcept {
-                                    const auto r = Vigil::dispatch_built_op(nest, source);
-                                    recorded += static_cast<uint64_t>(r.is_record());
-                                    bench::do_not_optimize(r);
-                                });
-                        },
-                        []() noexcept { ::fixy::unreachable(); });
-                });
-        });
-        CRUCIBLE_BENCH_CHECK(recorded == tick);
-        return report;
-    }());
+    bench::add_report(
+        reports, with_boxed_vigil(pipeline_cores, [](Vigil& vigil) noexcept {
+            ::foundation::core::WindowStack<TensorMeta, 2> slots{};
+            uint64_t recorded = 0;
+            uint64_t tick = 0;
+            auto report = vigil.with_op_nest([&](crucible::VigilOpNest const& nest) {
+                return bench::Run("dispatch_op [RECORDING, built by the record door]")
+                    .warmup(RECORD_WARMUP)
+                    .samples(RECORD_SAMPLES)
+                    .batch(RECORD_BATCH)
+                    .core(bench::env_core())
+                    .measure([&] {
+                        const SchemaHash schema{0x2000000u + tick++};
+                        slots.template with_foreign_window<2>(
+                            [&nest, &recorded, schema](auto run) noexcept {
+                                crucible::with_recorded_source<2>(
+                                    std::move(run), crucible::OpRecordCounts{.inputs = 1, .outputs = 1},
+                                    [schema](TraceRing::Entry& built, ::fixy::View<const TensorMeta>) noexcept {
+                                        built.schema_hash = schema;
+                                        built.shape_hash = SHAPE.at(::fixy::index<1>());
+                                    },
+                                    [&nest, &recorded](auto const& source) noexcept {
+                                        const auto r = Vigil::dispatch_built_op(nest, source);
+                                        recorded += static_cast<uint64_t>(r.is_record());
+                                        bench::do_not_optimize(r);
+                                    });
+                            },
+                            []() noexcept { ::fixy::unreachable(); });
+                    });
+            });
+            CRUCIBLE_BENCH_CHECK(recorded == tick);
+            return report;
+        }));
 
     // The C entry of crucible_mode.py: the checks of the arrays of the
     // caller, the fold of seven scalars, two of them past the five inline
@@ -1153,31 +1167,33 @@ int main() {
             (void)r.core(core);
         uint32_t unexpected_results = 0;
         auto report = r.samples(100).warmup(2).batch(1).measure([&] {
-            Vigil vigil = make_vigil(pipeline_cores);
-            unexpected_results += setup_compiled_vigil(vigil);
-            for (uint32_t i = 0; i < 3; i++) {
-                auto d = make_op(10, i);
-                const auto rr = vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
-                unexpected_results += static_cast<uint32_t>(rr.is_record());
-            }
-            const TraceRing::SealedEntry bad{::fixy::build_sealed, []() noexcept {
-                                                 TraceRing::Entry built{};
-                                                 built.schema_hash = SchemaHash{0xBAD};
-                                                 built.shape_hash = SHAPE.at(::fixy::index<3>());
-                                                 built.num_inputs = 1;
-                                                 built.num_outputs = 1;
-                                                 return built;
-                                             }};
-            ::fixy::FixedList<TensorMeta, 2> bad_list{};
-            (void)bad_list.append(make_meta(fake_address(IterationNumber{10}, OpPosition{2})))
-                .expect("the list holds the two records of an op");
-            (void)bad_list.append(make_meta(fake_address(IterationNumber{10}, OpPosition{3})))
-                .expect("the list holds the two records of an op");
-            const SealedRecords<2> bad_metas{std::move(bad_list)};
-            auto rr = vigil.dispatch_op(certify_synthetic_op(bad, bad_metas));
-            bench::do_not_optimize(rr);
-            unexpected_results += static_cast<uint32_t>(rr.is_compiled());
-            unexpected_results += static_cast<uint32_t>(rr.status() != ReplayStatus::DIVERGED);
+            unexpected_results += with_boxed_vigil<uint32_t>(pipeline_cores, [](Vigil& vigil) noexcept {
+                uint32_t unexpected = setup_compiled_vigil(vigil);
+                for (uint32_t i = 0; i < 3; i++) {
+                    auto d = make_op(10, i);
+                    const auto rr = vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
+                    unexpected += static_cast<uint32_t>(rr.is_record());
+                }
+                const TraceRing::SealedEntry bad{::fixy::build_sealed, []() noexcept {
+                                                     TraceRing::Entry built{};
+                                                     built.schema_hash = SchemaHash{0xBAD};
+                                                     built.shape_hash = SHAPE.at(::fixy::index<3>());
+                                                     built.num_inputs = 1;
+                                                     built.num_outputs = 1;
+                                                     return built;
+                                                 }};
+                ::fixy::FixedList<TensorMeta, 2> bad_list{};
+                (void)bad_list.append(make_meta(fake_address(IterationNumber{10}, OpPosition{2})))
+                    .expect("the list holds the two records of an op");
+                (void)bad_list.append(make_meta(fake_address(IterationNumber{10}, OpPosition{3})))
+                    .expect("the list holds the two records of an op");
+                const SealedRecords<2> bad_metas{std::move(bad_list)};
+                auto rr = vigil.dispatch_op(certify_synthetic_op(bad, bad_metas));
+                bench::do_not_optimize(rr);
+                unexpected += static_cast<uint32_t>(rr.is_compiled());
+                unexpected += static_cast<uint32_t>(rr.status() != ReplayStatus::DIVERGED);
+                return unexpected;
+            });
         });
         CRUCIBLE_BENCH_CHECK(unexpected_results == 0);
         return report;

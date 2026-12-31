@@ -1299,6 +1299,9 @@ public:
     [[nodiscard]] uint32_t bg_boundaries_from(IterationDetector::BoundarySource source) const {
         return bg_.shared().boundary_sources.of(source);
     }
+    // The forwards that gave no region because the program ran many short ones while the
+    // pipeline was behind (BackgroundThread::lost_forwards), with an acquire read.
+    [[nodiscard]] uint64_t lost_forwards() const noexcept { return bg_.shared().lost_forwards(); }
     // The count of iteration boundaries that the detector reported, and true
     // while the detector holds an accepted period.  Each value comes from the
     // snapshot that the detect stage published after its last batch, so any

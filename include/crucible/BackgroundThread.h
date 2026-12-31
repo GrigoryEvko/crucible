@@ -17,6 +17,7 @@
 #include <crucible/BackgroundPipelineState.h>
 #include <crucible/CopiedFloors.h>
 #include <crucible/IterationDetector.h>
+#include <crucible/MarkQueue.h>
 #include <crucible/MetaLog.h>
 #include <crucible/MerkleDag.h>
 #include <crucible/RowsInFlight.h>
@@ -1637,6 +1638,15 @@ private:
         }
     }
 
+    // The place of the reader of the queue of the marks (ResetCells), which the detect
+    // stage owns.
+    struct MarkCursor {
+        MarkPlace place{};
+        // The forwards that can give a region, up to the last mark: the ones whose exit
+        // the detector got with its entry, and the ones that count as lost.
+        uint64_t forwards = 0;
+    };
+
     // The state of the detect stage, and its doors.  The detect stage owns it:
     // only a holder of the proof of the detect stage reaches it
     // (detect_state_), and each door takes that proof too.  The bodies of the
@@ -1662,9 +1672,9 @@ private:
         // The count of ops that the detect stage read.
         uint64_t stream_ops = 0;
 
-        // The count of the marks of the queue of the marks that the detect
-        // stage gave to the detector (ResetCells::give_due_marks).
-        uint64_t marks_read = 0;
+        // The place of the detect stage in the queue of the marks
+        // (ResetCells::give_due_marks).
+        MarkCursor marks{};
 
         // The count of ops in the history of the detector (Stopped).
         [[nodiscard]] uint64_t history_count(DetectStage const& /*stage*/) const noexcept {
@@ -2288,10 +2298,21 @@ public:
     // wake: a forward with no recorded op is one that a compiled region
     // replayed, and a forward that is not whole raised an error, left its
     // replay in the middle, or lost an op.
-    void note_exit(IterationDetector::ForwardEnd end, uint64_t ops_before) const noexcept {
+    //
+    // The whole body stands in the caller.  Some hundred ops come between two exits,
+    // so the code of a call would be cold at each one.
+    CRUCIBLE_INLINE void note_exit(IterationDetector::ForwardEnd end, uint64_t ops_before) const noexcept {
         reset_.note_exit(end, ops_before);
-        if (end.is_whole && end.length != 0) ask_drain_();
+        if (can_give_region_(end)) ask_drain_();
     }
+
+    // The forwards that gave no region because the queue of the marks lost their entry or their
+    // exit.  The producer never waits for the detect stage, so a program that runs hundreds of
+    // forwards while that stage is behind writes over marks that the stage did not read
+    // (ResetCells).  Only a whole forward with a recorded op counts, because no other one can give
+    // a region.  The detect stage counts them at the next entry that it reads.  So after a flush
+    // that follows a later op, the count covers each forward before that op.
+    [[nodiscard]] uint64_t lost_forwards() const noexcept { return reset_.lost_forwards(); }
 
     // Asks the drain stage after an op that a full tail ring refused, when the trace
     // ring holds no op.  The detect stage holds the ops before the gap, and their records
@@ -2309,6 +2330,11 @@ public:
     [[nodiscard]] StreamPoint applied_reset() const noexcept { return reset_.applied(); }
 
 private:
+    // True for the exit of a forward that can give a region: a whole one with a recorded op.
+    [[nodiscard]] static bool can_give_region_(IterationDetector::ForwardEnd const& end) noexcept {
+        return end.is_whole && end.length != 0;
+    }
+
     // The due marks that a read of the queue of the marks takes
     // (ResetCells::give_due_marks).
     enum class DueMarks : uint8_t {
@@ -2326,9 +2352,13 @@ private:
     //     handle while no pipeline runs.
     //   - divergent_op_: the op of the last restart request.  The producer
     //     writes it.
-    //   - marks_ and marks_written_: the queue of the marks of the front end,
-    //     each with its stream point and its kind.  The producer writes each
-    //     slot and the count, and the detect stage reads them before each op.
+    //   - marks_: the marks of the front end, each with its stream point and its
+    //     kind (crucible/MarkQueue.h).  The producer writes them, and the detect
+    //     stage reads them before each op.
+    //   - forwards_ended_: the exits of the forwards that can give a region.
+    //     The producer writes it, and each entry carries it.
+    //   - lost_forwards_: the count of lost_forwards.  The detect stage writes
+    //     it.
     //   - applied_: the point of the last reset that the detect stage applied.
     //     The detect stage writes it (the writer of a counter of
     //     fixy/Mutation.h), with the proof that its stage token makes.
@@ -2359,24 +2389,32 @@ private:
         // Stopped handle.
         void set_numerics(FoldableNumericsHash numerics) const noexcept { numerics_.store_release(numerics.value()); }
 
-        // Puts the mark of an entry into the queue (write_mark_).
+        // Writes the mark of an entry (MarkQueue::write).  The second word holds the
+        // count of the forwards before it that can give a region, so the detect stage
+        // finds each one whose marks are gone.  An entry also looks early how far the
+        // stage is, so an exit seldom does.
         void note_mark(IterationDetector::MarkKind kind, uint64_t ops_before) const noexcept {
-            write_mark_((ops_before << 2) | uint64_t{::fixy::bit_cast<uint8_t>(kind)}, 0);
+            marks_.look_early();
+            marks_.write({.point = (ops_before << 2) | uint64_t{::fixy::bit_cast<uint8_t>(kind)},
+                          .end = forwards_ended_.load_acquire()});
         }
 
-        // Puts the mark of an exit into the queue (write_mark_).  The second
-        // word holds the end of the forward, so an exit names its forward with
-        // no other mark.
-        void note_exit(IterationDetector::ForwardEnd end, uint64_t ops_before) const noexcept {
+        // Writes the mark of an exit (MarkQueue::write).  The second word holds the
+        // end of the forward, so an exit names its forward with no other mark.
+        CRUCIBLE_INLINE void note_exit(IterationDetector::ForwardEnd end, uint64_t ops_before) const noexcept {
             const uint64_t model = ::fixy::bit_cast<uint8_t>(end.model);
             const uint64_t use = ::fixy::bit_cast<uint16_t>(end.use);
-            write_mark_((ops_before << 2) | kExitBit,
-                        uint64_t{end.length} | (model << 32) | (uint64_t{end.is_whole ? 1u : 0u} << 40) | (use << 48));
+            marks_.write(
+                {.point = (ops_before << 2) | kExitBit,
+                 .end = uint64_t{end.length} | (model << 32) | (uint64_t{end.is_whole ? 1u : 0u} << 40) | (use << 48)});
+            if (can_give_region_(end)) forwards_ended_.store_release(forwards_ended_.load_acquire() + 1);
         }
 
-        // Gives the marks of the queue past read whose point is at most
-        // next_op to the detector, in the order of the marks, and moves read
-        // past them.  A mark past next_op stays for a later op, so the detector
+        [[nodiscard]] uint64_t lost_forwards() const noexcept { return lost_forwards_.get(); }
+
+        // Gives the marks of the queue from the cursor whose point is at most
+        // next_op to the detector, in the order of the marks, and moves the
+        // cursor past them.  A mark past next_op stays for a later op, so the detector
         // gets each mark when the op at its point is the next op.  Gives true
         // when one of them is the exit of a forward that is an iteration.  Such
         // a forward has an op, so at most one ends at one point.  With
@@ -2384,35 +2422,17 @@ private:
         // point of an entry comes before the entry, so the entry waits for its
         // op.
         //
-        // Each read of a word is an acquire.  A producer MARKS_QUEUED marks
-        // ahead writes the slot of a mark that the read did not take, so the
-        // read skips each mark that the count shows as written over.  O(the
-        // marks it gives).
-        [[nodiscard]] bool give_due_marks(uint64_t& read, uint64_t next_op, IterationDetector& detector,
+        // O(the marks it gives).
+        [[nodiscard]] bool give_due_marks(MarkCursor& cursor, uint64_t next_op, IterationDetector& detector,
                                           DueMarks due) const noexcept {
             bool has_iteration = false;
-            uint64_t written = marks_written_.get();
-            while (read < written) {
-                if (written - read > MARKS_QUEUED) read = written - MARKS_QUEUED;
-                const MarkWords mark = marks_.with_element(slot_of_(read), [](MarkSlotWords& slot) noexcept {
-                    return MarkWords{.point = slot.point.load_acquire(), .end = slot.end.load_acquire()};
-                });
-                written = marks_written_.get();
-                if (written >= read + MARKS_QUEUED) {
-                    ++read;
-                    continue;
-                }
-                const uint64_t point = mark.point >> 2;
+            marks_.walk(cursor.place, [this, &cursor, &detector, &has_iteration, next_op,
+                                       due](MarkWords const& mark, bool is_after_loss) noexcept {
                 const bool is_exit = (mark.point & kExitBit) != 0;
-                if (point > next_op || (due == DueMarks::exits && !is_exit)) return has_iteration;
-                if (!is_exit) {
-                    detector.note_mark(::fixy::enum_from_field<IterationDetector::MarkKind, 1>(mark.point), next_op,
-                                       point);
-                } else if (detector.end_forward(end_of_(mark.end))) {
-                    has_iteration = true;
-                }
-                ++read;
-            }
+                if ((mark.point >> 2) > next_op || (due == DueMarks::exits && !is_exit)) return false;
+                if (give_mark_(mark, is_after_loss, cursor.forwards, next_op, detector)) has_iteration = true;
+                return true;
+            });
             return has_iteration;
         }
 
@@ -2433,6 +2453,27 @@ private:
         void apply_due(DetectStage const& stage, DetectState& detect) noexcept;
 
     private:
+        // Gives one mark to the detector.  The second word of an entry tells how many
+        // forwards a loss before it took: the forwards before the entry, less the ones
+        // that the cursor counted.  Gives true when the mark is the exit of an iteration.
+        [[nodiscard]] bool give_mark_(MarkWords const& mark, bool is_after_loss, uint64_t& forwards, uint64_t next_op,
+                                      IterationDetector& detector) const noexcept {
+            if ((mark.point & kExitBit) != 0) {
+                // An exit after a loss has no entry, so the detector refuses it, and the
+                // next entry counts its forward as lost.
+                const IterationDetector::ForwardEnd end = end_of_(mark.end);
+                if (!is_after_loss && can_give_region_(end)) ++forwards;
+                return detector.end_forward(end);
+            }
+            if (mark.end != forwards) [[unlikely]] {
+                (void)lost_forwards_.bump_by(mark.end - forwards);
+                forwards = mark.end;
+            }
+            detector.note_mark(::fixy::enum_from_field<IterationDetector::MarkKind, 1>(mark.point), next_op,
+                               mark.point >> 2);
+            return false;
+        }
+
         // The cells of the request are mutable, because the const requests
         // write them, and two threads can write each one.
         mutable ::fixy::AtomicMonotonic<StreamPoint> requested_ =
@@ -2443,32 +2484,31 @@ private:
         // with the checked mint, one time for each reset that it applies.
         mutable ::fixy::Atomic<NumericsHash> numerics_{kDefaultNumerics.value()};
         mutable ::fixy::Atomic<IterationDetector::OpKey> divergent_op_{IterationDetector::OpKey{}};
-        // The queue of the marks: the slot of mark n is n modulo
-        // MARKS_QUEUED, and marks_written_ counts the marks.  The producer
-        // writes both.  An iteration of the program gives a few marks, one for
-        // each step and each wrapped forward, so the queue holds the marks of
-        // many iterations that the detect stage did not reach.
-        static constexpr uint32_t MARKS_QUEUED = 64;
-        using MarkSlot = ::fixy::Index<MARKS_QUEUED>;
-        [[nodiscard]] static MarkSlot slot_of_(uint64_t mark) noexcept {
-            return MarkSlot::check(mark % MARKS_QUEUED).expect("a mark modulo MARKS_QUEUED is below MARKS_QUEUED");
-        }
+        // The near slots of the marks (crucible/MarkQueue.h).  A usual program never
+        // leaves them.  They fill 1 KiB, and an exit thus touches the same page each
+        // time.  The first touch of a cold page takes up to 1 us, and 10 to 20 us
+        // after the NUMA balancing of the kernel took the page away.
+        static constexpr uint32_t NEAR_MARKS = 32;
 
-        // The two words of one mark.  The point stands in the high bits of the
-        // first word, bit 1 is set for an exit, and bit 0 is the kind of an
-        // entry.  The second word holds the end of a forward for an exit: its
+        // The queue of the marks, for a producer that is NEAR_MARKS marks or more
+        // ahead.  A forward gives two marks, so the queue holds the marks of 1,024
+        // forwards that the detect stage did not reach.
+        //
+        // That count comes from the rest of the drain stage (kDrainRest of
+        // src/BackgroundThread.cpp).  The stage rests for 30 us, and the kernel
+        // ends a sleep up to 50 us late.  A forward with one op takes at least
+        // 0.14 us at these doors, so at most 572 forwards come in one rest.
+        // The next power of two leaves 63 us for the way of the ops to the
+        // detect stage.
+        static constexpr uint32_t MARKS_QUEUED = 2048;
+
+        // The two words of one mark (MarkWords).  The point stands in the high bits
+        // of the first word, bit 1 is set for an exit, and bit 0 is the kind of an
+        // entry.  The second word of an entry is the count of forwards_ended_.
+        // The second word holds the end of a forward for an exit: its
         // length in the low 32 bits, the number of its model in the next 8
         // bits, whether it is whole in the bit after them, and the use of the
         // number in the high 16 bits.
-        struct MarkSlotWords {
-            ::fixy::Atomic<uint64_t> point{0};
-            ::fixy::Atomic<uint64_t> end{0};
-        };
-        // The two words of a slot as one read gives them.
-        struct MarkWords {
-            uint64_t point = 0;
-            uint64_t end = 0;
-        };
         static constexpr uint64_t kExitBit = 2;
 
         [[nodiscard]] static IterationDetector::ForwardEnd end_of_(uint64_t word) noexcept {
@@ -2479,20 +2519,11 @@ private:
                 .use = IterationDetector::ModelUse{::fixy::wrapping_narrow<uint16_t>(word >> 48)}};
         }
 
-        // Writes the two words of the next slot, each with a release, and then
-        // advances the count, so a reader that sees the count sees the slot.
-        // The producer is the one writer.  O(1).
-        void write_mark_(uint64_t point, uint64_t end) const noexcept {
-            const uint64_t written = marks_written_.get();
-            marks_.with_element(slot_of_(written), [point, end](MarkSlotWords& slot) noexcept {
-                slot.point.store_release(point);
-                slot.end.store_release(end);
-            });
-            (void)marks_written_.try_advance(written + 1);
-        }
-
-        mutable ::fixy::FixedArray<MarkSlotWords, MARKS_QUEUED> marks_{};
-        mutable ::fixy::AtomicMonotonic<uint64_t> marks_written_ = ::fixy::mint_atomic_monotonic<uint64_t>(uint64_t{0});
+        mutable ::fixy::AtomicMonotonic<uint64_t> lost_forwards_ = ::fixy::mint_atomic_monotonic<uint64_t>(uint64_t{0});
+        // The producer writes the count beside the near slots of the marks, so an exit
+        // touches neighbor lines.
+        alignas(64) mutable ::fixy::Atomic<uint64_t> forwards_ended_{0};
+        MarkQueue<NEAR_MARKS, MARKS_QUEUED> marks_{};
         struct AppliedWriter final {};
         ::fixy::AtomicMonotonic<StreamPoint, ::fixy::SoleWriterProof<DetectStage, AppliedWriter>> applied_ =
             ::fixy::mint_atomic_monotonic<StreamPoint, ::fixy::SoleWriterProof<DetectStage, AppliedWriter>>(

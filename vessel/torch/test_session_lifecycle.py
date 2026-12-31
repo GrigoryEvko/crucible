@@ -119,7 +119,7 @@ TABLE = PRELUDE + """
 dispatch = _DispatchLib()
 vessel = _VesselLib()
 session = dispatch.open_session(0)
-print(f"the vessel library reads a handle of the dispatch library: {vessel.status(session.handle).pad2 == 0}",
+print(f"the vessel library reads a handle of the dispatch library: {vessel.status(session.handle).pad1 == 0}",
       flush=True)
 handle = session.handle
 dispatch.close_session(session)

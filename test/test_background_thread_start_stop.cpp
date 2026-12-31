@@ -350,15 +350,20 @@ void test_marks_land_at_their_points_when_the_detect_stage_runs_behind() {
 // The producer records forwards of a wrapped module, each with its entry and
 // its exit, and other ops between them that no earlier op equals.  The
 // pipeline starts after the last one, so the detect stage reads each mark far
-// behind.  Gives the count of the forwards that became an iteration.
-[[nodiscard]] uint32_t forwards_cut_behind(uint64_t forwards) {
+// behind.
+struct ForwardsBehind final {
+    // The forwards that became an iteration, and those that the queue of the marks lost.
+    uint32_t cut = 0;
+    uint64_t lost = 0;
+};
+[[nodiscard]] ForwardsBehind record_forwards_behind(uint64_t forwards) {
     using crucible::IterationDetector;
     using Source = IterationDetector::BoundarySource;
     TraceRig rig{};
-    uint32_t cut = 0;
+    ForwardsBehind behind{};
     crucible::with_background_thread(
         kAlloc, rig.ring_side(), rig.log_side(), {},
-        [&rig, &cut, forwards](BackgroundThread const& bt, auto stopped) noexcept {
+        [&rig, &behind, forwards](BackgroundThread const& bt, auto stopped) noexcept {
             uint64_t other_schema = 0x7000;
             for (uint64_t forward = 0; forward < forwards; ++forward) {
                 bt.note_mark(IterationDetector::MarkKind::forward_entry, rig.ring_total_produced());
@@ -379,20 +384,25 @@ void test_marks_land_at_their_points_when_the_detect_stage_runs_behind() {
             wait_for_pipeline(bt, rig);
             static_cast<void>(std::move(running).stop());
             CRUCIBLE_TEST_ASSERT(kTest, bt.boundary_sources.of(Source::iteration_mark) == 0);
-            cut = bt.boundary_sources.of(Source::forward_mark);
+            behind = {.cut = bt.boundary_sources.of(Source::forward_mark), .lost = bt.lost_forwards()};
         });
-    return cut;
+    return behind;
 }
 
-// Each forward after the first one is an iteration when the queue holds each
-// mark.  The queue holds 64 marks, and a read skips the oldest one, because the
-// producer can write its slot at any time.  So with 50 forwards the detector
-// gets no mark of the first 18 ones and the exit of the next one with no entry.
-// That exit is no iteration, and 31 whole forwards follow it.  Each of them
-// after the first one is an iteration, and no exit joins two forwards.
+// Each forward after the first one is an iteration when no mark is lost.  The 32 near
+// marks hold the first 16 forwards, and they stay until the detect stage takes them.
+// The queue holds the newest 2,048 marks, and a read skips the oldest one, because
+// the producer can write its slot at any time.  So with 1,200 forwards the detector
+// gets the first 16 ones, no mark of the next 160 ones, and then the exit of one with
+// no entry.  That exit is no iteration, and 1,023 whole forwards follow it.  No exit
+// joins two forwards, and the 161 ones between the two runs count as lost.
 void test_exits_land_at_their_points_when_the_detect_stage_runs_behind() {
-    CRUCIBLE_TEST_ASSERT(kTest, forwards_cut_behind(12) == 11);
-    CRUCIBLE_TEST_ASSERT(kTest, forwards_cut_behind(50) == 30);
+    ForwardsBehind const few = record_forwards_behind(12);
+    CRUCIBLE_TEST_ASSERT(kTest, few.cut == 11 && few.lost == 0);
+    ForwardsBehind const many = record_forwards_behind(1000);
+    CRUCIBLE_TEST_ASSERT(kTest, many.cut == 999 && many.lost == 0);
+    ForwardsBehind const too_many = record_forwards_behind(1200);
+    CRUCIBLE_TEST_ASSERT(kTest, too_many.cut == 15 + 1023 && too_many.lost == 161);
 }
 
 void test_plan_target_before_start_is_the_default() {

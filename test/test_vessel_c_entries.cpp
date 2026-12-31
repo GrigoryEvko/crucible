@@ -780,12 +780,12 @@ void test_stale_handles() {
     const CrucibleHandle handle = create_vigil();
     EXPECT(handle != 0, "crucible_create gives a handle for the eager word 0");
     CrucibleStatus status{};
-    status.pad2 = 7;
+    status.lost_forwards = 7;
     EXPECT(crucible_read_status(handle, nullptr) == CRUCIBLE_HANDLE_REFUSED, "a query with no out pointer is refused");
     EXPECT(crucible_read_status(handle, &status) == CRUCIBLE_HANDLE_LIVE && status.is_compiled == 0
                && status.compiled_iterations == 0 && status.diverged_count == 0 && status.active_num_ops == 0
-               && status.pad2 == 0,
-           "a query of the live handle writes each field of the block, its pad words too");
+               && status.lost_forwards == 0,
+           "a query of the live handle writes each field of the block, its last word too");
     EXPECT(status.metalog_capacity == crucible::MetaLog::DEFAULT_CAPACITY && status.metalog_refused_ops == 0
                && status.metalog_refused_records == 0 && status.metalog_refused_tails == 0
                && status.metalog_populate_refusals == 0 && status.ring_drops == 0 && status.has_refused_ops == 0,

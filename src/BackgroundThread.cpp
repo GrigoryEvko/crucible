@@ -1461,7 +1461,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
                 TraceRing::Entry const& entry = rows.at(::fixy::index<0>(), row);
                 MetaIndex const meta_start = rows.at(::fixy::index<1>(), row);
                 reset.apply_due(stage, state);
-                if (reset.give_due_marks(state.marks_read, state.stream_ops, state.detector, DueMarks::all))
+                if (reset.give_due_marks(state.marks, state.stream_ops, state.detector, DueMarks::all))
                     push_iteration(reset, iterations, sources, state, made, in_flight, kept, output, 0);
                 // The exits at the point of a gap go first (IterationDetector::note_gap).
                 if (ring->has_gap_from(state.trace_cursor)) [[unlikely]]
@@ -1503,7 +1503,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         // the marks at its point that this read did not take.
         const bool has_gap = ring->has_gap_from(detect.trace_cursor);
         owner.reset_.apply_due(stage, detect);
-        if (owner.reset_.give_due_marks(detect.marks_read, detect.stream_ops, detect.detector, DueMarks::exits))
+        if (owner.reset_.give_due_marks(detect.marks, detect.stream_ops, detect.detector, DueMarks::exits))
             push_iteration(owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, hand.made,
                            owner.rows_in_flight_, kept_marker, sink, 0);
         if (has_gap) [[unlikely]]

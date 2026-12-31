@@ -706,11 +706,15 @@ CRUCIBLE_VESSEL_API uint32_t crucible_flush(CrucibleHandle h, uint32_t* out) CRU
 //     makes the segments of the log resident ahead of the head.  It counts
 //     each segment that the foreground reached first, and each populate that
 //     the kernel refused.  Each read is an acquire load.
+//   - lost_forwards: the whole forwards that gave no region because the program
+//     ran many short ones while the background was behind.  The background
+//     counts them, and the read is an acquire load.  The field stays at its
+//     largest value when the count passes it
 // The block is no atomic snapshot: the entry reads each field of the
 // background thread one at a time, so two of them can come from two moments,
 // and they need not agree with the foreground fields of the same block.  So a
 // caller derives no field from another, such as a ring count from
-// bg_iterations.  The pad words are zero.
+// bg_iterations.  The pad byte is zero.
 typedef struct {
     uint64_t compiled_iterations;
     uint64_t diverged_count;
@@ -735,7 +739,7 @@ typedef struct {
     uint32_t forward_mark_boundaries;
     uint32_t step_mark_boundaries;
     uint32_t replay_cursor;
-    uint32_t pad2;
+    uint32_t lost_forwards;
 } CrucibleStatus;
 
 // out: the status of the Vigil (CrucibleStatus).  One call reads each field,

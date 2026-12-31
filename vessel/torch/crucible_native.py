@@ -248,7 +248,7 @@ class CrucibleStatus(ctypes.Structure):
     """The status of a Vigil in one block, in the layout of CrucibleStatus of vessel_api.h.
 
     vessel_api.h names the owner thread of each field and the load that reads
-    it.  The pad words are zero.
+    it.  The pad byte is zero.
     """
 
     _fields_ = [
@@ -275,7 +275,7 @@ class CrucibleStatus(ctypes.Structure):
         ("forward_mark_boundaries", ctypes.c_uint32),
         ("step_mark_boundaries", ctypes.c_uint32),
         ("replay_cursor", ctypes.c_uint32),
-        ("pad2", ctypes.c_uint32),
+        ("lost_forwards", ctypes.c_uint32),
     ]
 
 
@@ -918,7 +918,8 @@ EAGER_REASONS: dict[str, EagerReason] = {
                                 "Python reads a tensor, so the session did not see each name that the forward asks of "
                                 "its tensors", CALLS_TO_REASON),
     "no region": EagerReason("the session still has no compiled region of this model. A region needs calls that run the "
-                             "same ops", CALLS_TO_NO_REGION),
+                             "same ops. The count lost_forwards of the status tells how many calls came too fast one "
+                             "after the other for the recording", CALLS_TO_NO_REGION),
     "too long": EagerReason("the forward runs more ops than a region holds, which is about 262,000. A part of the "
                             "forward, such as the module of one step of a loop, can replay when enable_region_replay "
                             "gets that module", CALLS_TO_REASON),
