@@ -702,20 +702,42 @@ public:
     // proves the one writer of the counter and of the slots it is about to
     // fill, which the thread-safety analysis cannot express, so it is
     // suppressed here.  The publish loads nothing from the head.
+    //
+    // The test of the room stands here and not in a function that the ring calls.  Such a
+    // function takes its captures from memory, so each op would write them there.
+    // O(1) for each record.
     [[nodiscard]] CRUCIBLE_INLINE static MetaIndex try_append(Producer& producer, MetaRun metas)
         CRUCIBLE_NO_THREAD_SAFETY {
         MetaLog& log = *producer.owner_;
         producer_state& state = producer.state_;
-        return log.fill_run_(state, metas)
-            .match(
-                [&](FilledRun run) noexcept {
-                    // This release publishes the copy of fill_run_ to the
-                    // consumer.  The step of the run proves the order of the
-                    // publish (the wide counter of fixy/Mutation.h).
-                    log.head_.advance_sole_writer_by_wide_step(prove_head_writer_(), state.own_head, run.step);
-                    return run.start;
-                },
-                [] noexcept { return MetaIndex::none(); });
+        // The count of a run of at least one record holds its bounds in its type, so the
+        // step of the run takes it with no check.
+        CRUCIBLE_LET_ELSE(records, metas.count(), MetaIndex::none());
+        const uint64_t head = state.own_head.get();
+        const uint64_t end = head + records.raw();
+        // A private view that says there is room is always right, because the real counter
+        // only ever frees more.  Only the other answer needs the cross-core read.
+        if (end - state.cached_tail.get() > log.records_.capacity()) [[unlikely]] {
+            state.cached_tail.advance(log.tail_.get());
+            if (end - state.cached_tail.get() > log.records_.capacity()) [[unlikely]]
+                return log.refuse_records_(records.raw());
+        }
+        // The ring copies each record into its slot, and a run past the end of the slots
+        // wraps to the first slot.
+        log.records_.put_run(head, metas);
+        // A record spans three cache lines, so the ring asks for each line of the next
+        // slot.  Issuing them before the publishing store rather than after gives them
+        // the whole of the caller's remaining work to complete in.  The prefetch itself has
+        // no bearing on when the copy above becomes visible.  It asks to read, for the
+        // reason that the prefetches of the TraceRing state.
+        log.records_.prefetch_slot<::fixy::PrefetchAccess::read>(end);
+        // This release publishes the copy to the consumer.  The step of the run proves
+        // the order of the publish (the wide counter of fixy/Mutation.h).
+        log.head_.advance_sole_writer_by_wide_step(prove_head_writer_(), state.own_head,
+                                                   ::fixy::WideStep<MAX_CAPACITY>::of(records));
+        // The index is the one from before the publish.  The one after it names the slot past
+        // the run, and every reader would skip the run.
+        return MetaIndex{head};
     }
 
     // The append of a pure caller, with the gate of TraceRing::try_append_pure:
@@ -743,19 +765,18 @@ public:
         CRUCIBLE_NO_THREAD_SAFETY {
         MetaLog& log = *producer.owner_;
         producer_state& state = producer.state_;
+        const uint64_t head = state.own_tail_head.get();
+        if (head - state.cached_tails_released.get() >= TAIL_CAPACITY) [[unlikely]] {
+            state.cached_tails_released.advance(log.tails_released_.get());
+            if (head - state.cached_tails_released.get() >= TAIL_CAPACITY) [[unlikely]] {
+                log.count_refused_tail_();
+                return false;
+            }
+        }
         ::fixy::FixedArray<ScalarTail, 1> record{tail};
         record.update(::fixy::index<0>(),
                       [position](ScalarTail& written) noexcept { written.set_trace_position(position); });
-        const bool is_written = log.tails_.try_put_run(
-            state.own_tail_head.get(), state.cached_tails_released.get(),
-            ::foundation::alloc::RingRun<ScalarTail, 1>::of(record.view()), [&log, &state] noexcept {
-                state.cached_tails_released.advance(log.tails_released_.get());
-                return state.cached_tails_released.get();
-            });
-        if (!is_written) [[unlikely]] {
-            log.count_refused_tail_();
-            return false;
-        }
+        log.tails_.put_run(head, ::foundation::alloc::RingRun<ScalarTail, 1>::of(record.view()));
         log.tail_head_.advance_sole_writer_by_wide_step(prove_tail_head_writer_(), state.own_tail_head,
                                                         ::fixy::WideStep<1>::one());
         return true;
@@ -1002,8 +1023,8 @@ private:
 
     [[nodiscard]] static constexpr tail_release_writer prove_tail_release_writer_() noexcept { return {}; }
 
-    // Only count_refusal_ and count_refused_tail_ make the proof of the counts of
-    // refusals, and only fill_run_ and try_put_tail of the producer end call them.
+    // Only refuse_records_ and count_refused_tail_ make the proof of the counts of
+    // refusals, and only try_append and try_put_tail of the producer end call them.
     [[nodiscard]] static constexpr refusal_writer prove_refusal_writer_() noexcept { return {}; }
 
     // The run from start up to end, for mint_published_run, which checked it
@@ -1028,73 +1049,20 @@ private:
         consumer.owner_->tail_.publish(consumer, step);
     }
 
-    // A run that fill_run_ wrote: the index of its first record, and its
-    // count as the step of the wide copy of the head.  fill_run_ makes the
-    // step from the count of a MetaRun, whose type bounds it to 1 thru
-    // kMostMetaRunRecords.
-    struct FilledRun {
-        MetaIndex start{};
-        ::fixy::WideStep<MAX_CAPACITY> step = ::fixy::WideStep<MAX_CAPACITY>::one();
-    };
-
-    // Writes the run of records at the head, and gives its run, or no value
-    // if the buffer is full or the run is empty.  The append then publishes
-    // the head past the run.  An Option and not the index none, so the
-    // optimizer folds the test of the append into the branch that wrote the
-    // run.
-    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Option<FilledRun> fill_run_(producer_state& state, MetaRun const& run)
-        CRUCIBLE_NO_THREAD_SAFETY {
-        // The count of a run of at least one record holds its bounds in its type,
-        // so the step below takes it with no check.
-        CRUCIBLE_LET_ELSE(records, run.count(), ::fixy::none);
-        const uint64_t n = records.raw();
-
-        // A private view that says there is room is always right, because the
-        // real counter only ever frees more.  Only the other answer needs the
-        // cross-core read, so the ring asks for it on that answer.
-        // The ring then copy-constructs each record into its slot, and a run
-        // past the end of the slots wraps to the first slot.
-        const uint64_t h = state.own_head.get();
-        const bool is_written = records_.try_put_run(h, state.cached_tail.get(), run, [this, &state] noexcept {
-            state.cached_tail.advance(tail_.get());
-            return state.cached_tail.get();
-        });
-        if (!is_written) [[unlikely]] {
-            count_refusal_(n);
-            return ::fixy::none;
-        }
-
-        // A record spans three cache lines, so the ring asks for each line of
-        // the next slot.  Issuing them before the publishing store rather than
-        // after gives them the whole of the caller's remaining work to
-        // complete in.  The prefetch itself has no bearing on when the copy
-        // above becomes visible.  It asks to read, for the reason that the
-        // prefetches of the TraceRing state.
-        records_.prefetch_slot<::fixy::PrefetchAccess::read>(h + n);
-
-        const MetaIndex result{h};
-        // The index is the one from before the publish. The one after it
-        // would name the slot past the block just written, and every reader
-        // would skip the block.  The construction states it, so the check is
-        // an oracle of the test builds.
-        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, result.raw() == h);
-        return ::fixy::Option<FilledRun>::some(
-            FilledRun{.start = result, .step = ::fixy::WideStep<MAX_CAPACITY>::of(records)});
-    }
-
     // The record in the slot of index, which a published run holds.
     [[nodiscard]] TensorMeta const& record_at_(uint64_t index) const noexcept { return records_.at(index); }
 
     // Counts one append of records records that the log refused at its
     // capacity.  Cold: only a full log reaches it.  The producer is the one
     // writer, so each count steps from its own value with a release store.
-    // records is at least one (the test of zero in fill_run_), so each step
-    // moves forward.
-    CRUCIBLE_COLD void count_refusal_(uint64_t records) noexcept {
+    // records is at least one (the test of zero in try_append), so each step
+    // moves forward.  Gives the index of a refused run, which is none.
+    [[nodiscard]] CRUCIBLE_COLD MetaIndex refuse_records_(uint64_t records) noexcept {
         uint64_t const ops = refused_ops_.peek_relaxed(prove_refusal_writer_());
         refused_ops_.advance_sole_writer_by_proof_from(prove_refusal_writer_(), ops, ops + 1);
         uint64_t const refused = refused_records_.peek_relaxed(prove_refusal_writer_());
         refused_records_.advance_sole_writer_by_proof_from(prove_refusal_writer_(), refused, refused + records);
+        return MetaIndex::none();
     }
 
     // Counts one tail that the full tail ring refused.  Cold: only a full tail ring
