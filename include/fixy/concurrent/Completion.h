@@ -56,19 +56,18 @@
 //   the buffer back while the request runs.
 //
 // Order
-//   The word of the cell holds idle, pending, parked or full.  The filler writes the value, and
+//   The word of the cell holds idle, pending or full.  The filler writes the value, and
 //   then it exchanges the word to full, with acquire and release order.  The waiter reads full
 //   with acquire order.  So the writes of the filler, and each write that the filler saw, reach
 //   the waiter before it reads the value or the buffer.  The waiter takes the value and sets the
 //   word back to idle.
 //
 // Waits
-//   wait spins for the time of the Policy and then parks (fixy/concurrent/EventCount.h).  The
-//   waiter moves the word from pending to parked and sleeps while the word holds parked.  A fill
-//   before that move makes it fail, and a fill after it reads parked and wakes the waiter.  So no
-//   wake is lost.  A wait has no time limit.  A caller that must not block calls try_take, which
-//   gives the completion back while the request runs.  Its answer depends on the time, so it takes
-//   the tag of Nondet.
+//   wait spins for the time of the Policy and then parks (fixy/concurrent/EventCount.h).  The word
+//   is a SleeperWord (foundation/os/SleeperWord.h), so the waiter sleeps on the word itself, and the
+//   filler makes the system call of the wake only when the waiter sleeps.  A wait has no time limit.
+//   A caller that must not block calls try_take, which gives the completion back while the request
+//   runs.  Its answer depends on the time, so it takes the tag of Nondet.
 //
 // Scope of a cell
 //   The mint holds the cell in its frame, and the filler writes there.  The completion stays inside of
@@ -100,8 +99,8 @@
 // Last touch
 //   The exchange of the filler ends the wait, and the mint can then return and end the cell
 //   before the filler goes on.  So the exchange is the last touch of the cell by the filler.  The
-//   wake uses the address of the word and reads no byte there (the wake at an address of
-//   fixy/os/Futex.h).
+//   wake uses the address of the word and reads no byte there (the last touch of
+//   foundation/os/SleeperWord.h).
 //
 // Limit
 //   A thread of the program fills the cell.  A device that only writes a growing number into
@@ -130,8 +129,9 @@
 #include <foundation/core/TypeParts.h>
 #include <foundation/core/Values.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/os/SleeperWait.h>
+#include <foundation/os/SleeperWord.h>
 #include <foundation/os/WaitBudget.h>
-#include <foundation/os/WaitEngine.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <concepts>
@@ -179,12 +179,11 @@ concept HeldByRequest = ::foundation::core::ChoicePayload<Held>
 
 namespace detail::completion {
 
-// The state of a cell (the order).
+// The state of a cell (the order).  The one waiter waits on a pending request.
 enum class CellState : std::uint32_t {
-    idle = 0,
-    pending = 1,
-    parked = 2,
-    full = 3,
+    idle[[= ::foundation::os::ends_waits{}]] = 0,
+    pending[[= ::foundation::os::waited_on{}]] = 1,
+    full[[= ::foundation::os::ends_waits{}]] = 2,
 };
 
 // The held object of a request, from the start of the request to its end.
@@ -527,11 +526,11 @@ public:
 
     // True when the request ended.  The acquire order gives the writes of the filler to the
     // caller.
-    [[nodiscard]] bool is_full() const noexcept { return word_.load_acquire() == State::full; }
+    [[nodiscard]] bool is_full() const noexcept { return word_.template holds<State::full>(); }
 
     // True when no request started, or when a completion took its end.  The mint asks it after the
     // body (the scope of a cell).
-    [[nodiscard]] bool has_no_open_request() const noexcept { return word_.load_acquire() == State::idle; }
+    [[nodiscard]] bool has_no_open_request() const noexcept { return word_.template holds<State::idle>(); }
 
     // The key of a binding to a cell, for the place that holds the one filler of it (the place of a
     // filler).  Only the place makes the key that this door takes.
@@ -550,77 +549,52 @@ public:
     // the cell.
     [[nodiscard]] auto open_request(Source const& /*right*/,
                                     ::foundation::algebra::grade_key<Source> const& /*key*/) noexcept {
-        word_.store_release(State::pending);
+        word_.restart(State::pending);
         return ::foundation::core::Record<End, Filler>{End{*this, ::foundation::BindingKey<CompletionCell>{}},
                                                        Filler{*this, ::foundation::BindingKey<CompletionCell>{}}};
     }
 
-    // The fill of the filler (the order, the last touch).
+    // The fill of the filler (the order, the last touch).  The key of the futex shows that the
+    // context of the filler can make the wake.
     void fill(Filler const& /*right*/, ::foundation::algebra::grade_key<Filler> const& /*key*/,
-              ::fixy::futex::FutexKey futex_key, Value value) noexcept {
+              ::fixy::futex::FutexKey const& /*can_wake*/, Value value) noexcept {
         value_.fill(std::move(value));
-        ::fixy::futex::WordAddress const address = ::fixy::futex::address_of_word(word_);
-        if (word_.exchange_acq_rel(State::full) == State::parked) [[unlikely]]
-            wake_(futex_key, address);
+        word_.template change_to<State::full>();
     }
 
-    // The wait of the one waiter: a spin of the time of the policy, and then a sleep on the word
-    // (the waits).  The sleep posts the open envelopes of the thread first
-    // (foundation/alloc/Outbox.h).
+    // The wait of the one waiter: a spin of the time of the policy, and then sleeps on the word
+    // (the waits).  Each sleep posts the open envelopes of the thread first
+    // (foundation/alloc/Outbox.h).  Only the waiter moves the word to idle, so the wait ends at
+    // full.
     template <class Ctx>
         requires CtxFitsWaitPolicy<Ctx, Policy>
     void park_until_full(End const& /*right*/, ::foundation::algebra::grade_key<End> const& /*key*/,
                          Ctx const& ctx) noexcept {
         ::foundation::os::WaitBudget const budget = wait_budget_of<Policy>(
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx));
-        auto held = [this]() noexcept { return is_full(); };
-        auto park = [this, &ctx]() noexcept {
-            ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
+        ::foundation::os::wait_until_ended(word_, budget, [&ctx]() noexcept {
+            return ::foundation::alloc::flush_thread_outbox(
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
-            static_cast<void>(flushed);
-            sleep_until_full_(ctx);
-            return ::foundation::os::ParkOutcome::woke;
-        };
-        ::foundation::os::WaitOutcome const outcome = ::foundation::os::WaitEngine::spin_then_park(budget, held, park);
-        CRUCIBLE_FATAL_INVARIANT(outcome == ::foundation::os::WaitOutcome::held);
+        });
     }
 
     // The value of the end, for the one waiter.
     [[nodiscard]] Value take_value(End const& /*right*/,
                                    ::foundation::algebra::grade_key<End> const& /*key*/) noexcept {
         Value value = value_.take().expect("a full cell holds the value of the end of its request");
-        word_.store_release(State::idle);
+        word_.restart(State::idle);
         return value;
     }
 
     // The request did not start, and its filler is gone.
     void forget_request(End const& /*right*/, ::foundation::algebra::grade_key<End> const& /*key*/) noexcept {
-        word_.store_release(State::idle);
+        word_.restart(State::idle);
     }
 
 private:
-    // Wakes the waiter that sleeps on the word at the address.  It is static, so it reaches no
-    // cell (the last touch).
-    CRUCIBLE_COLD static void wake_(::fixy::futex::FutexKey key, ::fixy::futex::WordAddress address) noexcept {
-        static_cast<void>(::fixy::futex::detail::wake_at(key, address, 1)
-                              .expect("the kernel refused the futex wake of a completion"));
-    }
-
-    // Moves the word from pending to parked, and sleeps until the filler moves it to full.  A
-    // move that fails read full.
-    template <class Ctx>
-    void sleep_until_full_(Ctx const& ctx) noexcept {
-        if (!word_.try_move_acq_rel(State::pending, State::parked)) return;
-        ::fixy::futex::FutexKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx);
-        while (word_.load_acquire() == State::parked) {
-            static_cast<void>(::fixy::futex::detail::wait_on(key, word_, State::parked, ::foundation::core::none)
-                                  .expect("the kernel refused the futex wait of a completion on its own word"));
-        }
-    }
-
     // The filler writes the word and the value together, and the waiter reads them together, so
     // a small value shares the line of the word.
-    alignas(64)::fixy::futex::StateWord<State> word_{State::idle};
+    alignas(64)::foundation::os::SleeperWord<State> word_{State::idle};
     ::foundation::core::Option<Value> value_{};
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };

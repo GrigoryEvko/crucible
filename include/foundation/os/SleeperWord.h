@@ -93,8 +93,6 @@
 //   (fixy/os/SpinLock.h).  A park whose condition lies in another word needs a
 //   fence on both sides (ParkWord and EventCount of fixy/concurrent).  A waiter
 //   whose changer wakes nobody naps (NapWord of foundation/os/WakeWord.h).
-//   CompletionCell of fixy/concurrent/Completion.h has the protocol of this file and
-//   writes the steps itself: its state parked stands for pending with the bit.
 //
 // This header is in the layer F0_doors of utils/rule-table.txt.  The system calls
 // are in src/foundation/os/WakeWord.cpp.  Many units include this header through a

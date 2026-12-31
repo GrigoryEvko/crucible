@@ -29,6 +29,13 @@
 //       filter_call.
 //   count_split_calls()
 //       the count of the calls that split_ring_calls answered.
+//   refuse_late_wakes()
+//       true when the filter is in place.  From then on, each futex wake of the calling thread
+//       gives einval, as beside a mutex with priority inheritance that has the address now.  Its
+//       waiters wake too, as the ones of an ended word, which left before the wake.  False as for
+//       filter_call.
+//   count_late_wakes()
+//       the count of the wakes that refuse_late_wakes answered.
 //   last_refused_move()
 //       the new place of the last move that refuse_moves refused.
 //   holds_foreign_word(move)
@@ -52,6 +59,7 @@
 #include <fixy/Core.h>
 #include <foundation/Quarantine.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/FutexWords.h>
 #include <foundation/os/MapWords.h>
 
 #include <cstddef>
@@ -143,6 +151,20 @@ struct RingCallTrap final {
 };
 
 [[nodiscard]] inline std::uint32_t count_split_calls() noexcept { return RingCallTrap::of_process().split; }
+
+// The state of the handler of refuse_late_wakes, which one thread uses, as for MoveTrap.  Another
+// thread reads the count after the join of that one.
+struct LateWakeTrap final {
+    std::uint32_t refused = 0;
+
+    // The one trap of the process.
+    [[nodiscard]] static LateWakeTrap& of_process() noexcept {
+        static constinit LateWakeTrap trap{};
+        return trap;
+    }
+};
+
+[[nodiscard]] inline std::uint32_t count_late_wakes() noexcept { return LateWakeTrap::of_process().refused; }
 
 // The word that the foreign map holds in its first bytes, and the bytes of that map:
 // one page of each size of a page.
@@ -303,6 +325,12 @@ template <void (*Answer)(std::uint64_t record) noexcept>
     return ::sigaction(SIGSYS, &action, nullptr) == 0;
 }
 
+// Issues a call of a handler, which its filter lets through.
+template <class... Words>
+[[nodiscard]] long issue_past_filter(long number, Words... words) noexcept {
+    return ::syscall(number, words...);
+}
+
 // Does the work of a refused move.  The third and the fifth argument of the call are the
 // new count of bytes and the new place, and the register of the result takes the error.
 inline void answer_a_move(std::uint64_t record) noexcept {
@@ -313,10 +341,10 @@ inline void answer_a_move(std::uint64_t record) noexcept {
     MoveTrap& trap = MoveTrap::of_process();
     trap.last = move;
     if (trap.left == RefusedPlace::kept) return;
-    CRUCIBLE_FATAL_INVARIANT(::syscall(SYS_munmap, move.first, move.bytes) == 0);
+    CRUCIBLE_FATAL_INVARIANT(issue_past_filter(SYS_munmap, move.first, move.bytes) == 0);
     if (trap.left == RefusedPlace::hole) return;
-    CRUCIBLE_FATAL_INVARIANT(::syscall(SYS_mmap, move.first, kForeignBytes, os::kProtectReadWrite,
-                                       os::kMapPrivateAnonymous | os::kMapFixedNoReplace, -1, 0)
+    CRUCIBLE_FATAL_INVARIANT(issue_past_filter(SYS_mmap, move.first, kForeignBytes, os::kProtectReadWrite,
+                                               os::kMapPrivateAnonymous | os::kMapFixedNoReplace, -1, 0)
                              != -1);
     word_at(move.first) = kForeignWord;
 }
@@ -344,8 +372,9 @@ inline void answer_a_ring_call(std::uint64_t record) noexcept {
     if (RingCallTrap::of_process().split++ % 2 == 0) return;
     // A call that did not take each request gives their count and does not wait.
     if (queued > 1) waits = flags = 0;
-    long const taken = ::syscall(SYS_io_uring_enter, word_at(record + place_of_argument(CallArgument::first)),
-                                 queued > 1 ? std::uint64_t{1} : queued, waits, flags, nullptr, kMarkOfTheHandler);
+    long const taken =
+        issue_past_filter(SYS_io_uring_enter, std::uint64_t{word_at(record + place_of_argument(CallArgument::first))},
+                          queued > 1 ? std::uint64_t{1} : queued, waits, flags, std::uint64_t{0}, kMarkOfTheHandler);
     // A call that gives an error counts as interrupted, and the ring calls again.
     if (taken >= 0) word_at(record + kCallResult) = ::fixy::wrapping_narrow<std::uint64_t>(taken);
 }
@@ -353,6 +382,28 @@ inline void answer_a_ring_call(std::uint64_t record) noexcept {
 [[nodiscard]] inline bool split_ring_calls() noexcept {
     return answer_trapped_calls<answer_a_ring_call>()
         && answer_call({.call = FilteredSyscall::io_uring_enter, .argument = CallArgument::sixth}, SECCOMP_RET_TRAP);
+}
+
+// Answers a futex wake (refuse_late_wakes).  The handler wakes the waiters with a second operation,
+// which has the same effect and which the filter lets through (FUTEX_WAKE_BITSET_PRIVATE).
+inline void answer_a_late_wake(std::uint64_t record) noexcept {
+    constexpr std::uint32_t kWakeBitsetPrivate = 10U | 128U;
+    constexpr std::uint32_t kEachWaiter = 0x7FFFFFFF;
+    constexpr std::uint64_t kUnused = 0;
+    word_at(record + kCallResult) = word_of_error(static_cast<std::uint16_t>(::foundation::os::Errno::einval));
+    ++LateWakeTrap::of_process().refused;
+    long const woken =
+        issue_past_filter(SYS_futex, std::uint64_t{word_at(record + place_of_argument(CallArgument::first))},
+                          kWakeBitsetPrivate, kEachWaiter, kUnused, kUnused, ::foundation::os::kFutexBitsetMatchAny);
+    CRUCIBLE_FATAL_INVARIANT(woken >= 0);
+}
+
+[[nodiscard]] inline bool refuse_late_wakes() noexcept {
+    return answer_trapped_calls<answer_a_late_wake>()
+        && answer_call({.call = FilteredSyscall::futex,
+                        .argument = CallArgument::second,
+                        .value = ::foundation::os::kFutexWakePrivate},
+                       SECCOMP_RET_TRAP);
 }
 
 [[nodiscard]] inline bool holds_foreign_word(RefusedMove move) noexcept { return word_at(move.first) == kForeignWord; }

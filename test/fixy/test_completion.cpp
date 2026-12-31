@@ -15,6 +15,9 @@
 //                           hides the type of the cell.
 //   lose_a_place            A place ends with a filler, and the process ends.
 //   fill_an_empty_place     A place with no filler cannot fill, and the process ends.
+//   wake_beside_a_mutex     The kernel refuses the wake of the filler with einval.  It does so when the
+//                           cell ended and a mutex with priority inheritance has its address.  The
+//                           program goes on.  A host that refuses the filter of the test skips the case.
 //
 // test_slot_right_last_touch ends the cell while the thread of its filler still runs.
 
@@ -35,6 +38,7 @@
 #include <cstdint>
 #include <utility>
 
+#include "../filtered_call.h"
 #include "slot_rig.h"
 
 namespace {
@@ -289,6 +293,36 @@ void fill_an_empty_place() noexcept {
     place.fill(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), 1U);
 }
 
+// A wake comes only for a waiter that sleeps already.  So the turns go on until the kernel refused one.
+void wake_beside_a_mutex() noexcept {
+    namespace filter = ::crucible::test;
+    WorkerCtx const ctx{eff::testing::bg()};
+    ::fixy::Atomic<bool> is_filtered{true};
+    ::fixy::Atomic<bool> is_refused{false};
+    for (std::uint32_t turn = 0; turn < kTurns && is_filtered.load_acquire() && !is_refused.load_acquire(); ++turn) {
+        std::uint32_t const got =
+            c::mint_completion<ParkAtOnce, std::uint32_t>([&](auto& /*cell*/, auto source) noexcept {
+                std::uint32_t ended = 0;
+                auto [completion, filler] = std::move(source).hold(::fixy::Unit{});
+                auto outside = [&is_filtered, &is_refused, turn,
+                                own_filler = std::move(filler)](auto const& own_ctx) mutable noexcept {
+                    is_filtered.store_release(filter::refuse_late_wakes());
+                    std::uint32_t const before = filter::count_late_wakes();
+                    static_cast<void>(std::move(own_filler).fill(own_ctx, turn));
+                    is_refused.store_release(filter::count_late_wakes() != before);
+                };
+                auto waiter = [&ctx, &ended, own = std::move(completion)]() mutable noexcept {
+                    auto [value, unit] = std::move(own).wait(ctx);
+                    ended = value;
+                };
+                run_two_sides(ctx, std::move(outside), std::move(waiter));
+                return ended;
+            });
+        CRUCIBLE_TEST_ASSERT(kTest, got == turn);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, !is_filtered.load_acquire() || is_refused.load_acquire());
+}
+
 void lose_a_filler() noexcept {
     static_cast<void>(c::mint_completion<ParkAtOnce, std::uint32_t>([](auto& /*cell*/, auto source) noexcept {
         WorkerCtx const ctx{eff::testing::bg()};
@@ -314,6 +348,7 @@ int main() {
     ::fixy::check::expect_dies(kTest, lose_a_completion, "fatal invariant failed: !end_.is_open()");
     ::fixy::check::expect_dies(kTest, lose_a_filler, "fatal invariant failed: !cell_.is_bound()");
     collect_the_own_end();
+    wake_beside_a_mutex();
     ::fixy::check::expect_dies(kTest, lose_a_place, "fatal invariant failed: is_empty()");
     ::fixy::check::expect_dies(kTest, fill_an_empty_place, "fatal invariant failed: !is_empty()");
     for (std::uint32_t turn = 0; turn < kTurns; ++turn) {
