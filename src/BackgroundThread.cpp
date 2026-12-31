@@ -115,8 +115,9 @@ struct GraphPublishTag {};
 //     BackgroundThread (RegionRowLimit).  The publish stage notifies the word when
 //     it takes a region out of the channel.
 //   - The publish stage parks on publish_park_ of BackgroundThread.  The build
-//     stage notifies the word after each push and after its close, and the post
-//     of an owner job notifies it after the post.
+//     stage notifies the word after each push, after its close, and after it
+//     stored the floors of a work (crucible/CopiedFloors.h).  The post of an
+//     owner job notifies it after the post.
 //   - A stop wakes the drain stage (BackgroundThread::signal_stop), and the
 //     close of each stage wakes the stage after it.
 // A producer stage that finds its output channel full parks by StagePolicy
@@ -1578,16 +1579,16 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
 
         // The marker of the batches in front of the work goes on before the build, and
         // also for a stale work.  Each region of those batches is in the channel before
-        // it.  The publish stage can park, and the notify after this turn comes at the
-        // end of the build, so the marker has a notify of its own.  A marker with no op
-        // counts nothing, so it does not go.
+        // it.  A marker with no op counts nothing, so it does not go.
         ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
         if (hand.work->commit_count != 0) {
             hand.made = ::fixy::some(detail::bg_pipeline::marker_in_front(
                 alloc, detail::bg_pipeline::commit_of(*hand.work), hand.work->reset_point));
             detail::bg_pipeline::push_some(ctx, sink, hand.made.take(), can_spin);
-            publish_park.notify();
         }
+        // The publish stage can park, and the notify after this turn comes at the end of
+        // the build.  So the marker and the floors have a notify of their own.
+        publish_park.notify();
 
         // The rows of the work go back when its chunks ended (RowsInFlight), and the
         // detect stage can wait for them.
@@ -1742,9 +1743,15 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     // Gives the records that the build stage copied back to the producer, at each turn of
     // the loop.  So the regions that wait in the channel, and the one that packs, hold no
     // room of the log (crucible/CopiedFloors.h).
-    const auto release_copied_records = [&owner]() noexcept {
-        owner.release_meta_log(PublishStage{}, owner.copied_floors_.records());
-        owner.release_tails(PublishStage{}, owner.copied_floors_.tails());
+    struct ReleasedFloors {
+        MetaIndex records{0};
+        TailRecord tails{0};
+    };
+    ReleasedFloors released{};
+    const auto release_copied_records = [&owner, &released]() noexcept {
+        released = {.records = owner.copied_floors_.records(), .tails = owner.copied_floors_.tails()};
+        owner.release_meta_log(PublishStage{}, released.records);
+        owner.release_tails(PublishStage{}, released.tails);
     };
     // Counts the ops of a marker, or of the markers that waited for a publish.  The count
     // comes after the publish of each region in front of them, because a flush returns at
@@ -1818,21 +1825,24 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     detail::bg_pipeline::PublishHand<Received> hand{};
     // The check of a park, after the stage stores parked and runs the heavy
     // side of the fence (fixy/concurrent/ParkWord.h): an item or the end of
-    // the input, or a posted owner job.  The build stage notifies the word
-    // after each push and after its close, and a post notifies it after the
-    // post.  So the stage cannot park while a cause of work waits, and each
+    // the input, floors that it did not release to, or a posted owner job.  The
+    // build stage notifies the word after each push, after its close, and after
+    // it stored the floors of a work.  A post notifies it after the post.  So
+    // the stage cannot park while a cause of work waits, and each
     // later cause wakes it.  The stage ends only at the end of its input, so
     // the check does not read the stop: a stop reaches this stage as the close
     // of the build stage.  The check gets the consumer end of the input and not
     // the input, which also names the owner, and the owner holds borrows
     // (ParkPart of fixy/concurrent/ParkWord.h).
-    auto const has_work = [&ctx, &stashed = hand.stashed,
+    auto const has_work = [&ctx, &stashed = hand.stashed, &floors = std::as_const(owner.copied_floors_),
+                           &released = std::as_const(released),
                            &mailbox = std::as_const(owner.owner_mailbox_)](decltype(in.inner_)& consumer) noexcept {
         Received received = consumer.try_receive(ctx);
         const bool is_item_or_end = !received.template is<::fixy::concurrent::RingEmpty>();
         // The step Park comes only from an empty channel, after the turn that took the stash.
         if (is_item_or_end) stashed.fill(std::move(received));
-        return is_item_or_end || has_owner_job_(PublishStage{}, mailbox);
+        const bool has_floors = floors.records() != released.records || floors.tails() != released.tails;
+        return is_item_or_end || has_floors || has_owner_job_(PublishStage{}, mailbox);
     };
     StageStep step = StageStep::Next;
     while (step != StageStep::End) {

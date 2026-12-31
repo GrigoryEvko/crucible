@@ -10,6 +10,7 @@
 //     the records of the program.
 //   - The regions that wait hold at most RegionRowLimit::kSharedRows rows together.  The build
 //     stage sleeps at the limit, and the publish stage wakes it.  Each region comes out whole.
+//   - The records in front of a work leave the log during the build of the work, and not after it.
 
 #include <crucible/BackgroundThread.h>
 #include <crucible/IterationDetector.h>
@@ -106,12 +107,12 @@ constexpr std::uint64_t kOps = kIterations * kPeriod + crucible::IterationDetect
 constexpr std::uint16_t kRecords = 2;
 static_assert(kOps < TraceRing::CAPACITY);
 
-void record_with_records(TraceRig& rig, std::uint64_t op) noexcept {
+void record_with_records(TraceRig& rig, std::uint64_t op, std::uint64_t period) noexcept {
     ::fixy::FixedArray<crucible::TensorMeta, kRecords> records{};
     for (auto const index : records.indices())
         records.set(index, crucible::test::synthetic_meta(crucible::SyntheticAddress{(index.raw() + 1) << 16}));
     TraceRing::Entry entry{};
-    entry.schema_hash = crucible::SchemaHash{kSchemaBase + op % kPeriod};
+    entry.schema_hash = crucible::SchemaHash{kSchemaBase + op % period};
     entry.num_inputs = 1;
     entry.num_outputs = 1;
     CRUCIBLE_TEST_ASSERT(kTest,
@@ -124,7 +125,7 @@ template <class Body>
 [[nodiscard]] std::uint64_t build_the_loop(TraceRig& rig, Gate& gate, Body const& body) {
     std::uint64_t built = 0;
     for (std::uint64_t op = 0; op < kOps; ++op)
-        record_with_records(rig, op);
+        record_with_records(rig, op, kPeriod);
     with_gate(rig, gate, [&built, &body](BackgroundThread const& bt, auto stopped) noexcept {
         auto running = std::move(stopped).start(::fixy::InitLoadCtx{eff::testing::init()});
         body(bt);
@@ -204,11 +205,60 @@ void test_the_limit_of_the_waiting_regions() {
     ::fixy::check::pass(kTest, "  test_the_limit_of_the_waiting_regions: PASSED\n");
 }
 
+// True when the log released the records in front of a work before the end of its build.  The
+// publish stage sleeps when the work comes, because the pipeline is idle before the op that cuts it.
+[[nodiscard]] bool releases_during_a_build() {
+    constexpr std::uint64_t kOpsToCut = 2 * kWidePeriod + crucible::IterationDetector::K;
+    constexpr std::uint32_t kIdlePauses = 20;
+    TraceRig rig{};
+    bool is_early = false;
+    crucible::with_background_thread(
+        eff::testing::test().alloc, rig.ring_side(), rig.log_side(), {},
+        [&rig, &is_early](BackgroundThread const& bt, auto stopped) noexcept {
+            auto running = std::move(stopped).start(::fixy::InitLoadCtx{eff::testing::init()});
+            for (std::uint64_t op = 0; op + 1 < kOpsToCut; ++op) {
+                while (!rig.has_room())
+                    pause_a_moment();
+                record_with_records(rig, op, kWidePeriod);
+            }
+            CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+            for (std::uint32_t pause = 0; pause < kIdlePauses; ++pause)
+                pause_a_moment();
+            // The first work is the second iteration, so its floor is the end of the first one.  The
+            // detector still holds the last op of the first iteration.
+            constexpr std::uint64_t kFloorOfWork = kWidePeriod * kRecords;
+            CRUCIBLE_TEST_ASSERT(kTest, bt.works_built() == 0 && rig.log_total_released().raw() < kFloorOfWork);
+
+            record_with_records(rig, kOpsToCut - 1, kWidePeriod);
+            for (bool is_built = false; !is_built && !is_early;) {
+                bool const is_released = rig.log_total_released().raw() >= kFloorOfWork;
+                is_built = bt.works_built() != 0;
+                is_early = is_released && !is_built;
+                CRUCIBLE_SPIN_PAUSE;
+            }
+            CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+            static_cast<void>(std::move(running).stop());
+        });
+    return is_early;
+}
+
+// The build stage stores the floor of a work before it builds the work, and it wakes the publish
+// stage for the floor.  The build of 60,000 ops takes some ten milliseconds, and the wake some
+// microseconds.  A busy host can delay a wake, so two builds of three must show the order.
+void test_a_build_holds_no_earlier_record() {
+    std::uint32_t early = 0;
+    for (std::uint32_t build = 0; build < 3; ++build)
+        early += releases_during_a_build() ? 1U : 0U;
+    CRUCIBLE_TEST_ASSERT(kTest, early >= 2 && "the records in front of a work stayed in the log for its build");
+    ::fixy::check::pass(kTest, "  test_a_build_holds_no_earlier_record: PASSED ({} of 3 builds)\n", early);
+}
+
 }  // namespace
 
 int main() {
     test_waiting_regions_hold_no_record();
     test_the_limit_of_the_waiting_regions();
-    ::fixy::check::pass(kTest, "test_background_thread_waiting_regions: 2 groups, all passed\n");
+    test_a_build_holds_no_earlier_record();
+    ::fixy::check::pass(kTest, "test_background_thread_waiting_regions: 3 groups, all passed\n");
     return 0;
 }
