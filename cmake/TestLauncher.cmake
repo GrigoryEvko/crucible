@@ -112,6 +112,23 @@ function(crucible_script_test)
   add_test(NAME "${_script_NAME}" COMMAND ${_script_launcher} ${_script_COMMAND} ${_script_options})
 endfunction()
 
+# crucible_near_target(<target>)
+#
+# Give the launcher of each test of an executable target the option --far never, as
+# NEAR of crucible_script_test() does.  The gate then does not start the test on
+# its far host, where the test would fail, and then runs again here.  It is for a
+# program with a need that the far host does not meet:
+#   debug information   the far host gets the program with none (lean_bytes() of
+#                       utils/assay/loop/farm.py)
+#   a new file          an open there that can make a file outside of TMPDIR gets
+#                       an error (utils/assay/loop/far_guard.py)
+#   a fixture           the setup test of FIXTURES_REQUIRED ran here
+function(crucible_near_target target)
+  if(CMAKE_TEST_LAUNCHER)
+    set_property(TARGET ${target} APPEND PROPERTY TEST_LAUNCHER --far never)
+  endif()
+endfunction()
+
 # crucible_part_test(<name> <target> [<arg>...])
 #
 # Register the test <name>, which runs the program of an executable target with

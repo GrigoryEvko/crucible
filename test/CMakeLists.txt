@@ -947,6 +947,8 @@ crucible_test(test_vessel_api_typed)
 # its entry, and the process lives.
 crucible_test(test_vessel_c_entries)
 target_link_libraries(test_vessel_c_entries PRIVATE crucible_vessel)
+# The test exports a trace into the build directory.
+crucible_near_target(test_vessel_c_entries)
 # The export takes an absolute path, so the test writes its file under the
 # binary directory by its absolute path.
 target_compile_definitions(test_vessel_c_entries PRIVATE

@@ -81,6 +81,8 @@ function(model_test name)
   if(CMAKE_TEST_LAUNCHER)
     set_property(TARGET ${name} APPEND PROPERTY TEST_LAUNCHER --cpu-limit 10)
   endif()
+  # The check of the orders and the report of a failure read the debug lines (Lines.h).
+  crucible_near_target(${name})
   add_test(NAME ${name} COMMAND ${name})
   set_tests_properties(${name} PROPERTIES LABELS "model")
   foreach(_part IN LISTS ARGN)

@@ -10264,6 +10264,8 @@ fixy_neg_compile_test(neg_temporary_file_without_io
 # The test maps the memory, opens it again as a regular file, and shows the
 # risk of a shared map of a regular file.
 fixy_test(test_os_sealed_memory)
+# One case opens a memory file through /proc with a mode that can make a file.
+crucible_near_target(test_os_sealed_memory)
 fixy_neg_compile_test(neg_sealed_memory_without_block
   "no matching function for call to .mint_sealed_memory\\(const .anonymous.::IoOnlyCtx&, fixy::fs::FileOffset\\)"
   "required for the satisfaction of .CtxFitsSealedMemoryMint<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >.")
@@ -10826,6 +10828,7 @@ crucible_script_test(NAME test_os_remove_tree_setup
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(test_os_remove_tree_setup PROPERTIES LABELS "fixy" FIXTURES_SETUP remove_tree_fixture)
 set_tests_properties(test_os_remove_tree PROPERTIES FIXTURES_REQUIRED remove_tree_fixture)
+crucible_near_target(test_os_remove_tree)
 
 # The durable replace of a file, with a symbolic link to a directory that
 # CMake makes in the directory of the test before each run.  The test names
