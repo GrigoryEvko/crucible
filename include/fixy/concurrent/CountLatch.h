@@ -46,26 +46,21 @@
 //
 // Waits
 //   wait spins for the time of the Policy of the latch and then parks
-//   (fixy/concurrent/EventCount.h).  Any count of threads can wait.  The word of the groups is
-//   also the futex word of the waiters: its top bit says that a waiter sleeps.  A
-//   waiter sets that bit while the count is not zero, and it then sleeps while
-//   the word holds what it read.  The last arrival finds the bit in the word that
-//   its step gives back, and only then it makes the system call of the wake.
+//   (fixy/concurrent/EventCount.h).  Any count of threads can wait.  The count of the
+//   groups is a SleeperWord (foundation/os/SleeperWord.h), so the waiters sleep on the
+//   count itself.  The last arrival makes the system call of the wake only when a
+//   waiter sleeps.
 //
 // Last touch
 //   The step of the last arrival opens the latch, and the mint can then return and
 //   end the latch before that arrival goes on.  The doors of fixy/os/ThreadTasks.h
 //   join their threads inside the body, but a thread of a foreign library can still
-//   run.  So the step is the last touch of the latch by an arrival: the wake uses
-//   the address of the word and reads no byte there (the wake at an address of
-//   fixy/os/Futex.h).  A different object can hold a futex word at that address by
-//   then.  Its waiters wake with no cause, and each wait of the base reads its word
-//   again after a wake.
+//   run.  So the step is the last touch of the latch by an arrival (the last touch of
+//   foundation/os/SleeperWord.h).
 
 #include <fixy/concurrent/Barrier.h>
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/SlotScope.h>
-#include <fixy/os/Futex.h>
 
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
@@ -83,8 +78,9 @@
 #include <foundation/core/Region.h>
 #include <foundation/core/ScopeMint.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/os/SleeperWait.h>
+#include <foundation/os/SleeperWord.h>
 #include <foundation/os/WaitBudget.h>
-#include <foundation/os/WaitEngine.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -93,16 +89,26 @@ namespace fixy::concurrent {
 
 namespace detail::count_latch {
 
-// The count of one group, or the word of the groups, on a line of its own.
+// The count of one group, on a line of its own.
 struct alignas(64) CountLine {
-    ::fixy::futex::FutexWord remaining{0};
+    ::foundation::core::Atomic<std::uint32_t> remaining{0};
     const unsigned char pad_after_remaining[60]{};
 };
 
-// The bit of the word of the groups that a waiter sets before it sleeps (the
-// waits).  The count of the groups is at most max_slots of
-// fixy/concurrent/SlotScope.h, so it never reaches the bit.
-inline constexpr std::uint32_t parked_bit = std::uint32_t{1} << 31;
+// The count of the groups that are not complete.  A thread waits on each count above
+// zero (the waits).  The count is at most max_slots of fixy/concurrent/SlotScope.h, so
+// it leaves the bit of the sleepers free.
+struct GroupsLeft final {
+    std::uint32_t raw = 0;
+
+    [[nodiscard]] constexpr bool is_waited_on() const noexcept { return raw != 0; }
+};
+
+// The word of the groups, on a line of its own.
+struct alignas(64) GroupsLine {
+    ::foundation::os::SleeperWord<GroupsLeft> left{};
+    const unsigned char pad_after_left[60]{};
+};
 
 }  // namespace detail::count_latch
 
@@ -134,8 +140,8 @@ public:
     // take_arrival of the latch.
     template <class Ctx>
         requires CtxFitsBarrier<Ctx, typename Latch::policy_type>
-    auto arrive(Ctx const& ctx) && noexcept -> ::foundation::EndProof<LatchArrival> {
-        latch_->take_arrival(::foundation::algebra::grade_key<LatchArrival>{}, ctx, slot_);
+    auto arrive(Ctx const& /*ctx*/) && noexcept -> ::foundation::EndProof<LatchArrival> {
+        latch_->take_arrival(::foundation::algebra::grade_key<LatchArrival>{}, slot_);
         latch_.unbind();
         return {};
     }
@@ -160,14 +166,21 @@ public:
     [[nodiscard]] constexpr std::uint32_t groups() const noexcept { return shape_.groups(); }
 
     // True when each slot arrived, with acquire order (the order).
-    [[nodiscard]] bool is_open() const noexcept { return is_zero_(open_.remaining.load_acquire()); }
+    [[nodiscard]] bool is_open() const noexcept { return open_.left.has_ended(); }
 
-    // Waits until each slot arrived (the waits).
+    // Waits until each slot arrived (the waits): a spin of the time of the policy, and
+    // then sleeps.  Each sleep posts the open envelopes of the thread first
+    // (foundation/alloc/Outbox.h).
     template <class Ctx>
         requires CtxFitsWaitPolicy<Ctx, Policy>
     void wait(Ctx const& ctx) noexcept {
         if (is_open()) return;
-        park_until_open_(ctx);
+        ::foundation::os::WaitBudget const budget = wait_budget_of<Policy>(
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx));
+        ::foundation::os::wait_until_ended(open_.left, budget, [&ctx]() noexcept {
+            return ::foundation::alloc::flush_thread_outbox(
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
+        });
     }
 
     // A latch of groups of the sizes that group_sizes gives (the shards).  Only
@@ -179,7 +192,7 @@ public:
         for (std::uint32_t group = 0; group < shape_.groups(); ++group) {
             groups_[group].remaining.store_release(shape_.size_of(group));
         }
-        open_.remaining.store_release(shape_.groups());
+        open_.left.restart(detail::count_latch::GroupsLeft{shape_.groups()});
     }
 
     // The arrival of each slot.  The scope calls it one time for a latch.
@@ -197,74 +210,23 @@ public:
     // groups for the last arrival of a group (the shards).  Only an arrival calls
     // it.  A step past zero cannot occur: each slot has one arrival, and each
     // arrival steps one time.  After the step that opens the latch, the arrival
-    // reads no member (the last touch), so it takes the address of the word before
-    // that step.  Complexity: one step, or two for the last arrival of a group.
-    template <class Ctx>
-    void take_arrival(::foundation::algebra::grade_key<Arrival> const& /*key*/, Ctx const& ctx,
-                      BarrierSlot slot) noexcept {
+    // reads no member (the last touch), so the count before it is a copy.
+    // Complexity: one step, or two for the last arrival of a group.
+    void take_arrival(::foundation::algebra::grade_key<Arrival> const& /*key*/, BarrierSlot slot) noexcept {
         std::uint32_t const group = shape_.group_of(slot.raw());
         std::uint32_t const before = groups_[group].remaining.fetch_sub_acq_rel(1);
         CRUCIBLE_FATAL_INVARIANT(before != 0);
         if (before != 1) return;
-        ::fixy::futex::WordAddress const address = ::fixy::futex::address_of_word(open_.remaining);
-        std::uint32_t const groups_before = open_.remaining.fetch_sub_acq_rel(1);
-        CRUCIBLE_FATAL_INVARIANT(!is_zero_(groups_before));
-        if (groups_before == (detail::count_latch::parked_bit | 1U)) [[unlikely]]
-            wake_(ctx, address);
+        detail::count_latch::GroupsLeft const groups_before = open_.left.step_down();
+        CRUCIBLE_FATAL_INVARIANT(groups_before.is_waited_on());
     }
 
 private:
-    // True when the word of the groups counts none, with or without a waiter
-    // that sleeps.
-    [[nodiscard]] static constexpr bool is_zero_(std::uint32_t word) noexcept {
-        return (word & ~detail::count_latch::parked_bit) == 0;
-    }
-
-    // Wakes each waiter that sleeps on the word at the address.  It is static, so
-    // it reaches no latch (the last touch).
-    template <class Ctx>
-    CRUCIBLE_COLD static void wake_(Ctx const& ctx, ::fixy::futex::WordAddress address) noexcept {
-        static_cast<void>(
-            ::fixy::futex::wake_all_at(ctx, address).expect("the kernel refused the futex wake of a count latch"));
-    }
-
-    // The wait: a spin of the time of the policy, and then a sleep on the word of
-    // the groups after each test that finds the latch closed.  Each sleep posts the
-    // open envelopes of the thread first (foundation/alloc/Outbox.h).
-    template <class Ctx>
-    void park_until_open_(Ctx const& ctx) noexcept {
-        ::foundation::os::WaitBudget const budget = wait_budget_of<Policy>(
-            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx));
-        auto held = [this]() noexcept { return is_open(); };
-        auto park = [this, &ctx]() noexcept {
-            ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
-                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
-            static_cast<void>(flushed);
-            sleep_one_time_(ctx);
-            return ::foundation::os::ParkOutcome::woke;
-        };
-        ::foundation::os::WaitOutcome const outcome = ::foundation::os::WaitEngine::spin_then_park(budget, held, park);
-        CRUCIBLE_FATAL_INVARIANT(outcome == ::foundation::os::WaitOutcome::held);
-    }
-
-    // Sets the bit of the waiters in a count that is not zero, and sleeps while
-    // the word holds it.  A step of a group between the two changes the word, and
-    // then the kernel does not sleep.  The caller tests the count again.
-    template <class Ctx>
-    void sleep_one_time_(Ctx const& ctx) noexcept {
-        std::uint32_t const seen = open_.remaining.load_acquire();
-        if (is_zero_(seen)) return;
-        std::uint32_t const parked = seen | detail::count_latch::parked_bit;
-        if (seen != parked && open_.remaining.cas_acq_rel(seen, parked).is_err()) return;
-        static_cast<void>(::fixy::futex::wait(ctx, open_.remaining, parked)
-                              .expect("the kernel refused the futex wait of a count latch on its own word"));
-    }
-
     // The count of each group and the word of the groups, which a waiter also
     // writes.  The shape is const.  The byte seal lets no image of bytes start a
     // latch, whose arrivals no mint gave (foundation/ByteSeal.h).
     detail::count_latch::CountLine groups_[MaxArrivals]{};
-    detail::count_latch::CountLine open_{};
+    detail::count_latch::GroupsLine open_{};
     detail::slot_scope::Groups<MaxArrivals> const shape_;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
