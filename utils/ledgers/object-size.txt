@@ -61,6 +61,7 @@ rule object-size
 @build/test/fixy/CMakeFiles/test_pool_host.dir/test_pool_host.cpp.o | object | 1573.699 | - | the owner decision of 2026-11-15 on budget limits: the call of a loop holds the count and a small body in one line, so a worker reads one line before its first grain
 @build/test/fixy/CMakeFiles/test_session_rollback.dir/test_session_rollback.cpp.o | object | 1394.037 | - | the owner decision of 2026-11-15 on budget limits
 @build/test/fixy/CMakeFiles/test_strided_view.dir/test_strided_view.cpp.o | object | 1140.457 | - | the owner decision of 2026-11-15 on budget limits
+@build/test/foundation/CMakeFiles/test_alloc_page_return.dir/test_alloc_page_return.cpp.o | object | 1024.669 | - | the owner decision of 2026-11-15 on budget limits: each read of an Immortal is an atomic load now, and the many doors of the allocator that this test inlines read one, so the object grows by 4 KB
 @build/test/foundation/CMakeFiles/test_alloc_take_refusals.dir/test_alloc_take_refusals.cpp.o | object | 1130.027 | - | the owner decision of 2026-11-15 on budget limits
 @build/test/foundation/CMakeFiles/test_core_elementwise.dir/elementwise_unit_rounds_double.cpp.o | object | 1044.16 | - | the owner decision of 2026-11-15 on budget limits
 @build/test/foundation/CMakeFiles/test_core_elementwise.dir/elementwise_unit_rounds_float.cpp.o | object | 1230.097 | - | the owner decision of 2026-11-15 on budget limits

@@ -10,9 +10,7 @@
 //                        that holds a Proof
 //   holder.fill(args)    builds the T in the storage, one time, and gives a
 //                        Ref to the T: the view that reads it
-//   holder.get()         a Ref to the T, with the fresh brand of the call.
-//                        In product code, only the root of the allocator
-//                        and its chunk source read through it
+//   holder.get()         a Ref to the T, with the fresh brand of the call
 //   holder.get(proof)    the same Ref with no test of the fill (the proof
 //                        read)
 //   holder.is_filled()   true after the fill
@@ -41,25 +39,31 @@
 //   refuses a borrow with no brand of static storage there.  get() of an empty
 //   holder ends the process.  Each check is one test of the address and a
 //   branch to a cold call of the fatal exit, as each access of a Box has, so
-//   get() is one load of the address and its test.  One thread fills the
-//   holder, and each reader reads it after a publish that happens after the
-//   fill, such as the state word of the root.  The holder does not copy or
+//   get() is one load of the address and its test.  The holder does not copy or
 //   move, because the address of the T is in its storage.
+//
+// Threads
+//   One thread fills the holder.  The fill stores the address with release
+//   order after the build of the T, and is_filled() and get() load it with
+//   acquire order.  So a reader beside the fill sees no address, or it sees the
+//   whole T.  Such a reader asks is_filled() first, because get() of an empty
+//   holder ends the process.  On x86-64 the two orders cost nothing.
 //
 // Proof read
 //   A holder can name a proof class in its second argument: a class whose
 //   object exists only after the fill, on a thread that read the publish of
 //   the fill.  get(proof) takes such an object and reads the address with no
-//   test, so the read is one load.  The owner of the holder states why each
-//   object of the proof class comes after the fill.  The claimed heap of
-//   foundation/alloc/HeapState.h is the one proof class: a claim of a heap
-//   runs after the init of the root, so the window doors of a claimed heap
-//   read the chunk source of the root with no test.  A holder with no proof
-//   class has no proof read.
+//   test and no acquire order, so the read is one plain load.  The owner of
+//   the holder states why each object of the proof class comes after the fill.
+//   The claimed heap of foundation/alloc/HeapState.h is the one proof class: a
+//   claim of a heap runs after the init of the root, so the window doors of a
+//   claimed heap read the chunk source of the root with no test.  A holder with
+//   no proof class has no proof read.
 
 #include <foundation/Brand.h>
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
+#include <foundation/core/AtomicWord.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Ref.h>
@@ -132,22 +136,28 @@ public:
         if (object_ != nullptr) [[unlikely]] {
             fatal("an Immortal holds one object for the process, and a second fill would build another one over it");
         }
-        object_ = ::new(static_cast<void*>(storage_)) T(static_cast<Args&&>(args)...);
-        return ImmortalRefDoor::lend_<carrier_brand_t<T, Fresh>>(*object_);
+        T* const built = ::new(static_cast<void*>(storage_)) T(static_cast<Args&&>(args)...);
+        detail::store_word<detail::WordOrder::release>(object_, built);
+        return ImmortalRefDoor::lend_<carrier_brand_t<T, Fresh>>(*built);
     }
 
-    [[nodiscard]] constexpr bool is_filled() const noexcept { return object_ != nullptr; }
+    // True for a reader that can call get() (the threads).
+    [[nodiscard]] constexpr bool is_filled() const noexcept {
+        // No constant evaluation fills a holder, and the atomic load is no constant expression.
+        if consteval {
+            return object_ != nullptr;
+        }
+        return detail::load_word<detail::WordOrder::acquire>(object_) != nullptr;
+    }
 
     // The T as a Ref with the fresh brand of the call.  An empty holder ends
     // the process (the rules).  The pack refuses each explicit argument, so
     // no caller names the brand.
     //
-    // In product code, two owners read through this door.  The root of the
-    // allocator reads after the acquire load of its state word, at its init,
-    // at the claim of a heap and at the purge of its host source.  The chunk
-    // source reads the range of an extent after the acquire load of the word
-    // of the extent.  The window doors of a claimed heap take the proof read.
-    // Each other holder keeps the Ref of its fill.
+    // In the allocator, two owners read through this door.  The root reads at
+    // its init, at the claim of a heap and at the purge of its host source.  The
+    // chunk source reads the range of an extent.  The window doors of a claimed
+    // heap take the proof read.
     template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
         requires(sizeof...(Refused) == 0)
     [[nodiscard]] Ref<T, ::foundation::brand::undeducible_brand_t<Fresh>> get() noexcept {
@@ -173,10 +183,11 @@ public:
 
 private:
     [[nodiscard, gnu::always_inline]] T* held_() const noexcept {
-        if (object_ == nullptr) [[unlikely]] {
+        T* const object = detail::load_word<detail::WordOrder::acquire>(object_);
+        if (object == nullptr) [[unlikely]] {
             fatal("a read of an Immortal came before its fill, so the holder has no object to give");
         }
-        return object_;
+        return object;
     }
 
     // The payload stands in raw words, and the class states no ownership.

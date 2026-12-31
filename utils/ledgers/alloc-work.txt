@@ -218,7 +218,7 @@ rule alloc-work
 - | work.round-instructions | 104.62 | fresh/112B/28MiB/1t | the measure of the landing gate
 - | work.round-instructions | 798.66 | fresh/112KiB/65520KiB/1t | the measure of the landing gate
 - | work.round-instructions | 237.13 | fresh/1280B/65535KiB/1t | the measure of the landing gate
-- | work.round-instructions | 5500.39 | fresh/1280KiB/65280KiB/1t | the measure of the landing gate
+- | work.round-instructions | 5487.65 | fresh/1280KiB/65280KiB/1t | the measure of the landing gate
 - | work.round-instructions | 104.54 | fresh/128B/32MiB/1t | the measure of the landing gate
 - | work.round-instructions | 813.44 | fresh/128KiB/64MiB/1t | the measure of the landing gate
 - | work.round-instructions | 709.35 | fresh/12KiB/65532KiB/1t | the measure of the landing gate

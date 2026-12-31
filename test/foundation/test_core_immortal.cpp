@@ -4,6 +4,8 @@
 //     get() reads it through a Ref, also from a const holder.
 //   - The proof read of a holder with a proof class gives the same object.
 //   - The end of a holder runs no destructor of its payload.
+//   - A thread that reads the holder beside the fill sees the whole payload,
+//     and ThreadSanitizer sees no race.
 //   - A second fill and a read before the fill each end the child process
 //     with the text of the fatal exit.
 
@@ -11,10 +13,13 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/Platform.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstdint>
+#include <utility>
 
 namespace {
 
@@ -100,6 +105,25 @@ void end_runs_no_destructor(TestRunnerCtx const& test) {
     pass(test, "  end_runs_no_destructor: PASSED\n");
 }
 
+// The holder that one thread fills beside its reader.
+constinit core::Immortal<Counted> filled_beside_a_reader{};
+
+// The reader waits on is_filled() alone, so only the order of the holder makes
+// the payload whole for it.
+void reader_beside_the_fill_sees_the_payload(TestRunnerCtx const& test) {
+    auto read = [] noexcept {
+        while (!filled_beside_a_reader.is_filled())
+            CRUCIBLE_SPIN_PAUSE;
+        return filled_beside_a_reader.get()->word;
+    };
+    auto fill = [] noexcept { filled_beside_a_reader.fill(std::uint64_t{0x99}); };
+    auto const results = ::fixy::thread::run_joined(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
+                                                    ::fixy::thread::ThreadOptions{}, std::move(read), std::move(fill))
+                             .expect("the host starts the two threads of the test");
+    CRUCIBLE_TEST_ASSERT(test, results.at(core::index<0>()) == 0x99);
+    pass(test, "  reader_beside_the_fill_sees_the_payload: PASSED\n");
+}
+
 void second_fill_dies(TestRunnerCtx const& test) {
     expect_dies(
         test,
@@ -131,6 +155,7 @@ int main() {
     fill_gives_the_object(test);
     proof_read_gives_the_object(test);
     end_runs_no_destructor(test);
+    reader_beside_the_fill_sees_the_payload(test);
     second_fill_dies(test);
     read_before_fill_dies(test);
     pass(test, "test_core_immortal: PASSED\n");
