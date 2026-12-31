@@ -994,8 +994,9 @@ target_link_libraries(crucible PUBLIC crucible_perf)
 # so each compiles beside the others and stays below the limit of one
 # compile of the rule step-cost.  The dispatch library of the vessel needs
 # only the marks of a forward, the opaque op of a recorder, the switch of
-# region and the list of the external reads, so src/VigilForwards.cpp,
-# src/VigilRecorder.cpp and src/CrucibleContext.cpp hold no other body.
+# region, the list of the external reads and the list of the data slots, so
+# src/VigilForwards.cpp, src/VigilRecorder.cpp, src/CrucibleContext.cpp and
+# src/VigilDataSlots.cpp hold no other body.
 #
 # These bodies are a library of their own, and libcrucible.a does not hold
 # them.  The pipeline starts its threads through std::jthread, and the
@@ -1019,6 +1020,7 @@ add_library(crucible_vigil STATIC
   src/HeldRegions.cpp
   src/TraceGraph.cpp
   src/Vigil.cpp
+  src/VigilDataSlots.cpp
   src/VigilForwards.cpp
   src/VigilMint.cpp
   src/VigilRecorder.cpp)

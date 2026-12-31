@@ -231,7 +231,7 @@ void Vigil::adopt_region_(VigilFgCtx const& fg, Origin origin, RegionNode const&
     if (replay_.activate(held_regions_, taken_, ReplayState::RegionGiver::caller)) {
         // A rollback or a load resumes the replay at the first op, and between
         // two forwards that op comes with the next entry.
-        register_inputs_from_region_(fg, region, 0);
+        register_inputs_from_region_(fg, region, 0, EarlierOps::none);
         region_cache_.insert(held_regions_, taken_);
         if (is_between_forwards_) replay_.pause();
     }

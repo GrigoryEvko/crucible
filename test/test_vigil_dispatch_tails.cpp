@@ -173,6 +173,10 @@ void test_dispatch_binds_each_scalar_of_a_tail() {
                 .expect("the Vigil replays a region");
         CRUCIBLE_FATAL_INVARIANT(holds_lengths && "the region holds the lengths of the lists of the fused op");
     }
+    // The fused op of the iteration of the activation ran before it, and the alignment kept
+    // the scalars of its tail.
+    CRUCIBLE_FATAL_INVARIANT(bound_at(vigil, 4) == ::fixy::bit_cast<int64_t>(fused_of(3).eps));
+    CRUCIBLE_FATAL_INVARIANT(bound_at(vigil, 6) == ::fixy::bit_cast<int64_t>(fused_of(3).lr));
     const uint64_t compiled_before = vigil.compiled_iterations();
     for (uint32_t iteration = 4; iteration < 8; ++iteration) {
         for (uint32_t op = 0; op < NUM_OPS; ++op) {
@@ -696,6 +700,34 @@ void test_an_op_of_a_tail_with_no_live_tail_is_refused(::fixy::TestRunnerCtx con
     ::fixy::check::pass(test, "  test_an_op_of_a_tail_with_no_live_tail: PASSED\n");
 }
 
+// The same for an alignment.  The fused op of a first match gives its tail, and the match ends
+// at a foreign op.  The fused op of the match that completes gives none.  The stream puts the
+// two into one place of the notes, so a tail that stays there would give its old value.
+void test_an_aligned_op_with_no_live_tail_is_refused(::fixy::TestRunnerCtx const& test) {
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+            for (const uint32_t iteration : ::fixy::FixedArray<uint32_t, 2>{0, 1})
+                record_tailed_ops(vigil, iteration, NUM_OPS, TailGift::given);
+            record_tailed_ops(vigil, 2, IterationDetector::K, TailGift::given);
+            crucible::test::flush_and_wait_region_published(kTest, vigil);
+            // An op of the loop that the head of the region does not have.
+            constexpr uint32_t kForeign = NUM_OPS - 1;
+            static_assert(kForeign >= K && kFusedOp + 1 < K);
+            // A match of K - 1 ops and a match of one op make one turn of the notes.
+            for (uint32_t op = 0; op + 1 < K; ++op)
+                static_cast<void>(dispatch_tailed_op(vigil, 3, op, TailGift::given));
+            static_cast<void>(dispatch_tailed_op(vigil, 3, kForeign, TailGift::given));
+            static_cast<void>(dispatch_tailed_op(vigil, 3, 0, TailGift::given));
+            static_cast<void>(dispatch_tailed_op(vigil, 3, kForeign, TailGift::given));
+            for (uint32_t op = 0; op < K; ++op)
+                static_cast<void>(dispatch_tailed_op(vigil, 4, op, TailGift::withheld));
+        },
+        ::fixy::TextView{"foundation: fatal invariant failed: tail_index.raw() < tail.size()"});
+    ::fixy::check::pass(test, "  test_an_aligned_op_with_no_live_tail: PASSED\n");
+}
+
 // The region holds no tail, because the recording gave none, and a live fused
 // op gives a tail: the region binds none of its scalars, and the process ends.
 void test_a_live_tail_that_the_region_does_not_bind_is_refused(::fixy::TestRunnerCtx const& test) {
@@ -734,6 +766,7 @@ int main() {
     ::fixy::report(::fixy::Sink::Out, "test_vigil_dispatch_tails:\n");
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     test_an_op_of_a_tail_with_no_live_tail_is_refused(test);
+    test_an_aligned_op_with_no_live_tail_is_refused(test);
     test_a_live_tail_that_the_region_does_not_bind_is_refused(test);
     test_a_second_live_tail_is_refused(test);
     test_dispatch_binds_each_scalar_of_a_tail();

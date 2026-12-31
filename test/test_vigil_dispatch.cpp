@@ -131,6 +131,9 @@ int main() {
     test_dispatch_built_matches_dispatch_op();
     test_dispatch_pure_divergence_and_recovery();
     test_dispatch_binds_each_data_scalar();
+    test_an_alignment_keeps_the_scalars_of_the_ops_that_it_matched();
+    test_an_alignment_with_equal_first_ops_keeps_the_last_ones();
+    test_a_switch_of_region_keeps_the_scalars_of_the_iteration();
     test_output_watch_names_the_slot_of_each_output();
     ::fixy::check::pass(kTest, "test_vigil_dispatch: all tests passed\n");
     return 0;

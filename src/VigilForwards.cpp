@@ -45,7 +45,7 @@ void Vigil::take_region_of_model_(VigilFgCtx const& fg, IterationDetector::Model
         if (!replay_.activate(held_regions_, taken_, ReplayState::RegionGiver::pipeline)) return;
         register_inputs_from_region_(
             fg, *held_regions_.region_of(replay_.context().active_lease()).expect("an active context holds a region"),
-            0);
+            0, EarlierOps::none);
         // A watch that started before the entry has the size of the region that
         // the context held then.
         if (op_record_stack_.has_watched_outputs()) start_output_watch(fg);

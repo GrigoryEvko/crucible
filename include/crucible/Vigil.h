@@ -1060,12 +1060,15 @@ public:
     };
 
     // The data slots of the region of the last activation or switch, in the
-    // order of the ops and of the slots, each with its value.  The activation
-    // gives each slot the value of the recording, and the replay of each op
-    // writes the value of each data slot of the live op (replay_op_).  So
-    // after the replay of an op, its slots hold the values of this iteration,
-    // and a kernel of the region reads its scalar arguments here.  Each slot
-    // keeps its value while the Vigil records after a divergence.
+    // order of the ops and of the slots, each with its value.  The replay of
+    // each op writes the value of each data slot of the live op (replay_op_),
+    // and a kernel of the region reads its scalar arguments here.  A replay can
+    // start inside an iteration: after the ops that the alignment matched, or
+    // at the op of a switch.  Then the slots of the ops before it hold the
+    // values of these live ops.  So each op that ran in this iteration has its
+    // own values here.  An op that did not run has the value of the iteration
+    // before, or the one of the recording.  Each slot keeps its value while the
+    // Vigil records after a divergence.
     //
     // body gets the View of the slots for the time of the call (the read door
     // of the holder of the slots, foundation/core/Keyed.h), and the door gives
@@ -1702,6 +1705,56 @@ private:
         }
     };
 
+    // The scalars of the last ALIGNMENT_K ops that belonged to a match of an alignment.  The
+    // ops of a match run eagerly before the region is active, so the replay binds nothing for
+    // them.  The activation takes the values of their data slots from here.
+    //
+    // The alignment notes an op only when a match has the op.  A match that goes on after a
+    // mismatch keeps the longest border (restart_after_mismatch_), so each op of it was in a
+    // match when the alignment read it.  The ops of a match stand in a row in the stream, and
+    // it has at most ALIGNMENT_K of them.  So the last notes are exactly the ops of the match,
+    // and an op that matches nothing costs nothing here.  Only the producer thread reads or
+    // writes them.
+    struct AlignedScalars {
+        ::fixy::FixedArray<::fixy::FixedArray<int64_t, kScalarSlots>, ALIGNMENT_K> inline_values{};
+        ::fixy::FixedArray<ScalarTail, ALIGNMENT_K> tails{};
+        // The place of the next op.  The op before it is the newest one.
+        uint32_t next = 0;
+
+        // Keeps the scalars of the op in the place of the oldest one.  Few ops have a tail, so
+        // the copy of a tail runs only for a tail with a scalar and over one.  O(1).
+        void note(ValidatedOp const& op, ScalarTail const& tail) noexcept {
+            const ::fixy::Index<ALIGNMENT_K> place = place_(next);
+            inline_values.set(place, op.entry().scalar_values);
+            if (!tail.empty() || !tails.at(place).empty()) tails.set(place, tail);
+            next = (next + 1) % ALIGNMENT_K;
+        }
+
+        // The place of the op at index of a match of aligned ops.  O(1).
+        [[nodiscard]] ::fixy::Index<ALIGNMENT_K> place_of_match(OpIndex index, uint32_t aligned) const noexcept {
+            CRUCIBLE_FATAL_INVARIANT(index.raw() < aligned && aligned <= ALIGNMENT_K);
+            return place_((next + ALIGNMENT_K - aligned + index.raw()) % ALIGNMENT_K);
+        }
+
+    private:
+        [[nodiscard]] static ::fixy::Index<ALIGNMENT_K> place_(uint32_t place) noexcept {
+            return ::fixy::Index<ALIGNMENT_K>::check(place).expect("a remainder is below its divisor");
+        }
+    };
+
+    // Where the ops of an iteration ran before a replay of a region starts inside it, and
+    // which place then has the values of their data slots.
+    enum class EarlierOps : uint8_t {
+        // The replay starts at the first op, so no op ran.
+        none,
+        // The ops ran eagerly while the alignment matched them (AlignedScalars).
+        aligned,
+        // The ops replayed in the region before a switch, and its list has their values.  The
+        // two regions have one guard word at each of these ops, and the word holds the data
+        // slots of an op.  So the two lists have the same slots up to the op of the switch.
+        replayed,
+    };
+
     // The storage of one output of an op that the replay matched during a
     // watch, and the place of the output in the region.
     struct WatchedOutput {
@@ -1983,13 +2036,7 @@ private:
                     [matched, &op, &tail](BoundScalar& slot) noexcept {
                         if (slot.op.raw() > matched) return SlotStep::Stop;
                         if (slot.op.raw() != matched) return SlotStep::Next;
-                        slot.value = slot.place.match(
-                            [&op](ScalarSlot inline_slot) noexcept {
-                                return op.entry().scalar_values.at(inline_slot.value());
-                            },
-                            [&tail, position = slot.position](TailIndex tail_index) noexcept {
-                                return bind_tail_scalar_(tail, tail_index, position);
-                            });
+                        slot.value = live_value_of_(slot, op.entry().scalar_values, tail);
                         return slot.place.is<TailIndex>() ? SlotStep::NextOfTail : SlotStep::Next;
                     },
                     [] noexcept { return SlotStep::Stop; });
@@ -2005,6 +2052,20 @@ private:
                 refuse_unbound_tail_(tail, tail_binds);
         }
         if (matched_step.completes_region()) bound.move_to(0);
+    }
+
+    // The value of the live op for a data slot of the region: one of the inline
+    // values of its entry, or a scalar of its tail.  O(1).
+    template <class Tail>
+        requires is_live_tail<Tail>
+    [[nodiscard]] CRUCIBLE_INLINE static int64_t
+    live_value_of_(BoundScalar const& slot, ::fixy::FixedArray<int64_t, kScalarSlots> const& inline_values,
+                   Tail const& tail) noexcept {
+        return slot.place.match(
+            [&inline_values](ScalarSlot inline_slot) noexcept { return inline_values.at(inline_slot.value()); },
+            [&tail, position = slot.position](TailIndex tail_index) noexcept {
+                return bind_tail_scalar_(tail, tail_index, position);
+            });
     }
 
     // The value of the scalar at tail_index of the live tail, for a bound
@@ -2150,7 +2211,6 @@ private:
                                                                                    CallsiteHash callsite_hash,
                                                                                    OpDepth depth,
                                                                                    ScalarTail const& tail = kNoTail) {
-        const TraceRing::Entry& entry = op.entry();
         // Between two forwards no op aligns, because the next region starts at an
         // entry.  An open walk ends, and the op goes to the ring.
         if (is_between_forwards_) {
@@ -2171,7 +2231,7 @@ private:
             // false iteration boundaries in the background detector.  The
             // bound of try_align_ ends an alignment that finds no match.
             is_forward_recorded_ = false;
-            try_align_(fg, entry.schema_hash, entry.shape_hash);
+            try_align_(fg, op, tail);
             if (replay_.context().is_compiled()) return DispatchResult::record_into_region();
             return DispatchResult::record();
         }
@@ -2414,7 +2474,11 @@ private:
     // locate the boundary, at which point replay activates and the engine
     // skips forward over the ops already matched.  One op could match by
     // coincidence; K in a row will not.
-    [[gnu::cold]] void try_align_(VigilFgCtx const& fg, SchemaHash schema, ShapeHash shape) {
+    //
+    // tail is the tail of the op.  The scalars of a matched op go to aligned_scalars_.
+    [[gnu::cold]] void try_align_(VigilFgCtx const& fg, ValidatedOp const& op, ScalarTail const& tail) {
+        const SchemaHash schema = op.entry().schema_hash;
+        const ShapeHash shape = op.entry().shape_hash;
         // The single caller reaches this helper from inside a branch that
         // tested pending_activation_.  expect() checks it again in each
         // build, with one branch on this cold path.  The lease of
@@ -2432,6 +2496,7 @@ private:
         } else {
             alignment_pos_ = alignment_pos_at(restart_after_mismatch_(region, pos, schema, shape));
         }
+        if (alignment_pos_.value() != 0) aligned_scalars_.note(op, tail);
 
         // A region shorter than K is matched in full instead.
         const uint32_t threshold = (region.num_ops() < ALIGNMENT_K) ? region.num_ops() : ALIGNMENT_K;
@@ -2447,12 +2512,13 @@ private:
                 return;
             }
 
-            register_inputs_from_region_(fg, region, uint32_t{alignment_pos_.value()});
+            // The matched ops already executed eagerly.  Their data slots take the
+            // values of these live ops, and the engine has to skip the ops for the
+            // next one to check against the right entry.
+            const uint32_t aligned = alignment_pos_.value();
+            register_inputs_from_region_(fg, region, aligned, EarlierOps::aligned);
             region_cache_.insert(held_regions_, pending_activation_);
 
-            // The matched ops already executed eagerly, so the engine has
-            // to skip them for the next op to check against the right entry.
-            const uint32_t aligned = alignment_pos_.value();
             static_cast<void>(
                 replay_
                     .with_compiled([&region, aligned](CompiledScope& scope) noexcept {
@@ -2521,15 +2587,26 @@ private:
     // Lists each read of an external slot and each data slot of the region for
     // replay_op_, which binds them for each op.  The replay resumes at op
     // resume_op, so each cursor starts at the first item of that op or of a
-    // later op.  The slot of a read of an earlier op holds no storage, and a
-    // data slot of an earlier op keeps the recorded value,
-    // until the next iteration binds it again.  Runs once per activation and
-    // per switch of a region, on the producer thread, which the context of the
-    // claim proves.  O(the inputs and the scalars of the region) and one
-    // allocation of each list.
+    // later op.  The slot of a read of an earlier op holds no storage.  An
+    // earlier op ran in this iteration, so each of its data slots takes the
+    // live value of that op (EarlierOps).  A slot of an op from resume_op on
+    // has the value of the recording, until the op replays.  Runs once per
+    // activation and per switch of a region, on the producer thread, which the
+    // context of the claim proves.  O(the inputs and the scalars of the region)
+    // and one allocation of each list.
+    //
+    // The body is here and not in src/Vigil.cpp, so the compiler plugin sees in
+    // each caller of a dispatch that the call ends no borrow of the Vigil.
     [[gnu::cold]] void register_inputs_from_region_(VigilFgCtx const& /*fg*/, const RegionNode& region,
-                                                    uint32_t resume_op) {
-        list_bound_scalars_(region, resume_op);
+                                                    uint32_t resume_op, EarlierOps earlier) {
+        ListedScalars listed = list_data_slots_(allocation_, region, resume_op);
+        for (uint32_t place = 0; place < listed.next; ++place) {
+            BoundScalar slot = *listed.slots.get(place).expect("the slots before the cursor are in the list");
+            slot.value = value_of_earlier_op_(slot, place, resume_op, earlier);
+            listed.slots.set(place, slot);
+        }
+        bound_scalars_.slots.replace(std::move(listed.slots));
+        bound_scalars_.move_to(listed.next);
         // Every call site activates the context on the region immediately
         // before it calls here, so the context is compiled, and the region
         // has a plan.
@@ -2540,64 +2617,48 @@ private:
                               .expect("each caller activates the context on the region first"));
     }
 
-    // Writes bound_scalars_: each data slot of an op of the region, and then
-    // each data scalar of the tail of the op, in the order of the ops and of
-    // the arguments, with the value of the recording.  A structural scalar
-    // and a length of the tail bind nothing: the guard word holds them.  Two passes, one to count
-    // and one to fill, so the list takes one allocation.  O(the ops of the
-    // region and the scalars of their tails).
-    [[gnu::cold]] void list_bound_scalars_(const RegionNode& region, uint32_t resume_op) {
-        const auto each_slot = [&region](auto&& on_slot) {
-            for (uint32_t i = 0; i < region.num_ops(); i++) {
-                const TraceEntry& te = region.op_at(i);
-                const DataSlots data = te.scalar_kinds.data_slots();
-                if (data.has_data()) {
-                    uint32_t position = 0;
-                    for (const int64_t value : te.scalar_args()) {
-                        for (const ScalarSlot slot : scalar_slot_at(position)) {
-                            if (data.role(slot) == ScalarRole::DATA)
-                                on_slot(BoundScalar{.op = OpIndex{i},
-                                                    .place = ScalarPlace{slot},
-                                                    .position = ::fixy::narrow<uint8_t>(position).expect(
-                                                        "an inline slot is at a position below kScalarSlots"),
-                                                    .value = value});
-                        }
-                        ++position;
-                    }
-                }
-                uint32_t tail_position = 0;
-                for (const ScalarTailSlot& tail_slot : te.scalar_tail()) {
-                    if (tail_slot.role == TailRole::DATA)
-                        on_slot(BoundScalar{
-                            .op = OpIndex{i},
-                            .place =
-                                ScalarPlace{
-                                    TailIndex::check(tail_position).expect("a tail holds at most kScalarTailCapacity")},
-                            .position = tail_slot.position,
-                            .value = tail_slot.value});
-                    ++tail_position;
-                }
+    // The data slots of a region with the values of the recording, and the
+    // position of the first one of an op from resume_op on, or the count of the
+    // slots when no such op has one.
+    struct ListedScalars {
+        ::fixy::HeapArray<BoundScalar, ::fixy::HandedOn> slots{};
+        uint32_t next = 0;
+    };
+
+    // Lists each data slot of an op of the region, and then each data scalar of
+    // the tail of the op, in the order of the ops and of the arguments.  A
+    // structural scalar and a length of the tail bind nothing: the guard word
+    // holds them.  Two passes, one to count and one to fill, so the list takes
+    // one allocation.  O(the ops of the region and the scalars of their tails).
+    // The body is in src/VigilDataSlots.cpp.
+    [[nodiscard, gnu::cold]] static ListedScalars list_data_slots_(::foundation::effects::Alloc a,
+                                                                   const RegionNode& region, uint32_t resume_op);
+
+    // The value of the live op for a slot of an op before the op resume_op at
+    // which the replay starts, where place is the position of the slot in the
+    // list.  O(1).
+    [[nodiscard, gnu::cold]] int64_t value_of_earlier_op_(BoundScalar const& slot, uint32_t place, uint32_t resume_op,
+                                                          EarlierOps earlier) noexcept {
+        switch (earlier) {
+            case EarlierOps::aligned: {
+                const ::fixy::Index<ALIGNMENT_K> live = aligned_scalars_.place_of_match(slot.op, resume_op);
+                return live_value_of_(slot, aligned_scalars_.inline_values.at(live), aligned_scalars_.tails.at(live));
             }
-        };
-        uint32_t count = 0;
-        each_slot([&count](const BoundScalar&) noexcept { ++count; });
-        ::fixy::HeapArray<BoundScalar> listed =
-            ::fixy::mint_heap_array(allocation_, ::fixy::HeapCount<BoundScalar>::of_width(count), BoundScalar{});
-        uint32_t filled = 0;
-        uint32_t next_bound = count;
-        // The body captures the counters that it writes, and not the Vigil, so
-        // it writes no borrow of its frame into the Vigil.
-        listed = ::fixy::with_mut(
-            std::move(listed), [&each_slot, &filled, &next_bound, count, resume_op](auto scalars) noexcept {
-                each_slot([&](const BoundScalar& bound) noexcept {
-                    auto slot = scalars.get_mut(filled).expect("the first pass counted each slot");
-                    *slot = bound;
-                    if (next_bound == count && bound.op.raw() >= resume_op) next_bound = filled;
-                    ++filled;
-                });
-            });
-        bound_scalars_.slots.replace(std::move(listed));
-        bound_scalars_.move_to(next_bound);
+            case EarlierOps::replayed:
+                return bound_scalars_.slots.with_element(
+                    place,
+                    [&slot](BoundScalar& held) noexcept {
+                        CRUCIBLE_FATAL_INVARIANT(held.op == slot.op && held.position == slot.position);
+                        return held.value;
+                    },
+                    [] noexcept -> int64_t {
+                        ::fixy::fatal("two regions with one guard word have two lists of slots");
+                    });
+            case EarlierOps::none:
+                ::fixy::fatal("a replay from the first op of a region has no op before it");
+            default:
+                ::fixy::unreachable();
+        }
     }
 
     // Verifies the prefix match, then the context changes its pool, copies the
@@ -2645,7 +2706,7 @@ private:
         // of the context, so the read goes through the lease of the guard.
         const RegionNode& alt = *held_regions_.region_of(replay_.context().active_lease())
                                      .expect("a switch that gives true leaves the context on the region");
-        register_inputs_from_region_(fg, alt, div_pos);
+        register_inputs_from_region_(fg, alt, div_pos, EarlierOps::replayed);
         // A switch that gives true holds the region of the entry in the
         // context, and the switch of the context states it.  So the check is an
         // oracle of the test builds: there a switch that keeps the old region
@@ -2982,6 +3043,8 @@ private:
     // The data slots of the active region and the cursor of the iteration
     // (BoundScalars).
     BoundScalars bound_scalars_{};
+    // The scalars of the last ops of an alignment (AlignedScalars).
+    AlignedScalars aligned_scalars_{};
 
     // The outputs, the tensors with no data address and the slots of the last watch
     // (start_output_watch).

@@ -123,10 +123,12 @@ void test_dispatch_binds_each_data_scalar() {
             fg, [](::fixy::View<const Vigil::BoundScalar> run) noexcept { return run.size(); });
         CRUCIBLE_FATAL_INVARIANT(slots == 2 && "the region has two data slots");
     }
-    // The alignment replays the op of the scale, so its slot holds the value
-    // of this iteration.
+    // The op of the scale replays, so its slot holds the value of this
+    // iteration.  The op of the step size ran before the activation, and the
+    // alignment kept its value.
     CRUCIBLE_FATAL_INVARIANT(bound_value_of(vigil, OpIndex{kScaleOp})
                              == ::fixy::bit_cast<int64_t>(2.0 * scalars_of(aligned).step_size));
+    CRUCIBLE_FATAL_INVARIANT(bound_value_of(vigil, OpIndex{kStepOp}) == step_bits(aligned));
 
     const uint64_t compiled_before = vigil.compiled_iterations();
     for (uint32_t iteration = 4; iteration < 8; iteration++) {
@@ -154,6 +156,129 @@ void test_dispatch_binds_each_data_scalar() {
     CRUCIBLE_FATAL_INVARIANT(vigil.diverged_count() == 1);
 
     ::fixy::check::pass(kTest, "  test_dispatch_binds_each_data_scalar: PASSED\n");
+}
+
+// The foreground starts to align inside an iteration, at each op of it.  The ops up to the
+// end of that iteration match nothing, and the head of the next iteration matches.  So the
+// slot of the step size holds the value of the iteration that matched, and not the one of an
+// op that the alignment read before.
+void test_an_alignment_keeps_the_scalars_of_the_ops_that_it_matched() {
+    for (uint32_t first = 1; first < NUM_OPS; ++first) {
+        Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+        record_ops(vigil, Iteration{0}, NUM_OPS);
+        record_ops(vigil, Iteration{1}, NUM_OPS);
+        record_ops(vigil, Iteration{2}, IterationDetector::K);
+        crucible::test::flush_and_wait_region_published(kTest, vigil);
+        const Iteration cut{3};
+        for (uint32_t i = first; i < NUM_OPS; i++)
+            CRUCIBLE_FATAL_INVARIANT(!dispatch_scalar_op(vigil, cut, OpIndex{i}, scalars_of(cut)).is_compiled());
+        const Iteration matched{4};
+        for (uint32_t i = 0; i < K; i++)
+            CRUCIBLE_FATAL_INVARIANT(
+                !dispatch_scalar_op(vigil, matched, OpIndex{i}, scalars_of(matched)).is_compiled());
+        CRUCIBLE_FATAL_INVARIANT(vigil.context().is_compiled());
+        CRUCIBLE_FATAL_INVARIANT(bound_value_of(vigil, OpIndex{kStepOp}) == step_bits(matched));
+    }
+    ::fixy::check::pass(kTest, "  test_an_alignment_keeps_the_scalars_of_the_ops_that_it_matched: PASSED\n");
+}
+
+namespace {
+
+// The count of the equal ops at the head of the loop of the next test.
+constexpr uint32_t kEqualOps = 3;
+static_assert(kEqualOps < K);
+
+// The op of a loop that starts with kEqualOps equal ops.  Each op has one data scalar, the value.
+[[nodiscard]] OpData make_op_after_equal_ones(uint32_t iteration, uint32_t place, int64_t value) {
+    OpData d = make_op(iteration, place);
+    const uint64_t word = place < kEqualOps ? 0 : place;
+    d.entry.schema_hash = SchemaHash{0x2A0 + word};
+    d.entry.shape_hash = ShapeHash{0x2B0 + word};
+    d.entry.num_scalar_args = 1;
+    d.entry.scalar_values.set(::fixy::index<0>(), value);
+    d.entry.set_data_slots(DataSlots{}.with(ScalarSlot{::fixy::index<0>()}, ScalarRole::DATA));
+    return d;
+}
+
+}  // namespace
+
+// The region starts with three equal ops, and the stream gives more of them.  Each op past the
+// third one is a mismatch, and the match goes on with the last three.  So the slots of the
+// region hold the values of the last three equal ops, and not the ones of the first three.  The
+// longest stream has as many ops as the alignment reads before it ends with no match.
+void test_an_alignment_with_equal_first_ops_keeps_the_last_ones() {
+    constexpr uint32_t kMostEqualOps = Vigil::alignment_bound(NUM_OPS) - (K - kEqualOps);
+    static_assert(kMostEqualOps > kEqualOps + K, "the stream turns the ring of the notes at least one time");
+    for (uint32_t equal_ops = kEqualOps; equal_ops <= kMostEqualOps; ++equal_ops) {
+        Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+        for (uint32_t op = 0; op < 2 * NUM_OPS + IterationDetector::K; ++op) {
+            const OpData d = make_op_after_equal_ones(op / NUM_OPS, op % NUM_OPS, 1);
+            (void)crucible::test::record_synthetic(vigil, d.entry, d.metas, d.n_metas);
+        }
+        crucible::test::flush_and_wait_region_published(kTest, vigil);
+        // The value of an op is its position in the stream, from 100.
+        int64_t value = 100;
+        const auto dispatch = [&vigil, &value](uint32_t place) {
+            const OpData d = make_op_after_equal_ones(3, place, value++);
+            (void)crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
+        };
+        for (uint32_t op = 0; op < equal_ops; ++op)
+            dispatch(0);
+        for (uint32_t place = kEqualOps; place < K; ++place) {
+            CRUCIBLE_FATAL_INVARIANT(!vigil.context().is_compiled());
+            dispatch(place);
+        }
+        CRUCIBLE_FATAL_INVARIANT(vigil.context().is_compiled());
+        for (uint32_t op = 0; op < K; ++op)
+            CRUCIBLE_FATAL_INVARIANT(bound_value_of(vigil, OpIndex{op}) == value - int64_t{K} + int64_t{op});
+    }
+    ::fixy::check::pass(kTest, "  test_an_alignment_with_equal_first_ops_keeps_the_last_ones: PASSED\n");
+}
+
+namespace {
+
+// The op of the loop, or another last op, which gives the loop a second branch.
+[[nodiscard]] OpData make_branch_op(Iteration iter, OpIndex op, bool is_second) {
+    OpData d = make_scalar_op(iter, op, scalars_of(iter));
+    if (is_second && op.raw() == NUM_OPS - 1) d.entry.schema_hash = SchemaHash{0x1F0};
+    return d;
+}
+
+[[nodiscard]] DispatchResult dispatch_branch_op(Vigil& vigil, Iteration iter, OpIndex op, bool is_second) {
+    const OpData d = make_branch_op(iter, op, is_second);
+    return crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
+}
+
+}  // namespace
+
+// The last op of an iteration switches the replay to the region of the other branch.  The ops
+// before it ran in this iteration with a new step size.  So after the switch, the slots of the
+// other region hold the values of these ops, and not the ones of its recording.
+void test_a_switch_of_region_keeps_the_scalars_of_the_iteration() {
+    Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+    uint32_t next = 0;
+    // Each branch runs until the Vigil replays it.
+    for (const bool is_second : ::fixy::FixedArray<bool, 2>{false, true}) {
+        bool replays_branch = false;
+        for (uint32_t tries = 0; !replays_branch; ++tries) {
+            CRUCIBLE_FATAL_INVARIANT(tries < 100);
+            const Iteration iter{next++};
+            uint32_t compiled = 0;
+            for (uint32_t i = 0; i < NUM_OPS; i++)
+                compiled += dispatch_branch_op(vigil, iter, OpIndex{i}, is_second).is_compiled() ? 1U : 0U;
+            replays_branch = compiled == NUM_OPS;
+            CRUCIBLE_FATAL_INVARIANT(vigil.flush(kTest).is_ok());
+        }
+    }
+    const uint64_t diverged_before = vigil.diverged_count();
+    const Iteration switched{next};
+    for (uint32_t i = 0; i < NUM_OPS; i++)
+        CRUCIBLE_FATAL_INVARIANT(dispatch_branch_op(vigil, switched, OpIndex{i}, false).is_compiled());
+    CRUCIBLE_FATAL_INVARIANT(vigil.diverged_count() > diverged_before && "the last op switched the region");
+    CRUCIBLE_FATAL_INVARIANT(bound_value_of(vigil, OpIndex{kStepOp}) == step_bits(switched));
+    CRUCIBLE_FATAL_INVARIANT(bound_value_of(vigil, OpIndex{kScaleOp})
+                             == ::fixy::bit_cast<int64_t>(2.0 * scalars_of(switched).step_size));
+    ::fixy::check::pass(kTest, "  test_a_switch_of_region_keeps_the_scalars_of_the_iteration: PASSED\n");
 }
 
 }  // namespace test_vigil_dispatch

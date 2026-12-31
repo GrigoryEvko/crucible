@@ -109,11 +109,15 @@ void test_dispatch_pure_divergence_and_recovery();
 
 // The data scalars of a replayed region (test_vigil_dispatch_scalars.cpp).
 void test_dispatch_binds_each_data_scalar();
+void test_an_alignment_keeps_the_scalars_of_the_ops_that_it_matched();
+void test_an_alignment_with_equal_first_ops_keeps_the_last_ones();
+void test_a_switch_of_region_keeps_the_scalars_of_the_iteration();
 
 // The tail of an op and the full rings (test_vigil_dispatch_tails.cpp).  Each
 // refusal runs in a child process, so the main of that program runs the refusals
 // first.
 void test_an_op_of_a_tail_with_no_live_tail_is_refused(::fixy::TestRunnerCtx const& test);
+void test_an_aligned_op_with_no_live_tail_is_refused(::fixy::TestRunnerCtx const& test);
 void test_a_live_tail_that_the_region_does_not_bind_is_refused(::fixy::TestRunnerCtx const& test);
 void test_a_second_live_tail_is_refused(::fixy::TestRunnerCtx const& test);
 void test_dispatch_binds_each_scalar_of_a_tail();
