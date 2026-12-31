@@ -87,16 +87,21 @@ enum class OpsOfRun : std::uint8_t {
 // The held ops of one chunk of PendingOps.
 constexpr std::uint64_t kOpsOfAChunk = 256;
 
-// The takes of one run of the pipeline over the batches, from its start to its
+// The takes of one run of the pipeline, from the flush of its first batch to its
 // join.  Each op has a hash of its own, so the detector finds no iteration and the
 // pipeline builds no region.  An open forward searches no window, and the count of
 // the ops stays below the 1,024 ops of the first chunk of the detector.  So after
 // the first op, only the chunks of the held ops grow.
+//
+// The marker of the batch with no op can still wait for the build stage when the first
+// op comes, and the marker of that op then joins it.  After the first flush, the build
+// stage took each marker before the next batch comes.  So each later batch sends a
+// marker of its own, and the detect stage keeps none while it waits: an idle pipeline
+// pays no wake for the word of a kept marker.
 [[nodiscard]] std::size_t takes_of_run(std::uint64_t batches, OpsOfRun kind) {
     CRUCIBLE_TEST_ASSERT(kTest, batches < 1024);
     crucible::test::TraceRig rig{};
-    std::size_t const before = crucible::test::heap_takes();
-    crucible::with_background_thread(
+    std::size_t const before = crucible::with_background_thread(
         eff::testing::test().alloc, rig.ring_side(), rig.log_side(), {},
         [&rig, batches, kind](BackgroundThread const& bt, auto stopped) noexcept {
             stopped.fix_drain_budget(kTest, ::foundation::os::WaitBudget::zero());
@@ -104,10 +109,18 @@ constexpr std::uint64_t kOpsOfAChunk = 256;
             end_idle_wait(rig, bt);
             if (kind == OpsOfRun::in_a_forward)
                 bt.note_mark(crucible::IterationDetector::MarkKind::forward_entry, rig.ring_total_produced());
-            for (std::uint64_t batch = 0; batch < batches; ++batch) {
+            auto const record = [&rig, &bt](std::uint64_t batch) noexcept {
                 record_one_batch(rig, bt, crucible::SchemaHash{0x1000 + batch}, crucible::ShapeHash{0x2000 + batch});
-            }
+            };
+            eff::cap::Nondet const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(kTest);
+            record(0);
+            std::uint32_t const sleeps = bt.detect_sleeps(nondet);
+            std::size_t const takes = crucible::test::heap_takes();
+            for (std::uint64_t batch = 1; batch < batches; ++batch)
+                record(batch);
+            CRUCIBLE_TEST_ASSERT(kTest, bt.detect_sleeps(nondet) == sleeps);
             static_cast<void>(std::move(running).stop());
+            return takes;
         });
     return crucible::test::heap_takes() - before;
 }

@@ -424,6 +424,8 @@ crucible_test(test_background_thread_refused_ops)
 crucible_test(test_background_thread_refused_works)
 crucible_test(test_background_thread_start_stop)
 crucible_test(test_background_thread_long_forward)
+# The gate of the region callback holds the build stage while the program records.
+crucible_test(test_background_thread_held_build)
 # The publish stage takes the commit markers between two steps of a packing, and it
 # commits them after the publish of the region in hand.
 crucible_test(test_commit_markers)

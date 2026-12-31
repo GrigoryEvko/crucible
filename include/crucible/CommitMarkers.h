@@ -22,6 +22,13 @@
 //   take_markers(...)             takes the markers that the channel holds
 //   take_packing_turn(...)        one turn of the stage with a packing in hand
 //
+// Before the build stage, the detect stage keeps one marker while that stage has work, so the
+// markers do not fill the channel between the two (BgGraphCommit):
+//
+//   KeptMarker kept{}      no marker
+//   kept.join(ops)         the ops of a batch join the kept marker
+//   kept.take()            the ops of the marker that goes
+//
 // The stage handles no region and no end of the stream before the packing in hand ends.  The one that
 // comes stays in the stash of the stage, and the markers after it stay in the channel.  So the
 // regions and the counts keep their order.
@@ -51,6 +58,25 @@ public:
 
 private:
     uint32_t ops_ = 0;
+};
+
+// The marker that the detect stage keeps while the build stage has a message left
+// (BgGraphCommit of crucible/BackgroundThread.h): the count of the ops of each batch that
+// joined, and no floor, because a marker takes its floors when it goes.  A batch of an ask
+// can hold no op, and its marker still brings a floor, so a kept count of 0 is a marker.
+// The thread of the detect stage owns the object.
+class KeptMarker final {
+public:
+    [[nodiscard]] bool is_none() const noexcept { return ops_.is_none(); }
+
+    // Complexity: O(1).
+    void join(uint32_t ops) noexcept { ops_ = ::fixy::some(::fixy::strict_add(take(), ops)); }
+
+    // The ops of the marker, or 0 with no marker.  The stage keeps no marker after the call.
+    [[nodiscard]] uint32_t take() noexcept { return ops_.take().value_or(0u); }
+
+private:
+    ::fixy::Option<uint32_t> ops_{};
 };
 
 // The most receives of one turn.  It is the count of the messages that the channel holds, so a turn

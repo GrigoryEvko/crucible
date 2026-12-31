@@ -18,6 +18,7 @@
 #include <crucible/IterationDetector.h>
 #include <crucible/MetaLog.h>
 #include <crucible/MerkleDag.h>
+#include <crucible/RowsInFlight.h>
 #include <crucible/TraceGraph.h>
 #include <crucible/TraceRing.h>
 #include <fixy/Core.h>
@@ -358,6 +359,16 @@ public:
         return ::fixy::ByteCount{
             ::fixy::strict_add(::fixy::strict_add(Ops::most_heap_bytes(ops).raw(), Tails::most_heap_bytes(ops).raw()),
                                Scalars::most_heap_bytes(scalars).raw())};
+    }
+
+    // The same for some values of this class that hold at most ops held ops together.
+    [[nodiscard]] static consteval ::fixy::ByteCount most_shared_heap_bytes(::fixy::ElementCount ops,
+                                                                            ::fixy::ElementCount values) noexcept {
+        const ::fixy::ElementCount scalars{::fixy::strict_mul(ops.raw(), std::size_t{kScalarTailCapacity})};
+        return ::fixy::ByteCount{
+            ::fixy::strict_add(::fixy::strict_add(Ops::most_shared_heap_bytes(ops, values).raw(),
+                                                  Tails::most_shared_heap_bytes(ops, values).raw()),
+                               Scalars::most_shared_heap_bytes(scalars, values).raw())};
     }
 
     // The position in the stream of records of the op at index, counted from the
@@ -874,7 +885,19 @@ struct BgBuildWork {
     // (prepare_iteration_build_work).
     static constexpr ::fixy::ElementCount most_rows{std::size_t{IterationDetector::MAX_PERIOD}};
 
+    // The works in flight share one limit on their ops, and the bytes of some works follow from
+    // their held ops (the shared limit of foundation/alloc/Demand.h).
+    using shares_limit_of = WorkRowLimit;
+    [[nodiscard]] static consteval ::fixy::ByteCount most_shared_heap_bytes(::fixy::ElementCount rows,
+                                                                            ::fixy::ElementCount works) noexcept {
+        return PendingOps::most_shared_heap_bytes(rows, works);
+    }
+
+    // A message is a commit marker alone, or an iteration with the marker of the
+    // batches in front of it (BgGraphCommit).
     bool commit_only = false;
+    // The ops of the batches that the marker counts, or 0 on an iteration with no
+    // marker in front.
     uint32_t commit_count = 0;
     // The point of the last reset before the cut of this work.  Meaningless on
     // a commit-only marker, which is never dropped.
@@ -883,11 +906,13 @@ struct BgBuildWork {
     // region.  Meaningless on a commit-only marker, which holds the default
     // numerics.
     FoldableNumericsHash numerics = kDefaultNumerics;
-    // On a commit-only marker, the oldest record that a later work can hold
-    // (DetectState::meta_floor when the detect stage made the marker).
+    // The floor of the marker: the oldest record that this work or a later one can hold
+    // (DetectState::meta_floor when the detect stage made the message).  On an iteration
+    // it is the first record of its own ops, because the detect stage reads it before
+    // the cut.
     MetaIndex meta_floor = MetaIndex{0};
-    // On a commit-only marker, the first tail of the log that the detect stage did
-    // not read (DetectState::tail_cursor).  No work holds a tail in the log.
+    // The first tail of the log that the detect stage did not read
+    // (DetectState::tail_cursor).  No work holds a tail in the log.
     TailRecord tail_floor{};
     // The held ops of the iteration with their tails, in the chunks that the detect
     // stage filled.  The build stage makes the columns of the trace build from them
@@ -926,6 +951,22 @@ struct BgBuildWork {
 // records before it sent the marker on, because each channel is FIFO.  So the
 // publish stage releases the log to the floor when the marker comes, also while it
 // packs the region in front of the marker (crucible/CommitMarkers.h).
+//
+// One marker can count some batches.  A batch can hold one op, so with one marker
+// for each batch, the markers of 64 ops would fill the channel of the build stage
+// while it builds one long work, and the detect stage would then wait with an empty
+// hand.  So the detect stage sends a marker only when the build stage took each
+// message before it.  Else it keeps the count of the ops, and the next batches join
+// it.  Three rules hold for a kept count:
+//   - The marker takes its floors when it goes, and not when a batch joins.  So its
+//     floors belong to its place in the channel.
+//   - No marker passes a work.  An iteration carries the kept count, with the floors
+//     of the moment before its cut, and the build stage sends that marker on before it
+//     builds the iteration.  So the count and the floors of the batches in front of a
+//     cut do not wait for its build.
+//   - A flush ends.  While the detect stage keeps a count, it parks on a word that
+//     the drain stage and the build stage notify (detect_park_), and it sends the
+//     marker when the build stage took the last message, or at the end of its input.
 struct BgGraphCommit {
     uint32_t commit_count = 0;
     // The release floor of the metadata log, and of its tails.
@@ -1625,10 +1666,15 @@ private:
                      CallsiteHash callsite_hash, OpDepth depth) noexcept;
 
         // Makes a commit marker: a work item that carries only the count of
-        // entries that one batch consumed and the release floor after them.
+        // entries that some batches consumed and the release floor after them.
         // The Box takes the allocation capability of the detect stage.
         [[nodiscard]] ::fixy::Box<BgBuildWork>
         make_commit_work(DetectStage const& stage, ::foundation::effects::Alloc alloc, uint32_t count) const;
+
+        // The ops of the work that a cut with ops_past ops after it gives.  The detect
+        // stage counts them in the rows in flight before the cut (RowsInFlight).
+        // Complexity: O(1).
+        [[nodiscard]] uint32_t count_rows_of_cut(DetectStage const& stage, uint32_t ops_past) const noexcept;
 
         // The detect stage calls this at each iteration boundary that the
         // detector reports.  It drops the held ops before the iteration,
@@ -1637,7 +1683,8 @@ private:
         // which begin the next iteration: K for a boundary that check()
         // reports, and 0 for the exit of a forward.  The work item and its
         // buffers take the allocation capability of the detect stage.  It gives
-        // no work item when the iteration is empty.  The op of a boundary makes at
+        // no work item when the iteration is empty.  The work carries the marker of the
+        // ops_before ops whose count the stage keeps.  The op of a boundary makes at
         // most two chunks in each of the three queues of the held ops: the chunk
         // that its push opens, and the chunk of the rows that stay
         // (PendingOps::take_oldest).  It reads no row of the iteration.  Its cost
@@ -1645,7 +1692,7 @@ private:
         // scalars of the tails.
         [[nodiscard]] ::fixy::Option<::fixy::Box<BgBuildWork>>
         prepare_iteration_build_work(DetectStage const& stage, ::foundation::effects::Alloc alloc,
-                                     StreamPoint reset_point, uint32_t ops_past);
+                                     StreamPoint reset_point, uint32_t ops_past, uint32_t ops_before);
 
         // Reads an op between two forwards, which is part of no iteration
         // (IterationDetector::is_between_forwards): moves the cursors past its
@@ -1907,6 +1954,19 @@ private:
     // the kernel, and no CPU of a compute thread gets an interrupt.
     alignas(64)::fixy::concurrent::ParkWord publish_park_;
 
+    // The word on which the detect stage parks while it keeps the count of a marker
+    // or a work with no room (BgGraphCommit, RowsInFlight).  It then waits for more
+    // than its input.  The drain stage notifies the word after each push and after its
+    // close, and the build stage after each receive and after it gives rows back.  A
+    // detect stage that keeps nothing parks on the channel of its input, so an idle
+    // pipeline has no more wakes for this word.  The build stage ends only after the
+    // detect stage closed the channel between them, so its own end wakes nobody here.
+    // The word takes a fence on both sides, as publish_park_ does.
+    alignas(64)::fixy::concurrent::ParkWord detect_park_;
+
+    // The op rows of the works between the detect stage and the build stage.
+    RowsInFlight<DetectStage, BuildStage> rows_in_flight_{};
+
     // Takes the stop signal down for the next run (Stopped).  It reads the
     // owner of the pipeline thread, which a start and a stop write.  So no
     // shared reference calls it.
@@ -2038,6 +2098,12 @@ public:
     // read takes the bare tag of Nondet.
     [[nodiscard]] uint32_t publish_sleeps(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
         return publish_park_.count_sleeps();
+    }
+
+    // The parks of the detect stage that waited while it kept a marker or a work, as
+    // publish_sleeps.
+    [[nodiscard]] uint32_t detect_sleeps(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
+        return detect_park_.count_sleeps();
     }
 
     // The reset.  When compiled replay diverges, the producer requests a

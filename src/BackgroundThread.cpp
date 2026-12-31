@@ -100,6 +100,11 @@ struct GraphPublishTag {};
 //     ring, and they wake it at once (BackgroundThread::ask_drain_).
 //   - The detect stage and the build stage receive with receive_waiting of
 //     StagePolicy, so they park until the stage before them pushes or closes.
+//   - A detect stage that keeps a marker or a work with no room parks on
+//     detect_park_ of BackgroundThread, because it waits on the stage before it
+//     and on the stage after it (BgGraphCommit, RowsInFlight).  The drain stage
+//     notifies the word after each push and after its close, and the build stage
+//     after each receive and after it gives the rows of a work back.
 //   - The publish stage parks on publish_park_ of BackgroundThread.  The build
 //     stage notifies the word after each push and after its close, and the post
 //     of an owner job notifies it after the post.
@@ -135,6 +140,10 @@ static_assert(::fixy::concurrent::CtxFitsWaitPolicy<::fixy::BgLoadCtx, StagePoli
 // The time that the publish stage polls with no work (StageIdle).
 inline constexpr ::fixy::time::SpinBudget SPIN_BUDGET{80000};
 
+// The time that the detect stage polls while it keeps a marker or a work
+// (wait_on_word): the time of its receive.
+inline constexpr ::fixy::time::SpinBudget KEPT_SPIN_BUDGET{StagePolicy::time.nanoseconds};
+
 // The wait policy of a receive with no spin, for a stage that may share its
 // CPU with another thread.
 using ParkAtOnce = ::fixy::concurrent::SpinFor<0_us>;
@@ -144,7 +153,7 @@ using ParkAtOnce = ::fixy::concurrent::SpinFor<0_us>;
 // (BackgroundThread::can_stages_spin_) skips the spin and parks at once.
 class StageIdle {
 public:
-    explicit StageIdle(bool can_spin) noexcept : can_spin_{can_spin} {}
+    StageIdle(bool can_spin, ::fixy::time::SpinBudget budget) noexcept : budget_{budget}, can_spin_{can_spin} {}
 
     // The stage found work.
     void reset() noexcept { is_spinning_ = false; }
@@ -157,7 +166,7 @@ public:
         const ::foundation::effects::cap::Nondet nondet =
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
         if (!is_spinning_) {
-            spin_end_ = ::fixy::time::SpinDeadline::after(nondet, SPIN_BUDGET);
+            spin_end_ = ::fixy::time::SpinDeadline::after(nondet, budget_);
             is_spinning_ = true;
         }
         if (spin_end_.has_passed(nondet)) return false;
@@ -166,8 +175,9 @@ public:
     }
 
 private:
-    bool is_spinning_ = false;
     ::fixy::time::SpinDeadline spin_end_ = ::fixy::time::SpinDeadline::passed();
+    ::fixy::time::SpinBudget budget_{0};
+    bool is_spinning_ = false;
     bool can_spin_ = false;
 };
 
@@ -352,6 +362,15 @@ template <class Input>
 // mark of a job is one flag.  The handles of the three channels between the
 // stages state the capacities of those channels.
 //
+// The detect stage also waits on the build stage: for the rows of the works before a
+// long one (RowsInFlight).  The loop states that wait as a channel of its own, from the
+// build stage to the detect stage.  In the loop, the detect stage waits after each work
+// until the build stage is through with it.  The code waits less: only for enough
+// rows, and the build stage gives them back before its push.  So a loop that is live
+// with this wait is live with that of the code.  The count of the rows holds each
+// give-back, so the build stage never waits on it.  A kept marker adds no wait, because
+// the next batch ends the wait for it too (settle_marker).
+//
 // A proof of the base holds some ends at each call: RecordProof the publish
 // of the head of the ring, DrainStage each pop of the drain end of the ring
 // (DrainTraceRingFn), and PublishStage the bump of the count, the serve of
@@ -395,6 +414,9 @@ struct OwnerMailboxChannel {
 };
 struct JobDoneChannel {
     static constexpr uint32_t channel_capacity = 1;
+};
+struct WorkRoomChannel {
+    static constexpr uint32_t channel_capacity = ~uint32_t{0};
 };
 
 namespace {
@@ -446,6 +468,59 @@ void push_some(auto const& ctx, Producer& producer, ::fixy::Option<::fixy::Box<T
     push_item(ctx, producer, std::move(item), can_spin);
 }
 
+// Waits until is_due(parts...) holds.  Each cause of is_due notifies the word after
+// its store, so the stage cannot park while a cause holds, and each later cause wakes
+// it (fixy/concurrent/ParkWord.h).  A stage with a CPU of its own spins first, for
+// KEPT_SPIN_BUDGET.
+template <class IsDue, class... Parts>
+void wait_on_word(auto const& ctx, ::fixy::concurrent::ParkWord const& word, bool can_spin, IsDue const& is_due,
+                  Parts&... parts) noexcept {
+    StageIdle idle{can_spin, KEPT_SPIN_BUDGET};
+    while (!is_due(parts...)) {
+        if (idle.spins(ctx)) continue;
+        static_cast<void>(word.park_unless(ctx, is_due, parts...));
+    }
+}
+
+// Waits with a kept marker before the detect stage receives (BgGraphCommit).  The marker
+// goes out when the build stage took each message before it.  While that stage has a
+// message left, the wait also ends at the next batch or at the end of the batches, and the
+// marker stays for the batch to join.  With no kept marker the call waits for nothing, so
+// an idle stage waits on its channel alone.
+//
+// Batches is the consumer end that the input of the stage holds.  The check of a park gets
+// that end and not the input, which also names the owner (ParkPart of
+// fixy/concurrent/ParkWord.h).
+template <class Batches, class Output, class SendMarker>
+void settle_marker(auto const& ctx, ::fixy::concurrent::ParkWord const& word, Batches const& batches, Output& output,
+                   KeptMarker& kept, SendMarker const& send_marker, bool can_spin) noexcept {
+    if (kept.is_none()) return;
+    const ::foundation::effects::cap::Nondet nondet =
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
+    const auto is_due = [nondet](Batches const& end, Output const& works) noexcept {
+        return works.is_drained(nondet) || end.has_item_or_end(nondet);
+    };
+    wait_on_word(ctx, word, can_spin, is_due, batches, std::as_const(output));
+    if (output.is_drained(nondet)) send_marker(output, kept);
+}
+
+// Waits until the works in flight leave room for a work of rows rows, and counts its
+// rows (RowsInFlight).  The build stage needs nothing of the detect stage for the works
+// that it has, so it gives their rows back, and the wait ends.
+template <class Rows, class Stage>
+void take_rows(auto const& ctx, ::fixy::concurrent::ParkWord const& word, Rows& in_flight, Stage const& stage,
+               uint64_t rows, bool can_spin) noexcept {
+    const auto has_room = [&stage, rows](Rows const& counted) noexcept { return counted.has_room_for(stage, rows); };
+    wait_on_word(ctx, word, can_spin, has_room, std::as_const(in_flight));
+    in_flight.take(stage, rows);
+}
+
+// The marker that a message to the build stage carries: its count and its floors.
+[[nodiscard]] BgGraphCommit commit_of(BgBuildWork const& work) noexcept {
+    return BgGraphCommit{
+        .commit_count = work.commit_count, .meta_floor = work.meta_floor, .tail_floor = work.tail_floor};
+}
+
 // The commit marker for the publish stage, in the block of the marker that the
 // build stage received.  The count, the floors and the reset point go on
 // unchanged.  The two messages have one size and one alignment, so the Hole of
@@ -456,11 +531,17 @@ void push_some(auto const& ctx, Producer& producer, ::fixy::Option<::fixy::Box<T
     static_assert(sizeof(BgBuildWork) == sizeof(BgGraphPublish) && alignof(BgBuildWork) == alignof(BgGraphPublish),
                   "a commit marker goes on in the block of the work that carried it, so the messages of the two "
                   "channels have one size and one alignment");
-    BgGraphCommit const commit{
-        .commit_count = received->commit_count, .meta_floor = received->meta_floor, .tail_floor = received->tail_floor};
+    BgGraphCommit const commit = commit_of(*received);
     StreamPoint const reset_point = received->reset_point;
     return ::fixy::mint_box<BgGraphPublish>(::fixy::mint_hole(std::move(received)),
                                             BgGraphPublish{.payload = commit, .reset_point = reset_point});
+}
+
+// The commit marker of the batches in front of a work, in a block of its own, because
+// the build stage still reads the work.
+[[nodiscard]] ::fixy::Box<BgGraphPublish> marker_in_front(::foundation::effects::Alloc alloc, BgGraphCommit commit,
+                                                          StreamPoint reset_point) noexcept {
+    return ::fixy::mint_box<BgGraphPublish>(alloc, BgGraphPublish{.payload = commit, .reset_point = reset_point});
 }
 
 // The step of the loop of a stage after one receive: the next receive, the
@@ -592,15 +673,17 @@ private:
     static void DrainTraceRingFn(Input&& in, Output&& out, PipelineStageCtx<DrainStage> const& ctx);
 
     // The detect stage feeds each entry to the iteration detector, cuts a
-    // work item at each boundary, and pushes a commit marker after each
-    // batch.  It applies each divergence reset at the point of the
+    // work item at each boundary, and pushes a commit marker after its
+    // batches, one marker for some batches while the build stage has a message
+    // left (BgGraphCommit).  It applies each divergence reset at the point of the
     // divergence in the op stream.
     template <class Input, class Output>
     static void DetectIterationFn(Input&& in, Output&& out, PipelineStageCtx<DetectStage> const& ctx);
 
     // The build stage builds a trace graph from each work item and
-    // forwards commit markers unchanged.  A work item that met the overflow
-    // of the metadata log sends nothing.
+    // forwards commit markers unchanged.  It sends the marker that a work item
+    // carries before it builds that item.  A work item that met the overflow
+    // of the metadata log sends no region.
     template <class Input, class Output>
     static void BuildTraceFn(Input&& in, Output&& out, PipelineStageCtx<BuildStage> const& ctx);
 
@@ -636,7 +719,11 @@ private:
     using detail::bg_pipeline::PublishHand;
     static constexpr PartBound ring = bound_part<TraceRing>();
     static constexpr PartBound batches = bound_part<Pipeline::TraceBatchChannel, DrainHand, DetectHand>();
-    static constexpr PartBound works = bound_part<Pipeline::BuildWorkChannel, DetectHand, BuildHand>();
+    // The detect stage counts the rows of a work before its cut, and the build stage gives them
+    // back after its chunks ended.  So the count holds the rows of each work, also of one in hand.
+    static constexpr PartBound works =
+        bound_part<Pipeline::BuildWorkChannel, DetectHand, BuildHand,
+                   ::foundation::alloc::SharedLimit<decltype(BackgroundThread::rows_in_flight_)>>();
     // Each channel holds 64 messages, and the stage on each side of it has one more in hand.
     static_assert(
         batches.contents.raw() == 66 && works.contents.raw() == 66,
@@ -697,6 +784,8 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
           ::fixy::Option<RegionKey>{}, note)},
       uncompiled_regions_{allocation, setup.limits.uncompiled_queue, note},
       publish_park_{
+          ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.park_seed().with_fenced_sides(); })},
+      detect_park_{
           ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.park_seed().with_fenced_sides(); })},
       build_{std::move(scratch)} {
     // No pipeline runs at the construction, so the constructor owns the state
@@ -801,18 +890,21 @@ void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& /*st
     if (oldest_claimable > first_held) pending_ops.drop_oldest(oldest_claimable - first_held);
 }
 
-::fixy::Option<::fixy::Box<BgBuildWork>> BackgroundThread::DetectState::prepare_iteration_build_work(
-    DetectStage const& /*stage*/, ::foundation::effects::Alloc alloc, StreamPoint reset_point, uint32_t ops_past) {
-    uint32_t total = static_cast<uint32_t>(pending_ops.size());
-    const uint32_t iter_len = detector.last_completed_len;
+uint32_t BackgroundThread::DetectState::count_rows_of_cut(DetectStage const& /*stage*/,
+                                                          uint32_t ops_past) const noexcept {
+    const uint32_t before_the_cut = ::fixy::saturating_sub(static_cast<uint32_t>(pending_ops.size()), ops_past);
+    return ::fixy::min(before_the_cut, uint32_t{detector.last_completed_len});
+}
 
-    const uint32_t warmup = ::fixy::saturating_sub(::fixy::saturating_sub(total, ops_past), iter_len);
-    pending_ops.drop_oldest(warmup);
-    total = ::fixy::saturating_sub(total, warmup);
-
-    const uint32_t completed_len = ::fixy::saturating_sub(total, ops_past);
+::fixy::Option<::fixy::Box<BgBuildWork>>
+BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& stage,
+                                                            ::foundation::effects::Alloc alloc, StreamPoint reset_point,
+                                                            uint32_t ops_past, uint32_t ops_before) {
+    const uint32_t completed_len = count_rows_of_cut(stage, ops_past);
     // The bound of a work (BgBuildWork::most_rows), one test for each iteration.
     CRUCIBLE_FATAL_INVARIANT(completed_len <= BgBuildWork::most_rows.raw());
+    pending_ops.drop_oldest(::fixy::saturating_sub(::fixy::saturating_sub(pending_ops.size(), uint64_t{ops_past}),
+                                                   uint64_t{completed_len}));
 
     ::fixy::Option<::fixy::Box<BgBuildWork>> built{::fixy::none};
     if (completed_len > 0) {
@@ -824,13 +916,19 @@ void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& /*st
         // The exit of a forward leaves no op past the iteration.
         const IterationDetector::ForwardOwner forward =
             ops_past == 0 ? detector.last_forward() : IterationDetector::ForwardOwner{};
-        built = ::fixy::some(::fixy::mint_box_built<BgBuildWork>(
-            alloc, [&stage_ops = pending_ops, alloc, completed_len, reset_point, numerics, forward]() noexcept {
-                return BgBuildWork{.reset_point = reset_point,
-                                   .numerics = numerics,
-                                   .ops = stage_ops.take_oldest(alloc, completed_len),
-                                   .forward = forward};
-            }));
+        // The floor of the marker in front: the oldest held op is the first op of the work.
+        MetaIndex const floor = this->meta_floor(stage);
+        built = ::fixy::some(::fixy::mint_box_built<BgBuildWork>(alloc, [&stage_ops = pending_ops, alloc, completed_len,
+                                                                         reset_point, numerics, forward, ops_before,
+                                                                         floor, tail_floor = tail_cursor]() noexcept {
+            return BgBuildWork{.commit_count = ops_before,
+                               .reset_point = reset_point,
+                               .numerics = numerics,
+                               .meta_floor = floor,
+                               .tail_floor = tail_floor,
+                               .ops = stage_ops.take_oldest(alloc, completed_len),
+                               .forward = forward};
+        }));
     }
     return built;
 }
@@ -1130,11 +1228,15 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
             return TraceRing::pop_columns(ring, alloc, TraceRing::ParkEntries::constant<BATCH_SIZE>());
         });
     };
-    // The end of the channel is a parameter, so the body captures no linear end.
-    auto const push = [&ctx, alloc, can_spin](auto& output, TraceRing::OpColumns&& ops) noexcept {
+    // The end of the channel is a parameter, so the body captures no linear end.  The
+    // detect stage can wait on its word and not on the channel (detect_park_), so each
+    // push notifies that word too.
+    ::fixy::concurrent::ParkWord const& detect_park = owner.detect_park_;
+    auto const push = [&ctx, &detect_park, alloc, can_spin](auto& output, TraceRing::OpColumns&& ops) noexcept {
         detail::bg_pipeline::DrainHand hand{
             .made = ::fixy::some(::fixy::mint_box<BgTraceBatch>(alloc, BgTraceBatch{.ops = std::move(ops)}))};
         detail::bg_pipeline::push_some(ctx, output, hand.made.take(), can_spin);
+        detect_park.notify();
     };
     // The state of the wait between two pops.  An idle drain found no op and
     // no ask.  asks_taken is the count of the asks that the stage answered.
@@ -1209,6 +1311,7 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
     if (ops.size() > 0 || has_open_ask) push(out, std::move(ops));
 
     std::move(out).close(ctx);
+    detect_park.notify();
     std::move(in).close(ctx);
 }
 
@@ -1239,32 +1342,48 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
     // is no argument: it holds erased callables, which no gate of a frame
     // reads through.
     const bool can_spin = owner.can_stages_spin_.load_acquire();
-    const auto detect_next = [&owner, &stage, &detect, &ctx, alloc, log, ring, can_spin](Input& input,
-                                                                                         Output& sink) noexcept {
+    ::fixy::concurrent::ParkWord const& detect_park = owner.detect_park_;
+    // Sends the kept marker.  It runs only between two batches, where no DetectHand lives.
+    // So the marker is the one message of the stage outside of the channels, and the slots
+    // of DetectHand count it too.
+    const auto send_marker = [&stage, &detect, &ctx, alloc, can_spin](Output& output,
+                                                                      detail::KeptMarker& kept) noexcept {
+        detail::bg_pipeline::push_item(ctx, output, detect.make_commit_work(stage, alloc, kept.take()), can_spin);
+    };
+    const auto detect_next = [&owner, &stage, &detect, &detect_park, &send_marker, &ctx, alloc, log, ring,
+                              can_spin](Input& input, Output& sink, detail::KeptMarker& kept_marker) noexcept {
+        detail::bg_pipeline::settle_marker(ctx, detect_park, input.inner_, sink, kept_marker, send_marker, can_spin);
         CRUCIBLE_LET_ELSE(batch, detail::bg_pipeline::receive_for_stage(ctx, input, can_spin), StageStep::End);
         detail::bg_pipeline::DetectHand hand{.batch = std::move(batch)};
         using MadeWork = ::fixy::Option<::fixy::Box<BgBuildWork>>;
+        using WorkRows = RowsInFlight<DetectStage, BuildStage>;
         // The iteration that the detector reports, with ops_past held ops after
-        // it, goes to the build stage.
-        const auto push_iteration = [&stage, &ctx, alloc,
+        // it, goes to the build stage, with the marker that the stage keeps.  The cut
+        // comes when the works in flight leave room for its rows.  An empty iteration
+        // gives no work, and the marker stays.
+        const auto push_iteration = [&stage, &detect_park, &ctx, alloc,
                                      can_spin](ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
                                                BoundarySources& sources, DetectState& state, MadeWork& made,
-                                               Output& output, uint32_t ops_past) noexcept {
+                                               WorkRows& in_flight, detail::KeptMarker& kept, Output& output,
+                                               uint32_t ops_past) noexcept {
             (void)iterations.bump();
             sources.bump(state.detector.boundary_source());
-            made = state.prepare_iteration_build_work(stage, alloc, reset.applied_by_detect_stage(stage), ops_past);
+            const uint32_t work_rows = state.count_rows_of_cut(stage, ops_past);
+            if (work_rows != 0) detail::bg_pipeline::take_rows(ctx, detect_park, in_flight, stage, work_rows, can_spin);
+            made = state.prepare_iteration_build_work(stage, alloc, reset.applied_by_detect_stage(stage), ops_past,
+                                                      work_rows == 0 ? 0 : kept.take());
             detail::bg_pipeline::push_some(ctx, output, made.take(), can_spin);
         };
         const auto detect_rows = [&stage, &push_iteration, alloc, log,
                                   ring](auto rows, ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
                                         BoundarySources& sources, DetectState& state, MadeWork& made,
-                                        Output& output) noexcept {
+                                        WorkRows& in_flight, detail::KeptMarker& kept, Output& output) noexcept {
             for (const auto row : rows.rows()) {
                 TraceRing::Entry const& entry = rows.at(::fixy::index<0>(), row);
                 MetaIndex const meta_start = rows.at(::fixy::index<1>(), row);
                 reset.apply_due(stage, state);
                 if (reset.give_due_marks(state.marks_read, state.stream_ops, state.detector, DueMarks::all))
-                    push_iteration(reset, iterations, sources, state, made, output, 0);
+                    push_iteration(reset, iterations, sources, state, made, in_flight, kept, output, 0);
                 // The exits at the point of a gap go first (IterationDetector::note_gap).
                 if (ring->has_gap_from(state.trace_cursor)) [[unlikely]]
                     state.detector.note_gap();
@@ -1278,7 +1397,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
                               rows.at(::fixy::index<3>(), row), rows.at(::fixy::index<4>(), row));
 
                 if (state.detector.check(alloc, entry.schema_hash, entry.shape_hash))
-                    push_iteration(reset, iterations, sources, state, made, output, IterationDetector::K);
+                    push_iteration(reset, iterations, sources, state, made, in_flight, kept, output,
+                                   IterationDetector::K);
                 state.drop_unclaimable_ops(stage);
             }
             // The columns hold at most BATCH_SIZE rows, so the count fits 32
@@ -1288,10 +1408,13 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         const uint32_t op_count = ::foundation::core::with_view(
             hand.batch,
             [&detect_rows](BgTraceBatch const& ops, ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
-                           BoundarySources& sources, DetectState& state, MadeWork& made, Output& output) noexcept {
-                return ::fixy::with_rows(ops.ops.view(), detect_rows, reset, iterations, sources, state, made, output);
+                           BoundarySources& sources, DetectState& state, MadeWork& made, WorkRows& in_flight,
+                           detail::KeptMarker& kept, Output& output) noexcept {
+                return ::fixy::with_rows(ops.ops.view(), detect_rows, reset, iterations, sources, state, made,
+                                         in_flight, kept, output);
             },
-            owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, hand.made, sink);
+            owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, hand.made, owner.rows_in_flight_,
+            kept_marker, sink);
         // A reset at the end of the batch applies now, so the detector holds
         // no ops of the trace that diverged while it waits for the next op.  The
         // exit of a forward at the end of the batch applies too, so its region
@@ -1302,8 +1425,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         const bool has_gap = ring->has_gap_from(detect.trace_cursor);
         owner.reset_.apply_due(stage, detect);
         if (owner.reset_.give_due_marks(detect.marks_read, detect.stream_ops, detect.detector, DueMarks::exits))
-            push_iteration(owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, hand.made, sink,
-                           0);
+            push_iteration(owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, hand.made,
+                           owner.rows_in_flight_, kept_marker, sink, 0);
         if (has_gap) [[unlikely]]
             detect.detector.note_gap();
         // No later iteration can hold the ops of a forward that ended, or an op before a
@@ -1318,11 +1441,16 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
             .boundaries = detect.detector.boundaries_detected.get(),
             .period = detect.detector.confirmed ? DetectorPeriod::Confirmed : DetectorPeriod::Searching});
 
-        hand.made = ::fixy::some(detect.make_commit_work(stage, alloc, op_count));
-        detail::bg_pipeline::push_some(ctx, sink, hand.made.take(), can_spin);
+        // The marker of this batch goes at the start of the next call, or later
+        // (settle_marker).  The batch ends here, so its envelopes go now.
+        kept_marker.join(op_count);
+        detail::bg_pipeline::post_open_envelopes(ctx);
         return StageStep::Next;
     };
-    while (detect_next(in, out) == StageStep::Next) {}
+    detail::KeptMarker kept{};
+    while (detect_next(in, out, kept) == StageStep::Next) {}
+    // The stream of the batches has its end.  No later work carries the marker.
+    if (!kept.is_none()) send_marker(out, kept);
     std::move(out).close(ctx);
     std::move(in).close(ctx);
 }
@@ -1340,9 +1468,16 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
     // the body captures no linear end.  The receive waits for a work or for
     // the end of the stream, and it wakes the detect stage when that stage
     // waits for room.
+    //
+    // Each receive notifies the word of the detect stage, which can keep a marker
+    // until this stage took the last message (BgGraphCommit).
     const bool can_spin = owner.can_stages_spin_.load_acquire();
-    const auto build_next = [&owner, &build, &ctx, can_spin](Input& input, Output& sink) noexcept {
+    ::fixy::concurrent::ParkWord const& publish_park = owner.publish_park_;
+    ::fixy::concurrent::ParkWord const& detect_park = owner.detect_park_;
+    const auto build_next = [&owner, &stage, &build, &ctx, &publish_park, &detect_park,
+                             can_spin](Input& input, Output& sink) noexcept {
         CRUCIBLE_LET_ELSE(item, detail::bg_pipeline::receive_for_stage(ctx, input, can_spin), StageStep::End);
+        detect_park.notify();
         detail::bg_pipeline::BuildHand hand{.work = std::move(item)};
         if (hand.work->commit_only) {
             // Forward the marker downstream so total_processed advances
@@ -1356,20 +1491,46 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
             return StageStep::Next;
         }
 
+        // The marker of the batches in front of the work goes on before the build, and
+        // also for a stale work.  Each region of those batches is in the channel before
+        // it.  The publish stage can park, and the notify after this turn comes at the
+        // end of the build, so the marker has a notify of its own.  A marker with no op
+        // brings only its floors, and the next marker brings later ones, so it does not go.
+        ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
+        if (hand.work->commit_count != 0) {
+            hand.made = ::fixy::some(detail::bg_pipeline::marker_in_front(
+                alloc, detail::bg_pipeline::commit_of(*hand.work), hand.work->reset_point));
+            detail::bg_pipeline::push_some(ctx, sink, hand.made.take(), can_spin);
+            publish_park.notify();
+        }
+
+        // The rows of the work go back when its chunks ended (RowsInFlight), and the
+        // detect stage can wait for them.
+        const uint64_t work_rows = hand.work->ops.size();
+        const auto give_rows_back = [&stage, &detect_park,
+                                     work_rows](RowsInFlight<DetectStage, BuildStage>& in_flight) noexcept {
+            in_flight.give_back(stage, work_rows);
+            detect_park.notify();
+        };
+
         // A work cut before the requested reset holds ops recorded before
         // it, so its region would be stale, and the build stage skips it.
         // The publish stage checks the region again, because a request can
         // come while the build stage is mid-graph.  The commit markers carry
         // the floor of the metadata log, so a skipped work releases nothing
         // of its own.
-        if (hand.work->reset_point != owner.requested_reset()) return StageStep::Next;
+        if (hand.work->reset_point != owner.requested_reset()) {
+            hand.work = ::fixy::with_mut(std::move(hand.work), [](BgBuildWork& cut) noexcept { cut.ops.clear(); });
+            give_rows_back(owner.rows_in_flight_);
+            return StageStep::Next;
+        }
 
         // The columns and the tails of the ops, for which each chunk of the work ends.
-        ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
         auto [gathered, gathered_work] = ::fixy::with_mut(std::move(hand.work), [alloc](BgBuildWork& cut) noexcept {
             return detail::bg_pipeline::GatheredHand{.columns = cut.ops.gather(alloc)};
         });
         hand.work = std::move(gathered_work);
+        give_rows_back(owner.rows_in_flight_);
 
         // One epoch of the build scratch covers this work item, with the slot
         // of the graph as its plan (TraceGraphPlan).  The graph
@@ -1429,7 +1590,6 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
     // The light side of the park of the publish stage follows each turn that
     // can push, and the close of the output.  With no parked publish stage, a
     // notify is one load.
-    ::fixy::concurrent::ParkWord const& publish_park = owner.publish_park_;
     while (build_next(in, out) == StageStep::Next)
         publish_park.notify();
     std::move(out).close(ctx);
@@ -1445,7 +1605,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     BackgroundThread& owner = in.owner();
     const OwnerMailboxScope mailbox{owner, PublishStage{}};
     using detail::bg_pipeline::StageStep;
-    detail::bg_pipeline::StageIdle idle{owner.can_stages_spin_.load_acquire()};
+    detail::bg_pipeline::StageIdle idle{owner.can_stages_spin_.load_acquire(), detail::bg_pipeline::SPIN_BUDGET};
     // The turns of the purge of the host (crucible/HostPurgeTurn.h).
     detail::HostPurgeTurn purge{ctx};
 
@@ -1784,8 +1944,10 @@ void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
         }());
         using drain_process =
             cc::LoopProcess<loop::DrainName, cc::ReceivesOn<loop::RingChannel>, cc::StageEdges<graph, 0>>;
-        using detect_process = cc::LoopProcess<loop::DetectName, cc::StageEdges<graph, 1>>;
-        using build_process = cc::LoopProcess<loop::BuildName, cc::StageEdges<graph, 2>>;
+        using detect_process =
+            cc::LoopProcess<loop::DetectName, cc::StageEdges<graph, 1>, cc::ReceivesOn<loop::WorkRoomChannel>>;
+        using build_process =
+            cc::LoopProcess<loop::BuildName, cc::StageEdges<graph, 2>, cc::SendsOn<loop::WorkRoomChannel>>;
         using job_foreground =
             cc::LoopProcess<loop::ForegroundName, cc::SendsOn<loop::RingChannel>,
                             cc::SendsOn<loop::OwnerMailboxChannel>, cc::ReceivesOn<loop::JobDoneChannel>,
@@ -1804,16 +1966,17 @@ void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
             cc::LoopProcess<loop::PublishName, cc::StageEdges<graph, 3>, cc::SendsOn<loop::ProcessedCountChannel>,
                             cc::ReceivesOn<loop::OwnerMailboxChannel>, cc::SendsOn<loop::JobDoneChannel>>>;
         cc::ensure_arms_live<flush_arm, job_arm, late_job_arm>();
-        // The channels of the flush arm are the ring, the count and the three
-        // channels between the stages, and each takes the capacity of its
-        // type.
+        // The channels of the flush arm are the ring, the count, the three
+        // channels between the stages and the room of the works, and each takes
+        // the capacity of its type.
         static_assert([] consteval noexcept {
             constexpr auto marked = cc::marked_system_of_loop<flush_arm>();
             return marked.channels[0].capacity == TraceRing::CAPACITY
                 && marked.channels[1].capacity == loop::ProcessedCountChannel::channel_capacity
                 && marked.channels[2].capacity == Pipeline::TraceBatchChannel::channel_capacity
                 && marked.channels[3].capacity == Pipeline::BuildWorkChannel::channel_capacity
-                && marked.channels[4].capacity == Pipeline::GraphPublishChannel::channel_capacity;
+                && marked.channels[4].capacity == loop::WorkRoomChannel::channel_capacity
+                && marked.channels[5].capacity == Pipeline::GraphPublishChannel::channel_capacity;
         }());
 
         // No stage pins to the CPU of the producer.  The stages spin only on

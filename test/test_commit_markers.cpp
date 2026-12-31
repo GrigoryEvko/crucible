@@ -189,6 +189,23 @@ struct Ledger final {
 constexpr ::fixy::FixedArray<uint32_t, 6> kWaiting{0U, 1U, 63U, 64U, 65U, 200U};
 constexpr ::fixy::FixedArray<uint32_t, 3> kSteps{1U, 2U, 119U};
 
+// The marker that the detect stage keeps counts the ops of each batch that joined.  A batch
+// with no op makes a marker too, because the marker brings a floor.
+void test_a_kept_marker_counts_each_batch_one_time() {
+    crucible::detail::KeptMarker kept{};
+    CRUCIBLE_TEST_ASSERT(kTest, kept.is_none() && kept.take() == 0 && kept.is_none());
+    kept.join(0);
+    CRUCIBLE_TEST_ASSERT(kTest, !kept.is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, kept.take() == 0 && kept.is_none());
+    uint64_t sent = 0;
+    for (uint32_t batch = 1; batch <= 200; ++batch) {
+        kept.join(marker_of(batch).commit_count);
+        if (batch % 7 == 0) sent += kept.take();
+    }
+    sent += kept.take();
+    CRUCIBLE_TEST_ASSERT(kTest, sent == count_of_first(200) && kept.is_none());
+}
+
 // Each marker counts one time, for each count of waiting markers and each length of a packing.
 void test_the_count_is_right_after_each_marker() {
     for (uint32_t const waiting : kWaiting.view()) {
@@ -386,6 +403,7 @@ void test_a_stop_publishes_each_region_that_was_cut() {
 }  // namespace
 
 int main() {
+    test_a_kept_marker_counts_each_batch_one_time();
     test_the_count_is_right_after_each_marker();
     test_a_long_packing_leaves_no_marker_in_the_channel();
     test_a_region_keeps_its_place();
