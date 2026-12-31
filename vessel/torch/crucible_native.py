@@ -48,12 +48,12 @@ import enum
 import dataclasses
 import functools
 import gc
+import importlib.machinery
 import importlib.util
 import logging
 import os
 import platform
 import sys
-import sysconfig
 import threading
 import types
 import weakref
@@ -3685,7 +3685,9 @@ class _DispatchLib:
             CrucibleAbiMismatchError: If the build holds no replay module
         """
         if self._replay_module is None:
-            path = Path(self._gil_lib.path).parent / ("_crucible_replay" + sysconfig.get_config_var("EXT_SUFFIX"))
+            # The first suffix names this version of Python, as EXT_SUFFIX of sysconfig.  sysconfig reads a file of some
+            # hundred values for it, which takes 2 ms of the first call of enable_region_replay.
+            path = Path(self._gil_lib.path).parent / ("_crucible_replay" + importlib.machinery.EXTENSION_SUFFIXES[0])
             self._replay_module = load_replay_module(path)
         return self._replay_module
 
