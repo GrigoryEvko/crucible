@@ -1,0 +1,616 @@
+"""The test of the kind stale-borrow on random programs: the plugin and AddressSanitizer must give the same answer.
+
+usage: guard selftest tests.guard.engines.plugin.test_borrow_programs [--files N] [--first SEED] [--plugin PATH]
+                                                                      --build-dir DIR
+
+Programs
+    Each file holds PROGRAMS functions with a fixed seed.  A program has two owners, a list, a scratch owner and two
+    Views.  Each step moves an owner into a home, ends one, or takes a View, and the last lines read each View.  A
+    program has no branch, so the static answer and the run must agree.
+
+Model
+    The model knows the storage of each owner and of each View, so it tells if a read is stale.  A step uses only an
+    owner that has storage.  The walk of the plugin does not know which element of a list a door gives, or how many
+    elements stay.  So a program that takes an element out of a list has no clear static answer.  The plugin can
+    accept such a program when it is stale, and it can never refuse it when it is right.
+
+Answers
+    The test compiles each file two times: with the plugin, and with no plugin as a program.  It runs each function
+    under AddressSanitizer.  These answers fail the test:
+      * the run of a program is stale and the model tells that it is right, or the opposite
+      * the plugin refuses a right program
+      * the plugin accepts a stale program with a clear answer
+    The text of each failure holds the seed, the number and the lines of the program.
+
+The compile flags come from the compile of FLAGS_SOURCE in the build DIR.  A build with no AddressSanitizer or with no
+plugin gives SKIPPED.  The ctest test plugin_borrow_programs runs DEFAULT_FILES files, and the step borrow-programs of
+the plan of `loop nightly` (assay.loop.plan) runs many more.
+
+Complexity: two compiles for each file, one run for each program, and linear in the steps.
+"""
+
+import argparse
+import random
+import re
+import shlex
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from assay.core import report as check_report
+from assay.core.exit import ExitCode
+from assay.guard.engines.plugin import runner
+from assay.readers import compdb
+
+VOICE = "borrow programs"
+FLAGS_SOURCE = "/test/fixy/test_completion.cpp"
+PROGRAMS = 90
+DEFAULT_FILES = 2
+JOBS = 8
+RUN_LIMIT_S = 60
+STALE_TEXT = "reads a borrow of"
+# The arguments of the plugin that the test takes from the build, by their names.  The test gives the root and the
+# rules itself.
+KEPT_ARGUMENTS = ("padded-list-limit=", "must-consume=")
+# The static libraries of the build that the programs use, in the order of the link.
+LIBRARIES = ("libfixy.a", "libfoundation.a")
+WHOLE_LIBRARY = "libfoundation_memory.a"
+HEAP_DOOR = "-Wl,--require-defined=_ZN10foundation4core6detail27heap_door_of_the_c_library_Ev"
+RULE_TABLE = """# The rule table of the random programs.  The headers of the repository are outside the root.
+layer low 0 include/foundation/
+
+quarantine src/
+"""
+
+PRELUDE = """// Random programs with owners, homes and Views.
+#include <fixy/Core.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Record.h>
+#include <foundation/effects/Ctx.h>
+
+#include <cstdint>
+#include <utility>
+
+namespace {
+namespace eff = ::foundation::effects;
+namespace fc = ::foundation::core;
+using Items = ::fixy::HeapArray<std::uint32_t>;
+using View = ::fixy::View<std::uint32_t const>;
+
+struct Held final {
+    Items items{};
+    std::uint32_t count = 0;
+};
+struct Snap final {
+    View view{};
+    std::uint32_t count = 0;
+};
+struct Two final {
+    View first{};
+    View second{};
+};
+template <class Owner>
+struct Wrap final {
+    Owner owner{};
+    std::uint32_t mark = 0;
+};
+
+[[nodiscard]] std::uint32_t sum_of(View view) noexcept {
+    std::uint32_t sum = 0;
+    for (std::uint32_t const word : view)
+        sum += word;
+    return sum;
+}
+template <class Owner>
+[[nodiscard]] Owner make() noexcept;
+template <>
+[[nodiscard, maybe_unused]] Items make<Items>() noexcept {
+    return fc::mint_heap_array(eff::testing::test().alloc, fc::HeapCount<std::uint32_t>::constant<4>(), 7U);
+}
+template <>
+[[nodiscard, maybe_unused]] Held make<Held>() noexcept { return Held{make<Items>(), 1U}; }
+[[maybe_unused, nodiscard]] View view_of(Items const& items CRUCIBLE_LIFETIMEBOUND) noexcept { return items.view(); }
+[[maybe_unused, nodiscard]] View view_of(Held const& held CRUCIBLE_LIFETIMEBOUND) noexcept { return held.items.view(); }
+template <class Owner>
+[[maybe_unused, nodiscard]] Snap snap_of(Owner const& owner CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return Snap{view_of(owner), 4U};
+}
+template <class Owner>
+[[maybe_unused, nodiscard]] Two two_of(Owner const& one CRUCIBLE_LIFETIMEBOUND,
+                                       Owner const& other CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return Two{view_of(one), view_of(other)};
+}
+template <class Owner>
+[[maybe_unused]] void take(Owner owner) noexcept { static_cast<void>(sizeof owner); }
+template <class Owner>
+[[maybe_unused, nodiscard]] Owner give_back(Owner owner) noexcept { return owner; }
+template <class Owner>
+[[maybe_unused, nodiscard]] Owner pass(Wrap<Owner>& scratch, Owner owner) noexcept { ++scratch.mark; return owner; }
+template <class Owner>
+[[maybe_unused, nodiscard]] Owner run_step(Wrap<Owner>& scratch, Owner owner) noexcept {
+    scratch.owner = make<Owner>();
+    return owner;
+}
+template <class Owner>
+[[maybe_unused, nodiscard]] Owner trade(Owner& target, Owner owner) noexcept {
+    return std::exchange(target, std::move(owner));
+}
+}  // namespace
+
+"""
+
+MAIN = """
+int main(int count, char** words) {
+    static_cast<void>(count);
+    int which = 0;
+    for (char const* at = words[1]; *at != '\\0'; ++at)
+        which = which * 10 + (*at - '0');
+    switch (which) {
+%s        default: return 9;
+    }
+}
+"""
+
+
+@dataclass
+class Model:
+    """The storage of each name of a program: the number of a block, or None for an owner or a View with none."""
+
+    blocks: int = 0
+    ended: set[int] = field(default_factory=set)
+    names: dict[str, int | None] = field(default_factory=dict)
+    listed: list[int] = field(default_factory=list)
+    views: dict[str, int | None] = field(default_factory=dict)
+    is_stale: bool = False
+    is_unclear: bool = False
+
+    def make(self, name: str) -> None:
+        """Give the owner `name` a new block, and end the one that it had."""
+        self.end(name)
+        self.blocks += 1
+        self.names[name] = self.blocks
+
+    def end(self, name: str) -> None:
+        """End the block of the owner `name`, which then has none."""
+        block = self.names.get(name)
+        if block is not None:
+            self.ended.add(block)
+        self.names[name] = None
+
+    def move(self, source: str, target: str) -> None:
+        """Move the block of `source` to `target`, and end the one that `target` had."""
+        block, self.names[source] = self.names.get(source), None
+        self.end(target)
+        self.names[target] = block
+
+    def exchange(self, kept: str, given: str) -> None:
+        """Give the block of `given` to `kept`, and the old one of `kept` to `given`."""
+        self.names[kept], self.names[given] = self.names.get(given), self.names.get(kept)
+
+    def read(self, view: str) -> None:
+        """Read the View `view`, which is stale when its block ended."""
+        block = self.views.get(view)
+        self.is_stale = self.is_stale or (block is not None and block in self.ended)
+
+    def end_list(self) -> None:
+        """End each element of the list."""
+        self.ended.update(self.listed)
+        self.listed.clear()
+
+
+@dataclass(frozen=True)
+class Program:
+    """One program: its name, its lines and the answers of the model."""
+
+    name: str
+    lines: tuple[str, ...]
+    is_stale: bool
+    is_unclear: bool
+
+    def text(self) -> str:
+        """Return the function of the program."""
+        body = "\n    ".join(self.lines)
+        return (
+            f"[[nodiscard]] std::uint32_t {self.name}() noexcept {{\n    std::uint32_t sink = 0;\n"
+            "    O one{};\n    O two{};\n    ::fixy::FixedList<O, 2> list{};\n    Wrap<O> scratch{};\n"
+            f"    View early{{}};\n    View late{{}};\n    {body}\n    return sink;\n}}\n"
+        )
+
+
+class Writer:
+    """The writer of one program: each method adds one step, and tells the model what it does."""
+
+    def __init__(self, source: random.Random) -> None:
+        """Start with two owners that have storage."""
+        self.source = source
+        self.model = Model()
+        self.lines: list[str] = []
+        for name in ("one", "two"):
+            self.model.make(name)
+            self.lines.append(f"{name} = make<O>();")
+
+    def view(self) -> None:
+        """Take a View of an owner with storage, in one of the forms."""
+        full = [name for name in ("one", "two") if self.model.names[name] is not None]
+        if not full:
+            return
+        owner, view = self.source.choice(full), self.source.choice(("early", "late"))
+        other = "two" if owner == "one" else "one"
+        form = self.source.choice(
+            (
+                f"view_of({owner})",
+                f"Snap{{view_of({owner}), 1U}}.view",
+                f"snap_of({owner}).view",
+                f"Two{{view_of({owner}), view_of({other})}}.first",
+                f"Two{{view_of({other}), view_of({owner})}}.second",
+                f'::fixy::some(snap_of({owner})).expect("full").view',
+            )
+        )
+        self.lines.append(f"{view} = {form};")
+        self.model.views[view] = self.model.names[owner]
+
+    def step(self) -> None:
+        """Add one step that each owner of it can take."""
+        model, source = self.model, self.source
+        full = [name for name in ("one", "two") if model.names[name] is not None]
+        name = source.choice(full) if full else ""
+        other = "two" if name == "one" else "one"
+        view = source.choice(("early", "late"))
+        steps = [self.new_owner, self.clear]
+        if len(full) == 2:
+            steps += [lambda: self.exchange(name, other), lambda: self.assign(name, other)]
+        if full:
+            steps += [
+                lambda: self.end(name, f"take(std::move({name}));"),
+                lambda: self.end(name, f"{{ Wrap<O> wrap{{std::move({name}), 1U}}; static_cast<void>(wrap); }}"),
+                lambda: self.end(name, f"static_cast<void>(fc::Record<O, std::uint32_t>{{std::move({name}), 3U}});"),
+                lambda: self.keep(f"{name} = give_back(std::move({name}));"),
+                lambda: self.keep(f"{{ Wrap<O> wrap{{std::move({name}), 1U}}; {name} = std::move(wrap.owner); }}"),
+                lambda: self.keep(f"{name} = pass(scratch, std::move({name}));"),
+                lambda: self.keep(f"{{ Wrap<O> inner{{}}; {name} = run_step(inner, std::move({name})); }}"),
+                lambda: self.keep(
+                    f"{{ ::fixy::FixedList<O, 2> inner{{}}; "
+                    f'static_cast<void>(inner.append(std::move({name})).expect("room")); '
+                    f'{name} = inner.take_last().expect("one"); }}'
+                ),
+                lambda: self.end(
+                    name,
+                    f"{{ ::fixy::FixedList<O, 2> inner{{}}; "
+                    f'static_cast<void>(inner.append(std::move({name})).expect("room")); }}',
+                ),
+                lambda: self.keep(
+                    f"{{ auto body = [own = std::move({name})]() mutable noexcept {{ return std::move(own); }}; "
+                    f"{name} = body(); }}"
+                ),
+                lambda: self.run_step(name),
+                lambda: self.stash(name),
+                lambda: self.closure(name, view),
+            ]
+            if len(model.listed) < 2:
+                steps.append(lambda: self.append(name))
+        if model.listed:
+            steps.append(lambda: self.take_last(source.choice(("one", "two"))))
+        if model.names.get("scratch") is not None:
+            steps += [self.end_scratch, lambda: self.unstash(source.choice(("one", "two")))]
+        source.choice(steps)()
+
+    def new_owner(self) -> None:
+        """Assign a new owner over an old one."""
+        name = self.source.choice(("one", "two"))
+        self.lines.append(f"{name} = make<O>();")
+        self.model.make(name)
+
+    def keep(self, line: str) -> None:
+        """Add a line that gives the owner back to its name."""
+        self.lines.append(line)
+
+    def end(self, name: str, line: str) -> None:
+        """Add a line that ends the owner of `name`."""
+        self.lines.append(line)
+        self.model.end(name)
+
+    def exchange(self, name: str, other: str) -> None:
+        """Let two owners take turns."""
+        door = self.source.choice(("std::exchange", "trade<O>"))
+        self.lines.append(f"{name} = {door}({other}, std::move({name}));")
+        self.model.exchange(name, other)
+
+    def assign(self, name: str, other: str) -> None:
+        """Move one owner over the other one."""
+        self.lines.append(f"{name} = std::move({other});")
+        self.model.move(other, name)
+
+    def run_step(self, name: str) -> None:
+        """Give the owner to a step that ends the scratch owner and gives the owner back."""
+        self.lines.append(f"{name} = run_step(scratch, std::move({name}));")
+        self.model.make("scratch")
+
+    def stash(self, name: str) -> None:
+        """Move the owner into the scratch owner."""
+        self.lines.append(f"scratch.owner = std::move({name});")
+        self.model.move(name, "scratch")
+
+    def end_scratch(self) -> None:
+        """End the scratch owner by an assignment."""
+        self.lines.append("scratch.owner = O{};")
+        self.model.end("scratch")
+
+    def unstash(self, name: str) -> None:
+        """Take the scratch owner out by an exchange."""
+        self.lines.append(f"{name} = std::exchange(scratch.owner, O{{}});")
+        self.model.move("scratch", name)
+
+    def append(self, name: str) -> None:
+        """Move the owner into the list."""
+        self.lines.append(f'static_cast<void>(list.append(std::move({name})).expect("room"));')
+        block = self.model.names[name]
+        self.model.names[name] = None
+        if block is not None:
+            self.model.listed.append(block)
+
+    def take_last(self, name: str) -> None:
+        """Move the last element of the list to a name, which leaves no clear static answer (the model)."""
+        self.lines.append(f'{name} = list.take_last().expect("one");')
+        self.model.is_unclear = True
+        block = self.model.listed.pop()
+        self.model.end(name)
+        self.model.names[name] = block
+
+    def clear(self) -> None:
+        """End each element of the list."""
+        self.lines.append("list.clear();")
+        self.model.end_list()
+
+    def closure(self, name: str, view: str) -> None:
+        """Run a closure that has the owner and a View: it reads first, or it ends the owner first."""
+        head = f"[seen = {view}, own = std::move({name})]() mutable noexcept"
+        if self.source.random() < 0.5:
+            self.lines.append(
+                f"{{ auto body = {head} {{ std::uint32_t const sum = sum_of(seen); own = O{{}}; return sum; }}; "
+                "sink += body(); }"
+            )
+            self.model.read(view)
+            self.model.end(name)
+        else:
+            self.lines.append(f"{{ auto body = {head} {{ own = O{{}}; return sum_of(seen); }}; sink += body(); }}")
+            self.model.end(name)
+            self.model.read(view)
+
+
+def write_program(name: str, source: random.Random) -> Program:
+    """Return one random program with the answers of the model."""
+    writer = Writer(source)
+    writer.view()
+    for _ in range(source.randint(1, 5)):
+        writer.step()
+        if source.random() < 0.3:
+            writer.view()
+    for view in ("early", "late"):
+        writer.lines.append(f"sink += sum_of({view});")
+        writer.model.read(view)
+    return Program(name, tuple(writer.lines), writer.model.is_stale, writer.model.is_unclear)
+
+
+def write_file(seed: int) -> tuple[str, list[Program]]:
+    """Return the source of one file and its programs.
+
+    The owner of an even seed is an array, and the one of an odd seed is a class with an array.
+    """
+    source = random.Random(seed)
+    programs = [write_program(f"program_{number}", source) for number in range(PROGRAMS)]
+    owner = "Held" if seed % 2 else "Items"
+    calls = "".join(
+        f"        case {number}: return static_cast<int>({program.name}() & 1U);\n"
+        for number, program in enumerate(programs)
+    )
+    functions = "\n".join(program.text() for program in programs)
+    return f"{PRELUDE}using O = {owner};\n\n{functions}{MAIN % calls}", programs
+
+
+@dataclass(frozen=True)
+class Tools:
+    """What the test needs of a build.
+
+    `words` is a compile with no plugin, and `arguments` holds the arguments of the plugin.  `directory` is the folder
+    of the compile, and `place` the one of the test.
+    """
+
+    words: tuple[str, ...]
+    arguments: tuple[str, ...]
+    directory: str
+    plugin: Path
+    build: Path
+    place: Path
+
+
+def read_tools(build: Path, plugin: Path | None, place: Path) -> Tools | None:
+    """Return the tools of the test, or None for a build with no AddressSanitizer or with no plugin."""
+    entry = next((entry for entry in compdb.entries(build) if entry.file.endswith(FLAGS_SOURCE)), None)
+    if entry is None:
+        return None
+    given = list(entry.arguments) if entry.arguments else shlex.split(entry.command)
+    loaded = next((word.removeprefix("-fplugin=") for word in given if word.startswith("-fplugin=")), None)
+    if loaded is None or "-fsanitize=address" not in given:
+        return None
+    words: list[str] = []
+    is_value = False
+    for word in given:
+        if is_value:
+            is_value = False
+        elif word in ("-o", "-MF", "-MT", "-MQ"):
+            is_value = True
+        elif not (
+            word in ("-c", "-MD", "-MMD", "-DCRUCIBLE_QUARANTINE_ACTIVE", "-fdiagnostics-color=always")
+            or word.startswith(("-fplugin", "-Werror"))
+            or word.endswith(FLAGS_SOURCE)
+        ):
+            words.append(word)
+    kept = tuple(word for word in given if word.removeprefix(runner.PLUGIN_ARGUMENT).startswith(KEPT_ARGUMENTS))
+    return Tools(
+        (*words, "-w", "-fdiagnostics-color=never"), kept, entry.directory, plugin or Path(loaded), build, place
+    )
+
+
+def run(words: list[str], directory: str) -> subprocess.CompletedProcess[str]:
+    """Run one command and return its result."""
+    return subprocess.run(words, cwd=directory, capture_output=True, text=True, check=False, errors="replace")
+
+
+def lines_of(programs: list[Program], text: str) -> list[tuple[int, int]]:
+    """Return the first and the last line of each program in the source `text`."""
+    found = []
+    for program in programs:
+        start = text[: text.index(f" {program.name}() noexcept {{")].count("\n") + 1
+        found.append((start, start + program.text().count("\n")))
+    return found
+
+
+def refused_programs(tools: Tools, source: Path, spans: list[tuple[int, int]]) -> set[int] | str:
+    """Return the number of each program that the plugin refuses, or the text of an error of a different kind."""
+    argument = runner.PLUGIN_ARGUMENT
+    root = source.parent.parent
+    words = [
+        *tools.words,
+        "-DCRUCIBLE_QUARANTINE_ACTIVE",
+        f"-fplugin={tools.plugin}",
+        *tools.arguments,
+        f"{argument}root={root}",
+        f"{argument}rules={root / 'rules.txt'}",
+        f"{argument}mode=error",
+        "-fsyntax-only",
+        str(source),
+    ]
+    done = run(words, tools.directory)
+    refused: set[int] = set()
+    for line in done.stderr.splitlines():
+        match = re.search(rf"{re.escape(source.name)}:(\d+):\d+: error: (.*)", line)
+        if match and STALE_TEXT in match[2]:
+            refused.update(number for number, (first, last) in enumerate(spans) if first <= int(match[1]) <= last)
+        elif (
+            "internal compiler error" in line
+            or "fatal error" in line
+            or (" error: " in line and "quarantine: " not in line)
+        ):
+            return line[-400:]
+    return refused
+
+
+def stale_runs(tools: Tools, source: Path, count: int) -> set[int] | str:
+    """Return the number of each program whose run is stale under AddressSanitizer, or the text of an error."""
+    unit, program = source.with_suffix(".o"), source.with_suffix("")
+    made = run([*tools.words, "-c", "-o", str(unit), str(source)], tools.directory)
+    if made.returncode != 0:
+        return made.stderr[-1500:]
+    libraries = [str(tools.build / name) for name in LIBRARIES]
+    linked = run(
+        [
+            tools.words[0],
+            "-fsanitize=address,undefined",
+            "-pie",
+            "-o",
+            str(program),
+            HEAP_DOOR,
+            str(unit),
+            "-Wl,--push-state,--whole-archive",
+            str(tools.build / WHOLE_LIBRARY),
+            "-Wl,--pop-state",
+            "-Wl,--start-group",
+            *libraries,
+            "-Wl,--end-group",
+        ],
+        tools.directory,
+    )
+    if linked.returncode != 0:
+        return linked.stderr[-1500:]
+
+    def is_stale(number: int) -> bool | str:
+        """Run one program, and return its answer or the text of an end of a different kind."""
+        environment = {"ASAN_OPTIONS": "detect_leaks=0:detect_stack_use_after_return=1"}
+        ran = subprocess.run(
+            [str(program), str(number)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=RUN_LIMIT_S,
+            env=environment,
+        )
+        if "AddressSanitizer: heap-use-after-free" in ran.stderr:
+            return True
+        return False if ran.returncode in (0, 1) else f"program_{number} exits {ran.returncode}: {ran.stderr[:300]}"
+
+    stale = set()
+    with ThreadPoolExecutor(JOBS) as pool:
+        for number, answer in enumerate(pool.map(is_stale, range(count))):
+            if isinstance(answer, str):
+                return answer
+            if answer:
+                stale.add(number)
+    return stale
+
+
+def judge_file(tools: Tools, seed: int) -> tuple[list[str], int]:
+    """Return the failures of one file, and the number of its stale programs."""
+    folder = tools.place / f"seed-{seed}"
+    (folder / "src").mkdir(parents=True)
+    (folder / "rules.txt").write_text(RULE_TABLE, encoding="utf-8")
+    text, programs = write_file(seed)
+    source = folder / "src" / "programs.cpp"
+    source.write_text(text, encoding="utf-8")
+    with ThreadPoolExecutor(2) as pool:
+        refusing = pool.submit(refused_programs, tools, source, lines_of(programs, text))
+        running = pool.submit(stale_runs, tools, source, len(programs))
+        refused, stale = refusing.result(), running.result()
+    for answer, side in ((refused, "the compile with the plugin"), (stale, "the compile and the run with no plugin")):
+        if isinstance(answer, str):
+            return [f"seed {seed}: {side} fails: {answer}"], 0
+    failures = []
+    for number, program in enumerate(programs):
+        reasons = []
+        if (number in stale) != program.is_stale:
+            reasons.append(
+                f"the model tells {'stale' if program.is_stale else 'right'}, and the run tells the opposite"
+            )
+        if number in refused and not program.is_stale:
+            reasons.append("the plugin refuses a right program")
+        if number not in refused and program.is_stale and not program.is_unclear:
+            reasons.append("the plugin accepts a stale program")
+        if reasons:
+            shown = "\n        ".join(program.lines)
+            failures.append(f"seed {seed}, {program.name}: {', and '.join(reasons)}\n        {shown}")
+    for path in folder.rglob("programs*"):
+        path.unlink()
+    return failures, len(stale)
+
+
+def main(argv: list[str]) -> int:
+    """Judge the files of the seeds, and print each failure."""
+    parser = argparse.ArgumentParser(
+        prog="test_borrow_programs", description="random programs against the kind stale-borrow"
+    )
+    parser.add_argument("--files", type=int, default=DEFAULT_FILES, help="the number of files")
+    parser.add_argument("--first", type=int, default=1, metavar="SEED", help="the seed of the first file")
+    parser.add_argument("--plugin", type=Path, default=None, help="a plugin in place of the one of the build")
+    parser.add_argument("--build-dir", type=Path, required=True, metavar="DIR", help="a build with AddressSanitizer")
+    options = parser.parse_args(argv)
+    with tempfile.TemporaryDirectory(prefix="borrow-programs-") as name:
+        tools = read_tools(options.build_dir.resolve(), options.plugin, Path(name))
+        if tools is None:
+            check_report.write_line(
+                f"{VOICE}: {options.build_dir} has no AddressSanitizer or no plugin, so no program runs"
+            )
+            return ExitCode.SKIPPED
+        seeds = range(options.first, options.first + options.files)
+        with ThreadPoolExecutor(JOBS) as pool:
+            judged = list(pool.map(lambda seed: judge_file(tools, seed), seeds))
+    failures = [text for found, _ in judged for text in found]
+    for text in failures:
+        check_report.write_line(f"{VOICE}: {text}", is_error=True)
+    stale = sum(count for _, count in judged)
+    check_report.write_line(
+        f"{VOICE}: {options.files * PROGRAMS} programs of {options.files} files, {stale} of them stale, "
+        f"{len(failures)} failures"
+    )
+    return ExitCode.FINDINGS if failures else ExitCode.OK

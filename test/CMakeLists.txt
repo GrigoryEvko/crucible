@@ -6421,8 +6421,18 @@ crucible_script_test(NAME plugin_owners_self_test
 crucible_script_test(NAME plugin_moved_use_growth
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/tools/quarantine/moved_use_growth_test.py ${CRUCIBLE_PLUGIN_CXX}
           ${CRUCIBLE_QUARANTINE_PLUGIN})
+# plugin_borrow_programs — random programs with owners, homes and Views get the
+# same answer from the kind stale-borrow of the rule view-escape
+# (utils/tools/quarantine/live.cpp, the homes of an owner) and from their run
+# under AddressSanitizer.  The test makes two files with fixed seeds, with 90
+# programs in each one, and the step borrow-programs of `loop nightly` makes 800
+# files.  A build with no AddressSanitizer or with no plugin gives 77.
+crucible_script_test(NAME plugin_borrow_programs
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.guard.engines.plugin.test_borrow_programs
+          --build-dir ${CMAKE_BINARY_DIR})
 set_tests_properties(guard_plugin plugin_runner_self_test plugin_witness_self_test
     plugin_declarations_self_test plugin_home_self_test plugin_owners_self_test plugin_moved_use_growth
+    plugin_borrow_programs
     PROPERTIES LABELS "ci_guard" SKIP_RETURN_CODE 77)
 crucible_plugin_rule_tests(view-escape 2)
 

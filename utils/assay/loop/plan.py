@@ -321,6 +321,22 @@ STEPS = (
         rules=("analyzer",),
     ),
     Step(
+        "borrow-programs",
+        tiers.Tier.NIGHTLY,
+        (
+            "guard",
+            "selftest",
+            "tests.guard.engines.plugin.test_borrow_programs",
+            "--files",
+            "800",
+            "--first",
+            "1000",
+            BUILD_OPTION,
+        ),
+        "compares the answers of the kind stale-borrow for 72,000 random programs with their runs under AddressSanitizer",
+        preset="default",
+    ),
+    Step(
         "bpf",
         tiers.Tier.NIGHTLY,
         ("ctest", "--label-regex", "^bpf$"),
