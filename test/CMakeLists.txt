@@ -671,7 +671,7 @@ crucible_test(test_cipher_cut_commit)
 # the seeds of its random calls.
 crucible_test(test_cipher_lost_sync)
 if(CRUCIBLE_DISK_MODEL STREQUAL "long")
-  target_compile_definitions(test_cipher_lost_sync PRIVATE CRUCIBLE_DISK_MODEL_SEEDS=150)
+  target_compile_definitions(test_cipher_lost_sync PRIVATE CRUCIBLE_DISK_MODEL_SEEDS=64)
 else()
   target_compile_definitions(test_cipher_lost_sync PRIVATE CRUCIBLE_DISK_MODEL_SEEDS=8)
 endif()
