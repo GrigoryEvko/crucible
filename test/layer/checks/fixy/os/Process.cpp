@@ -3,6 +3,7 @@
 #include <fixy/os/Process.h>
 #include <foundation/Lifetime.h>
 #include <foundation/Linear.h>
+#include <foundation/Transfer.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -43,10 +44,9 @@ struct[[= ::foundation::linear::linear{}]] ChildToken final {
     ChildToken(ChildToken const&) = delete("a linear token of the checks does not copy");
 };
 
-// Bodies of the child door that hold a linear token by value.  The caller
-// gives such a body up, and the once door consumes it, so the child door takes
-// it.  A body that the caller keeps would run in place with no consume, so the
-// door refuses it.
+// Bodies of the child door that hold a linear token by value.  The copy of the
+// parent would end with no consume after the fork, so the door refuses each one,
+// also a body that the caller gives up.  The same bodies with no token pass.
 struct BodyHoldsAToken final {
     ChildToken token{};
     void operator()() noexcept {}
@@ -55,9 +55,22 @@ struct ProofBodyHoldsAToken final {
     ChildToken token{};
     void operator()(ForkedChild const& /*child*/) noexcept {}
 };
-static_assert(ChildBodyTakesNothing<BodyHoldsAToken> && ChildBody<BodyHoldsAToken>);
-static_assert(!ChildBody<BodyHoldsAToken&>);
-static_assert(ChildBodyTakesProof<ProofBodyHoldsAToken> && !ChildBodyTakesNothing<ProofBodyHoldsAToken>);
-static_assert(!ChildBody<ProofBodyHoldsAToken&>);
+struct BodyHoldsANumber final {
+    int number = 0;
+    void operator()() noexcept {}
+};
+struct ProofBodyHoldsANumber final {
+    int number = 0;
+    void operator()(ForkedChild const& /*child*/) noexcept {}
+};
+static_assert(!ChildBody<BodyHoldsAToken> && !ChildBody<BodyHoldsAToken&>);
+static_assert(!ChildBody<ProofBodyHoldsAToken> && !ChildBody<ProofBodyHoldsAToken&>);
+static_assert(ChildBodyTakesNothing<BodyHoldsANumber> && ChildBodyTakesNothing<BodyHoldsANumber&>);
+static_assert(ChildBodyTakesProof<ProofBodyHoldsANumber> && !ChildBodyTakesNothing<ProofBodyHoldsANumber>);
+
+// The kernel takes the requests of a tracer only from the thread that started
+// the child.  Each thread of the parent can wait for a child with no tracer.
+static_assert(!::foundation::transfer::SendableOwned<TracedChild>);
+static_assert(::foundation::transfer::SendableOwned<Child>);
 
 }  // namespace fixy::process::detail::process_invariants

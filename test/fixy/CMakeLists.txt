@@ -8721,6 +8721,15 @@ fixy_neg_compile_test(neg_syscall_stop_entry_result
 fixy_neg_compile_test(neg_traced_child_context_not_admitted
   "no matching function for call to .spawn_traced_child\\("
   "required for the satisfaction of .ContextAdmitsCall<")
+# Only the thread that started a traced child can wait for it.
+fixy_neg_compile_test(neg_traced_child_on_another_thread
+  "static assertion failed: run_joined: the body captures .traced. \\(field [_a-z]+, type fixy::process::TracedChild\\)"
+  "its type is not Sendable")
+# The parent keeps its copy of the body of a child, so the body holds no linear
+# value.
+fixy_neg_compile_test(neg_spawn_child_body_holds_a_linear_value
+  "use of deleted function .void fixy::process::spawn_child\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
 # The child reset of fixy/os/Signal.h: a reset of a signal action from a
 # context with no Test capability, and a proof of a child that the test
 # builds itself.

@@ -50,8 +50,9 @@ struct RingHead {};
 
 // A moved-from writer authorizes no store, no load of the writer and no
 // build of a cell.  The target of the move authorizes each of them.  A
-// writer is linear, so each body of a death test takes a Ref of a writer by
-// value, no closure captures a writer, and each writer ends at the drop door.
+// writer is linear, so each body of a death test takes a Ref of a const writer
+// by value, which consumes nothing.  No closure captures a writer, and each
+// writer ends at the drop door.
 void moved_from_writer_aborts(TestRunnerCtx const& test) noexcept {
     auto source = ::foundation::core::mint_sole_writer<RingHead>();
     using Writer = decltype(source);
@@ -59,7 +60,7 @@ void moved_from_writer_aborts(TestRunnerCtx const& test) noexcept {
     Cell cell{source, 5};
     Writer target{std::move(held(source))};
     cell.store_release(target, 6);
-    auto const spent = ::foundation::core::to(source);
+    auto const spent = ::foundation::core::to(static_cast<Writer const&>(source));
     cell.store_release(target, 7);
     expect_dies(test, [&cell, spent] noexcept { cell.store_release(*spent, 8); }, kOtherWriter);
     expect_dies(test, [&cell, spent] noexcept { static_cast<void>(cell.load_owned(*spent)); }, kOtherWriter);
@@ -85,7 +86,7 @@ void assigned_from_writer_aborts(TestRunnerCtx const& test) noexcept {
     Writer moved{std::move(held(target))};
     ::foundation::linear::drop(std::move(target));
     target = std::move(held(moved));
-    auto const spent = ::foundation::core::to(moved);
+    auto const spent = ::foundation::core::to(static_cast<Writer const&>(moved));
     expect_dies(test, [&cell, spent] noexcept { cell.store_release(*spent, 9); }, kOtherWriter);
     CRUCIBLE_FATAL_INVARIANT(cell.load_owned(target) == 5);
     ::foundation::linear::drop(std::move(source));

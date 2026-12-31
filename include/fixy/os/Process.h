@@ -53,13 +53,12 @@
 //   exit_now(test, code) ends the calling process with code, and runs no
 //   exit hook and no static destructor.
 //
-//   The child calls the body one time, and the parent does not call it.  A
-//   closure that the caller gives up goes to the once door call_once of
-//   foundation/Linear.h in the child.  So a closure that moves a linear
-//   capture out is a legal body, and the rule must-consume reads its one
-//   call.  A body that the caller lends, and a function, get one call in
-//   place.  A lent closure that moves a linear capture out gives the line
-//   closure-move-out of must-consume at that call, so give such a body up.
+//   The child calls the body one time in place, and the parent does not call
+//   it.  After the fork, the parent still holds its copy of the body with each
+//   capture.  A linear value in the body would end there with no consume, so the
+//   door refuses a body that holds one (LentCall of foundation/Linear.h).  Keep
+//   the linear value a local of the parent, which consumes it after the start.
+//   The body can capture it by a const reference and read the copy of the child.
 //
 //   Each call of the door takes a context that owns the Test capability, so
 //   only a test starts a child.  The steps of the child door of
@@ -134,7 +133,8 @@
 //
 //   The kernel takes the requests of a tracer only from the thread that
 //   started the child.  So the start and the wait of a traced child run on
-//   one thread.
+//   one thread, and a TracedChild states thread_bound{} of
+//   foundation/Transfer.h: no door of the base moves it to another thread.
 //
 //   spawn_traced_child mints the key of ptrace from its context
 //   (mint_grant_key of fixy/os/GrantKey.h).  The TracedChild keeps the key,
@@ -203,6 +203,7 @@
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
@@ -583,7 +584,7 @@ private:
 // The copy of a TracedChild in a child of a fork is such an empty TracedChild
 // too (the copy of an owner).  Each TracedChild holds the key of ptrace and the
 // clock keys of a deadline wait of its mint.
-class [[nodiscard]] TracedChild {
+class [[nodiscard]][[= ::foundation::transfer::thread_bound{}]] TracedChild {
 public:
     TracedChild(TracedChild&&) noexcept = default;
     TracedChild& operator=(TracedChild&&) = delete("a TracedChild names one process: wait for it, and keep the report");
@@ -965,18 +966,14 @@ SyscallStop::read_text(ChildAddress address, ::foundation::core::FixedText<Capac
     }
 }
 
-// A body of the child door that takes the proof of the child, in one of two
-// forms: a closure that the caller gives up, which the once door calls
-// (OnceClosure of foundation/Linear.h), or a lent body, which the door calls
-// in place (LentCall).  A closure that the caller gives up can hold a linear
-// value, because the once door consumes it.
+// A body of the child door that takes the proof of the child.  The door calls
+// it in place, so it holds no linear value (LentCall of foundation/Linear.h).
 template <typename Body>
-concept ChildBodyTakesProof = ::foundation::linear::OnceClosure<Body, ForkedChild const&>
-                           || ::foundation::linear::LentCall<Body&, ForkedChild const&>;
+concept ChildBodyTakesProof = ::foundation::linear::LentCall<Body&, ForkedChild const&>;
 
-// A body of the child door that takes no argument, in the same two forms.
+// A body of the child door that takes no argument, and holds no linear value.
 template <typename Body>
-concept ChildBodyTakesNothing = ::foundation::linear::OnceClosure<Body> || ::foundation::linear::LentCall<Body&>;
+concept ChildBodyTakesNothing = ::foundation::linear::LentCall<Body&>;
 
 // A body of the child door: a call with no argument, or a call with the
 // proof of the child (the child door).
@@ -987,8 +984,7 @@ concept ChildBody = ChildBodyTakesNothing<Body> || ChildBodyTakesProof<Body>;
 // (the child door).  The parent gets the Child, or the error of the pipe or
 // of the fork.  The body runs only in the child, and it may use only what is
 // safe after a fork.  A body that takes a ForkedChild gets the proof of the
-// child.  A closure that the caller gives up goes to the once door, and a
-// lent body or a function gets one call in place (the child door).
+// child.  The body gets one call in place (the child door).
 template <eff::IsCtx Ctx, typename Body>
     requires CtxFitsChildProcess<Ctx> && ::fixy::time::CtxAdmitsClockWait<Ctx> && ChildBody<Body>
 [[nodiscard]] ::foundation::core::Result<Child, ::foundation::os::Errno> spawn_child(Ctx const& test,
@@ -997,22 +993,15 @@ template <eff::IsCtx Ctx, typename Body>
         .read = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_gettime>(test),
         .sleep = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_nanosleep>(test)};
     namespace os = ::foundation::os;
-    namespace linear = ::foundation::linear;
     // The arm of the start runs the body in the child and ends the child, so
-    // the start is a match and not a map.  The match calls the arm one time.
+    // the start is a match and not a map.
     using Spawned = ::foundation::core::Result<Child, os::Errno>;
     return detail::start_held_child_().match(
         [&body, clocks](detail::StartedChild started) noexcept -> Spawned {
             if (started.parts.child == 0) {
                 if constexpr (ChildBodyTakesProof<Body>) {
                     ForkedChild const proof = detail::ChildDoor::make_forked_child();
-                    if constexpr (linear::OnceClosure<Body, ForkedChild const&>) {
-                        linear::call_once(static_cast<Body&&>(body), proof);
-                    } else {
-                        ::foundation::linear::call_lent(body, proof);
-                    }
-                } else if constexpr (linear::OnceClosure<Body>) {
-                    linear::call_once(static_cast<Body&&>(body));
+                    ::foundation::linear::call_lent(body, proof);
                 } else {
                     ::foundation::linear::call_lent(body);
                 }
@@ -1022,6 +1011,12 @@ template <eff::IsCtx Ctx, typename Body>
         },
         [](os::Errno error) noexcept -> Spawned { return ::foundation::core::err(error); });
 }
+
+// A body that holds a linear value binds to this overload, so the refusal gives
+// its reason (the child door).
+template <eff::IsCtx Ctx, typename Body>
+    requires CtxFitsChildProcess<Ctx> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+void spawn_child(Ctx const& test, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // Limits the address space of the child that runs the call to its size at the
 // call and margin bytes more (the address-space limit).  A map past the limit
@@ -1076,9 +1071,8 @@ wait_within(Child&& child, WaitLimit limit) noexcept {
 // and then ends with the exit code 0 (the traced child).  memory tells what
 // the tracer can read.  The parent gets the TracedChild, or the error of the
 // pipe, of the fork or of the trace.  The body runs only in the child, and it
-// may use only what is safe after a fork.  A closure that the caller gives up
-// goes to the once door, and a lent body or a function gets one call in place
-// (the child door).
+// may use only what is safe after a fork.  It gets one call in place, and it
+// holds no linear value (the child door).
 template <eff::IsCtx Ctx, typename Body>
     requires CtxFitsChildProcess<Ctx> && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::ptrace, Ctx>
           && ::fixy::time::CtxAdmitsClockWait<Ctx> && ChildBodyTakesNothing<Body>
@@ -1094,17 +1088,19 @@ spawn_traced_child(Ctx const& test, TracedMemory memory, Body&& body) noexcept {
         [&body, memory, key, clocks](detail::StartedChild started) noexcept -> Spawned {
             if (started.parts.child == 0) {
                 detail::enter_trace_(key, memory);
-                if constexpr (::foundation::linear::OnceClosure<Body>) {
-                    ::foundation::linear::call_once(static_cast<Body&&>(body));
-                } else {
-                    ::foundation::linear::call_lent(body);
-                }
+                ::foundation::linear::call_lent(body);
                 os::detail::exit_child_(0);
             }
             return detail::attach_tracer_(key, clocks, started);
         },
         [](os::Errno error) noexcept -> Spawned { return ::foundation::core::err(error); });
 }
+
+// A body that holds a linear value binds to this overload, so the refusal gives
+// its reason (the child door).
+template <eff::IsCtx Ctx, typename Body>
+    requires CtxFitsChildProcess<Ctx> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+void spawn_traced_child(Ctx const& test, TracedMemory memory, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // Runs the traced child to its end for at most limit, and delivers each of
 // its signals other than a stop signal (the traced child).  The empty

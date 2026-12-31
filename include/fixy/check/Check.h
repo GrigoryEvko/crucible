@@ -236,11 +236,10 @@ fail_assertion(Ctx const& /*test*/, char const (&condition)[Length], char const*
 // Runs body in a child process (the death test).  The test continues when
 // the child ends by SIGABRT and its standard error holds expected.  Each
 // other end, and an error of the child door, ends the test with the site of
-// the call.  The body goes on to the child door as the caller gave it, so a
-// closure that the caller gives up reaches the once door in the child.
-// The context also admits the rows of the clock, because the Child holds the
-// clock keys of a wait with a limit.  Complexity: one child process, and O(n)
-// in the bytes of its output.
+// the call.  The body holds no linear value (the child door of
+// fixy/os/Process.h).  The context also admits the rows of the clock, because
+// the Child holds the clock keys of a wait with a limit.  Complexity: one child
+// process, and O(n) in the bytes of its output.
 template <TestContext Ctx, typename Body>
     requires ::fixy::time::CtxAdmitsClockWait<Ctx> && ::fixy::process::ChildBodyTakesNothing<Body>
 void expect_dies(Ctx const& test, Body&& body, ::foundation::core::TextView expected,
@@ -271,9 +270,8 @@ namespace detail {
 
 // Runs body in a child process with the default action of FATAL_SIGNAL, and
 // gives the report of the child.  An error of the child door ends the test
-// with the site of the call.  A closure that the caller gives up goes to the
-// once door in the child, and a lent body or a function gets one call in
-// place.  Complexity: one child process, and O(n) in the bytes of its output.
+// with the site of the call.  The body gets one call in place in the child.
+// Complexity: one child process, and O(n) in the bytes of its output.
 template <TestContext Ctx, typename Body>
     requires ::fixy::time::CtxAdmitsClockWait<Ctx> && ::fixy::process::ChildBodyTakesNothing<Body>
 [[nodiscard]] ::foundation::core::Result<::fixy::process::ChildReport, ::foundation::os::Errno>
@@ -287,11 +285,7 @@ run_with_default_action_(Ctx const& test, Body&& body, ::fixy::signal::FatalSign
         process::spawn_child(test,
                              [&test, &body, fatal_signal](process::ForkedChild const& child) noexcept {
                                  ::fixy::signal::reset_to_default(test, child, fatal_signal);
-                                 if constexpr (::foundation::linear::OnceClosure<Body>) {
-                                     ::foundation::linear::call_once(static_cast<Body&&>(body));
-                                 } else {
-                                     ::foundation::linear::call_lent(body);
-                                 }
+                                 ::foundation::linear::call_lent(body);
                              })
             .match([](process::Child child) noexcept -> Collected { return process::wait(std::move(child)); },
                    [](os::Errno error) noexcept -> Collected { return core::err(error); });
@@ -306,9 +300,8 @@ run_with_default_action_(Ctx const& test, Body&& body, ::fixy::signal::FatalSign
 // Runs body in a child process with the default action of FATAL_SIGNAL (the
 // death by a signal).  The test continues when the child ends by that
 // signal.  Each other end, and an error of the child door, ends the test with
-// the site of the call.  A closure that the caller gives up goes to the once
-// door in the child, and a lent body or a function gets one call in place.
-// The context also admits the rows of the clock, as for expect_dies.
+// the site of the call.  The context also admits the rows of the clock, as for
+// expect_dies.
 // Complexity: one child process, and O(n) in the bytes of its output.
 template <TestContext Ctx, typename Body>
     requires ::fixy::time::CtxAdmitsClockWait<Ctx> && ::fixy::process::ChildBodyTakesNothing<Body>
