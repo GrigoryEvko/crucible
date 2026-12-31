@@ -268,9 +268,8 @@ class CrucibleStatus(ctypes.Structure):
         ("metalog_size", ctypes.c_uint32),
         ("active_num_ops", ctypes.c_uint32),
         ("is_compiled", ctypes.c_uint8),
-        ("has_too_long_forward", ctypes.c_uint8),
-        ("has_refused_ops", ctypes.c_uint8),
-        ("pad1", ctypes.c_uint8),
+        ("last_forward", ctypes.c_uint8),
+        ("pad1", ctypes.c_uint16),
         ("periodicity_boundaries", ctypes.c_uint32),
         ("forward_mark_boundaries", ctypes.c_uint32),
         ("step_mark_boundaries", ctypes.c_uint32),
@@ -963,11 +962,24 @@ EAGER_REASONS: dict[str, EagerReason] = {
 }
 
 
+class LastForward(enum.IntEnum):
+    """What the recording holds of the last forward with an exit (CRUCIBLE_FORWARD_* of vessel_api.h)."""
+
+    # Each op of the forward.
+    WHOLE = 0
+    # The forward has more ops than a region holds.
+    TOO_LONG = 1
+    # The recording refused an op of the forward or the records of one.
+    REFUSED_OPS = 2
+
+
+# The name in EAGER_REASONS of each value of LastForward, at the place of the value.  An eager call reads
+# one field of the status here, because each read of a ctypes field costs some hundred instructions.
+_REASONS_OF_FORWARD: tuple[str | None, ...] = (None, "too long", "refused ops")
+
+
 def reason_of_recording(status: CrucibleStatus) -> str | None:
     """Return the reason why the recording of the last forward gives no region.
-
-    A forward past the most ops of a region gives that reason first, because more
-    room for its ops changes nothing.
 
     Args:
         status: The status of the Vigil after the exit of the forward
@@ -975,11 +987,7 @@ def reason_of_recording(status: CrucibleStatus) -> str | None:
     Returns:
         A name of EAGER_REASONS, or None for a recording that holds each op of a forward that a region can hold
     """
-    if status.has_too_long_forward:
-        return "too long"
-    if status.has_refused_ops:
-        return "refused ops"
-    return None
+    return _REASONS_OF_FORWARD[status.last_forward]
 
 
 class EagerReasons:
@@ -2616,6 +2624,7 @@ MIRRORED_CONSTANTS: dict[str, type[enum.IntEnum]] = {
     "CRUCIBLE_PERF_REPORTS_": PerfReports,
     "CRUCIBLE_TENSOR_MEMORY_": TensorMemory,
     "CRUCIBLE_MEMORY_POLICY_": MemoryPolicy,
+    "CRUCIBLE_FORWARD_": LastForward,
 }
 
 # The library of an entry line of the layout table: an entry of vessel_api.h,

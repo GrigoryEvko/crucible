@@ -679,20 +679,28 @@ enum {
 // in that status, so no op pays for it.
 CRUCIBLE_VESSEL_API uint32_t crucible_read_memory_policy(CrucibleHandle h, uint32_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
 
+// What the recording holds of the last forward with an exit
+// (CrucibleStatus.last_forward).
+enum {
+    // Each op of the forward, or no forward had an exit.  A region can hold it.
+    CRUCIBLE_FORWARD_WHOLE = 0,
+    // The forward has more ops than a region holds (Vigil::has_too_long_forward).
+    // This value comes before the next one, because more room changes nothing.
+    CRUCIBLE_FORWARD_TOO_LONG = 1,
+    // The recording refused an op of the forward or the records of one
+    // (Vigil::has_forward_with_refused_ops).
+    CRUCIBLE_FORWARD_REFUSED_OPS = 2
+};
+
 // The status of a Vigil in one block, which crucible_read_status writes.  The
 // owner of each field, and the load that reads it:
 //   - is_compiled: 1 while the Vigil replays a region, 0 while it records.
 //     The foreground publishes the mode with a release store, and the read is
 //     an acquire load (ModeCell).  A region that the background published and
 //     the foreground has not aligned to yet reads 0
-//   - has_too_long_forward: 1 when the last forward with an exit recorded more
-//     ops than a region holds, so it gets no region, and 0 else.  The
-//     foreground owns it, and the read runs under the claim of the calling
-//     thread (Vigil::has_too_long_forward)
-//   - has_refused_ops: 1 when the recording refused an op of the last forward
-//     with an exit, or the records of one, so it gets no region, and 0 else.
-//     The foreground owns it, and the read runs under the claim of the calling
-//     thread (Vigil::has_forward_with_refused_ops)
+//   - last_forward: a CRUCIBLE_FORWARD_* value, which tells if the recording of
+//     the last forward with an exit can give a region.  The foreground owns it,
+//     and the read runs under the claim of the calling thread
 //   - compiled_iterations and diverged_count: the foreground counts the
 //     complete iterations in COMPILED mode and the divergences.  Each read is
 //     an acquire load of its monotonic counter
@@ -737,7 +745,7 @@ CRUCIBLE_VESSEL_API uint32_t crucible_read_memory_policy(CrucibleHandle h, uint3
 // background thread one at a time, so two of them can come from two moments,
 // and they need not agree with the foreground fields of the same block.  So a
 // caller derives no field from another, such as a ring count from
-// bg_iterations.  The pad byte is zero.
+// bg_iterations.  The two pad bytes are zero.
 typedef struct {
     uint64_t compiled_iterations;
     uint64_t diverged_count;
@@ -755,9 +763,8 @@ typedef struct {
     uint32_t metalog_size;
     uint32_t active_num_ops;
     uint8_t is_compiled;
-    uint8_t has_too_long_forward;
-    uint8_t has_refused_ops;
-    uint8_t pad1;
+    uint8_t last_forward;
+    uint16_t pad1;
     uint32_t periodicity_boundaries;
     uint32_t forward_mark_boundaries;
     uint32_t step_mark_boundaries;

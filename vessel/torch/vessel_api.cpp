@@ -816,6 +816,13 @@ struct ActiveRegionFigures {
     uint64_t pool_bytes = 0;
 };
 
+// The CRUCIBLE_FORWARD_* value of the last forward with an exit.
+[[nodiscard]] uint8_t last_forward_of(crucible::Vigil const& vigil) noexcept {
+    if (vigil.has_too_long_forward()) return CRUCIBLE_FORWARD_TOO_LONG;
+    if (vigil.has_forward_with_refused_ops()) return CRUCIBLE_FORWARD_REFUSED_OPS;
+    return CRUCIBLE_FORWARD_WHOLE;
+}
+
 // The status of a Vigil (crucible_read_status).  Each field comes from the
 // getter of the Vigil that its owner states, with the acquire load of that
 // getter (CrucibleStatus of vessel_api.h).  The active region is read once,
@@ -824,8 +831,7 @@ struct ActiveRegionFigures {
 [[nodiscard]] CrucibleStatus status_of(crucible::Vigil& vigil) noexcept {
     CrucibleStatus status{};
     status.is_compiled = vigil.is_compiled() ? uint8_t{1} : uint8_t{0};
-    status.has_too_long_forward = vigil.has_too_long_forward() ? uint8_t{1} : uint8_t{0};
-    status.has_refused_ops = vigil.has_forward_with_refused_ops() ? uint8_t{1} : uint8_t{0};
+    status.last_forward = last_forward_of(vigil);
     status.compiled_iterations = vigil.compiled_iterations();
     status.diverged_count = vigil.diverged_count();
     status.bg_iterations = vigil.bg_iterations_completed();
