@@ -116,6 +116,10 @@ endif()
 foundation_test(test_simd_shift)
 target_link_libraries(test_simd_shift PRIVATE fixy)
 set_property(TEST test_simd_shift APPEND PROPERTY LABELS output_digest)
+# move_lanes_up and scan_max of foundation/Simd.h against a scalar loop, for
+# each count of places and for each place of the highest lane.
+foundation_test(test_simd_lanes)
+target_link_libraries(test_simd_lanes PRIVATE fixy)
 # lookup_nibbles of foundation/Simd.h against a scalar loop, for each of the
 # 256 index bytes in each lane, at 16, 32 and 64 lanes.  The Debug build runs
 # the generic shuffle, and the Release build runs vpshufb of AVX2 and of

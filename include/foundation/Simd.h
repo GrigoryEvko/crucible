@@ -1108,6 +1108,13 @@ template <int Offset, typename Half, typename Raw, int... Lane>
     return __builtin_shufflevector(value, value, (2 * Lane + Offset)...);
 }
 
+// The lanes Lanes - Count + i of the concatenation of below and value, for each
+// lane i of the result.
+template <int Count, typename Raw, int... Lane>
+[[nodiscard]] CRUCIBLE_INLINE constexpr Raw pick_lanes_up(Raw value, Raw below, LaneList<Lane...> /*lanes*/) noexcept {
+    return __builtin_shufflevector(below, value, (static_cast<int>(sizeof...(Lane)) - Count + Lane)...);
+}
+
 }  // namespace detail
 
 // The even lanes and the odd lanes of the concatenation of low and high.
@@ -1147,6 +1154,19 @@ template <typename ElementType, int Lanes>
 pick_odd_lanes(vec<ElementType, Lanes> value) noexcept {
     using Half = vec<ElementType, Lanes / 2>;
     return Half{detail::pick_alternate_half<1, typename Half::raw_type>(value.raw(), detail::lane_list_t<Lanes / 2>{})};
+}
+
+// The lanes of value moved up by Count places.  Lane i of the result is lane
+// i - Count of value, and the lowest Count lanes are the highest Count lanes of
+// below, in order.  So a walk over the vectors of a run, with the vector before
+// each one as below, moves the elements of the run up by Count places.  With
+// AVX-512VL the shuffle is one valignd, and with NEON one ext.
+template <int Count, typename ElementType, int Lanes>
+    requires(Count > 0 && Count < Lanes)
+[[nodiscard]] CRUCIBLE_INLINE constexpr vec<ElementType, Lanes> move_lanes_up(vec<ElementType, Lanes> value,
+                                                                              vec<ElementType, Lanes> below) noexcept {
+    return vec<ElementType, Lanes>{
+        detail::pick_lanes_up<Count>(value.raw(), below.raw(), detail::lane_list_t<Lanes>{})};
 }
 
 template <typename V>
@@ -1241,6 +1261,31 @@ template <typename V>
 template <typename V>
 [[nodiscard]] CRUCIBLE_INLINE V max(V a, V b) noexcept {
     return select<typename V::value_type, static_cast<int>(V::size())>(a > b, a, b);
+}
+
+namespace detail {
+
+// The highest of the lanes of value from Width places below each lane on, where each
+// lane of value holds the highest of the Width lanes up to it.
+template <int Width, typename V>
+[[nodiscard]] CRUCIBLE_INLINE V widen_scan_max(V value, V least) noexcept {
+    if constexpr (Width == static_cast<int>(V::size())) {
+        return value;
+    } else {
+        return widen_scan_max<2 * Width>(max(value, move_lanes_up<Width>(value, least)), least);
+    }
+}
+
+}  // namespace detail
+
+// The running maximum: lane i of the result is the highest of the lanes 0 to i
+// of value.  An integer maximum has one result for each grouping, so the
+// result is the same at each ISA level.  Complexity: log2 of the lanes steps, each
+// of one shuffle and one maximum.
+template <typename V>
+    requires DetSafeSimd<V>
+[[nodiscard]] CRUCIBLE_INLINE V scan_max(V value) noexcept {
+    return detail::widen_scan_max<1>(value, V{::foundation::core::min_of<typename V::value_type>});
 }
 
 template <typename V>
