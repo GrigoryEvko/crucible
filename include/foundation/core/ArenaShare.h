@@ -275,6 +275,15 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] ArenaKept final
         return *this->state_.cell;
     }
 
+    // Gives the cell with its share to a word, and leaves this owner empty.
+    [[nodiscard]] CRUCIBLE_INLINE Cell& give_share_() noexcept {
+        State given = this->take_state_();
+        if (given.cell == nullptr) [[unlikely]] {
+            fatal("an ArenaKept that holds no object: the program moved it before");
+        }
+        return *given.cell;
+    }
+
 public:
     ArenaKept(ArenaKept&&) noexcept = default;
     ArenaKept& operator=(ArenaKept&&) noexcept = default;
@@ -453,10 +462,9 @@ public:
     // Gives the share to the slot, and the end of the arena of the slot gives it back.  A second
     // publish ends the process in each build.
     CRUCIBLE_INLINE void publish(ArenaKept<T, Tag> kept) noexcept {
-        if (word_.cas_acq_rel(detail::KeptAddress{}, detail::KeptAddress{&kept.held_()}).is_err()) [[unlikely]] {
+        if (word_.cas_acq_rel(detail::KeptAddress{}, detail::KeptAddress{&kept.give_share_()}).is_err()) [[unlikely]] {
             fatal("a second publish into a KeptSlot: one publisher fills a slot one time");
         }
-        static_cast<void>(kept.take_state_());
     }
 
     // The object of the publisher, or no value before the publish.

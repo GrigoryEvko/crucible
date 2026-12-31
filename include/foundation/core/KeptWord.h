@@ -130,8 +130,7 @@ public:
         requires AllocationCapability<Marker>
     void replace(kept_word_key<Authority> const& /*key*/, Marker alloc, ArenaKept<T, Tag> kept,
                  ReplacedShares& replaced) noexcept {
-        detail::KeptBase* const old = slot_.word_.exchange_acq_rel(detail::KeptAddress{&kept.held_()}).base;
-        static_cast<void>(kept.take_state_());
+        detail::KeptBase* const old = slot_.word_.exchange_acq_rel(detail::KeptAddress{&kept.give_share_()}).base;
         if (old != nullptr) replaced.keep_(alloc, *old, &detail::release_base_<T>);
     }
 
