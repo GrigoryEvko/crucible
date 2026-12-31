@@ -128,12 +128,6 @@ namespace fixy::concurrent {
 
 namespace detail::ring_requests {
 
-// The flags that the requests need, and the flags that change who reads the queues.
-inline constexpr std::uint32_t needed_flags =
-    ::fixy::io::detail::ring_setup_single_issuer | ::fixy::io::detail::ring_setup_defer_taskrun;
-inline constexpr std::uint32_t refused_flags =
-    ::fixy::io::detail::ring_setup_io_poll | ::fixy::io::detail::ring_setup_sq_poll;
-
 // True for a HeapArray, of each element, each place and each alignment.  A function of a reflection and
 // not a template, because a caller can specialize a template for a class of its own.
 [[nodiscard]] consteval bool is_heap_array(std::meta::info type) {
@@ -155,9 +149,7 @@ struct RingLoan final {
 
 // A ring whose own thread collects the ends (the thread of a ring), with at most max_slots entries.
 template <::fixy::io::RingShape Shape>
-concept RequestRing =
-    (Shape.flag_bits & detail::ring_requests::needed_flags) == detail::ring_requests::needed_flags
-    && (Shape.flag_bits & detail::ring_requests::refused_flags) == 0 && detail::slot_scope::SlotCount<Shape.sq_entries>;
+concept RequestRing = ::fixy::io::CollectsOnItsThread<Shape> && detail::slot_scope::SlotCount<Shape.sq_entries>;
 
 // A context that can wait for the end of a request: it can enter a ring, wake the waiter of a cell on
 // another thread, and post the envelopes of the thread before it sleeps.

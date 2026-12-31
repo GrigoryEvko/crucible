@@ -73,6 +73,7 @@
 #include <fixy/os/Process.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/algebra/Graded.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
@@ -95,6 +96,7 @@
 #include <foundation/os/PathText.h>
 #include <foundation/os/ProcessPath.h>
 #include <foundation/os/RootSet.h>
+#include <foundation/reflect/Members.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -808,11 +810,15 @@ names_file_(OwnerReadKeys keys, ::foundation::os::OpenNumber descriptor, int dir
 // The start of each exclusive name of a durable file (the durable file).
 inline constexpr ::foundation::core::TextView kExclusivePrefix{".durable-"};
 
+// An exclusive name: the 9 characters of the prefix, the 36 characters of a UUID, and room for the
+// zero.  Each durable file holds one, and a batch of them stands in one frame.
+using ExclusiveName = ::foundation::os::PathText<48>;
+
 // An exclusive name that no other writer makes: kExclusivePrefix and a random UUID of the
 // kernel, from sys/kernel/random/uuid beneath proc.  The kernel makes another UUID at each
 // read, with 122 random bits, so two writers of two hosts get two names too.  A text of
 // another form gives eio.  Complexity: one open, one read and one close.
-[[nodiscard]] ::foundation::core::Result<::foundation::os::PathText<kPathBytes>, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::Result<ExclusiveName, ::foundation::os::Errno>
 make_exclusive_name_(ExclusiveNameKeys keys, ProcRootRef proc) noexcept;
 
 // The most directories below a directory that the walk of remove_left_names goes down.
@@ -3674,10 +3680,19 @@ concept ReplaceCommit =
 //     sync(ctx, file)                                DurableFile<Synced, Commit>
 //     commit_at(ctx, proc, file, name)               DurableCommitted<Commit>
 //
+//   commit_at is two steps in one door: the entry at the name, and the sync of
+//   the directory.  A writer of many files takes the two apart, so it can sync the
+//   directories of all of them at one time (fixy/os/DurableBatch.h):
+//
+//     name_at(ctx, proc, file, name)                 DurableFile<Named, Commit>
+//     sync_entry(ctx, file)                          Unit
+//
 //   Each door consumes the file, and DurableFile is linear, so each path
 //   gives the file to the next door or to abandon.  write_full takes a file
-//   that is Open or Written, sync takes only a Written file, and commit_at
-//   takes only a Synced file.  So no rename comes before a sync.
+//   that is Open or Written, sync takes only a Written file, and commit_at and
+//   name_at take only a Synced file.  So no name comes before a sync.  sync_entry
+//   takes only a Named file.  So no writer calls an entry durable that no sync of
+//   its directory follows.
 //
 //   The mint opens a file with no name in the directory (O_TMPFILE), so no
 //   two writers share a name, and no reader sees the file before its commit.
@@ -3740,12 +3755,15 @@ struct Written final {};
 // Synced: the bytes of the file are on the disk.
 struct Synced final {};
 
+// Named: the file has its entry, and the entry can still be only in memory.
+struct Named final {};
+
 }  // namespace durable_state
 
 // A state of a durable file.
 template <class State>
 concept DurableState = std::is_same_v<State, durable_state::Open> || std::is_same_v<State, durable_state::Written>
-                    || std::is_same_v<State, durable_state::Synced>;
+                    || std::is_same_v<State, durable_state::Synced> || std::is_same_v<State, durable_state::Named>;
 
 // A state in which a durable file takes a write.
 template <class State>
@@ -3871,7 +3889,7 @@ private:
     friend class DurableFile;
 
     // The exclusive name of a file of the fallback.
-    using FallbackName = ::foundation::os::PathText<kPathBytes>;
+    using FallbackName = detail::ExclusiveName;
 
     DurableFile(TemporaryFile&& file, DurableDirectory&& directory,
                 ::foundation::core::Option<FallbackName> fallback_name, UnlinkKeys removal_keys,
@@ -3918,6 +3936,16 @@ failure_of_(::foundation::core::Result<T, ::foundation::os::Errno> const& result
 
 // The errno zero, which failure_of_ gives for a step that passed.
 inline constexpr ::foundation::os::Errno kStepPassed{};
+
+// The class whose key settles the durable files of a batch: a class of the base.  The
+// batch of fixy/os/DurableBatch.h is the one that makes its key for the door below.
+template <class Batch>
+concept BatchOfDurableFiles = std::is_class_v<Batch> && ::foundation::reflect::is_class_of_the_base_(^^Batch);
+
+// How a request of a batch ended: the count of the bytes that it moved or its error, or
+// no value for a request that the kernel did not take.
+using RequestEnd =
+    ::foundation::core::Option<::foundation::core::Result<::foundation::core::ByteCount, ::foundation::os::Errno>>;
 
 // The doors of the durable file.  Each door takes the file by an rvalue, and
 // it gives the file to the next state or ends it at end_.
@@ -4052,13 +4080,53 @@ public:
     }
 
     // The commit of file at name: the entry, then the sync of the directory.
-    // The link of a file with no name falls back to its magic link beneath
-    // proc.
     template <ReplaceCommit Commit, class Ctx>
     [[nodiscard]] static ::foundation::core::Result<DurableCommitted<Commit>, DurableFault>
     commit_(Ctx const& ctx, ProcRootRef proc, DurableFile<durable_state::Synced, Commit>&& file,
             ::foundation::core::CText name) noexcept {
+        CRUCIBLE_TRY(named, name_(ctx, proc, std::move(file), name));
+        return outcome_of_<Commit>(std::move(named), [&ctx](DurableFile<durable_state::Named, Commit> entry) noexcept {
+            return sync_entry_(ctx, std::move(entry));
+        });
+    }
+
+    // The result of a commit whose entry step gave named.  sync(file) puts the entry on
+    // the disk and ends the file.  No value is an entry that the keep commit kept.
+    template <ReplaceCommit Commit, class Sync>
+    [[nodiscard]] static ::foundation::core::Result<DurableCommitted<Commit>, DurableFault>
+    outcome_of_(::foundation::core::Option<DurableFile<durable_state::Named, Commit>>&& named,
+                Sync const& sync) noexcept {
         namespace core = ::foundation::core;
+        using Committed = core::Result<DurableCommitted<Commit>, DurableFault>;
+        return std::move(named).match(
+            [&sync](DurableFile<durable_state::Named, Commit> entry) noexcept -> Committed {
+                return ::foundation::linear::call_lent(sync, std::move(entry)).map([](core::Unit) noexcept {
+                    if constexpr (std::is_same_v<Commit, atomicity::Rename>) {
+                        return core::Unit{};
+                    } else {
+                        return ReplaceOutcome::written;
+                    }
+                });
+            },
+            []() noexcept -> Committed {
+                if constexpr (std::is_same_v<Commit, atomicity::Rename>) {
+                    core::unreachable();
+                } else {
+                    return ReplaceOutcome::kept_entry;
+                }
+            });
+    }
+
+    // The entry of file at name.  No value: the keep commit found an entry at the
+    // name and kept it, and the file ended.  The link of a file with no name falls
+    // back to its magic link beneath proc.
+    template <ReplaceCommit Commit, class Ctx>
+    [[nodiscard]] static ::foundation::core::Result<
+        ::foundation::core::Option<DurableFile<durable_state::Named, Commit>>, DurableFault>
+    name_(Ctx const& ctx, ProcRootRef proc, DurableFile<durable_state::Synced, Commit>&& file,
+          ::foundation::core::CText name) noexcept {
+        namespace core = ::foundation::core;
+        using MaybeNamed = core::Option<DurableFile<durable_state::Named, Commit>>;
         using ::foundation::os::Errno;
         DurableFile<durable_state::Synced, Commit> held{std::move(file)};
         RenameKeysOf<Commit> const rename_keys =
@@ -4069,7 +4137,6 @@ public:
             .block = eff::extract_bare_from_ctx<eff::Effect::Block>(ctx),
             .proc = proc,
         };
-        SyncAllKey const directory_sync_key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fsync>(ctx);
         bool const is_named = held.fallback_name_.is_some();
         DurableStep const entry_step = is_named ? DurableStep::rename : DurableStep::link;
         // A name of a caller is one final name only after its check, which
@@ -4101,50 +4168,103 @@ public:
             DurableStep const step = has_no_keep ? DurableStep::keep : entry_step;
             return core::err(end_(std::move(held), DurableFault{step, failure}));
         }
-        ReplaceOutcome const outcome = std::move(placed).value_or(ReplaceOutcome::written);
-        core::Result<core::Unit, Errno> sync_fault{core::Unit{}};
-        if constexpr (CtxHasTestSource<Ctx>) {
-            if (outcome == ReplaceOutcome::written) sync_fault = take_sync_fault_(SyncCall::entry);
+        if (std::move(placed).value_or(ReplaceOutcome::written) == ReplaceOutcome::kept_entry) {
+            static_cast<void>(end_(std::move(held), DurableFault{}));
+            return MaybeNamed{core::none};
         }
-        return finish_commit_<Commit>(directory_sync_key, std::move(held), outcome, std::move(sync_fault));
-    }
-
-    // The end of a commit whose entry step gave outcome: the sync of the
-    // directory when the step wrote the entry, and the end of the file.  An error
-    // in sync_fault, the fault of a test, stands for the error of the sync.
-    template <ReplaceCommit Commit>
-    [[nodiscard]] static ::foundation::core::Result<DurableCommitted<Commit>, DurableFault> finish_commit_(
-        SyncAllKey directory_sync_key, DurableFile<durable_state::Synced, Commit>&& file, ReplaceOutcome outcome,
-        ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>&& sync_fault) noexcept {
-        namespace core = ::foundation::core;
-        using ::foundation::os::Errno;
-        DurableFile<durable_state::Synced, Commit> held{std::move(file)};
         // A renamed name of the fallback is the name of the entry now, so the
         // end removes no name.
-        if (outcome == ReplaceOutcome::written) held.fallback_name_ = core::none;
-        core::Result<core::Unit, Errno> directory_synced{std::move(sync_fault)};
-        if (outcome == ReplaceOutcome::written && directory_synced.is_ok()) {
-            directory_synced = ::fixy::os::detail::HandleDoor::number_of(held.directory_.ref())
-                                   .and_then([directory_sync_key](::foundation::os::OpenNumber directory) noexcept {
-                                       return sync_all_(directory_sync_key, directory);
-                                   });
+        held.fallback_name_ = core::none;
+        return core::some(advance_<durable_state::Named>(std::move(held)));
+    }
+
+    // The sync of the directory of file, whose entry is there, and the end of the
+    // file.  A context of the test source takes the sync fault of a test first.
+    template <ReplaceCommit Commit, class Ctx>
+    [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, DurableFault>
+    sync_entry_(Ctx const& ctx, DurableFile<durable_state::Named, Commit>&& file) noexcept {
+        namespace core = ::foundation::core;
+        using ::foundation::os::Errno;
+        DurableFile<durable_state::Named, Commit> held{std::move(file)};
+        core::Result<core::Unit, Errno> synced{core::Unit{}};
+        if constexpr (CtxHasTestSource<Ctx>) synced = take_sync_fault_(SyncCall::entry);
+        if (synced.is_ok()) {
+            SyncAllKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fsync>(ctx);
+            synced = ::fixy::os::detail::HandleDoor::number_of(held.directory_.ref())
+                         .and_then([key](::foundation::os::OpenNumber directory) noexcept {
+                             return sync_all_(key, directory);
+                         });
         }
-        DurableFault const ended = end_(std::move(held), DurableFault{});
-        static_cast<void>(ended);
-        using Committed = core::Result<DurableCommitted<Commit>, DurableFault>;
-        return std::move(directory_synced)
-            .match(
-                [outcome](core::Unit) noexcept -> Committed {
-                    if constexpr (std::is_same_v<Commit, atomicity::Rename>) {
-                        static_cast<void>(outcome);
-                        return core::Unit{};
-                    } else {
-                        return outcome;
-                    }
-                },
-                [](Errno error) noexcept -> Committed {
-                    return core::err(DurableFault{DurableStep::directory_sync, error});
+        return end_entry_(std::move(held), failure_of_(synced));
+    }
+
+    // The stamp of the file that a request of a batch writes.
+    template <BatchOfDurableFiles Batch, ReplaceCommit Commit>
+    [[nodiscard]] static DescriptorStamp stamp_of_file_(::foundation::algebra::grade_key<Batch> const& /*key*/,
+                                                        DurableFile<durable_state::Open, Commit> const& file) noexcept {
+        return ::fixy::os::detail::HandleDoor::stamp_of(file.file_.ref());
+    }
+
+    // The stamp of the directory that a request of a batch syncs.
+    template <BatchOfDurableFiles Batch, ReplaceCommit Commit>
+    [[nodiscard]] static DescriptorStamp
+    stamp_of_directory_(::foundation::algebra::grade_key<Batch> const& /*key*/,
+                        DurableFile<durable_state::Named, Commit> const& file) noexcept {
+        return ::fixy::os::detail::HandleDoor::stamp_of(file.directory_.ref());
+    }
+
+    // The file after a request that wrote bytes at the offset 0, and that ends after
+    // these bytes are on the disk.  Only the count of all of them gives the file back at
+    // once.  An error of the request ends the file: its bytes can be lost, and no second
+    // sync could show it.
+    //
+    // After a shorter count, and for a request that the kernel did not take, the plain
+    // write and the plain sync put the whole file on the disk.  The request has its own
+    // offset, so the position of the file is still 0.  The write starts there again and
+    // not at the count, because the kernel can hide an error behind a shorter count.  It
+    // writes each page again, so its sync covers each byte of the file and gives the error
+    // that stopped the kernel.  An empty file has no byte for a request, so it goes through
+    // the plain sync too.
+    template <BatchOfDurableFiles Batch, ReplaceCommit Commit, class Ctx>
+    [[nodiscard]] static ::foundation::core::Result<DurableFile<durable_state::Synced, Commit>, DurableFault>
+    settle_write_(::foundation::algebra::grade_key<Batch> const& /*key*/, Ctx const& ctx,
+                  DurableFile<durable_state::Open, Commit>&& file, ::foundation::core::View<std::byte const> bytes,
+                  RequestEnd const& end) noexcept {
+        namespace core = ::foundation::core;
+        using ::foundation::os::Errno;
+        DurableFile<durable_state::Open, Commit> held{std::move(file)};
+        core::Result<core::ByteCount, Errno> const moved =
+            end.match([](core::Result<core::ByteCount, Errno> const& taken) noexcept { return taken; },
+                      []() noexcept { return core::Result<core::ByteCount, Errno>{core::ByteCount{0}}; });
+        Errno failure = failure_of_(moved);
+        if (failure != kStepPassed) return core::err(end_(std::move(held), DurableFault{DurableStep::write, failure}));
+        std::size_t const written = core::Result<core::ByteCount, Errno>{moved}.value_or(core::ByteCount{0}).raw();
+        if (written != bytes.size() || written == 0) {
+            return write_(ctx, std::move(held), bytes)
+                .and_then([&ctx](DurableFile<durable_state::Written, Commit> whole) noexcept {
+                    return sync_(ctx, std::move(whole));
                 });
+        }
+        if constexpr (CtxHasTestSource<Ctx>) failure = failure_of_(take_sync_fault_(SyncCall::file));
+        if (failure != kStepPassed) return core::err(end_(std::move(held), DurableFault{DurableStep::sync, failure}));
+        return advance_<durable_state::Synced>(std::move(held));
+    }
+
+    // The end of file after a request that synced its directory.  A request that the
+    // kernel did not take gives the plain sync.
+    template <BatchOfDurableFiles Batch, ReplaceCommit Commit, class Ctx>
+    [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, DurableFault>
+    settle_entry_(::foundation::algebra::grade_key<Batch> const& /*key*/, Ctx const& ctx,
+                  DurableFile<durable_state::Named, Commit>&& file, RequestEnd const& end) noexcept {
+        if (end.is_none()) return sync_entry_(ctx, std::move(file));
+        ::foundation::os::Errno error =
+            end.match([](::foundation::core::Result<::foundation::core::ByteCount, ::foundation::os::Errno> const&
+                             taken) noexcept { return failure_of_(taken); },
+                      []() noexcept { return kStepPassed; });
+        if constexpr (CtxHasTestSource<Ctx>) {
+            if (error == kStepPassed) error = failure_of_(take_sync_fault_(SyncCall::entry));
+        }
+        return end_entry_(std::move(file), error);
     }
 
     // The end of file with no commit.  It removes the exclusive name of a file
@@ -4159,7 +4279,7 @@ public:
         if (!ended.process_.is_caller()) [[unlikely]] {
             return fault;
         }
-        for (::foundation::os::PathText<kPathBytes> const& name : ended.fallback_name_) {
+        for (ExclusiveName const& name : ended.fallback_name_) {
             int const at = ::fixy::os::detail::HandleDoor::descriptor_of(ended.directory_.ref());
             static_cast<void>(unlink_beneath_(ended.removal_keys_, at, name.c_text()).is_ok());
         }
@@ -4167,6 +4287,16 @@ public:
     }
 
 private:
+    // The end of file after the sync of its directory, which gave the errno error,
+    // or the errno zero for a sync that passed.
+    template <ReplaceCommit Commit>
+    [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, DurableFault>
+    end_entry_(DurableFile<durable_state::Named, Commit>&& file, ::foundation::os::Errno error) noexcept {
+        DurableFault const fault = end_(std::move(file), DurableFault{DurableStep::directory_sync, error});
+        if (error != kStepPassed) return ::foundation::core::err(fault);
+        return ::foundation::core::Unit{};
+    }
+
     // The open of a file with no name in the directory at.  For a context of the test
     // source on a plain file system of a test, it gives eopnotsupp with no call.
     template <class Ctx>
@@ -4216,8 +4346,8 @@ private:
                     .expect("the try ended the open")
                     .map([&directory, &name, removal_keys, process](Linear<TemporaryFile> opened) noexcept {
                         return DurableFile<durable_state::Open, Commit>{
-                            std::move(opened).consume(), std::move(directory),
-                            core::Option<::foundation::os::PathText<kPathBytes>>::some(name), removal_keys, process};
+                            std::move(opened).consume(), std::move(directory), core::Option<ExclusiveName>::some(name),
+                            removal_keys, process};
                     });
             }
         }
@@ -4241,7 +4371,7 @@ private:
         using ::foundation::os::Errno;
         int const at = ::fixy::os::detail::HandleDoor::descriptor_of(held.directory_.ref());
         ::foundation::core::Result<ReplaceOutcome, Errno> placed = ::foundation::core::err(Errno::einval);
-        for (::foundation::os::PathText<kPathBytes> const& from : held.fallback_name_) {
+        for (ExclusiveName const& from : held.fallback_name_) {
             if constexpr (std::is_same_v<Commit, atomicity::Rename>) {
                 static_cast<void>(link_keys);
                 static_cast<void>(look_keys);
@@ -4431,6 +4561,28 @@ template <ReplaceCommit Commit, eff::IsCtx Ctx>
 commit_at(Ctx const& ctx, ProcRootRef proc, DurableFile<durable_state::Synced, Commit>&& file,
           ::foundation::core::CText name) noexcept {
     return detail::DurableFileDoor::commit_(ctx, proc, std::move(file), name);
+}
+
+// Puts file at name under the directory of its mint, with no sync of the directory
+// (the durable file).  The rules of the name are those of commit_at.  No value
+// tells that the commit RenameAt2NoReplace found an entry at the name and kept it,
+// and the file ended.  The commit Rename gives a file in each case.
+template <ReplaceCommit Commit, eff::IsCtx Ctx>
+    requires CtxFitsDurableCommit<Ctx, Commit>
+[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Option<DurableFile<durable_state::Named, Commit>>,
+                                                DurableFault>
+name_at(Ctx const& ctx, ProcRootRef proc, DurableFile<durable_state::Synced, Commit>&& file,
+        ::foundation::core::CText name) noexcept {
+    return detail::DurableFileDoor::name_(ctx, proc, std::move(file), name);
+}
+
+// Syncs the directory of file, whose entry is there, and ends the file (the
+// durable file).  After Unit, the entry is on the disk.
+template <ReplaceCommit Commit, eff::IsCtx Ctx>
+    requires CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fsync>
+[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, DurableFault>
+sync_entry(Ctx const& ctx, DurableFile<durable_state::Named, Commit>&& file) noexcept {
+    return detail::DurableFileDoor::sync_entry_(ctx, std::move(file));
 }
 
 // Ends file with no commit (the durable file).  A writer whose source failed

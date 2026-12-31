@@ -10926,6 +10926,31 @@ fixy_neg_compile_test(neg_os_durable_file_sync_of_a_fault
 fixy_neg_compile_test(neg_os_durable_file_synced_dropped
   "a linear sum can end with a payload that no consumer took"
   "synced \\(foundation::core::Result<fixy::fs::DurableFile<fixy::fs::durable_state::Synced, fixy::fs::atomicity::Rename>, fixy::fs::DurableFault>\\)")
+fixy_neg_compile_test(neg_os_durable_file_name_of_written
+  "no matching function for call to .name_at\\(const fixy::TestRunnerCtx&, fixy::fs::ProcRootRef, Written"
+  "fixy::fs::name_at\\(const Ctx&, [a-z:]*ProcRootRef, DurableFile<durable_state::Synced, Commit>&&")
+fixy_neg_compile_test(neg_os_durable_file_entry_of_synced
+  "no matching function for call to .sync_entry\\(const fixy::TestRunnerCtx&, Synced\\)"
+  "fixy::fs::sync_entry\\(const Ctx&, DurableFile<durable_state::Named, Commit>&&\\)")
+# The batch of durable files in a ring of io_uring.  Two children run with a limit of the size of a file:
+# the kernel then writes a part of the bytes, or it gives an error.  No fixture cancels a link, because a
+# batch links no request.
+fixy_test(test_os_durable_batch)
+fixy_neg_compile_test(neg_durable_batch_name_before_the_sync
+  "no matching function for call to .name_each_at\\(const fixy::TestRunnerCtx&, fixy::fs::ProcRootRef, fixy::fs::OpenFiles<"
+  "name_each_at\\(const Ctx&, [a-z:]*ProcRootRef, foundation::core::FixedList<foundation::core::Result<DurableFile<durable_state::Synced, Commit>, DurableFault>, Most>")
+fixy_neg_compile_test(neg_durable_batch_a_part_of_the_bytes
+  "no matching function for call to .name_at\\(const fixy::TestRunnerCtx&, fixy::fs::ProcRootRef, foundation::core::Result<fixy::fs::DurableFile<fixy::fs::durable_state::Synced"
+  "fixy::fs::name_at\\(const Ctx&, [a-z:]*ProcRootRef, DurableFile<durable_state::Synced, Commit>&&")
+fixy_neg_compile_test(neg_durable_batch_entry_before_the_name
+  "no matching function for call to .sync_each_entry\\(const fixy::TestRunnerCtx&, .*fixy::fs::SyncedFiles<"
+  "Option<DurableFile<durable_state::Named, Commit> ?>")
+fixy_neg_compile_test(neg_durable_batch_ring_without_its_flags
+  "no matching function for call to .write_each_synced\\("
+  "ring_setup_defer_taskrun\\) \\[with Shape = fixy::io::RingShape\\{8, 16, 0\\}\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_durable_batch_more_files_than_entries
+  "no matching function for call to .write_each_synced\\("
+  "the expression .Most <= \\(Shape\\)\\.sq_entries \\[with Most = 16; Shape = fixy::io::RingShape\\{8, 16, 12288\\}\\]. evaluated to .false.")
 
 fixy_neg_compile_test(neg_os_fs_replace_at_ctx_lacks_block
   "no matching function for call"

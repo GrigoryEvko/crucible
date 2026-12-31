@@ -107,7 +107,10 @@ constexpr std::size_t kLargestTransfer = 0x7FFFF000;
         case detail::RingTransfer::read_file:
             return IORING_OP_READ;
         case detail::RingTransfer::write_file:
+        case detail::RingTransfer::write_file_synced:
             return IORING_OP_WRITE;
+        case detail::RingTransfer::sync_directory:
+            return IORING_OP_FSYNC;
         default:
             break;
     }
@@ -211,10 +214,19 @@ void RingQueueDoor::queue_entry_(detail::RingParts const& parts, std::uint32_t m
     entry = ::io_uring_sqe{};
     entry.opcode = operation_of(transfer);
     entry.fd = -1;
-    entry.off = __builtin_bit_cast(std::uint64_t, offset.raw());
-    entry.addr = __builtin_bit_cast(std::uint64_t, first_of_(core::detail::BaseLayerRead{}, bytes));
-    entry.len = core::wrapping_narrow<std::uint32_t>(length);
     entry.user_data = request;
+    // The kernel refuses a sync whose entry names bytes, and a length of zero syncs the whole file.
+    if (transfer != detail::RingTransfer::sync_directory) {
+        entry.off = __builtin_bit_cast(std::uint64_t, offset.raw());
+        entry.addr = __builtin_bit_cast(std::uint64_t, first_of_(core::detail::BaseLayerRead{}, bytes));
+        entry.len = core::wrapping_narrow<std::uint32_t>(length);
+    }
+    // A synced write sleeps for the disk.  The flag gives it to a thread of the kernel at once, so the
+    // requests of one call sleep at the same time.  A sync of a directory always goes to such a thread.
+    if (transfer == detail::RingTransfer::write_file_synced) {
+        entry.rw_flags = RWF_DSYNC;
+        entry.flags = IOSQE_ASYNC;
+    }
     std::uint32_t const tail = __atomic_load_n(words_at(parts.sq_tail), __ATOMIC_RELAXED);
     words_at(parts.sq_order)[tail & mask] = core::wrapping_narrow<std::uint32_t>(request);
     __atomic_store_n(words_at(parts.sq_tail), tail + 1U, __ATOMIC_RELEASE);

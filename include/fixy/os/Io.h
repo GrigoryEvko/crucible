@@ -670,6 +670,10 @@ enum class RingTransfer : std::uint8_t {
     read_file,
     // It reads the bytes and writes the file.
     write_file,
+    // It reads the bytes and writes the file, and it ends after these bytes are on the disk.
+    write_file_synced,
+    // It puts the entries of a directory on the disk.  It has no bytes and no offset.
+    sync_directory,
 };
 
 // The end of one request that the kernel reports: the number that the request had in its entry, and
@@ -682,9 +686,16 @@ struct RingReport final {
 
 }  // namespace detail
 
+// A ring whose own thread submits its requests and collects their ends.  The kernel does the work of an
+// end only inside of a call of this thread, and no thread of the kernel reads the queues.
+template <RingShape Shape>
+concept CollectsOnItsThread = (Shape.flag_bits & (detail::ring_setup_single_issuer | detail::ring_setup_defer_taskrun))
+                               == (detail::ring_setup_single_issuer | detail::ring_setup_defer_taskrun)
+                           && (Shape.flag_bits & (detail::ring_setup_io_poll | detail::ring_setup_sq_poll)) == 0;
+
 // The class whose key opens the queues of a ring: a class of the base, which counts the requests that
-// the kernel has.  RingRequests of fixy/concurrent/RingRequests.h is the one that makes its key for
-// this door.
+// the kernel has.  RingRequests of fixy/concurrent/RingRequests.h and the batch of durable files of
+// fixy/os/DurableBatch.h make their keys for this door.
 template <class Requests>
 concept CountsRingRequests = std::is_class_v<Requests> && ::foundation::reflect::is_class_of_the_base_(^^Requests);
 

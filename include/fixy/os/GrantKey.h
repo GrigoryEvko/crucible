@@ -49,15 +49,25 @@
 //   - DescriptorDropKey of src/fixy/os/Fd.cpp makes the key of close, for the
 //     end of a descriptor in the drop of its owner, whose owner state cannot
 //     hold a key.  The class is in that file only.
+//   GrantKey<S>::of_ordered_ends(authority) makes the key of io_uring_enter
+//   for a class of the base that gives the ends of its requests in the order
+//   of the requests.  The call lifts Nondet, because its ends come in the order
+//   of the schedule.  The batch of durable files (fixy/os/DurableBatch.h) waits
+//   for all ends and gives each one at the place of its file, so its context
+//   needs no Nondet.  Only that class makes the authority that the door takes.
 
 #include <fixy/atoms/Syscall.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/NoObject.h>
+#include <foundation/algebra/Graded.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Lift.h>
 #include <foundation/os/Syscall.h>
+#include <foundation/reflect/Members.h>
 #include <foundation/reflect/TypeList.h>
+
+#include <type_traits>
 
 namespace fixy {
 
@@ -157,6 +167,17 @@ class GrantKey final {
 public:
     // The system call of the key.
     static constexpr ::fixy::atom::syscall::SyscallId call = S;
+
+    // The key of io_uring_enter for a class of the base that gives the ends of
+    // its requests in the order of the requests (the sources with no context).
+    // The door takes the authority of that class, which only the class makes.
+    template <class Requests>
+        requires(S == ::fixy::atom::syscall::SyscallId::io_uring_enter
+                 && std::is_class_v<Requests> && ::foundation::reflect::is_class_of_the_base_(^^Requests))
+    [[nodiscard]] static constexpr GrantKey
+    of_ordered_ends(::foundation::algebra::grade_key<Requests> const& /*authority*/) noexcept {
+        return GrantKey{};
+    }
 
 private:
     constexpr GrantKey() noexcept = default;

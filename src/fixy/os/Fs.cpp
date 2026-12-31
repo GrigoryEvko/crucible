@@ -982,8 +982,7 @@ core::Result<bool, os::Errno> names_file_(OwnerReadKeys keys, os::OpenNumber num
                });
 }
 
-core::Result<os::PathText<kPathBytes>, os::Errno> make_exclusive_name_(ExclusiveNameKeys keys,
-                                                                       ProcRootRef proc) noexcept {
+core::Result<ExclusiveName, os::Errno> make_exclusive_name_(ExclusiveNameKeys keys, ProcRootRef proc) noexcept {
     constexpr os::OpenHowFlags kNameFlags{os::kOpenReadOnly | os::kOpenNoFollow | os::kOpenCloseOnExec};
     // The characters of a UUID: 32 hexadecimal digits and four dashes.
     char text[36]{};
@@ -993,7 +992,7 @@ core::Result<os::PathText<kPathBytes>, os::Errno> make_exclusive_name_(Exclusive
     ScopedNumber const held{CloseNumber{}, descriptor};
     CRUCIBLE_TRY(number, os::OpenNumber::admit(descriptor));
     CRUCIBLE_TRY(count, read_full_(keys.key<sc::SyscallId::read>(), number, text, sizeof text));
-    os::PathText<kPathBytes> name{};
+    ExclusiveName name{};
     bool is_name = count == sizeof text && name.append(kExclusivePrefix).is_ok();
     for (char const character : text) {
         bool const is_digit = (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');

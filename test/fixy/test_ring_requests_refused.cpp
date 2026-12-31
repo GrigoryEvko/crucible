@@ -28,7 +28,6 @@
 #include <fixy/os/Io.h>
 #include <fixy/os/Process.h>
 
-#include <foundation/Quarantine.h>
 #include <foundation/os/Errno.h>
 
 #include <cstddef>
@@ -38,21 +37,8 @@
 #include "../filtered_call.h"
 #include "../scratch_dir.h"
 #include "copy_fork.h"
+#include "file_size_limit.h"
 #include "ring_rig.h"
-
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[limit-the-size-of-a-file]: a limit of the process makes the kernel write a part of a buffer and give no error")
-#include <sys/resource.h>
-
-namespace {
-
-// Limits the size of each file that the process writes, for the rest of its life.
-[[nodiscard]] bool limit_file_size(std::uint64_t bytes) noexcept {
-    ::rlimit const limit{.rlim_cur = bytes, .rlim_max = bytes};
-    return ::setrlimit(RLIMIT_FSIZE, &limit) == 0;
-}
-
-}  // namespace
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 namespace {
 
@@ -60,6 +46,7 @@ using namespace ring_rig;
 using ::crucible::test::CallArgument;
 using ::crucible::test::CopyFork;
 using ::crucible::test::FilteredSyscall;
+using ::crucible::test::limit_file_size;
 
 // States that a case did not run, and gives has_filter back.
 [[nodiscard]] bool report_filter(bool has_filter) noexcept {

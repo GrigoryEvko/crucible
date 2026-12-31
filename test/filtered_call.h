@@ -89,6 +89,7 @@ enum class FilteredSyscall : std::uint8_t {
     prctl,
     process_madvise,
     set_mempolicy,
+    write,
 };
 
 // The signal that ends a process at a call of end_process_at, SIGSYS.
@@ -229,6 +230,8 @@ namespace crucible::test {
             return SYS_process_madvise;
         case FilteredSyscall::set_mempolicy:
             return SYS_set_mempolicy;
+        case FilteredSyscall::write:
+            return SYS_write;
         default:
             break;
     }
