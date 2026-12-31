@@ -43,6 +43,16 @@ The compare
     compares with them again.  A line names each row that main has and the
     build does not.
 
+One slow program
+    A row can also be slow in one program file alone, in each of its runs.  One
+    program of bench_worker_pool had 361 ns at the p99 of the row `pool 1
+    workers first map`, and three copies of the file had 260 to 270 ns.  The
+    copies have the same code at the same addresses, so the place of the pages
+    of the file in memory gives such a price, and no code does.  So when one
+    order stands alone, copy its program with cp, and run the program and its
+    copies in turns on the same cores.  When the copies are fast, the code is
+    not slower.
+
 The kept verdict
     The gate runs a red test some more times, and one green run would clear a
     refusal.  So a pass and a refusal stand in the cache VERDICTS under the
