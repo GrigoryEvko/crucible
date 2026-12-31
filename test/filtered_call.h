@@ -55,6 +55,7 @@ namespace crucible::test {
 // A system call that a test filters.
 enum class FilteredSyscall : std::uint8_t {
     brk,
+    futex,
     getrusage,
     madvise,
     mprotect,
@@ -145,6 +146,8 @@ namespace crucible::test {
     switch (call) {
         case FilteredSyscall::brk:
             return SYS_brk;
+        case FilteredSyscall::futex:
+            return SYS_futex;
         case FilteredSyscall::getrusage:
             return SYS_getrusage;
         case FilteredSyscall::madvise:

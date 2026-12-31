@@ -167,7 +167,7 @@
 //   finds the mark of its own process: it commits nothing, and it waits
 //   through WaitEngine::spin_then_park of foundation/os/WaitEngine.h until
 //   the word leaves the mark.  Its park is wait_word_while of
-//   foundation/os/WakeWord.h on the word.  The base holds no measured budget
+//   foundation/os/WordWait.h on the word.  The base holds no measured budget
 //   of the process yet, so the loser takes WaitBudget::zero(), the budget of
 //   a waiter that knows no fact, and parks at once.  So a winner that the
 //   scheduler holds costs the losers a wait, and not a second mprotect of

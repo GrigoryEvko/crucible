@@ -1,5 +1,5 @@
 // The word waits of the base (wait_word_while and wake_word_waiters of
-// foundation/os/WakeWord.h).
+// foundation/os/WordWait.h) and the nap on a word (foundation/os/WakeWord.h).
 //
 //   - A wait on a word that holds another value returns at once.
 //   - A wake with no waiter is harmless.
@@ -8,16 +8,24 @@
 //     each waiter, and each waiter reads the new value and ends.  A waiter
 //     that the store reaches before its wait does not wait, because the
 //     kernel reads the word in the lock of its queue of waiters.
+//   - A wake that the kernel refuses ends the process, apart from the answer
+//     that a late wake can get at the address of a word that ended.
 
 #include <foundation/os/WakeWord.h>
+#include <foundation/os/WordWait.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/Errno.h>
+#include <foundation/os/FutexWords.h>
+
+#include "../filtered_call.h"
 
 #include <cstdint>
 #include <utility>
@@ -90,6 +98,45 @@ void wake_ends_each_wait(TestRunnerCtx const& test) {
     pass(test, "  wake_ends_each_wait: PASSED\n");
 }
 
+// The exit code of a child on a host that refuses the filter.
+constexpr std::uint8_t kNoFilter = 4;
+
+// From here on, each wake of this thread gets the error in place of the kernel.
+void refuse_wakes_with(TestRunnerCtx const& test, os::Errno error) noexcept {
+    bool const is_filtered = ::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::futex,
+                                                            .argument = ::crucible::test::CallArgument::second,
+                                                            .value = os::kFutexWakePrivate,
+                                                            .error = ::fixy::some(error)});
+    if (!is_filtered) ::fixy::process::exit_now(test, kNoFilter);
+}
+
+// A wake that the kernel refuses would leave a waiter asleep for ever, so it ends the process.
+// The answer einval is the one exception: a late wake gets it at a word that ended, when a
+// mutex with priority inheritance has the address now.  No waiter of the ended word is left.
+void a_refused_wake_ends_the_process(TestRunnerCtx const& test) {
+    ::fixy::process::Child child = ::fixy::process::spawn_child(test, [&test]() noexcept {
+                                       refuse_wakes_with(test, os::Errno::einval);
+                                       core::Atomic<std::uint32_t> const word{0};
+                                       os::wake_word_waiters(word);
+                                   }).expect("the test starts a child");
+    ::fixy::process::ChildReport const report =
+        ::fixy::process::wait(std::move(child)).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        ::fixy::report(::fixy::Sink::Err, "[skipped] the host refuses a filter of the system calls of a thread\n");
+        return;
+    }
+    CRUCIBLE_TEST_ASSERT(test, report.is_exit_with(0));
+    ::fixy::check::expect_dies(
+        test,
+        [&test]() noexcept {
+            refuse_wakes_with(test, os::Errno::eperm);
+            core::Atomic<std::uint32_t> const word{0};
+            os::wake_word_waiters(word);
+        },
+        "the kernel refused a futex wake on a word of the process, with the answer -1");
+    pass(test, "  a_refused_wake_ends_the_process: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -97,6 +144,7 @@ int main() {
     wait_on_another_value_returns(test);
     naps_end_with_no_wake(test);
     wake_ends_each_wait(test);
+    a_refused_wake_ends_the_process(test);
     pass(test, "test_os_word_wait: PASSED\n");
     return 0;
 }

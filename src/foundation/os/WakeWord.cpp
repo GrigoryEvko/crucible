@@ -67,12 +67,16 @@ NapEnd wait_word_briefly(core::Atomic<std::uint32_t>& word, std::uint32_t value,
                 answer);
 }
 
-void wake_word_waiters(core::Atomic<std::uint32_t> const& word) noexcept {
-    // A wake on a word of the process gives the count of the woken waiters,
-    // and no error, so the answer is not read.
-    long const answer = raw_syscall(detail::WakeWordKey::make_(), Word{static_cast<void const*>(&word)},
-                                    Word{kFutexWakePrivate}, Word{0x7FFFFFFFU});
-    static_cast<void>(answer);
+void wake_waiters_at(WakeAddress address) noexcept {
+    long const answer =
+        raw_syscall(detail::WakeWordKey::make_(), Word{address.raw()}, Word{kFutexWakePrivate}, Word{0x7FFFFFFFU});
+    // The answer is the count of the woken waiters, or a refusal.  A late wake can get einval:
+    // its word ended, and a thread waits for a mutex with priority inheritance at the address
+    // now.  Each waiter of the ended word read its change before, so nobody sleeps for ever.
+    // After each other refusal a waiter could, so it is a defect.
+    if (answer < 0 && answer != -static_cast<long>(Errno::einval)) [[unlikely]] {
+        core::fatal("foundation: the kernel refused a futex wake on a word of the process, with the answer {}", answer);
+    }
 }
 
 }  // namespace foundation::os

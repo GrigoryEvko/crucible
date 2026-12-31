@@ -15,32 +15,16 @@
 //   word.count_wakes()      the futex wakes that the word issued, for a test
 //   word.count_sleeps()     the parks that passed their test and waited, for
 //                           a test
-//   wait_word_while(word, value)
-//                           sleeps while a word of the process holds the
-//                           value, for a waiter of the base with no context
 //   wait_word_briefly(word, value, nap)
-//                           the same sleep, which also ends after the time of
-//                           the nap, and which tells if its time passed (NapEnd)
+//                           the sleep of wait_word_while (foundation/os/WordWait.h),
+//                           which also ends after the time of the nap, and which
+//                           tells if its time passed (NapEnd)
 //   Nap                     the time of such a sleep, at most Nap::longest()
 //   NapWord                 a word whose consumer naps, with no context and no
 //                           fence of the notifier, which calls the kernel only
 //                           for a consumer that sleeps
 //   WaitGuess, CauseCame    what the consumer of a NapWord learned from its last
 //                           waits: whether the next one should spin
-//   wake_word_waiters(word) wakes each thread that waits on the word
-//
-// Word waits
-//   A door of the base that runs with no context, such as the claim of an
-//   extent of a chunk source (foundation/alloc/Window.h), cannot reach the
-//   futex door of fixy/os/Futex.h, which takes a context.  So it waits on a
-//   word of its own through wait_word_while, and the thread that changes the
-//   word wakes each waiter with wake_word_waiters after its store.  A return
-//   of the wait tells nothing: a wake, a signal, a word that holds another
-//   value, and a wake with no cause all return.  So the caller reads its word
-//   again, and waits again while its condition fails, as with a futex wait.
-//   The kernel reads the word in the lock of its queue of waiters, so a wake
-//   after the store of the caller is not lost.  The waits of the base share
-//   this one door.
 //
 // Nap on a word
 //   wait_word_briefly ends by itself, so a caller that no thread wakes goes on
@@ -160,6 +144,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
+#include <foundation/os/WordWait.h>
 
 #include <cstdint>
 
@@ -263,15 +248,6 @@ private:
     mutable ::foundation::core::Atomic<std::uint32_t> sleeps_{0U};
 };
 
-// Sleeps while the word holds the value, until a wake of the word or a
-// signal, and returns at once when the word holds another value (the word
-// waits).  The caller reads the word again after each return.  The word
-// belongs to the process, so the kernel gives no other error, and another
-// answer ends the process.  The word is not const, because its thread enters the queue of
-// the word and a wake that changes no value ends the sleep.  So the holder of a const word
-// sees only what a write shows.  Complexity: one futex call.
-void wait_word_while(::foundation::core::Atomic<std::uint32_t>& word, std::uint32_t value) noexcept;
-
 // The time of a nap on a word: at least one microsecond, and at most 16
 // milliseconds (nap on a word).
 class Nap final {
@@ -314,10 +290,6 @@ enum class NapEnd : std::uint8_t {
 // needs the end.  Complexity: one futex call.
 [[nodiscard]] NapEnd wait_word_briefly(::foundation::core::Atomic<std::uint32_t>& word, std::uint32_t value,
                                        Nap nap) noexcept;
-
-// Wakes each thread that waits on the word, after the store of the caller
-// (the word waits).  Complexity: one futex call.
-void wake_word_waiters(::foundation::core::Atomic<std::uint32_t> const& word) noexcept;
 
 // When the cause of a wait came (guess of a napper): inside of the spin that the consumer
 // makes or could have made, or after it.
