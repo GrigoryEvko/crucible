@@ -326,8 +326,8 @@ that the axis does not apply to the row.
 | `mint_locked_mmap_foreign` | `include/fixy/os/LockedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_mmap` | `include/fixy/os/Mmap.h` | Y | - | Y | Y | ctx | Y | HS14: 10 |
 | `mint_mmap_anon` | `include/fixy/os/Mmap.h` | Y | - | Y | Y | ctx | Y | HS14: 5 |
-| `mint_numa_placement` | `include/fixy/os/NumaPlacement.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
-| `mint_numa_policy` | `include/fixy/os/NumaPlacement.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
+| `mint_numa_placement` | `include/fixy/os/NumaPlacement.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
+| `mint_numa_policy` | `include/fixy/os/NumaPlacement.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
 | `mint_owned_thread` | `include/fixy/os/OwnedThread.h` | Y | - | Y | Y | ctx | Y | HS14: 7 |
 | `mint_owner_thread` | `include/fixy/os/OwnedThread.h` | Y | - | Y | Y | ctx | Y | HS14: 5 |
 | `mint_perf_event` | `include/fixy/os/PerfEvent.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |

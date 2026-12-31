@@ -10081,6 +10081,15 @@ fixy_neg_compile_test(neg_os_numa_placement_foreground_ctx
   "no matching function for call to .mint_numa_placement\\("
   "required for the satisfaction of .CtxFitsNumaBind<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
 
+# A refusal of each mint gives the region back, so no caller loses its pages in
+# silence.
+fixy_neg_compile_test(neg_os_numa_refused_region_dropped
+  "a linear sum can end with a payload that no consumer took: .*is_placed: placed "
+  "RefusedPlacement<")
+fixy_neg_compile_test(neg_os_numa_refused_policy_read_as_errno
+  "no matching function for call to .foundation::core::Result<fixy::NumaPolicyPlacement<fixy::NumaPolicy::interleave, .*fixy::numa::RefusedPlacement<.*::match\\("
+  "neg_os_numa_refused_policy_read_as_errno\\.cpp:[0-9]+:[0-9]+: error")
+
 # The policy mint has the gate of the bind mint, and the same two contexts.
 fixy_neg_compile_test(neg_os_numa_policy_io_only_ctx
   "no matching function for call to .mint_numa_policy<fixy::NumaPolicy::interleave>\\("

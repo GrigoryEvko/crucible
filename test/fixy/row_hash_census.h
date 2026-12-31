@@ -2707,6 +2707,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::fs::RootedPath,
      "a path of a caller beneath one root of a set: a borrow of the set, the slot of the root and the part beneath "
      "it, which an open reads, and it is never a template argument of a kernel signature"},
+    {^^::fixy::numa::RefusedPlacement,
+     "the refusal of a placement or of a policy: the error and the region that the mint gives back, the error of the "
+     "result of a call and never a kernel signature argument"},
     {^^::fixy::numa::PageNodeCensus, kPayload},
     {^^::fixy::numa::NodeAllocationCounters, kPayload},
     {^^::fixy::numa::NumaQueryError, kPayload},

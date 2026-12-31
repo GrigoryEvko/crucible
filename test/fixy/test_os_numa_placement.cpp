@@ -85,6 +85,21 @@ template <typename T>
     return result.err().value_or(Errno{});
 }
 
+// Ends the region of a mint of a placement or of a policy, and gives the error of
+// the mint, or the zero Errno for a proof.
+template <typename Placed>
+[[nodiscard]] Errno end_placed(Placed placed) noexcept {
+    return std::move(placed).match(
+        [](auto placement) noexcept {
+            drop(std::move(placement).consume());
+            return Errno{};
+        },
+        [](auto refused) noexcept {
+            drop(std::move(refused.region));
+            return refused.error;
+        });
+}
+
 // True when the kernel refused a binding for a reason of the machine, not
 // of the call: no NUMA support, or a cpuset that does not admit the node.
 [[nodiscard]] bool is_machine_refusal(Errno error) noexcept {
@@ -137,12 +152,13 @@ template <typename Region>
     BgCtx ctx{eff::testing::bg()};
     auto placed = fixy::numa::mint_numa_placement(ctx, map_two_pages(ctx), kNodeZero);
     if (placed.is_err()) {
-        if (is_machine_refusal(error_of(placed))) {
-            std::fprintf(stderr, "[skipped] the kernel refused a binding to node 0 (errno %d)\n",
-                         foundation::os::error_number_of(placed));
+        Errno const error = end_placed(std::move(placed));
+        if (is_machine_refusal(error)) {
+            fixy::report(fixy::Sink::Err, "[skipped] the kernel refused a binding to node 0 (errno {})\n",
+                         foundation::os::error_number(error));
             return kSkip;
         }
-        std::fprintf(stderr, "a binding to node 0 failed (errno %d)\n", foundation::os::error_number_of(placed));
+        fixy::report(fixy::Sink::Err, "a binding to node 0 failed (errno {})\n", foundation::os::error_number(error));
         return 1;
     }
     auto placement = std::move(placed).expect("the binding succeeded");
@@ -173,7 +189,7 @@ template <typename Placement>
 [[nodiscard]] int the_proof_admits_only_its_node() {
     BgCtx ctx{eff::testing::bg()};
     auto placed = fixy::numa::mint_numa_placement(ctx, map_two_pages(ctx), kNodeZero);
-    if (placed.is_err()) return is_machine_refusal(error_of(placed)) ? kSkip : 1;
+    if (placed.is_err()) return is_machine_refusal(end_placed(std::move(placed))) ? kSkip : 1;
     auto placement = std::move(placed).expect("the binding succeeded");
 
     int status = 0;
@@ -214,22 +230,56 @@ template <typename Placement>
 [[nodiscard]] int the_mint_refuses_an_empty_region() {
     BgCtx ctx{eff::testing::bg()};
     auto empty = fixy::mint_linear<fixy::NumaBindableRegion<BoundRegion, fixy::mmap::prot::WriteCopy>>();
-    auto const placed = fixy::numa::mint_numa_placement(ctx, std::move(empty), kNodeZero);
-    if (error_of(placed) != Errno::einval) {
+    if (end_placed(fixy::numa::mint_numa_placement(ctx, std::move(empty), kNodeZero)) != Errno::einval) {
         std::fprintf(stderr, "the mint did not refuse a region with no mapping\n");
         return 1;
     }
     return 0;
 }
 
+// The byte that the caller wrote into its region before the mint.
+inline constexpr std::byte kCallerByte{0x3c};
+
+// Writes the byte of the caller into each byte of the region, and gives the region back.
+template <typename Region>
+[[nodiscard]] fixy::Linear<Region> write_as_caller(fixy::Linear<Region>&& given) noexcept {
+    Region region = std::move(given).consume();
+    fixy::fill(region.template view<std::byte>().expect("the region is whole pages"), kCallerByte);
+    return fixy::mint_linear<Region>(std::move(region));
+}
+
+// True when the refusal of a mint holds the region of the caller with each byte
+// that the caller wrote.  A new region would hold zeros.  A proof gives false.
+template <typename Placed>
+[[nodiscard]] bool gives_the_region_back(Placed placed) noexcept {
+    return std::move(placed).match(
+        [](auto placement) noexcept {
+            drop(std::move(placement).consume());
+            return false;
+        },
+        [](auto refused) noexcept {
+            auto const region = std::move(refused.region).consume();
+            fixy::View<std::byte const> const bytes =
+                region.template view<std::byte const>().expect("the region is whole pages");
+            return refused.error != Errno{}
+                && bytes.walk().all_of([](std::byte byte) noexcept { return byte == kCallerByte; });
+        });
+}
+
 // Node 253 is the last node that a NumaNodeId names, and no shipped machine
-// has it.  The kernel refuses it, and the mint gives back the kernel's error
-// and no proof.
-[[nodiscard]] int the_mint_refuses_a_node_the_machine_lacks() {
+// has it.  The kernel refuses it, and each mint gives back the error of the
+// kernel and the region of the caller with its bytes.
+[[nodiscard]] int the_mints_refuse_a_node_the_machine_lacks() {
     BgCtx ctx{eff::testing::bg()};
-    auto const placed = fixy::numa::mint_numa_placement(ctx, map_two_pages(ctx), fixy::NumaNodeId::constant<253>());
-    if (placed.is_ok()) {
-        std::fprintf(stderr, "the mint built a proof over node 253\n");
+    constexpr fixy::NumaNodeId lacking = fixy::NumaNodeId::constant<253>();
+    bool const is_placement_back =
+        gives_the_region_back(fixy::numa::mint_numa_placement(ctx, write_as_caller(map_two_pages(ctx)), lacking));
+    bool const is_policy_back = gives_the_region_back(fixy::numa::mint_numa_policy<fixy::NumaPolicy::preferred>(
+        ctx, write_as_caller(map_two_pages(ctx)), fixy::numa_node_set_of(lacking)));
+    if (!is_placement_back || !is_policy_back) {
+        fixy::report(fixy::Sink::Err,
+                     "a mint over node 253 lost the region of the caller (placement kept {}, policy kept {})\n",
+                     is_placement_back, is_policy_back);
         return 1;
     }
     return 0;
@@ -424,9 +474,10 @@ template <class Proof>
     fixy::NumaNodeSet const nodes = allowed_nodes(ctx);
     auto placed = fixy::numa::mint_numa_policy<fixy::NumaPolicy::interleave>(ctx, map_two_pages(ctx), nodes);
     if (placed.is_err()) {
-        if (is_machine_refusal(error_of(placed))) return kSkip;
+        Errno const error = end_placed(std::move(placed));
+        if (is_machine_refusal(error)) return kSkip;
         fixy::report(fixy::Sink::Err, "an interleave over the allowed nodes failed (errno {})\n",
-                     foundation::os::error_number_of(placed));
+                     foundation::os::error_number(error));
         return 1;
     }
     auto placement = std::move(placed).expect("the interleave succeeded");
@@ -478,9 +529,10 @@ template <class Proof>
     fixy::NumaNodeSet const one_node = fixy::numa_node_set_of(node);
     auto placed = fixy::numa::mint_numa_policy<fixy::NumaPolicy::preferred>(ctx, map_two_pages(ctx), one_node);
     if (placed.is_err()) {
-        if (is_machine_refusal(error_of(placed))) return kSkip;
+        Errno const error = end_placed(std::move(placed));
+        if (is_machine_refusal(error)) return kSkip;
         fixy::report(fixy::Sink::Err, "a preferred policy over node {} failed (errno {})\n", node.raw(),
-                     foundation::os::error_number_of(placed));
+                     foundation::os::error_number(error));
         return 1;
     }
     fixy::numa::RangeMemoryPolicy const asked{.kind = fixy::numa::RangePolicyKind::preferred, .nodes = one_node};
@@ -507,14 +559,14 @@ template <class Proof>
 // nodes before it calls the kernel.
 [[nodiscard]] int the_policy_mint_refuses_a_bad_mask() {
     BgCtx ctx{eff::testing::bg()};
-    auto const empty =
-        fixy::numa::mint_numa_policy<fixy::NumaPolicy::interleave>(ctx, map_two_pages(ctx), fixy::NumaNodeSet{});
+    Errno const empty = end_placed(
+        fixy::numa::mint_numa_policy<fixy::NumaPolicy::interleave>(ctx, map_two_pages(ctx), fixy::NumaNodeSet{}));
     fixy::NumaNodeSet two_nodes{};
     two_nodes.set(fixy::NumaNodeId::constant<0>());
     two_nodes.set(fixy::NumaNodeId::constant<1>());
-    auto const preferred =
-        fixy::numa::mint_numa_policy<fixy::NumaPolicy::preferred>(ctx, map_two_pages(ctx), two_nodes);
-    if (error_of(empty) != Errno::einval || error_of(preferred) != Errno::einval) {
+    Errno const preferred =
+        end_placed(fixy::numa::mint_numa_policy<fixy::NumaPolicy::preferred>(ctx, map_two_pages(ctx), two_nodes));
+    if (empty != Errno::einval || preferred != Errno::einval) {
         fixy::report(fixy::Sink::Err, "the policy mint did not refuse an empty mask or two preferred nodes\n");
         return 1;
     }
@@ -677,7 +729,7 @@ read_raw_range(BgCtx const& ctx, void const* first, std::size_t bytes) noexcept 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 int main() {
-    int const refusals = the_mint_refuses_an_empty_region() + the_mint_refuses_a_node_the_machine_lacks()
+    int const refusals = the_mint_refuses_an_empty_region() + the_mints_refuse_a_node_the_machine_lacks()
                        + the_policy_mint_refuses_a_bad_mask() + the_allowed_nodes_are_not_empty()
                        + the_thread_policy_door_refuses_a_bad_policy() + the_verdict_accepts_only_a_counted_fallback();
     if (refusals != 0) return 1;

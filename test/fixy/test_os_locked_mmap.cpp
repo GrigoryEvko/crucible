@@ -414,8 +414,9 @@ void an_end_gives_the_mapping_and_the_exclusive() {
             drop(std::move(placement).consume());
             return is_on_node;
         },
-        [](::foundation::os::Errno error) noexcept {
-            return error == ::foundation::os::Errno::enosys || error == ::foundation::os::Errno::eperm;
+        [](auto refused) noexcept {
+            drop(std::move(refused.region));
+            return refused.error == ::foundation::os::Errno::enosys || refused.error == ::foundation::os::Errno::eperm;
         });
     CRUCIBLE_TEST_ASSERT(kTest, is_placed);
 }

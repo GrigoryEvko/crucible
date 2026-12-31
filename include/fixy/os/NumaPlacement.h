@@ -12,7 +12,8 @@
 // page that the region already holds to the node, and it fails the call
 // if a page cannot move.  So success means that every page of the region
 // is on the node, and that each page the region allocates later comes
-// from the node.
+// from the node.  A refusal gives the region back with its error
+// (RefusedPlacement), so the caller keeps its pages.
 //
 // Only an anonymous private region binds.  The kernel ignores the policy
 // of a MAP_SHARED range, and a private file range takes its page-cache
@@ -127,18 +128,31 @@ concept CtxFitsNumaBind =
     ::foundation::effects::CtxOwnsAllOf<Ctx, ::foundation::effects::Effect::IO, ::foundation::effects::Effect::Block>
     && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::mbind, Ctx>;
 
+// The refusal of a placement or of a policy: the error, and the region that
+// the mint took.  The pages of the region stay mapped with their bytes, so the
+// caller goes on with them, or ends the region.  It is linear by its region, so
+// no path drops the pages in silence.  The kernel can refuse after it set the
+// policy and moved some of the pages, so the refusal makes no claim about the
+// node of a page.
+template <typename Tag, typename Prot, typename Brand>
+struct RefusedPlacement {
+    ::foundation::os::Errno error{};
+    ::fixy::Linear<::fixy::NumaBindableRegion<Tag, Prot, Brand>> region;
+};
+
 // Declared here and defined below the class, because the class names it
 // as its sole friend, and a friend must already have been declared.
 template <typename Tag, typename Prot, typename Brand, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsNumaBind<Ctx>
-[[nodiscard]] ::foundation::core::Result<::fixy::NumaPlacement<Tag, Prot, Brand>, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::Result<::fixy::NumaPlacement<Tag, Prot, Brand>, RefusedPlacement<Tag, Prot, Brand>>
 mint_numa_placement(Ctx const&, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, Prot, Brand>>&& region,
                     NumaNodeId node) noexcept;
 
 // Declared here and defined below its class, for the same reason.
 template <NumaPolicy Policy, typename Tag, typename Prot, typename Brand, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsNumaBind<Ctx>
-[[nodiscard]] ::foundation::core::Result<::fixy::NumaPolicyPlacement<Policy, Tag, Prot, Brand>, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::Result<::fixy::NumaPolicyPlacement<Policy, Tag, Prot, Brand>,
+                                         RefusedPlacement<Tag, Prot, Brand>>
 mint_numa_policy(Ctx const&, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, Prot, Brand>>&& region,
                  NumaNodeSet const& nodes) noexcept;
 
@@ -213,8 +227,9 @@ private:
         requires ::fixy::numa::CtxFitsNumaBind<FriendCtx>
     friend auto ::fixy::numa::mint_numa_placement(
         FriendCtx const&, ::fixy::Linear<::fixy::NumaBindableRegion<FriendTag, FriendProt, FriendBrand>>&&,
-        NumaNodeId) noexcept -> ::foundation::core::Result<::fixy::NumaPlacement<FriendTag, FriendProt, FriendBrand>,
-                                                           ::foundation::os::Errno>;
+        NumaNodeId) noexcept
+        -> ::foundation::core::Result<::fixy::NumaPlacement<FriendTag, FriendProt, FriendBrand>,
+                                      ::fixy::numa::RefusedPlacement<FriendTag, FriendProt, FriendBrand>>;
 
 public:
     NumaPlacement() = delete("a default-constructed NumaPlacement would claim a binding that nobody made.  Take one "
@@ -303,7 +318,7 @@ private:
         FriendCtx const&, ::fixy::Linear<::fixy::NumaBindableRegion<FriendTag, FriendProt, FriendBrand>>&&,
         NumaNodeSet const&) noexcept
         -> ::foundation::core::Result<::fixy::NumaPolicyPlacement<FriendPolicy, FriendTag, FriendProt, FriendBrand>,
-                                      ::foundation::os::Errno>;
+                                      ::fixy::numa::RefusedPlacement<FriendTag, FriendProt, FriendBrand>>;
 
 public:
     NumaPolicyPlacement() = delete("a default-constructed policy proof would claim a policy that nobody set.  Take "
@@ -348,24 +363,22 @@ namespace numa {
 
 template <typename Tag, typename Prot, typename Brand, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsNumaBind<Ctx>
-[[nodiscard]] ::foundation::core::Result<::fixy::NumaPlacement<Tag, Prot, Brand>, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::Result<::fixy::NumaPlacement<Tag, Prot, Brand>, RefusedPlacement<Tag, Prot, Brand>>
 mint_numa_placement(Ctx const& ctx, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, Prot, Brand>>&& region,
                     NumaNodeId node) noexcept {
-    // The region leaves the Linear first, so each exit below ends its
-    // life exactly one time: a refusal unmaps it, and success moves it
-    // into the proof.  A region with no mapping gives einval, and the mint
-    // makes no system call.
-    ::fixy::NumaBindableRegion<Tag, Prot, Brand> owned = std::move(region).consume();
-    if (!owned.is_mapped()) {
-        return ::foundation::core::err(::foundation::os::Errno::einval);
+    using Refused = RefusedPlacement<Tag, Prot, Brand>;
+    // A region with no mapping gives einval, and the mint makes no system
+    // call.  Each refusal gives the region back.
+    if (!region.peek().is_mapped()) {
+        return ::foundation::core::err(Refused{.error = ::foundation::os::Errno::einval, .region = std::move(region)});
     }
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const bound =
-        ::fixy::detail::mbind_sys(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::mbind>(ctx), owned.data(),
-                                  owned.size(), NumaPolicy::bind, numa_node_set_of(node));
+        ::fixy::detail::mbind_sys(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::mbind>(ctx),
+                                  region.peek().data(), region.peek().size(), NumaPolicy::bind, numa_node_set_of(node));
     for (::foundation::os::Errno const error : bound.err()) {
-        return ::foundation::core::err(error);
+        return ::foundation::core::err(Refused{.error = error, .region = std::move(region)});
     }
-    return ::fixy::NumaPlacement<Tag, Prot, Brand>{std::move(owned), node};
+    return ::fixy::NumaPlacement<Tag, Prot, Brand>{std::move(region).consume(), node};
 }
 
 // Sets the policy Policy over nodes for the region, and moves the pages that
@@ -373,24 +386,24 @@ mint_numa_placement(Ctx const& ctx, ::fixy::Linear<::fixy::NumaBindableRegion<Ta
 // policy over more than one node and a region with no mapping give einval,
 // and the mint makes no system call.  A node that the cpuset of the process
 // does not allow, or that the machine does not have, gives the error of the
-// kernel.
+// kernel.  Each refusal gives the region back.
 template <NumaPolicy Policy, typename Tag, typename Prot, typename Brand, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsNumaBind<Ctx>
-[[nodiscard]] ::foundation::core::Result<::fixy::NumaPolicyPlacement<Policy, Tag, Prot, Brand>, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::Result<::fixy::NumaPolicyPlacement<Policy, Tag, Prot, Brand>,
+                                         RefusedPlacement<Tag, Prot, Brand>>
 mint_numa_policy(Ctx const& ctx, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, Prot, Brand>>&& region,
                  NumaNodeSet const& nodes) noexcept {
-    // The region leaves the Linear first, as in mint_numa_placement.
-    ::fixy::NumaBindableRegion<Tag, Prot, Brand> owned = std::move(region).consume();
-    if (!owned.is_mapped()) {
-        return ::foundation::core::err(::foundation::os::Errno::einval);
+    using Refused = RefusedPlacement<Tag, Prot, Brand>;
+    if (!region.peek().is_mapped()) {
+        return ::foundation::core::err(Refused{.error = ::foundation::os::Errno::einval, .region = std::move(region)});
     }
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const set =
         ::fixy::detail::set_range_policy_<Policy>(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::mbind>(ctx),
-                                                  owned.data(), owned.size(), nodes);
+                                                  region.peek().data(), region.peek().size(), nodes);
     for (::foundation::os::Errno const error : set.err()) {
-        return ::foundation::core::err(error);
+        return ::foundation::core::err(Refused{.error = error, .region = std::move(region)});
     }
-    return ::fixy::NumaPolicyPlacement<Policy, Tag, Prot, Brand>{std::move(owned), nodes};
+    return ::fixy::NumaPolicyPlacement<Policy, Tag, Prot, Brand>{std::move(region).consume(), nodes};
 }
 
 // ── The census of the pages of a range ─────────────────────────────────
