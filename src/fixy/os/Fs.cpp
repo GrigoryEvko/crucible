@@ -353,7 +353,10 @@ core::Result<os::OpenNumber, os::Errno> make_root_beneath_(MadeRootKeys keys, os
             CRUCIBLE_TRY(readable, open_beneath_(open_key, parent.number(), ".", kMadeRootFlags, 0));
             ScopedNumber const synced{CloseNumber{}, readable};
             CRUCIBLE_TRY(number, os::OpenNumber::admit(synced.number()));
-            CRUCIBLE_TRY(_, sync_all_(keys.key<sc::SyscallId::fsync>(), number));
+            CRUCIBLE_TRY(_, sync_written_entries_(keys.subset<sc::SyscallId::fsync, sc::SyscallId::fstat>(), number));
+        } else {
+            CRUCIBLE_TRY(number, os::OpenNumber::admit(parent.number()));
+            if (has_failed_sync_(keys.key<sc::SyscallId::fstat>(), number)) return core::err(os::Errno::eio);
         }
         next = traversal::next_part_(next.rest);
         os::OpenHowFlags const flags = next.part.size() == 0 ? kMadeRootFlags : kMadePartFlags;
@@ -1030,60 +1033,94 @@ core::Result<GivenRights, os::Errno> set_file_rights_(FileRightsKeys keys, os::O
     return has_group ? GivenRights::each_right : GivenRights::without_group;
 }
 
-// One file of the poison set.  The writer stores the device and the inode,
+// One file or one directory whose sync failed.  The writer stores the device and the inode,
 // and then the mark, each with release order.  A reader that loads the mark
 // with acquire order then reads the two numbers of the writer.  The mark is a
 // word of 64 bits, so the slot holds no padding.
-struct PoisonedLog {
+struct FailedSync {
     core::Atomic<std::uint64_t> device{std::uint64_t{0}};
     core::Atomic<std::uint64_t> inode{std::uint64_t{0}};
     core::Atomic<std::uint64_t> is_marked{std::uint64_t{0}};
 };
 
-// The poison set of the durable logs of the process.  A file goes in after a
-// failed sync of a log, and it never leaves.  The set holds no pointer and
-// gives no order to a caller: a query only asks if one file is in it.
-struct PoisonSet {
-    // The count of the slots that a poison claimed, which can pass the count
+// A set of the files or of the directories of the process whose sync failed.  An identity
+// goes in after a failed sync, and it never leaves.  The set holds no pointer and
+// gives no order to a caller: a query only asks if one identity is in it.
+template <std::uint32_t Slots>
+struct FailedSyncSet {
+    // The count of the slots that a failed sync claimed, which can pass the count
     // of the slots.
     core::Atomic<std::uint32_t> claimed{std::uint32_t{0}};
-    // One when a poison found no free slot: each file is then poisoned.
+    // One when a failed sync found no free slot: the set then holds each identity.
     core::Atomic<std::uint32_t> is_full{std::uint32_t{0}};
-    PoisonedLog logs[kPoisonedLogs]{};
-};
+    FailedSync slots[Slots]{};
 
-// The poison set of the process.  A failed sync in one store poisons the file
-// for each store of the process, also across shared libraries.
-CRUCIBLE_PROCESS_WIDE inline constinit PoisonSet poisoned_logs{};
+    [[nodiscard]] bool is_empty() const noexcept { return claimed.load_acquire() == 0 && is_full.load_acquire() == 0; }
 
-void poison_log_(FileIdentity identity) noexcept {
-    if (is_log_poisoned_(identity)) return;
-    std::uint32_t const slot = poisoned_logs.claimed.fetch_add_acq_rel(1);
-    if (slot >= kPoisonedLogs) {
-        poisoned_logs.is_full.store_release(1);
-        return;
+    [[nodiscard]] bool holds(FileIdentity identity) const noexcept {
+        if (is_full.load_acquire() != 0) return true;
+        for (FailedSync const& slot : slots) {
+            if (slot.is_marked.load_acquire() != 0 && slot.device.load_acquire() == identity.device
+                && slot.inode.load_acquire() == identity.inode.raw()) {
+                return true;
+            }
+        }
+        return false;
     }
-    std::uint32_t index = 0;
-    for (PoisonedLog& log : poisoned_logs.logs) {
-        if (index == slot) {
-            log.device.store_release(identity.device);
-            log.inode.store_release(identity.inode.raw());
-            log.is_marked.store_release(1);
+
+    void take(FileIdentity identity) noexcept {
+        if (holds(identity)) return;
+        std::uint32_t const place = claimed.fetch_add_acq_rel(1);
+        if (place >= Slots) {
+            is_full.store_release(1);
             return;
         }
-        ++index;
-    }
-}
-
-bool is_log_poisoned_(FileIdentity identity) noexcept {
-    if (poisoned_logs.is_full.load_acquire() != 0) return true;
-    for (PoisonedLog const& log : poisoned_logs.logs) {
-        if (log.is_marked.load_acquire() != 0 && log.device.load_acquire() == identity.device
-            && log.inode.load_acquire() == identity.inode.raw()) {
-            return true;
+        std::uint32_t index = 0;
+        for (FailedSync& slot : slots) {
+            if (index == place) {
+                slot.device.store_release(identity.device);
+                slot.inode.store_release(identity.inode.raw());
+                slot.is_marked.store_release(1);
+                return;
+            }
+            ++index;
         }
     }
-    return false;
+};
+
+// The poison set of the durable logs of the process.  A failed sync in one store poisons
+// the file for each store of the process, also across shared libraries.
+CRUCIBLE_PROCESS_WIDE inline constinit FailedSyncSet<kPoisonedLogs> poisoned_logs{};
+
+// The directories of the process whose sync failed (the failed sync of a directory).
+CRUCIBLE_PROCESS_WIDE inline constinit FailedSyncSet<kFailedDirectories> failed_directories{};
+
+void poison_log_(FileIdentity identity) noexcept { poisoned_logs.take(identity); }
+
+bool is_log_poisoned_(FileIdentity identity) noexcept { return poisoned_logs.holds(identity); }
+
+UnitResult sync_written_entries_(DirectorySyncKeys keys, os::OpenNumber directory) noexcept {
+    UnitResult const synced = sync_all_(keys.key<sc::SyscallId::fsync>(), directory);
+    if (synced.is_err()) remember_failed_sync_(keys.key<sc::SyscallId::fstat>(), directory);
+    return synced;
+}
+
+UnitResult sync_found_entries_(DirectorySyncKeys keys, os::OpenNumber directory) noexcept {
+    if (has_failed_sync_(keys.key<sc::SyscallId::fstat>(), directory)) return core::err(os::Errno::eio);
+    return sync_written_entries_(keys, directory);
+}
+
+void remember_failed_sync_(StatusReadKey key, os::OpenNumber directory) noexcept {
+    file_identity_(key, directory)
+        .match([](FileIdentity identity) noexcept { failed_directories.take(identity); },
+               [](os::Errno) noexcept { failed_directories.is_full.store_release(1); });
+}
+
+bool has_failed_sync_(StatusReadKey key, os::OpenNumber directory) noexcept {
+    if (failed_directories.is_empty()) return false;
+    return file_identity_(key, directory)
+        .match([](FileIdentity identity) noexcept { return failed_directories.holds(identity); },
+               [](os::Errno) noexcept { return true; });
 }
 
 UnitResult write_full_test_(WriteKey key, os::OpenNumber number, void const* first, std::size_t count,

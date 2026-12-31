@@ -180,28 +180,6 @@ past_damage_of_(::fixy::Result<::fixy::fs::FramesPastDamage, ::fixy::fs::Durable
                       [](::fixy::fs::DurableFault const&) noexcept { return ::fixy::fs::FramesPastDamage{}; });
 }
 
-// Makes the directory name under dir when it is missing, and syncs dir.  A new
-// directory is a new entry of dir, and the sync of dir makes that entry
-// durable.  The sync runs also when the directory is there, because the
-// process that made it can have ended before its own sync.  False for a sync
-// that fails.  An entry at name that is no directory shows only in its open.
-template <class Ctx>
-[[nodiscard]] bool make_durable_directory_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir,
-                                              ::fixy::CText name) noexcept {
-    static_cast<void>(::fixy::fs::make_directory_at(ctx, dir.ref(), name).is_ok());
-    return ::fixy::fs::sync<::fixy::fs::sync_op::FsyncParentDir>(ctx, dir.ref()).is_ok();
-}
-
-// Makes the directory name under dir durable (make_durable_directory_at_), and
-// opens it.  An empty handle stands for a directory that does not open, or for
-// a sync that fails.  The store owns each directory that it opens here.
-template <class Ctx>
-[[nodiscard]] ::fixy::fs::DirectoryHandle
-open_durable_directory_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText name) noexcept {
-    if (!make_durable_directory_at_(ctx, dir, name)) return ::fixy::fs::DirectoryHandle{};
-    return open_level_(ctx, dir, name);
-}
-
 // The reason of the error of a make or an open of a part of the root.
 [[nodiscard]] Cipher::OpenError open_error_of_(::foundation::os::Errno error) noexcept {
     using ::foundation::os::Errno;
@@ -476,6 +454,48 @@ Cipher::put_file_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy
     return placed;
 }
 
+::fixy::Option<EntryOnDisk> Cipher::proof_of_(::fixy::fs::ReplaceOutcome placed) noexcept {
+    if (placed == ::fixy::fs::ReplaceOutcome::kept_entry) return ::fixy::none;
+    return ::fixy::some(EntryOnDisk{});
+}
+
+template <class Commit, class Ctx, class Content>
+::fixy::Result<::fixy::Option<EntryOnDisk>, ::fixy::fs::DurableFault>
+Cipher::put_entry_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText name,
+                   Content content) noexcept {
+    return put_file_<Commit>(ctx, dir, name, content).map([](::fixy::fs::DurableCommitted<Commit> placed) noexcept {
+        if constexpr (std::is_same_v<Commit, ::fixy::fs::atomicity::Rename>) {
+            static_cast<void>(placed);
+            return proof_of_(::fixy::fs::ReplaceOutcome::written);
+        } else {
+            return proof_of_(placed);
+        }
+    });
+}
+
+// An entry at name that is no directory shows only in the open.  The store owns each
+// directory that it opens here.
+template <class Ctx>
+::fixy::Result<Cipher::DurableDirectory, StoreError>
+Cipher::open_durable_directory_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText name) noexcept {
+    if (!dir.is_open()) return ::fixy::err(StoreError::directory_failed);
+    static_cast<void>(::fixy::fs::make_directory_at(ctx, dir.ref(), name).is_ok());
+    CRUCIBLE_TRY(entry, sync_entries_(ctx, dir));
+    ::fixy::fs::DirectoryHandle opened = open_level_(ctx, dir, name);
+    if (!opened.is_open()) return ::fixy::err(StoreError::directory_failed);
+    return DurableDirectory{.handle = std::move(opened), .entry = entry};
+}
+
+::fixy::Result<::fixy::Unit, StoreError> Cipher::make_objects_directory_(FileCtx const& file_ctx) noexcept {
+    if (objects_entry_.is_some()) return ::fixy::Unit{};
+    CRUCIBLE_TRY(entry, with_file_ctx_(file_ctx, [this](auto const& ctx) {
+                     static_cast<void>(::fixy::fs::make_directory_at(ctx, root_directory_.ref(), "objects").is_ok());
+                     return sync_entries_(ctx, root_directory_);
+                 }));
+    objects_entry_ = ::fixy::some(entry);
+    return ::fixy::Unit{};
+}
+
 ::fixy::Result<::fixy::HeapArray<std::byte>, StoreError>
 detail_store::loadable_image_(::foundation::effects::Alloc allocation, RegionNode const& region) noexcept {
     const ::fixy::ByteCount image_size = region_image_size(region);
@@ -509,7 +529,7 @@ StoreResult Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     if (!hash) return ::fixy::err(StoreError::no_payload);
     // A child after a fork owns no store, so it writes nothing.
     if (!root_lock_.is_of_this_process()) return ::fixy::err(StoreError::forked_child);
-    const StoredObject stored{hash, open_id_};
+    CRUCIBLE_TRY(_, make_objects_directory_(file_ctx));
 
     // The object is objects/<shard>/<leaf>.  The shard directory holds the
     // objects of one first byte of the hash, and it holds the rename of the
@@ -517,10 +537,13 @@ StoreResult Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     // shard when it is missing and syncs objects, which holds the shard.
     const ShardName shard = object_shard_(hash.raw());
     const LeafName leaf = object_leaf_(hash.raw());
-    const ::fixy::fs::DirectoryHandle shard_dir = with_file_ctx_(file_ctx, [&](auto ctx) {
-        return open_durable_directory_at_(ctx, open_level_(ctx, root_directory_, "objects"), shard.c_text());
-    });
-    if (!shard_dir.is_open()) return ::fixy::err(StoreError::directory_failed);
+    CRUCIBLE_TRY(shard_directory, with_file_ctx_(file_ctx, [&](auto const& ctx) {
+                     return open_durable_directory_(ctx, open_level_(ctx, root_directory_, "objects"), shard.c_text());
+                 }));
+    const ::fixy::fs::DirectoryHandle& shard_dir = shard_directory.handle;
+    const auto stored_with = [this, hash, &shard_directory](EntryOnDisk const& object) noexcept {
+        return StoredObject{hash, open_id_, shard_directory.entry, object};
+    };
 
     // An object of the hash that is there counts as durable only when it is
     // a sound image of the hash: a crash or a second writer can leave a cut
@@ -529,15 +552,20 @@ StoreResult Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     // A sync of the bytes here would prove nothing: after a failed writeback
     // of another process, Linux marks the pages clean, and the sync gives
     // zero.  The entry can still be only in memory: its writer can have ended
-    // before the sync of the shard.  So the skip path syncs the shard.
-    const auto is_sound_and_flushed = [&](auto ctx) {
-        return is_sound_object_(ctx, allocation_, shard_dir, leaf.c_text(), hash)
-            && ::fixy::fs::sync<::fixy::fs::sync_op::FsyncParentDir>(ctx, shard_dir.ref()).is_ok();
+    // before the sync of the shard.  So the skip path syncs the shard.  After a
+    // failed sync of the shard in this process, no sync proves the entry, so the
+    // store writes the object there again.
+    const auto prove_present = [&](auto const& ctx) -> ::fixy::Option<EntryOnDisk> {
+        if (!is_sound_object_(ctx, allocation_, shard_dir, leaf.c_text(), hash)) return ::fixy::none;
+        return sync_entries_(ctx, shard_dir).ok();
     };
     const bool is_present = with_file_ctx_(file_ctx, [&](auto const& ctx) {
         return ::fixy::fs::has_entry_at(ctx, shard_dir.ref(), leaf.c_text()).value_or(false);
     });
-    if (is_present && with_file_ctx_(file_ctx, is_sound_and_flushed)) return stored;
+    if (is_present) {
+        for (EntryOnDisk const& object : with_file_ctx_(file_ctx, prove_present))
+            return stored_with(object);
+    }
 
     // The store that wrote an object checked it, so the checks and the image stand on the
     // path of a write alone.
@@ -552,27 +580,28 @@ StoreResult Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     // writer made in the meantime: a sound one counts as durable, and a
     // damaged one takes the image of this writer.  A damaged object that was
     // there before takes it at once.
-    using Placed = ::fixy::Result<::fixy::fs::ReplaceOutcome, StoreError>;
+    using Placed = ::fixy::Result<::fixy::Option<EntryOnDisk>, StoreError>;
     const auto replace_object = [&]() -> Placed {
         return with_file_ctx_(file_ctx, [&](auto const& ctx) -> Placed {
-            return put_file_<::fixy::fs::atomicity::Rename>(ctx, shard_dir, leaf.c_text(), written)
-                .map([](::fixy::Unit) noexcept { return ::fixy::fs::ReplaceOutcome::written; })
+            return put_entry_<::fixy::fs::atomicity::Rename>(ctx, shard_dir, leaf.c_text(), written)
                 .map_err([](::fixy::fs::DurableFault) noexcept { return StoreError::write_failed; });
         });
     };
     const auto place_object = [&]() -> Placed {
         return with_file_ctx_(file_ctx, [&](auto const& ctx) -> Placed {
-            return put_file_<EntryCommit>(ctx, shard_dir, leaf.c_text(), written).map_err(store_error_of_);
+            return put_entry_<EntryCommit>(ctx, shard_dir, leaf.c_text(), written).map_err(store_error_of_);
         });
     };
     CRUCIBLE_TRY(placed, is_present ? replace_object() : place_object());
-    if (placed == ::fixy::fs::ReplaceOutcome::kept_entry) {
-        if (with_file_ctx_(file_ctx, is_sound_and_flushed)) return stored;
-        CRUCIBLE_TRY(_, replace_object());
+    if (placed.is_none()) {
+        for (EntryOnDisk const& object : with_file_ctx_(file_ctx, prove_present))
+            return stored_with(object);
+        CRUCIBLE_TRY(replaced, replace_object());
+        placed = replaced;
     }
 
     remember_cached_bytes(hash, written);
-    return stored;
+    return stored_with(std::move(placed).expect("a replace of an object gives its entry"));
 }
 
 ::fixy::cipher_tier::Hot<StoreResult> Cipher::publish_hot(OpenView const&,
@@ -804,28 +833,39 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
     // index names it.  The write keeps a batch file that another writer made
     // in the meantime, and that file must hold the same bytes too.  A batch
     // file of the hash that does not read gives the LoadError of its read.
+    // The entry of a batch file that is there can still be only in memory, so
+    // the sync of the session directory proves it.  With no proof, the same
+    // bytes go there again as a new file.
     using Indexed = ::fixy::Result<::fixy::Unit, PersistError>;
-    Indexed indexed = with_file_ctx_(file_ctx, [&](auto ctx) -> Indexed {
-        const ::fixy::fs::DirectoryHandle session_dir = open_durable_directory_at_(
-            ctx, open_durable_directory_at_(ctx, root_directory_, "session_events"), session_name.c_text());
-        if (!session_dir.is_open()) return ::fixy::err(PersistRefusal::session_directory_failed);
-        const auto check_stored_batch = [&]() -> Indexed {
+    Indexed indexed = with_file_ctx_(file_ctx, [&](auto const& ctx) -> Indexed {
+        const auto refuse_directory = [](StoreError) noexcept { return PersistRefusal::session_directory_failed; };
+        CRUCIBLE_TRY(events_directory,
+                     open_durable_directory_(ctx, root_directory_, "session_events").map_err(refuse_directory));
+        CRUCIBLE_TRY(
+            session_directory,
+            open_durable_directory_(ctx, events_directory.handle, session_name.c_text()).map_err(refuse_directory));
+        const ::fixy::fs::DirectoryHandle& session_dir = session_directory.handle;
+        const ::fixy::View<std::byte const> image = encoded.view();
+        const auto prove_stored_batch = [&]() -> Indexed {
             CRUCIBLE_TRY(stored, read_batch_at_(ctx, allocation, session_dir, batch.c_text(), encoded.size()));
-            if (!::fixy::equal(stored.view(), encoded.view())) return ::fixy::err(PersistRefusal::stored_batch_differs);
+            if (!::fixy::equal(stored.view(), image)) return ::fixy::err(PersistRefusal::stored_batch_differs);
+            if (sync_entries_(ctx, session_dir).is_ok()) return ::fixy::Unit{};
+            CRUCIBLE_TRY(
+                _, put_entry_<::fixy::fs::atomicity::Rename>(ctx, session_dir, batch.c_text(), image)
+                       .map_err([](::fixy::fs::DurableFault) noexcept { return PersistRefusal::batch_write_failed; }));
             return ::fixy::Unit{};
         };
         const bool is_batch_present = ::fixy::fs::has_entry_at(ctx, session_dir.ref(), batch.c_text()).value_or(false);
         if (is_batch_present) {
-            CRUCIBLE_TRY(_, check_stored_batch());
+            CRUCIBLE_TRY(_, prove_stored_batch());
         } else {
-            CRUCIBLE_TRY(placed, put_file_<EntryCommit>(ctx, session_dir, batch.c_text(),
-                                                        ::fixy::View<std::byte const>{encoded.view()})
+            CRUCIBLE_TRY(placed, put_entry_<EntryCommit>(ctx, session_dir, batch.c_text(), image)
                                      .map_err([](::fixy::fs::DurableFault fault) noexcept {
                                          return has_no_keep_(fault) ? PersistRefusal::no_keep_commit
                                                                     : PersistRefusal::batch_write_failed;
                                      }));
-            if (placed == ::fixy::fs::ReplaceOutcome::kept_entry) {
-                CRUCIBLE_TRY(_, check_stored_batch());
+            if (placed.is_none()) {
+                CRUCIBLE_TRY(_, prove_stored_batch());
             }
         }
         return append_entry_at_(ctx, session_dir, EntryName{"index"}, index_line, ::fixy::ByteCount{MAX_INDEX_BYTES})
@@ -1285,7 +1325,7 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     if (object.open_ != open_id_) {
         return ::fixy::err(CommitError::object_of_another_store);
     }
-    const ::fixy::FixedArray<StoredCommit, 1> commits{StoredCommit{.hash = object.hash(), .step_id = step_id}};
+    const ::fixy::FixedArray<StoredCommit, 1> commits{StoredCommit{.object = object, .step_id = step_id}};
     const AppendedCommits appended = append_commits_(file_ctx, commits.view());
     for (const CommitError reason : appended.stop)
         return ::fixy::err(reason);
@@ -1346,13 +1386,13 @@ Cipher::AppendedCommits Cipher::append_commits_(FileCtx const& file_ctx, ::fixy:
         const ::fixy::session::CipherEventOrder order{commits_.get()};
         if (entries.size() != 0) lines.append('\n').expect("the text has room for a line of each commit");
         const ::fixy::FixedText<kLineBytes - 1> line = ::fixy::join_text<kLineBytes - 1>(
-            ::fixy::DecimalText{step}, ::fixy::TextLiteral{","}, hex_digits_(commit.hash.raw()),
+            ::fixy::DecimalText{step}, ::fixy::TextLiteral{","}, hex_digits_(commit.object.hash().raw()),
             ::fixy::TextLiteral{","}, ::fixy::DecimalText{order.raw()});
         lines.append(line.view()).expect("the text has room for a line of each commit");
         static_cast<void>(
             entries
                 .append(SessionEvent::cipher_event(::fixy::session::SessionOp::StoreCommitted, commit.step_id,
-                                                   ::fixy::session::StateHash{commit.hash.raw()}, order))
+                                                   ::fixy::session::StateHash{commit.object.hash().raw()}, order))
                 .expect("the list has room for each commit"));
     }
     if (entries.size() == 0) return AppendedCommits{.count = 0, .stop = stop};
@@ -1518,7 +1558,8 @@ Cipher::AppendedCommits Cipher::append_commits_(FileCtx const& file_ctx, ::fixy:
         case PersistRefusal::entry_encode_failed:
             return ::fixy::TextView{"the federation entry of the batch does not encode"};
         case PersistRefusal::session_directory_failed:
-            return ::fixy::TextView{"the directory of the session does not open, or its sync fails"};
+            return ::fixy::TextView{"the directory of the session does not open, or its sync fails, or an earlier "
+                                    "sync of it failed in this process"};
         case PersistRefusal::stored_batch_differs:
             return ::fixy::TextView{"the store holds a batch file of the hash with different bytes"};
         case PersistRefusal::batch_write_failed:
@@ -1673,9 +1714,9 @@ Cipher::open_proc_root_(FileCtx const& file_ctx, ::foundation::os::RootSetRef co
     // The open makes objects when it is missing and syncs the root, which
     // holds it.  It does not open objects, because each store of an object
     // opens it.  So a failure here, and an entry at objects that is no
-    // directory, show in the first store.
-    static_cast<void>(with_file_ctx_(
-        file_ctx, [&](auto ctx) { return make_durable_directory_at_(ctx, root_directory_, "objects"); }));
+    // directory, show in the first store, which does not pass before the root
+    // gave the proof of the entry.
+    static_cast<void>(make_objects_directory_(file_ctx).is_ok());
 
     CRUCIBLE_TRY(_, load_log(file_ctx, allocation));
     CRUCIBLE_TRY(_, find_set_aside_commits_(file_ctx, allocation));

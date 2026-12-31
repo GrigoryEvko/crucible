@@ -28,6 +28,10 @@ enum class StoreError : std::uint8_t {
     unloadable_size,
     // The directory of the object does not open, or its sync fails.
     directory_failed,
+    // An earlier sync of the directory that holds the directories of the objects, or of the
+    // root, failed in this process.  An entry of it can be only in memory, and no later sync
+    // tells it.  So the store writes no object there, and no later try passes.
+    directory_poisoned,
     // The write, the flush or the commit of the object fails.
     write_failed,
     // The file system of the store has neither RENAME_NOREPLACE nor hard links, so it has
@@ -51,6 +55,10 @@ enum class StoreError : std::uint8_t {
             return ::fixy::TextView{"the region is larger than a load takes"};
         case StoreError::directory_failed:
             return ::fixy::TextView{"the directory of the object does not open or does not sync"};
+        case StoreError::directory_poisoned:
+            return ::fixy::TextView{"an earlier sync of a directory of the store failed in this process, so its "
+                                    "entries are not sure to be on the disk: start the host again, or give the store "
+                                    "a new root"};
         case StoreError::write_failed:
             return ::fixy::TextView{"the object does not reach the disk"};
         case StoreError::no_keep_commit:

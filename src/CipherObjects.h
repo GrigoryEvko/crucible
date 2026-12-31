@@ -53,10 +53,6 @@ using EntryCommit = ::fixy::fs::atomicity::RenameAt2NoReplace;
     return has_no_keep_(fault) ? StoreError::no_keep_commit : StoreError::write_failed;
 }
 
-// The most regions of one group of a commit of many regions.  Each of them has an entry in
-// the ring of the group, and a line in the record of the group in the log.
-inline constexpr std::size_t kGroupRegions = 64;
-
 // The image of the object of region, or the reason that no load would take it.  A commit
 // of a StoredObject must give a head that loads.  So the store writes no region that no load
 // takes: an image past the bound of a load, more ops than a load takes, or a hash that is
@@ -86,6 +82,16 @@ template <class Ctx>
 }
 
 }  // namespace detail_store
+
+template <class Ctx>
+::fixy::Result<EntryOnDisk, StoreError> Cipher::sync_entries_(Ctx const& ctx,
+                                                              ::fixy::fs::DirectoryHandle const& dir) noexcept {
+    if (!dir.is_open()) return ::fixy::err(StoreError::directory_failed);
+    if (::fixy::fs::has_failed_sync(ctx, dir.ref())) return ::fixy::err(StoreError::directory_poisoned);
+    return ::fixy::fs::sync<::fixy::fs::sync_op::FsyncParentDir>(ctx, dir.ref())
+        .map([](::fixy::Unit) noexcept { return EntryOnDisk{}; })
+        .map_err([](::foundation::os::Errno) noexcept { return StoreError::directory_failed; });
+}
 
 template <class Ctx>
 void Cipher::remove_left_names_once_(Ctx const& ctx, bool has_exclusive_name) noexcept {

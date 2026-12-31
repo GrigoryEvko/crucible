@@ -318,10 +318,14 @@ using MakeDirectoryKeys =
     ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::mkdirat>;
 // The keys of the make of a root of a set from / (the root set): the open of
 // each part beneath its parent, the make of a missing part, and the sync of
-// the parent of a part that the make made.
+// the parent of a part that the make made, with its identity (DirectorySyncKeys).
 using MadeRootKeys =
     ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::mkdirat,
-                        ::fixy::atom::syscall::SyscallId::fsync>;
+                        ::fixy::atom::syscall::SyscallId::fsync, ::fixy::atom::syscall::SyscallId::fstat>;
+// The keys of the sync of a directory: the sync, and the read of the identity that a
+// failed sync leaves in the set of the process (the failed sync of a directory).
+using DirectorySyncKeys =
+    ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::fsync, ::fixy::atom::syscall::SyscallId::fstat>;
 using RenameKeys =
     ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::renameat>;
 using RenameFlagKeys =
@@ -613,7 +617,8 @@ make_directory_beneath_(MakeDirectoryKeys keys, int directory, ::foundation::cor
 // part that appears as a link after the open of top: a part in the middle
 // opens with O_PATH, and needs only the search right, and the root opens for a
 // read.  A missing part is made with the permission bits mode, and its parent
-// is synced, so the new entry is on the disk.  An empty root gives top.  The
+// is synced, so the new entry is on the disk.  A part that is there under a
+// parent whose sync failed gives eio.  An empty root gives top.  The
 // first error ends the make, and the parts that it made stay.  Complexity: one
 // open for each part, and one make, one open and one sync more for each part
 // that the make makes.
@@ -853,6 +858,30 @@ void poison_log_(FileIdentity identity) noexcept;
 // The count of the files that the poison set holds before it poisons each
 // file.
 inline constexpr std::uint32_t kPoisonedLogs = 64;
+
+// The count of the directories that the set of the failed syncs holds before each
+// directory counts as one of them (the failed sync of a directory).  A store of regions
+// has 256 directories of objects and some more.
+inline constexpr std::uint32_t kFailedDirectories = 512;
+
+// Syncs directory for a caller that wrote its entries after each earlier failed sync,
+// and keeps the identity of directory in the set of the process when the sync fails
+// (the failed sync of a directory).
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+sync_written_entries_(DirectorySyncKeys keys, ::foundation::os::OpenNumber directory) noexcept;
+
+// Syncs directory for a caller that found an entry there.  A directory of the set gives
+// eio with no sync, because an earlier failed sync can have lost the entry.
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+sync_found_entries_(DirectorySyncKeys keys, ::foundation::os::OpenNumber directory) noexcept;
+
+// Puts directory in the set of the directories whose sync failed.  A directory that
+// gives no identity puts each directory in it, so the set fails closed.
+void remember_failed_sync_(StatusReadKey key, ::foundation::os::OpenNumber directory) noexcept;
+
+// True when directory is in the set.  With an empty set the call reads one word and makes
+// no system call.  Complexity: linear in the count of the directories of the set.
+[[nodiscard]] bool has_failed_sync_(StatusReadKey key, ::foundation::os::OpenNumber directory) noexcept;
 
 // Full transfers
 //   The loops of read_full_ and write_full_.  The step moves at most remaining
@@ -1211,6 +1240,7 @@ concept CtxFitsDescriptorSync = CtxFitsSync<Ctx, SyncOp> && !std::is_same_v<Sync
 
 template <typename Ctx, typename SyncOp, ::fixy::os::RightSet Held>
 concept CtxFitsDirectorySync = CtxFitsSync<Ctx, SyncOp> && std::is_same_v<SyncOp, sync_op::FsyncParentDir>
+                            && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat>
                             && ::fixy::os::HoldsRights<Held, ::fixy::os::RightSet::sync>;
 
 // atomicity::None is refused.  It renames nothing, so a success from it
@@ -2047,9 +2077,10 @@ template <eff::IsCtx Ctx>
     requires CtxFitsRootSetMint<Ctx>
 [[nodiscard]] ::foundation::os::RootSet mint_root_set(Ctx const& ctx, RootPlan const& plan) noexcept {
     namespace sc = ::fixy::atom::syscall;
-    return RootDoor::make_(
-        plan, ::fixy::mint_grant_keys<sc::SyscallId::openat2, sc::SyscallId::mkdirat, sc::SyscallId::fsync>(ctx),
-        RootDoor::temporary_of_(plan, ::foundation::core::TextView{"/tmp"}));
+    return RootDoor::make_(plan,
+                           ::fixy::mint_grant_keys<sc::SyscallId::openat2, sc::SyscallId::mkdirat, sc::SyscallId::fsync,
+                                                   sc::SyscallId::fstat>(ctx),
+                           RootDoor::temporary_of_(plan, ::foundation::core::TextView{"/tmp"}));
 }
 
 template <eff::IsCtx Ctx>
@@ -2060,9 +2091,10 @@ template <eff::IsCtx Ctx>
     ::foundation::core::TextView const fallback =
         reserved.match([](::fixy::os::DirectoryPath const& path) noexcept { return path.c_text().view(); },
                        [] noexcept { return ::foundation::core::TextView{"/tmp"}; });
-    return RootDoor::make_(
-        plan, ::fixy::mint_grant_keys<sc::SyscallId::openat2, sc::SyscallId::mkdirat, sc::SyscallId::fsync>(ctx),
-        RootDoor::temporary_of_(plan, fallback));
+    return RootDoor::make_(plan,
+                           ::fixy::mint_grant_keys<sc::SyscallId::openat2, sc::SyscallId::mkdirat, sc::SyscallId::fsync,
+                                                   sc::SyscallId::fstat>(ctx),
+                           RootDoor::temporary_of_(plan, fallback));
 }
 
 template <::fixy::os::RightSet Fewer, ::fixy::os::RightSet Held, eff::IsCtx Ctx>
@@ -2146,16 +2178,51 @@ sync_file_(Ctx const& ctx, FileRef<Rights> file) noexcept {
 
 }  // namespace detail
 
-// FsyncParentDir: the fsync of a directory, which flushes its entries.  It
+// Failed sync of a directory
+//   Linux tells the error of a failed writeback one time, and then the entries of the
+//   directory look healthy in memory.  So a later sync of the directory passes, also on
+//   a new descriptor, while an entry that the failed one lost is not on the disk.  A
+//   caller that finds the entry and syncs again would take it as durable.
+//
+//   So the process keeps the identity of each directory whose sync failed, its device and
+//   its inode, in a set, as it does for a durable log.  sync<FsyncParentDir> then gives
+//   eio for that directory each time, in each store and each thread of the process, and
+//   has_failed_sync tells a caller why.  The key is the directory and not its path.
+//
+//   A durable file makes its own entry before the sync of its commit.  That sync puts the
+//   new entry on the disk, also after an earlier failed one, so commit_at and sync_entry
+//   pass there.  A caller that cannot take an entry as durable writes it again: a new
+//   file, a new name and a new sync.
+//
+//   A directory stays in the set after its delete, and a full set counts each directory
+//   as one of them, so the set fails closed.  It ends with its process.  A failed sync of
+//   a process that ended is a limit of Linux, as for a durable log.
+
+// FsyncParentDir: the fsync of a directory, which flushes its entries.  After it, each
+// entry that the directory has is on the disk.  It
 // takes the borrow of a directory by its own kind, so a file cannot be
 // handed in where an entry flush was meant.  The door gives EBADF for the
-// borrow of an empty handle.
+// borrow of an empty handle, and EIO for a directory whose earlier sync failed in this
+// process (the failed sync of a directory).
 template <typename SyncOp, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDirectorySync<Ctx, SyncOp, Rights>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 sync(Ctx const& ctx, DirectoryRef<Rights> dir) noexcept {
+    namespace sc = ::fixy::atom::syscall;
     CRUCIBLE_TRY(directory, ::fixy::os::detail::HandleDoor::number_of(dir));
-    return detail::sync_all_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fsync>(ctx), directory);
+    return detail::sync_found_entries_(::fixy::mint_grant_keys<sc::SyscallId::fsync, sc::SyscallId::fstat>(ctx),
+                                       directory);
+}
+
+// True when a sync of dir failed in this process (the failed sync of a directory), and
+// for the borrow of an empty handle.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat>
+[[nodiscard]] inline bool has_failed_sync(Ctx const& ctx, DirectoryRef<Rights> dir) noexcept {
+    StatusReadKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx);
+    return ::fixy::os::detail::HandleDoor::number_of(dir).match(
+        [key](::foundation::os::OpenNumber directory) noexcept { return detail::has_failed_sync_(key, directory); },
+        [](::foundation::os::Errno) noexcept { return true; });
 }
 
 // Calls under a directory
@@ -4183,19 +4250,29 @@ public:
     template <ReplaceCommit Commit, class Ctx>
     [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, DurableFault>
     sync_entry_(Ctx const& ctx, DurableFile<durable_state::Named, Commit>&& file) noexcept {
-        namespace core = ::foundation::core;
-        using ::foundation::os::Errno;
         DurableFile<durable_state::Named, Commit> held{std::move(file)};
-        core::Result<core::Unit, Errno> synced{core::Unit{}};
-        if constexpr (CtxHasTestSource<Ctx>) synced = take_sync_fault_(SyncCall::entry);
-        if (synced.is_ok()) {
-            SyncAllKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fsync>(ctx);
-            synced = ::fixy::os::detail::HandleDoor::number_of(held.directory_.ref())
-                         .and_then([key](::foundation::os::OpenNumber directory) noexcept {
-                             return sync_all_(key, directory);
-                         });
-        }
-        return end_entry_(std::move(held), failure_of_(synced));
+        ::foundation::os::Errno const error = sync_directory_of_(ctx, held, RequestEnd{});
+        return end_entry_(std::move(held), error);
+    }
+
+    // The identity of the directory of file.  The files of a batch in one directory share
+    // one sync.
+    template <BatchOfDurableFiles Batch, ReplaceCommit Commit, class Ctx>
+    [[nodiscard]] static ::foundation::core::Result<FileIdentity, ::foundation::os::Errno>
+    identity_of_directory_(::foundation::algebra::grade_key<Batch> const& /*key*/, Ctx const& ctx,
+                           DurableFile<durable_state::Named, Commit> const& file) noexcept {
+        StatusReadKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx);
+        CRUCIBLE_TRY(directory, ::fixy::os::detail::HandleDoor::number_of(file.directory_.ref()));
+        return file_identity_(key, directory);
+    }
+
+    // The errno of the one sync of the directory of file for a batch, or the errno zero for
+    // a sync that passed.  end is the end of its request.
+    template <BatchOfDurableFiles Batch, ReplaceCommit Commit, class Ctx>
+    [[nodiscard]] static ::foundation::os::Errno
+    settle_directory_(::foundation::algebra::grade_key<Batch> const& /*key*/, Ctx const& ctx,
+                      DurableFile<durable_state::Named, Commit> const& file, RequestEnd const& end) noexcept {
+        return sync_directory_of_(ctx, file, end);
     }
 
     // The stamp of the file that a request of a batch writes.
@@ -4250,20 +4327,12 @@ public:
         return advance_<durable_state::Synced>(std::move(held));
     }
 
-    // The end of file after a request that synced its directory.  A request that the
-    // kernel did not take gives the plain sync.
-    template <BatchOfDurableFiles Batch, ReplaceCommit Commit, class Ctx>
+    // The end of file after the one sync of its directory, which gave error
+    // (settle_directory_).
+    template <BatchOfDurableFiles Batch, ReplaceCommit Commit>
     [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, DurableFault>
-    settle_entry_(::foundation::algebra::grade_key<Batch> const& /*key*/, Ctx const& ctx,
-                  DurableFile<durable_state::Named, Commit>&& file, RequestEnd const& end) noexcept {
-        if (end.is_none()) return sync_entry_(ctx, std::move(file));
-        ::foundation::os::Errno error =
-            end.match([](::foundation::core::Result<::foundation::core::ByteCount, ::foundation::os::Errno> const&
-                             taken) noexcept { return failure_of_(taken); },
-                      []() noexcept { return kStepPassed; });
-        if constexpr (CtxHasTestSource<Ctx>) {
-            if (error == kStepPassed) error = failure_of_(take_sync_fault_(SyncCall::entry));
-        }
+    settle_entry_(::foundation::algebra::grade_key<Batch> const& /*key*/,
+                  DurableFile<durable_state::Named, Commit>&& file, ::foundation::os::Errno error) noexcept {
         return end_entry_(std::move(file), error);
     }
 
@@ -4287,6 +4356,40 @@ public:
     }
 
 private:
+    // The errno of a sync of the directory of file, whose entry is there, or the errno zero
+    // for a sync that passed.  end is the end of a request that synced the directory, and
+    // no value asks for the plain sync.  A context of the test source takes the sync fault
+    // of a test first.  Each error puts the directory in the set of the process (the failed
+    // sync of a directory).
+    template <ReplaceCommit Commit, class Ctx>
+    [[nodiscard]] static ::foundation::os::Errno
+    sync_directory_of_(Ctx const& ctx, DurableFile<durable_state::Named, Commit> const& file,
+                       RequestEnd const& end) noexcept {
+        using ::foundation::os::Errno;
+        using Moved = ::foundation::core::Result<::foundation::core::ByteCount, Errno>;
+        DirectorySyncKeys const keys =
+            ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::fsync, ::fixy::atom::syscall::SyscallId::fstat>(
+                ctx);
+        Errno fault = kStepPassed;
+        if constexpr (CtxHasTestSource<Ctx>) fault = failure_of_(take_sync_fault_(SyncCall::entry));
+        return ::fixy::os::detail::HandleDoor::number_of(file.directory_.ref())
+            .match(
+                [&end, keys, fault](::foundation::os::OpenNumber directory) noexcept {
+                    if (fault == kStepPassed && end.is_none()) {
+                        return failure_of_(sync_written_entries_(keys, directory));
+                    }
+                    Errno const error = fault != kStepPassed
+                                          ? fault
+                                          : end.match([](Moved const& taken) noexcept { return failure_of_(taken); },
+                                                      []() noexcept { return kStepPassed; });
+                    if (error != kStepPassed) {
+                        remember_failed_sync_(keys.template key<::fixy::atom::syscall::SyscallId::fstat>(), directory);
+                    }
+                    return error;
+                },
+                [](Errno error) noexcept { return error; });
+    }
+
     // The end of file after the sync of its directory, which gave the errno error,
     // or the errno zero for a sync that passed.
     template <ReplaceCommit Commit>
@@ -4579,7 +4682,7 @@ name_at(Ctx const& ctx, ProcRootRef proc, DurableFile<durable_state::Synced, Com
 // Syncs the directory of file, whose entry is there, and ends the file (the
 // durable file).  After Unit, the entry is on the disk.
 template <ReplaceCommit Commit, eff::IsCtx Ctx>
-    requires CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fsync>
+    requires CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fsync, ::fixy::atom::syscall::SyscallId::fstat>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, DurableFault>
 sync_entry(Ctx const& ctx, DurableFile<durable_state::Named, Commit>&& file) noexcept {
     return detail::DurableFileDoor::sync_entry_(ctx, std::move(file));
@@ -5342,7 +5445,7 @@ struct LogExchangeKeys {
     OwnerReadKeys status;
     RenameFlagKeys rename;
     UnlinkKeys removal;
-    SyncAllKey sync;
+    DirectorySyncKeys sync;
     // True for a context of the test source, which reads the faults of a test.
     bool reads_test_faults = false;
 };
@@ -5528,7 +5631,8 @@ public:
                                               ::fixy::atom::syscall::SyscallId::renameat2>(ctx),
             .removal = ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2,
                                                ::fixy::atom::syscall::SyscallId::unlinkat>(ctx),
-            .sync = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fsync>(ctx),
+            .sync = ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::fsync,
+                                            ::fixy::atom::syscall::SyscallId::fstat>(ctx),
             .reads_test_faults = CtxHasTestSource<Ctx>,
         };
         CRUCIBLE_TRY(directory, ::fixy::os::detail::HandleDoor::number_of(dir).map_err(

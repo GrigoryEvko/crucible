@@ -14,8 +14,10 @@
 //                           no file again.
 //   refuse_the_call         The kernel refuses the call that submits.  The plain calls write each file.
 //   split_each_call         A signal interrupts each first call, and each second one submits one request of many.
-//   fail_one_sync           The sync of the first file fails, and then the sync of its entry.  Only that file ends
-//                           with a fault.
+//   fail_one_file_sync      The sync of the first file fails.  Only that file ends with a fault.
+//   fail_one_directory_sync The sync of one of two directories fails.  Each file of it ends with the fault, and no
+//                           file of the other one does.  A later sync of the first one fails too, and a file that
+//                           writes its entry again passes there.
 //   write_in_a_child        A child after a fork writes a batch with the ring of its parent.  Its plain calls write
 //                           the files, and the ring still works in the parent.
 //
@@ -124,19 +126,22 @@ using AllEnded = ::fixy::FixedList<Ended, kMost>;
     return whole == sizes.size() && ended.size() == sizes.size();
 }
 
-// Runs the three steps of a batch of files with these sizes: the bytes, the names and the entries.
+// Runs the three steps of a batch of files with these sizes: the bytes, the names and the entries.  Each file
+// with an odd number goes into the directory other.
 template <class Commit>
 [[nodiscard]] ::fixy::Record<AllEnded, ::fixy::Linear<Ring>>
-write_batch(fs::TemporaryDirectory const& owner, Sizes const& sizes, ::fixy::Linear<Ring> ring) {
+write_batch_in_two(fs::TemporaryDirectory const& owner, fs::TemporaryDirectory const& other, Sizes const& sizes,
+                   ::fixy::Linear<Ring> ring) {
     fs::ProcRoot const proc = open_proc();
     ::fixy::FixedList<Bytes, kMost> bytes{};
     fs::OpenFiles<Commit, kMost> files{};
     for (std::size_t const size : sizes) {
-        static_cast<void>(files
-                              .append(fs::mint_durable_file_at<Commit>(kCtx, proc.ref(), owner.ref())
-                                          .expect("the test opens a durable file"))
-                              .expect("a batch has at most kMost files"));
         std::size_t const file = bytes.size();
+        static_cast<void>(
+            files
+                .append(fs::mint_durable_file_at<Commit>(kCtx, proc.ref(), file % 2 == 0 ? owner.ref() : other.ref())
+                            .expect("the test opens a durable file"))
+                .expect("a batch has at most kMost files"));
         static_cast<void>(bytes
                               .append(::fixy::mint_heap_array_with<std::byte>(
                                   kCtx.cap().alloc, ::fixy::HeapCount<std::byte>::expect_fits(size, "a file of a case"),
@@ -166,6 +171,12 @@ write_batch(fs::TemporaryDirectory const& owner, Sizes const& sizes, ::fixy::Lin
                 .expect("the list holds each file"));
     }
     return {std::move(ended), std::move(ring_last)};
+}
+
+template <class Commit>
+[[nodiscard]] ::fixy::Record<AllEnded, ::fixy::Linear<Ring>>
+write_batch(fs::TemporaryDirectory const& owner, Sizes const& sizes, ::fixy::Linear<Ring> ring) {
+    return write_batch_in_two<Commit>(owner, owner, sizes, std::move(ring));
 }
 
 [[nodiscard]] Sizes sizes_of(std::size_t count, std::size_t size) noexcept {
@@ -329,26 +340,55 @@ void split_each_call() {
         Sizes const sizes = sizes_of(kMost, 9000);
         auto [ended, ring_back] = write_batch<Keep>(owner, sizes, std::move(ring));
         CRUCIBLE_TEST_ASSERT(kCtx, is_each_whole(owner, sizes, ended));
-        // Each of the two doors submits each request in a call of its own, and a signal comes before each.
-        CRUCIBLE_TEST_ASSERT(kCtx, ::crucible::test::count_split_calls() >= 4 * kMost);
+        // Each of the two doors submits each request in a call of its own, and a signal comes before each.  The
+        // files have one directory, so the second door has one request.
+        CRUCIBLE_TEST_ASSERT(kCtx, ::crucible::test::count_split_calls() >= 2 * (kMost + 1));
         static_cast<void>(std::move(ring_back).consume());
     });
 }
 
-void fail_one_sync(fs::SyncCall call, fs::DurableStep step) {
+void fail_one_file_sync() {
     fs::TemporaryDirectory const owner = make_owner();
-    fs::SyncFaultScope const fault = fs::SyncFaultScope::arm(kCtx, call);
+    fs::SyncFaultScope const fault = fs::SyncFaultScope::arm(kCtx, fs::SyncCall::file);
     auto [ended, ring] = write_batch<Rename>(owner, sizes_of(3, 300), make_ring());
     std::size_t file = 0;
     for (Ended const& end : ended) {
-        bool const is_failed = end.fault.error == Errno::eio && end.fault.step == step;
+        bool const is_failed = end.fault.error == Errno::eio && end.fault.step == fs::DurableStep::sync;
         CRUCIBLE_TEST_ASSERT(kCtx,
                              file == 0 ? is_failed : end.fault.error == Errno{} && is_whole(owner, file, 300 + file));
         ++file;
     }
-    // A failed sync of the bytes gives no name.  A failed sync of the directory comes after the name.
-    CRUCIBLE_TEST_ASSERT(kCtx, file == 3 && entry_count(owner) == (call == fs::SyncCall::file ? 2U : 3U));
+    // A failed sync of the bytes gives no name.
+    CRUCIBLE_TEST_ASSERT(kCtx, file == 3 && entry_count(owner) == 2);
     static_cast<void>(std::move(ring).consume());
+}
+
+[[nodiscard]] bool syncs(fs::TemporaryDirectory const& owner) {
+    return fs::sync<fs::sync_op::FsyncParentDir>(kCtx, owner.ref()).is_ok();
+}
+
+void fail_one_directory_sync() {
+    fs::TemporaryDirectory const lost = make_owner();
+    fs::TemporaryDirectory const sound = make_owner();
+    CRUCIBLE_TEST_ASSERT(kCtx, syncs(lost) && !fs::has_failed_sync(kCtx, lost.ref()));
+    Sizes const sizes = sizes_of(5, 300);
+    fs::SyncFaultScope const fault = fs::SyncFaultScope::arm(kCtx, fs::SyncCall::entry);
+    auto [ended, ring] = write_batch_in_two<Rename>(lost, sound, sizes, make_ring());
+    std::size_t file = 0;
+    for (Ended const& end : ended) {
+        bool const is_failed = end.fault.error == Errno::eio && end.fault.step == fs::DurableStep::directory_sync;
+        CRUCIBLE_TEST_ASSERT(kCtx, file % 2 == 0 ? is_failed : end.fault.error == Errno{} && end.has_entry);
+        ++file;
+    }
+    // A failed sync of the directory comes after the name, so each entry is there.
+    CRUCIBLE_TEST_ASSERT(kCtx, file == 5 && entry_count(lost) == 3 && entry_count(sound) == 2);
+    // No later sync proves the entries that the failed one can have lost.
+    CRUCIBLE_TEST_ASSERT(kCtx, !syncs(lost) && !syncs(lost) && fs::has_failed_sync(kCtx, lost.ref()));
+    CRUCIBLE_TEST_ASSERT(kCtx, syncs(sound) && !fs::has_failed_sync(kCtx, sound.ref()));
+    // A file that writes its entry again puts it on the disk.
+    auto [written, ring_back] = write_batch<Rename>(lost, sizes, std::move(ring));
+    CRUCIBLE_TEST_ASSERT(kCtx, is_each_whole(lost, sizes, written) && !syncs(lost));
+    static_cast<void>(std::move(ring_back).consume());
 }
 
 void write_in_a_child() {
@@ -382,8 +422,8 @@ int main() {
     refuse_the_call(Errno::eagain);
     refuse_the_call(Errno::eperm);
     split_each_call();
-    fail_one_sync(fs::SyncCall::file, fs::DurableStep::sync);
-    fail_one_sync(fs::SyncCall::entry, fs::DurableStep::directory_sync);
+    fail_one_file_sync();
+    fail_one_directory_sync();
     write_in_a_child();
     return 0;
 }

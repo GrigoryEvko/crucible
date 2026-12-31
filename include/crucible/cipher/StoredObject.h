@@ -27,8 +27,24 @@ concept CtxFitsTestStoredObject = ::foundation::effects::IsCtx<Ctx>
 enum class StoreOpenId : std::uint64_t {
 };
 
+// The proof that an entry of a directory of a store is on the disk.  Only the store makes
+// one, in two places: after a sync of the directory that passed, when no earlier sync of
+// it failed in this process (Cipher::sync_entries_), and after the commit of a file that
+// the store wrote under the entry (Cipher::put_entry_ and Cipher::proof_of_).  Linux tells
+// a failed sync one time, so a second sync that passes gives no proof (the failed sync of a
+// directory of fixy/os/Fs.h).
+class [[nodiscard]] EntryOnDisk {
+private:
+    friend class Cipher;
+
+    constexpr EntryOnDisk() noexcept = default;
+
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
 // An object that a store holds on the disk: its content hash, and the open of its store.
-// Only the store makes one, after the object and its entry reached the disk, and its
+// Only the store makes one, from the proof of the directory of the object and the proof of
+// the object there, and its
 // test mint for a context that owns Test.  No bytes become one (foundation/ByteSeal.h).
 // A commit in another store, or after the next open of the same root, gives
 // object_of_another_store.  The object proves nothing about a person who removes the
@@ -40,7 +56,9 @@ public:
 private:
     friend class Cipher;
 
-    constexpr StoredObject(ContentHash hash, StoreOpenId open) noexcept : hash_{hash}, open_{open} {}
+    constexpr StoredObject(ContentHash hash, StoreOpenId open, EntryOnDisk const& /*directory*/,
+                           EntryOnDisk const& /*object*/) noexcept
+        : hash_{hash}, open_{open} {}
 
     ContentHash hash_{};
     StoreOpenId open_{};

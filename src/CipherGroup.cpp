@@ -66,6 +66,17 @@ enum class AddedObject : std::uint8_t {
     no_room,
 };
 
+// Puts the object of the next region of a group behind the ones before it, or its reason into
+// stop.
+void take_stored(::fixy::FixedList<StoredObject, kGroupRegions>& objects, ::fixy::Option<StoreError>& stop,
+                 StoreResult next) noexcept {
+    std::move(next).match(
+        [&objects](StoredObject object) noexcept {
+            static_cast<void>(objects.append(object).expect("a group has room for each of its objects"));
+        },
+        [&stop](StoreError reason) noexcept { stop = ::fixy::some(reason); });
+}
+
 // The index of a region in its group.
 [[nodiscard]] ::fixy::Index<kGroupRegions> index_of(std::size_t place) noexcept {
     return ::fixy::Index<kGroupRegions>::check(place).expect("a group has at most 64 regions");
@@ -104,26 +115,28 @@ add_object(Ctx const& ctx, ::foundation::effects::Alloc allocation, ::fixy::fs::
     return AddedObject::opened;
 }
 
-// Writes the new objects of the first regions of commits, with one wait for the bytes of all
-// objects and one for the entries of all shards.  commits has at most one region for each
-// entry of ring.
-template <class Ring, class Ctx>
-[[nodiscard]] WrittenGroup write_group(Ctx const& ctx, ::foundation::effects::Alloc allocation,
-                                       ::fixy::fs::ProcRootRef proc, ::fixy::fs::DirectoryHandle const& root,
-                                       ::fixy::View<Cipher::RegionCommit const> commits,
-                                       ::fixy::Linear<Ring> ring) noexcept {
-    namespace fs = ::fixy::fs;
-    // Make each shard directory, and then sync the directory of the shards one time.  The
-    // sync puts each new shard on the disk, and also one whose maker ended before its sync.
-    const fs::DirectoryHandle objects_dir = open_level_(ctx, root, "objects");
+// Makes the shard directory of each region of commits under objects_dir, with no sync.
+template <class Ctx>
+void make_shards(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& objects_dir,
+                 ::fixy::View<Cipher::RegionCommit const> commits) noexcept {
+    if (!objects_dir.is_open()) return;
     for (Cipher::RegionCommit const& commit : commits) {
         for (const auto region : commit.payload.get()) {
             const ShardName shard = detail_store::object_shard_(region->content_hash.raw());
-            static_cast<void>(fs::make_directory_at(ctx, objects_dir.ref(), shard.c_text()).is_ok());
+            static_cast<void>(::fixy::fs::make_directory_at(ctx, objects_dir.ref(), shard.c_text()).is_ok());
         }
     }
-    const bool has_shards = fs::sync<fs::sync_op::FsyncParentDir>(ctx, objects_dir.ref()).is_ok();
+}
 
+// Writes the new objects of the first regions of commits into their shards under objects_dir,
+// with one wait for the bytes of all objects and one for the entries of all shards.  commits
+// has at most one region for each entry of ring.
+template <class Ring, class Ctx>
+[[nodiscard]] WrittenGroup write_group(Ctx const& ctx, ::foundation::effects::Alloc allocation,
+                                       ::fixy::fs::ProcRootRef proc, ::fixy::fs::DirectoryHandle const& objects_dir,
+                                       ::fixy::View<Cipher::RegionCommit const> commits,
+                                       ::fixy::Linear<Ring> ring) noexcept {
+    namespace fs = ::fixy::fs;
     // The group has the regions before the first one whose object does not open, and the next
     // group starts with that one.  A group has two descriptors for each region, so a process
     // near its limit of open files gets smaller groups and no failure.
@@ -133,7 +146,6 @@ template <class Ring, class Ctx>
     NewObjects is_new{};
     std::size_t count = 0;
     for (Cipher::RegionCommit const& commit : commits) {
-        if (!has_shards) break;
         const ::fixy::Result<AddedObject, StoreError> added =
             add_object(ctx, allocation, proc, objects_dir, commit.payload, images, leaves, files);
         if (!added.is_ok_and([](AddedObject what) { return what != AddedObject::no_room; })) break;
@@ -158,13 +170,12 @@ template <class Ring, class Ctx>
 
 Cipher::StoredGroup Cipher::store_in_turn_(FileCtx const& file_ctx, OpenView const& view,
                                            ::fixy::View<RegionCommit const> commits) {
-    std::size_t count = 0;
+    StoredGroup stored{};
     for (RegionCommit const& commit : commits) {
-        const StoreResult stored = store_(file_ctx, view, commit.payload);
-        if (stored.is_err()) return StoredGroup{.count = count, .stop = stored.err()};
-        ++count;
+        if (stored.stop.is_some()) break;
+        take_stored(stored.objects, stored.stop, store_(file_ctx, view, commit.payload));
     }
-    return StoredGroup{.count = count};
+    return stored;
 }
 
 Cipher::StoredGroup Cipher::store_group_(FileCtx const& file_ctx, OpenView const& view,
@@ -173,17 +184,40 @@ Cipher::StoredGroup Cipher::store_group_(FileCtx const& file_ctx, OpenView const
         commits.window(0, ::fixy::min(commits.size(), kGroupRegions)).expect("a group is a part of its call");
     // A child after a fork owns no store, and store() gives its reason.
     if (group.size() == 1 || !root_lock_.is_of_this_process()) return store_in_turn_(file_ctx, view, group);
-    using MaybeWritten = ::fixy::Option<WrittenGroup>;
+    StoredGroup stored{};
+    stored.stop = make_objects_directory_(file_ctx).err();
+    if (stored.stop.is_some()) return stored;
+
+    // Make each shard directory, and then sync the directory of the shards one time.  The sync
+    // puts each new shard on the disk, and also one whose maker ended before its sync.  Its
+    // error ends the group: a second sync could pass, and it would prove no shard.
+    using Written = ::fixy::Result<::fixy::Record<EntryOnDisk, WrittenGroup>, StoreError>;
+    using MaybeWritten = ::fixy::Option<Written>;
     MaybeWritten maybe = with_file_ctx_(file_ctx, [&](auto const& ctx) -> MaybeWritten {
         return ::fixy::io::mint_io_uring_ring<GroupEngine, GroupEntries, GroupIssuer, GroupTaskrun>(ctx).match(
             [&](auto ring) {
-                return MaybeWritten::some(
-                    write_group(ctx, allocation_, proc_root_.ref(), root_directory_, group, std::move(ring)));
+                const ::fixy::fs::DirectoryHandle objects_dir = open_level_(ctx, root_directory_, "objects");
+                make_shards(ctx, objects_dir, group);
+                ::fixy::Result<EntryOnDisk, StoreError> shards = sync_entries_(ctx, objects_dir);
+                if (shards.is_err()) {
+                    static_cast<void>(std::move(ring).consume());
+                    return MaybeWritten::some(
+                        ::fixy::err(std::move(shards).err().value_or(StoreError::directory_failed)));
+                }
+                return MaybeWritten::some(::fixy::Record<EntryOnDisk, WrittenGroup>{
+                    std::move(shards).expect("the test for a reason returned"),
+                    write_group(ctx, allocation_, proc_root_.ref(), objects_dir, group, std::move(ring))});
             },
             [](::foundation::os::Errno) { return MaybeWritten{::fixy::none}; });
     });
     if (maybe.is_none()) return store_in_turn_(file_ctx, view, group);
-    auto [count, is_new, images, ends, has_exclusive_name] = std::move(maybe).expect("the test for no ring returned");
+    Written written = std::move(maybe).expect("the test for no ring returned");
+    if (written.is_err()) {
+        stored.stop = std::move(written).err();
+        return stored;
+    }
+    auto [shards, written_group] = std::move(written).expect("the test for a stop returned");
+    auto [count, is_new, images, ends, has_exclusive_name] = std::move(written_group);
     with_file_ctx_(file_ctx, [&](auto const& ctx) { remove_left_names_once_(ctx, has_exclusive_name); });
     // The first object does not open.  store() needs fewer descriptors, and it gives the reason.
     if (count == 0) return store_in_turn_(file_ctx, view, group.window(0, 1).expect("a group has a region"));
@@ -193,28 +227,32 @@ Cipher::StoredGroup Cipher::store_group_(FileCtx const& file_ctx, OpenView const
     std::size_t new_place = 0;
     std::size_t place = 0;
     for (RegionCommit const& commit : group.window(0, count).expect("the group holds its first regions")) {
-        bool is_written = false;
+        ::fixy::Option<EntryOnDisk> entry{};
         if (is_new.test(index_of(place))) {
             ::fixy::Result<::fixy::fs::ReplaceOutcome, ::fixy::fs::DurableFault> given =
                 *ends.get(new_place).expect("each file has its end");
-            const ::fixy::Result<::fixy::fs::ReplaceOutcome, StoreError> end =
-                std::move(given).map_err(store_error_of_);
-            if (end.is_err()) return StoredGroup{.count = place, .stop = end.err()};
-            is_written = end.is_ok_and(
-                [](::fixy::fs::ReplaceOutcome placed) { return placed == ::fixy::fs::ReplaceOutcome::written; });
-            if (is_written) {
+            ::fixy::Result<::fixy::Option<EntryOnDisk>, StoreError> end =
+                std::move(given).map(proof_of_).map_err(store_error_of_);
+            if (end.is_err()) {
+                stored.stop = std::move(end).err();
+                return stored;
+            }
+            entry = std::move(end).expect("the test for a stop returned");
+            if (entry.is_some()) {
                 remember_cached_bytes(commit.payload.get().expect("a new object has its region")->content_hash,
                                       images.get(new_place).expect("each file has its image")->view());
             }
             ++new_place;
         }
-        if (!is_written) {
-            const StoreResult stored = store_(file_ctx, view, commit.payload);
-            if (stored.is_err()) return StoredGroup{.count = place, .stop = stored.err()};
+        for (EntryOnDisk const& object : entry) {
+            const ContentHash hash = commit.payload.get().expect("a new object has its region")->content_hash;
+            take_stored(stored.objects, stored.stop, StoredObject{hash, open_id_, shards, object});
         }
+        if (entry.is_none()) take_stored(stored.objects, stored.stop, store_(file_ctx, view, commit.payload));
+        if (stored.stop.is_some()) return stored;
         ++place;
     }
-    return StoredGroup{.count = count};
+    return stored;
 }
 
 Cipher::CommitRegionsResult Cipher::commit_regions_(FileCtx const& file_ctx, OpenView const& view,
@@ -225,14 +263,14 @@ Cipher::CommitRegionsResult Cipher::commit_regions_(FileCtx const& file_ctx, Ope
         const ::fixy::View<RegionCommit const> rest =
             commits.window(committed, commits.size() - committed).expect("the loop stays in the call");
         const StoredGroup stored = store_group_(file_ctx, view, rest);
-        CRUCIBLE_FATAL_INVARIANT(stored.count != 0 || stored.stop.is_some());
+        CRUCIBLE_FATAL_INVARIANT(stored.objects.size() != 0 || stored.stop.is_some());
         ::fixy::FixedList<StoredCommit, kGroupRegions> records{};
-        for (RegionCommit const& commit : rest.window(0, stored.count).expect("a group is a part of its call")) {
-            static_cast<void>(
-                records
-                    .append(StoredCommit{.hash = commit.payload.get().expect("a stored region is there")->content_hash,
-                                         .step_id = commit.step_id})
-                    .expect("a group has room for each of its records"));
+        std::size_t place = 0;
+        for (StoredObject const& object : stored.objects) {
+            RegionCommit const& commit = *rest.get(place).expect("a group is a part of its call");
+            static_cast<void>(records.append(StoredCommit{.object = object, .step_id = commit.step_id})
+                                  .expect("a group has room for each of its records"));
+            ++place;
         }
         const AppendedCommits appended = append_commits_(file_ctx, records.view());
         committed += appended.count;

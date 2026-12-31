@@ -331,7 +331,8 @@ FramedLogDoor::exchange_log_(LogExchangeKeys const& keys, ::foundation::os::Open
 
     core::Result<core::Unit, Errno> synced{core::Unit{}};
     if (keys.reads_test_faults) synced = take_sync_fault_(SyncCall::exchange);
-    if (synced.is_ok()) synced = sync_all_(keys.sync, directory);
+    if (synced.is_err()) remember_failed_sync_(keys.sync.key<::fixy::atom::syscall::SyscallId::fstat>(), directory);
+    if (synced.is_ok()) synced = sync_written_entries_(keys.sync, directory);
     return std::move(synced).map_err([](Errno error) noexcept {
         LogAsideFault fault = refuse_as_<LogAsideRefusal::exchange_not_synced>(error);
         fault.keeps_second_file = true;

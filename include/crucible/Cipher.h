@@ -45,6 +45,15 @@
 // ended.  On a file system with neither RENAME_NOREPLACE nor hard links, the store writes
 // no object and no batch, and each of them gives no_keep_commit.
 //
+// A commit is an answer about the disk, and only a sync that passed gives it
+// (EntryOnDisk of crucible/cipher/StoredObject.h).  Linux tells a failed sync one time,
+// and a later one passes with the lost entry still in memory.  So after a failed sync of
+// a shard, the store writes each object that it finds there again.  After a failed sync
+// of the root or of objects, each later store of an object gives directory_poisoned, also
+// in a later store on the root in this process.  The next process cannot see that the sync
+// failed.  So after such a failure, start the host again before a new process opens the
+// root, or give the store a new root.
+//
 // A child after a fork shares the store of its parent and does not own it.  A
 // commit, a persist and a store of a region in the child give forked_child, and
 // the end of the store in the child leaves the lock to the parent.  A child that
@@ -53,7 +62,8 @@
 // (foundation/os/Fork.h), so it must not touch the store.
 //
 // The members that read or write files, and the members that encode a
-// region or a session-event batch, are in src/Cipher.cpp.  This header
+// region or a session-event batch, are in src/Cipher.cpp, and the ones of
+// the commit of many regions are in src/CipherGroup.cpp.  This header
 // keeps the members that a context parameterizes, and the small members.
 
 #include <crucible/LoadError.h>
@@ -104,6 +114,14 @@ namespace crucible {
 
 struct RegionNode;
 class Cipher;
+
+namespace detail_store {
+
+// The most regions of one group of a commit of many regions.  Each of them has an entry in
+// the ring of the group, and a line in the record of the group in the log.
+inline constexpr std::size_t kGroupRegions = 64;
+
+}  // namespace detail_store
 
 namespace cipher {
 
@@ -389,7 +407,8 @@ public:
         batch_above_limit,
         // The federation entry of the batch does not encode.
         entry_encode_failed,
-        // The directory of the session does not open, or its sync fails.
+        // The directory of the session does not open, or its sync fails, or an earlier
+        // sync of it failed in this process.
         session_directory_failed,
         // The store holds a batch file of the hash with different bytes.
         stored_batch_differs,
@@ -585,7 +604,7 @@ public:
         requires CtxFitsTestStoredObject<CtxT>
     [[nodiscard]] StoredObject mint_test_stored_object(CtxT const&, ContentHash content_hash) const noexcept {
         CRUCIBLE_PRE(::foundation::decide::is_non_zero(content_hash));
-        return StoredObject{content_hash, open_id_};
+        return StoredObject{content_hash, open_id_, EntryOnDisk{}, EntryOnDisk{}};
     }
 
     // The commit_per_* family pairs a declared data lifetime with the
@@ -739,11 +758,12 @@ public:
     //
     // The writer sleeps for the disk less often.  The regions go in groups of at
     // most 64, and a group has these steps:
-    //   1. The images of all objects, each with its sync, in one wait
+    //   1. The shard directories, and one sync of objects, which holds them.
+    //   2. The images of all objects, each with its sync, in one wait
     //      (fixy/os/DurableBatch.h).
-    //   2. The names of the objects.
-    //   3. The syncs of all shard directories, in one wait.
-    //   4. The record of the group in the log, with a line for each commit.
+    //   3. The names of the objects.
+    //   4. One sync for each different shard directory, in one wait.
+    //   5. The record of the group in the log, with a line for each commit.
     // HEAD gets its new value one time, after the last group.  One region, and a
     // host that gives no io_uring, take the calls of store() for each object.
     //
@@ -926,6 +946,8 @@ private:
     ::fixy::fs::ProcRoot proc_root_;
     // The id of this open, which each StoredObject of this store holds.
     StoreOpenId open_id_{};
+    // The proof of the entry of objects in the root (make_objects_directory_).
+    ::fixy::Option<EntryOnDisk> objects_entry_{};
     // True after put_file_ removed the files of earlier owners that stopped.
     bool has_removed_left_names_ = false;
     ContentHash head_{};
@@ -1015,6 +1037,39 @@ private:
     [[nodiscard]] ::fixy::Result<::fixy::fs::DurableCommitted<Commit>, ::fixy::fs::DurableFault>
     put_file_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText name, Content content) noexcept;
 
+    // The proof of the entry of a file that the store committed: no value for an entry of
+    // another writer, which the commit kept.
+    [[nodiscard]] static ::fixy::Option<EntryOnDisk> proof_of_(::fixy::fs::ReplaceOutcome placed) noexcept;
+
+    // put_file_ with the proof of the entry.  No value: the commit kept the entry of
+    // another writer.
+    template <class Commit, class Ctx, class Content>
+    [[nodiscard]] ::fixy::Result<::fixy::Option<EntryOnDisk>, ::fixy::fs::DurableFault>
+    put_entry_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText name, Content content) noexcept;
+
+    // Syncs dir, and gives the proof of each entry that it has.  directory_poisoned: an
+    // earlier sync of dir failed in this process.  directory_failed: this one fails.
+    template <class Ctx>
+    [[nodiscard]] static ::fixy::Result<EntryOnDisk, StoreError>
+    sync_entries_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir) noexcept;
+
+    // A directory of the store with the proof of its own entry.
+    struct DurableDirectory {
+        ::fixy::fs::DirectoryHandle handle{};
+        EntryOnDisk entry;
+    };
+
+    // Makes the directory name under dir when it is missing, syncs dir, and opens the
+    // directory.  The sync runs also when the directory is there, because the process that
+    // made it can have ended before its own sync.
+    template <class Ctx>
+    [[nodiscard]] static ::fixy::Result<DurableDirectory, StoreError>
+    open_durable_directory_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText name) noexcept;
+
+    // Makes the directory objects when it is missing, and syncs the root, one time for this
+    // store: the open does it, and after a failure each store of an object tries again.
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, StoreError> make_objects_directory_(FileCtx const& file_ctx) noexcept;
+
     // Removes the files that earlier owners left under exclusive names, one time for
     // this store.  Each write calls it after its files ended, and has_exclusive_name
     // tells that a file had such a name, as on a file system with no O_TMPFILE.
@@ -1030,10 +1085,10 @@ private:
     [[nodiscard]] CommitResult advance_head(FileCtx const& file_ctx, OpenView const&, StoredObject object,
                                             ::fixy::session::StepId step_id);
 
-    // The regions of a group that have their object on the disk: the first
-    // count ones.  stop is the reason that the next one has none.
+    // The objects of the first regions of a group, in order.  stop is the reason that the
+    // next region has none.
     struct StoredGroup {
-        std::size_t count = 0;
+        ::fixy::FixedList<StoredObject, detail_store::kGroupRegions> objects{};
         ::fixy::Option<StoreError> stop{};
     };
 
@@ -1059,7 +1114,7 @@ private:
 
     // A commit whose object is on the disk.
     struct StoredCommit {
-        ContentHash hash{};
+        StoredObject object;
         ::fixy::session::StepId step_id{std::uint64_t{0}};
     };
 

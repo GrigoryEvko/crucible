@@ -38,6 +38,12 @@
 //   write or its sync failed.  No step runs again on such a file: Linux marks the pages of a failed
 //   writeback clean, so a second sync would report a success that is none.
 //
+// One sync for each directory
+//   The files of one directory share one request and its error.  With a request for each file, the kernel
+//   tells the error of a failed writeback to one of them, and the other ones pass, although their entries
+//   were in the same writeback.  A failed sync goes into the set of the process too (the failed sync of a
+//   directory of fixy/os/Fs.h).
+//
 // Files that the kernel does not take
 //   The kernel can refuse the call that submits, for example with eagain when it has no memory.  Each file
 //   that it did not take then goes through the plain calls, one after the other.  So does each file in a
@@ -86,7 +92,7 @@ namespace fixy::fs {
 template <class Ctx>
 concept CtxFitsDurableBatch =
     CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::write, ::fixy::atom::syscall::SyscallId::fdatasync,
-                    ::fixy::atom::syscall::SyscallId::fsync>;
+                    ::fixy::atom::syscall::SyscallId::fsync, ::fixy::atom::syscall::SyscallId::fstat>;
 
 // A ring that takes a batch of at most Most files: its thread collects the ends, and each file has an entry.
 template <::fixy::io::RingShape Shape, std::size_t Most>
@@ -161,6 +167,62 @@ class DurableBatch final : ::foundation::NoObject<DurableBatch> {
         ::foundation::core::FixedArray<DescriptorStamp, Shape.sq_entries> files_{};
         ::foundation::core::BitSet<Shape.sq_entries> wanted_{};
         ::foundation::core::FixedArray<RequestEnd, Shape.sq_entries> ends_{};
+    };
+
+    // The syncs of the directories of a batch.  The files of one directory share one sync and its error,
+    // because the kernel tells the error of a failed writeback to one sync alone.
+    template <::fixy::io::RingShape Shape>
+    class SharedSyncs final {
+    public:
+        // Puts the file at a place into its directory, and gives the place of the first file there.  A file
+        // whose directory gives no identity is the first one of its own.  Complexity: linear in the places
+        // before it.
+        [[nodiscard]] std::size_t join(std::size_t place,
+                                       ::foundation::core::Result<FileIdentity, Errno> directory) noexcept {
+            Member member{.first = place};
+            for (FileIdentity const& identity : std::move(directory).ok()) {
+                for (std::size_t before = 0; before < place; ++before) {
+                    Member const& other = members_.at(place_of_<Shape>(before));
+                    if (other.is_known != 0 && other.directory == identity) {
+                        member.first = before;
+                        break;
+                    }
+                }
+                member.directory = identity;
+                member.is_known = 1;
+            }
+            members_.set(place_of_<Shape>(place), member);
+            return member.first;
+        }
+
+        // The place of the first file in the directory of the file at a place.
+        [[nodiscard]] std::size_t first_of(std::size_t place) const noexcept {
+            return members_.at(place_of_<Shape>(place)).first;
+        }
+
+        // Keeps the errno of the one sync of the directory of its first file.
+        void settle(std::size_t first, Errno error) noexcept {
+            Member member = members_.at(place_of_<Shape>(first));
+            member.error = error;
+            members_.set(place_of_<Shape>(first), member);
+        }
+
+        [[nodiscard]] Errno error_of(std::size_t first) const noexcept {
+            return members_.at(place_of_<Shape>(first)).error;
+        }
+
+    private:
+        // Each byte of a member has a name, so a list of them needs no clear of its holes.
+        struct Member final {
+            FileIdentity directory{};
+            std::uint64_t first = 0;
+            // One when directory holds the identity of the directory.
+            std::uint32_t is_known = 0;
+            Errno error = kStepPassed;
+            std::uint16_t pad_to_end = 0;
+        };
+
+        ::foundation::core::FixedArray<Member, Shape.sq_entries> members_{};
     };
 
     template <::fixy::io::RingShape Shape>
@@ -276,14 +338,16 @@ public:
         using MaybeNamed = ::foundation::core::Option<Named>;
         using Committed = ::foundation::core::Result<DurableCommitted<Commit>, DurableFault>;
         Requests<Shape> requests{};
+        SharedSyncs<Shape> syncs{};
         std::size_t next = 0;
         for (::foundation::core::Result<MaybeNamed, DurableFault> const& file : files) {
             std::size_t const place = next++;
             file.match(
-                [&requests, place](MaybeNamed const& maybe) noexcept {
+                [&ctx, &requests, &syncs, place](MaybeNamed const& maybe) noexcept {
                     maybe.match(
-                        [&requests, place](Named const& named) noexcept {
-                            requests.want(place, DurableFileDoor::stamp_of_directory_(Key{}, named));
+                        [&ctx, &requests, &syncs, place](Named const& named) noexcept {
+                            if (syncs.join(place, DurableFileDoor::identity_of_directory_(Key{}, ctx, named)) == place)
+                                requests.want(place, DurableFileDoor::stamp_of_directory_(Key{}, named));
                         },
                         []() noexcept {});
                 },
@@ -292,13 +356,20 @@ public:
         run_(ring, Transfer::sync_directory, [](std::size_t) noexcept { return Bytes{}; }, requests);
         return step_each(
             std::move(files),
-            [&ctx, &requests](std::size_t place,
-                              ::foundation::core::Result<MaybeNamed, DurableFault> file) noexcept -> Committed {
-                return std::move(file).and_then([&ctx, &requests, place](MaybeNamed maybe) noexcept -> Committed {
-                    return DurableFileDoor::outcome_of_<Commit>(
-                        std::move(maybe), [&ctx, &requests, place](Named named) noexcept {
-                            return DurableFileDoor::settle_entry_(Key{}, ctx, std::move(named), requests.end_at(place));
-                        });
+            [&ctx, &requests, &syncs](std::size_t place,
+                                      ::foundation::core::Result<MaybeNamed, DurableFault> file) noexcept -> Committed {
+                return std::move(file).and_then([&ctx, &requests, &syncs,
+                                                 place](MaybeNamed maybe) noexcept -> Committed {
+                    return DurableFileDoor::outcome_of_<Commit>(std::move(maybe), [&ctx, &requests, &syncs,
+                                                                                   place](Named named) noexcept {
+                        // The first file of a directory comes before the other ones of it.
+                        if (syncs.first_of(place) == place) {
+                            syncs.settle(place,
+                                         DurableFileDoor::settle_directory_(Key{}, ctx, named, requests.end_at(place)));
+                        }
+                        return DurableFileDoor::settle_entry_(Key{}, std::move(named),
+                                                              syncs.error_of(syncs.first_of(place)));
+                    });
                 });
             });
     }
