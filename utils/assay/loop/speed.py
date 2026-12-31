@@ -522,7 +522,7 @@ def measure(item: Bench, places: Mapping[str, Path], exceptions: Mapping[str, Ex
     """
     settings = bench.Settings.from_environment()
     hooks = replace(bench.HOST_HOOKS, pause=bounded_pause(WAIT_LIMIT_S))
-    roots = bench.Roots(bench.lock_dir_of(paths.REPO_ROOT))
+    roots = bench.Roots(bench.core_lock_dir())
     with bench.claimed(settings, bench.CoreCount(item.cores), roots, hooks, bench_line.Turn.AT_ONCE) as where:
         bench.announce(where)
         rounds = bench.Rounds(where, span=len(places))

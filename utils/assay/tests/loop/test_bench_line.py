@@ -8,7 +8,9 @@ no case waits.
 """
 
 import contextlib
+import dataclasses
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -29,6 +31,19 @@ from assay.loop import bench_line
 bench_line.Line(Path(sys.argv[1])).join(0.0, "4 cores for an ended process")
 os._exit(0)
 """
+# A process whose tools stand in the repository of its first argument.  It claims each core of the host that its second
+# argument holds, with the lock files of the host (hold_each_core()).
+CLAIM_OF_A_REPOSITORY = """
+import sys
+from pathlib import Path
+from assay.core import paths
+paths.REPO_ROOT = Path(sys.argv[1])
+from assay.tests.loop import test_bench_line
+test_bench_line.hold_each_core(Path(sys.argv[2]))
+"""
+# The answers of such a process: it holds its cores, or a different claim keeps them from it.
+HELD = "held"
+WAITS = "waits"
 
 
 def plant(path: Path, text: str) -> None:
@@ -198,8 +213,57 @@ def ended_cases(expect: testing.Expect) -> None:
         )
 
 
+def hold_each_core(work: Path) -> None:
+    """Claim each core of the host that `work` holds, print HELD or WAITS, and hold the cores until the input ends."""
+    host = Host(work)
+    host.roots = dataclasses.replace(host.roots, lock_dir=None)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), host.claim(len(CPUS)):
+            print(HELD, file=sys.__stdout__, flush=True)
+            sys.stdin.read()
+    except bench.Waited:
+        print(WAITS, flush=True)
+
+
+@contextlib.contextmanager
+def claim_of(repository: Path, work: Path) -> Iterator[str]:
+    """Start a process of a repository that claims each core, and give its answer.  The claim lasts for the block."""
+    environment = {
+        "HOME": str(work),
+        "PATH": os.environ.get("PATH", os.defpath),
+        "PYTHONPATH": str(REPO_ROOT / "utils"),
+        "XDG_CACHE_HOME": str(work / "caches"),
+    }
+    words = [sys.executable, "-c", CLAIM_OF_A_REPOSITORY, str(repository), str(work)]
+    with subprocess.Popen(words, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=environment) as process:
+        assert process.stdin is not None and process.stdout is not None
+        yield process.stdout.readline().strip()
+        process.stdin.close()
+
+
+def repository_cases(expect: testing.Expect) -> None:
+    """Check that two trees of one user on one host do not hold one core at the same time, whatever their repositories are.
+
+    The tree of a landing is a repository of its own, and it runs its benches on the cores that each work tree claims.
+    """
+    with tempfile.TemporaryDirectory(prefix="test-bench-line-") as directory:
+        work = Path(directory)
+        first, second, copy = work / "first", work / "second", work / "copy"
+        for repository in (first, second):
+            subprocess.run(["git", "init", "--quiet", str(repository)], check=True)
+        copy.mkdir()
+        for name, tree in (("a second repository", second), ("a copy with no repository", copy)):
+            with claim_of(first, work) as held, claim_of(tree, work) as beside:
+                answers = (held, beside)
+            expect(f"a claim of {name} waits for the cores of the first one: {answers}", answers == (HELD, WAITS))
+            with claim_of(tree, work) as after:
+                expect(f"{name} gets the cores after the claim of the first one: {after}", after == HELD)
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
     return testing.run(
-        __name__.removeprefix("assay."), argv, (order_cases, large_claim_cases, bound_cases, ended_cases)
+        __name__.removeprefix("assay."),
+        argv,
+        (order_cases, large_claim_cases, bound_cases, ended_cases, repository_cases),
     )

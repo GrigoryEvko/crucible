@@ -23,7 +23,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from assay.core import testing
+from assay.core import cache_root, testing
 from assay.loop import bench, bench_record, bench_scale, heavy
 from assay.readers import bench as bench_reader
 
@@ -307,8 +307,14 @@ def run_cases(expect: testing.Expect) -> None:
     The first run reads each thread of the host, as a real run does.  Such a read grows with the processes of the host,
     and the launcher of the test stops each open file of it for the read set.  So each other run reads only the threads
     of this process, through a directory with one link to it.
+
+    The caches of the user are planted, so the runs take planted locks of the reserved cores, and no bench of the host
+    keeps them waiting.
     """
-    with tempfile.TemporaryDirectory(prefix="bench-scale-") as work_text:
+    with (
+        tempfile.TemporaryDirectory(prefix="bench-scale-") as work_text,
+        testing.environment_variable(cache_root.HOME_VARIABLE, os.path.join(work_text, "caches")),
+    ):
         work = Path(work_text)
         root, records = work / "tree", work / "records"
         root.mkdir()

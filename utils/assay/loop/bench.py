@@ -153,9 +153,12 @@ Cores of a run
     is refused with the two counts.
 
     The command takes a core when an exclusive lock of flock(2) on the file
-    cpuN.lock of CORE_LOCK_DIR in the main work tree takes with no wait.  It
-    holds the lock of each core of the claim for the run, and it frees the
-    locks of a group in which it found too few free cores.  So no claim
+    cpuN.lock of CORE_LOCK_DIR in the work root of the user takes with no
+    wait (core_lock_dir()).  Each tree of the user on the host finds the same
+    file there, also a clone that is a repository of its own, such as the tree
+    of a landing.  The command holds the lock of each core of the claim for
+    the run, and it frees the locks of a group in which it found too few free
+    cores.  So no claim
     holds a core while it waits for another.  On a host that isolates its
     CPUs, the command then runs a busy loop on each core for PROBE_S seconds.
     The probe judges the core by the time that the loop lost: its wall time
@@ -360,8 +363,8 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from assay.core import cache, git, proc, x86level
 from assay.core import configuration as build_config
-from assay.core import git, proc, x86level
 from assay.core.paths import REPO_ROOT
 from assay.loop import bench_compare, bench_leftovers, bench_line, bench_record, bench_scale, caps, heavy
 from assay.loop import history as loop_history
@@ -389,8 +392,8 @@ ENV_PROGRAM = "/usr/bin/env"
 ORDER_VARIABLE = "CRUCIBLE_BENCH_CORE_ORDER"
 # The variable that names the core on which a bench loads and frees its BPF programs (the cores of a run).
 SETUP_VARIABLE = "CRUCIBLE_BENCH_SETUP_CORE"
-# The directory of the lock file of each core of this host, relative to the main work tree (the cores of a run).
-CORE_LOCK_DIR = heavy.HOST_DIR / "bench-cores"
+# The directory of the lock file of each core of this host, relative to the work root of the user (the cores of a run).
+CORE_LOCK_DIR = Path("hosts") / os.uname().nodename / "bench-cores"
 # The reserved argument of include/fixy/os/Args.h that gives a bench the directory of the host profiles of the user,
 # which each load of the host facts of the bench reads (host_profiles_of_run of bench/bench_harness.h), and the
 # variables of that directory, as host_profiles_of of vessel/torch/crucible_native.py reads them.
@@ -1146,9 +1149,10 @@ def placed_probe_lost(core: int, reserved: Reserved, taskset: str, seconds: floa
         return None
 
 
-def lock_dir_of(root: Path = REPO_ROOT) -> Path:
-    """Return the directory of the lock files of the cores, in the main work tree of a tree (the core of a run)."""
-    return heavy.main_work_tree(root) / CORE_LOCK_DIR
+def core_lock_dir() -> Path:
+    """Return the directory of the lock files of the cores of this host, one for each tree of the user, and of their
+    line and their record (the cores of a run)."""
+    return cache.work_root() / CORE_LOCK_DIR
 
 
 def directory_of(value: str | None) -> str | None:
@@ -1173,9 +1177,9 @@ def host_profiles_of(environment: Mapping[str, str]) -> str | None:
     named = directory_of(environment.get(HOST_PROFILES_VARIABLE))
     if named is not None:
         return named
-    cache = directory_of(environment.get(CACHE_HOME_VARIABLE))
-    if cache is not None:
-        return os.path.join(cache, "crucible", "host-profiles")
+    caches = directory_of(environment.get(CACHE_HOME_VARIABLE))
+    if caches is not None:
+        return os.path.join(caches, "crucible", "host-profiles")
     home = directory_of(environment.get(HOME_VARIABLE))
     if home is not None:
         return os.path.join(home, ".cache", "crucible", "host-profiles")
@@ -1542,7 +1546,7 @@ class Roots:
     """The directories that a claim reads and writes: the lock files, the CPUs of sysfs, the cgroup v2 hierarchy and the
     processes of the host.
 
-    lock_dir None is the directory of the main work tree.
+    lock_dir None is core_lock_dir().
     """
 
     lock_dir: Path | None = None
@@ -1715,7 +1719,7 @@ def claimed(
         raise BenchError(f"CRUCIBLE_BENCH_CORE is {settings.core!r}, and it must be the number of one CPU")
     else:
         cores, probed = (int(settings.core),), Probed(hooks.probe, False)
-    directory = roots.lock_dir if roots.lock_dir is not None else lock_dir_of()
+    directory = roots.lock_dir if roots.lock_dir is not None else core_lock_dir()
     directory.mkdir(parents=True, exist_ok=True)
     record = directory / STEAL_RECORD
     reserved_cores = cores
@@ -1968,7 +1972,7 @@ def run(root: Path, request: Request, settings: Settings) -> int:
     Raises:
         BenchError: If a step cannot go on
     """
-    roots = Roots(lock_dir_of(root))
+    roots = Roots(core_lock_dir())
     build_dir = root / settings.build
     if request.command:
         # The form --command builds nothing, so it takes the tool of the steal clock that a build already holds.
@@ -2137,7 +2141,7 @@ def run_ab(root: Path, request: AbRequest, settings: Settings) -> int:
     launched = {label: uses_launcher(program.parent.parent) for label, program in programs.items()}
     # The tool of the steal clock comes from the build of A, then from the build of the tree.
     clock = steal_clock_of((programs["A"].parent.parent, root / settings.build))
-    with claimed(settings, count or ONE_CORE, Roots(lock_dir_of(root))) as where:
+    with claimed(settings, count or ONE_CORE, Roots(core_lock_dir())) as where:
         announce(where)
         # The two runs of a pair share one placement, and slot 0 moves off a stolen core only between two pairs.
         pairs = Rounds(where, span=len(bench_compare.AB_ORDER) // 2, clock=clock)
@@ -2424,7 +2428,7 @@ def run_scale(
     try:
         with (
             heavy.quiet_window(root, request.bounds),
-            quiet_cores(lock_dir_of(root), cores_of(reserved), request.bounds.drain_s),
+            quiet_cores(core_lock_dir(), cores_of(reserved), request.bounds.drain_s),
             bench_scale.kept_on(kept_free),
         ):
             end = time.monotonic() + request.limit_s
