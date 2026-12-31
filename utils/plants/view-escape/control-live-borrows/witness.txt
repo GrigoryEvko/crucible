@@ -545,3 +545,9 @@ exit late_instances pass
 compile new_homes src/new_homes.cpp must-consume=on
 flag new_homes -freflection
 exit new_homes pass
+
+# In the unit temporary_members a value comes out of a member of a temporary, and it reads no
+# ended storage.
+compile temporary_members src/temporary_members.cpp must-consume=on
+flag temporary_members -freflection
+exit temporary_members pass

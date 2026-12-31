@@ -1,0 +1,49 @@
+// A value comes out of a member of a temporary, and it reads no ended storage: the array of
+// the View lives, the read is in the expression of the temporary, or the member is a number.
+#include <foundation/Platform.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Local = fc::FixedArray<int, 4>;
+using View = fc::View<int const>;
+
+struct Snapshot {
+    View view{};
+    int count = 0;
+};
+
+Snapshot snapshot_of(Local const& local CRUCIBLE_LIFETIMEBOUND) noexcept { return Snapshot{local.view(), 4}; }
+Snapshot snapshot_of(Local const&& local) = delete("the result names the array, so give a name to it");
+View view_of(Local const& local CRUCIBLE_LIFETIMEBOUND) noexcept { return snapshot_of(local).view; }
+View view_of(Local const&& local) = delete("the result names the array, so give a name to it");
+
+unsigned long array_lives() noexcept {
+    Local const local{7, 7, 7, 7};
+    View const early = snapshot_of(local).view;
+    return early.size();
+}
+
+unsigned long read_in_the_expression() noexcept {
+    Local const local{7, 7, 7, 7};
+    return snapshot_of(local).view.size();
+}
+
+unsigned long array_of_the_caller() noexcept {
+    Local const local{7, 7, 7, 7};
+    return view_of(local).size();
+}
+
+int number_of_a_temporary() noexcept {
+    int count = 0;
+    {
+        Local const local{7, 7, 7, 7};
+        count = snapshot_of(local).count;
+    }
+    return count;
+}
+
+}  // namespace planted

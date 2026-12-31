@@ -1,0 +1,56 @@
+// A View comes out of a member of a temporary, and the array of the View ends before the
+// read.  No name holds the borrow of the temporary, so its member must give the borrow on.
+#include <foundation/Platform.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Local = fc::FixedArray<int, 4>;
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Snapshot {
+    View view{};
+    int count = 0;
+};
+
+struct Outer {
+    Snapshot inner{};
+};
+
+Snapshot snapshot_of(Local const& local CRUCIBLE_LIFETIMEBOUND) noexcept { return Snapshot{local.view(), 4}; }
+Snapshot snapshot_of(Local const&& local) = delete("the result names the array, so give a name to it");
+Outer outer_of(Local const& local CRUCIBLE_LIFETIMEBOUND) noexcept { return Outer{Snapshot{local.view(), 4}}; }
+Outer outer_of(Local const&& local) = delete("the result names the array, so give a name to it");
+
+unsigned long assignment_of_a_member() noexcept {
+    View late{};
+    {
+        Local const local{7, 7, 7, 7};
+        late = snapshot_of(local).view;
+    }
+    return late.size();
+}
+
+unsigned long assignment_of_a_member_of_a_member() noexcept {
+    View late{};
+    {
+        Local const local{7, 7, 7, 7};
+        late = outer_of(local).inner.view;
+    }
+    return late.size();
+}
+
+unsigned long initializer_from_a_member() noexcept {
+    Items items{};
+    View const early = Snapshot{items.view(), 4}.view;
+    { Items const gone = std::move(items); }
+    return early.size();
+}
+
+}  // namespace planted

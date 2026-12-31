@@ -170,6 +170,9 @@
 //     Limit: a function with no mark that is no member gives no proof, so a View that it
 //     takes from a temporary stays (fail open).  The rule lifetime-twin asks for the mark
 //     on such a parameter by a const reference.
+//     A member of a temporary that holds a borrow gives the borrows of the whole
+//     temporary, because no name holds them (temporary_at).  So the View of
+//     Holder{view}.words stays a borrow of the object that the View names.
 //     The unit temporaries of the control control-live-borrows pins the correct forms.
 //
 // Displaced elements
@@ -2834,11 +2837,8 @@ private:
                 return loans_of_value(door);
             }
         }
-        if (TREE_CODE(node) == ADDR_EXPR) {
-            tree object = strip_value(TREE_OPERAND(node, 0));
-            if (object != NULL_TREE && TREE_CODE(object) == TARGET_EXPR) {
-                return loans_of_value(object);
-            }
+        if (tree const temporary = temporary_behind(node)) {
+            return loans_of_value(temporary);
         }
         if (TREE_CODE(node) == CALL_EXPR && identity_call(node) == NULL_TREE) {
             return loans_of_value(node);
@@ -2859,11 +2859,8 @@ private:
         if (node == NULL_TREE) {
             return {};
         }
-        if (TREE_CODE(node) == ADDR_EXPR) {
-            tree object = strip_value(TREE_OPERAND(node, 0));
-            if (object != NULL_TREE && TREE_CODE(object) == TARGET_EXPR) {
-                return loans_of_value(object);
-            }
+        if (tree const temporary = temporary_behind(node)) {
+            return loans_of_value(temporary);
         }
         int const place = place_of_pointee(node);
         if (place != kNoPlace) {
@@ -2879,6 +2876,38 @@ private:
             }
         }
         return found;
+    }
+
+    // The temporary that the lvalue NODE names, or the one that holds the member NODE in its
+    // bytes, or null.  A member that holds no borrow gives null, because it reads none of its
+    // temporary.  An assignment reads its source through an address, as *&TARGET_EXPR.
+    // Complexity: linear in the depth of the member.
+    static tree temporary_at(tree node) {
+        node = strip_value(node);
+        bool const has_borrow = node != NULL_TREE && holds_borrow(TREE_TYPE(node));
+        for (int steps = 0; node != NULL_TREE; ++steps, node = strip_value(node)) {
+            if (TREE_CODE(node) == TARGET_EXPR) {
+                return steps == 0 || has_borrow ? node : NULL_TREE;
+            }
+            if (TREE_CODE(node) == INDIRECT_REF) {
+                tree const address = strip_value(TREE_OPERAND(node, 0));
+                if (address == NULL_TREE || TREE_CODE(address) != ADDR_EXPR) {
+                    return NULL_TREE;
+                }
+                node = TREE_OPERAND(address, 0);
+            } else if (TREE_CODE(node) == COMPONENT_REF || TREE_CODE(node) == ARRAY_REF) {
+                node = TREE_OPERAND(node, 0);
+            } else {
+                return NULL_TREE;
+            }
+        }
+        return NULL_TREE;
+    }
+
+    // The temporary that the address NODE names, as temporary_at gives it, or null.
+    static tree temporary_behind(tree node) {
+        node = strip_value(node);
+        return node != NULL_TREE && TREE_CODE(node) == ADDR_EXPR ? temporary_at(TREE_OPERAND(node, 0)) : NULL_TREE;
     }
 
     std::vector<int> loans_of_value(tree node) {
@@ -2931,14 +2960,10 @@ private:
             case COMPONENT_REF:
             case ARRAY_REF:
             case INDIRECT_REF: {
-                // A trivial assignment from a temporary reads *&TARGET_EXPR: the value of
-                // the temporary.
-                if (TREE_CODE(node) == INDIRECT_REF) {
-                    tree const address = strip_value(TREE_OPERAND(node, 0));
-                    if (address != NULL_TREE && TREE_CODE(address) == ADDR_EXPR
-                        && TREE_CODE(strip_value(TREE_OPERAND(address, 0))) == TARGET_EXPR) {
-                        return loans_of_value(TREE_OPERAND(address, 0));
-                    }
+                // A temporary has no name that holds its borrows, so its value gives them, also
+                // for a member of it.
+                if (tree const temporary = temporary_at(node)) {
+                    return loans_of_value(temporary);
                 }
                 // A borrow that a member holds.  A borrow behind a pointer is of
                 // an object that the body does not know, but for the object of a

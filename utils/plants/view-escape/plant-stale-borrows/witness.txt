@@ -1589,3 +1589,15 @@ error new_homes src/new_homes.cpp:74 | this use reads a borrow of items in view 
 error new_homes src/new_homes.cpp:84 | this use reads a borrow of items in view after a call of foundation::core::FixedList::clear with lists
 error new_homes src/new_homes.cpp:94 | this use reads a borrow of items in view after the end of the scope of slot
 error new_homes src/new_homes.cpp:101 | this use reads a borrow of items in view after the end of the scope of a temporary
+
+# In the unit temporary_members a View comes out of a member of a temporary that holds a
+# borrow: an assignment (37), a member of a member (46), and an initializer (53).
+compile temporary_members src/temporary_members.cpp must-consume=on
+flag temporary_members -freflection
+exit temporary_members fail
+finding temporary_members view-escape stale-borrow src/temporary_members.cpp:37:12 | borrow of local in late after the end of the scope of local
+finding temporary_members view-escape stale-borrow src/temporary_members.cpp:46:12 | borrow of local in late after the end of the scope of local
+finding temporary_members view-escape stale-borrow src/temporary_members.cpp:53:12 | borrow of items in early after the end of the scope of gone
+error temporary_members src/temporary_members.cpp:37 | this use reads a borrow of local in late after the end of the scope of local
+error temporary_members src/temporary_members.cpp:46 | this use reads a borrow of local in late after the end of the scope of local
+error temporary_members src/temporary_members.cpp:53 | this use reads a borrow of items in early after the end of the scope of gone
