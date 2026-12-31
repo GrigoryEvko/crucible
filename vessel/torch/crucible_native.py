@@ -4748,8 +4748,10 @@ class CrucibleNative:
                 return results[0]
 
             state_log = StateLog(module)
+            # True while the steps after the forward run with the collector off, which was on before.
+            is_paused = [False]
             try:
-                return verify_traced(state_log, run, *args)
+                return verify_traced(state_log, is_paused, run, *args)
             except BaseException as error:
                 # A step after the forward can raise an error over the one of the forward.
                 if (raised and raised[0] is error) or not is_error_of_session(error):
@@ -4766,12 +4768,20 @@ class CrucibleNative:
                     log.error("a step of the session raised an error in a call of %s, so the call ran eagerly. That is a "
                               "defect of the session (enable_region_replay)", type(model).__name__, exc_info=error)
             finally:
+                is_due = False
                 try:
-                    state_log.end()
+                    try:
+                        state_log.end()
+                    finally:
+                        state_log.end()
+                        # A refused forward leaves the bytes of the tensors that it made from data.
+                        dispatch.replay_drop(None)
+                        is_due = is_paused[0] and gc.get_count()[0] > gc.get_threshold()[0] > 0
                 finally:
-                    state_log.end()
-                    # A refused forward leaves the bytes of the tensors that it made from data.
-                    dispatch.replay_drop(None)
+                    if is_paused[0]:
+                        gc.enable()
+                if is_due:
+                    gc.collect(0)
             if raised:
                 raise raised.pop()
             return results[0] if results else run_eagerly(*args)
@@ -4801,7 +4811,7 @@ class CrucibleNative:
             kept_walk.put(pins, state_log, module, self._handle)
             return result
 
-        def verify_traced(state_log: StateLog, run: Callable[..., Any], *args: Any) -> Any:
+        def verify_traced(state_log: StateLog, is_paused: list[bool], run: Callable[..., Any], *args: Any) -> Any:
             """Run the forward with run, and prepare a plan when the forward is one iteration of the region.
 
             When the Vigil replays a region, the forward runs traced, and the
@@ -4923,6 +4933,10 @@ class CrucibleNative:
                                     recorder.remove()
                                 finally:
                                     recorder.remove()
+                # The steps from here on make objects that live on, as the walk does, and a collection inside of them can be a
+                # full one (run_uncollected).  The caller turns the collector on again.
+                is_paused[0] = gc.isenabled()
+                gc.disable()
                 written = pins.find_write(state_log.during)
                 if trace.own_error is not None:
                     raise trace.own_error

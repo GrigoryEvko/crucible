@@ -9,10 +9,12 @@
                 calls of the model keep their plan, and a model whose reason ends replays
     results     each result of the calls of a refused region is the one of the forward, and
                 an error of the forward comes out as it is
-    collector   the walk of the pins runs with the garbage collector off.  It is on again
+    collector   the walk of the pins and the steps after the traced forward run with the
+                garbage collector off.  It is on again
                 after each way out, also after an error of the walk and after an error that a
                 signal handler raises inside of it, and it stays off when it was off before.
-                A walk that leaves many objects causes a collection of the young ones alone
+                A walk or a step that leaves many objects causes a collection of the young
+                ones alone
     gap         a write at any point of the call that makes a plan, by an attribute, a dict, a
                 class, a global, a default, a cell or a slot, leaves no plan with the former
                 object: a later change of the new one shows in the next call
@@ -296,7 +298,7 @@ def judge_collector() -> list[str]:
         if inside.pop() or is_on != was_on or raised is not wanted:
             problems.append(f"{step.__name__} with a collector that was on: {was_on}: it is on after it: {is_on}, and the "
                             f"error is {raised}")
-    return problems + judge_switch() + judge_young() + judge_walk()
+    return problems + judge_switch() + judge_young() + judge_walk() + judge_steps()
 
 
 class Switch:
@@ -365,22 +367,61 @@ def judge_young() -> list[str]:
     return problems
 
 
-def judge_walk() -> list[str]:
-    """Call a model whose walks raise an error or none, with the collector on and off."""
-    problems = []
-    for is_failing, was_on in itertools.product((False, True), repeat=2):
-        seen: list[bool] = []
-        walk = ReplayPins.__init__
+def judge_steps() -> list[str]:
+    """Let a step after the traced forward leave more objects than a collection waits for, and list the collections from
+    there to the end of the call.  The counts stand at their limits, so one that Python starts alone would be a full one."""
+    seen: list[int | str] = []
+    kept: list[list[list[Any]]] = []
+    refusal_of, before = ReplayPins.refusal_of, gc.get_threshold()
 
-        def walk_seen(*args: Any, seen: list[bool] = seen, is_failing: bool = is_failing) -> None:
-            """Keep the state of the collector in a walk, and run the walk or stop it."""
+    def leave_objects(*args: Any) -> Any:
+        """Run the step, and leave the objects."""
+        seen.append("step")
+        kept.append([[] for _ in range(500)])
+        return refusal_of(*args)
+
+    def note(phase: str, info: dict[str, int]) -> None:
+        """Keep the generation of a collection."""
+        if phase == "start":
+            seen.append(info["generation"])
+
+    model, found = Gate("").eval(), []
+    with CrucibleNative() as ctx, torch.no_grad(), mock.patch.object(ReplayPins, "refusal_of", leave_objects):
+        ctx.enable_region_replay(model)
+        for _ in range(WARM_CALLS):
+            gc.callbacks.append(note)
+            try:
+                gc.set_threshold(100, 1, 1)
+                model(torch.ones(4, WIDTH))
+                found.append(list(seen))
+            finally:
+                gc.callbacks.remove(note)
+                gc.set_threshold(*before)
+            seen.clear()
+            ctx.flush()
+    after = [row[row.index("step") + 1:] for row in found if "step" in row]
+    return [] if after and all(row == [0] for row in after) else [
+        f"the collections after a step that leaves 500 objects are {after}, and one of the young objects is right"]
+
+
+def judge_walk() -> list[str]:
+    """Call a model whose walks, or whose steps after the traced forward, raise an error or none, with the collector on and
+    off."""
+    problems = []
+    for step, is_failing, was_on in itertools.product(("__init__", "refusal_of"), (False, True), (False, True)):
+        seen: list[bool] = []
+        original = getattr(ReplayPins, step)
+
+        def run_seen(*args: Any, seen: list[bool] = seen, is_failing: bool = is_failing,
+                     original: Callable[..., Any] = original) -> Any:
+            """Keep the state of the collector in a step, and run the step or stop it."""
             seen.append(gc.isenabled())
             if is_failing:
                 raise StopWalkError
-            walk(*args)
+            return original(*args)
 
         model = Gate("").eval()
-        with CrucibleNative() as ctx, torch.no_grad(), mock.patch.object(ReplayPins, "__init__", walk_seen):
+        with CrucibleNative() as ctx, torch.no_grad(), mock.patch.object(ReplayPins, step, run_seen):
             ctx.enable_region_replay(model)
             (gc.enable if was_on else gc.disable)()
             for _ in range(WARM_CALLS):
@@ -391,7 +432,7 @@ def judge_walk() -> list[str]:
             is_on = gc.isenabled()
             gc.enable()
         if not seen or any(seen) or is_on != was_on:
-            problems.append(f"a walk that fails: {is_failing}, with a collector that was on: {was_on}: the walks see "
+            problems.append(f"the step {step} that fails: {is_failing}, with a collector that was on: {was_on}: the steps see "
                             f"{seen}, and it is on after them: {is_on}")
     return problems
 
