@@ -83,6 +83,8 @@ WIDTH = 8
 MODULE = "late_writes_of_the_program"
 # The calls up to a plan that answers some, and the calls after the write.
 CALLS_BEFORE, CALLS_AFTER = 24, 12
+# The reasons of a try that gives no plan, because the next walk must read more (EAGER_REASONS).
+OTHER_WALKS = frozenset({"recorder", "getattr", "unknown code", "state of a library", "missed names"})
 
 # The objects of the chain and the weights of judge_counts, and the looks that each object can cost.
 CHAIN, MOST_LOOKS = 300, 20
@@ -1488,26 +1490,29 @@ def make_space(case: Case) -> dict[str, Any]:
 
 
 def judge_first_plan() -> list[str]:
-    """Count the calls before the first replay of three layers and of a model that computes a name.
+    """Look at the tries before the first replay of three layers and of a model that computes a name.
 
     Code of torch computes a name for a dropout, in a module of C, and the names
     of the parameters for a weight norm.  No plan waits for another walk by that,
-    and none by a computed name with a number.
+    and none by a computed name with a number.  The session counts each try that
+    asks for another walk by its reason.  The number of the call is no such count,
+    because the background thread gives the region in its own time.
     """
-    counts = []
+    problems = []
     space = make_space(Case("config.rate_warm, part = 2.0, 'warm'", "getattr(config, f'rate_{part}')", "None"))
     for layer in (torch.nn.Identity(), torch.nn.Dropout(),
                   torch.nn.utils.parametrizations.weight_norm(torch.nn.Linear(WIDTH, WIDTH)), space["model"]):
         model = layer if layer is space["model"] else torch.nn.Sequential(torch.nn.Linear(WIDTH, WIDTH), layer).eval()
         with CrucibleNative() as ctx, torch.no_grad():
             ctx.enable_region_replay(model)
-            counts.append(0)
-            while not ctx.replay_outcomes[ReplayOutcome.DONE] and counts[-1] < CALLS_BEFORE:
+            calls = 0
+            while not ctx.replay_outcomes[ReplayOutcome.DONE] and calls < CALLS_BEFORE:
                 model(torch.rand(4, WIDTH))
                 ctx.flush()
-                counts[-1] += 1
-    is_same = len(set(counts)) == 1 and counts[0] < CALLS_BEFORE
-    problems = [] if is_same else [f"the first replay comes at the calls {counts}"]
+                calls += 1
+            if not ctx.replay_outcomes[ReplayOutcome.DONE] or not OTHER_WALKS.isdisjoint(ctx.replay_refusals):
+                problems.append(f"{model} has {ctx.replay_outcomes[ReplayOutcome.DONE]} replays after {calls} calls, and its tries "
+                                f"end with {dict(ctx.replay_refusals)}")
     # A dropout replays also when the trace of another thread has the place of getattr, so that no recorder runs.
     other = NameRecorder()
     other.install()
