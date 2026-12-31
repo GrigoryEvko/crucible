@@ -9,6 +9,8 @@
 #include <fixy/atoms/Syscall.h>
 #include <fixy/os/CpuPinned.h>
 #include <fixy/os/GrantKey.h>
+#include <fixy/os/LocalMemoryPolicy.h>
+#include <fixy/os/NumaPlacement.h>
 #include <fixy/os/RawThread.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/Signal.h>
@@ -18,6 +20,9 @@
 #include <foundation/NoObject.h>
 #include <foundation/alloc/Outbox.h>
 #include <foundation/alloc/Root.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/BitSet.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Report.h>
 #include <foundation/os/Errno.h>
@@ -39,13 +44,16 @@ namespace fixy::thread::detail {
 
 // The calls that the door issues with no context: the read of the policy of
 // the starter at each start, the read and the change of its mask for the threads
-// that talk, and the name and the timer slack of a thread at its start.  The keys
+// that talk, the name and the timer slack of a thread at its start, and the read
+// and the change of its memory policy (fixy/os/LocalMemoryPolicy.h).  The keys
 // come from this grant set.
 using start_syscall_atoms =
     ::foundation::reflect::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>,
                                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getaffinity>,
                                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_setaffinity>,
-                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::prctl>>;
+                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::prctl>,
+                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::get_mempolicy>,
+                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::set_mempolicy>>;
 
 }  // namespace fixy::thread::detail
 
@@ -391,6 +399,121 @@ WideMaskScope::WideMaskScope() noexcept {
 
 WideMaskScope::~WideMaskScope() {
     if (is_wide_) static_cast<void>(detail::OwnMaskDoor{}.try_set(detail::own_place->cpus));
+}
+
+}  // namespace fixy::thread
+
+// The bodies of the memory policy MPOL_LOCAL of a thread (fixy/os/LocalMemoryPolicy.h).
+namespace fixy::thread::detail {
+
+// The users of MPOL_LOCAL on the calling thread, and the answer of its last join.
+struct OwnMemoryPolicy {
+    ::foundation::core::BitSet<kMemoryPolicyUsers> users{};
+    MemoryPolicyAnswer last_answer = MemoryPolicyAnswer::not_joined;
+    ::foundation::core::FixedArray<std::uint8_t, 7> padding{};
+};
+CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local OwnMemoryPolicy own_memory_policy{};
+
+// True once a thread registered the hook of a fork for the policy.
+CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Atomic<bool> is_policy_hook_registered{false};
+
+namespace {
+
+using PolicyRead = ::foundation::core::Result<::fixy::numa::ThreadMemoryPolicy, ::foundation::os::Errno>;
+
+[[nodiscard]] PolicyRead read_policy_of_thread() noexcept {
+    return ::fixy::detail::get_mempolicy_sys(
+        ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::get_mempolicy, start_syscall_atoms>());
+}
+
+// Gives the calling thread a policy with no nodes.  False for a refused call.
+[[nodiscard]] bool try_set_policy(::fixy::numa::ThreadPolicyKind kind) noexcept {
+    return ::fixy::detail::set_mempolicy_sys(
+               ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::set_mempolicy, start_syscall_atoms>(),
+               ::fixy::numa::ThreadMemoryPolicy{.kind = kind})
+        .is_ok();
+}
+
+// Gives the default policy back, when the thread still has MPOL_LOCAL.
+void give_default_policy_back() noexcept {
+    bool const is_local = read_policy_of_thread().is_ok_and([](::fixy::numa::ThreadMemoryPolicy const& found) noexcept {
+        return found.kind == ::fixy::numa::ThreadPolicyKind::local;
+    });
+    if (is_local) static_cast<void>(try_set_policy(::fixy::numa::ThreadPolicyKind::first_touch));
+}
+
+// The child of a fork has the policy and the users of the thread that made it.  Its users are the ones of the parent,
+// so the child drops them.
+void forget_policy_users_in_child() noexcept {
+    if (own_memory_policy.users.is_empty()) return;
+    own_memory_policy = OwnMemoryPolicy{};
+    give_default_policy_back();
+}
+
+// Registers the hook one time.  A second thread does not wait for the first one, so a fork between the two steps of the
+// first thread leaves MPOL_LOCAL in its child.  A wait would never end in a child whose parent was in that place.
+[[nodiscard]] bool register_policy_hook() noexcept {
+    if (is_policy_hook_registered.exchange_acq_rel(true)) return true;
+    if (run_in_fork_child_(&forget_policy_users_in_child).is_ok()) return true;
+    is_policy_hook_registered.store_release(false);
+    return false;
+}
+
+// Gives MPOL_LOCAL to a thread that has the policy of the kind, and adds the user.
+[[nodiscard]] MemoryPolicyAnswer add_policy_user(::fixy::numa::ThreadPolicyKind found, MemoryPolicyUser user) noexcept {
+    bool const is_of_door = found == ::fixy::numa::ThreadPolicyKind::local && !own_memory_policy.users.is_empty();
+    if (!is_of_door) {
+        if (found != ::fixy::numa::ThreadPolicyKind::first_touch) return MemoryPolicyAnswer::own_policy;
+        if (!register_policy_hook() || !try_set_policy(::fixy::numa::ThreadPolicyKind::local))
+            return MemoryPolicyAnswer::refused;
+    }
+    own_memory_policy.users.set(user);
+    return MemoryPolicyAnswer::local;
+}
+
+// The answer for a read that gave no policy.  The door of the read has no name for the policy word or for one of the
+// nodes, so the program gave the thread that policy.  Each other error is a refusal.
+[[nodiscard]] MemoryPolicyAnswer answer_of_no_read(::foundation::os::Errno error) noexcept {
+    bool const is_unnamed = error == ::foundation::os::Errno::eopnotsupp || error == ::foundation::os::Errno::eoverflow;
+    return is_unnamed ? MemoryPolicyAnswer::own_policy : MemoryPolicyAnswer::refused;
+}
+
+[[nodiscard]] MemoryPolicyAnswer change_policy_for(MemoryNodeCount nodes, MemoryPolicyUser user) noexcept {
+    if (nodes.raw() <= 1) return MemoryPolicyAnswer::one_node;
+    return read_policy_of_thread().match(
+        [user](::fixy::numa::ThreadMemoryPolicy found) noexcept { return add_policy_user(found.kind, user); },
+        [](::foundation::os::Errno error) noexcept { return answer_of_no_read(error); });
+}
+
+}  // namespace
+
+MemoryPolicyAnswer join_local_memory_policy_(MemoryNodeCount nodes, MemoryPolicyUser user) noexcept {
+    own_memory_policy.last_answer = change_policy_for(nodes, user);
+    return own_memory_policy.last_answer;
+}
+
+}  // namespace fixy::thread::detail
+
+namespace fixy::thread {
+
+void hand_over_local_memory_policy(MemoryPolicyUser from, MemoryPolicyUser to) noexcept {
+    detail::OwnMemoryPolicy& own = detail::own_memory_policy;
+    if (!own.users.test(from)) return;
+    own.users.reset(from);
+    own.users.set(to);
+}
+
+void leave_local_memory_policy(MemoryPolicyUser user) noexcept {
+    detail::OwnMemoryPolicy& own = detail::own_memory_policy;
+    if (!own.users.test(user)) return;
+    own.users.reset(user);
+    if (own.users.is_empty()) detail::give_default_policy_back();
+}
+
+MemoryPolicyAnswer memory_policy_of(MemoryPolicyUser user) noexcept {
+    detail::OwnMemoryPolicy const& own = detail::own_memory_policy;
+    if (own.users.test(user)) return MemoryPolicyAnswer::local;
+    return own.last_answer == MemoryPolicyAnswer::local ? MemoryPolicyAnswer::not_joined : own.last_answer;
 }
 
 }  // namespace fixy::thread

@@ -77,6 +77,7 @@ namespace crucible::test {
 enum class FilteredSyscall : std::uint8_t {
     brk,
     futex,
+    get_mempolicy,
     getrusage,
     io_uring_enter,
     io_uring_setup,
@@ -87,6 +88,7 @@ enum class FilteredSyscall : std::uint8_t {
     munmap,
     prctl,
     process_madvise,
+    set_mempolicy,
 };
 
 // The signal that ends a process at a call of end_process_at, SIGSYS.
@@ -203,6 +205,8 @@ namespace crucible::test {
             return SYS_brk;
         case FilteredSyscall::futex:
             return SYS_futex;
+        case FilteredSyscall::get_mempolicy:
+            return SYS_get_mempolicy;
         case FilteredSyscall::getrusage:
             return SYS_getrusage;
         case FilteredSyscall::io_uring_enter:
@@ -223,6 +227,8 @@ namespace crucible::test {
             return SYS_prctl;
         case FilteredSyscall::process_madvise:
             return SYS_process_madvise;
+        case FilteredSyscall::set_mempolicy:
+            return SYS_set_mempolicy;
         default:
             break;
     }
