@@ -587,7 +587,7 @@ private:
     }
 
     // The numbers of the tracepoints of the programs of the model, in its order.
-    using Tracepoints = ::fixy::SegmentList<::fixy::Option<::fixy::perf::TracepointId>>;
+    using Tracepoints = ::fixy::SegmentList<::fixy::Option<::fixy::perf::TracepointId>, ::fixy::WithHolder>;
 
     // The number in tracepoints of the tracepoint of the program at place, or no
     // value for a program with no tracepoint in the kernel.
@@ -753,9 +753,9 @@ private:
     // Empty for a load that probed none.
     Tracepoints tracepoints_{};
     // The names of visit_missing_programs.
-    ::fixy::SegmentList<ModelName> missing_{};
+    ::fixy::SegmentList<ModelName, ::fixy::WithHolder> missing_{};
     // The attaches end first, because the last member ends first.
-    ::fixy::SegmentList<AttachedProgram> links_{};
+    ::fixy::SegmentList<AttachedProgram, ::fixy::WithHolder> links_{};
     ::fixy::Monotonic<std::size_t> attach_failures_ = ::fixy::mint_monotonic<std::size_t>(0);
 };
 

@@ -144,9 +144,9 @@ private:
                             ::fixy::Option<::fixy::Box<detail::HubJob>> refused) noexcept;
 
     // No job for an end that ran on the caller.
-    ::fixy::Option<::fixy::Box<detail::HubJob>> job_;
+    ::fixy::Option<::fixy::Box<detail::HubJob, ::fixy::HandedOn>> job_;
     // The thread of a refused form that the hub kept.
-    ::fixy::Option<::fixy::Box<detail::HubJob>> refused_;
+    ::fixy::Option<::fixy::Box<detail::HubJob, ::fixy::HandedOn>> refused_;
 };
 
 // A hub whose programs attach on a thread (the start).
@@ -184,7 +184,7 @@ private:
     // The options of the start, with the form of the programs that the thread attaches.
     LoadOptions options_{};
     // No job after a move or a wait.  The constructors set the member, as in SenseHub.
-    ::fixy::Option<::fixy::Box<detail::HubJob>> job_;
+    ::fixy::Option<::fixy::Box<detail::HubJob, ::fixy::HandedOn>> job_;
 };
 
 // The start of the hub (the start).  No value means that the kernel refused the load, or

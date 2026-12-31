@@ -188,16 +188,12 @@ std::size_t ProcGauges::readable_count() const noexcept {
 
 template <class Parse>
 uint64_t ProcGauges::parse_scratch_(IO io, Block block, ::foundation::os::AbsoluteCText path, Parse parse) noexcept {
-    auto [reading, scratch] =
-        ::fixy::with_mut(std::move(scratch_), [io, block, path, &parse](ScratchText& text) noexcept -> uint64_t {
-            if (::foundation::os::read_file(io, block, path, text).is_err() || text.size() == 0
-                || text.size() == SCRATCH_BYTES) {
-                return UNAVAILABLE;
-            }
-            return parse(::fixy::TextView{text.view()});
-        });
-    scratch_ = std::move(scratch);
-    return reading;
+    ScratchText& text = *scratch_;
+    if (::foundation::os::read_file(io, block, path, text).is_err() || text.size() == 0
+        || text.size() == SCRATCH_BYTES) {
+        return UNAVAILABLE;
+    }
+    return parse(::fixy::TextView{text.view()});
 }
 
 uint64_t ProcGauges::read_slab_total_bytes_(IO io, Block block) noexcept {

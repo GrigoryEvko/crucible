@@ -69,7 +69,7 @@ private:
 
     // The scratch buffer lives on the heap so that no poll puts a buffer of
     // this size on the stack.
-    ::fixy::Box<ScratchText> scratch_;
+    ::fixy::Box<ScratchText, ::fixy::WithHolder> scratch_;
 
     bool is_slabinfo_readable_ = false;  // /proc/slabinfo
     bool is_interrupts_readable_ = false;  // /proc/interrupts

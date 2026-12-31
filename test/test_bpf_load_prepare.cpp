@@ -665,8 +665,8 @@ void test_needs_the_release_of_the_index() {
     CRUCIBLE_TEST_ASSERT(kTest, refusal.error == os::Errno::eopnotsupp);
     CRUCIBLE_TEST_ASSERT(kTest, perf::admit_maps(with_maps, kFirstWith).expect("the release fits").is_some());
 
-    perf::ObjectModel with_no_map = model_of("sched_switch", perf::sched_switch_bpf_object());
-    with_no_map.maps = {};
+    perf::ObjectModel whole = model_of("sched_switch", perf::sched_switch_bpf_object());
+    perf::ObjectModel const with_no_map{.types = std::move(whole.types), .records = std::move(whole.records)};
     CRUCIBLE_TEST_ASSERT(kTest, perf::admit_maps(with_no_map, kLastWithout).expect("no map needs it").is_none());
     ::fixy::check::pass(kTest, "  test_needs_the_release_of_the_index: PASSED\n");
 }

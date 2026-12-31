@@ -208,9 +208,9 @@ struct ObjectModel final {
     ::fixy::btf::TypeRecords types;
     ::fixy::btf::ExtRecords records;
     ModelName license{};
-    ::fixy::SegmentList<ObjectMap> maps{};
-    ::fixy::SegmentList<ObjectProgram> programs{};
-    ::fixy::SegmentList<ObjectUse> uses{};
+    ::fixy::SegmentList<ObjectMap, ::fixy::WithHolder> maps{};
+    ::fixy::SegmentList<ObjectProgram, ::fixy::WithHolder> programs{};
+    ::fixy::SegmentList<ObjectUse, ::fixy::WithHolder> uses{};
     // The first byte of the constant target_tgid, a word of 4 bytes inside the
     // constants, or no value for an object that watches no process.
     ::fixy::Option<MapByte> watched_process{};

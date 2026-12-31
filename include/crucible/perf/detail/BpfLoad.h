@@ -155,13 +155,14 @@ using TracedFunctions = ::fixy::FixedList<NamedFunction, ::fixy::bpf::kMostTrace
 // One program as the kernel takes it.  The offset of each record counts the
 // instructions from the first one of the program.
 struct PreparedProgram final {
-    ::fixy::HeapArray<::fixy::bpf::Instruction> instructions{};
-    ::fixy::HeapArray<::fixy::btf::FunctionRecord> functions{};
-    ::fixy::HeapArray<::fixy::btf::LineRecord> lines{};
+    ::fixy::HeapArray<::fixy::bpf::Instruction, ::fixy::WithHolder> instructions{};
+    ::fixy::HeapArray<::fixy::btf::FunctionRecord, ::fixy::WithHolder> functions{};
+    ::fixy::HeapArray<::fixy::btf::LineRecord, ::fixy::WithHolder> lines{};
     // The type of the raw tracepoint of a program in kernel, or void.
     ::fixy::btf::TypeId event{0};
-    // The functions of a program of many functions, and none for each other program.
-    ::fixy::HeapArray<NamedFunction> traced{};
+    // The functions of a program of many functions, and none for each other program.  The
+    // loaded program takes them.
+    ::fixy::HeapArray<NamedFunction, ::fixy::HandedOn> traced{};
 };
 
 // True when a kernel with the type records kernel has the raw tracepoint of program,
@@ -264,14 +265,14 @@ struct LoadedProgram final {
     ::fixy::bpf::ProgramType type = ::fixy::bpf::ProgramType::syscall;
     ::fixy::bpf::FunctionSide side = ::fixy::bpf::FunctionSide::entry;
     ::fixy::bpf::ProgramHandle handle{};
-    ::fixy::HeapArray<NamedFunction> traced{};
+    ::fixy::HeapArray<NamedFunction, ::fixy::WithHolder> traced{};
 };
 
 // The maps of a model in the kernel, in the order of the model, and the programs
 // that a load made.
 struct LoadedParts final {
-    ::fixy::SegmentList<LoadedMap> maps{};
-    ::fixy::SegmentList<LoadedProgram> programs{};
+    ::fixy::SegmentList<LoadedMap, ::fixy::WithHolder> maps{};
+    ::fixy::SegmentList<LoadedProgram, ::fixy::WithHolder> programs{};
 };
 
 // The maps and the programs of one object in the kernel.  Only load_object
@@ -279,17 +280,20 @@ struct LoadedParts final {
 class LoadedObject final {
 public:
     LoadedObject(LoadedObject&&) noexcept = default;
-    LoadedObject& operator=(LoadedObject&&) noexcept = default;
     LoadedObject(LoadedObject const&) = delete("one owner closes the maps and the programs of an object");
     LoadedObject& operator=(LoadedObject const&) = delete("one owner closes the maps and the programs of an object");
     ~LoadedObject() = default;
 
     // The maps, in the order of the model.
-    [[nodiscard]] ::fixy::SegmentList<LoadedMap> const& maps() const& noexcept { return parts_.maps; }
+    [[nodiscard]] ::fixy::SegmentList<LoadedMap, ::fixy::WithHolder> const& maps() const& noexcept {
+        return parts_.maps;
+    }
     void maps() const&& = delete("the maps of a temporary object end at the end of the full expression");
 
     // The programs that the load made, in the order of the model.
-    [[nodiscard]] ::fixy::SegmentList<LoadedProgram> const& programs() const& noexcept { return parts_.programs; }
+    [[nodiscard]] ::fixy::SegmentList<LoadedProgram, ::fixy::WithHolder> const& programs() const& noexcept {
+        return parts_.programs;
+    }
     void programs() const&& = delete("the programs of a temporary object end at the end of the full expression");
 
     // The borrow of the map of name as a map of bytes, or no value for a name

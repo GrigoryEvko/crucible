@@ -238,7 +238,7 @@ struct HubJob final {
 };
 
 struct HubThreadDoor final : ::foundation::NoObject<HubThreadDoor> {
-    using Job = ::fixy::Box<HubJob>;
+    using Job = ::fixy::Box<HubJob, ::fixy::HandedOn>;
 
     // The job whose thread does work on state, and the error of a thread that did not start.
     // Then the state stays in the job and ends with it.
