@@ -182,10 +182,13 @@ def pass_cases(expect: testing.Expect) -> None:
 def refused_cases(expect: testing.Expect) -> None:
     """Hold each end of a far test that does not count, so that the test runs here."""
     lines: list[str] = []
+    kept: list[str] = []
     with planted_tree() as (tree, work):
-        with open_session(tree, work, lines.append) as handed:
+        red_log = farm_near.status_file(str(work / f"{tree.name}-{farm_near.SOCKET_NAME}"), farm_near.RED_TESTS_SUFFIX)
+        with open_session(tree, work, lines.append, lambda _: kept.append(red_log.read_text("utf-8"))) as handed:
             red = PlantedTest(tree, "test_red")
             red.exit_code = 1
+            red.commands = f"head -c {2 * farm_near.RED_TEST_BYTES} /dev/zero | tr '\\0' x; echo"
             expect("a red far test runs again here", red.run(handed) is None)
             is_clean = not red.record.exists() and not red.reads.exists()
             expect("a red far test leaves no record and no read set", is_clean)
@@ -277,6 +280,18 @@ def refused_cases(expect: testing.Expect) -> None:
         is_once = '"tests_there": 1, "tests_here": 1, "tests_again": 0' in again[-1]
         expect("a test that stays here does not run twice", is_once)
         ended = json.loads(lines[-1].partition("ends: ")[2])
+        is_gone = not red_log.exists()
+    heads = [line for line in kept[0].splitlines() if line.startswith("== ")]
+    expect(
+        f"the logs hold the output of each test that failed there, and of no other one: {heads}",
+        heads == [f"== {name} exits 1 on {farm_near.OWN_HOST}" for name in ("test_red", "test_script")],
+    )
+    first = kept[0].partition("\n\n")[0]
+    expect(
+        f"the logs hold the end of a long output with both of its texts: {len(first)} characters",
+        first.endswith("xx\nthe output\nthe error") and len(first) <= farm_near.RED_TEST_BYTES + len(heads[0]) + 1,
+    )
+    expect("the end of a session removes the file of the red tests", is_gone)
     counts = [ended[name] for name in ("tests_there", "tests_here", "tests_again")]
     expect(f"each refused test counts as one that ran again: {counts}", counts == [4, 21, 20])
     told = [name for name in ("test_red exits 1", "test_bare gives no", "test_stale read") if name in lines[-1]]

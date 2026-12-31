@@ -3020,12 +3020,17 @@ class Gate:
         host = farm_near.configured_host(self.work)
 
         def keep(counts: farm.Head) -> None:
-            """Keep the counts of the farm, its compiles, and the table of its samples in the logs of the run."""
+            """Keep the counts of the farm, its compiles, the table of its samples and the output of its red tests in the
+            logs of the run."""
             ended.update(counts)
             socket_path = str(self.work / f"{self.tree.name}-{farm_near.SOCKET_NAME}")
-            table = farm_near.status_file(socket_path, farm_near.BALANCE_SUFFIX)
-            with contextlib.suppress(OSError):
-                shutil.copyfile(table, self.logs / balance.FILE_NAME)
+            kept = (
+                (farm_near.BALANCE_SUFFIX, balance.FILE_NAME),
+                (farm_near.RED_TESTS_SUFFIX, farm_near.RED_TESTS_NAME),
+            )
+            for suffix, name in kept:
+                with contextlib.suppress(OSError):
+                    shutil.copyfile(farm_near.status_file(socket_path, suffix), self.logs / name)
             self.note_compiles(socket_path, host)
 
         lock = self.work / lane_lock(self.tree.name)

@@ -52,6 +52,12 @@ HELD_PART = 0.6
 BALANCE_SUFFIX = ".balance"
 # The end of the name of the file with each job of a session and the facts of the far host (ended_jobs()).
 COMPILES_SUFFIX = ".compiles"
+# The end of the name of the file with the output of each test that failed on the far host, its name in the logs of a
+# run, the most tests in it, and the most bytes of the end of one output.
+RED_TESTS_SUFFIX = ".red-tests"
+RED_TESTS_NAME = "far-red-tests.log"
+RED_TESTS = 64
+RED_TEST_BYTES = 8192
 # The last lines of the program that gives the facts of the far host.  The text of assay.loop.machine stands before them.
 FACTS_CALL = "\nimport dataclasses, json\nprint(json.dumps(dataclasses.asdict(read_machine())))\n"
 # The seconds that a check of the inputs of ended compiles waits for more of them (the inputs of many compiles).
@@ -296,6 +302,10 @@ class Near:
         self.lines: dict[str, readset.Entry | None] = {}
         self.counts = {"there": 0, "here": 0, "again": 0, "tests_there": 0, "tests_here": 0, "tests_again": 0}
         self.reasons: dict[str, int] = {}
+        # The count of the tests that failed on the far host, and the file with their output (keep_red_test()).
+        self.red_tests = 0
+        self.red_log = status_file(socket_path, RED_TESTS_SUFFIX)
+        self.red_log.unlink(missing_ok=True)
         # The send of each state of a file that no scan finds (the tests of assay.loop.farm).
         self.sending: dict[tuple[str, tuple[int, int, int, int], bool], asyncio.Task[None]] = {}
         # The step of each such send at this moment (late_step()).
@@ -914,7 +924,8 @@ class Near:
     async def test_reply(self, job: Head, head: Head, body: bytes) -> bytes | None:
         """Write the record of a far test and its read set, and give its reply, or None for a test that must run here.
 
-        Only a pass whose read set is the same on the two hosts counts (the tests of assay.loop.farm).
+        Only a pass whose read set is the same on the two hosts counts (the tests of assay.loop.farm).  The test that
+        failed there runs again here, and its output there stays in the logs (keep_red_test()).
         """
         data, at = files_of(head, body)
         record, reads = (str(path) for path in job["outputs"])
@@ -935,7 +946,10 @@ class Near:
             elif different:
                 problem = f"read a file that is different on the hosts: {different}"
         if problem:
-            self.refuse(f"the test {os.path.basename(record).removesuffix(cost_record.TEST_SUFFIX)} {problem}")
+            name = os.path.basename(record).removesuffix(cost_record.TEST_SUFFIX)
+            self.refuse(f"the test {name} {problem}")
+            if head["exit"] != 0:
+                await asyncio.to_thread(self.keep_red_test, name, problem, body[at:])
             self.keep_here(job)
             return None
         await asyncio.to_thread(cost_record.write_text, record, data[record].decode("utf-8", "surrogateescape"))
@@ -944,6 +958,18 @@ class Near:
             known = readset.ReadSet(str(job["reads_version"]), 0, True, command, entries)
             await asyncio.to_thread(readset.write, reads, known)
         return farm.encoded({"place": "there", "exit": 0, "cost": {}, "out": head["out"]}, body[at:])
+
+    def keep_red_test(self, name: str, problem: str, output: bytes) -> None:
+        """Add the end of the output of a test that failed on the far host to the file of the red tests.
+
+        An error of the write changes no answer, because the test runs again here.
+        """
+        self.red_tests += 1
+        if self.red_tests > RED_TESTS:
+            return
+        text = output[-RED_TEST_BYTES:].decode("utf-8", "backslashreplace").rstrip()
+        with contextlib.suppress(OSError), open(self.red_log, "a", encoding="utf-8") as log:
+            log.write(f"== {name} {problem} on {self.host}\n{text}\n\n")
 
     def keep_here(self, job: Head) -> None:
         """Keep a test on this host until its state changes (the tests of assay.loop.farm)."""
@@ -1331,7 +1357,7 @@ def session(
         say(f"{title} ends: {last}")
         with contextlib.suppress(ValueError):
             end(json.loads(last))
-        for suffix in (BALANCE_SUFFIX, LOAD_SUFFIX, COMPILES_SUFFIX):
+        for suffix in (BALANCE_SUFFIX, LOAD_SUFFIX, COMPILES_SUFFIX, RED_TESTS_SUFFIX):
             status_file(str(path), suffix).unlink(missing_ok=True)
         for rest in work.glob(f"{path.name}{farm.ALONE_SUFFIX}*"):
             rest.unlink(missing_ok=True)
