@@ -1198,6 +1198,7 @@ static void add_event(PyObject* log, PyObject* object, PyObject* key) {
     };
     if (!takes_event(count_of(log), is_other)) return;
     PyObject* const writer = PyLong_FromUnsignedLong(thread);
+    CRUCIBLE_FATAL_INVARIANT(writer != nullptr);
     PyObject* const event = PyTuple_Pack(4, object, key, former_value_of(object, key), writer);
     CRUCIBLE_FATAL_INVARIANT(event != nullptr && PyList_Append(log, event) == 0);
     Py_DECREF(event);
