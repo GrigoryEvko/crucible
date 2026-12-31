@@ -126,14 +126,17 @@
 //       Watch the outputs of the ops of the Vigil of handle across one eager
 //       forward (Vigil::start_output_watch), so the prepare after it finds the
 //       value that the forward returned.
-//   begin_log(log) -> None, listen(object) -> None, end_log(log) -> None
+//   begin_log(log) -> None, listen(object) -> None,
+//   listen_to_modules(modules) -> None, end_log(log) -> None
 //       A log is a list that gets each event of a watched dict, type or function
-//       as the pair of the object and the key, or None for a change of the whole
-//       object.  Each pair stands there one time, and a log holds at most
-//       MOST_EVENTS of them.  A try of a plan opens a log and listens to each dict
-//       and each type before it reads it.  Its log ends after the plan itself
-//       watches them.  So a write of any code and of any thread between the first
-//       read and the plan has an event, and then the try gives no plan (StateLog of
+//       as a tuple: the object, the key or None for a change of the whole object,
+//       the value of the name before the event or NotImplemented for none, and the
+//       number of the thread that wrote.  Each object, key and thread stands there
+//       one time, and a log holds at most MOST_EVENTS of them.  A try of a plan
+//       opens a log and listens to each dict and each type before it reads it, and
+//       to the names of each module.  Its log ends after the plan itself watches
+//       them.  So a write of any code and of any thread between the first read and
+//       the plan has an event, and then the try gives no plan (StateLog of
 //       replay_pins.py).  A second log tells the writes of the forward itself: a
 //       replay runs no Python of it, so the wrap refuses such an input.
 //   MOST_EVENTS: int
@@ -205,9 +208,10 @@
 //   - Two writes while a session makes a plan, which a finalizer, a signal handler or
 //     another thread can do.  A list, a set, a slot of an object or a closure cell has no
 //     event.  When it gets another content before the forward of the prepare and its old
-//     one after it, the plan has the numbers of the other content.  A name of a library
+//     one after it, the plan has the numbers of the other content.  A class of a library
 //     that the walk of the pins did not know has a watch only from the end of that forward
-//     on.  Each other write in that time ends the try (begin_log).
+//     on.  Each other write in that time ends the try (begin_log), apart from one that the
+//     thread of the forward takes back before its end (StateLog.writes of replay_pins.py).
 //
 //   No follow finds this, because the bits of the result are equal:
 //   - A side effect of the forward, such as print.  Only an eager call has it.
@@ -1113,17 +1117,32 @@ static void for_each_row(PyObject* list, Body&& body) {
     for_each_entry(count_of(list), 1, [list, &body](std::ptrdiff_t place) { body(row_of(list, place)); });
 }
 
-// Adds the pair of an object and a key to a log that has room and that does not hold the
-// pair, by identity.  A lost event could give a plan with a former object, so the process
-// ends when CPython has no memory for the pair.  Linear in the log.
+// The value of a name in a dict before an event of it, a borrow of the reference that the
+// dict holds, or NotImplemented for no value, for a type or a function, and for a key whose
+// hash or compare can run code of a program.  CPython calls a dict watcher before the change.
+[[nodiscard]] static PyObject* former_value_of(PyObject* object, PyObject* key) noexcept {
+    PyObject* const value =
+        is_dict(object) && PyUnicode_CheckExact(key) ? PyDict_GetItemWithError(object, key) : nullptr;
+    return value == nullptr ? Py_NotImplemented : value;
+}
+
+// Adds an event to a log that has room and that holds no event of the same object, key and
+// thread.  So the former value is the one before the first write of the thread.  A lost event
+// could give a plan with a former object, so the process ends when CPython has no memory for
+// the event.  Linear in the log.
 static void add_event(PyObject* log, PyObject* object, PyObject* key) {
-    const auto is_other = [log, object, key](std::ptrdiff_t place) {
-        return item_of(row_of(log, place), 0) != object || item_of(row_of(log, place), 1) != key;
+    const unsigned long thread = PyThread_get_thread_ident();
+    const auto is_other = [log, object, key, thread](std::ptrdiff_t place) {
+        PyObject* const event = row_of(log, place);
+        return item_of(event, 0) != object || item_of(event, 1) != key
+            || PyLong_AsUnsignedLong(item_of(event, 3)) != thread;
     };
     if (!takes_event(count_of(log), is_other)) return;
-    PyObject* const event = PyTuple_Pack(2, object, key);
+    PyObject* const writer = PyLong_FromUnsignedLong(thread);
+    PyObject* const event = PyTuple_Pack(4, object, key, former_value_of(object, key), writer);
     CRUCIBLE_FATAL_INVARIANT(event != nullptr && PyList_Append(log, event) == 0);
     Py_DECREF(event);
+    Py_DECREF(writer);
 }
 
 // Adds an event of a watched dict, type or function to each open log.  The key is null for a
@@ -1763,6 +1782,21 @@ static PyObject* listen(PyObject* /*module*/, PyObject* object) {
     return is_heard ? Py_NewRef(Py_None) : nullptr;
 }
 
+// listen_to_modules(modules) -> None: listens to a dict of modules, such as sys.modules, and
+// to the names of each module in it.  A value of another class has no names of a module.  A
+// module that comes after the watch of the dict has an event there.  Linear in the modules.
+static PyObject* listen_to_modules(PyObject* module, PyObject* modules) {
+    if (!is_dict(modules)) return raise_type_error("listen_to_modules takes a dict of modules");
+    Py_XDECREF(listen(module, modules));
+    PyObject* const values = PyDict_Values(modules);
+    if (values == nullptr) return nullptr;
+    for_each_row(values, [module](PyObject* value) {
+        if (PyModule_Check(value)) Py_XDECREF(listen(module, PyModule_GetDict(value)));
+    });
+    Py_DECREF(values);
+    return PyErr_Occurred() == nullptr ? Py_NewRef(Py_None) : nullptr;
+}
+
 // end_log(log) -> None: closes a log, and leaves each other one.  The process ends when CPython
 // has no memory for the list of the others, because a lost log misses events (add_event).
 static PyObject* end_log(PyObject* /*module*/, PyObject* log) {
@@ -1802,7 +1836,7 @@ static void free_module(void* /*module*/) {
 
 // The methods of the module.  _PyCFunction_CAST of CPython gives a fast-call
 // function the type of the slot of a method.
-CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 19> methods{{
+CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 20> methods{{
     {"prepare", _PyCFunction_CAST(prepare), METH_FASTCALL,
      "Build the plan of the active region, and watch the pinned dicts."},
     {"replay", _PyCFunction_CAST(replay), METH_FASTCALL,
@@ -1827,8 +1861,11 @@ CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 19> methods{{
     {"counts", _PyCFunction_CAST(counts), METH_FASTCALL, "The counts of the watched writes and of the stale calls."},
     {"arm", arm, METH_O, "Watch the outputs of a Vigil across one eager forward."},
     {"disarm", disarm, METH_O, "End the watch of the outputs of a Vigil."},
-    {"begin_log", begin_log, METH_O, "Append each write of a watched object to a list, as the object and the key."},
+    {"begin_log", begin_log, METH_O,
+     "Append each write of a watched object to a list: the object, the key, the value before it and the thread."},
     {"listen", listen, METH_O, "Watch a dict or a type up to the end of the last log."},
+    {"listen_to_modules", listen_to_modules, METH_O,
+     "Watch a dict of modules and the names of each one up to the end of the last log."},
     {"end_log", end_log, METH_O, "Close a log."},
     {nullptr, nullptr, 0, nullptr},
 }};

@@ -16,6 +16,10 @@
     gap         a write at any point of the call that makes a plan, by an attribute, a dict, a
                 class, a global, a default, a cell or a slot, leaves no plan with the former
                 object: a later change of the new one shows in the next call
+    forward     the same for a write at each instruction of the traced forward
+    heard       the same for a default, a base class, a module of sys.modules and a name in a
+                module of torch.  Such a write costs the program one try and no replay after it
+    library     the same for a function in a module of torch that only code of torch names
     finalizer   the same for a garbage cycle whose finalizer writes the state
     log         a log of the replay module holds each write of what a try listens to, and no
                 other one, and its end leaves the watch of a plan
@@ -34,13 +38,16 @@ Exit 0 when each case passes, 1 otherwise.
 
 from __future__ import annotations
 
+import builtins
 import contextlib
 import functools
 import gc
 import itertools
 import signal
 import sys
+import threading
 import tracemalloc
+import types
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -53,7 +60,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import crucible_native
 from case_runner import run_cases, wait_for_regions
-from crucible_native import CrucibleNative, ForwardTrace, ReplayOutcome, ReplayPins, run_uncollected, same_bits
+from crucible_native import (CrucibleNative, ForwardTrace, NameRecorder, ReplayOutcome, ReplayPins, StateLog, run_uncollected,
+                             same_bits)
 
 WIDTH = 8
 # The calls up to a sure replay of a new model, and the calls that hold some tries of a refused input.
@@ -435,6 +443,45 @@ def make_cell_reader() -> tuple[Callable[["Held"], float], Callable[[], Config],
     return read, get, put
 
 
+def make_base_reader() -> tuple[Callable[["Held"], float], Callable[[], Config], Callable[[Config], None]]:
+    """A function that reads the number behind a name of a base class, with the read of the name and with the write that
+    gives the class another base."""
+
+    def make_base(config: Config) -> type:
+        """A base class with the name."""
+        return type("Base", (), {"config": config})
+
+    class Derived(make_base(Config(2.0))):  # type: ignore[misc]
+        """A class with no name of its own."""
+
+    def read(_model: "Held") -> float:
+        """The number."""
+        return Derived.config.scale
+
+    def put(new: Config) -> None:
+        """Give the class another base."""
+        Derived.__bases__ = (make_base(new),)
+
+    return read, lambda: Derived.config, put
+
+
+# The module that a forward imports in each call, and the name that the case puts into a module of torch.
+IMPORTED, OWN_NAME = "settings_of_the_program", "config_of_the_program"
+
+
+def put_module(new: Config) -> None:
+    """Put another module with a configuration into sys.modules."""
+    module = types.ModuleType(IMPORTED)
+    module.config = new  # type: ignore[attr-defined]
+    sys.modules[IMPORTED] = module
+
+
+def read_import(_model: "Held") -> float:
+    """The number in a module that the function imports."""
+    import settings_of_the_program  # type: ignore[import-not-found]
+    return settings_of_the_program.config.scale
+
+
 class Held(nn.Module):
     """A layer that multiplies by a number behind a name."""
 
@@ -458,10 +505,17 @@ def make_held(kind: str, extra: int = 0) -> tuple[Held, Callable[[], Config], Ca
     """A model that reads its number behind one kind of name, with the read and the write of the object there.  No code of
     the model holds the write, because the pins would then watch more than the name."""
     default, (cell, get_cell, put_cell) = make_default_reader(), make_cell_reader()
+    base, get_base, put_base = make_base_reader()
+
+    def read_default(_model: Held, config: Config = Config(2.0)) -> float:  # noqa: B008 - the case writes this default
+        """The number behind a default."""
+        return config.scale
+
     reads: dict[str, Callable[[Held], float]] = {
         "attribute": lambda model: model.config.scale, "dict": lambda model: model.table["one"].scale,
         "class attribute": lambda _model: Held.shared.scale, "global": read_global, "keyword default": default, "cell": cell,
-        "slot": lambda model: model.holder.config.scale}
+        "slot": lambda model: model.holder.config.scale, "default": read_default, "base class": base, "import": read_import,
+        "name of torch": lambda _model: nn.functional.config_of_the_program.scale}
     model = Held(reads[kind], extra).eval()
     ways: dict[str, tuple[Callable[[], Config], Callable[[Config], None]]] = {
         "attribute": (lambda: model.config, lambda new: setattr(model, "config", new)),
@@ -471,37 +525,51 @@ def make_held(kind: str, extra: int = 0) -> tuple[Held, Callable[[], Config], Ca
         "keyword default": (lambda: default.__kwdefaults__["config"],
                             lambda new: default.__kwdefaults__.__setitem__("config", new)),
         "cell": (get_cell, put_cell),
-        "slot": (lambda: model.holder.config, lambda new: setattr(model.holder, "config", new))}
+        "slot": (lambda: model.holder.config, lambda new: setattr(model.holder, "config", new)),
+        "default": (lambda: read_default.__defaults__[0], lambda new: setattr(read_default, "__defaults__", (new,))),
+        "base class": (get_base, put_base), "import": (lambda: sys.modules[IMPORTED].config, put_module),
+        "name of torch": (lambda: getattr(nn.functional, OWN_NAME), lambda new: setattr(nn.functional, OWN_NAME, new))}
     return model, *ways[kind]
 
 
 HELD_KINDS = ("attribute", "dict", "class attribute", "global", "keyword default", "cell", "slot")
+# The names whose writes only an event tells, because no compare after the forward reads them.
+HEARD_KINDS = ("default", "base class", "import", "name of torch")
 # The points of a try where the case writes.
 POINTS = 40
 
 
-def try_with_write(kind: str, point: int | None) -> tuple[int, int, bool, bool]:
-    """Make a plan, and give the name an equal new object at one function start of the call that makes it.  Then change
-    the number of the new object.
+def try_with_write(kind: str, point: int | None, is_inside: bool = False) -> tuple[int, int, bool, bool]:
+    """Make a plan, and give the name an equal new object at one point of the call that makes it.  Then change the number
+    of the new object.
 
     Args:
         kind: The name (Held)
-        point: The number of the function start, or None for no write
+        point: The number of the point, or None for no write
+        is_inside: True for the instructions of the forward as the points, and False for the function starts of the call
 
     Returns:
-        The function starts of the call, the replays after it, whether the plan came from this call, and whether the call
-        after the change gives the new number
+        The points of the call, the replays after it, whether the plan came from this call, and whether the call after
+        the change gives the new number
     """
     (model, get, put), source = make_held(kind), torch.randn(4, WIDTH)
     put(Config(2.0))
-    monitoring, starts = sys.monitoring, [0]
-    tool, events = monitoring.OPTIMIZER_ID, monitoring.events
+    monitoring, points = sys.monitoring, [0]
+    tool, forward = monitoring.OPTIMIZER_ID, Held.forward.__code__
+    event = monitoring.events.INSTRUCTION if is_inside else monitoring.events.PY_START
 
-    def note_start(_code: Any, _offset: int) -> None:
-        """Count a start, and write at the wanted one."""
-        starts[0] += 1
-        if starts[0] == point:
+    def note_point(_code: Any, _offset: int) -> None:
+        """Count a point, and write at the wanted one."""
+        points[0] += 1
+        if points[0] == point:
             put(Config(2.0))
+
+    def set_events(wanted: int) -> None:
+        """Turn the events of the points on, or off with 0."""
+        if is_inside:
+            monitoring.set_local_events(tool, forward, wanted)
+        else:
+            monitoring.set_events(tool, wanted)
 
     with CrucibleNative() as ctx, torch.no_grad():
         ctx.enable_region_replay(model)
@@ -511,10 +579,10 @@ def try_with_write(kind: str, point: int | None) -> tuple[int, int, bool, bool]:
         tries = ctx.prepare_outcomes[ReplayOutcome.DONE]
         monitoring.use_tool_id(tool, "writes in a try")
         try:
-            monitoring.register_callback(tool, events.PY_START, note_start)
-            monitoring.set_events(tool, events.PY_START)
+            monitoring.register_callback(tool, event, note_point)
+            set_events(event)
             model(source)
-            monitoring.set_events(tool, 0)
+            set_events(0)
         finally:
             monitoring.free_tool_id(tool)
         has_plan = tries == 0 and ctx.prepare_outcomes[ReplayOutcome.DONE] == 1
@@ -524,7 +592,7 @@ def try_with_write(kind: str, point: int | None) -> tuple[int, int, bool, bool]:
         result = model(source)
         with ctx.unrecorded():
             is_right = torch.equal(result, torch.relu(model.lin(source)) * 7.0)
-    return starts[0], replays, has_plan, is_right
+    return points[0], replays, has_plan, is_right
 
 
 def judge_gap() -> list[str]:
@@ -549,6 +617,95 @@ def judge_gap() -> list[str]:
             problems.append(f"{kind}: a write at the starts {wrong} of {count} gives a wrong number after it, and "
                             f"{replayed} of {len(points)} models replay")
     return problems
+
+
+def judge_inside(kinds: tuple[str, ...], needs_replays: bool) -> list[str]:
+    """Write at each instruction of the traced forward, as a signal handler, a finalizer or another thread does.
+
+    Args:
+        kinds: The names (Held)
+        needs_replays: True when a write inside of the forward costs a program one try, and no replay after it
+    """
+    problems = []
+    for kind in kinds:
+        make_held(kind)[2](Config(2.0))
+        try_with_write(kind, None, is_inside=True)
+        count, replays, has_plan, is_right = try_with_write(kind, None, is_inside=True)
+        if count < 10 or not has_plan or not replays or not is_right:
+            problems.append(f"{kind}: with no write the call of {count} instructions gives a plan: {has_plan}, {replays} calls "
+                            f"replay, and the call after the change is right: {is_right}")
+        found = [try_with_write(kind, point, is_inside=True) for point in range(1, count + 1)]
+        wrong = [point for point, (*_, is_right) in enumerate(found, 1) if not is_right]
+        silent = [point for point, (_, replays, *_) in enumerate(found, 1) if not replays]
+        if wrong or (needs_replays and silent):
+            problems.append(f"{kind}: a write at the instructions {wrong} of {count} gives a wrong number after it, and one at "
+                            f"{silent} leaves no replay")
+    return problems
+
+
+class Rectified(nn.Module):
+    """A layer whose function only the code of torch names."""
+
+    def __init__(self) -> None:
+        """Make the layer."""
+        super().__init__()
+        self.lin, self.act = nn.Linear(WIDTH, WIDTH), nn.ReLU()
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """The function of the layer."""
+        return self.act(self.lin(source)) * 2.0
+
+
+def call_with_swap(point: int | None) -> tuple[int, int, bool]:
+    """Give torch another function under the name relu at one instruction of the call that makes a plan: of the forward of
+    the model or of torch.nn.functional.relu.  Give the instructions, the replays after it, and whether each result is the
+    one of the forward and no follow found a plan with the former function."""
+    model, source, original = Rectified().eval(), 20.0 * torch.randn(4, WIDTH), torch.relu
+    monitoring, points, is_right = sys.monitoring, [0], True
+    tool, event = monitoring.OPTIMIZER_ID, monitoring.events.INSTRUCTION
+    codes = Rectified.forward.__code__, nn.functional.relu.__code__
+
+    def note_point(_code: Any, _offset: int) -> None:
+        """Count an instruction, and write at the wanted one."""
+        points[0] += 1
+        if points[0] == point:
+            torch.relu = torch._C._nn.relu6
+
+    try:
+        with CrucibleNative() as ctx, torch.no_grad():
+            ctx.enable_region_replay(model)
+            call_model(ctx, model, source, 2)
+            wait_for_regions(ctx, 1)
+            monitoring.use_tool_id(tool, "writes in a try")
+            try:
+                monitoring.register_callback(tool, event, note_point)
+                for code in codes:
+                    monitoring.set_local_events(tool, code, event)
+                model(source)
+                for code in codes:
+                    monitoring.set_local_events(tool, code, 0)
+            finally:
+                monitoring.free_tool_id(tool)
+            for _ in range(WARM_CALLS):
+                result = model(source)
+                ctx.flush()
+                with ctx.unrecorded():
+                    is_right &= torch.equal(result, nn.functional.relu(model.lin(source)) * 2.0)
+            return points[0], ctx.replay_outcomes[ReplayOutcome.DONE], is_right and not ctx.follow_counts["follow_divergences"]
+    finally:
+        torch.relu = original
+
+
+def judge_library() -> list[str]:
+    """Write a name of a module of torch that only code of torch reads, at each instruction of the traced forward."""
+    call_with_swap(None)
+    count, replays, is_right = call_with_swap(None)
+    found = [call_with_swap(point) for point in range(1, count + 1)]
+    wrong = [point for point, (*_, is_right) in enumerate(found, 1) if not is_right]
+    silent = [point for point, (_, replays, _) in enumerate(found, 1) if not replays]
+    return [] if replays and is_right and not wrong and not silent else [
+        f"with no write {replays} calls replay, and each result is right: {is_right}.  A write at the instructions {wrong} of "
+        f"{count} leaves a plan with the former function, and one at {silent} leaves no replay"]
 
 
 class Restorer:
@@ -617,8 +774,9 @@ def judge_log() -> list[str]:
         module.end_log(first)
         module.end_log(first)
         table.clear()
-        wanted = [(table, "two"), (Watched, None), (compute, None)]
-        if first != wanted or second != [*wanted[1:], (table, None)]:
+        none, here = NotImplemented, threading.get_ident()
+        wanted = [(table, "two", none, here), (Watched, None, none, here), (compute, None, none, here)]
+        if first != wanted or second != [*wanted[1:], (table, None, none, here)]:
             problems.append(f"the logs hold {first} and {second}")
         for step in range(2 * module.MOST_EVENTS):
             table[step] = step
@@ -631,7 +789,8 @@ def judge_log() -> list[str]:
         module.end_log(third)
         if third:
             problems.append(f"a log hears {third} from the listeners of an earlier one")
-        for name, wrong in (("begin_log", ()), ("listen", 1)):
+        problems += judge_writers(module)
+        for name, wrong in (("begin_log", ()), ("listen", 1), ("listen_to_modules", 1), ("listen_to_modules", [])):
             module.begin_log(third)
             try:
                 getattr(module, name)(wrong)
@@ -640,6 +799,42 @@ def judge_log() -> list[str]:
                 pass
             module.end_log(third)
     return problems + judge_shared_watch()
+
+
+def judge_writers(module: Any) -> list[str]:
+    """Write names of a module inside of a forward of a log, in this thread and in another one, and look at the events that
+    count: one with another value at the end, and each one of the other thread.  The writes of the recorder of the session
+    count never."""
+    names = types.ModuleType("names_of_a_log")
+    sys.modules["names_of_a_log"], names.kept, names.taken = names, 1, 2  # type: ignore[attr-defined]
+
+    def write_and_take_back() -> None:
+        """Give each name another value, and take one back.  Make a name and remove it."""
+        names.kept = names.taken = names.made = 3  # type: ignore[attr-defined]
+        names.taken = 2  # type: ignore[attr-defined]
+        del names.made
+
+    problems = []
+    for place, wanted in (("this thread", ["kept"]), ("another thread", ["kept", "taken", "made"])):
+        names.kept = 1  # type: ignore[attr-defined]
+        log, recorder = StateLog(module), NameRecorder()
+        log.begin()
+        has_recorder = recorder.install()
+        log.begin_forward()
+        if place == "this thread":
+            write_and_take_back()
+        else:
+            writer = threading.Thread(target=write_and_take_back)
+            writer.start()
+            writer.join()
+        log.end_forward()
+        recorder.remove()
+        has_each = log.end()
+        found = [key for holder, key, *_ in log.writes() if holder is vars(names) or holder is vars(builtins)]
+        if not has_each or not has_recorder or not log.after or found != wanted:
+            problems.append(f"the writes of {place} that count are {found}, and {wanted} is right")
+    del sys.modules["names_of_a_log"]
+    return problems
 
 
 def judge_shared_watch() -> list[str]:
@@ -782,6 +977,9 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "results": judge_results,
     "collector": judge_collector,
     "gap": judge_gap,
+    "forward": lambda: judge_inside(HELD_KINDS, needs_replays=False),
+    "heard": lambda: judge_inside(HEARD_KINDS, needs_replays=True),
+    "library": judge_library,
     "finalizer": judge_finalizer,
     "log": judge_log,
     "memory": judge_memory,

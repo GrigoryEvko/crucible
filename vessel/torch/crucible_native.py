@@ -4677,9 +4677,10 @@ class CrucibleNative:
             A forward that writes a pinned dict, such as self.calls += 1, would
             replay with a stale state, so the input of the call is refused.  So
             is the input of a forward that reads a value that the pins cannot
-            hold (ReplayPins.refusal_of).  A write before or after the forward,
-            such as one of a finalizer or of another thread, gives no plan for
-            this call, because the pins can hold the former object.
+            hold (ReplayPins.refusal_of).  Each other write of what the forward
+            read, such as one of a finalizer, a signal handler or another thread,
+            gives no plan for this call, because the pins can hold the former
+            object.
 
             A forward that computes a name for getattr runs with a recorder
             of these names.  A name that the pins do not know gives no plan
@@ -4844,7 +4845,7 @@ class CrucibleNative:
             form, returned, obstacle = take_returned(result, pins, args)
             prepared = dispatch.replay_prepare(self._handle, pins, args, returned, has_drawn)
             # The plan watches the state itself now, so no write is without a watch.
-            if not state_log.end() or pins.is_written(state_log.before + state_log.after):
+            if not state_log.end() or pins.is_written(state_log.writes()):
                 dispatch.replay_drop(prepared.plan)
                 reasons.note("STALE")
                 return result

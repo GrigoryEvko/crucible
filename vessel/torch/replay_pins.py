@@ -3126,6 +3126,11 @@ def _items_of_set(rows: set[Any]) -> tuple[Any, ...] | None:
     return items if all((is_constant(item) or _is_a(item, type)) and _hashes_in_c(item) for item in items) else None
 
 
+# An event of a log: the object, the key or None for the whole object, the value of the name before the event or
+# NotImplemented for none, and the number of the thread that wrote (begin_log of replay_module.cpp).
+type LogEvent = tuple[Any, Any, Any, int]
+
+
 class StateLog:
     """The writes of the watched state while a session tries to make a plan, in three parts that follow each other.
 
@@ -3134,8 +3139,12 @@ class StateLog:
     no longer uses, and no later change of the new one would end the plan.  So the walk listens to each dict and to each
     class before it reads it (listen), and the log hears each write from then on, up to the watch of the plan.
 
-    The parts are lists that the replay module fills (begin_log).  One part begins before the last one ends, so a write
-    between two parts stands in both.
+    Only the trace tells which names of a library the forward reads, and the forward has read them then.  So the log hears
+    sys.modules and the names of each module of the process from its start (begin).  Beside a library such as transformers
+    these are some 4,400 dicts.
+
+    The parts are lists that the replay module fills (begin_log), with the object, the key, the value before the event and
+    the thread of each one.  One part begins before the last one ends, so a write between two parts stands in both.
 
     Attributes:
         before: The events up to the start of the forward
@@ -3144,19 +3153,21 @@ class StateLog:
         listen: Watches a dict or a class up to the end of the log
     """
 
-    __slots__ = ("before", "during", "after", "listen", "_module")
+    __slots__ = ("before", "during", "after", "listen", "_module", "_thread")
 
     def __init__(self, module: Any) -> None:
-        """Make a log with no event, which hears nothing yet.  module is the replay module."""
-        self.before: list[tuple[Any, Any]] = []
-        self.during: list[tuple[Any, Any]] = []
-        self.after: list[tuple[Any, Any]] = []
+        """Make a log with no event for a forward of this thread, which hears nothing yet.  module is the replay module."""
+        self.before: list[LogEvent] = []
+        self.during: list[LogEvent] = []
+        self.after: list[LogEvent] = []
         self.listen: Callable[[Any], None] = module.listen
-        self._module = module
+        self._module, self._thread = module, threading.get_ident()
 
     def begin(self) -> None:
-        """Hear each write of the objects that listen gets."""
+        """Hear each write of the objects that listen gets, of sys.modules and of the names of each module.  Linear in the
+        modules of the process."""
         self._module.begin_log(self.before)
+        self._module.listen_to_modules(sys.modules)
 
     def begin_forward(self) -> None:
         """Take the events from now on as the ones of the forward."""
@@ -3167,6 +3178,26 @@ class StateLog:
         """Take the events from now on as the ones after the forward."""
         self._module.begin_log(self.after)
         self._module.end_log(self.during)
+
+    def writes(self) -> list[LogEvent]:
+        """The events that can make the pins of the try wrong (ReplayPins.is_written).
+
+        A write of another thread counts, because the forward can have read the name in the time of it.  A name that the
+        thread of the forward wrote inside of it counts only when it holds another object at the end.  Code of torch gives
+        a name of its module another value for the time of a call and then takes it back, such as the getter of a context in
+        torch._library.fake_impl, and each forward does the same.  A signal handler or a finalizer ends before the forward
+        goes on, so the forward sees nothing of what that one takes back.
+
+        The recorder of the session puts its own readers into the builtins for each trace (NameRecorder), and no plan watches
+        these names (hold_library_names).
+        """
+        names = vars(builtins)
+        events = self.before + [event for event in self.during if self._lasts(*event)] + self.after
+        return [event for event in events if event[0] is not names or event[1] not in _ATTRIBUTE_READERS]
+
+    def _lasts(self, holder: Any, key: Any, former: Any, thread: int) -> bool:
+        """True for an event of the forward that is no name with its former value again, written by its own thread."""
+        return thread != self._thread or type(key) is not str or dict.get(holder, key, NotImplemented) is not former
 
     def end(self) -> bool:
         """Hear nothing more, and tell whether the log holds each event.  A second call changes nothing."""
@@ -4266,15 +4297,16 @@ class ReplayPins:
         """The names that count in the __dict__ of a tensor, of a function and of a logger."""
         return self.known | self.asked_attributes
 
-    def find_write(self, events: list[tuple[Any, Any]]) -> tuple[dict[Any, Any], Any] | None:
+    def find_write(self, events: list[LogEvent]) -> tuple[dict[Any, Any], Any] | None:
         """The first event of the forward (StateLog.during) that wrote a dict of the pins, as the dict and the key, or
         None.  Linear in the dicts."""
         held = {*map(id, self.dicts), *map(id, self.attribute_dicts)} if events else ()
-        return next(((owner, key) for owner, key in events if id(owner) in held), None)
+        return next(((owner, key) for owner, key, *_ in events if id(owner) in held), None)
 
-    def is_written(self, events: list[tuple[Any, Any]]) -> bool:
-        """True when an event outside of the forward (StateLog.before, StateLog.after) changed what the pins read or what
-        the plan watches.  A name of a globals dict that no code of the forward reads does not count.  Linear in the pins.
+    def is_written(self, events: list[LogEvent]) -> bool:
+        """True when an event of the try (StateLog.writes) changed what the pins read or what the plan watches.  An event
+        of the forward counts too: the forward can have read the former object before it, and find_write looks only at the
+        dicts of the pins.  A name of a globals dict that no code of the forward reads does not count.  Linear in the pins.
         """
         if not events:
             return False
@@ -4282,7 +4314,7 @@ class ReplayPins:
         names = {id(owner): found for owner, found in self.globals}
         names |= dict.fromkeys(map(id, self.attribute_dicts), self._names_of_attributes())
         return any(id(holder) in whole or (id(holder) in names and (type(key) is not str or key in names[id(holder)]))
-                   for holder, key in events)
+                   for holder, key, *_ in events)
 
     def _aliases(self) -> dict[int, torch.Tensor]:
         """Each held tensor that is no parameter and no buffer and that has the bytes of one, by its id.
