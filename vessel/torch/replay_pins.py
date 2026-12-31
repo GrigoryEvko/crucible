@@ -3206,8 +3206,11 @@ def _states_read_by(readers: Mapping[types.CodeType, dict[str, Any]], classes: I
 
 
 # An event of a log: the object, the key or None for the whole object, the value of the name before the event or
-# NotImplemented for none, and the number of the thread that wrote (begin_log of replay_module.cpp).
-type LogEvent = tuple[Any, Any, Any, int]
+# NotImplemented for none, the number of the thread that wrote, and the code that wrote or None (begin_log of
+# replay_module.cpp).
+type LogEvent = tuple[Any, Any, Any, int, types.CodeType | None]
+# The file of the code that runs a finalizer of weakref.finalize.  The function can be one of C, such as setattr.
+_FINALIZER_FILE = weakref.finalize.__call__.__code__.co_filename
 
 
 class StateLog:
@@ -3222,8 +3225,9 @@ class StateLog:
     sys.modules and the names of each module of the process from its start (begin).  Beside a library such as transformers
     these are some 4,400 dicts.
 
-    The parts are lists that the replay module fills (begin_log), with the object, the key, the value before the event and
-    the thread of each one.  One part begins before the last one ends, so a write between two parts stands in both.
+    The parts are lists that the replay module fills (begin_log), with the object, the key, the value before the event, the
+    thread and the code of each one.  One part begins before the last one ends, so a write between two parts stands in
+    both.
 
     Attributes:
         before: The events up to the start of the forward
@@ -3261,22 +3265,38 @@ class StateLog:
     def writes(self) -> list[LogEvent]:
         """The events that can make the pins of the try wrong (ReplayPins.is_written).
 
-        A write of another thread counts, because the forward can have read the name in the time of it.  A name that the
-        thread of the forward wrote inside of it counts only when it holds another object at the end.  Code of torch gives
-        a name of its module another value for the time of a call and then takes it back, such as the getter of a context in
-        torch._library.fake_impl, and each forward does the same.  A signal handler or a finalizer ends before the forward
-        goes on, so the forward sees nothing of what that one takes back.
+        Each write inside of the forward counts, because the forward can have read the name after it.  Under the other
+        object it can also have read other names than in each other call, and then the plan watches too few.  So a name that
+        one finalizer writes and another one takes back counts too.
+
+        Only a name that code of a library takes back does not count (_names_taken_back).  Code of torch gives a name of its
+        module another value for the time of a call, such as the getter of a context in torch._library.fake_impl, and each
+        forward does the same.
 
         The recorder of the session puts its own readers into the builtins for each trace (NameRecorder), and no plan watches
         these names (hold_library_names).
         """
-        names = vars(builtins)
-        events = self.before + [event for event in self.during if self._lasts(*event)] + self.after
+        names, taken_back = vars(builtins), self._names_taken_back()
+        events = [*self.before, *(event for event in self.during
+                                  if type(event[1]) is not str or (id(event[0]), event[1]) not in taken_back), *self.after]
         return [event for event in events if event[0] is not names or event[1] not in _ATTRIBUTE_READERS]
 
-    def _lasts(self, holder: Any, key: Any, former: Any, thread: int) -> bool:
-        """True for an event of the forward that is no name with its former value again, written by its own thread."""
-        return thread != self._thread or type(key) is not str or dict.get(holder, key, NotImplemented) is not former
+    def _names_taken_back(self) -> set[tuple[int, str]]:
+        """The names that only code of a library wrote inside of the forward, in its own thread, and that hold their first
+        value again.  Each one is the id of its dict and the key.  One function can write such a name and another one take it
+        back, as __enter__ and __exit__ of warnings.catch_warnings do, so all writes of a name count together.  Linear in the
+        events."""
+        first: dict[tuple[int, str], tuple[dict[Any, Any], Any]] = {}
+        others = set()
+        for holder, key, former, thread, code in self.during:
+            if type(key) is not str:
+                continue
+            name = id(holder), key
+            first.setdefault(name, (holder, former))
+            if thread != self._thread or code is None or code.co_filename == _FINALIZER_FILE or not is_library_code(code):
+                others.add(name)
+        return {name for name, (holder, former) in first.items()
+                if name not in others and dict.get(holder, name[1], NotImplemented) is former}
 
     def end(self) -> bool:
         """Hear nothing more, and tell whether the log holds each event.  A second call changes nothing."""

@@ -139,14 +139,14 @@
 //   listen_to_modules(modules) -> None, end_log(log) -> None
 //       A log is a list that gets each event of a watched dict, type or function
 //       as a tuple: the object, the key or None for a change of the whole object,
-//       the value of the name before the event or NotImplemented for none, and the
-//       number of the thread that wrote.  Each object, key and thread stands there
-//       one time, and a log holds at most MOST_EVENTS of them.  A try of a plan
-//       opens a log and listens to each dict and each type before it reads it, and
-//       to the names of each module.  Its log ends after the plan itself watches
-//       them.  So a write of any code and of any thread between the first read and
-//       the plan has an event, and then the try gives no plan (StateLog of
-//       replay_pins.py).  A second log tells the writes of the forward itself: a
+//       the value of the name before the event or NotImplemented for none, the number
+//       of the thread that wrote, and the code object that wrote or None.  Each object,
+//       key, thread and code stands there one time, and a log holds at most MOST_EVENTS
+//       of them.  A try of a plan opens a log and listens to each dict and each type
+//       before it reads it, and to the names of each module.  Its log ends after the
+//       plan itself watches them.  So a write of any code and of any thread between the
+//       first read and the plan has an event, and then the try gives no plan (StateLog
+//       of replay_pins.py).  A second log tells the writes of the forward itself: a
 //       replay runs no Python of it, so the wrap refuses such an input.
 //   MOST_EVENTS: int
 //
@@ -223,8 +223,10 @@
 //     that the walk of the pins did not know has a watch only from the end of that forward
 //     on.  One write inside of that forward is enough for a name of a class or of a function,
 //     such as __qualname__, because the pins read it after the forward.  Each other write in
-//     that time ends the try (begin_log), apart from one that the thread of the forward takes
-//     back before its end (StateLog.writes of replay_pins.py).
+//     that time ends the try (begin_log), apart from one of a library that the library takes
+//     back before the end of the forward (StateLog.writes of replay_pins.py).  A callback of C
+//     on a weak reference, such as a functools.partial of setattr, has the code that it
+//     interrupts.  Two of them inside of code of a library look like such a write.
 //
 //   No follow finds this, because the bits of the result are equal:
 //   - A side effect of the forward, such as print.  Only an eager call has it.
@@ -1185,21 +1187,29 @@ static void for_each_row(PyObject* list, Body&& body) {
     return value == nullptr ? Py_NotImplemented : value;
 }
 
-// Adds an event to a log that has room and that holds no event of the same object, key and
-// thread.  So the former value is the one before the first write of the thread.  A lost event
+// The code object of the Python code that runs in this thread, a new reference, or None for a
+// thread with no such code.  A function of C has the code that called it, and a finalizer of
+// Python has its own.
+[[nodiscard]] static PyObject* code_of_writer() noexcept {
+    PyFrameObject* const frame = PyEval_GetFrame();
+    return frame == nullptr ? Py_NewRef(Py_None) : &PyFrame_GetCode(frame)->ob_base.ob_base;
+}
+
+// Adds an event to a log that has room and that holds no event of the same object, key, thread
+// and code.  So the former value is the one before the first write of that code.  A lost event
 // could give a plan with a former object, so the process ends when CPython has no memory for
 // the event.  Linear in the log.
-static void add_event(PyObject* log, PyObject* object, PyObject* key) {
+static void add_event(PyObject* log, PyObject* object, PyObject* key, PyObject* code) {
     const unsigned long thread = PyThread_get_thread_ident();
-    const auto is_other = [log, object, key, thread](std::ptrdiff_t place) {
+    const auto is_other = [log, object, key, thread, code](std::ptrdiff_t place) {
         PyObject* const event = row_of(log, place);
         return item_of(event, 0) != object || item_of(event, 1) != key
-            || PyLong_AsUnsignedLong(item_of(event, 3)) != thread;
+            || PyLong_AsUnsignedLong(item_of(event, 3)) != thread || item_of(event, 4) != code;
     };
     if (!takes_event(count_of(log), is_other)) return;
     PyObject* const writer = PyLong_FromUnsignedLong(thread);
     CRUCIBLE_FATAL_INVARIANT(writer != nullptr);
-    PyObject* const event = PyTuple_Pack(4, object, key, former_value_of(object, key), writer);
+    PyObject* const event = PyTuple_Pack(5, object, key, former_value_of(object, key), writer, code);
     CRUCIBLE_FATAL_INVARIANT(event != nullptr && PyList_Append(log, event) == 0);
     Py_DECREF(event);
     Py_DECREF(writer);
@@ -1208,8 +1218,12 @@ static void add_event(PyObject* log, PyObject* object, PyObject* key) {
 // Adds an event of a watched dict, type or function to each open log.  The key is null for a
 // change of the whole object, and the log then holds None.  Linear in the logs.
 static void log_event(PyObject* object, PyObject* key) {
+    if (count_of(state.logs) == 0) return;
     const PendingError program{PyErr_GetRaisedException()};
-    for_each_row(state.logs, [object, key](PyObject* log) { add_event(log, object, key == nullptr ? Py_None : key); });
+    PyObject* const code = code_of_writer();
+    for_each_row(state.logs,
+                 [object, key, code](PyObject* log) { add_event(log, object, key == nullptr ? Py_None : key, code); });
+    Py_DECREF(code);
 }
 
 // The callback of the dict watcher: the plans that read what the event changed
@@ -1975,7 +1989,7 @@ CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 22> methods{{
     {"arm", arm, METH_O, "Watch the outputs of a Vigil across one eager forward."},
     {"disarm", disarm, METH_O, "End the watch of the outputs of a Vigil."},
     {"begin_log", begin_log, METH_O,
-     "Append each write of a watched object to a list: the object, the key, the value before it and the thread."},
+     "Append each write of a watched object to a list: the object, the key, the value before it, the thread and the code."},
     {"listen", listen, METH_O, "Watch a dict or a type up to the end of the last log."},
     {"listen_to_modules", listen_to_modules, METH_O,
      "Watch a dict of modules and the names of each one up to the end of the last log."},

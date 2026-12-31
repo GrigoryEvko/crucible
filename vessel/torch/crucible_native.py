@@ -4934,7 +4934,8 @@ class CrucibleNative:
                                 finally:
                                     recorder.remove()
                 # The steps from here on make objects that live on, as the walk does, and a collection inside of them can be a
-                # full one (run_uncollected).  The caller turns the collector on again.
+                # full one (run_uncollected).  The caller turns the collector on again.  It is off for the whole process in
+                # that time, and a thread that turns it off itself then finds it on after the steps.
                 is_paused[0] = gc.isenabled()
                 gc.disable()
                 written = pins.find_write(state_log.during)

@@ -24,6 +24,9 @@
     heard       the same for a default, a base class, a module of sys.modules and a name in a
                 module of torch.  Such a write costs the program one try and no replay after it
     library     the same for a function in a module of torch that only code of torch names
+    taken back  two finalizers write a name inside of the traced forward, and the second one takes
+                it back.  The forward reads another entry between them, and a later change of the
+                usual entry shows in the next call
     replaced    each of these writes after some replays gives the number of the new object at
                 once
     finalizer   the same for a garbage cycle whose finalizer writes the state
@@ -55,6 +58,7 @@ import sys
 import threading
 import tracemalloc
 import types
+import weakref
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -896,9 +900,9 @@ def judge_log() -> list[str]:
         module.end_log(first)
         module.end_log(first)
         table.clear()
-        none, here = NotImplemented, threading.get_ident()
-        wanted = [(table, "two", none, here), (Watched, None, none, here), (compute, None, none, here)]
-        if first != wanted or second != [*wanted[1:], (table, None, none, here)]:
+        writer = NotImplemented, threading.get_ident(), judge_log.__code__
+        wanted = [(table, "two", *writer), (Watched, None, *writer), (compute, None, *writer)]
+        if first != wanted or second != [*wanted[1:], (table, None, *writer)]:
             problems.append(f"the logs hold {first} and {second}")
         for step in range(2 * module.MOST_EVENTS):
             table[step] = step
@@ -924,31 +928,59 @@ def judge_log() -> list[str]:
 
 
 def judge_writers(module: Any) -> list[str]:
-    """Write names of a module inside of a forward of a log, in this thread and in another one, and look at the events that
-    count: one with another value at the end, and each one of the other thread.  The writes of the recorder of the session
-    count never."""
+    """Write names of a module inside of a forward of a log, and look at the events that count: each one of the program, of a
+    finalizer and of another thread, and of a library one with another value at the end.  The writes of the recorder of the
+    session count never."""
     names = types.ModuleType("names_of_a_log")
-    sys.modules["names_of_a_log"], names.kept, names.taken = names, 1, 2  # type: ignore[attr-defined]
+    sys.modules["names_of_a_log"] = names
 
-    def write_and_take_back() -> None:
-        """Give each name another value, and take one back.  Make a name and remove it."""
+    def write() -> None:
+        """Give each name another value, and make a name."""
         names.kept = names.taken = names.made = 3  # type: ignore[attr-defined]
+
+    def take_back() -> None:
+        """Take one name back, and remove the new one."""
         names.taken = 2  # type: ignore[attr-defined]
         del names.made
 
+    def write_again() -> None:
+        """Give one name a third value."""
+        names.taken = 4  # type: ignore[attr-defined]
+
+    def give_to_library(function: Callable[[], None]) -> Callable[[], None]:
+        """The same function with a file of torch."""
+        code = function.__code__.replace(co_filename=torch.__file__)
+        return types.FunctionType(code, globals(), function.__name__, None, function.__closure__)
+
+    def finalize(*values: int) -> None:
+        """Let the end of an object give the name each value, one after the other, with no code of the program."""
+        for value in values:
+            weakref.finalize(Config(1.0), setattr, names, "taken", value)
+
+    def run_in_thread(function: Callable[[], None]) -> None:
+        """Run a function in another thread."""
+        thread = threading.Thread(target=function)
+        thread.start()
+        thread.join()
+
+    library_write, library_take_back = give_to_library(write), give_to_library(take_back)
+    each = ["kept", "taken", "made"]
+    ways: dict[str, tuple[list[Callable[[], None]], list[str]]] = {
+        "the program": ([write, take_back], [*each, "taken", "made"]),
+        "a library": ([library_write, library_take_back], ["kept"]),
+        "a library in another thread": ([lambda: run_in_thread(library_write), lambda: run_in_thread(library_take_back)],
+                                        [*each, "taken", "made"]),
+        "a program inside of a library": ([library_write, write_again, library_take_back], ["kept", "taken", "taken", "taken"]),
+        "two finalizers": ([lambda: finalize(3, 2)], ["taken"])}
     problems = []
-    for place, wanted in (("this thread", ["kept"]), ("another thread", ["kept", "taken", "made"])):
-        names.kept = 1  # type: ignore[attr-defined]
+    for place, (steps, wanted) in ways.items():
+        names.kept, names.taken = 1, 2  # type: ignore[attr-defined]
         log, recorder = StateLog(module), NameRecorder()
         log.begin()
         has_recorder = recorder.install()
         log.begin_forward()
-        if place == "this thread":
-            write_and_take_back()
-        else:
-            writer = threading.Thread(target=write_and_take_back)
-            writer.start()
-            writer.join()
+        for step in steps:
+            step()
         log.end_forward()
         recorder.remove()
         has_each = log.end()
@@ -957,6 +989,106 @@ def judge_writers(module: Any) -> list[str]:
             problems.append(f"the writes of {place} that count are {found}, and {wanted} is right")
     del sys.modules["names_of_a_log"]
     return problems
+
+
+class Choice:
+    """The name of an entry of torch.nn.functional."""
+
+    def __init__(self, name: str) -> None:
+        """Keep the name."""
+        self.name = name
+
+
+USUAL_CHOICE, OTHER_CHOICE = Choice("one_of_the_program"), Choice("two_of_the_program")
+choice_of_the_program = USUAL_CHOICE
+
+
+class ChoiceWriter:
+    """An object whose finalizer makes a choice for the program."""
+
+    def __init__(self, choice: Choice) -> None:
+        """Keep the choice."""
+        self.choice = choice
+
+    def __del__(self) -> None:
+        """Write the choice."""
+        globals()["choice_of_the_program"] = self.choice
+
+
+def read_choice(_model: Held) -> float:
+    """The number of the entry that the program chose."""
+    return getattr(nn.functional, choice_of_the_program.name)
+
+
+def try_with_two_writes(first: int, second: int) -> tuple[int, int, bool, bool]:
+    """Let a finalizer make another choice at one instruction of the traced forward, and let a second one take it back.  Then
+    change the number of the usual entry.
+
+    Args:
+        first: The number of the instruction of the other choice, or 0 for no write
+        second: The number of the instruction that takes it back
+
+    Returns:
+        The instructions of the forward, the replays after it, whether the forward read the other entry and whether the call
+        after the change gives the new number
+    """
+    for choice in (USUAL_CHOICE, OTHER_CHOICE):
+        setattr(nn.functional, choice.name, 2.0)
+    model, source, read = Held(read_choice, 0).eval(), torch.randn(4, WIDTH), []
+    writers: dict[int, ChoiceWriter | None] = {first: ChoiceWriter(OTHER_CHOICE), second: ChoiceWriter(USUAL_CHOICE)} if first else {}
+    monitoring, points = sys.monitoring, [0]
+    tool, events, forward = monitoring.OPTIMIZER_ID, monitoring.events, Held.forward.__code__
+
+    def note_point(_code: Any, _offset: int) -> None:
+        """Count an instruction, and end the finalizer of the wanted one."""
+        points[0] += 1
+        writers.pop(points[0], None)
+
+    def note_read(_code: Any, _offset: int) -> None:
+        """Keep the choice at the start of the read."""
+        read.append(choice_of_the_program)
+
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        # Two calls give the region, and the next one is the try.
+        call_model(ctx, model, source, 2)
+        wait_for_regions(ctx, 1)
+        monitoring.use_tool_id(tool, "writes in a try")
+        try:
+            monitoring.register_callback(tool, events.INSTRUCTION, note_point)
+            monitoring.register_callback(tool, events.PY_START, note_read)
+            monitoring.set_local_events(tool, forward, events.INSTRUCTION)
+            monitoring.set_local_events(tool, read_choice.__code__, events.PY_START)
+            model(source)
+            for code in (forward, read_choice.__code__):
+                monitoring.set_local_events(tool, code, 0)
+        finally:
+            monitoring.free_tool_id(tool)
+        call_model(ctx, model, source, WARM_CALLS)
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+        setattr(nn.functional, USUAL_CHOICE.name, 7.0)
+        result = model(source)
+        with ctx.unrecorded():
+            is_right = torch.equal(result, torch.relu(model.lin(source)) * 7.0)
+    for choice in (USUAL_CHOICE, OTHER_CHOICE):
+        delattr(nn.functional, choice.name)
+    return points[0], replays, OTHER_CHOICE in read, is_right
+
+
+def judge_taken_back() -> list[str]:
+    """Let two finalizers write a name inside of the traced forward, at each pair of instructions, so the name holds its
+    former object at the end.  Between them the forward can read another entry, and the watch of the usual one must hold."""
+    # The first try of a process fills tables, so the second one tells the count.
+    try_with_two_writes(0, 0)
+    count, replays, _, is_right = try_with_two_writes(0, 0)
+    found = {pair: try_with_two_writes(*pair) for pair in itertools.combinations(range(1, count + 1), 2)}
+    wrong = [pair for pair, (*_, is_right) in found.items() if not is_right]
+    silent = [pair for pair, (_, replays, *_) in found.items() if not replays]
+    has_other = any(reads_other for *_, reads_other, _ in found.values())
+    return [] if replays and is_right and has_other and not wrong and not silent else [
+        f"with no write {replays} calls replay, and the call after the change is right: {is_right}.  A pair of writes lets the "
+        f"forward read the other entry: {has_other}.  The pairs {wrong} of {count} instructions leave a plan with no watch of "
+        f"the usual entry, and the pairs {silent} leave no replay"]
 
 
 def judge_shared_watch() -> list[str]:
@@ -1103,6 +1235,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "forward": functools.partial(judge_inside, HELD_KINDS + SILENT_KINDS, needs_replays=False),
     "heard": functools.partial(judge_inside, HEARD_KINDS, needs_replays=True),
     "library": judge_library,
+    "taken back": judge_taken_back,
     "replaced": judge_replaced,
     "finalizer": judge_finalizer,
     "log": judge_log,
