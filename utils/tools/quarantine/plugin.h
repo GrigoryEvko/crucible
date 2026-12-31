@@ -2691,6 +2691,10 @@ void check_static_linear_value(tree decl, const std::string& entity);
 // after a move of the payload.
 bool is_linear_class(tree type);
 bool states_linear(tree type);
+// linear.cpp: true for the brand of one call of a scope door (the scope brands).  The
+// rule view-escape reads it: a borrow of the base with that brand names an object of
+// the call and no local of a function that the call runs.
+bool is_call_brand(tree type);
 bool is_two_names_door(tree function);
 // True for a member of a binding class of the base that empties the binding, such
 // as unbind() of ChannelBinding (the kind moved-use of live.cpp).

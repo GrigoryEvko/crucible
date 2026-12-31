@@ -107,12 +107,17 @@
 //   drops its pointers from the borrow this way, and the rule base-namespace
 //   keeps each such class in the base.
 //
-// Objects of the process
+// Objects of the process and of a call
 //   Only ref_of_static of foundation/core/Ref.h gives the brand of static storage,
-//   and nothing ends its object.  So a return of a value whose each borrow has an owner
-//   of that brand gives no finding (can_hold_ending_borrow).  The rule reads the brand
-//   at the position of the owner alone (owner_brand_of): an element of a View can be a
-//   StaticStorageBrand, and that View names its elements and no object of the process.
+//   and nothing ends its object.  Only the owner of a scope door, such as the arena of
+//   with_bump_arena, gives a borrow the brand of the call of the door, and the object
+//   lives to the end of that call.  So a return of a value whose each borrow has an owner
+//   of one of the two brands gives no finding (can_hold_ending_borrow).  The rule reads
+//   the brand at the position of the owner alone (owner_brand_of): an element of a View
+//   can be a StaticStorageBrand, and that View names its elements and no object of the
+//   process.  The scope door itself gives no value of its own brand back: LeavesScope of
+//   foundation/core/ScopeMint.h refuses it, and the kind scope-return of linear.cpp asks
+//   each scope mint for that gate.
 //
 // Finding
 //   escaped-borrow   a return whose value has an origin that ends with the
@@ -495,8 +500,8 @@ bool is_standard_owner(tree type) {
 // Which borrows a walk of the borrow reads:
 //   each      a pointer, a reference and a borrow class (holds_borrow)
 //   ending    the same without a borrow of the base whose owner has the brand
-//             StaticStorageBrand, which names no object that ends
-//             (can_hold_ending_borrow)
+//             StaticStorageBrand or the brand of a call, which names no object of the
+//             frame (can_hold_ending_borrow)
 //   unstatic  a borrow class alone, without each class that names StaticStorageBrand
 //             after its target (holds_unstatic_borrow).  The rule quarantine counts
 //             each pointer and reference of a static
@@ -609,11 +614,15 @@ bool reaches_borrow(tree type, ReachWalk& walk, int depth, BorrowReach reach) {
     }
     // A borrow of the base with the brand of static storage names an object that nothing
     // ends, as a StaticText does.  Only ref_of_static of foundation/core/Ref.h gives that
-    // brand.  A class of the program can take the brand and name a local.
+    // brand.  A borrow of the base with the brand of a call names an object of that call
+    // (is_call_brand).  A class of the program can take each brand and name a local.  A
+    // brand that names a call only in an argument of its own, such as the
+    // ScopedObjectBrand of a local of an inner call, is no brand of a call.
     if (is_borrow_class(type)) {
-        bool const names_process =
-            reach == BorrowReach::unstatic ? names_static_brand(type) : is_static_brand(owner_brand_of(type));
-        return walk.leave(type, reach == BorrowReach::each || !names_process);
+        tree const owner = owner_brand_of(type);
+        bool const outlives_frame =
+            reach == BorrowReach::unstatic ? names_static_brand(type) : is_static_brand(owner) || is_call_brand(owner);
+        return walk.leave(type, reach == BorrowReach::each || !outlives_frame);
     }
     bool is_held = false;
     auto const read = [&](tree argument) { is_held = is_held || reaches_borrow(argument, walk, depth + 1, reach); };
@@ -729,10 +738,10 @@ BorrowAnswer borrow_answer(tree type) {
 bool can_hold_borrow(tree type) { return borrow_answer(type).can_hold; }
 bool can_hold_no_borrow(tree type) { return borrow_answer(type).can_hold_none; }
 
-// True when TYPE can hold a borrow of an object that ends.  The return of a value of
-// another type gives no finding, whatever the arguments of the call are that gives the
-// value: a Ref of an object of the process names no local (the frame doors of
-// foundation/core/Array.h).
+// True when TYPE can hold a borrow of an object that ends with a frame.  The return of a
+// value of another type gives no finding, whatever the arguments of the call are that
+// gives the value: a Ref of an object of the process or of an outer call names no local
+// (the frame doors of foundation/core/Array.h).
 bool can_hold_ending_borrow(tree type) {
     ReachResult const reach = kept_reach(type, ending_borrow_classes, BorrowReach::ending);
     return reach.holds || (reach.is_open && open_answer == OpenAnswer::each);

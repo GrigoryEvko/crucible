@@ -8576,6 +8576,18 @@ bool is_linear_class(tree type) { return is_linear_type(type); }
 
 bool states_linear(tree type) { return linearity_of(type) == Linearity::direct && !is_linear_sum(type); }
 
+// A bare scope brand (the scope brands), or the class CallLife of
+// include/foundation/Brand.h, which names the call and its bodies.  is_call_brand_ of
+// foundation/core/TypeParts.h reads the same two forms.
+bool is_call_brand(tree type) {
+    static tree const life = get_identifier("CallLife");
+    if (type == NULL_TREE || !CLASS_TYPE_P(type)) {
+        return false;
+    }
+    tree const main = TYPE_MAIN_VARIANT(type);
+    return is_scope_brand(main) || (TYPE_IDENTIFIER(main) == life && is_of_base_namespace(main));
+}
+
 // A door whose body gives its object and a borrow of it to one call.
 bool is_two_names_door(tree function) { return is_annotated_base_door(function, linear_names.two_names_door); }
 

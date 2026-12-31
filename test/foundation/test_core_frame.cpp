@@ -263,6 +263,28 @@ void test_body_gives_a_loan_of_the_process() {
     CRUCIBLE_TEST_ASSERT(kTest, low == 3 && again.size() == 2);
 }
 
+// A body of a frame gives a loan of the arena of an outer call back.  The elements of the
+// list and of the array have the type of the loan, and the loan still names the object of
+// the arena: a write after the frame shows through it.
+void test_body_gives_a_loan_of_an_outer_call() {
+    using Bytes = ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>;
+    int const total =
+        ::foundation::core::with_bump_arena(allocation(), Bytes{4096}, []<class Arena>(Arena& arena) noexcept -> int {
+            using Loan = ::foundation::core::Ref<int const, typename Arena::brand_type>;
+            auto const number = arena.template make<int>(allocation(), 3);
+            auto [of_list, list] = with_mut(FixedList<int, 2>{}, [loan = Loan{number}](auto) noexcept { return loan; });
+            auto [of_array, array] = with_mut(
+                ::foundation::core::mint_heap_array(allocation(), ::foundation::core::HeapCount<int>::constant<4>(), 0),
+                [loan = Loan{number}](auto) noexcept { return ::foundation::core::some(loan); });
+            static_assert(std::is_same_v<decltype(of_list), Loan>);
+            CRUCIBLE_TEST_ASSERT(kTest, list.size() == 0 && array.size() == 4);
+            *number = 20;
+            return *of_list
+                 + of_array.match([](Loan const& loan) noexcept { return *loan; }, [] noexcept { return 0; });
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, total == 40);
+}
+
 // The frame door of an Option runs the arm of its state in place.  A full
 // Option gives the RefMut of its payload, and an empty Option runs on_none.
 // An Option of a Box holds the Box alone (the emptied form of
@@ -1183,6 +1205,7 @@ int main() {
     test_fixed_list();
     test_reads_two_values_of_an_outer_frame();
     test_body_gives_a_loan_of_the_process();
+    test_body_gives_a_loan_of_an_outer_call();
     test_option();
     test_result();
     test_one_of();

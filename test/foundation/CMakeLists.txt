@@ -3848,6 +3848,11 @@ foundation_neg_compile_test(neg_core_static_keeps_a_view_of_static_brands
 foundation_neg_compile_test(neg_core_static_immortal_keeps_a_view
   "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_keeper"
   "neg_core_static_immortal_keeps_a_view\\.cpp:[0-9]+:[0-9]+: error")
+# The rule trusts the brand of a call in the same way.  A local whose class states that
+# brand has no loan of the call.
+foundation_neg_compile_test(neg_core_ref_of_a_scoped_local_leaves_its_function
+  "neg_core_ref_of_a_scoped_local_leaves_its_function\\.cpp:[0-9]+:[0-9]+: error: this function gives back a borrow of the local local"
+  "that object ends with the frame of the function")
 # A door takes the loan of an object of the process.  A borrow with a similar form whose
 # object can end, or start late, has no brand of static storage, so the door refuses it.
 foundation_neg_compile_test(neg_core_list_frame_gives_a_ref_of_a_function_static
