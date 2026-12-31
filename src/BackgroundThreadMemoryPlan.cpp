@@ -21,8 +21,9 @@
 //
 // Search
 //   The placed slots stand in cells by the op of their birth (src/PlanCells.h), and a top
-//   for each op skips the slots below it (src/PlanTops.h).  The lowest free offset is one
-//   value, so neither changes a plan.
+//   for each op skips the slots below it (src/PlanTops.h).  A plan with few slots walks the
+//   placed ones and takes no memory (src/PlanFewSlots.h).  The lowest free offset is one
+//   value, so none of the three changes a plan.
 //
 // Rounds
 //   A search among all placed slots takes a time that can grow with the square of
@@ -34,6 +35,7 @@
 
 #include <crucible/BackgroundThread.h>
 
+#include "PlanFewSlots.h"
 #include "PlanPacking.h"
 
 #include <crucible/PoolAllocator.h>
@@ -193,11 +195,26 @@ template <class Tops, class Search>
 SlotPacking::SlotPacking(PlanFigures const& figures, SlotIds&& ids, OpTops&& tops, RoundRows&& rows) noexcept
     : figures_{figures}, ids_{std::move(ids)}, tops_{std::move(tops)}, rows_{std::move(rows)} {}
 
+namespace {
+
+// Packs a region with few internal slots in one piece, and takes no memory for it.
+[[nodiscard]] SlotPacking::End pack_few(::fixy::View<TensorSlot> slots, SlotFacts const& facts) noexcept {
+    return plan_few::pack_few_slots(slots).match(
+        [figures = facts.figures](uint32_t pool_end) mutable noexcept -> SlotPacking::End {
+            figures.pool_bytes = uint64_t{pool_end} * plan_lives::kUnitBytes;
+            return figures;
+        },
+        []() noexcept -> SlotPacking::End { return ::fixy::err(PlanRefusal::PoolTooLarge); });
+}
+
+}  // namespace
+
 RegionPacker::Begun RegionPacker::begin_slots(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots) noexcept {
     SlotFacts facts{};
     return check_slots(slots, facts)
         .match(
             [a, slots, &facts](::fixy::Unit /*is_checked*/) noexcept -> Begun {
+                if (slots.size() - facts.figures.num_external <= plan_few::kFewSlots) return pack_few(slots, facts);
                 SlotIds ids = ids_of_pool_slots(a, slots);
                 if (ids.size() == 0) return SlotPacking::End{facts.figures};
                 sort_for_search(a, ids, slots, facts);

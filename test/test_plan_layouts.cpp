@@ -7,10 +7,12 @@
 //   - A round whose slots meet a large part of it begins with one list, and makes no sweep in cells
 //   - A round in cells that made more sweeps than one list costs goes on with one list
 //   - Slots of a trace stay in cells, and make some sweeps for each slot
-// The list alone stands beside a plain walk, with sizes in any order.
+// A plan with few slots takes no round (src/PlanFewSlots.h).  The list alone stands beside a plain walk,
+// with sizes in any order.
 //
 // The counts are the same on each host, so the bounds need no clock.
 
+#include "../src/PlanFewSlots.h"
 #include "../src/PlanPacking.h"
 #include "foundation/philox_stream.h"
 #include "plain_plan.h"
@@ -42,6 +44,7 @@ using crucible::plan_blocks::count_pieces;
 using crucible::plan_blocks::kBlockPacks;
 using crucible::plan_blocks::kPieceBlocks;
 using crucible::plan_blocks::PlacedBlocks;
+using crucible::plan_few::kFewSlots;
 using crucible::plan_lives::OpLife;
 using crucible::plan_rows::PlacedSlot;
 using ::crucible::test::PhiloxStream;
@@ -164,6 +167,57 @@ struct Work {
 // A slot of a round in cells has few sweeps in the mean, also when the round ends with one list: the
 // bound of RoundCounts::has_many_sweeps, and the sweeps of one search more.
 [[nodiscard]] constexpr uint64_t bound_sweeps(uint64_t slots) noexcept { return slots * (13 + slots / 128); }
+
+// Draws internal slots with few sizes, zero among them, and an external slot before some of them.
+[[nodiscard]] Slots draw_few_slots(PhiloxStream& stream, uint32_t internal, uint32_t external) noexcept {
+    constexpr uint32_t kOps = 30;
+    return ::fixy::mint_heap_array_written<TensorSlot>(
+        kAlloc, ::fixy::HeapCount<TensorSlot>::of_width(internal + external),
+        [&stream, internal, external](auto& lease) noexcept {
+            for (uint32_t id = 0; id < internal + external; ++id) {
+                const Life life = clamp_life(stream.next_word() % kOps, stream.next_word() % kOps, kOps);
+                TensorSlot slot{};
+                slot.nbytes = uint64_t{stream.next_word() % 9} * 100;
+                slot.birth_op = OpIndex{life.birth};
+                slot.death_op = OpIndex{life.death};
+                slot.slot_id = SlotId{id};
+                slot.is_external = id % 2 == 0 && id / 2 < external;
+                lease.put(slot);
+            }
+        });
+}
+
+// True when the packing of a copy of the slots ends with its begin, so it made no table.
+[[nodiscard]] bool ends_at_once(::fixy::View<TensorSlot const> slots) noexcept {
+    ::fixy::BumpArena<crucible::DagArena> arena =
+        ::fixy::mint_bump_arena<crucible::DagArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 16});
+    return ::foundation::core::with_arena_frame(arena, [slots](auto& frame) noexcept {
+        auto copy = frame.template build_array<TensorSlot>(
+            kAlloc, ::fixy::ElementCount{slots.size()}, [slots](::fixy::RunStart at) noexcept {
+                return *slots.get(at.value().raw()).expect("a position is below the count of the slots");
+            });
+        auto run = copy.weaken();
+        return RegionPacker::begin_slots(kAlloc, run.view())
+            .match([](SlotPacking /*packing*/) noexcept { return false; },
+                   [](SlotPacking::End /*end*/) noexcept { return true; });
+    });
+}
+
+// The packing walks the placed slots up to kFewSlots internal ones, and takes the tables above that
+// count.  An external slot does not count.  Each count around the border gets the plain plan.
+void test_few_slots_take_no_table() {
+    PhiloxStream stream{0x4C415936U};
+    for (uint32_t internal = 1; internal <= kFewSlots + 6; ++internal) {
+        for (const uint32_t external : ::fixy::FixedArray<uint32_t, 3>{0, 1, internal}) {
+            for (uint32_t turn = 0; turn < 4; ++turn) {
+                const Slots slots = draw_few_slots(stream, internal, external);
+                crucible::test::expect_the_plain_plan(kTest, kAlloc, slots.view());
+                CRUCIBLE_TEST_ASSERT(kTest, ends_at_once(slots.view()) == (internal <= kFewSlots));
+            }
+        }
+    }
+    ::fixy::check::pass(kTest, "  test_few_slots_take_no_table: PASSED\n");
+}
 
 // Each slot of these rounds meets most of the round.
 void test_dense_rounds_take_one_list() {
@@ -310,6 +364,7 @@ void test_sparse_rounds_stay_in_cells() {
 }  // namespace
 
 int main() {
+    test_few_slots_take_no_table();
     test_dense_rounds_take_one_list();
     test_a_staircase_ends_its_cells();
     test_changes_of_the_layout();

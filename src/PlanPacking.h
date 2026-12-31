@@ -151,8 +151,8 @@ private:
 struct RegionPacker final {
     using Step = ::fixy::OneOf<PlanPacking, PlannedRegion>;
 
-    // Checks the slots, sorts them for the search and makes the arrays.  A region with no
-    // slot that takes bytes of the pool is planned at once, and so is one whose slots the
+    // Checks the slots, sorts them for the search and makes the arrays.  A region with few
+    // internal slots is planned at once (src/PlanFewSlots.h), and so is one whose slots the
     // planner refuses.  Complexity: O(n log n) for n slots.
     [[nodiscard]] static Step start(::foundation::effects::Alloc a, BuiltRegion::Parts built) noexcept;
 

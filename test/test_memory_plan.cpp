@@ -39,12 +39,22 @@ void plan_two_slots(std::uint32_t birth_op, std::uint32_t death_op) {
 }
 
 // The refusal of the planner for two internal slots of the given spans, which
-// live at the same time, or no refusal.
-[[nodiscard]] ::fixy::Option<crucible::BackgroundThread::PlanRefusal> refusal_of_spans(std::uint64_t first_nbytes,
-                                                                                       std::uint64_t second_nbytes) {
+// live at the same time, or no refusal.  The small slots of the count more live
+// after the two, so they change no refusal.  The planner packs few slots with
+// no table (src/PlanFewSlots.h), and many with the tables of its search.
+[[nodiscard]] ::fixy::Option<crucible::BackgroundThread::PlanRefusal>
+refusal_beside(std::uint32_t small_slots, std::uint64_t first_nbytes, std::uint64_t second_nbytes) {
     auto test = ::foundation::effects::testing::test();
     ::fixy::BumpArena<crucible::DagArena> arena = ::fixy::mint_bump_arena<crucible::DagArena>(Bytes{4096});
-    auto slots_run = arena.array(test.alloc, 2, crucible::TensorSlot{});
+    auto slots_run = arena.array(test.alloc, 2 + small_slots, crucible::TensorSlot{});
+    std::uint32_t position = 0;
+    for (crucible::TensorSlot& slot : slots_run.view()) {
+        slot.nbytes = 256;
+        slot.birth_op = crucible::OpIndex{3};
+        slot.death_op = crucible::OpIndex{3};
+        slot.slot_id = crucible::SlotId{position};
+        ++position;
+    }
     // A plain View of an arena run: the View carries no brand of its arena.
     ::fixy::View<crucible::TensorSlot, 2> const slots = slots_run.view().window<2>(0).expect("the run holds two slots");
     crucible::TensorSlot& first_slot = slots.at(::foundation::core::index<0>());
@@ -60,6 +70,15 @@ void plan_two_slots(std::uint32_t birth_op, std::uint32_t death_op) {
     const crucible::DagRef<crucible::MemoryPlan> plan_storage = arena.make<crucible::MemoryPlan>(test.alloc);
     crucible::BackgroundThread::PlanTarget const target{};
     return crucible::BackgroundThread::compute_memory_plan(test.alloc, target, plan_storage, slots_run).err();
+}
+
+// The refusal of the two slots alone, which is also their refusal beside 100
+// small slots.
+[[nodiscard]] ::fixy::Option<crucible::BackgroundThread::PlanRefusal> refusal_of_spans(std::uint64_t first_nbytes,
+                                                                                       std::uint64_t second_nbytes) {
+    ::fixy::Option<crucible::BackgroundThread::PlanRefusal> alone = refusal_beside(0, first_nbytes, second_nbytes);
+    CRUCIBLE_FATAL_INVARIANT(alone == refusal_beside(100, first_nbytes, second_nbytes));
+    return alone;
 }
 
 // The refusal of the planner for an internal slot and an external slot with
