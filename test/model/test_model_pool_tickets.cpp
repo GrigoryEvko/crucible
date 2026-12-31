@@ -196,11 +196,14 @@ void run_two_calls(model::Run run) noexcept {
 //
 //   test_model_pool_tickets large
 //
-// It takes a bound of 2 and then of 3 preemptions.  Its result of 2026-12-22 with the
-// bound of 2, in 7 minutes of one core: no failure.
-//   a call beside a start                    44088 executions
-//   two calls                                2135813 executions
-//   two calls, with no look after the spin   2135573 executions
+// It takes a bound of 2 and then of 3 preemptions.  Its result of 2026-12-31, in 90 minutes
+// of one core: no failure in the four searches that ended.
+//   bound 2, a call beside a start                    93640 executions
+//   bound 2, two calls                                4267749 executions
+//   bound 2, two calls, with no look after the spin   4267269 executions
+//   bound 3, a call beside a start                    1721194 executions
+// The two searches of two calls with the bound of 3 did not end in that time, so they
+// have no result.
 //
 // So no program here needs the look after the spin.  A worker spins only after a wide
 // search, which sees each ticket that stood before it, and a later call wakes a sleeper by
