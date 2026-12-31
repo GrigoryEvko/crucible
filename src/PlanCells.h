@@ -26,6 +26,18 @@
 //   list, which holds each slot of the cells.  A slot goes into that list only while far
 //   slots of the round are left to place.
 //
+// Rounds with one list
+//   Cells help when a search reads a small part of the round.  When the slots of a round meet
+//   many packs in their cells, the search takes many turns between the runs, and an insert moves
+//   many packs of its cell.  Then each slot of the round is a far slot, so one list holds the
+//   round, and a search passes it one time.  begin_round counts the packs that the cells of some
+//   slots hold, and takes the layout from their mean (should_list of src/PlanCells.cpp).
+//
+//   A mean does not show some slots that take many turns among many that take none.  So a round in
+//   cells counts its sweeps.  When they passed the cost of one list, the round begins again with
+//   one list, and the list takes the placed slots over with their offsets
+//   (RoundCounts::has_many_sweeps).  The two layouts give one offset, so no choice changes a plan.
+//
 // Search over more than one run
 //   Each run gives the lowest offset from a bound on that is free in this run.  The search
 //   takes the runs in turn, each from the offset of the run before.  When no run raised the
@@ -38,14 +50,14 @@
 //   search that picks the next run by the offset makes fewer sweeps and takes more time.
 //
 // Worst case
-//   When each slot of a round is a far slot, or when all are born in one cell, a search can
-//   read each pack of the round, and an insert into the cell can move each pack.  So the time
-//   of a round grows at most with the square of its count of slots, which has the bound
-//   kRoundSlots (src/BackgroundThreadMemoryPlan.cpp).
+//   When one list holds a round, a search can read each pack of the round.  So the time of a
+//   round grows at most with the square of its count of slots, which has the bound kRoundSlots
+//   (src/BackgroundThreadMemoryPlan.cpp).
 //
 // Memory
 //   The round counts its slots before it places them.  So each cell has the packs of its
-//   slots and no more, and a round with no far slot has no list.
+//   slots and no more, and a round in cells with no far slot has no list.  A round that begins
+//   again gives the memory of its cells back first, so it never holds the two layouts at one time.
 
 #include "PlanBlocks.h"
 #include "PlanLives.h"
@@ -140,6 +152,12 @@ private:
     uint32_t long_lives_ = 0;
 };
 
+// Some cells of one level, one after the other: the place of the first one, and their count.
+struct PlaceRange {
+    uint32_t first = 0;
+    uint32_t count = 0;
+};
+
 // The places of the cells in one run, first the ones of the first level.
 class CellPlaces {
 public:
@@ -154,6 +172,9 @@ public:
 
     [[nodiscard]] constexpr uint32_t count() const noexcept { return count_; }
 
+    // True when one cell of the first level holds all ops of the plan.
+    [[nodiscard]] constexpr bool has_one_first_cell() const noexcept { return first_.at(::fixy::index<1>()) == 1; }
+
     // The first level whose cells are longer than the life, or no value for a far slot.
     [[nodiscard]] constexpr ::fixy::Option<Level> level_of(OpLife life) const noexcept {
         for (const Level level : levels())
@@ -166,9 +187,12 @@ public:
         return first_.at(level) + (op >> shifts_.at(level));
     }
 
-    // The first op at which a slot of the level can be born that lives at the op.
-    [[nodiscard]] constexpr uint32_t first_birth_of(Level level, uint32_t op) const noexcept {
-        return op - ::fixy::min(op, (uint32_t{1} << shifts_.at(level)) - 1);
+    // The places of the cells of a level whose slots can meet the life: from the first op at which
+    // a slot of the level can be born that lives at the birth, to the death.
+    [[nodiscard]] constexpr PlaceRange places_met(Level level, OpLife life) const noexcept {
+        const uint32_t first_birth = life.birth - ::fixy::min(life.birth, (uint32_t{1} << shifts_.at(level)) - 1);
+        const uint32_t first = place_of(level, first_birth);
+        return PlaceRange{.first = first, .count = place_of(level, life.death) - first + 1};
     }
 
 private:
@@ -177,12 +201,35 @@ private:
     uint32_t count_ = 0;
 };
 
-// What a round holds beside its rows: the places of its cells, the levels with a slot, and
-// the count of the far slots that have no place yet.
+// What a round holds beside its rows: the places of its cells, the levels with a slot, whether
+// one list holds each slot, the count of the far slots that have no place yet, and the work of the
+// searches in the cells.
 struct RoundCounts {
     CellPlaces places;
     ::fixy::FixedArray<bool, kLevels> has_slots{};
+    bool is_one_list = false;
     uint32_t far_left = 0;
+    // The slots of the round, the ones that the cells took, and the sweeps of the searches for them.
+    uint32_t slots = 0;
+    uint32_t placed = 0;
+    uint64_t sweeps = 0;
+
+    // True when the cells made more sweeps than the searches in one list cost.  A search in one list
+    // costs as much as kSearchSweeps sweeps, and one sweep more for each kSweepSlots slots before it.
+    // The first part counts each slot of the round, also the ones with no place yet.  The large slots
+    // come first, and they can take many turns before many small slots that take none.
+    // The numbers are measured, and each other pair gives the same offsets.
+    [[nodiscard]] constexpr bool has_many_sweeps() const noexcept {
+        constexpr uint64_t kSearchSweeps = 12;
+        constexpr uint64_t kSweepSlots = 64;
+        return sweeps > slots * kSearchSweeps + placed * (placed / (2 * kSweepSlots));
+    }
+
+    // The level of the cell that holds a slot of the life, or no value for a far slot.
+    [[nodiscard]] constexpr ::fixy::Option<Level> level_of(OpLife life) const noexcept {
+        if (is_one_list) return ::fixy::none;
+        return places.level_of(life);
+    }
 };
 
 // The slots of the round in a frame: the doors of the packing.
@@ -200,12 +247,19 @@ public:
 
     [[nodiscard]] std::size_t far_blocks() const noexcept { return far_.block_count(); }
     [[nodiscard]] std::size_t near_blocks() const noexcept { return near_.block_count(); }
-    [[nodiscard]] uint32_t far_left() const noexcept { return counts_.far_left; }
+    [[nodiscard]] RoundCounts const& counts() const noexcept { return counts_; }
+
+    // Takes a slot over that has its offset.  Only a round with one list takes one.
+    [[gnu::noinline]] void adopt(PlacedSlot const& slot) noexcept {
+        CRUCIBLE_PRE(counts_.is_one_list);
+        far_.insert(slot);
+        --counts_.far_left;
+    }
 
     // Puts a slot of the round at the lowest offset from low on at which span units are free
     // over its life, and gives that offset.
     [[nodiscard]] uint32_t place(uint32_t low, uint32_t span, OpLife life) noexcept {
-        return counts_.places.level_of(life).match(
+        return counts_.level_of(life).match(
             [this, low, span, life](Level level) noexcept { return place_near_(level, low, span, life); },
             [this, low, span, life]() noexcept { return place_far_(low, span, life); });
     }
@@ -227,6 +281,7 @@ private:
         plan_rows::insert_row(cell_packs_, cell->first_pack, cell->count, slot);
         ++cell->count;
         cell->highest_end = ::fixy::max(cell->highest_end, slot.end);
+        ++counts_.placed;
         if (counts_.far_left != 0) near_.insert(slot);
         return start;
     }
@@ -243,9 +298,8 @@ private:
         runs_.clear();
         for (const Level level : CellPlaces::levels()) {
             if (!counts_.has_slots.at(level)) continue;
-            const uint32_t first = counts_.places.place_of(level, counts_.places.first_birth_of(level, life.birth));
-            const uint32_t last = counts_.places.place_of(level, life.death);
-            for (Cell const& cell : cells_.view().window(first, last - first + 1).expect(kOpInCell)) {
+            const PlaceRange met = counts_.places.places_met(level, life);
+            for (Cell const& cell : cells_.view().window(met.first, met.count).expect(kOpInCell)) {
                 if (cell.highest_end <= low) continue;
                 const auto added = runs_.append(CellRunPoint{.first_pack = cell.first_pack,
                                                              .packs = plan_rows::count_packs(cell.count),
@@ -262,10 +316,12 @@ private:
         const std::size_t runs = cell_runs + (far_.block_count() == 0 ? 0 : 1);
         BlockPoint far_point{};
         std::size_t position = 0;
+        uint32_t sweeps = 0;
         for (std::size_t agreed = 0; agreed < runs; position = position + 1 == runs ? 0 : position + 1) {
             const uint32_t before = low;
             if (position == cell_runs) {
                 low = far_.find_room(far_point, low, span, life);
+                ++sweeps;
             } else {
                 const auto index = ::fixy::Index<kMostRuns>::check(position).expect("the list holds each run");
                 CellRunPoint run = *runs_.get(position).expect("the list holds each run");
@@ -276,10 +332,12 @@ private:
                     low = swept.low;
                     run.pack = swept.pack;
                     runs_.set(index, run);
+                    ++sweeps;
                 }
             }
             agreed = low == before ? agreed + 1 : 1;
         }
+        counts_.sweeps += sweeps;
         return low;
     }
 
@@ -309,13 +367,19 @@ public:
     // The rows of a plan of the shape, with no round.
     RoundRows(::foundation::effects::Alloc alloc, PlanShape const& shape) noexcept;
 
-    // Begins the round of the slots of the ids: counts the slots of each cell, and takes the
-    // memory for them.  Complexity: O(slots of the round + the cells).
+    // Begins the round of the slots of the ids: counts the slots of each cell, picks the layout of
+    // the round, and takes the memory for it.  Complexity: O(slots of the round + the cells).
     void begin_round(::foundation::effects::Alloc alloc, ::fixy::View<TensorSlot const> slots,
                      ::fixy::View<uint32_t const> ids) noexcept;
 
+    // Begins a round of slot_count slots with one list, or begins the round in hand again.
+    // Complexity: O(slot_count).
+    void begin_list(::foundation::effects::Alloc alloc, uint32_t slot_count) noexcept;
+
     // Gives the memory of the round back.
     void end_round() noexcept;
+
+    [[nodiscard]] RoundCounts const& counts() const noexcept { return counts_; }
 
     // Calls body with the RoundSearch of the round.
     template <class Body>
@@ -337,13 +401,17 @@ public:
                     body(search);
                     far_blocks_ = search.far_blocks();
                     near_blocks_ = search.near_blocks();
-                    counts_.far_left = search.far_left();
+                    counts_ = search.counts();
                 });
             });
         });
     }
 
 private:
+    // Takes the packs of the cells, a list for the far slots, and near_capacity blocks for the slots
+    // of the cells.
+    void take_memory_(::foundation::effects::Alloc alloc, std::size_t near_capacity) noexcept;
+
     RoundCounts counts_;
     // The frame of with_search takes each of the three arrays and gives it back.
     ::fixy::HeapArray<Cell, ::fixy::HandedOn> cells_;

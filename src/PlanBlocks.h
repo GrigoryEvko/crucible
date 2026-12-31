@@ -7,6 +7,10 @@
 // start, its highest end and the range of its lives.  A search skips a block with no slot
 // of the life, and a block that ends at the offset or below, with some compares of the head.
 //
+// A head also states the highest end of all blocks up to its own one.  That number rises from
+// head to head, so a search finds the first block that ends behind its offset with a binary
+// search.  Many slots that stand on each other then cost each other no walk over the heads.
+//
 // A slot goes into the last block that starts at its start or below, so it moves less than
 // one block of slots.  A full block becomes two halves.  A slot behind each slot of the
 // list opens a block of its own when the last block is full.  So each block but the last
@@ -37,11 +41,12 @@ inline constexpr uint32_t kBlockPacks = kBlockRows / plan_lives::kLaneCount;
     return count == 0 ? 0 : count / (kBlockRows / 2) + 1;
 }
 
-// The head of a block: the ranges of its slots, the number of the block in the run of the
-// packs, and the count of its slots.
+// The head of a block: the ranges of its slots, the highest end of the blocks up to it, the
+// number of the block in the run of the packs, and the count of its slots.
 struct BlockHead {
     uint32_t first_start = 0;
     uint32_t highest_end = 0;
+    uint32_t reach = 0;
     OpLife lives{.birth = ~uint32_t{0}, .death = 0};
     uint32_t block = 0;
     uint32_t count = 0;
@@ -75,21 +80,30 @@ public:
 
     // The lowest offset from low on at which the slots of the list leave span units free over
     // the life.  The search begins at the point, and it leaves there the place from which
-    // a search of the same slot with a higher offset goes on.  Complexity: O(the blocks) for
-    // the heads, and O(kBlockPacks) for each block that the search cannot skip.
+    // a search of the same slot with a higher offset goes on.  Complexity: O(log blocks) for the
+    // first block, O(the blocks behind it) for the heads, and O(kBlockPacks) for each block that the
+    // search cannot skip.
     [[nodiscard]] uint32_t find_room(BlockPoint& point, uint32_t low, uint32_t span, OpLife life) const noexcept {
-        for (; point.head < block_count_; point = BlockPoint{.head = point.head + 1, .pack = 0}) {
-            const auto head = heads_.get(point.head).expect(kRoom);
-            if (head->first_start >= low + span) break;
-            if (head->highest_end <= low || !lives_overlap(head->lives, life)) continue;
-            const ::fixy::View<RowPack const> packs =
-                packs_.view().window(first_pack_of_(head->block), kBlockPacks).expect(kRoom);
-            const plan_rows::SweepPoint swept =
-                plan_rows::sweep_packs(packs, {.low = low, .pack = point.pack}, span, life);
-            low = swept.low;
-            point.pack = swept.pack;
-            // The free rows of a block end the block, and the next one can hold a slot behind them.
-            if (swept.next_start != plan_rows::kFree) break;
+        if (point.head >= block_count_) return low;
+        const ::fixy::View<BlockHead const> heads =
+            heads_.view().window(point.head, block_count_ - point.head).expect(kRoom);
+        // No block before the first one behind the offset holds a unit from the offset on.
+        const std::size_t passed =
+            ::fixy::find_lower_bound_by_key(heads, [](BlockHead const& head) noexcept { return head.reach; }, low + 1);
+        if (passed != 0) point = BlockPoint{.head = point.head + passed, .pack = 0};
+        for (BlockHead const& head : heads.window(passed, heads.size() - passed).expect(kRoom)) {
+            if (head.first_start >= low + span) break;
+            if (head.highest_end > low && lives_overlap(head.lives, life)) {
+                const ::fixy::View<RowPack const> packs =
+                    packs_.view().window(first_pack_of_(head.block), kBlockPacks).expect(kRoom);
+                const plan_rows::SweepPoint swept =
+                    plan_rows::sweep_packs(packs, {.low = low, .pack = point.pack}, span, life);
+                low = swept.low;
+                point.pack = swept.pack;
+                // The free rows of a block end the block, and the next one can hold a slot behind them.
+                if (swept.next_start != plan_rows::kFree) break;
+            }
+            point = BlockPoint{.head = point.head + 1, .pack = 0};
         }
         return low;
     }
@@ -106,11 +120,19 @@ public:
         const std::size_t position =
             heads_.get(found).expect(kRoom)->count == kBlockRows ? make_room_(found, slot) : found;
 
-        auto head = heads_.get_mut(position).expect(kRoom);
-        plan_rows::insert_row(packs_, first_pack_of_(head->block), head->count, slot);
-        ++head->count;
-        head->first_start = ::fixy::min(head->first_start, slot.start);
-        head->cover(slot);
+        {
+            auto head = heads_.get_mut(position).expect(kRoom);
+            plan_rows::insert_row(packs_, first_pack_of_(head->block), head->count, slot);
+            ++head->count;
+            head->first_start = ::fixy::min(head->first_start, slot.start);
+            head->cover(slot);
+        }
+        // The reach rises from head to head, so the first head that reaches the end stops the walk.
+        for (std::size_t raised = position; raised < block_count_; ++raised) {
+            auto head = heads_.get_mut(raised).expect(kRoom);
+            if (head->reach >= slot.end) break;
+            head->reach = slot.end;
+        }
     }
 
 private:
@@ -122,12 +144,14 @@ private:
 
     // Opens an empty block at the position of a head, and moves the heads from there on.
     void open_block_(std::size_t position, uint32_t first_start) noexcept {
+        const uint32_t reach = position == 0 ? 0 : heads_.get(position - 1).expect(kRoom)->reach;
         ::fixy::copy_within(heads_, ::fixy::CopySource{::fixy::ElementCount{position}},
                             ::fixy::ElementCount{block_count_ - position},
                             ::fixy::CopyTarget{::fixy::ElementCount{position + 1}})
             .expect(kRoom);
         auto head = heads_.get_mut(position).expect(kRoom);
         *head = BlockHead{.first_start = first_start,
+                          .reach = reach,
                           .block = ::fixy::narrow<uint32_t>(block_count_).expect("a list has less than 2^32 blocks")};
         ++block_count_;
     }
@@ -160,8 +184,10 @@ private:
         return slot.start >= upper_start ? position + 1 : position;
     }
 
-    // Counts the slots of a half block, and computes the ranges of its head again.
+    // Counts the slots of a half block, and computes the ranges of its head again.  The head before
+    // it has its reach.
     void settle_(std::size_t position) noexcept {
+        const uint32_t reach_before = position == 0 ? 0 : heads_.get(position - 1).expect(kRoom)->reach;
         auto held = heads_.get_mut(position).expect(kRoom);
         BlockHead head{.first_start = held->first_start, .block = held->block, .count = kBlockRows / 2};
         for (RowPack const& pack : packs_.view().window(first_pack_of_(head.block), kBlockPacks / 2).expect(kRoom)) {
@@ -171,6 +197,7 @@ private:
                                       .life = OpLife{.birth = pack.births.at(row), .death = pack.deaths.at(row)}});
             }
         }
+        head.reach = ::fixy::max(reach_before, head.highest_end);
         *held = head;
     }
 

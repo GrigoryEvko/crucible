@@ -180,12 +180,19 @@ template <class Tops, class Search>
     return ::fixy::some(end);
 }
 
+// The slot as the rows of a round hold it, from the offset that the slot has.
+[[nodiscard]] plan_rows::PlacedSlot placed_slot_of(TensorSlot const& slot) noexcept {
+    return plan_rows::PlacedSlot{.start = units_of(slot.offset_bytes),
+                                 .end = units_of(slot.offset_bytes + span_of(slot)),
+                                 .life = life_of(slot)};
+}
+
 }  // namespace
 
 SlotPacking::SlotPacking(PlanFigures const& figures, SlotIds&& ids, OpTops&& tops, RoundRows&& rows) noexcept
     : figures_{figures}, ids_{std::move(ids)}, tops_{std::move(tops)}, rows_{std::move(rows)} {}
 
-RegionPacker::Begun RegionPacker::begin_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots) noexcept {
+RegionPacker::Begun RegionPacker::begin_slots(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots) noexcept {
     SlotFacts facts{};
     return check_slots(slots, facts)
         .match(
@@ -202,8 +209,12 @@ RegionPacker::Begun RegionPacker::begin_(::foundation::effects::Alloc a, ::fixy:
 std::size_t SlotPacking::round_end_() const noexcept { return ::fixy::min(round_begin_ + kRoundSlots, ids_.size()); }
 
 void SlotPacking::begin_round_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot const> slots) noexcept {
-    rows_.begin_round(a, slots,
-                      ids_.view().window(round_begin_, round_end_() - round_begin_).expect("a round is in the ids"));
+    const std::size_t count = round_end_() - round_begin_;
+    if (known_end_ > round_begin_) {
+        rows_.begin_list(a, ::fixy::narrow<uint32_t>(count).expect("a round has kRoundSlots slots at most"));
+    } else {
+        rows_.begin_round(a, slots, ids_.view().window(round_begin_, count).expect("a round is in the ids"));
+    }
     part_ = Part::search;
 }
 
@@ -233,25 +244,40 @@ void SlotPacking::begin_round_(::foundation::effects::Alloc a, ::fixy::View<Tens
     const std::size_t round_end = round_end_();
     const ::fixy::View<uint32_t const> order = ids_.view();
     bool is_in_pool = true;
-    tops_.with_writer([&rows = rows_, &next = next_, &pool_end = pool_end_, &is_in_pool, slots, order, round_end,
-                       &pace](auto& tops) noexcept {
+    bool has_many_sweeps = false;
+    tops_.with_writer([&rows = rows_, &next = next_, &pool_end = pool_end_, &is_in_pool, &has_many_sweeps, slots, order,
+                       round_end, known_end = known_end_, &pace](auto& tops) noexcept {
         rows.with_search([&](auto& search) noexcept {
             for (std::size_t placed_here = 1; next < round_end; ++placed_here) {
                 const uint32_t id = *order.get(next).expect("the round ends in the ids");
                 TensorSlot& slot = *slots.get(id).expect("each id is a position of the slots");
-                place_slot(slot, tops, search)
-                    .match(
-                        [&pool_end, &next](uint32_t end) noexcept {
-                            pool_end = ::fixy::max(pool_end, end);
-                            ++next;
-                        },
-                        [&is_in_pool]() noexcept { is_in_pool = false; });
-                if (!is_in_pool || (placed_here % pace.search_look() == 0 && pace.is_over())) break;
+                if (next < known_end) {
+                    search.adopt(placed_slot_of(slot));
+                    ++next;
+                } else {
+                    place_slot(slot, tops, search)
+                        .match(
+                            [&pool_end, &next](uint32_t end) noexcept {
+                                pool_end = ::fixy::max(pool_end, end);
+                                ++next;
+                            },
+                            [&is_in_pool]() noexcept { is_in_pool = false; });
+                }
+                if (!is_in_pool) break;
+                if (placed_here % pace.search_look() != 0) continue;
+                has_many_sweeps = search.counts().has_many_sweeps();
+                if (has_many_sweeps || pace.is_over()) break;
             }
         });
     });
     if (!is_in_pool) [[unlikely]]
         return ::fixy::some(End{::fixy::err(PlanRefusal::PoolTooLarge)});
+    if (has_many_sweeps && next_ != round_end) {
+        known_end_ = next_;
+        next_ = round_begin_;
+        part_ = Part::begin;
+        return ::fixy::none;
+    }
     if (next_ == round_end) {
         const bool is_last = round_end == ids_.size();
         part_ = is_last ? Part::sort : Part::raise;
@@ -322,7 +348,7 @@ RegionPacker::Step RegionPacker::start(::foundation::effects::Alloc a, BuiltRegi
         [a](auto& /*frame*/, auto& /*ops*/, auto& /*metas*/, auto& /*scalars*/, auto& /*producers*/, auto& /*slot_ids*/,
             auto& slots, auto& /*tails*/) noexcept -> ::fixy::Option<Begun> {
             if (slots.size() == 0) return ::fixy::none;
-            return ::fixy::some(begin_(a, slots.view()));
+            return ::fixy::some(begin_slots(a, slots.view()));
         });
     BuiltRegion::Parts parts{
         .parcel = std::move(parcel), .content_hash = built.content_hash, .numerics = built.numerics};
@@ -367,7 +393,7 @@ PlannedRegion RegionPacker::run(::foundation::effects::Alloc a, BuiltRegion::Par
 
 SlotPacking::End RegionPacker::run_slots(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots,
                                          PackingSteps steps) noexcept {
-    return begin_(a, slots).match(
+    return begin_slots(a, slots).match(
         [a, slots, pace = PackingPace{steps}](SlotPacking packing) noexcept -> SlotPacking::End {
             for (;;) {
                 ::fixy::Option<SlotPacking::End> packed = packing.advance(a, slots, pace);

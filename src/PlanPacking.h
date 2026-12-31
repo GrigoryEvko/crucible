@@ -12,8 +12,11 @@
 // their lengths change no offset.
 //
 // Parts of a packing, in this order:
-//   begin    counts the slots of a round, and takes the memory for them.  It is one step
-//   search   gives each slot of the round its offset
+//   begin    counts the slots of a round, picks its layout, and takes the memory for them.  It is
+//            one step
+//   search   gives each slot of the round its offset.  When the cells of the round make too many
+//            sweeps, the round begins again with one list, which takes the placed slots over
+//            (RoundCounts::has_many_sweeps of src/PlanCells.h)
 //   raise    raises the tops to the ends of the round, before the next round begins
 //   sort     puts the ids into the order of the offsets.  It is one step
 //   proof    proves that no two lives share a byte
@@ -85,6 +88,9 @@ public:
     [[nodiscard]] ::fixy::Option<End> advance(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots,
                                               PackingPace const& pace) noexcept;
 
+    // The layout of the round in hand, and the work of its searches.
+    [[nodiscard]] plan_cells::RoundCounts const& round_counts() const noexcept { return rows_.counts(); }
+
 private:
     friend struct RegionPacker;
 
@@ -119,6 +125,8 @@ private:
     std::size_t round_begin_ = 0;
     // The next position of the part in hand in the ids.
     std::size_t next_ = 0;
+    // The end of the ids whose slots have their offset although the round began again with one list.
+    std::size_t known_end_ = 0;
     // The highest end of a placed slot in units.
     uint32_t pool_end_ = 0;
     Part part_ = Part::begin;
@@ -161,10 +169,9 @@ struct RegionPacker final {
     [[nodiscard]] static SlotPacking::End run_slots(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots,
                                                     PackingSteps steps) noexcept;
 
-private:
+    // The packing of a run of slots before its first step, or its end, as start() gives them for a region.
     using Begun = ::fixy::OneOf<SlotPacking, SlotPacking::End>;
-
-    [[nodiscard]] static Begun begin_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots) noexcept;
+    [[nodiscard]] static Begun begin_slots(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots) noexcept;
 };
 
 }  // namespace crucible

@@ -482,8 +482,10 @@ crucible_test(test_merkle_loop)
 crucible_test(test_memory_plan)
 crucible_test(test_plan_packing)
 crucible_test(test_plan_blocks)
-# The tops of a plan beside one word for each op.
+# The tops of a plan beside one word for each op, and the layouts of a round with
+# the count of their sweeps.  Both read the private headers of the planner.
 crucible_test(test_plan_tops)
+crucible_test(test_plan_layouts)
 # The slots of the recorded trace of the tree, planned beside the plain form.
 crucible_test(test_plan_recorded)
 target_compile_definitions(test_plan_recorded PRIVATE

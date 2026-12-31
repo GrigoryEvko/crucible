@@ -1,0 +1,306 @@
+// The layouts of a round of the packing (src/PlanCells.h), with the count of the sweeps of its
+// searches, and the plans beside the plain form (test/plain_plan.h).
+//
+// A search in cells takes turns between its runs, and each turn is a sweep.  Slots that stand on each
+// other in the shape of a staircase, each one in another cell, make a turn for each slot below.  So
+// the count of the sweeps grows with the square of the slots.  The packing bounds it:
+//   - A round whose slots meet a large part of it begins with one list, and makes no sweep in cells
+//   - A round in cells that made more sweeps than one list costs goes on with one list
+//   - Slots of a trace stay in cells, and make some sweeps for each slot
+// The list alone stands beside a plain walk, with sizes in any order.
+//
+// The counts are the same on each host, so the bounds need no clock.
+
+#include "../src/PlanPacking.h"
+#include "foundation/philox_stream.h"
+#include "plain_plan.h"
+
+#include <crucible/MerkleDag.h>
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <foundation/effects/Effect.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+using crucible::OpIndex;
+using crucible::PackingPace;
+using crucible::PackingSteps;
+using crucible::RegionPacker;
+using crucible::SlotId;
+using crucible::SlotPacking;
+using crucible::TensorSlot;
+using crucible::plan_blocks::BlockHead;
+using crucible::plan_blocks::BlockPoint;
+using crucible::plan_blocks::count_most_blocks;
+using crucible::plan_blocks::kBlockPacks;
+using crucible::plan_blocks::PlacedBlocks;
+using crucible::plan_lives::OpLife;
+using crucible::plan_rows::PlacedSlot;
+using crucible::plan_rows::RowPack;
+using ::crucible::test::PhiloxStream;
+
+using Slots = ::fixy::HeapArray<TensorSlot>;
+
+constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
+constexpr auto kAlloc = ::foundation::effects::testing::test().alloc;
+
+struct Life {
+    uint32_t birth = 0;
+    uint32_t death = 0;
+};
+
+// One set of slots: the share of the slots in the special shape, in percent, and the rest with lives of
+// at most `longest` ops over the plan.
+enum class Special : uint8_t {
+    // Two of three slots stand in some cells of 128 ops, and the third one lives over all of them.
+    staircase,
+    // Each slot lives from the first ops to the last ones.
+    whole,
+    // Each slot has one birth and a life of 100 ops.
+    one_place,
+};
+
+struct Shape {
+    uint32_t slots = 0;
+    uint32_t ops = 0;
+    Special special = Special::staircase;
+    uint32_t percent = 0;
+    uint32_t longest = 0;
+};
+
+[[nodiscard]] Life clamp_life(uint32_t birth, uint32_t length, uint32_t ops) noexcept {
+    const uint32_t first = ::fixy::min(birth, ops - 1);
+    return Life{.birth = first, .death = ::fixy::min(first + length, ops - 1)};
+}
+
+[[nodiscard]] Life draw_life(PhiloxStream& stream, Shape const& shape, uint32_t id) noexcept {
+    constexpr uint32_t kStairs = 18;
+    if (id % 100 >= shape.percent)
+        return clamp_life(stream.next_word() % shape.ops, stream.next_word() % (shape.longest + 1), shape.ops);
+    switch (shape.special) {
+        case Special::staircase:
+            if (id % 3 == 2) return clamp_life(stream.next_word() % 128, 1900 + stream.next_word() % 140, shape.ops);
+            return clamp_life((kStairs - 1 - id % kStairs) * 128 + stream.next_word() % 4, 120 + stream.next_word() % 8,
+                              shape.ops);
+        case Special::whole:
+            return Life{.birth = stream.next_word() % 64, .death = shape.ops - 1 - stream.next_word() % 64};
+        case Special::one_place:
+        default:
+            return clamp_life(shape.ops / 2, 100, shape.ops);
+    }
+}
+
+// The special slots get smaller from one to the next, so the order of the packing is the order of their
+// ids.  The other slots have sizes among them.
+[[nodiscard]] Slots draw_slots(PhiloxStream& stream, Shape const& shape) noexcept {
+    return ::fixy::mint_heap_array_written<TensorSlot>(
+        kAlloc, ::fixy::HeapCount<TensorSlot>::of_width(shape.slots), [&stream, &shape](auto& lease) noexcept {
+            for (uint32_t id = 0; id < shape.slots; ++id) {
+                const Life life = draw_life(stream, shape, id);
+                const bool is_special = id % 100 < shape.percent;
+                const uint32_t units = is_special ? 2 * shape.slots - id : 1 + stream.next_word() % shape.slots;
+                TensorSlot slot{};
+                slot.nbytes = uint64_t{units} * 256;
+                slot.birth_op = OpIndex{life.birth};
+                slot.death_op = OpIndex{life.death};
+                slot.slot_id = SlotId{id};
+                lease.put(slot);
+            }
+        });
+}
+
+// What a packing did: the sweeps in the cells of all rounds, and the layouts of its rounds.
+struct Work {
+    uint64_t sweeps = 0;
+    bool had_cells = false;
+    bool had_one_list = false;
+};
+
+// Packs a copy of the slots in steps of one slot, and reads the counts after each step.
+[[nodiscard]] Work pack(::fixy::View<TensorSlot const> slots) noexcept {
+    ::fixy::BumpArena<crucible::DagArena> arena =
+        ::fixy::mint_bump_arena<crucible::DagArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 16});
+    return ::foundation::core::with_arena_frame(arena, [slots](auto& frame) noexcept {
+        auto copy = frame.template build_array<TensorSlot>(
+            kAlloc, ::fixy::ElementCount{slots.size()}, [slots](::fixy::RunStart at) noexcept {
+                return *slots.get(at.value().raw()).expect("a position is below the count of the slots");
+            });
+        auto run = copy.weaken();
+        const ::fixy::View<TensorSlot> held = run.view();
+        return RegionPacker::begin_slots(kAlloc, held)
+            .match(
+                [held](SlotPacking packing) noexcept {
+                    Work work{};
+                    uint64_t sweeps_before = 0;
+                    while (packing.advance(kAlloc, held, PackingPace{PackingSteps::one_slot}).is_none()) {
+                        crucible::plan_cells::RoundCounts const& counts = packing.round_counts();
+                        // A round that begins sets its count back to zero.
+                        work.sweeps += counts.sweeps - (counts.sweeps < sweeps_before ? 0 : sweeps_before);
+                        sweeps_before = counts.sweeps;
+                        work.had_one_list |= counts.is_one_list;
+                        work.had_cells |= counts.slots != 0 && !counts.is_one_list;
+                    }
+                    return work;
+                },
+                [](SlotPacking::End /*end*/) noexcept { return Work{}; });
+    });
+}
+
+[[nodiscard]] Work pack_beside_the_plain_plan(PhiloxStream& stream, Shape const& shape, ::fixy::TextView name) {
+    const Slots slots = draw_slots(stream, shape);
+    crucible::test::expect_the_plain_plan(kTest, kAlloc, slots.view());
+    const Work work = pack(slots.view());
+    ::fixy::report(::fixy::Sink::Out, "  {}: {} slots, {} sweeps in cells\n", name, shape.slots, work.sweeps);
+    return work;
+}
+
+// A slot of a round in cells has few sweeps in the mean, also when the round ends with one list: the
+// bound of RoundCounts::has_many_sweeps, and the sweeps of one search more.
+[[nodiscard]] constexpr uint64_t bound_sweeps(uint64_t slots) noexcept { return slots * (13 + slots / 128); }
+
+// Each slot of these rounds meets most of the round.
+void test_dense_rounds_take_one_list() {
+    PhiloxStream stream{0x4C415931U};
+    for (const Shape shape : ::fixy::FixedArray<Shape, 3>{
+             Shape{.slots = 3000, .ops = 2304, .special = Special::staircase, .percent = 100},
+             Shape{.slots = 2000, .ops = 300, .special = Special::whole, .percent = 100},
+             Shape{.slots = 2000, .ops = 9000, .special = Special::one_place, .percent = 100}}) {
+        const Work work = pack_beside_the_plain_plan(stream, shape, "dense round");
+        CRUCIBLE_TEST_ASSERT(kTest, work.had_one_list && !work.had_cells);
+        CRUCIBLE_TEST_ASSERT(kTest, work.sweeps == 0);
+    }
+    ::fixy::check::pass(kTest, "  test_dense_rounds_take_one_list: PASSED\n");
+}
+
+// A staircase over few cells of a long plan.  The slots meet a small part of the round in the mean, so
+// the round begins with cells, and the turns then end them.
+void test_a_staircase_ends_its_cells() {
+    PhiloxStream stream{0x4C415932U};
+    for (const uint32_t slots : ::fixy::FixedArray<uint32_t, 3>{1200, 3000, crucible::test::kPlanRoundSlots + 2000}) {
+        const Shape shape{.slots = slots, .ops = 60000, .special = Special::staircase, .percent = 45, .longest = 3};
+        const Work work = pack_beside_the_plain_plan(stream, shape, "staircase in a long plan");
+        CRUCIBLE_TEST_ASSERT(kTest, work.had_cells && work.had_one_list);
+        CRUCIBLE_TEST_ASSERT(kTest, work.sweeps <= bound_sweeps(slots));
+    }
+    ::fixy::check::pass(kTest, "  test_a_staircase_ends_its_cells: PASSED\n");
+}
+
+// Many small staircases, so the change of the layout comes behind each count of placed slots, and at an
+// offset of each kind for the last one.
+void test_changes_of_the_layout() {
+    PhiloxStream stream{0x4C415934U};
+    uint32_t changes = 0;
+    constexpr uint32_t kSets = 40;
+    for (uint32_t set = 0; set < kSets; ++set) {
+        const Shape shape{.slots = 600 + stream.next_word() % 900,
+                          .ops = 9000 + stream.next_word() % 60000,
+                          .special = Special::staircase,
+                          .percent = 40 + stream.next_word() % 20,
+                          .longest = 1 + stream.next_word() % 40};
+        const Slots slots = draw_slots(stream, shape);
+        crucible::test::expect_the_plain_plan(kTest, kAlloc, slots.view());
+        const Work work = pack(slots.view());
+        CRUCIBLE_TEST_ASSERT(kTest, work.sweeps <= bound_sweeps(shape.slots));
+        changes += work.had_cells && work.had_one_list ? 1 : 0;
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, changes > kSets / 2);
+    ::fixy::check::pass(kTest, "  test_changes_of_the_layout: PASSED\n");
+}
+
+// The lowest offset from low on that the slots leave free over the life, by a walk that starts again
+// behind each slot in the way.
+[[nodiscard]] uint32_t find_room_plainly(::fixy::View<PlacedSlot const> slots, uint32_t low, uint32_t span,
+                                         OpLife life) noexcept {
+    for (bool has_moved = true; has_moved;) {
+        has_moved = false;
+        for (PlacedSlot const& slot : slots) {
+            if (!crucible::plan_lives::lives_overlap(slot.life, life)) continue;
+            if (slot.start >= low + span || slot.end <= low) continue;
+            low = slot.end;
+            has_moved = true;
+        }
+    }
+    return low;
+}
+
+// The list alone, with sizes and starts in any order.  The packing gives the slots in the order of
+// falling sizes, but the list promises its offsets for each order.
+void test_one_list_beside_a_plain_walk() {
+    PhiloxStream stream{0x4C415935U};
+    for (uint32_t set = 0; set < 60; ++set) {
+        const uint32_t count = 1 + stream.next_word() % 700;
+        const uint32_t largest = set % 3 == 0 ? 3 : set % 3 == 1 ? 40 : 2000;
+        const uint32_t ops = set % 2 == 0 ? 20 : 400;
+        const uint32_t blocks = count_most_blocks(count);
+        auto packs =
+            ::fixy::mint_heap_array(kAlloc, ::fixy::HeapCount<RowPack>::of_width(blocks * kBlockPacks), RowPack{});
+        auto heads = ::fixy::mint_heap_array(kAlloc, ::fixy::HeapCount<BlockHead>::of_width(blocks), BlockHead{});
+        auto placed = ::fixy::mint_heap_array(kAlloc, ::fixy::HeapCount<PlacedSlot>::of_width(count), PlacedSlot{});
+        packs = ::fixy::with_mut(std::move(packs), [&](auto pack_run) noexcept {
+            heads = ::fixy::with_mut(std::move(heads), [&](auto head_run) noexcept {
+                PlacedBlocks list{std::move(pack_run), std::move(head_run), 0};
+                uint32_t highest = 0;
+                for (uint32_t slot = 0; slot < count; ++slot) {
+                    const Life drawn = clamp_life(stream.next_word() % ops, stream.next_word() % 30, ops);
+                    const OpLife life{.birth = drawn.birth, .death = drawn.death};
+                    // A huge slot among small ones ends behind many blocks that start behind it.
+                    const bool is_huge = stream.next_word() % 150 == 0;
+                    const uint32_t span = (is_huge ? 20 * largest : 1) + stream.next_word() % largest;
+                    const ::fixy::View<PlacedSlot const> before =
+                        placed.view().window(0, slot).expect("the slots before");
+                    // The search goes on from its point with a higher offset, as a search over two lists does.
+                    // The offsets lie at each height of the list, also in the middle of a huge slot.
+                    BlockPoint point{};
+                    uint32_t start = 0;
+                    for (uint32_t turn = 0; turn < 3; ++turn) {
+                        const uint32_t low = ::fixy::max(start, stream.next_word() % (highest + 1) / (3 - turn));
+                        start = list.find_room(point, low, span, life);
+                        CRUCIBLE_TEST_ASSERT(kTest, start == find_room_plainly(before, low, span, life));
+                    }
+                    // Half of the sets put a slot at any start.  Only then can a huge slot end behind a block
+                    // that starts behind it.
+                    if (set % 4 >= 2) start = stream.next_word() % (highest + 1);
+                    const PlacedSlot next{.start = start, .end = start + span, .life = life};
+                    list.insert(next);
+                    placed.set(slot, next);
+                    highest = ::fixy::max(highest, next.end);
+                }
+                CRUCIBLE_TEST_ASSERT(kTest, list.block_count() <= blocks);
+            });
+        });
+    }
+    ::fixy::check::pass(kTest, "  test_one_list_beside_a_plain_walk: PASSED\n");
+}
+
+// Short lives alone, and short lives beside some slots in another shape.  The special slots are the
+// largest, so they come first, and their turns must not take the cells from the many slots behind.
+void test_sparse_rounds_stay_in_cells() {
+    PhiloxStream stream{0x4C415933U};
+    for (const Shape shape : ::fixy::FixedArray<Shape, 5>{
+             Shape{.slots = 1000, .ops = 1000, .longest = 1}, Shape{.slots = 3000, .ops = 3000, .longest = 30},
+             Shape{.slots = crucible::test::kPlanRoundSlots + 500, .ops = 40000, .longest = 20},
+             Shape{.slots = 3000, .ops = 20000, .special = Special::whole, .percent = 10, .longest = 20},
+             Shape{.slots = 6000, .ops = 60000, .special = Special::staircase, .percent = 3, .longest = 12}}) {
+        const Work work = pack_beside_the_plain_plan(stream, shape, "sparse round");
+        CRUCIBLE_TEST_ASSERT(kTest, work.had_cells && !work.had_one_list);
+        CRUCIBLE_TEST_ASSERT(kTest, work.sweeps <= uint64_t{shape.slots} * 8);
+    }
+    ::fixy::check::pass(kTest, "  test_sparse_rounds_stay_in_cells: PASSED\n");
+}
+
+}  // namespace
+
+int main() {
+    test_dense_rounds_take_one_list();
+    test_a_staircase_ends_its_cells();
+    test_changes_of_the_layout();
+    test_sparse_rounds_stay_in_cells();
+    test_one_list_beside_a_plain_walk();
+    ::fixy::check::pass(kTest, "test_plan_layouts: all tests passed\n");
+    return 0;
+}
