@@ -70,7 +70,7 @@ constinit model::Address destructor_of_key{std::uint64_t{0}};
 
 // A zero is the good end of a registration in the C library.
 [[nodiscard]] int hook_in_execution(model::ExitHook hook) noexcept {
-    model::detail::add_exit_hook_(hook);
+    model::detail::set_exit_hook_(hook);
     return 0;
 }
 

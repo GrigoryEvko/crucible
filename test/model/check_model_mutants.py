@@ -329,11 +329,10 @@ MUTANTS = (
         "            static_cast<void>(size);\n",
     ),
     Mutant(
-        "the first hook of a thread runs first",
+        "a second value of the thread key does not replace the first one",
         "Engine.h",
-        "        ::fixy::Option<ExitHook> last = hooks.take_last();",
-        "        ::fixy::Option<ExitHook> last =\n"
-        "            hooks.size() == 0 ? hooks.take_last() : hooks.remove(::fixy::index<0>());",
+        "{ hooks_.set(current_, ::fixy::some(hook)); }",
+        "{ if (hooks_.at(current_).is_none()) hooks_.set(current_, ::fixy::some(hook)); }",
     ),
     Mutant(
         "an abort of the program ends the checker",

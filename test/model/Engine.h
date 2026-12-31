@@ -148,9 +148,9 @@ public:
     // The body of the fiber that runs, and the end of its thread.
     [[noreturn]] void run_thread() noexcept {
         run_body(threads_.at(current_).body);
-        // A hook can register one more.
-        for (::fixy::Option<ExitHook> last = take_hook_(); last.is_some(); last = take_hook_()) {
-            for (ExitHook const& hook : last)
+        // A hook can set the value of the key again.
+        for (::fixy::Option<ExitHook> own = take_hook_(); own.is_some(); own = take_hook_()) {
+            for (ExitHook const& hook : own)
                 run_hook(hook);
         }
         if (probe_.is_passing()) fail_counted_spin_();
@@ -160,12 +160,9 @@ public:
         ::fixy::unreachable();
     }
 
-    // Runs hook at the end of the thread that runs, as the destructor of a thread key does.
-    void add_exit_hook(ExitHook const& hook) noexcept {
-        HookList hooks = hooks_.at(current_);
-        if (hooks.append(hook).is_err()) fail("a thread has too many hooks for its end");
-        hooks_.set(current_, hooks);
-    }
+    // Runs hook at the end of the thread that runs, as the destructor of a thread key does.  The
+    // base has one key, and a thread has one value of it, so a second hook replaces the first one.
+    void set_exit_hook(ExitHook const& hook) noexcept { hooks_.set(current_, ::fixy::some(hook)); }
 
     // body lives until the end of the thread.
     void start_thread(BodyRef const& body) noexcept {
@@ -460,9 +457,6 @@ private:
     static constexpr std::uint32_t kEmptyPauses = 1000000;
     // The operations of one execution.
     static constexpr std::uint64_t kSteps = 20000;
-    // The hooks for the end of one thread.
-    static constexpr std::size_t kExitHooks = 16;
-    using HookList = ::fixy::FixedList<ExitHook, kExitHooks>;
 
     [[nodiscard]] static ThreadIndex index_of_(std::size_t raw) noexcept {
         return ThreadIndex::check(raw).expect("a body starts at most kStartedThreads threads");
@@ -540,15 +534,14 @@ private:
     }
     void start_fiber_(ThreadIndex thread, BodyRef const& body) noexcept {
         threads_.set(thread, Thread{.body = address_of_object(body), .state = State::running});
-        hooks_.set(thread, HookList{});
+        hooks_.set(thread, ::fixy::Option<ExitHook>{});
         idle_places_.set(thread, IdlePlaces{});
         fibers_.start(thread);
     }
     [[nodiscard]] ::fixy::Option<ExitHook> take_hook_() noexcept {
-        HookList hooks = hooks_.at(current_);
-        ::fixy::Option<ExitHook> last = hooks.take_last();
-        hooks_.set(current_, hooks);
-        return last;
+        ::fixy::Option<ExitHook> const own = hooks_.at(current_);
+        hooks_.set(current_, ::fixy::Option<ExitHook>{});
+        return own;
     }
 
     [[noreturn]] void end_execution_() noexcept {
@@ -885,7 +878,7 @@ private:
     Fibers fibers_{};
     SavedMemory saved_{};
     ::fixy::FixedArray<Thread, kThreads> threads_{};
-    ::fixy::FixedArray<HookList, kThreads> hooks_{};
+    ::fixy::FixedArray<::fixy::Option<ExitHook>, kThreads> hooks_{};
     ::fixy::FixedArray<IdlePlaces, kThreads> idle_places_{};
     std::size_t started_ = 0;
     // The steps of the search, and the count that ends the execution.

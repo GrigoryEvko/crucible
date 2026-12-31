@@ -267,8 +267,8 @@ CRUCIBLE_MODEL_EXPORT void run_process_barrier_(Site site) noexcept;
 [[nodiscard]] CRUCIBLE_MODEL_EXPORT Address take_block_(std::size_t size, std::size_t alignment) noexcept;
 [[nodiscard]] CRUCIBLE_MODEL_EXPORT bool release_block_(Address block, Site site) noexcept;
 
-// Runs hook at the end of the thread.
-CRUCIBLE_MODEL_EXPORT void add_exit_hook_(ExitHook hook) noexcept;
+// Runs hook at the end of the thread, in place of an earlier one.
+CRUCIBLE_MODEL_EXPORT void set_exit_hook_(ExitHook hook) noexcept;
 
 // Fails the execution, because the program calls a function that the runtime does
 // not model.

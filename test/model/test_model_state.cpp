@@ -146,6 +146,26 @@ void run_exit_hooks(model::Run run) noexcept {
     run_two_steps(run);
 }
 
+// The record of a thread is a second value of the one key of the base.  It takes the place of the
+// first value, and its call runs the hooks from before it and after it.
+struct Record final {
+    std::uint32_t digit = 3;
+};
+void count_record(Record const& record) noexcept { hooks_that_ran = hooks_that_ran * 10 + record.digit; }
+constinit Record last_record{};
+constexpr ::foundation::core::ErasedCall kRecord = ::foundation::core::ErasedCall::of<&count_record>(last_record);
+
+void run_exit_record(model::Run run) noexcept {
+    run.threads([]() noexcept {
+        os::run_at_thread_exit(os::ThreadExitPlace::first_probe, &count_first_hook).expect("the runtime keeps a hook");
+        os::run_last_at_thread_exit(kRecord).expect("the runtime keeps a record");
+        os::run_at_thread_exit(os::ThreadExitPlace::second_probe, &count_second_hook)
+            .expect("the runtime keeps a hook");
+    });
+    run.require(hooks_that_ran == 123, "the record of a thread did not run one time after the hooks");
+    run_two_steps(run);
+}
+
 // The calls that leave the program.
 
 using MapCtx =
@@ -194,6 +214,7 @@ int main() {
     model::explore("the first block of an execution", model::Limits{},
                    [&address](model::Run run) noexcept { run_first_block(run, address); });
     model::explore("the hooks of a thread", model::Limits{}, run_exit_hooks);
+    model::explore("the record of a thread", model::Limits{}, run_exit_record);
 
     model::explore("a block of the heap", model::Limits{}, run_block<BlockUse::correct>);
     expect_failure("a free before a read", "an access to a block after its free",

@@ -497,7 +497,7 @@ std::uint32_t futex_wake_(Address word, std::uint32_t count, Site site) noexcept
 void run_process_barrier_(Site site) noexcept { engine.barrier(site); }
 Address take_block_(std::size_t size, std::size_t alignment) noexcept { return engine.take_block(size, alignment); }
 bool release_block_(Address block, Site site) noexcept { return engine.release_block(block, site); }
-void add_exit_hook_(ExitHook hook) noexcept { engine.add_exit_hook(hook); }
+void set_exit_hook_(ExitHook hook) noexcept { engine.set_exit_hook(hook); }
 void refuse_call_(::fixy::TextView call) noexcept {
     ReasonText text{};
     static_cast<void>(::fixy::format(text, "the program calls {}, which the model checker does not model", call)
