@@ -253,9 +253,17 @@ def judge_collector() -> list[str]:
         raise StopWalkError
 
     def interrupt() -> None:
-        """Keep the state of the collector, and get a signal."""
+        """Keep the state of the collector, and get a signal.
+
+        A shell with no job control starts a command in the background with this signal ignored, and Python then sets no
+        handler.  So the step sets the one of Python itself.
+        """
         inside.append(gc.isenabled())
-        signal.raise_signal(signal.SIGINT)
+        former = signal.signal(signal.SIGINT, signal.default_int_handler)
+        try:
+            signal.raise_signal(signal.SIGINT)
+        finally:
+            signal.signal(signal.SIGINT, former)
 
     ways: tuple[tuple[Callable[[], Any], type[BaseException] | None], ...] = (
         (finish, None), (fail, StopWalkError), (interrupt, KeyboardInterrupt))
