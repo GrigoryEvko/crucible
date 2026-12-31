@@ -628,10 +628,13 @@ crucible_contract_ignore_target(test_fatal_invariants_under_ignore)
 crucible_test(test_contract_message)
 # Each group of tests is a source file of its own, and test_vigil_dispatch.cpp
 # includes each of them by name.  One unit then compiles the Vigil one time.  The
-# group with the full rings takes as long as all the others, so it is a program of
-# its own, and the two run at the same time.
+# group with the full rings is a program of its own, because its wrapper of the
+# build of a graph holds the build stage.  A build with another signature fails the
+# link.
 crucible_test(test_vigil_dispatch)
 crucible_test(test_vigil_dispatch_tails)
+target_link_options(test_vigil_dispatch_tails PRIVATE
+  "-Wl,--wrap=_ZN8crucible17build_trace_graphEN10foundation4core5AllocERNS0_5alloc5EpochINS3_7EpochOfINS_12TraceScratch5ArenaEEEEENS3_9EpochSlotINS_10TraceGraphES8_EENS_15TraceGraphShapeENS1_4ViewIKNS_4EdgeELm18446744073709551615EEE")
 # The run of each model test is in several source files: the op packets,
 # the compiled replay, and the run up to the memory plan with main.  The file
 # with main includes the others by name.
