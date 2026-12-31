@@ -313,7 +313,6 @@ class EntryListDoor;
 class EntryList final {
 public:
     EntryList(EntryList&&) noexcept = default;
-    EntryList& operator=(EntryList&&) noexcept = default;
     EntryList(EntryList const&) = delete("a copy of a list allocates, and no allocation capability shows at a copy");
     EntryList& operator=(EntryList const&) = delete("a copy of a list allocates, and no allocation capability shows "
                                                     "at a copy");
@@ -356,8 +355,8 @@ private:
 
     // The entries in the order of the kernel, and their positions in the
     // byte order of the names.
-    core::SegmentList<Stored> entries_;
-    core::HeapArray<std::uint32_t> order_;
+    core::SegmentList<Stored, core::WithHolder> entries_;
+    core::HeapArray<std::uint32_t, core::WithHolder> order_;
 };
 
 // The entries of the directory path in the byte order of their names (the

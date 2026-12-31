@@ -414,7 +414,7 @@ private:
         }
     }
 
-    ::foundation::core::HeapArray<std::uint64_t> words_;
+    ::foundation::core::HeapArray<std::uint64_t, ::foundation::core::WithHolder> words_;
     std::size_t count_ = 0;
     std::uint64_t key_ = 0;
     std::uint64_t run_ = 0;

@@ -46,11 +46,11 @@ namespace {
 // one place for each slot of its plan.
 struct SlotPairs {
     // For a slot of the new plan, the slot of the old plan that holds its bytes,
-    // or no slot.
-    ::fixy::HeapArray<SlotId> old_of_new{};
+    // or no slot.  The search takes the array into a frame and gives it back.
+    ::fixy::HeapArray<SlotId, ::fixy::HandedOn> old_of_new{};
     // For a slot of the old plan, the slot of the new plan that has the output of
     // the last write into it, or no slot.
-    ::fixy::HeapArray<SlotId> new_of_old{};
+    ::fixy::HeapArray<SlotId, ::fixy::WithHolder> new_of_old{};
 };
 
 [[nodiscard]] ::fixy::HeapArray<SlotId> mint_no_slots(::foundation::effects::Alloc allocation,

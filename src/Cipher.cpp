@@ -1002,8 +1002,8 @@ cipher::SessionLoadAccount Cipher::fill_session_log_(FileCtx const& file_ctx, ::
     // fit the event that names it.  Complexity: one read of the batch file
     // and linear in its size.
     struct BatchContents {
-        ::fixy::HeapArray<SessionEvent> events{};
-        ::fixy::HeapArray<std::byte> images{};
+        ::fixy::HeapArray<SessionEvent, ::fixy::WithHolder> events{};
+        ::fixy::HeapArray<std::byte, ::fixy::WithHolder> images{};
     };
     using CheckedBatch = ::fixy::Result<BatchContents, LoadError>;
     const auto read_checked_batch = [&](IndexLine const& index_line) noexcept -> CheckedBatch {

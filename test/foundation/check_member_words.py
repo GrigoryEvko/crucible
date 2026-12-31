@@ -51,7 +51,7 @@ from assay.core import git  # noqa: E402
 from assay.readers import tsast  # noqa: E402
 
 # The count of the silent members.
-MEMBERS_WITH_NO_WORD = 35
+MEMBERS_WITH_NO_WORD = 25
 
 # Each owner of a block of the heap that can move, with the position of its place, or None
 # for an owner whose plain name has no place.

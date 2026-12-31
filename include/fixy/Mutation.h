@@ -211,7 +211,8 @@ template <typename T>
 template <typename T>
 class [[nodiscard]] AppendOnly
     : public graded_facade<::foundation::algebra::ModalityKind::Absolute,
-                           ::foundation::algebra::lattices::SeqPrefixLattice<T>, ::foundation::core::SegmentList<T>> {
+                           ::foundation::algebra::lattices::SeqPrefixLattice<T>,
+                           ::foundation::core::SegmentList<T, ::foundation::core::HandedOn>> {
     static_assert(!is_writeonce_v<T>, "AppendOnly<WriteOnce<T>> is redundant: AppendOnly already guarantees "
                                       "that emplaced elements are never mutated, reassigned, or removed. "
                                       "Use AppendOnly<T> directly — the WriteOnce layer adds no invariant "
@@ -237,7 +238,8 @@ public:
     // graded_facade.
     using value_type = T;
     static constexpr bool value_type_decoupled = true;
-    using storage_type = ::foundation::core::SegmentList<T>;
+    // drain hands the segments of the log on to the caller.
+    using storage_type = ::foundation::core::SegmentList<T, ::foundation::core::HandedOn>;
 
     using facade_ = graded_facade<::foundation::algebra::ModalityKind::Absolute,
                                   ::foundation::algebra::lattices::SeqPrefixLattice<T>, storage_type>;
@@ -415,7 +417,7 @@ public:
     using key_type = ::foundation::linear::lent_result_t<KeyFn, const T&>;
     using key_fn_type = KeyFn;
     using comparator = Cmp;
-    using storage_type = ::foundation::core::SegmentList<T>;
+    using storage_type = ::foundation::core::SegmentList<T, ::foundation::core::HandedOn>;
 
     static_assert(::foundation::linear::LentNothrowCall<KeyFn const&, T const&>
                       && ::foundation::linear::LentNothrowCall<Cmp const&, key_type, key_type>,
