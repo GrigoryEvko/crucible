@@ -41,6 +41,16 @@ unsigned long take_the_borrow_again(Block block, Block next) noexcept {
     return before + rows.size();
 }
 
+// stale-borrow: "from the object that holds the owner then, such as ... an Option".
+unsigned long take_the_borrow_from_the_option(Rows rows) noexcept {
+    RowsView const before = rows.view();
+    unsigned long const count = before.size();
+    ::fixy::Option<::fixy::HeapArray<int, ::fixy::WithHolder>> held{};
+    held.fill(std::move(rows));
+    return held.match([count](auto const& kept) noexcept -> unsigned long { return count + kept.view().size(); },
+                      []() noexcept -> unsigned long { return 0; });
+}
+
 // stale-borrow: "change the owner after the last use of the borrow".
 unsigned long change_the_owner_last(Block block, Block next) noexcept {
     Keeper keeper{};
@@ -158,6 +168,18 @@ private:
     RowsView first_;
 };
 
+// sibling-borrow, an assignment: "a HeapArray ... of plain values can have the word
+// WithHolder in place of const".
+class OwnerWithHolder {
+public:
+    explicit OwnerWithHolder(Rows rows) noexcept : rows_{std::move(rows)}, first_{rows_.view()} {}
+    unsigned long count() const noexcept { return first_.size(); }
+
+private:
+    ::fixy::HeapArray<int, ::fixy::WithHolder> rows_;
+    RowsView first_;
+};
+
 struct State {
     Rows rows{};
 };
@@ -212,7 +234,7 @@ unsigned long move_the_box(Alloc alloc, Rows rows) noexcept {
     return moved->count();
 }
 
-unsigned long use_each_object(Rows first, Rows second, Rows third, Rows fourth) noexcept {
+unsigned long use_each_object(Rows first, Rows second, Rows third, Rows fourth, Rows fifth) noexcept {
     InAPair pair{};
     pair.take(std::move(first));
     TakesItAtEachUse at_each_use{std::move(second)};
@@ -220,7 +242,9 @@ unsigned long use_each_object(Rows first, Rows second, Rows third, Rows fourth) 
     ConstOwner const owner{std::move(third)};
     StateFirst const state_first{};
     StaysInPlace const in_place{std::move(fourth)};
-    return pair.count() + at_each_use.count() + owner.count() + state_first.count() + in_place.count();
+    OwnerWithHolder const with_holder{std::move(fifth)};
+    return pair.count() + at_each_use.count() + owner.count() + state_first.count() + in_place.count()
+         + with_holder.count();
 }
 
 struct Document {

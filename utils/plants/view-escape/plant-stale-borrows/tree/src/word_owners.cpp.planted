@@ -1,0 +1,128 @@
+// A class keeps an owner with a word of a member and a borrow of it, and a second member
+// function ends what the borrow names.  The word WithHolder takes the assignment of the
+// owner away, but the owner can have a door of its own that ends or moves an element.  So
+// each store below is the kind sibling-borrow: an array that a new one replaces, the same
+// array in an Option, an element with an end that a set replaces, an array behind a Box
+// that code assigns through the Box, the same Box in an Option, a value of a SlotMap that a
+// remove ends, and the last element of a list behind a Box that a take ends.
+#include <foundation/PlantedRun.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Frame.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/SlotMap.h>
+#include <foundation/effects/Effect.h>
+
+#include <cstdint>
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+class ReplacedItems {
+public:
+    void bind() noexcept { view_ = items_.view(); }
+    void replace(Items items) noexcept { items_ = std::move(items); }
+    unsigned long count() const noexcept { return view_.size(); }
+
+private:
+    fc::HeapArray<int, fc::UntilReplaced> items_{};
+    View view_{};
+};
+
+// No assignment can replace the slot of the Option, but the assignment of the Option ends
+// the array and builds a new one.
+class ReplacedInAnOption {
+public:
+    void bind() noexcept {
+        view_ = items_.match([](auto const& held) noexcept { return held.view(); }, []() noexcept { return View{}; });
+    }
+    void replace(Items items) noexcept { items_ = fc::some(std::move(items)); }
+    unsigned long count() const noexcept { return view_.size(); }
+
+private:
+    fc::Option<fc::HeapArray<int, fc::UntilReplaced>> items_{};
+    View view_{};
+};
+
+class SetElement {
+public:
+    explicit SetElement(fc::HeapArray<Items> lists) noexcept : lists_{std::move(lists)} {}
+    void bind() noexcept { view_ = lists_.get(0).expect("the caller gives one list")->view(); }
+    void replace(Items items) noexcept { lists_.set(0, std::move(items)); }
+    unsigned long count() const noexcept { return view_.size(); }
+
+private:
+    fc::HeapArray<Items, fc::WithHolder> lists_;
+    View view_{};
+};
+
+class AssignedInABox {
+public:
+    explicit AssignedInABox(fc::Box<Items> items) noexcept : items_{std::move(items)} {}
+    void bind() noexcept { view_ = items_->view(); }
+    void replace(Items items) noexcept { *items_ = std::move(items); }
+    unsigned long count() const noexcept { return view_.size(); }
+
+private:
+    fc::Box<Items, fc::WithHolder> items_;
+    View view_{};
+};
+
+class BoxInAnOption {
+public:
+    explicit BoxInAnOption(fc::Box<Items> items) noexcept { items_.fill(std::move(items)); }
+    void bind() noexcept {
+        view_ = items_.match([](auto const& held) noexcept { return held->view(); }, []() noexcept { return View{}; });
+    }
+    void empty() noexcept {
+        items_.with_mut([](auto held) noexcept { *held = Items{}; }, []() noexcept {});
+    }
+    unsigned long count() const noexcept { return view_.size(); }
+
+private:
+    fc::Option<fc::Box<Items, fc::WithHolder>> items_{};
+    View view_{};
+};
+
+struct HandleTag final {};
+
+class RemovedValue {
+    struct[[= ::foundation::brand::arena_member_brand{}]] MapTag final {};
+
+public:
+    using Key = fc::SlotKey<HandleTag, MapTag>;
+    explicit RemovedValue(fc::SlotMap<int, HandleTag, MapTag> values) noexcept : values_{std::move(values)} {}
+    void bind(Key key) noexcept {
+        value_ = fc::some(fc::erase_brand(std::as_const(values_).get(key).expect("the key is live")));
+    }
+    void remove(Key key) noexcept { static_cast<void>(values_.remove(key)); }
+    int read() const noexcept {
+        return value_.match([](auto const& held) noexcept { return *held; }, []() noexcept { return 0; });
+    }
+
+private:
+    fc::SlotMap<int, HandleTag, MapTag, std::uint32_t, fc::WithHolder> values_;
+    fc::Option<fc::Ref<int const>> value_{fc::none};
+};
+
+class ShortenedList {
+    using Listed = fc::PlantedRun<int, fc::FixedList<int, 4>>;
+
+public:
+    explicit ShortenedList(fc::Box<Listed> items) noexcept : items_{std::move(items)} {}
+    void bind() noexcept { view_ = std::as_const(items_)->view(); }
+    void drop_last() noexcept { items_->take_last(); }
+    unsigned long count() const noexcept { return view_.size(); }
+
+private:
+    fc::Box<Listed, fc::WithHolder> items_;
+    View view_{};
+};
+
+}  // namespace planted

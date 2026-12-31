@@ -689,13 +689,14 @@
 //     order of the members for the layout can be right: the IntrusiveMpscQueue of the
 //     base declares its two ends, which name its stub, before the stub.
 //     A const member and a member whose class deletes its assignments give no first
-//     reason.  Neither does a Ref of the member itself, because an assignment writes
-//     the object in place.  Neither does a member with a trivial end, such as an inline
-//     array of Views: it owns nothing that an assignment gives back, so its storage
-//     stays at its address.  A move of an owner hands its loans on, so a borrow of a
-//     local whose owner went into a member is a borrow of that member.  A Paired of
-//     foundation/core/Paired.h holds the two as one member, and its body stores no
-//     loan of a sibling.
+//     reason.  Neither does an owner with the word WithHolder that holds one block of
+//     plain values, or of an arena, for its whole life (keeps_each_borrow).  Neither does
+//     a Ref of the member itself, because an assignment writes the object in place.
+//     Neither does a member with a trivial end, such as an inline array of Views: it owns
+//     nothing that an assignment gives back, so its storage stays at its address.  A move
+//     of an owner hands its loans on, so a borrow of a local whose owner went into a
+//     member is a borrow of that member.  A Paired of foundation/core/Paired.h holds the
+//     two as one member, and its body stores no loan of a sibling.
 //     Limits: a member function of a class with no assignment can replace the storage
 //     inside its own object, and the walk of a different class does not see that
 //     (fail open).  A store that a call makes into the whole object names no member
@@ -2283,6 +2284,8 @@ bool has_end(tree type) {
     type = element_class(type);
     return type != NULL_TREE && CLASS_TYPE_P(type) && COMPLETE_TYPE_P(type) && TYPE_HAS_NONTRIVIAL_DESTRUCTOR(type);
 }
+
+bool holds_displaceable_elements(tree type, int depth = 0);
 
 bool is_always_true(tree condition) {
     return condition == NULL_TREE || integer_nonzerop(tree_strip_any_location_wrapper(condition));
@@ -4248,11 +4251,13 @@ private:
 
     // True when an assignment can replace an object of TYPE: a type with no const
     // and no reference, and for a class an assignment that no rule deletes.  An
-    // implicit assignment that the front end did not declare yet counts when an
-    // assignment can replace each base and each member of the class, and when the
-    // class declares no move of its own, which deletes the implicit copy.  The walk makes
-    // GCC declare no member, because such a declaration asks the constraints of the parts,
-    // and GCC keeps those answers for the program (get_class_binding_direct).
+    // assignment that the class declares counts also when no assignment can replace a
+    // member of the class, such as the one of an Option, whose body ends the owner in
+    // it and builds a new one.  An implicit assignment that the front end did not
+    // declare yet counts when an assignment can replace each base and each member of
+    // the class, and when the class declares no move of its own, which deletes the
+    // implicit copy.  The walk makes GCC declare no member and reads no constraint,
+    // because GCC keeps those answers for the program (get_class_binding_direct).
     // Complexity: linear in the members of the class, at each depth.
     static bool can_be_assigned(tree type, int depth = 0) {
         if (type == NULL_TREE || TREE_CODE(type) == REFERENCE_TYPE || TYPE_READONLY(strip_array_types(type))) {
@@ -4262,21 +4267,21 @@ private:
         if (object == NULL_TREE || !CLASS_TYPE_P(object) || !COMPLETE_TYPE_P(object) || depth >= kTypeDepth) {
             return true;
         }
-        bool const is_lazy = CLASSTYPE_LAZY_COPY_ASSIGN(object) != 0 || CLASSTYPE_LAZY_MOVE_ASSIGN(object) != 0;
-        if (is_lazy && !classtype_has_move_assign_or_move_ctor_p(object, true)) {
-            for (tree field = TYPE_FIELDS(object); field != NULL_TREE; field = DECL_CHAIN(field)) {
-                if (TREE_CODE(field) == FIELD_DECL && !can_be_assigned(TREE_TYPE(field), depth + 1)) {
-                    return false;
-                }
-            }
-            return true;
-        }
         for (ovl_iterator each(get_class_binding_direct(object, assign_op_identifier)); each; ++each) {
             if (!DECL_DELETED_FN(STRIP_TEMPLATE(*each))) {
                 return true;
             }
         }
-        return false;
+        bool const is_lazy = CLASSTYPE_LAZY_COPY_ASSIGN(object) != 0 || CLASSTYPE_LAZY_MOVE_ASSIGN(object) != 0;
+        if (!is_lazy || classtype_has_move_assign_or_move_ctor_p(object, true)) {
+            return false;
+        }
+        for (tree field = TYPE_FIELDS(object); field != NULL_TREE; field = DECL_CHAIN(field)) {
+            if (TREE_CODE(field) == FIELD_DECL && !can_be_assigned(TREE_TYPE(field), depth + 1)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // The member that holds the object at LENT and does not hold the object at
@@ -4341,14 +4346,95 @@ private:
         return false;
     }
 
+    // True when an element of TYPE in the block of an owner stays where it is, and what
+    // it owns stays too, until the owner ends.  Code can write a number, or a class with
+    // no end, but the bytes stay.  An owner of the base that keeps its blocks and takes
+    // no assignment, such as a BumpArena, keeps what a borrow of a caller names.  Each
+    // other class with an end can end a part of itself, and a container can displace its
+    // elements.  A class that is only declared tells nothing, so it does not stay.
+    static bool stays_in_block(tree type) {
+        tree const object = element_class(type);
+        if (object == NULL_TREE || !CLASS_TYPE_P(object)) {
+            return true;
+        }
+        if (!COMPLETE_TYPE_P(object) || holds_displaceable_elements(object)) {
+            return false;
+        }
+        return !has_end(object) || (is_block_keeper(object) && !can_be_assigned(object));
+    }
+
+    // True for the state of an owner of the base that holds one block for its whole
+    // life (the blocks of an owner of foundation/core/Storage.h): its facts are those of
+    // one object, or it tells the slots of a count of rows (slots_for).  An owner that
+    // grows, and an owner whose doors free single slots, has neither one.
+    static bool holds_one_block(tree state) {
+        static tree const slots_name = get_identifier("slots_for");
+        static tree const facts_name = get_identifier("facts");
+        static tree const one_object_name = get_identifier("OneObject");
+        for (tree member = TYPE_FIELDS(state); member != NULL_TREE; member = DECL_CHAIN(member)) {
+            if (TREE_CODE(member) == FUNCTION_DECL && DECL_NAME(member) == slots_name) {
+                return true;
+            }
+            tree const facts =
+                TREE_CODE(member) == TYPE_DECL && DECL_NAME(member) == facts_name ? TREE_TYPE(member) : NULL_TREE;
+            if (facts != NULL_TREE && CLASS_TYPE_P(facts) && is_of_base_namespace(TYPE_MAIN_VARIANT(facts))
+                && TYPE_IDENTIFIER(TYPE_MAIN_VARIANT(facts)) == one_object_name) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // True for an owner of the base with the word WithHolder that holds one block and
+    // whose elements stay in it (the owner of a member of foundation/core/Storage.h).
+    // The owner takes no assignment, no door gives its block back before the end of its
+    // holder, and a move of the holder leaves the block at its address.  So no code of
+    // the holder ends a borrow of it.  The word alone does not prove that: a SlotMap
+    // frees single slots, a SmallList moves its elements when it grows, and code can
+    // replace an array in a Box.  Complexity: linear in the members of the state and of
+    // the elements.
+    static bool keeps_each_borrow(tree type) {
+        static tree const word_name = get_identifier("WithHolder");
+        tree const owner = type != NULL_TREE && CLASS_TYPE_P(type) ? TYPE_MAIN_VARIANT(type) : NULL_TREE;
+        if (owner == NULL_TREE || !COMPLETE_TYPE_P(owner) || TYPE_BINFO(owner) == NULL_TREE
+            || !is_of_base_namespace(owner)) {
+            return false;
+        }
+        bool has_word = false;
+        bool do_elements_stay = true;
+        visit_type_arguments(owner, [&](tree argument) {
+            tree const named = CLASS_TYPE_P(argument) ? TYPE_MAIN_VARIANT(argument) : NULL_TREE;
+            if (named != NULL_TREE && TYPE_IDENTIFIER(named) == word_name && is_of_base_namespace(named)) {
+                has_word = true;
+            } else {
+                do_elements_stay = do_elements_stay && stays_in_block(argument);
+            }
+        });
+        if (!has_word || !do_elements_stay) {
+            return false;
+        }
+        bool is_one_block = false;
+        tree base = NULL_TREE;
+        for (int index = 0; BINFO_BASE_ITERATE(TYPE_BINFO(owner), index, base); ++index) {
+            visit_type_arguments(TYPE_MAIN_VARIANT(BINFO_TYPE(base)), [&](tree argument) {
+                is_one_block = is_one_block || (states_its_storage(argument) && holds_one_block(argument));
+            });
+        }
+        return is_one_block;
+    }
+
     // The first object from MEMBER down to the object of LOAN that an assignment can
     // replace and whose assignment ends the loan, or kNoPlace.  Below MEMBER the walk
     // takes only a public member, because the holder can assign no other one, and it
     // stops at a const object.  An object with a trivial end, such as a FixedArray of
     // numbers, owns nothing that an assignment can give back, so its storage stays at
-    // its address.  Complexity: linear in the depth of the path, times the members of
-    // each class on it.
+    // its address.  A MEMBER that keeps each borrow until its holder ends has no such
+    // part (keeps_each_borrow).  Complexity: linear in the depth of the path, times the
+    // members of each class on it.
     int replaceable_part(const Loan& loan, int member) {
+        if (keeps_each_borrow(places_.type(member))) {
+            return kNoPlace;
+        }
         for (int depth = places_.depth(member); depth <= places_.depth(loan.place); ++depth) {
             int const part = places_.ancestor(loan.place, depth);
             tree const field = places_.kind(part) == StepKind::field ? places_.decl(part) : NULL_TREE;
@@ -4383,7 +4469,8 @@ private:
                                       + " then names freed storage with no error",
                                   "hold the two in a Paired of foundation/core/Paired.h.  Or keep no borrow in " + kept
                                       + ", and take it from " + owner + " at each use.  Or make " + owner
-                                      + " const, so that no line can assign it"};
+                                      + " const, so that no line can assign it.  A HeapArray or a Box of plain values "
+                                        "can have the word WithHolder in place of const"};
             }
             tree const type = places_.type(member);
             End by_assignment = make_end(EndKind::assignment, member);
@@ -9188,7 +9275,7 @@ private:
 // True when an object of TYPE is or holds by value, at some depth, a container of the
 // base with a door that displaces its elements (the displaced elements).  Complexity:
 // linear in the members of the classes, one time for each class.
-bool holds_displaceable_elements(tree type, int depth = 0) {
+bool holds_displaceable_elements(tree type, int depth) {
     static std::unordered_map<unsigned, bool> known;
     tree const object = element_class(type);
     if (object == NULL_TREE || !CLASS_TYPE_P(object) || !COMPLETE_TYPE_P(object) || depth >= kTypeDepth) {
@@ -10892,8 +10979,8 @@ void report_stale_borrow(const Finding& finding) {
                                   "old count or a different element"
                                 : "the borrowed object can end here, so the use reads dead storage");
     }
-    inform(finding.spelling, "take the borrow again after the change, or change the owner after the last use of the "
-                             "borrow");
+    inform(finding.spelling, "take the borrow again after the change, from the object that holds the owner then, such "
+                             "as a member or an Option, or change the owner after the last use of the borrow");
     inform(finding.spelling,
            "an object that keeps a borrow in a member counts as a holder of each borrow that it got.  So assign an "
            "empty value to the whole object, or use a new object, before it takes the next borrow and before the "

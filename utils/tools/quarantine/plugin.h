@@ -2358,6 +2358,9 @@ tree outside_run_core(tree type);
 bool states_its_storage(tree type);
 bool states_data_bytes(tree type);
 bool gives_place_for_writing(tree type);
+// True for a type or a declaration of the namespace foundation or fixy, or of a namespace
+// inside them (escape.cpp).
+bool is_of_base_namespace(tree entity);
 // True when a const object of the class TYPE can change through a mutable member of its own
 // (holds_mutable_member of escape.cpp).
 bool can_change_behind_const(tree type);

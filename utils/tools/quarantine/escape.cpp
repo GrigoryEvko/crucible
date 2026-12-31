@@ -357,6 +357,8 @@ bool carries_mark(tree type, tree name) {
     return carries_base_annotation(TYPE_ATTRIBUTES(type), name, escape_names.transfer);
 }
 
+}  // namespace
+
 // True for a type or a declaration of the namespace foundation or fixy, or of
 // a namespace inside them.  The rule base-namespace refuses a class of these
 // namespaces in a file outside the base.
@@ -365,6 +367,8 @@ bool is_of_base_namespace(tree entity) {
     return top != NULL_TREE && top != global_namespace
         && (DECL_NAME(top) == escape_names.foundation || DECL_NAME(top) == escape_names.fixy);
 }
+
+namespace {
 
 // True for a class of the namespace foundation or fixy with a base OwnerCore
 // of include/foundation/core/Owner.h, the template of the base: an owner of
