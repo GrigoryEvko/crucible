@@ -122,14 +122,21 @@
 //       watched_writes, the events of the watched dicts, stale_calls, the
 //       calls that a watched write or a changed reference sent to the eager
 //       path, and plans, the places that a plan holds.
-//   arm(handle, dicts) -> None, disarm(dicts) -> None | (dict, key)
-//       Watch the pinned dicts across one eager forward that can build a
-//       plan, and give the first write to one of them in that forward.  A
-//       replay runs no Python of the forward, so a forward that writes its
-//       own pinned state would replay with a stale state: the wrap refuses
-//       such a module for good.  The arm also watches the outputs of the ops
-//       of the Vigil of handle (Vigil::start_output_watch), so the prepare
-//       after it finds the value that the forward returned.
+//   arm(handle) -> None, disarm(handle) -> None
+//       Watch the outputs of the ops of the Vigil of handle across one eager
+//       forward (Vigil::start_output_watch), so the prepare after it finds the
+//       value that the forward returned.
+//   begin_log(log) -> None, listen(object) -> None, end_log(log) -> bool
+//       A log is a list that gets each event of a watched dict, type or function
+//       as the pair of the object and the key, or None for a change of the whole
+//       object.  Each pair stands there one time, and a log holds at most
+//       MOST_EVENTS of them.  A try of a plan opens a log and listens to each dict
+//       and each type before it reads it.  Its log ends after the plan itself
+//       watches them.  So a write of any code and of any thread between the first
+//       read and the plan has an event, and then the try gives no plan (StateLog of
+//       replay_pins.py).  A second log tells the writes of the forward itself: a
+//       replay runs no Python of it, so the wrap refuses such an input.
+//   MOST_EVENTS: int
 //
 // The watch: one dict watcher, one type watcher and one function watcher of
 // the process, each with one callback.  Each event of a watched dict (a
@@ -194,6 +201,13 @@
 //     hit, so the entry of the forward gets old there.  A full memo gives no plan.
 //     But a program that fills a memo and pushes an entry out between two calls can
 //     push out another one than with an eager forward.
+//
+//   - Two writes while a session makes a plan, which a finalizer, a signal handler or
+//     another thread can do.  A list, a set, a slot of an object or a closure cell has no
+//     event.  When it gets another content before the forward of the prepare and its old
+//     one after it, the plan has the numbers of the other content.  A name of a library
+//     that the walk of the pins did not know has a watch only from the end of that forward
+//     on.  Each other write in that time ends the try (begin_log).
 //
 //   No follow finds this, because the bits of the result are equal:
 //   - A side effect of the forward, such as print.  Only an eager call has it.
@@ -485,6 +499,16 @@ public:
         return handle_status;
     }
 
+    // True while the watch belongs to the Vigil of another handle.
+    [[nodiscard]] bool is_of_other(CrucibleHandle handle) const noexcept {
+        return watched_.is_some() && !is_of(handle);
+    }
+
+    // Ends the watch of the Vigil of handle, and leaves the one of another Vigil.
+    void end_of(CrucibleHandle handle) noexcept {
+        if (is_of(handle)) end();
+    }
+
     // Ends the watch, when there is one.  A Vigil that ended inside the
     // forward has no watch to end, so the status of its handle says nothing.
     void end() noexcept {
@@ -494,6 +518,11 @@ public:
     }
 
 private:
+    [[nodiscard]] bool is_of(CrucibleHandle handle) const noexcept {
+        return watched_.match([handle](CrucibleHandle watched) noexcept { return watched == handle; },
+                              [] noexcept { return false; });
+    }
+
     ::fixy::Option<CrucibleHandle> watched_{::fixy::none};
 };
 
@@ -706,6 +735,10 @@ namespace crucible::vessel::replay_module {
 // eagerly with the outcome BINDING.
 inline constexpr std::size_t kMaxArgs = 8;
 
+// The most events of a log (begin_log).  A log with so many can lack others, so its try gives
+// no plan.
+inline constexpr std::ptrdiff_t kMostEvents = 64;
+
 // The bytes of the text of an error of PyTorch that a RuntimeError carries.
 inline constexpr uint32_t kErrorTextBytes = 512;
 
@@ -759,14 +792,14 @@ struct ModuleState {
     // plan (parameters_of).
     std::array<uint32_t, crucible::vessel::replay::kPlanPlaces> parameter_arguments{};
     PyObject* handle_status_error = nullptr;
-    // The arm of an eager forward (arm and disarm): the watch of the outputs
-    // of its Vigil, the tuple of the dicts that it watches, a strong reference
-    // or null, and the first dict of the tuple that an event changed, with the
-    // key of the event, each a strong reference or null.
+    // The arm of an eager forward (arm and disarm): the watch of the outputs of its Vigil.
     OutputArm armed_outputs{};
-    PyObject* armed_dicts = nullptr;
-    PyObject* written_dict = nullptr;
-    PyObject* written_key = nullptr;
+    // The open logs (begin_log and end_log), and each dict and each type that a try
+    // listens to, as two lists of Python, or null before the first log.
+    PyObject* logs = nullptr;
+    PyObject* listened = nullptr;
+    // An event of an open log found no memory.
+    bool has_lost_event = false;
 };
 
 CRUCIBLE_PROCESS_WIDE inline constinit ModuleState state{};
@@ -976,11 +1009,6 @@ using ReferencePointer = PyObject* const*;
         && !has_item(part_of(pinned.tuple, PinnedPart::lists), has_other_items);
 }
 
-// True when the tuple holds object, by identity.  Linear in the tuple.
-[[nodiscard]] static bool holds_object(PyObject* tuple, PyObject* object) {
-    return has_item(tuple, [object](PyObject* item) { return item == object; });
-}
-
 // The error of the program across a call that can raise another one.  CPython
 // can call a watcher and the free of an object while an error is set.  The caller
 // takes this error out of the thread (PyErr_GetRaisedException) and gives it to
@@ -1062,16 +1090,45 @@ static void note_change(PyObject* object, PyObject* key) {
         }));
 }
 
+// The item at place of a list, a borrow of the reference that the list holds.  The caller
+// gives a place below the count.
+[[nodiscard]] static PyObject* row_of(PyObject* list, std::ptrdiff_t place) noexcept {
+    PyObject* const row = PyList_GetItem(list, place);
+    CRUCIBLE_FATAL_INVARIANT(row != nullptr);
+    return row;
+}
+
+// True while a log is open.
+[[nodiscard]] static bool has_log() noexcept { return state.logs != nullptr && count_of(state.logs) != 0; }
+
+// Adds the pair of an object and a key to a log that has room and that does not hold the
+// pair, by identity.  Linear in the log.
+static void add_event(PyObject* log, PyObject* object, PyObject* key) {
+    const auto is_other = [log, object, key](std::ptrdiff_t place) {
+        return item_of(row_of(log, place), 0) != object || item_of(row_of(log, place), 1) != key;
+    };
+    if (count_of(log) >= kMostEvents || !holds_each(count_of(log), is_other)) return;
+    PyObject* const event = PyTuple_Pack(2, object, key);
+    state.has_lost_event = state.has_lost_event || event == nullptr || PyList_Append(log, event) != 0;
+    Py_XDECREF(event);
+}
+
+// Adds an event of a watched dict, type or function to each open log.  The key is null for a
+// change of the whole object, and the log then holds None.  Linear in the logs.
+static void log_event(PyObject* object, PyObject* key) {
+    if (!has_log()) return;
+    const PendingError program{PyErr_GetRaisedException()};
+    static_cast<void>(holds_each(count_of(state.logs), [object, key](std::ptrdiff_t place) {
+        add_event(row_of(state.logs, place), object, key == nullptr ? Py_None : key);
+        return true;
+    }));
+}
+
 // The callback of the dict watcher: the plans that read what the event changed
-// are stale (note_change).  While an eager forward is armed, the first event of
-// an armed dict keeps the dict and the key.  An event with no key, such as a
-// clear, keeps None.
+// are stale (note_change), and each open log gets the event.
 static int on_dict_event(PyDict_WatchEvent /*event*/, PyObject* dict, PyObject* key, PyObject* /*value*/) {
     note_change(dict, key);
-    if (state.armed_dicts != nullptr && state.written_dict == nullptr && holds_object(state.armed_dicts, dict)) {
-        state.written_dict = Py_NewRef(dict);
-        state.written_key = Py_NewRef(key == nullptr ? Py_None : key);
-    }
+    log_event(dict, key);
     return 0;
 }
 
@@ -1089,6 +1146,7 @@ static int on_dict_event(PyDict_WatchEvent /*event*/, PyObject* dict, PyObject* 
 // with no tag.
 static int on_type_event(PyTypeObject* type) {
     note_change(&type->ob_base.ob_base, nullptr);
+    log_event(&type->ob_base.ob_base, nullptr);
     return 0;
 }
 
@@ -1101,13 +1159,33 @@ static int on_function_event(PyFunction_WatchEvent event, PyFunctionObject* func
         && event != PyFunction_EVENT_MODIFY_KWDEFAULTS)
         return 0;
     note_change(&function->ob_base, nullptr);
+    log_event(&function->ob_base, nullptr);
     return 0;
 }
 
-// Unwatches a dict that no plan and no armed forward watches.
-static void unwatch_dict(PyObject* dict) {
-    const bool is_armed = state.armed_dicts != nullptr && holds_object(state.armed_dicts, dict);
-    if (!is_armed && !is_watched(dict)) static_cast<void>(PyDict_Unwatch(state.watcher, dict));
+// Unwatches a dict or a type that no plan watches.  A try can listen to it too, so an open
+// log keeps the watch, and the end of the last log ends it (stop_listening).
+static void unwatch(PyObject* object) {
+    if (is_watched(object)) return;
+    if (has_log()) {
+        static_cast<void>(PyList_Append(state.listened, object));
+    } else if (is_dict(object)) {
+        static_cast<void>(PyDict_Unwatch(state.watcher, object));
+    } else {
+        static_cast<void>(PyType_Unwatch(state.type_watcher, object));
+    }
+}
+
+// Ends the watch of each object that a try listened to and that no plan watches, after the
+// end of the last log.  Linear in these objects.
+static void stop_listening() {
+    PyObject* const listened = std::exchange(state.listened, nullptr);
+    if (listened == nullptr) return;
+    static_cast<void>(holds_each(count_of(listened), [listened](std::ptrdiff_t place) {
+        unwatch(row_of(listened, place));
+        return true;
+    }));
+    Py_DECREF(listened);
 }
 
 // Ends the watch of the plan at a place: takes its watch rows away, unwatches
@@ -1120,11 +1198,9 @@ static void release_watch(replay::PlanPlace place) {
     PyObject* const pinned = std::exchange(slot, PinnedState{}).tuple;
     if (pinned == nullptr) return;
     std::erase_if(*watch_rows.get(), [place](WatchRow const& row) { return row.place == place; });
-    for_each_item(part_of(pinned, PinnedPart::dicts), unwatch_dict);
-    for_each_item(part_of(pinned, PinnedPart::globals), [](PyObject* pair) { unwatch_dict(item_of(pair, 0)); });
-    for_each_item(part_of(pinned, PinnedPart::types), [](PyObject* type) {
-        if (!is_watched(type)) static_cast<void>(PyType_Unwatch(state.type_watcher, type));
-    });
+    for_each_item(part_of(pinned, PinnedPart::dicts), unwatch);
+    for_each_item(part_of(pinned, PinnedPart::globals), [](PyObject* pair) { unwatch(item_of(pair, 0)); });
+    for_each_item(part_of(pinned, PinnedPart::types), unwatch);
     Py_DECREF(pinned);
     PyErr_Clear();
 }
@@ -1649,52 +1725,54 @@ static PyObject* counts(PyObject* /*module*/, PyObject* const* /*args*/, Py_ssiz
                          static_cast<unsigned long long>(plan_table.used_places()));
 }
 
-// Ends the arm of an eager forward: ends the watch of the outputs, and unwatches
-// each armed dict that no plan watches.  Gives the tuple (dict, key) of the first
-// write, a new reference, or null with no error for no write, or null with an
-// error of Python when the tuple finds no memory.
-static PyObject* end_arm() {
-    state.armed_outputs.end();
-    PyObject* const dicts = std::exchange(state.armed_dicts, nullptr);
-    if (dicts != nullptr) for_each_item(dicts, unwatch_dict);
-    PyErr_Clear();
-    Py_XDECREF(dicts);
-    if (state.written_dict == nullptr) return nullptr;
-    PyObject* const written = PyTuple_Pack(2, state.written_dict, state.written_key);
-    Py_DECREF(std::exchange(state.written_dict, nullptr));
-    Py_DECREF(std::exchange(state.written_key, nullptr));
-    return written;
-}
-
-// arm(handle, dicts) -> None: watches the outputs of the ops of the Vigil of
-// handle and each dict of the tuple dicts across one eager forward of a bound
-// module, and keeps the first write to one of the dicts.
-static PyObject* arm(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    if (nargs != 2) return raise_type_error("arm takes a handle and a tuple of dicts");
-    if (state.armed_dicts != nullptr) {
+// arm(handle) -> None: watches the outputs of the ops of the Vigil of handle across one
+// eager forward of a bound module.
+static PyObject* arm(PyObject* /*module*/, PyObject* argument) {
+    CRUCIBLE_LET_ELSE(handle, handle_of(argument), nullptr);
+    if (state.armed_outputs.is_of_other(handle)) {
         PyErr_SetString(PyExc_RuntimeError, "arm runs inside an armed forward: disarm the first forward before");
         return nullptr;
     }
-    CRUCIBLE_LET_ELSE(handle, handle_of(args[0]), nullptr);
-    if (!is_dict_tuple(args[1])) return nullptr;
     const uint32_t handle_status = state.armed_outputs.start(handle);
-    if (handle_status != CRUCIBLE_HANDLE_LIVE) return raise_status(handle_status);
-    state.armed_dicts = Py_NewRef(args[1]);
-    if (has_item(args[1], fails_to_watch)) {
-        const PendingError program{PyErr_GetRaisedException()};
-        Py_XDECREF(end_arm());
-        return nullptr;
-    }
+    return handle_status == CRUCIBLE_HANDLE_LIVE ? Py_NewRef(Py_None) : raise_status(handle_status);
+}
+
+// disarm(handle) -> None: ends the watch of arm for this handle.  It leaves the one of another
+// handle, so the end of a forward whose arm failed ends no other arm.
+static PyObject* disarm(PyObject* /*module*/, PyObject* argument) {
+    CRUCIBLE_LET_ELSE(handle, handle_of(argument), nullptr);
+    state.armed_outputs.end_of(handle);
     Py_RETURN_NONE;
 }
 
-// disarm(dicts) -> None | tuple: ends the arm of this tuple of dicts, and gives
-// (dict, key) of the first write to one of them during the forward, or None.
-// With another tuple it changes nothing, so the end of a forward whose arm failed
-// leaves the arm of another one.  With no argument it ends each arm.
-static PyObject* disarm(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    PyObject* const written = nargs != 0 && args[0] != state.armed_dicts ? nullptr : end_arm();
-    return written != nullptr || PyErr_Occurred() != nullptr ? written : Py_NewRef(Py_None);
+// begin_log(log) -> None: opens a log.
+static PyObject* begin_log(PyObject* /*module*/, PyObject* log) {
+    if (!PyList_CheckExact(log)) return raise_type_error("begin_log takes a list");
+    if (!has_log()) state.has_lost_event = false;
+    if (state.logs == nullptr) state.logs = PyList_New(0);
+    if (state.listened == nullptr) state.listened = PyList_New(0);
+    const bool is_open = state.logs != nullptr && state.listened != nullptr && PyList_Append(state.logs, log) == 0;
+    return is_open ? Py_NewRef(Py_None) : nullptr;
+}
+
+// listen(object) -> None: watches a dict or a type up to the end of the last log.
+static PyObject* listen(PyObject* /*module*/, PyObject* object) {
+    if (!has_log()) Py_RETURN_NONE;
+    const int failure =
+        is_dict(object) ? PyDict_Watch(state.watcher, object) : PyType_Watch(state.type_watcher, object);
+    return failure != 0 || PyList_Append(state.listened, object) != 0 ? nullptr : Py_NewRef(Py_None);
+}
+
+// end_log(log) -> bool: closes a log, and leaves each other one.  False when an event found
+// no memory.
+static PyObject* end_log(PyObject* /*module*/, PyObject* log) {
+    const std::ptrdiff_t count = state.logs == nullptr ? 0 : count_of(state.logs);
+    const auto place = find_place(count, [log](std::ptrdiff_t at) { return row_of(state.logs, at) == log; });
+    for (const std::ptrdiff_t at : place) {
+        if (PyList_SetSlice(state.logs, at, at + 1, nullptr) != 0) return nullptr;
+        if (!has_log()) stop_listening();
+    }
+    return PyBool_FromLong(state.has_lost_event ? 0 : 1);
 }
 
 // The free of a module object.  The free of the last live one drops each
@@ -1705,7 +1783,9 @@ static void free_module(void* /*module*/) {
     if (state.live_modules == 0) return;
     --state.live_modules;
     if (state.live_modules != 0) return;
-    Py_XDECREF(end_arm());
+    state.armed_outputs.end();
+    Py_CLEAR(state.logs);
+    stop_listening();
     plan_table.free_every_place(release_watch);
     *watch_rows.get() = {};
     crucible::vessel::replay::drop_all_replays();
@@ -1721,7 +1801,7 @@ static void free_module(void* /*module*/) {
 
 // The methods of the module.  _PyCFunction_CAST of CPython gives a fast-call
 // function the type of the slot of a method.
-CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 16> methods{{
+CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 19> methods{{
     {"prepare", _PyCFunction_CAST(prepare), METH_FASTCALL,
      "Build the plan of the active region, and watch the pinned dicts."},
     {"replay", _PyCFunction_CAST(replay), METH_FASTCALL,
@@ -1744,10 +1824,11 @@ CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 16> methods{{
      "The first op of that region which a replay refuses, in the form of the result of a prepare."},
     {"drop", _PyCFunction_CAST(drop), METH_FASTCALL, "End a plan and its watch now."},
     {"counts", _PyCFunction_CAST(counts), METH_FASTCALL, "The counts of the watched writes and of the stale calls."},
-    {"arm", _PyCFunction_CAST(arm), METH_FASTCALL,
-     "Watch the outputs of a Vigil and the pinned dicts across one eager forward."},
-    {"disarm", _PyCFunction_CAST(disarm), METH_FASTCALL,
-     "End the arm, and give the dict and the key of the first write in the forward, or None."},
+    {"arm", arm, METH_O, "Watch the outputs of a Vigil across one eager forward."},
+    {"disarm", disarm, METH_O, "End the watch of the outputs of a Vigil."},
+    {"begin_log", begin_log, METH_O, "Append each write of a watched object to a list, as the object and the key."},
+    {"listen", listen, METH_O, "Watch a dict or a type up to the end of the last log."},
+    {"end_log", end_log, METH_O, "Close a log, and tell whether it can hold each event."},
     {nullptr, nullptr, 0, nullptr},
 }};
 
@@ -1802,6 +1883,7 @@ PyMODINIT_FUNC PyInit__crucible_replay() {
     // the free of a refused module object takes back its own count only.
     ++state.live_modules;
     if (PyModule_AddObjectRef(module, "HandleStatusError", state.handle_status_error) != 0
+        || PyModule_AddIntConstant(module, "MOST_EVENTS", replay_module::kMostEvents) != 0
         || crucible::vessel::name_reader::add_entries(module) != 0) {
         Py_DECREF(module);
         return nullptr;

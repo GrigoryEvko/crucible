@@ -18,6 +18,8 @@ that answers a call with another constant gives a wrong result.
                 stops to search for their form
     objects     the calls of a decode with a cache pause, also when each first call of a round
                 has None in its place and replays
+    mixed       a tuple, a size and a member of an enum replay in turns with a list or a dict in
+                the same place, and None replays after a counter
     skipped     a running pause takes each call with its names and an object, and none with other
                 names, with None, with grad mode or on another thread
     paused      calls of a form that never replay, such as ones with another shape each
@@ -363,6 +365,12 @@ def judge_changed() -> list[str]:
     return problems
 
 
+def count_searches() -> Any:
+    """Count the searches for the form of a call (CallForms.find_call) in a with block."""
+    forms = call_form.CallForms
+    return mock.patch.object(forms, "find_call", autospec=True, side_effect=forms.find_call)
+
+
 def judge_misses() -> list[str]:
     """Pass another constant or no constant in each call, and count the replays that begin and the searches.
 
@@ -375,17 +383,14 @@ def judge_misses() -> list[str]:
         "large bytes": lambda: bytes(4096), "named tuple": lambda: CONFIG, "counter in a tuple": lambda: (next(steps), 1)}
     for name, give in values.items():
         model = Reading(lambda mode: 1.0)
-        with CrucibleNative() as ctx, torch.no_grad(), mock.patch.object(
-                call_form, "_key_of", wraps=call_form._key_of) as search:
+        with CrucibleNative() as ctx, torch.no_grad(), count_searches() as search:
             ctx.enable_region_replay(model)
             source = torch.rand(SIZE, SIZE)
             for _ in range(calls):
                 model(source, mode=give())
             begun, searches = len(ctx._live_forwards()) - 1, search.call_count
-        # One search asks for the key of the tensor, of the constant and of its two items at most.
-        most = 4 * most_asked(calls)
-        if begun or searches > most:
-            problems.append(f"{name}: {begun} replays begin, and {searches} keys are asked, which is more than {most}")
+        if begun or searches > most_asked(calls):
+            problems.append(f"{name}: {begun} replays begin after {searches} searches, of at most {most_asked(calls)}")
     return problems
 
 
@@ -416,8 +421,7 @@ def judge_objects() -> list[str]:
             {"cache": [step]} if step % 3 == 0 else {"cache": {step: step}} if step % 3 == 1 else {"other": [step]})}
     for name, give in programs.items():
         model = Decoding()
-        with CrucibleNative() as ctx, torch.no_grad(), mock.patch.object(
-                call_form, "_key_of", wraps=call_form._key_of) as search:
+        with CrucibleNative() as ctx, torch.no_grad(), count_searches() as search:
             ctx.enable_region_replay(model)
             source, wrong = torch.rand(SIZE, SIZE), 0
             for _ in range(rounds):
@@ -428,11 +432,51 @@ def judge_objects() -> list[str]:
                 with ctx.unrecorded():
                     wrong += sum(not torch.equal(result, results[0]) for result in results[1:])
             replays, searches = ctx.replay_outcomes[ReplayOutcome.DONE], search.call_count
-        # One search asks for the keys of the four arguments, and of the items of a dict and a list for none.
-        most = 4 * (most_asked(rounds * steps) + most_asked(rounds))
+        most = most_asked(rounds * steps) + most_asked(rounds)
         if wrong or replays < rounds // 2 or searches > most:
             problems.append(f"{name}: {wrong} results are wrong, {replays} of {rounds} calls with None replay, and "
-                            f"{searches} keys are asked, of at most {most}")
+                            f"{searches} calls search for a form, of at most {most}")
+    return problems
+
+
+def judge_mixed() -> list[str]:
+    """Call a model with a constant and with another kind of argument in turns, and count the replays of the constant.
+
+    A call that no form takes says nothing about the calls with a constant in
+    the same place, and neither does a row of calls with a counter.
+    """
+    problems, source = [], torch.rand(SIZE, SIZE)
+    # Each program: the calls of one round, each with its arguments and whether it can replay, and the rounds.
+    programs: dict[str, tuple[list[tuple[tuple[Any, ...], dict[str, Any], bool]], int]] = {
+        "a tuple and a list": ([((), {"scale": (2, 2)}, True), ((), {"scale": [2, 2]}, False)], 1000),
+        "a size and a list by position": ([((None, torch.Size([2])), {}, True), ((None, [2]), {}, False)], 1000),
+        "a member of an enum and a dict": ([((), {"scale": Mode.FAST}, True), ((), {"scale": {}}, False)], 1000),
+        "one list in ten": ([((), {"scale": (2, 2)}, True)] * 9 + [((), {"scale": [2, 2]}, False)], 200),
+        "None after a counter": ([((), {"scale": float(step)}, False) for step in range(3, 603)]
+                                 + [((), {"scale": None}, True)] * 400, 6),
+    }
+    for name, (calls, rounds) in programs.items():
+        model = Net()
+        with CrucibleNative() as ctx, torch.no_grad():
+            ctx.enable_region_replay(model)
+            with ctx.unrecorded():
+                wanted = model.lin(source)
+            wrong = 0
+            for _ in range(8):
+                # The plan needs the region that the background thread builds.
+                model(source, *calls[-1][0], **calls[-1][1]) if calls[-1][2] else model(source, *calls[0][0], **calls[0][1])
+                ctx.flush()
+            before = ctx.replay_outcomes[ReplayOutcome.DONE]
+            for args, kwargs, _ in calls * rounds:
+                result = model(source, *args, **kwargs)
+                if type(kwargs.get("scale")) is not float:
+                    with ctx.unrecorded():
+                        wrong += not torch.equal(result, wanted)
+            replays = ctx.replay_outcomes[ReplayOutcome.DONE] - before
+        # The follows take one call in 128, and a pause of a counter can pass over some calls with None after it.
+        most = rounds * sum(can_replay for *_, can_replay in calls)
+        if wrong or replays < (most // 2 if name == "None after a counter" else most * 9 // 10):
+            problems.append(f"{name}: {replays} of {most} calls replay, and {wrong} results are wrong")
     return problems
 
 
@@ -637,6 +681,11 @@ def judge_places() -> list[str]:
     back.  A form that finds no number runs eagerly, and it collects no garbage.
     """
     first, second, problems = Reading(float), Reading(lambda mode: 2.0), []
+
+    def count_whole() -> int:
+        """The collections of all objects.  The walk of a plan collects the young ones alone."""
+        return sum(call.args != (0,) for call in collect.call_args_list)
+
     with (mock.patch.object(crucible_native, "MOST_WRAPPED_MODELS", 4), CrucibleNative() as ctx, torch.no_grad(),
           mock.patch.object(crucible_native.gc, "collect", wraps=gc.collect) as collect):
         ctx.enable_region_replay(first)
@@ -655,8 +704,8 @@ def judge_places() -> list[str]:
             return list(replays.values())
 
         forms = count_replays(first, (2.0, 3.0, 4.0, 5.0))
-        if not all(forms[:3]) or forms[3] or collect.called:
-            problems.append(f"the forms replay {forms} times, and the count of the collections is {collect.call_count}")
+        if not all(forms[:3]) or forms[3] or count_whole():
+            problems.append(f"the forms replay {forms} times, and the count of the whole collections is {count_whole()}")
         ctx.enable_region_replay(second)
         plain, left = count_replays(second, (None,)), count_replays(first, (2.0, 3.0, 4.0))
         if not plain[0] or left[0] or not all(left[1:]):
@@ -881,6 +930,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "changed": judge_changed,
     "misses": judge_misses,
     "objects": judge_objects,
+    "mixed": judge_mixed,
     "skipped": judge_skipped,
     "paused": judge_paused,
     "tries": judge_tries,

@@ -931,14 +931,15 @@ def _name_of_namespace(holder: types.ModuleType | type) -> str:
 _NAMESPACES = (types.ModuleType, type)
 
 
-def _read_namespaces(attributes: AbstractSet[str], holders: Iterable[Any],
-                     libraries: dict[int, bool] | None = None) -> Iterator[tuple[Any, set[str]]]:
+def _read_namespaces(attributes: AbstractSet[str], holders: Iterable[Any], libraries: dict[int, bool] | None = None,
+                     hear: Callable[[Any], Any] | None = None) -> Iterator[tuple[Any, set[str]]]:
     """Each module and each class of a library among the holders, and each one that a name of attributes gives there,
     with the names of attributes that it holds.
 
     A class holds the names of the classes that it derives from too.  libraries
     keeps what is one, by the id, for more calls over the same holders, which live
-    that long.  Linear in the names for each module and each class.
+    that long.  hear gets each one before the read of its names (_Hearing).  Linear in
+    the names for each module and each class.
     """
     libraries = {} if libraries is None else libraries
     # Most values of a namespace are functions, which hold no names.
@@ -954,6 +955,8 @@ def _read_namespaces(attributes: AbstractSet[str], holders: Iterable[Any],
             is_library = libraries[id(holder)] = _is_library_namespace(holder)
         if not is_library:
             continue
+        if hear is not None:
+            hear(holder)
         held: set[str] = set()
         for owner in holder.__mro__ if _is_a(holder, type) else (holder,):
             namespace = vars(owner)
@@ -3082,8 +3085,8 @@ def _states_of(holder: Any, names: Iterable[str]) -> Iterator[tuple[str, Any]]:
             yield name, value
 
 
-def _states_read_by(readers: Mapping[types.CodeType, dict[str, Any]], classes: Iterable[Any],
-                    libraries: dict[int, bool]) -> Iterator[LibraryState]:
+def _states_read_by(readers: Mapping[types.CodeType, dict[str, Any]], classes: Iterable[Any], libraries: dict[int, bool],
+                    hear: Callable[[Any], Any] | None = None) -> Iterator[LibraryState]:
     """Each value with a state that some code of a library can read: in its own module, in the modules and the classes that
     it names, and in the classes, whose objects it can get.
 
@@ -3091,6 +3094,7 @@ def _states_read_by(readers: Mapping[types.CodeType, dict[str, Any]], classes: I
         readers: The code, each with its globals
         classes: The classes that the walk reached
         libraries: What is a module or a class of a library, by the id (_read_namespaces)
+        hear: Gets each module, each class and the globals of the code before the read of their names (_Hearing), or None
 
     sys.modules does not count, because an import has its own watch.  Linear in
     the names of the code for each module and each class.
@@ -3098,17 +3102,19 @@ def _states_read_by(readers: Mapping[types.CodeType, dict[str, Any]], classes: I
     readers_of: dict[str, types.CodeType] = {}
     for code, namespace in readers.items():
         found = _names_of(code)
+        if hear is not None:
+            hear(namespace)
         module = str(namespace.get("__name__"))
         kinds = _QUIET_MODULES.get(module.partition(".")[0], (object,))
         readers_of |= dict.fromkeys(found.attributes, code) if kinds == (object,) else {}
         values = {name: namespace[name] for name in sorted(found.globals & namespace.keys())}
         modules = [other for name in found.imports for other in _imported_modules(name, namespace)]
         states = [(f"{module}.{name}", value) for name, value in values.items() if _is_library_state(value)]
-        for holder, held in _read_namespaces(found.attributes, [*values.values(), *modules], libraries):
+        for holder, held in _read_namespaces(found.attributes, [*values.values(), *modules], libraries, hear):
             states.extend((f"{_name_of_namespace(holder)}.{name}", value) for name, value in _states_of(holder, held))
         yield from (LibraryState(value, code, place) for place, value in states
                     if _is_a(value, kinds) and value is not sys.modules)
-    for holder, held in _read_namespaces(readers_of.keys(), classes, libraries):
+    for holder, held in _read_namespaces(readers_of.keys(), classes, libraries, hear):
         yield from (LibraryState(value, readers_of[name], f"{_name_of_namespace(holder)}.{name}")
                     for name, value in _states_of(holder, held))
 
@@ -3118,6 +3124,87 @@ def _items_of_set(rows: set[Any]) -> tuple[Any, ...] | None:
     A question for an item must run no code of Python.  Linear in the items."""
     items = tuple(rows)
     return items if all((is_constant(item) or _is_a(item, type)) and _hashes_in_c(item) for item in items) else None
+
+
+class StateLog:
+    """The writes of the watched state while a session tries to make a plan, in three parts that follow each other.
+
+    The walk reads the state, then the forward runs, and only the prepare gives the plan a watch of its own.  A finalizer,
+    a signal handler or another thread can write the state in between.  The pins would then hold an object that the program
+    no longer uses, and no later change of the new one would end the plan.  So the walk listens to each dict and to each
+    class before it reads it (listen), and the log hears each write from then on, up to the watch of the plan.
+
+    The parts are lists that the replay module fills (begin_log).  One part begins before the last one ends, so a write
+    between two parts stands in both.
+
+    Attributes:
+        before: The events up to the start of the forward
+        during: The events of the forward
+        after: The events from its end on
+        listen: Watches a dict or a class up to the end of the log
+    """
+
+    __slots__ = ("before", "during", "after", "listen", "_module")
+
+    def __init__(self, module: Any) -> None:
+        """Make a log with no event, which hears nothing yet.  module is the replay module."""
+        self.before: list[tuple[Any, Any]] = []
+        self.during: list[tuple[Any, Any]] = []
+        self.after: list[tuple[Any, Any]] = []
+        self.listen: Callable[[Any], None] = module.listen
+        self._module = module
+
+    def begin(self) -> None:
+        """Hear each write of the objects that listen gets."""
+        self._module.begin_log(self.before)
+
+    def begin_forward(self) -> None:
+        """Take the events from now on as the ones of the forward."""
+        self._module.begin_log(self.during)
+        self._module.end_log(self.before)
+
+    def end_forward(self) -> None:
+        """Take the events from now on as the ones after the forward."""
+        self._module.begin_log(self.after)
+        self._module.end_log(self.during)
+
+    def end(self) -> bool:
+        """Hear nothing more, and tell whether the log holds each event.  A second call changes nothing."""
+        is_whole = [self._module.end_log(part) for part in (self.before, self.during, self.after)]
+        return all(is_whole) and max(map(len, (self.before, self.during, self.after))) < self._module.MOST_EVENTS
+
+
+class _Hearing:
+    """The door of a walk to each dict and each class: the log of the try hears it before the walk reads it (StateLog)."""
+
+    __slots__ = ("_listen", "_heard")
+
+    def __init__(self, listen: Callable[[Any], None] | None) -> None:
+        """Start with no object.  With None for listen, no log hears the objects."""
+        self._listen = listen
+        # The table holds each object, so no other one gets its id.
+        self._heard: dict[int, Any] = {}
+
+    def hear(self, holder: Any) -> Any:
+        """Give a dict or a class back after the log hears it."""
+        if id(holder) not in self._heard:
+            self._heard[id(holder)] = holder
+            if self._listen is not None:
+                self._listen(holder)
+        return holder
+
+    def hear_class(self, cls: type) -> type:
+        """Give a class back after the log hears it and the classes that it derives from.  CPython tells a change of a
+        base for each class that derives from it, and no program can change a class of C."""
+        return self.hear(cls) if cls.__flags__ & _HEAP_CLASS else cls
+
+    def hear_namespace(self, holder: Any) -> Any:
+        """Give a module, a class or a globals dict back after the log hears its names."""
+        if _is_a(holder, type):
+            self.hear_class(holder)
+        else:
+            self.hear(_dict_of_module(holder) if _is_a(holder, types.ModuleType) else holder)
+        return holder
 
 
 class _LargeWalkError(Exception):
@@ -3149,11 +3236,14 @@ class _PinWalk:
 
     def __init__(self, modules: list[nn.Module], places: dict[int, str], learned: frozenset[str],
                  reads_namespaces: bool, ran: frozenset[types.CodeType] | None,
-                 state_readers: Mapping[types.CodeType, dict[str, Any]], constants: tuple[Any, ...]) -> None:
+                 state_readers: Mapping[types.CodeType, dict[str, Any]], constants: tuple[Any, ...],
+                 hearing: _Hearing) -> None:
         """Walk the classes of the modules and the state of each module, whose places have a name for a person.  With no
         ran, each code object counts, and a walk past its bounds raises _LargeWalkError.  state_readers holds the code of
         a library that reads a state in the forwards (_follow_library_state).  constants are the arguments that each call
-        of the plan has, and a member of an enum among them can hold a state."""
+        of the plan has, and a member of an enum among them can hold a state.  hearing takes each dict and each class
+        before the walk reads it, and it took the dicts of the modules."""
+        self._hear, self._hear_class, self._hear_namespace = hearing.hear, hearing.hear_class, hearing.hear_namespace
         self._ran = ran
         self._count = 0
         self.dicts: dict[int, dict] = {}
@@ -3232,7 +3322,7 @@ class _PinWalk:
         for module in modules:
             place = places[id(module)]
             self._add_class(type(module), _LAYER_READ)
-            if slots := self._classes.facts_for(type(module)).slots:
+            if slots := self._facts_for(type(module)).slots:
                 self._hold_slots(module, slots, _LAYER_READ, place)
             self.objects[id(module)] = ObjectPin(place, module, type(module), module.__dict__)
             self.holders.append(_Holder(module.__dict__, place, _MODULE_FIELDS, set(), None, True))
@@ -3247,12 +3337,23 @@ class _PinWalk:
             while self._pending:
                 self._walk_function(self._pending.pop())
 
+    def _facts_for(self, cls: type) -> _ClassFacts:
+        """The facts of a class (_ClassTable), after the log hears it."""
+        return self._classes.facts_for(self._hear_class(cls))
+
+    def _dict_for(self, value: Any) -> dict[str, Any] | None:
+        """The __dict__ of an object (_ClassTable), after the log hears it, or None."""
+        self._hear_class(type(value))
+        namespace = self._classes.dict_for(value)
+        return None if namespace is None else self._hear(namespace)
+
     def _add_class(self, cls: type, reader: Read | types.CodeType) -> None:
         """Watch a class and each class that it derives from, and follow their special methods for the read that reaches
         the class.  A function of Python that is one tells its reads itself."""
         if (id(cls), reader) in self._reached:
             return
         self._reached.add((id(cls), reader))
+        self._hear_class(cls)
         for base in cls.__mro__:
             if base.__flags__ & _HEAP_CLASS and id(base) not in self.types:
                 self._watch_class(base)
@@ -3362,17 +3463,17 @@ class _PinWalk:
             return False
         self._looked_for_state = wanted
         holders = [*self.libraries.values(), *self.types.values()]
-        for holder, names in _read_namespaces(self.names, holders, self._are_libraries):
+        for holder, names in _read_namespaces(self.names, holders, self._are_libraries, self._hear_namespace):
             known = self._looked_in_library.setdefault(id(holder), set())
             for name in sorted(names - known):
                 value = _value_in(holder, name)
                 if _is_library_state(value):
                     self._follow(value, Read(ReadKind.ATTRIBUTE, name), f"{_name_of_namespace(holder)}.{name}")
-                elif not _is_a(value, _NAMESPACES) and (namespace := self._classes.dict_for(value)):
+                elif not _is_a(value, _NAMESPACES) and (namespace := self._dict_for(value)):
                     self._hold(value, namespace, f"{_name_of_namespace(holder)}.{name}", is_lazy=True)
             known |= names
         if self._state_readers:
-            for value, code, place in _states_read_by(self._state_readers, holders, self._are_libraries):
+            for value, code, place in _states_read_by(self._state_readers, holders, self._are_libraries, self._hear_namespace):
                 self._follow(value, code, place)
         return True
 
@@ -3399,7 +3500,7 @@ class _PinWalk:
     def _hold_lazily(self, value: Any, place: str) -> None:
         """Hold the __dict__ of a tensor or of a function, and pin it only when the walked code reads a name of it.
         Most of them have no attribute of a program."""
-        if namespace := self._classes.dict_for(value):
+        if namespace := self._dict_for(value):
             self._hold(value, namespace, place, is_lazy=True)
 
     def _pin_object(self, value: Any, namespace: dict[str, Any], place: str) -> None:
@@ -3408,8 +3509,8 @@ class _PinWalk:
         self.objects.setdefault(id(value), ObjectPin(place, value, type(value), namespace))
 
     def _watch(self, owner: dict[str, Any], place: str) -> None:
-        """Watch each write of a dict."""
-        self.dicts.setdefault(id(owner), owner)
+        """Watch each write of a dict.  The caller reads it after this."""
+        self.dicts.setdefault(id(owner), self._hear(owner))
         self.places.setdefault(id(owner), place)
 
     def _hold_order(self, table: collections.OrderedDict[Any, Any], reader: Read | types.CodeType, place: str) -> None:
@@ -3431,7 +3532,7 @@ class _PinWalk:
             held = HeldSlots(value, tuple((slot, _content_of(slot, value)) for slot in slots), place, set())
             self.slots[id(value)] = held
             self.holders.append(_Holder(held.contents(), place, frozenset(), set(), None))
-            self.objects.setdefault(id(value), ObjectPin(place, value, type(value), self._classes.dict_for(value)))
+            self.objects.setdefault(id(value), ObjectPin(place, value, type(value), self._dict_for(value)))
         held = self.slots[id(value)]
         held.readers.add(reader)
         self._follow_reads_in_library(type(value), held.contents(), reader, place)
@@ -3455,17 +3556,17 @@ class _PinWalk:
         self._count += 1
         self._look_at_size()
         cls = type(value)
-        facts = self._classes.facts_for(cls)
+        facts = self._facts_for(cls)
         if facts.slots:
             self._hold_slots(value, facts.slots, reader, place)
         is_code = facts.is_code or value is sys.modules
-        if is_code and _is_a(value, _WRAPPERS) and (namespace := self._classes.dict_for(value)) is not None:
+        if is_code and _is_a(value, _WRAPPERS) and (namespace := self._dict_for(value)) is not None:
             self._pin_object(value, namespace, place)
             self._hold(value, namespace, place)
         if is_code and self._follow_code(value, reader, place):
             return
         self._add_class(cls, reader)
-        namespace = self._classes.dict_for(value)
+        namespace = self._dict_for(value)
         if namespace is None and facts.has_dict:
             self.unwatched.append(UnwatchedState(reader, f"{place}, a value of the type {cls.__qualname__} with an own __dict__"))
         if namespace is not None:
@@ -3524,9 +3625,9 @@ class _PinWalk:
         elif value is sys.modules:
             self.unwatched.append(UnwatchedState(reader, f"{place}, which is sys.modules"))
         elif _is_library_namespace(value):
-            self.libraries[id(value)] = value
+            self.libraries[id(value)] = self._hear_namespace(value)
         elif _is_a(value, types.ModuleType):
-            namespace = _dict_of_module(value)
+            namespace = self._hear(_dict_of_module(value))
             self._hold(value, namespace, place)
             # A module can get a class with properties of its own.
             self.objects.setdefault(id(value), ObjectPin(place, value, type(value), namespace))
@@ -3594,15 +3695,16 @@ class _PinWalk:
         if namespace is None:
             self.unwatched.append(UnwatchedState(reader, f"{place}, a logger with an own __dict__"))
             return
-        self.loggers.setdefault(id(logger), (place, namespace))
+        self.loggers.setdefault(id(logger), (place, self._hear(namespace)))
         self._hold(logger, namespace, place, is_lazy=True, skipped=_LOGGER_FIELDS)
         holder: Any = logger
         while holder is not None and (fields := _dict_of(holder)) is not None:
+            self._hear(fields)
             self.globals.setdefault(id(fields), (fields, set()))[1].update(_names_in_library(type(holder)) & fields.keys())
             holder = fields.get("parent")
         manager = _find_in_class(type(logger), "manager")
         if _is_a(manager, logging.Manager):
-            self.globals.setdefault(id(vars(manager)), (vars(manager), set()))[1].add("_disable")
+            self.globals.setdefault(id(vars(manager)), (self._hear(vars(manager)), set()))[1].add("_disable")
 
     def _follow_bound(self, function: Any, reader: Read | types.CodeType, place: str) -> None:
         """Follow the object that a stored function of C is bound to, such as the dict of vars(config).get, and keep the
@@ -3642,7 +3744,7 @@ class _PinWalk:
             self._look_at_size()
             codes = self._codes_of(function)
             self.codes.update(codes)
-            owner = function.__globals__
+            owner = self._hear(function.__globals__)
             if codes:
                 self.globals.setdefault(id(owner), (owner, set()))[1].update(*(_names_of(code).globals for code in codes))
             is_library = is_library_code(function.__code__)
@@ -3658,11 +3760,11 @@ class _PinWalk:
                 if _NAMESPACE_READ in reads and Read(ReadKind.GLOBAL, "globals") in reads:
                     self._follow_whole_globals(owner)
                 self._follow_imports([read for read in reads if read.kind is ReadKind.IMPORT], owner)
-                for value in (*(function.__defaults__ or ()), *(function.__kwdefaults__ or {}).values()):
-                    self._follow(value, function.__code__, f"a default of {function.__qualname__}")
                 if function.__kwdefaults__:
                     # The function watcher sees another dict, and no change in this one.
                     self._watch(function.__kwdefaults__, f"the keyword defaults of {function.__qualname__}")
+                for value in (*(function.__defaults__ or ()), *(function.__kwdefaults__ or {}).values()):
+                    self._follow(value, function.__code__, f"a default of {function.__qualname__}")
             if not _is_vessel_file(function.__code__.co_filename):
                 # A program can keep a value on a function of a library too.  The module of a function does not tell whose
                 # it is: a wrapper of torch.no_grad has the module of what it wraps, and a partial has the one of functools.
@@ -3672,14 +3774,14 @@ class _PinWalk:
 
     def _follow_whole_globals(self, owner: dict[str, Any]) -> None:
         """Watch each write of the globals of a function that reads globals() by a computed key, and follow each one."""
-        names = [name for name in owner if not name.startswith("__")]
         self._watch(owner, f"the globals of {owner.get('__name__')}")
-        for name in names:
+        for name in [name for name in owner if not name.startswith("__")]:
             self._follow(owner[name], _NAMESPACE_READ, f"the global {name}")
 
     def _follow_imports(self, reads: list[Read], namespace: dict[str, Any]) -> None:
         """Follow each module that the code of a function imports."""
         for read in reads:
+            self._hear(sys.modules)
             modules = _imported_modules(read.name, namespace)
             if not modules:
                 self.unwatched.append(UnwatchedState(
@@ -3774,17 +3876,21 @@ class ReplayPins:
                  "spaces", "module_spaces", "attribute_dicts", "asked_attributes", "held_tensors", "unbound", "asked_tensors",
                  "readers", "getters", "held_slots", "slots", "state_readers",
                  "held_memos", "memos", "held_lists", "tree_tables", "lists", "has_space", "token", "probes", "read_names", "names_of",
-                 "has_library_read", "ran",
+                 "has_library_read", "ran", "listen",
                  "libraries", "plan", "form", "build", "loose")
 
     def __init__(self, model: nn.Module, session_hooks: frozenset[int], learned: frozenset[str] = frozenset(),
                  reads_namespaces: bool = False, ran: frozenset[types.CodeType] | None = None,
                  state_readers: Mapping[types.CodeType, dict[str, Any]] = types.MappingProxyType({}),
-                 constants: tuple[Any, ...] = ()) -> None:
+                 constants: tuple[Any, ...] = (), listen: Callable[[Any], None] | None = None) -> None:
         """Pin the state of model, with the ids of the scope hooks that the session owns, the names that the recorders
         of its earlier forwards learned (NameRecorder), whether code of a library read a whole namespace there, the
         code that they ran, or None for a walk of all code (_PinWalk), the code of a library that read a state there,
-        each with its globals (unknown_state_readers), and the constants of the form of the call (CallForm)."""
+        each with its globals (unknown_state_readers), and the constants of the form of the call (CallForm).  listen
+        gets each dict and each class before the read of it (StateLog), or it is None for pins that no plan uses."""
+        # The door of StateLog, for what the pins read after the walk (_hold_items).
+        self.listen = listen
+        hearing = _Hearing(listen)
         self.has_library_read = reads_namespaces
         self.state_readers = state_readers
         # The plan of the replay module that a prepare built with these pins, or
@@ -3810,6 +3916,11 @@ class ReplayPins:
         self.bound: list[torch.Tensor] = []
         seen: set[int] = set()
         for module in model.modules():
+            # The walk of the tree reads the children of a module after this step.
+            hearing.hear(module.__dict__)
+            for owner in (module._parameters, module._buffers, module._modules, module._forward_hooks,
+                          module._forward_pre_hooks):
+                hearing.hear(owner)
             self.modules.append(module)
             for owner in (module._parameters, module._buffers, module._modules):
                 self.sizes.append((owner, len(owner)))
@@ -3846,14 +3957,14 @@ class ReplayPins:
         for field in ("_global_forward_hooks", "_global_forward_pre_hooks", "_global_forward_hooks_always_called",
                       "_global_backward_hooks", "_global_backward_pre_hooks"):
             hooks = getattr(globals_, field)
-            watched.setdefault(id(hooks), hooks)
+            watched.setdefault(id(hooks), hearing.hear(hooks))
             self.names.setdefault(id(hooks), f"torch.nn.modules.module.{field}")
         try:
-            walk = _PinWalk(self.modules, places, learned, reads_namespaces, ran, state_readers, constants)
+            walk = _PinWalk(self.modules, places, learned, reads_namespaces, ran, state_readers, constants, hearing)
         except _LargeWalkError:
             # The first forward of such a model tells its code to the next walk.
             ran = frozenset()
-            walk = _PinWalk(self.modules, places, learned, reads_namespaces, ran, state_readers, constants)
+            walk = _PinWalk(self.modules, places, learned, reads_namespaces, ran, state_readers, constants, hearing)
         # The code that the walk took, or None when it took all code.
         self.ran = ran
         self._take(walk, watched)
@@ -3971,7 +4082,7 @@ class ReplayPins:
         cells = tuple(item for _, cell, content in self.cells for item in (0, cell, content))
         objects = tuple(item for pin in self.objects for item in (pin.holder, pin.cls, pin.namespace))
         # A model with many weights has many such dicts, and each of them has the same names.
-        asked = self.known | self.asked_attributes
+        asked = self._names_of_attributes()
         attributes = tuple((owner, asked) for owner in self.attribute_dicts)
         return (self.dicts + self.memos, self.globals + attributes, self.types, self.functions,
                 cells + self.names_of + self.slots, objects, self.probes, self.lists)
@@ -4139,6 +4250,36 @@ class ReplayPins:
         in_builtins.difference_update(_ATTRIBUTE_READERS)
         self.globals = tuple((owner, frozenset(names)) for owner, names in watched.values() if names)
         self.types = tuple(classes.values())
+        # The walk did not know the modules and the classes of a library that the forward reached.
+        for holder in (*(owner for owner, _ in self.globals), *self.types):
+            self._hear_late(holder)
+
+    def _hear_late(self, holder: dict[Any, Any] | type) -> None:
+        """Let the log of the try hear a dict or a class after the walk (StateLog.listen)."""
+        if self.listen is not None:
+            self.listen(holder)
+
+    def _names_of_attributes(self) -> frozenset[str]:
+        """The names that count in the __dict__ of a tensor, of a function and of a logger."""
+        return self.known | self.asked_attributes
+
+    def find_write(self, events: list[tuple[Any, Any]]) -> tuple[dict[Any, Any], Any] | None:
+        """The first event of the forward (StateLog.during) that wrote a dict of the pins, as the dict and the key, or
+        None.  Linear in the dicts."""
+        held = {*map(id, self.dicts), *map(id, self.attribute_dicts)} if events else ()
+        return next(((owner, key) for owner, key in events if id(owner) in held), None)
+
+    def is_written(self, events: list[tuple[Any, Any]]) -> bool:
+        """True when an event outside of the forward (StateLog.before, StateLog.after) changed what the pins read or what
+        the plan watches.  A name of a globals dict that no code of the forward reads does not count.  Linear in the pins.
+        """
+        if not events:
+            return False
+        whole = {*map(id, self.dicts), *map(id, self.memos), *map(id, self.types), *map(id, self.functions)}
+        names = {id(owner): found for owner, found in self.globals}
+        names |= dict.fromkeys(map(id, self.attribute_dicts), self._names_of_attributes())
+        return any(id(holder) in whole or (id(holder) in names and (type(key) is not str or key in names[id(holder)]))
+                   for holder, key in events)
 
     def _aliases(self) -> dict[int, torch.Tensor]:
         """Each held tensor that is no parameter and no buffer and that has the bytes of one, by its id.
@@ -4383,6 +4524,9 @@ class ReplayPins:
         if full is not None:
             return Refusal(f"the forward reads {full}, a memo that is full, and a replay does not keep its entry there, "
                            f"so give the memo a larger maxsize")
+        for parts in filter(None, (_results_of(memo.value) for memo in called)):
+            # The forward itself fills a memo, so the log hears its dict only from here on, and the read comes after it.
+            self._hear_late(parts[0])
         found = [(memo.place, _results_of(memo.value)) for memo in called]
         for place, parts in found:
             if parts is None or any(_lists_in(result) != () for result in parts[1]):

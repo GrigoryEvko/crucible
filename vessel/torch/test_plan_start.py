@@ -13,6 +13,12 @@
                 after each way out, also after an error of the walk and after an error that a
                 signal handler raises inside of it, and it stays off when it was off before.
                 A walk that leaves many objects causes a collection of the young ones alone
+    gap         a write at any point of the call that makes a plan, by an attribute, a dict, a
+                class, a global, a default, a cell or a slot, leaves no plan with the former
+                object: a later change of the new one shows in the next call
+    finalizer   the same for a garbage cycle whose finalizer writes the state
+    log         a log of the replay module holds each write of what a try listens to, and no
+                other one, and its end leaves the watch of a plan
     memory      the walk frees what it drops with no collection, so it holds little more at
                 its peak than what the pins keep
     compare     same_bytes gives the answer of same_bits, which compares with the ops of
@@ -265,14 +271,48 @@ def judge_collector() -> list[str]:
         if inside.pop() or is_on != was_on or raised is not wanted:
             problems.append(f"{step.__name__} with a collector that was on: {was_on}: it is on after it: {is_on}, and the "
                             f"error is {raised}")
-    return problems + judge_young() + judge_walk()
+    return problems + judge_switch() + judge_young() + judge_walk()
+
+
+class Switch:
+    """An object in a cycle whose finalizer turns the collector off."""
+
+    def __init__(self) -> None:
+        """Make the cycle."""
+        self.me = self
+
+    def __del__(self) -> None:
+        """Turn the collector off."""
+        gc.disable()
+
+
+def judge_switch() -> list[str]:
+    """Let a finalizer turn the collector off in the collection before a step and in the one after it."""
+    problems = []
+
+    def leave_garbage() -> list[list[Any]]:
+        """Leave a cycle and enough objects for a collection."""
+        Switch()
+        return [[] for _ in range(gc.get_threshold()[0] + 1)]
+
+    for name, step in (("before", lambda: None), ("after", leave_garbage)):
+        gc.collect()
+        gc.enable()
+        if name == "before":
+            Switch()
+        kept = run_uncollected(step)
+        if gc.isenabled():
+            problems.append(f"a finalizer turns the collector off {name} the step, and it is on after it: {kept is None}")
+        gc.enable()
+    return problems
 
 
 def judge_young() -> list[str]:
-    """Let a step leave more objects than a collection waits for, and list the collections after it.
+    """Let a step leave more objects than a collection waits for, and list the collections of it.
 
-    The counts before the step stand at their limits, so the next collection of
-    Python alone would be a full one.
+    One collection of the young objects comes before the step.  The counts then
+    stand at their limits, so the next collection of Python alone would be a
+    full one.
     """
     problems, seen, before = [], [], gc.get_threshold()
 
@@ -281,7 +321,7 @@ def judge_young() -> list[str]:
         if phase == "start":
             seen.append(info["generation"])
 
-    for was_on, count, wanted in ((True, 500, [0]), (True, 1, []), (False, 500, [])):
+    for was_on, count, wanted in ((True, 500, [0, 0]), (True, 1, [0]), (False, 500, [])):
         gc.collect()
         gc.callbacks.append(note)
         try:
@@ -328,6 +368,290 @@ def judge_walk() -> list[str]:
         if not seen or any(seen) or is_on != was_on:
             problems.append(f"a walk that fails: {is_failing}, with a collector that was on: {was_on}: the walks see "
                             f"{seen}, and it is on after them: {is_on}")
+    return problems
+
+
+class Config:
+    """A number of a program behind a name."""
+
+    def __init__(self, scale: float) -> None:
+        """Keep the number."""
+        self.scale = scale
+
+
+class SlotHolder:
+    """An object with a configuration in a slot."""
+
+    __slots__ = ("config",)
+
+
+shared_config = Config(2.0)
+
+
+def read_global(_model: "Held") -> float:
+    """The number behind a global."""
+    return shared_config.scale
+
+
+def make_default_reader() -> Callable[["Held"], float]:
+    """A function that reads the number behind a keyword default."""
+
+    def read(_model: "Held", *, config: Config = Config(2.0)) -> float:  # noqa: B008 - the case writes this default
+        """The number."""
+        return config.scale
+
+    return read
+
+
+def make_cell_reader() -> tuple[Callable[["Held"], float], Callable[[], Config], Callable[[Config], None]]:
+    """A function that reads the number behind a closure cell, with the read and the write of the cell."""
+    config = Config(2.0)
+
+    def read(_model: "Held") -> float:
+        """The number."""
+        return config.scale
+
+    def get() -> Config:
+        """The configuration."""
+        return config
+
+    def put(new: Config) -> None:
+        """Give the cell another configuration."""
+        nonlocal config
+        config = new
+
+    return read, get, put
+
+
+class Held(nn.Module):
+    """A layer that multiplies by a number behind a name."""
+
+    shared = Config(2.0)
+
+    def __init__(self, read: Callable[["Held"], float], extra: int) -> None:
+        """Make the layer, the names, and some more layers for a longer walk."""
+        super().__init__()
+        self.lin = nn.Linear(WIDTH, WIDTH)
+        self.config, self.table, self.holder = Config(2.0), {"one": Config(2.0)}, SlotHolder()
+        self.holder.config = Config(2.0)
+        self.read = read
+        self.extra = nn.ModuleList(nn.Linear(2, 2) for _ in range(extra))
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """The layer, times the number."""
+        return torch.relu(self.lin(source)) * self.read(self)
+
+
+def make_held(kind: str, extra: int = 0) -> tuple[Held, Callable[[], Config], Callable[[Config], None]]:
+    """A model that reads its number behind one kind of name, with the read and the write of the object there.  No code of
+    the model holds the write, because the pins would then watch more than the name."""
+    default, (cell, get_cell, put_cell) = make_default_reader(), make_cell_reader()
+    reads: dict[str, Callable[[Held], float]] = {
+        "attribute": lambda model: model.config.scale, "dict": lambda model: model.table["one"].scale,
+        "class attribute": lambda _model: Held.shared.scale, "global": read_global, "keyword default": default, "cell": cell,
+        "slot": lambda model: model.holder.config.scale}
+    model = Held(reads[kind], extra).eval()
+    ways: dict[str, tuple[Callable[[], Config], Callable[[Config], None]]] = {
+        "attribute": (lambda: model.config, lambda new: setattr(model, "config", new)),
+        "dict": (lambda: model.table["one"], lambda new: model.table.__setitem__("one", new)),
+        "class attribute": (lambda: Held.shared, lambda new: setattr(Held, "shared", new)),
+        "global": (lambda: shared_config, lambda new: globals().__setitem__("shared_config", new)),
+        "keyword default": (lambda: default.__kwdefaults__["config"],
+                            lambda new: default.__kwdefaults__.__setitem__("config", new)),
+        "cell": (get_cell, put_cell),
+        "slot": (lambda: model.holder.config, lambda new: setattr(model.holder, "config", new))}
+    return model, *ways[kind]
+
+
+HELD_KINDS = ("attribute", "dict", "class attribute", "global", "keyword default", "cell", "slot")
+# The points of a try where the case writes.
+POINTS = 40
+
+
+def try_with_write(kind: str, point: int | None) -> tuple[int, int, bool, bool]:
+    """Make a plan, and give the name an equal new object at one function start of the call that makes it.  Then change
+    the number of the new object.
+
+    Args:
+        kind: The name (Held)
+        point: The number of the function start, or None for no write
+
+    Returns:
+        The function starts of the call, the replays after it, whether the plan came from this call, and whether the call
+        after the change gives the new number
+    """
+    (model, get, put), source = make_held(kind), torch.randn(4, WIDTH)
+    put(Config(2.0))
+    monitoring, starts = sys.monitoring, [0]
+    tool, events = monitoring.OPTIMIZER_ID, monitoring.events
+
+    def note_start(_code: Any, _offset: int) -> None:
+        """Count a start, and write at the wanted one."""
+        starts[0] += 1
+        if starts[0] == point:
+            put(Config(2.0))
+
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        # Two calls give the region, and the next one is the try.
+        call_model(ctx, model, source, 2)
+        tries = ctx.prepare_outcomes[ReplayOutcome.DONE]
+        monitoring.use_tool_id(tool, "writes in a try")
+        try:
+            monitoring.register_callback(tool, events.PY_START, note_start)
+            monitoring.set_events(tool, events.PY_START)
+            model(source)
+            monitoring.set_events(tool, 0)
+        finally:
+            monitoring.free_tool_id(tool)
+        has_plan = tries == 0 and ctx.prepare_outcomes[ReplayOutcome.DONE] == 1
+        call_model(ctx, model, source, WARM_CALLS)
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+        get().scale = 7.0
+        result = model(source)
+        with ctx.unrecorded():
+            is_right = torch.equal(result, torch.relu(model.lin(source)) * 7.0)
+    return starts[0], replays, has_plan, is_right
+
+
+def judge_gap() -> list[str]:
+    """Write at many points of the call that makes a plan, as a finalizer or another thread does.
+
+    The pins would hold the former object, and the replay would give the former
+    number after a change of the new one.
+    """
+    problems = []
+    for kind in HELD_KINDS:
+        # The first try of a process fills tables, so the second one tells the count.
+        try_with_write(kind, None)
+        count, replays, has_plan, is_right = try_with_write(kind, None)
+        if not has_plan or not replays or not is_right:
+            problems.append(f"{kind}: with no write the call gives a plan: {has_plan}, {replays} calls replay, and the call "
+                            f"after the change is right: {is_right}")
+        points = sorted({*range(1, count, max(1, count // POINTS)), count - 1})
+        found = [try_with_write(kind, point) for point in points]
+        wrong = [point for point, (*_, is_right) in zip(points, found) if not is_right]
+        replayed = sum(replays > 0 for _, replays, *_ in found)
+        if wrong or replayed < len(points) * 3 // 4:
+            problems.append(f"{kind}: a write at the starts {wrong} of {count} gives a wrong number after it, and "
+                            f"{replayed} of {len(points)} models replay")
+    return problems
+
+
+class Restorer:
+    """An object in a cycle whose finalizer gives a model another configuration, as a patch that undoes itself does."""
+
+    def __init__(self, put: Callable[[Config], None]) -> None:
+        """Make the cycle."""
+        self.put, self.me = put, self
+
+    def __del__(self) -> None:
+        """Write the new configuration."""
+        self.put(Config(2.0))
+
+
+def judge_finalizer() -> list[str]:
+    """Leave a cycle whose finalizer writes the state before each call, for a model whose walk makes a collection due."""
+    problems = []
+    for kind in ("attribute", "dict"):
+        wrong = replays = 0
+        for _ in range(6):
+            (model, get, put), source = make_held(kind, extra=100), torch.randn(4, WIDTH)
+            with CrucibleNative() as ctx, torch.no_grad():
+                ctx.enable_region_replay(model)
+                for _ in range(WARM_CALLS):
+                    if ctx.prepare_outcomes[ReplayOutcome.DONE] > 0:
+                        break
+                    gc.collect()
+                    Restorer(put)
+                    model(source)
+                    ctx.flush()
+                call_model(ctx, model, source, WARM_CALLS)
+                replays += ctx.replay_outcomes[ReplayOutcome.DONE]
+                get().scale = 7.0
+                result = model(source)
+                with ctx.unrecorded():
+                    wrong += not torch.equal(result, torch.relu(model.lin(source)) * 7.0)
+        if wrong or not replays:
+            problems.append(f"{kind}: {wrong} of 6 models give the former number, and {replays} calls replay")
+    return problems
+
+
+def judge_log() -> list[str]:
+    """Open two logs of the replay module, and write watched and other objects before, between and after them."""
+    problems, first, second = [], [], []
+
+    class Watched:
+        """A class of the program."""
+
+    def compute(value: int = 1) -> int:
+        """A function of the program."""
+        return value
+
+    table, other = {"one": 1}, {"one": 1}
+    with CrucibleNative() as ctx:
+        module = ctx._dispatch.replay_module()
+        module.listen(table)
+        table["one"] = 2
+        module.begin_log(first)
+        for holder in (table, Watched, table):
+            module.listen(holder)
+        table["two"] = other["two"] = 3
+        table["two"] = 4
+        module.begin_log(second)
+        Watched.size = 5
+        compute.__defaults__ = (2,)
+        is_whole = module.end_log(first), module.end_log(first)
+        table.clear()
+        wanted = [(table, "two"), (Watched, None), (compute, None)]
+        if first != wanted or second != [*wanted[1:], (table, None)] or is_whole != (True, True):
+            problems.append(f"the logs hold {first} and {second}, and they are whole: {is_whole}")
+        for step in range(2 * module.MOST_EVENTS):
+            table[step] = step
+        if len(second) != module.MOST_EVENTS:
+            problems.append(f"a log holds {len(second)} events, and {module.MOST_EVENTS} is the most")
+        module.end_log(second)
+        third: list[Any] = []
+        module.begin_log(third)
+        table["late"] = Watched.late = 6
+        module.end_log(third)
+        if third:
+            problems.append(f"a log hears {third} from the listeners of an earlier one")
+        for name, wrong in (("begin_log", ()), ("listen", 1)):
+            module.begin_log(third)
+            try:
+                getattr(module, name)(wrong)
+                problems.append(f"{name} takes {wrong}")
+            except (TypeError, ValueError):
+                pass
+            module.end_log(third)
+    return problems + judge_shared_watch()
+
+
+def judge_shared_watch() -> list[str]:
+    """End a log that listens to the state of a plan, and end a plan while a log listens to its state."""
+    problems, source = [], torch.randn(4, WIDTH)
+    for ends_plan in (False, True):
+        (model, *_), log = make_held("attribute"), []
+        with CrucibleNative() as ctx, torch.no_grad():
+            module = ctx._dispatch.replay_module()
+            ctx.enable_region_replay(model)
+            call_model(ctx, model, source, WARM_CALLS)
+            stale = ctx.replay_counts()["stale_calls"]
+            module.begin_log(log)
+            module.listen(model.config.__dict__)
+            if ends_plan:
+                ctx.disable_region_replay(model)
+                model.config.scale = 3.0
+            module.end_log(log)
+            model.config.scale = 4.0
+            result = model(source)
+            stale = ctx.replay_counts()["stale_calls"] - stale
+            with ctx.unrecorded():
+                is_right = torch.equal(result, torch.relu(model.lin(source)) * 4.0)
+        if not is_right or bool(log) != ends_plan or bool(stale) == ends_plan:
+            problems.append(f"with an end of the plan inside of the log: {ends_plan}, the log holds {log}, {stale} calls find "
+                            f"a stale plan, and the result is right: {is_right}")
     return problems
 
 
@@ -443,6 +767,9 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "other": judge_other,
     "results": judge_results,
     "collector": judge_collector,
+    "gap": judge_gap,
+    "finalizer": judge_finalizer,
+    "log": judge_log,
     "memory": judge_memory,
     "compare": judge_compare,
 }

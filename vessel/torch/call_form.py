@@ -72,8 +72,8 @@ _TENSOR = object()
 # The ids of the classes whose objects a key can hold as they are.  A set of the classes would ask a metaclass of the
 # program for a hash.
 _KINDS_BY_VALUE = frozenset(map(id, (type(None), bool, torch.dtype, torch.device, torch.layout, torch.memory_format)))
-# The ids of the classes whose objects are no object for a pause (Pause.for_call).  A tuple and a member of an enum are
-# one there, because only a search tells whether they are constants.
+# The ids of the classes whose objects count with the names for a pause and never as an object (Pause.for_call).  A text
+# or a number without a key is one of them.
 _PLAIN_KINDS = _KINDS_BY_VALUE | frozenset(map(id, (torch.Tensor, torch.nn.Parameter, int, float, str, bytes)))
 # The ints that fit a word.
 _LEAST_INT, _END_OF_INTS = -1 << 63, 1 << 63
@@ -101,6 +101,15 @@ def _key_of(value: Any, depth: int = 0) -> Any:
         return None if None in keys or _TENSOR in keys else (kind, keys)
     # The form holds the member, so no other object takes the id.
     return (enum.Enum, id(value)) if issubclass(kind, enum.Enum) else None
+
+
+def _is_object(value: Any) -> bool:
+    """True for an argument that counts as an object for a pause: one that no form takes, but no text and no number.  Only
+    a tuple, a size and a member of an enum can be a constant or not, so most objects need no key (_key_of)."""
+    kind = type(value)
+    if id(kind) in _PLAIN_KINDS:
+        return False
+    return not (kind is tuple or kind is torch.Size or issubclass(kind, enum.Enum)) or _key_of(value) is None
 
 
 class CallForm:
@@ -185,7 +194,7 @@ class Pause:
         in the places."""
         for place in self.places:
             value = kwargs[place] if type(place) is str else args[place] if place < len(args) else None
-            if id(type(value)) not in _PLAIN_KINDS:
+            if _is_object(value):
                 return self.of_objects or self
         return self
 
@@ -221,8 +230,8 @@ class CallForms:
     itself, because a call that no replay answers must cost what it costs with no form.
 
     Attributes:
-        running: One cell with the pause of the names whose calls began a pause last, or None.  A call with no name can
-            also be one of plain tensors, so it never stands there
+        running: One cell with the pause of the names whose calls began a pause last, or None (_run_first).  A call with
+            no name can also be one of plain tensors, so it never stands there
         usual: The form of the last call that has one, or None.  A pause begins with None here, so it comes first
         pauses: The pause of each set of names
         is_waiting: True when the last search found no form for a key that can begin one, and no row of such searches
@@ -266,11 +275,11 @@ class CallForms:
         pause = of_names
         if not is_known:
             place = keys.index(None)
-            # A text or a number with no key counts with the names, because for_call does not tell it from a constant.
-            if id(type(values[place])) not in _PLAIN_KINDS:
+            if _is_object(values[place]):
                 pause = of_names.for_object(place if place < len(args) else names[place - len(args)])
         if form is None:
-            self._note_miss(pause, of_names)
+            if self._note_miss(pause) > 0:
+                self._run_first(of_names)
             self.is_waiting = is_known and pause.misses <= MOST_FORMS
             return None
         self._turn += 1
@@ -284,21 +293,26 @@ class CallForms:
         shape, or autocast is on.  The replay has a pace of its own for its next try,
         and that pace counts the calls of the pause too (leave_out).
         """
-        calls = self._note_miss(form.pause, form.pause)
+        calls = self._note_miss(form.pause)
         if calls > 0:
             self.usual = None
+            self._run_first(form.pause)
             if form.entry is not None:
                 form.entry.leave_out(calls)
 
-    def _note_miss(self, pause: Pause, of_names: Pause) -> int:
-        """Count a call with no answer, and count and return the calls of the pause that it begins, 0 with none.  pause
-        counts the call, and of_names is the pause of its names: the same one, or the one that holds it for objects."""
+    def _note_miss(self, pause: Pause) -> int:
+        """Count a call with no answer, and count and return the calls of the pause that it begins, 0 with none."""
         calls = pause.note_miss()
         if calls > 0:
             self._counts["pause"] = self._counts.get("pause", 0) + calls
-            if of_names.names:
-                self.running[0] = of_names
         return calls
+
+    def _run_first(self, of_names: Pause) -> None:
+        """Ask the pause of some names before the usual form (running), after a pause of them began.  When the usual form
+        has the names too, it can answer some of these calls, so it comes first."""
+        if of_names.names:
+            has_usual = self.usual is not None and self.usual.names == of_names.names
+            self.running[0] = None if has_usual else of_names
 
     def _find_form(self, key: tuple[int, tuple[str, ...], tuple[Any, ...]], values: tuple[Any, ...]) -> CallForm | None:
         """The form with a key: the count of the positional arguments, the names, and the key of each argument.  A key that

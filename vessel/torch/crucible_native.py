@@ -65,8 +65,8 @@ import torch
 from torch.optim.optimizer import register_optimizer_step_post_hook
 
 from call_form import MOST_FORMS, CallForm, CallForms
-from replay_pins import (ForwardTrace, NameRecorder, Refusal, RefusalReach, ReplayPins, is_error_of_session, place_of,
-                         place_of_name)
+from replay_pins import (ForwardTrace, NameRecorder, Refusal, RefusalReach, ReplayPins, StateLog, is_error_of_session,
+                         place_of, place_of_name)
 from result_form import NoFormError, ResultForm, read_result
 from tensor_names import known_functions, silent_names
 
@@ -748,24 +748,28 @@ def run_uncollected(step: Callable[..., Any], *args: Any) -> Any:
     inside of one call of the program.  One of these collections can look at each object of the process.  The step frees
     what it drops by its counts, so nothing piles up.  Its bounds hold its memory (ReplayPins).
 
-    When the objects of the step make a collection due, the end collects the young objects alone.  Else the next
-    allocation of the program starts a collection, and that one can be a full one too.
+    The young garbage of the program goes before the step, so its finalizers write no state that the step read.  When the
+    objects of the step make a collection due, the end collects the young objects alone.  Else the next allocation of the
+    program starts a collection, and that one can be a full one too.
 
     The end stands in this function and in no context manager, because a signal handler can raise an error at the start of
-    a function.  The collector is on after it only when it was on before.  A thread that turns it off in the time of the
-    step finds it on again.
+    a function.  The collector is on after it only when it was on before.  A finalizer that turns it off finds it off.  A
+    thread that turns it off in the time of the step finds it on again, because nothing tells that call.
     """
-    is_on = gc.isenabled()
+    if gc.isenabled():
+        gc.collect(0)
+    is_on, is_due = gc.isenabled(), False
     try:
         gc.disable()
         return step(*args)
     finally:
-        if is_on:
-            try:
-                if gc.get_count()[0] > gc.get_threshold()[0] > 0:
-                    gc.collect(0)
-            finally:
+        try:
+            is_due = is_on and gc.get_count()[0] > gc.get_threshold()[0] > 0
+        finally:
+            if is_on:
                 gc.enable()
+        if is_due:
+            gc.collect(0)
 
 
 def read_generator() -> torch.Tensor:
@@ -4607,8 +4611,9 @@ class CrucibleNative:
                     raise
                 return results[0]
 
+            state_log = StateLog(module)
             try:
-                return verify_traced(run, *args)
+                return verify_traced(state_log, run, *args)
             except BaseException as error:
                 # A step after the forward can raise an error over the one of the forward.
                 if (raised and raised[0] is error) or not is_error_of_session(error):
@@ -4622,21 +4627,34 @@ class CrucibleNative:
                     log.error("a step of the session raised an error in a call of %s, so the call ran eagerly. That is a "
                               "defect of the session (enable_region_replay)", type(model).__name__, exc_info=error)
             finally:
-                # A refused forward leaves the bytes of the tensors that it made from data.
-                dispatch.replay_drop(None)
+                try:
+                    state_log.end()
+                finally:
+                    state_log.end()
+                    # A refused forward leaves the bytes of the tensors that it made from data.
+                    dispatch.replay_drop(None)
             if raised:
                 raise raised.pop()
             return results[0] if results else run_eagerly(*args)
 
-        def verify_traced(run: Callable[..., Any], *args: Any) -> Any:
+        def walk_pins(state_log: StateLog, session_hooks: frozenset[int]) -> ReplayPins:
+            """Walk the state of the model for the pins of a plan.  The log hears each write from here on."""
+            state_log.begin()
+            return ReplayPins(model, session_hooks, frozenset(learned), needs_namespaces[0], known_codes[0],
+                              dict(state_readers), constants, state_log.listen)
+
+        def verify_traced(state_log: StateLog, run: Callable[..., Any], *args: Any) -> Any:
             """Run the forward with run, and prepare a plan when the forward is one iteration of the region.
 
-            When the Vigil replays a region, the forward runs armed and
-            traced: the module watches the pinned dicts across it, and the
-            trace keeps what the forward ran.  A forward that writes a pinned
-            dict, such as self.calls += 1, would replay with a stale state, so
-            the input of the call is refused.  So is the input of a forward that
-            reads a value that the pins cannot hold (ReplayPins.refusal_of).
+            When the Vigil replays a region, the forward runs traced, and the
+            trace keeps what the forward ran.  state_log hears each write of the
+            state from before the walk of the pins up to the watch of the plan.
+            A forward that writes a pinned dict, such as self.calls += 1, would
+            replay with a stale state, so the input of the call is refused.  So
+            is the input of a forward that reads a value that the pins cannot
+            hold (ReplayPins.refusal_of).  A write before or after the forward,
+            such as one of a finalizer or of another thread, gives no plan for
+            this call, because the pins can hold the former object.
 
             A forward that computes a name for getattr runs with a recorder
             of these names.  A name that the pins do not know gives no plan
@@ -4686,8 +4704,7 @@ class CrucibleNative:
                 if scanned.outcome in OUTCOMES_OF_REGION:
                     return run_refused_region(scanned, region, before, run, *args)
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
-            pins = (run_uncollected(ReplayPins, model, session_hooks, frozenset(learned), needs_namespaces[0],
-                                    known_codes[0], dict(state_readers), constants) if region != 0 else None)
+            pins = run_uncollected(walk_pins, state_log, session_hooks) if region != 0 else None
             if pins is not None and not module.has_plain_classes(*pins.bound):
                 reasons.note("subclass")
                 return run(*args)
@@ -4706,7 +4723,6 @@ class CrucibleNative:
                 result = run(*args)
             else:
                 recorder = NameRecorder()
-                armed = pins.dicts + pins.attribute_dicts
                 # A signal handler can raise an error after each call and at the
                 # start of each function.  So each part has an end that also
                 # takes a start that did not return, and the end of a part of
@@ -4718,7 +4734,8 @@ class CrucibleNative:
                             reasons.note("recorder")
                             return run(*args)
                     generator_before = read_generator()
-                    module.arm(self._handle, armed)
+                    module.arm(self._handle)
+                    state_log.begin_forward()
                     with trace:
                         result = run(*args)
                 finally:
@@ -4726,13 +4743,15 @@ class CrucibleNative:
                         trace.end()
                     finally:
                         try:
-                            written = module.disarm(armed)
+                            module.disarm(self._handle)
+                            state_log.end_forward()
                         finally:
                             if recorder is not None:
                                 try:
                                     recorder.remove()
                                 finally:
                                     recorder.remove()
+                written = pins.find_write(state_log.during)
                 if trace.own_error is not None:
                     raise trace.own_error
                 has_drawn = not has_generator_state(generator_before)
@@ -4799,6 +4818,11 @@ class CrucibleNative:
             pins.hold_library_names(trace)
             form, returned, obstacle = take_returned(result, pins, args)
             prepared = dispatch.replay_prepare(self._handle, pins, args, returned, has_drawn)
+            # The plan watches the state itself now, so no write is without a watch.
+            if not state_log.end() or pins.is_written(state_log.before + state_log.after):
+                dispatch.replay_drop(prepared.plan)
+                reasons.note("STALE")
+                return result
             outcome = prepared.outcome
             prepares[outcome] += 1
             if outcome == ReplayOutcome.OUTPUT:
