@@ -696,7 +696,7 @@ GAP = """
 import decimal
 import replay_pins
 
-replay_pins._is_library_state = lambda value: False
+replay_pins._is_library_state = lambda value, look=type: False
 
 class Net(Linear):
     def forward(self, x):

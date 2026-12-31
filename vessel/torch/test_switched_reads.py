@@ -245,7 +245,7 @@ def judge_hidden() -> list[str]:
     so each replay up to the follow gives the right bits, and the results of the
     follow are equal.
     """
-    with mock.patch.object(replay_pins, "_is_library_state", lambda value: False):
+    with mock.patch.object(replay_pins, "_is_library_state", lambda value, look=type: False):
         return follow_the_hidden_change()
 
 
