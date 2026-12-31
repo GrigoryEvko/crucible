@@ -501,6 +501,18 @@ public:
             return push_refused_<Policy>(ctx, std::move(refused), deadline);
         }
 
+        // True when the consumer took each item that this end pushed.  A wire has
+        // one producer, so a true answer holds until the next push of this end.  A
+        // false answer can be old, because the consumer goes on.  The read takes
+        // the bare tag of Nondet for that.  No count of the channel tells of the
+        // change, so a producer that parks for it parks on a word that its
+        // consumer notifies after each receive.
+        [[nodiscard]] bool is_drained(::foundation::effects::cap::Nondet nondet) const noexcept
+            requires(channel_form == ChannelForm::wire)
+        {
+            return inner_.empty_approx(nondet);
+        }
+
         // Ends the stream, and then notifies items, so a consumer that parks
         // after its last receive reads the end.  A producer of a lanes channel
         // ends its lane, and the consumer that waits for the lane of its turn
@@ -1017,6 +1029,12 @@ public:
              && requires(End& end) { end.template push_waiting_until<Policy>(ctx, std::move(item), deadline); }
     {
         return End::template push_waiting_until<Policy>(ctx, std::move(item), deadline);
+    }
+
+    [[nodiscard]] bool is_drained(::foundation::effects::cap::Nondet nondet) const noexcept
+        requires requires(End const& end) { end.is_drained(nondet); }
+    {
+        return End::is_drained(nondet);
     }
 
     template <class Ctx>

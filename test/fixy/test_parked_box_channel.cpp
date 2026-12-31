@@ -141,15 +141,21 @@ void expect_a_full_ring_gives_the_box_back(::fixy::BgLoadCtx const& ctx) {
             perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
         cc::with_ends(
             channel, std::move(producer_perm), std::move(consumer_perm), [&ctx](auto producer, auto consumer) noexcept {
+                // The producer sees a drained ring before the first push and after the last pop,
+                // and never between the two.
+                CRUCIBLE_FATAL_INVARIANT(producer.is_drained(nondet_of(ctx)));
                 CRUCIBLE_FATAL_INVARIANT(is_pushed(producer.try_push(ctx, make_parcel(0))));
                 CRUCIBLE_FATAL_INVARIANT(is_pushed(producer.try_push(ctx, make_parcel(1))));
+                CRUCIBLE_FATAL_INVARIANT(!producer.is_drained(nondet_of(ctx)));
                 ParcelBox kept = box_of_refusal(producer.try_push(ctx, make_parcel(2)), cc::PushRefusal::Full);
                 CRUCIBLE_FATAL_INVARIANT(label_of(kept) == 2);
                 CRUCIBLE_FATAL_INVARIANT(label_of(consumer.try_pop(ctx).expect("the ring is full")) == 0);
                 CRUCIBLE_FATAL_INVARIANT(is_pushed(producer.try_push(ctx, std::move(kept))));
-                std::move(producer).close(ctx);
                 CRUCIBLE_FATAL_INVARIANT(label_of(consumer.try_pop(ctx).expect("the ring holds two parcels")) == 1);
+                CRUCIBLE_FATAL_INVARIANT(!producer.is_drained(nondet_of(ctx)));
                 CRUCIBLE_FATAL_INVARIANT(label_of(consumer.try_pop(ctx).expect("the ring holds one parcel")) == 2);
+                CRUCIBLE_FATAL_INVARIANT(producer.is_drained(nondet_of(ctx)));
+                std::move(producer).close(ctx);
                 std::move(consumer).close(ctx);
             });
     }
