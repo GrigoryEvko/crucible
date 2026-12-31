@@ -60,14 +60,14 @@
 //              shows seats that the calls do not use
 //
 // Reports
-//   Each row other than a first map row and a join idle row is a report of the
-//   harness (bench::Run): one call of its body in each sample, after a warmup.
-//   So a report has the percentiles, the pause check and the steal of the
-//   cores of the claim, and the JSON tail gives it to loop bench, whose A/B
-//   judges it.  The other two are text rows with the p50, the p99 and the most
-//   time of their own samples in nanoseconds.  The harness does not judge
-//   them, and the line says so.  A reduce row also gives a text line of raw p50 /
-//   reduce p50: 1.0 or more is a walk at least as fast as one core.
+//   Each row is a report, and the JSON tail gives it to loop bench and to the
+//   speed check of a landing.  Each row other than a first map row and a join
+//   idle row comes from bench::Run: one call of its body in each sample, after a
+//   warmup.  So it has the pause check and the steal of the cores of the claim.
+//   The other two time only a part of each turn, which bench::Run cannot do.  So
+//   they give their own samples (bench::report_of_samples), with no pause check
+//   and no steal.  A reduce row also gives a text line of raw p50 / reduce p50:
+//   1.0 or more is a walk at least as fast as one core.
 //
 // Cores
 //   The main thread is worker 0 on the CPU of slot 0 of the spread of the run,
@@ -134,30 +134,14 @@ constexpr std::size_t kLanes = 8;
 constexpr cc::CallShape kFewRanges{.most_ranges = cc::RangeCount{3}};
 constexpr std::size_t kCallerGrains = 12;
 constexpr std::size_t kCallerSamples = 2000;
-// The reports of a run: raw and grain, the empty, the can fail and the reduce of 4
-// pool counts, the few and the join of 2 of them, the empty and the reduce of 3 host
-// counts, and the 2 rows of the callers.
-constexpr std::size_t kReports = 2 + 3 * 4 + 2 * 2 + 2 * 3 + 2;
+// The reports of a run: raw and grain, the empty, the can fail, the reduce and the first
+// map of 4 pool counts, the few, the join and the join idle of 2 of them, the empty, the
+// reduce and the first map of 3 host counts, and the 2 rows of the callers.
+constexpr std::size_t kReports = 2 + 4 * 4 + 3 * 2 + 3 * 3 + 2;
 // The spin of the caller before each sample of the row join idle.
 constexpr std::uint64_t kIdleNanos = 50000;
 
-using StartSamples = ::fixy::FixedList<std::uint64_t, kWalkSamples>;
 using RowName = ::fixy::FixedText<64>;
-
-// The value of rank in the samples (as in bench_sleep_roster).  Complexity:
-// O(n^2) for the n samples.
-[[nodiscard]] std::uint64_t value_of_rank(::fixy::View<std::uint64_t const> samples, std::size_t rank) noexcept {
-    for (std::uint64_t const value : samples) {
-        std::size_t below = 0;
-        std::size_t at_or_below = 0;
-        for (std::uint64_t const other : samples) {
-            below += other < value ? 1 : 0;
-            at_or_below += other <= value ? 1 : 0;
-        }
-        if (below <= rank && at_or_below > rank) return value;
-    }
-    return 0;
-}
 
 // The name of a row of a count of workers, such as "pool 8 workers walk".
 [[nodiscard]] RowName row_name(std::size_t count, ::fixy::TextView kind) noexcept {
@@ -188,13 +172,14 @@ template <class Body>
     return run.measure(static_cast<Body&&>(body));
 }
 
-// Prints a row of start samples, which is a text row of the bench and no report.
-void print_start_row(std::size_t count, ::fixy::TextView kind, StartSamples const& samples) noexcept {
-    ::fixy::View<std::uint64_t const> const view = samples.view();
-    std::size_t const size = view.size();
-    bench::print("pool {} workers {}  p50={} ns  p99={} ns  max={} ns  (a text row: the harness does not judge it)\n",
-                 count, kind, value_of_rank(view, size / 2), value_of_rank(view, size * 99 / 100),
-                 value_of_rank(view, size - 1));
+// The report of a row that times a part of each turn: kWalkSamples calls of sample(), which
+// gives the nanoseconds of that part.
+template <class Sample>
+[[nodiscard]] bench::Report report_own_samples(RowName const& name, Sample const& sample) noexcept {
+    ::fixy::HeapArray<double> times = ::fixy::mint_heap_array_with<double>(
+        eff::testing::test().alloc, ::fixy::HeapCount<double>::constant<kWalkSamples>(),
+        [&sample](std::size_t) noexcept { return static_cast<double>(sample()); });
+    return bench::report_of_samples(bench::name_of(name.view()), ::fixy::ElementCount{1}, times);
 }
 
 // Prints raw p50 / walk p50 of a walk report, with the p50 of the raw row in
@@ -265,18 +250,17 @@ enum class PastBound : std::uint8_t {
     by_a_grain,
 };
 
-// The reports of one count of workers, and the samples of its first map row.
+// The reports of one count of workers.
 struct CountRows {
     bench::Report empty{};
     bench::Report walk{};
-    StartSamples start{};
+    bench::Report start{};
     // The can fail row of a pool.  The rows of a host have none.
     ::fixy::Option<bench::Report> can_fail{};
-    // The few row, the join row and the samples of the row join idle, for a
-    // count of 4 or more.
+    // The few row, the join row and the join idle row, for a count of 4 or more.
     ::fixy::Option<bench::Report> few{};
     ::fixy::Option<bench::Report> join{};
-    StartSamples idle_join{};
+    ::fixy::Option<bench::Report> idle_join{};
 };
 
 // The start of the first grain of one walk of the caller.  Each grain reads the clock and
@@ -298,16 +282,14 @@ template <class Caller>
         .expect("a walk has grains");
 }
 
-// The samples of the first map row: kWalkSamples walks, each timed from its start to the
-// least time of its maps, which walk gives.
+// The report of a first map row: each walk, timed from its start to the least time of its
+// maps, which walk gives.
 template <class Walk>
-[[nodiscard]] StartSamples sample_starts(Walk const& walk) noexcept {
-    StartSamples samples{};
-    for (std::size_t sample = 0; sample < kWalkSamples; ++sample) {
+[[nodiscard]] bench::Report report_starts(RowName const& name, Walk const& walk) noexcept {
+    return report_own_samples(name, [&walk]() noexcept {
         std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
-        static_cast<void>(samples.append(walk() - started_ns).expect("a row of samples"));
-    }
-    return samples;
+        return walk() - started_ns;
+    });
 }
 
 // The two planes of a walk, which the halves of a join borrow.
@@ -329,19 +311,17 @@ void join_grains(Worker& worker, WalkPlanes const& planes, std::size_t first, st
         [&planes, first, half, count](Worker& far) noexcept { join_grains(far, planes, first + half, count - half); });
 }
 
-// The samples of the row join idle: each tree of joins after a spin of the
+// The report of the row join idle: each tree of joins after a spin of the
 // caller of kIdleNanos, with no time of the spin in the sample.
-[[nodiscard]] StartSamples sample_idle_joins(Worker& caller, WalkPlanes const& planes) noexcept {
-    StartSamples samples{};
-    for (std::size_t sample = 0; sample < kWalkSamples; ++sample) {
+[[nodiscard]] bench::Report report_idle_joins(RowName const& name, Worker& caller, WalkPlanes const& planes) noexcept {
+    return report_own_samples(name, [&caller, &planes]() noexcept {
         std::uint64_t const idle_end = bench::detail::read_monotonic_ns() + kIdleNanos;
         while (bench::detail::read_monotonic_ns() < idle_end)
             CRUCIBLE_SPIN_PAUSE;
         std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
         join_grains(caller, planes, 0, kWalkGrains);
-        static_cast<void>(samples.append(bench::detail::read_monotonic_ns() - started_ns).expect("a row of samples"));
-    }
-    return samples;
+        return bench::detail::read_monotonic_ns() - started_ns;
+    });
 }
 
 [[nodiscard]] CountRows run_rows(std::size_t count, bench::Spread const& spread, ::fixy::View<float const> left,
@@ -401,15 +381,16 @@ void join_grains(Worker& worker, WalkPlanes const& planes, std::size_t first, st
                                  .expect("a walk has grains");
                    };
                    rows.walk = measure_row(row_name(count, "reduce"), core, kWalkWarmup, kWalkSamples, walk);
-                   rows.start =
-                       sample_starts([&caller, left, right]() noexcept { return start_walk(caller, left, right); });
+                   rows.start = report_starts(row_name(count, "first map"), [&caller, left, right]() noexcept {
+                       return start_walk(caller, left, right);
+                   });
                    bench::do_not_optimize(sum);
                    if (count >= 4) {
                        WalkPlanes const planes{.left = left, .right = right};
                        rows.join = ::fixy::some(
                            measure_row(row_name(count, "join"), core, kWalkWarmup, kWalkSamples,
                                        [&caller, &planes]() noexcept { join_grains(caller, planes, 0, kWalkGrains); }));
-                       rows.idle_join = sample_idle_joins(caller, planes);
+                       rows.idle_join = ::fixy::some(report_idle_joins(row_name(count, "join idle"), caller, planes));
                    }
                    return rows;
                })
@@ -455,7 +436,7 @@ void join_grains(Worker& worker, WalkPlanes const& planes, std::size_t first, st
         });
     };
     rows.walk = measure_row(row_name(count, "host reduce"), core, kWalkWarmup, kWalkSamples, walk);
-    rows.start = sample_starts([&host, &ctx, left, right]() noexcept {
+    rows.start = report_starts(row_name(count, "host first map"), [&host, &ctx, left, right]() noexcept {
         return host->run(ctx, [left, right](Visitor& caller) noexcept { return start_walk(caller, left, right); });
     });
     bench::do_not_optimize(sum);
@@ -563,24 +544,24 @@ int main() {
     for (std::size_t const count : ::fixy::FixedArray<std::size_t, 4>{1u, 2u, 4u, 8u}) {
         if (count > slots) break;
         CountRows rows = run_rows(count, spread, left.view(), right.view());
-        print_start_row(count, "first map", rows.start);
         print_ratio(count, "reduce", raw_p50, rows.walk);
-        if (count >= 4) print_start_row(count, "join idle", rows.idle_join);
         auto const add = [&reports](bench::Report row) noexcept { bench::add_report(reports, std::move(row)); };
         auto const skip = []() noexcept {};
         bench::add_report(reports, std::move(rows.empty));
         std::move(rows.can_fail).match(add, skip);
         std::move(rows.few).match(add, skip);
         bench::add_report(reports, std::move(rows.walk));
+        bench::add_report(reports, std::move(rows.start));
         std::move(rows.join).match(add, skip);
+        std::move(rows.idle_join).match(add, skip);
     }
     for (std::size_t const count : ::fixy::FixedArray<std::size_t, 3>{2u, 4u, 8u}) {
         if (count > slots || count - 1 > kHostSeats) break;
         CountRows rows = run_host_rows(count, spread, left.view(), right.view());
-        print_start_row(count, "host first map", rows.start);
         print_ratio(count, "host reduce", raw_p50, rows.walk);
         bench::add_report(reports, std::move(rows.empty));
         bench::add_report(reports, std::move(rows.walk));
+        bench::add_report(reports, std::move(rows.start));
     }
     if (slots > kCallers) add_caller_rows(reports, spread, left.view(), right.view());
     bench::emit_reports(reports.view(), json);
