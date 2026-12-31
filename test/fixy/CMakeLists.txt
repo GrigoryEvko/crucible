@@ -6112,8 +6112,12 @@ fixy_neg_compile_test(neg_mpmc_ring_capacity_past_the_step_bound
 fixy_test(test_concurrent_barrier)
 fixy_test(test_concurrent_phaser)
 set_tests_properties(test_concurrent_barrier test_concurrent_phaser PROPERTIES PROCESSORS 25)
-# test_slot_right_last_touch ends a count latch while the thread of its last arrival still runs, and
-# a phaser while the thread of a party that left still runs.  With an argument, that thread also
+# The completion of a request that runs outside: a thread takes the role of the outside.
+fixy_test(test_completion)
+set_tests_properties(test_completion PROPERTIES PROCESSORS 2)
+# test_slot_right_last_touch ends a count latch while the thread of its last arrival still runs, a
+# phaser while the thread of a party that left still runs, and the cell of a request while the
+# thread of its filler still runs.  With an argument, that thread also
 # reads the object after its end, and ThreadSanitizer must report it.  A build with no
 # ThreadSanitizer skips that run.
 fixy_test(test_slot_right_last_touch)
@@ -7762,6 +7766,38 @@ fixy_neg_compile_test(neg_mint_count_latch_result_holds_the_arrivals
 fixy_neg_compile_test(neg_mint_count_latch_ctx_cannot_park
   "no matching function for call to .mint_count_latch<ParkAtOnce, 2>"
   "constraints not satisfied")
+fixy_neg_compile_test(neg_mint_completion_result_holds_the_source
+  "use of deleted function .void fixy::concurrent::mint_completion\\("
+  "Its result holds no right and no borrow, because the object ends with the call")
+fixy_neg_compile_test(neg_mint_completion_body_looks_at_the_source
+  "use of deleted function .void fixy::concurrent::mint_completion\\("
+  "It takes the object by reference and the list of the rights by value")
+# A request owns its buffer until it ends, and its completion is the one way back to the buffer.
+fixy_neg_compile_test(neg_completion_holds_a_view
+  "use of deleted function .void fixy::concurrent::CompletionSource<Cell>::hold\\(Held\\) &&"
+  "the held object copies, so the caller keeps a second one while the request runs")
+fixy_neg_compile_test(neg_completion_holds_a_loan
+  "use of deleted function .void fixy::concurrent::CompletionSource<Cell>::hold\\(Held\\) &&"
+  "the held object holds a borrow, such as a View in a member, a region or the box of a heap scope")
+fixy_neg_compile_test(neg_completion_holds_elements_inside
+  "use of deleted function .void fixy::concurrent::CompletionSource<Cell>::hold\\(Held\\) &&"
+  "the held object keeps elements in its own bytes, as a SmallList and a FixedList do")
+# The body holds the cell and the rights, and only a right makes the key of its door.
+fixy_neg_compile_test(neg_completion_filled_through_the_cell
+  "no matching function for call to .fixy::concurrent::CompletionCell<.*::fill\\("
+  "grade_key<fixy::concurrent::CompletionFiller<")
+fixy_neg_compile_test(neg_completion_opened_through_the_cell
+  "no matching function for call to .fixy::concurrent::CompletionCell<.*::open_request\\("
+  "grade_key<fixy::concurrent::CompletionSource<")
+fixy_neg_compile_test(neg_completion_buffer_read_while_it_runs
+  "neg_completion_buffer_read_while_it_runs\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of buffer in words"
+  "after a call of fixy::concurrent::CompletionSource::hold")
+fixy_neg_compile_test(neg_completion_dropped
+  "a linear sum can end with a payload that no consumer took: .*forgotten .foundation::core::Option<fixy::concurrent::RequestCompletion<"
+  "neg_completion_dropped\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_completion_wait_ctx_cannot_park
+  "no matching function for call to .fixy::concurrent::RequestCompletion<.*::wait\\("
+  "CtxFitsWaitPolicy")
 fixy_neg_compile_test(neg_mint_tree_barrier_body_stores_the_barrier
   "use of deleted function .void fixy::concurrent::mint_tree_barrier\\("
   "no capture of it can store a borrow outside the call")

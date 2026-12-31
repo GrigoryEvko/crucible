@@ -38,6 +38,7 @@
 #include <fixy/concurrent/BroadcastChannel.h>
 #include <fixy/concurrent/BroadcastRing.h>
 #include <fixy/concurrent/ChaseLevDeque.h>
+#include <fixy/concurrent/Completion.h>
 #include <fixy/concurrent/CountLatch.h>
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/HandleTraits.h>
@@ -3004,6 +3005,19 @@ inline constexpr StatedZero kZeros[] = {
      "signature"},
     {^^::fixy::concurrent::BarrierSeat,
      "the right of one participant to arrive at a barrier, which its thread holds, never a value in a kernel "
+     "signature"},
+    {^^::fixy::concurrent::CompletionCell,
+     "the cell of one request that runs outside: an owner that its rights hold in place, never a value in a kernel "
+     "signature"},
+    {^^::fixy::concurrent::CompletionSource,
+     "the right to start the one request of a cell, which its thread holds, never a value in a kernel signature"},
+    {^^::fixy::concurrent::CompletionFiller,
+     "the right to say that a request ended, which the side that learns of the end holds, never a value in a kernel "
+     "signature"},
+    {^^::fixy::concurrent::RequestEnd,
+     "the right to read the end of a request, a part of its completion, never a value in a kernel signature"},
+    {^^::fixy::concurrent::RequestCompletion,
+     "the right to the end of a request with the buffers that the request uses, never a value in a kernel "
      "signature"},
     {^^::fixy::concurrent::LatchArrival,
      "the right of one slot to arrive at a latch, which its thread holds, never a value in a kernel signature"},

@@ -1,6 +1,7 @@
-// Test of the last touch of fixy/concurrent/CountLatch.h and of fixy/concurrent/Phaser.h.  The step
-// of the last arrival that opens a latch is its last touch of the latch.  No party touches a phaser
-// after has_ended gave true.
+// Test of the last touch of fixy/concurrent/CountLatch.h, of fixy/concurrent/Phaser.h and of
+// fixy/concurrent/Completion.h.  The step of the last arrival that opens a latch is its last touch of
+// the latch.  No party touches a phaser after has_ended gave true.  The exchange of a filler is its
+// last touch of the cell.
 //
 // Why a raw thread
 //   Each public door joins its threads inside the scope of the object, or it refuses a borrow, so no
@@ -32,6 +33,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/concurrent/Completion.h>
 #include <fixy/concurrent/CountLatch.h>
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/Phaser.h>
@@ -91,6 +93,7 @@ enum class Scene : std::uint8_t {
     latch,
     phaser_of_one_shard,
     phaser_of_two_shards,
+    request,
 };
 
 // What the thread does after the end of its right.
@@ -148,6 +151,27 @@ CRUCIBLE_NOINLINE void leave_a_phaser_from(OutsideThread& outside, racing_turns:
         }));
 }
 
+// Gives the filler of a request to the thread, and waits for the end of the request.  The cell lives in
+// the frame of this call, and the thread can still run after it.
+template <class Policy>
+CRUCIBLE_NOINLINE void end_a_request_from(OutsideThread& outside, racing_turns::Steps const& written,
+                                          AfterRight after) noexcept {
+    WorkerCtx const ctx{eff::testing::bg()};
+    static_cast<void>(
+        c::mint_completion<Policy, std::uint32_t>([&ctx, &outside, &written, after](auto& cell, auto source) noexcept {
+            auto [completion, filler] = std::move(source).hold(::fixy::Unit{});
+            auto body = [&cell, &written, after](auto own_filler) noexcept {
+                static_cast<void>(std::move(own_filler).fill(WorkerCtx{eff::testing::bg()}, 1U));
+                if (after == AfterRight::reads_the_object) {
+                    racing_turns::wait_for_steps(written, 1);
+                    static_cast<void>(cell.is_full());
+                }
+            };
+            outside.start(body, std::move(filler));
+            static_cast<void>(std::move(completion).wait(ctx));
+        }));
+}
+
 // Writes the stack bytes that the frame of the object had.  Gives one of the words.
 CRUCIBLE_NOINLINE std::uint64_t write_the_old_frame(std::uint64_t mark) noexcept {
     ::fixy::FixedArray<std::uint64_t, kFrameWords> words{};
@@ -163,6 +187,8 @@ void outlive_an_object(std::uint64_t mark, AfterRight after) noexcept {
     racing_turns::Steps written{0};
     if constexpr (Object == Scene::latch) {
         open_a_latch_from<Policy>(outside, written, after);
+    } else if constexpr (Object == Scene::request) {
+        end_a_request_from<Policy>(outside, written, after);
     } else {
         leave_a_phaser_from<Policy, Object == Scene::phaser_of_one_shard ? 1 : 2>(outside, written, after);
     }
@@ -211,6 +237,25 @@ void read_a_body_after_its_return() noexcept {
     outside.join();
 }
 
+// The thread keeps the completion of a request that ended, and the body returns.  The thread would
+// read the cell after its end, so the mint ends the process.  Nobody makes the step that the thread
+// waits for.
+void keep_a_completion_past_its_cell() noexcept {
+    OutsideThread outside{};
+    racing_turns::Steps never{0};
+    static_cast<void>(
+        c::mint_completion<LongSpin, std::uint32_t>([&outside, &never](auto& /*cell*/, auto source) noexcept {
+            auto [completion, filler] = std::move(source).hold(::fixy::Unit{});
+            auto keep = [&never](auto kept) noexcept {
+                racing_turns::wait_for_steps(never, 1);
+                static_cast<void>(std::move(kept).wait(WorkerCtx{eff::testing::bg()}));
+            };
+            outside.start(keep, std::move(completion));
+            static_cast<void>(std::move(filler).fill(WorkerCtx{eff::testing::bg()}, 1U));
+        }));
+    outside.join();
+}
+
 // The three policies of one scene, for kObjects objects each.
 template <Scene Object>
 void outlive_each_object() noexcept {
@@ -240,6 +285,7 @@ void see_the_planted_read() noexcept {
     see_the_planted_read<Scene::latch>();
     see_the_planted_read<Scene::phaser_of_one_shard>();
     see_the_planted_read<Scene::phaser_of_two_shards>();
+    see_the_planted_read<Scene::request>();
     ::fixy::check::pass(kTest, "  ThreadSanitizer sees a read of each object after the last step of a right\n");
     return 0;
 #else
@@ -254,7 +300,11 @@ int main() {
     outlive_each_object<Scene::latch>();
     outlive_each_object<Scene::phaser_of_one_shard>();
     outlive_each_object<Scene::phaser_of_two_shards>();
+    outlive_each_object<Scene::request>();
     read_a_body_after_its_return();
-    ::fixy::check::pass(kTest, "  no arrival touches an open latch, and no party a phaser that has ended\n");
+    ::fixy::check::expect_dies(kTest, keep_a_completion_past_its_cell,
+                               "fatal invariant failed: cell.has_no_open_request()");
+    ::fixy::check::pass(kTest, "  no arrival touches an open latch, no party a phaser that has ended, and no filler a "
+                               "cell that is full\n");
     return 0;
 }
