@@ -314,6 +314,40 @@ void test_one_shared_byte_is_a_fault(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "  test_one_shared_byte_is_a_fault: PASSED\n");
 }
 
+// The proof keeps one top for 64 ops that a life covers, and a top for each op at the two ends
+// of the life.  So one shared op is a fault at each place of a long life, and the ops just
+// outside of it share nothing.
+void test_shared_bytes_of_a_long_life(::fixy::TestRunnerCtx const& test) {
+    constexpr SlotRow kLong{.birth = 3, .death = 900, .nbytes = 256};
+    for (const uint32_t op : ::fixy::FixedArray<uint32_t, 8>{3, 63, 64, 127, 128, 500, 895, 900}) {
+        const SlotRow one_op{.birth = op, .death = op, .nbytes = 256};
+        CRUCIBLE_TEST_ASSERT(test, is_fault(fault_of_pair(kLong, 0, one_op, 0), PlanFault::SharedByte));
+        CRUCIBLE_TEST_ASSERT(test, is_fault(fault_of_pair(one_op, 0, kLong, 0), PlanFault::SharedByte));
+        CRUCIBLE_TEST_ASSERT(test, fault_of_pair(kLong, 0, one_op, 256).is_none());
+        CRUCIBLE_TEST_ASSERT(test, fault_of_pair(kLong, 256, one_op, 0).is_none());
+    }
+    for (const uint32_t op : ::fixy::FixedArray<uint32_t, 2>{2, 901}) {
+        const SlotRow one_op{.birth = op, .death = op, .nbytes = 256};
+        CRUCIBLE_TEST_ASSERT(test, fault_of_pair(kLong, 0, one_op, 0).is_none());
+    }
+    ::fixy::check::pass(test, "  test_shared_bytes_of_a_long_life: PASSED\n");
+}
+
+// A slot that ends with the largest pool is a slot of a pool, and one that ends past it is
+// a fault, also when its end does not fit in 64 bits.
+void test_slots_at_the_end_of_the_largest_pool(::fixy::TestRunnerCtx const& test) {
+    constexpr uint64_t kMost = crucible::PoolAllocator::kMaxPoolBytes;
+    constexpr SlotRow kFirst{.birth = 0, .death = 4, .nbytes = 256};
+    constexpr SlotRow kLast{.birth = 4, .death = 9, .nbytes = 256};
+    constexpr SlotRow kOneMore{.birth = 4, .death = 9, .nbytes = 257};
+    CRUCIBLE_TEST_ASSERT(test, fault_of_pair(kFirst, 0, kLast, kMost - 256).is_none());
+    CRUCIBLE_TEST_ASSERT(test, is_fault(fault_of_pair(kFirst, 0, kOneMore, kMost - 256), PlanFault::SharedByte));
+    CRUCIBLE_TEST_ASSERT(test, is_fault(fault_of_pair(kFirst, 0, kLast, kMost), PlanFault::SharedByte));
+    CRUCIBLE_TEST_ASSERT(
+        test, is_fault(fault_of_pair(kFirst, 0, kLast, ::fixy::max_of<uint64_t> - 255), PlanFault::SharedByte));
+    ::fixy::check::pass(test, "  test_slots_at_the_end_of_the_largest_pool: PASSED\n");
+}
+
 // The judgments give each fault of slots that no packing made.
 void test_faults_of_a_plan(::fixy::TestRunnerCtx const& test) {
     auto source = ::foundation::effects::testing::test();
@@ -353,6 +387,8 @@ int main() {
     test_random_sets_get_the_lowest_offsets(test);
     test_plan_of_two_rounds(test);
     test_one_shared_byte_is_a_fault(test);
+    test_shared_bytes_of_a_long_life(test);
+    test_slots_at_the_end_of_the_largest_pool(test);
     test_faults_of_a_plan(test);
     ::fixy::check::pass(test, "test_plan_packing: all tests passed\n");
     return 0;

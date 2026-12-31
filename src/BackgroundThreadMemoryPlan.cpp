@@ -20,15 +20,15 @@
 //   slot that comes late finds no hole that is free over its whole life.
 //
 // Search
-//   The placed slots stand in blocks, and a floor for each stretch of ops skips the
-//   slots below it (src/PlanBlocks.h).  The lowest free offset is one value, so
-//   neither changes a plan.
+//   The placed slots stand in cells by the op of their birth (src/PlanCells.h), and a top
+//   for each op skips the slots below it (src/PlanTops.h).  The lowest free offset is one
+//   value, so neither changes a plan.
 //
 // Rounds
 //   A search among all placed slots takes a time that can grow with the square of
 //   the count of slots.  So the packing works in rounds of kRoundSlots slots.
 //   A slot searches among the slots of its own round.  It sees the rounds before
-//   only as the highest top over its life (OpTops), so it can miss a hole
+//   only as the highest top over its life, so it can miss a hole
 //   there.  A plan of at most kRoundSlots slots has one round and misses none.
 //   Thus the time grows only with the count of slots above that count.
 
@@ -38,6 +38,7 @@
 
 #include <crucible/PoolAllocator.h>
 #include <fixy/Core.h>
+#include <foundation/core/Sort.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -58,60 +59,37 @@ using plan_lives::slot_of;
 using plan_lives::SlotIds;
 using plan_lives::sort_by_offset;
 using plan_lives::sort_ids;
-using plan_blocks::BlockHead;
-using plan_blocks::PlacedBlocks;
-using plan_blocks::PlacedSlot;
-using plan_blocks::StretchFloors;
-using plan_blocks::units_of;
+using plan_lives::unit_key_of;
+using plan_lives::units_of;
+using plan_cells::PlanShape;
+using plan_cells::RoundRows;
 
 using PlanRefusal = BackgroundThread::PlanRefusal;
 
 // The count of slots of one round (the rounds).
 constexpr std::size_t kRoundSlots = std::size_t{1} << 14;
 
-// The paces of a packing.  The search asks is_over() after each kSearchLook slots, the raise
-// and the proof after each kWalkLook slots, and the packing after each part.
-
-// A packing in one step.
-struct WholePace {
-    static constexpr std::size_t kSearchLook = 64;
-    static constexpr std::size_t kWalkLook = 256;
-    [[nodiscard]] static constexpr bool is_over() noexcept { return false; }
-};
-
-// A step of one slot.
-struct SlotPace {
-    static constexpr std::size_t kSearchLook = 1;
-    static constexpr std::size_t kWalkLook = 1;
-    [[nodiscard]] static constexpr bool is_over() noexcept { return true; }
-};
-
-// A step up to a deadline.  A slot of the search takes some microseconds, and one of the
-// raise or of the proof some hundred nanoseconds.  So the looks at the counter cost less
-// than a hundredth of the packing, and a step ends some tens of microseconds after its
-// deadline.
-struct TimePace {
-    static constexpr std::size_t kSearchLook = 8;
-    static constexpr std::size_t kWalkLook = 256;
-    ::foundation::effects::cap::Nondet nondet;
-    ::fixy::time::SpinDeadline until;
-    [[nodiscard]] bool is_over() const noexcept { return until.has_passed(nondet); }
-};
-
 // The bytes that a checked slot takes in the pool.
 [[nodiscard]] constexpr uint64_t span_of(TensorSlot const& slot) noexcept {
     return find_span(slot).expect("a check before refused each span that does not fit");
 }
 
-// What the check of the slots gives: the figures of the plan with no pool, and the count of the
-// ops up to the last death of an internal slot.
+// What the check of the slots gives: the figures of the plan with no pool, the shape of the
+// lives of the internal slots, and the order of their births.
 struct SlotFacts {
     PlanFigures figures{};
-    uint32_t num_ops = 0;
+    PlanShape shape{};
+    // The birth of the last internal slot.
+    uint32_t last_birth = 0;
+    // True when no internal slot is born before an internal slot of a lower id.
+    bool is_born_in_order = true;
 };
 
-// Checks each slot, and gives each internal slot the offset zero.  Complexity: O(n).
-[[nodiscard]] ::fixy::Result<SlotFacts, PlanRefusal> check_slots(::fixy::View<TensorSlot> slots) noexcept {
+// Checks each slot, gives each internal slot the offset zero, and writes the facts of the
+// slots.  The facts stay in the place of the caller: a copy of them in one piece would wait for
+// the stores of their fields, and a small plan would feel that.  Complexity: O(n).
+[[nodiscard]] ::fixy::Result<::fixy::Unit, PlanRefusal> check_slots(::fixy::View<TensorSlot> slots,
+                                                                    SlotFacts& facts) noexcept {
     // A pool takes at most kMaxNumSlots slots (PoolAllocator::init), so the
     // plan refuses more before it writes a slot or takes memory.
     if (slots.size() > PoolAllocator::kMaxNumSlots) [[unlikely]] {
@@ -134,7 +112,6 @@ struct SlotFacts {
     // must have its position as its id.  The caller gives the slots, so a
     // slot with another id refuses the region.
     static constexpr uint32_t MAX_DEATH_OP = UINT32_MAX - 3;
-    SlotFacts facts{};
     uint32_t slot_position = 0;
     for (TensorSlot& slot : slots) {
         if (slot.slot_id != SlotId{slot_position}) [[unlikely]] {
@@ -155,97 +132,87 @@ struct SlotFacts {
             }
             // A slot of zero bytes keeps this offset.
             slot.offset_bytes = 0;
-            facts.num_ops = ::fixy::max(facts.num_ops, ::fixy::strict_add(slot.death_op.raw(), uint32_t{1}));
+            facts.shape.add(life_of(slot));
+            facts.is_born_in_order &= facts.last_birth <= slot.birth_op.raw();
+            facts.last_birth = slot.birth_op.raw();
         }
     }
-    if (facts.num_ops > kMaxPlanOps) [[unlikely]] {
+    if (facts.shape.num_ops() > kMaxPlanOps) [[unlikely]] {
         return ::fixy::err(PlanRefusal::OpCountTooLarge);
     }
-    return facts;
+    return ::fixy::Unit{};
 }
 
-// Puts the ids into the order of the packing.  The ids start from the lowest
-// one, and the sort is stable, so two slots that agree in the three keys keep
-// the order of their ids.
-void sort_for_search(::foundation::effects::Alloc a, SlotIds& ids, ::fixy::View<TensorSlot const> slots) noexcept {
-    sort_ids(a, ids, [slots](uint32_t first_id, uint32_t second_id) noexcept {
-        TensorSlot const& first = slot_of(slots, first_id);
-        TensorSlot const& second = slot_of(slots, second_id);
-        const uint64_t first_span = span_of(first);
-        const uint64_t second_span = span_of(second);
-        if (first_span != second_span) return first_span > second_span;
-        const OpLife first_life = life_of(first);
-        const OpLife second_life = life_of(second);
-        const uint32_t first_length = first_life.death - first_life.birth;
-        const uint32_t second_length = second_life.death - second_life.birth;
-        if (first_length != second_length) return first_length > second_length;
-        return first_life.birth < second_life.birth;
-    });
+// Puts the ids into the order of the packing.  One key holds the size and, below it, the
+// length of the life.  The ids start from the lowest one, and the sort is stable, so two
+// slots of one key keep the order of their ids.  The slots of a trace are born in the order
+// of their ids, so that is the order of their births too.  Other slots take a sort by the
+// birth first.
+void sort_for_search(::foundation::effects::Alloc a, SlotIds& ids, ::fixy::View<TensorSlot const> slots,
+                     SlotFacts const& facts) noexcept {
+    const auto by_birth = ::foundation::core::order_by_key(
+        [slots](uint32_t id) noexcept -> uint32_t { return life_of(slot_of(slots, id)).birth; });
+    const auto by_size_and_length =
+        ::foundation::core::order_by_key_descending([slots](uint32_t id) noexcept -> uint64_t {
+            TensorSlot const& slot = slot_of(slots, id);
+            const OpLife life = life_of(slot);
+            return uint64_t{unit_key_of(span_of(slot))} << 32 | (life.death - life.birth);
+        });
+    if (!facts.is_born_in_order) sort_ids(a, ids, by_birth);
+    sort_ids(a, ids, by_size_and_length);
 }
 
 // Gives the slot its offset, and gives its end in units, or no value when it ends past the
-// largest pool.  `placed` holds the slots of the round before it.  `tops` holds the tops of the
-// rounds before, and `floors` starts at them.  Complexity: O(n) for n slots of the round in the
-// worst case, with one step for each block that the search skips.
-template <class Blocks>
-[[nodiscard]] ::fixy::Option<uint32_t> place_slot(TensorSlot& slot, OpTops const& tops, StretchFloors& floors,
-                                                  Blocks& placed) noexcept {
+// largest pool.  The search starts at the highest top over the life, and the slot raises
+// each top that it stands on.  Complexity: the complexity of RoundSearch::place.
+template <class Tops, class Search>
+[[nodiscard]] ::fixy::Option<uint32_t> place_slot(TensorSlot& slot, Tops& tops, Search& search) noexcept {
     const OpLife life = life_of(slot);
     if (span_of(slot) > PoolAllocator::kMaxPoolBytes) [[unlikely]]
         return ::fixy::none;
     const uint32_t span = units_of(span_of(slot));
-    // The rounds before end at their tops, and this round takes each unit below the
-    // floors of the life.
-    const uint32_t low = ::fixy::max(units_of(tops.highest_over(life)), floors.highest_over(life));
-    const uint32_t start = placed.find_room(low, span, life);
+    const uint32_t start = search.place(tops.highest_over(life), span, life);
     const uint32_t end = start + span;
-    if (end > plan_blocks::kMaxPoolUnits) [[unlikely]]
+    if (end > plan_lives::kMaxPoolUnits) [[unlikely]]
         return ::fixy::none;
-    slot.offset_bytes = uint64_t{start} * plan_blocks::kUnitBytes;
-
-    const PlacedSlot new_slot{.start = start, .end = end, .life = life};
-    placed.insert(new_slot);
-    floors.raise(new_slot);
+    slot.offset_bytes = uint64_t{start} * plan_lives::kUnitBytes;
+    tops.raise_from(life, start, end);
     return ::fixy::some(end);
 }
 
 }  // namespace
 
-SlotPacking::SlotPacking(PlanFigures const& figures, uint32_t num_ops, SlotIds&& ids, OpTops&& tops,
-                         ::fixy::HeapArray<uint32_t>&& rows, ::fixy::HeapArray<BlockHead>&& heads) noexcept
-    : figures_{figures},
-      ids_{std::move(ids)},
-      tops_{std::move(tops)},
-      rows_{std::move(rows)},
-      heads_{std::move(heads)},
-      floors_{num_ops} {}
+SlotPacking::SlotPacking(PlanFigures const& figures, SlotIds&& ids, OpTops&& tops, RoundRows&& rows) noexcept
+    : figures_{figures}, ids_{std::move(ids)}, tops_{std::move(tops)}, rows_{std::move(rows)} {}
 
 RegionPacker::Begun RegionPacker::begin_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots) noexcept {
-    return check_slots(slots).match(
-        [a, slots](SlotFacts facts) noexcept -> Begun {
-            SlotIds ids = ids_of_pool_slots(a, slots);
-            if (ids.size() == 0) return SlotPacking::End{facts.figures};
-            sort_for_search(a, ids, slots);
-
-            const uint32_t round_slots = ::fixy::narrow<uint32_t>(::fixy::min(ids.size(), kRoundSlots))
-                                             .expect("a round has at most kRoundSlots slots");
-            const uint32_t blocks = plan_blocks::count_most_blocks(round_slots);
-            ::fixy::HeapArray<uint32_t> rows = ::fixy::mint_heap_array(
-                a, ::fixy::HeapCount<uint32_t>::of_width(blocks * plan_blocks::kBlockNumbers), uint32_t{0});
-            ::fixy::HeapArray<BlockHead> heads =
-                ::fixy::mint_heap_array(a, ::fixy::HeapCount<BlockHead>::of_width(blocks), BlockHead{});
-            return SlotPacking{facts.figures,   facts.num_ops,   std::move(ids), OpTops{a, facts.num_ops},
-                               std::move(rows), std::move(heads)};
-        },
-        [](PlanRefusal refusal) noexcept -> Begun { return SlotPacking::End{::fixy::err(refusal)}; });
+    SlotFacts facts{};
+    return check_slots(slots, facts)
+        .match(
+            [a, slots, &facts](::fixy::Unit /*is_checked*/) noexcept -> Begun {
+                SlotIds ids = ids_of_pool_slots(a, slots);
+                if (ids.size() == 0) return SlotPacking::End{facts.figures};
+                sort_for_search(a, ids, slots, facts);
+                return SlotPacking{facts.figures, std::move(ids), OpTops{a, facts.shape.num_ops()},
+                                   RoundRows{a, facts.shape}};
+            },
+            [](PlanRefusal refusal) noexcept -> Begun { return SlotPacking::End{::fixy::err(refusal)}; });
 }
 
 std::size_t SlotPacking::round_end_() const noexcept { return ::fixy::min(round_begin_ + kRoundSlots, ids_.size()); }
 
-template <class Pace>
+void SlotPacking::begin_round_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot const> slots) noexcept {
+    rows_.begin_round(a, slots,
+                      ids_.view().window(round_begin_, round_end_() - round_begin_).expect("a round is in the ids"));
+    part_ = Part::search;
+}
+
 ::fixy::Option<SlotPacking::End> SlotPacking::advance(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots,
-                                                      Pace const& pace) noexcept {
+                                                      PackingPace const& pace) noexcept {
     switch (part_) {
+        case Part::begin:
+            begin_round_(a, slots);
+            return ::fixy::none;
         case Part::search:
             return search_(slots, pace);
         case Part::raise:
@@ -261,32 +228,28 @@ template <class Pace>
     }
 }
 
-template <class Pace>
-::fixy::Option<SlotPacking::End> SlotPacking::search_(::fixy::View<TensorSlot> slots, Pace const& pace) noexcept {
+::fixy::Option<SlotPacking::End> SlotPacking::search_(::fixy::View<TensorSlot> slots,
+                                                      PackingPace const& pace) noexcept {
     const std::size_t round_end = round_end_();
     const ::fixy::View<uint32_t const> order = ids_.view();
     bool is_in_pool = true;
-    rows_ =
-        ::fixy::with_mut(std::move(rows_), [&heads = heads_, &floors = floors_, &next = next_, &pool_end = pool_end_,
-                                            &block_count = block_count_, &tops = std::as_const(tops_), &is_in_pool,
-                                            slots, order, round_end, &pace](auto row_run) noexcept {
-            heads = ::fixy::with_mut(std::move(heads), [&](auto head_run) noexcept {
-                PlacedBlocks placed{std::move(row_run), std::move(head_run), block_count};
-                for (std::size_t placed_here = 1; next < round_end; ++placed_here) {
-                    const uint32_t id = *order.get(next).expect("the round ends in the ids");
-                    TensorSlot& slot = *slots.get(id).expect("each id is a position of the slots");
-                    place_slot(slot, tops, floors, placed)
-                        .match(
-                            [&pool_end, &next](uint32_t end) noexcept {
-                                pool_end = ::fixy::max(pool_end, end);
-                                ++next;
-                            },
-                            [&is_in_pool]() noexcept { is_in_pool = false; });
-                    if (!is_in_pool || (placed_here % Pace::kSearchLook == 0 && pace.is_over())) break;
-                }
-                block_count = placed.block_count();
-            });
+    tops_.with_writer([&rows = rows_, &next = next_, &pool_end = pool_end_, &is_in_pool, slots, order, round_end,
+                       &pace](auto& tops) noexcept {
+        rows.with_search([&](auto& search) noexcept {
+            for (std::size_t placed_here = 1; next < round_end; ++placed_here) {
+                const uint32_t id = *order.get(next).expect("the round ends in the ids");
+                TensorSlot& slot = *slots.get(id).expect("each id is a position of the slots");
+                place_slot(slot, tops, search)
+                    .match(
+                        [&pool_end, &next](uint32_t end) noexcept {
+                            pool_end = ::fixy::max(pool_end, end);
+                            ++next;
+                        },
+                        [&is_in_pool]() noexcept { is_in_pool = false; });
+                if (!is_in_pool || (placed_here % pace.search_look() == 0 && pace.is_over())) break;
+            }
         });
+    });
     if (!is_in_pool) [[unlikely]]
         return ::fixy::some(End{::fixy::err(PlanRefusal::PoolTooLarge)});
     if (next_ == round_end) {
@@ -297,32 +260,32 @@ template <class Pace>
     return ::fixy::none;
 }
 
-template <class Pace>
-void SlotPacking::raise_round_(::fixy::View<TensorSlot const> slots, Pace const& pace) noexcept {
+// A top of the search is at most the highest end of the slots at its op.  So the raise makes
+// each top that end, over this round and the rounds before.
+void SlotPacking::raise_round_(::fixy::View<TensorSlot const> slots, PackingPace const& pace) noexcept {
     const std::size_t round_end = round_end_();
     const ::fixy::View<uint32_t const> order = ids_.view();
     while (next_ < round_end) {
         const ::fixy::View<uint32_t const> window =
-            order.window(next_, ::fixy::min(std::size_t{Pace::kWalkLook}, round_end - next_))
+            order.window(next_, ::fixy::min(pace.walk_look(), round_end - next_))
                 .expect("the window ends at the end of the round at most");
         tops_.with_writer([slots, window](auto& writer) noexcept {
             for (uint32_t const id : window) {
                 TensorSlot const& slot = slot_of(slots, id);
-                writer.raise(life_of(slot), slot.offset_bytes + span_of(slot));
+                writer.cover(life_of(slot), units_of(slot.offset_bytes + span_of(slot)));
             }
         });
         next_ += window.size();
         if (pace.is_over()) break;
     }
     if (next_ == round_end) {
-        floors_.start_at(tops_);
         round_begin_ = round_end;
-        block_count_ = 0;
-        part_ = Part::search;
+        part_ = Part::begin;
     }
 }
 
 void SlotPacking::sort_for_proof_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot const> slots) noexcept {
+    rows_.end_round();
     sort_by_offset(a, ids_, slots);
     tops_.clear();
     next_ = 0;
@@ -332,19 +295,19 @@ void SlotPacking::sort_for_proof_(::foundation::effects::Alloc a, ::fixy::View<T
 // Two slots that share a byte would give wrong results with no sign of it.  So
 // the plan proves its lives on the offsets that it wrote.  The tops hold the
 // slots of the earlier windows, so the windows prove what one walk proves.
-template <class Pace>
-::fixy::Option<SlotPacking::End> SlotPacking::prove_(::fixy::View<TensorSlot const> slots, Pace const& pace) noexcept {
+::fixy::Option<SlotPacking::End> SlotPacking::prove_(::fixy::View<TensorSlot const> slots,
+                                                     PackingPace const& pace) noexcept {
     const ::fixy::View<uint32_t const> order = ids_.view();
     while (next_ < order.size()) {
         const ::fixy::View<uint32_t const> window =
-            order.window(next_, ::fixy::min(std::size_t{Pace::kWalkLook}, order.size() - next_))
+            order.window(next_, ::fixy::min(pace.walk_look(), order.size() - next_))
                 .expect("the window ends at the count of the ids at most");
         CRUCIBLE_FATAL_INVARIANT(are_lives_apart(slots, window, tops_));
         next_ += window.size();
         if (pace.is_over()) break;
     }
     if (next_ != order.size()) return ::fixy::none;
-    figures_.pool_bytes = uint64_t{pool_end_} * plan_blocks::kUnitBytes;
+    figures_.pool_bytes = uint64_t{pool_end_} * plan_lives::kUnitBytes;
     return ::fixy::some(End{figures_});
 }
 
@@ -369,9 +332,10 @@ RegionPacker::Step RegionPacker::start(::foundation::effects::Alloc a, BuiltRegi
         [&parts](SlotPacking::End end) noexcept { return Step{PlannedRegion{std::move(parts), std::move(end).ok()}}; });
 }
 
-template <class Pace>
-RegionPacker::Step RegionPacker::advance_(PlanPacking packing, ::foundation::effects::Alloc a,
-                                          Pace const& pace) noexcept {
+RegionPacker::Step RegionPacker::step(PlanPacking packing, ::foundation::effects::Alloc a,
+                                      ::foundation::effects::cap::Nondet nondet,
+                                      ::fixy::time::SpinDeadline const& until) noexcept {
+    const PackingPace pace{PackingPace::Deadline{.nondet = nondet, .until = until}};
     auto [end, parcel] = ::foundation::core::with_arena_frame(
         std::move(packing.parts_.parcel),
         [a, &pace, &slot_packing = packing.packing_](auto& /*frame*/, auto& /*ops*/, auto& /*metas*/, auto& /*scalars*/,
@@ -386,12 +350,6 @@ RegionPacker::Step RegionPacker::advance_(PlanPacking packing, ::foundation::eff
         .parcel = std::move(parcel), .content_hash = packing.parts_.content_hash, .numerics = packing.parts_.numerics};
     if (end.is_none()) return PlanPacking{std::move(parts), std::move(packing.packing_)};
     return PlannedRegion{std::move(parts), std::move(end).expect("the test above found the end").ok()};
-}
-
-RegionPacker::Step RegionPacker::step(PlanPacking packing, ::foundation::effects::Alloc a,
-                                      ::foundation::effects::cap::Nondet nondet,
-                                      ::fixy::time::SpinDeadline const& until) noexcept {
-    return advance_(std::move(packing), a, TimePace{.nondet = nondet, .until = until});
 }
 
 PlannedRegion RegionPacker::run(::foundation::effects::Alloc a, BuiltRegion::Parts built, PackingSteps steps) noexcept {
@@ -410,11 +368,9 @@ PlannedRegion RegionPacker::run(::foundation::effects::Alloc a, BuiltRegion::Par
 SlotPacking::End RegionPacker::run_slots(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots,
                                          PackingSteps steps) noexcept {
     return begin_(a, slots).match(
-        [a, slots, steps](SlotPacking packing) noexcept -> SlotPacking::End {
+        [a, slots, pace = PackingPace{steps}](SlotPacking packing) noexcept -> SlotPacking::End {
             for (;;) {
-                ::fixy::Option<SlotPacking::End> packed = steps == PackingSteps::whole
-                                                            ? packing.advance(a, slots, WholePace{})
-                                                            : packing.advance(a, slots, SlotPace{});
+                ::fixy::Option<SlotPacking::End> packed = packing.advance(a, slots, pace);
                 if (packed.is_some()) return std::move(packed).expect("the test above found the end");
             }
         },

@@ -65,7 +65,11 @@ struct PlanFit {
                                                               MemoryPlan const& plan) noexcept;
 
 // Proves that no two internal slots with overlapping lives share a byte, or
-// gives the fault.  Complexity: O(slots * log(slots) + slots * log(ops)).
+// gives the fault.  The proof counts in units of PoolAllocator::ALIGNMENT bytes.  So a slot
+// at an offset that is no multiple of it counts from the multiple below, and a slot
+// that ends past the largest pool is a fault too.  The pool allocator serves
+// neither of the two.  Complexity: O(slots * ops / 64), and one vector step for a short
+// life.
 [[nodiscard]] ::fixy::Result<::fixy::Unit, PlanFault> check_plan_lives(::foundation::effects::Alloc alloc,
                                                                        ::fixy::View<TensorSlot const> slots) noexcept;
 

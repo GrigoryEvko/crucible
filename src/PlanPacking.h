@@ -12,13 +12,15 @@
 // their lengths change no offset.
 //
 // Parts of a packing, in this order:
-//   search   gives each slot of a round its offset
-//   raise    puts the ends of the round into the tops, before the next round
+//   begin    counts the slots of a round, and takes the memory for them.  It is one step
+//   search   gives each slot of the round its offset
+//   raise    raises the tops to the ends of the round, before the next round begins
 //   sort     puts the ids into the order of the offsets.  It is one step
 //   proof    proves that no two lives share a byte
 
-#include "PlanBlocks.h"
+#include "PlanCells.h"
 #include "PlanLives.h"
+#include "PlanTops.h"
 
 #include <crucible/BackgroundThread.h>
 #include <fixy/Core.h>
@@ -30,6 +32,47 @@
 
 namespace crucible {
 
+// The pace of a packing: the slots that a part takes between two looks at the end of its
+// step, and when the step is over.  The search looks after each search_look() slots, the
+// raise and the proof after each walk_look() slots, and the packing after each part.
+class PackingPace {
+public:
+    // The end of a step by the counter of the processor.
+    struct Deadline {
+        ::foundation::effects::cap::Nondet nondet;
+        ::fixy::time::SpinDeadline until;
+    };
+
+    // One step for the whole packing, or a step for each slot.
+    explicit constexpr PackingPace(PackingSteps steps) noexcept
+        : search_look_{steps == PackingSteps::whole ? 64U : 1U},
+          walk_look_{steps == PackingSteps::whole ? 256U : 1U},
+          is_over_{steps == PackingSteps::one_slot} {}
+
+    // A step up to a deadline.  A slot of the search takes from two hundred nanoseconds to
+    // some microseconds, and one of the raise or of the proof about a hundred nanoseconds.
+    // So the looks at the counter cost less than a hundredth of the packing, and a step ends
+    // some tens of microseconds after its deadline.
+    explicit constexpr PackingPace(Deadline deadline) noexcept
+        : search_look_{16}, walk_look_{256}, deadline_{::fixy::some(deadline)} {}
+
+    [[nodiscard]] constexpr std::size_t search_look() const noexcept { return search_look_; }
+    [[nodiscard]] constexpr std::size_t walk_look() const noexcept { return walk_look_; }
+
+    [[nodiscard]] bool is_over() const noexcept {
+        return deadline_.match(
+            [](Deadline const& deadline) noexcept { return deadline.until.has_passed(deadline.nondet); },
+            [this]() noexcept { return is_over_; });
+    }
+
+private:
+    std::size_t search_look_;
+    std::size_t walk_look_;
+    // The answer of a pace with no deadline.
+    bool is_over_ = false;
+    ::fixy::Option<Deadline> deadline_{};
+};
+
 // The packing of one run of slots, whose arrays it owns.  Only RegionPacker makes one, and
 // it gives the same run to each call.
 class SlotPacking {
@@ -38,32 +81,29 @@ public:
     using End = ::fixy::Result<PlanFigures, BackgroundThread::PlanRefusal>;
 
     // Goes on with the part in hand until the pace is over, and gives the end of the
-    // packing, or none while work is left.  The body is in the one unit that calls it.
-    template <class Pace>
+    // packing, or none while work is left.
     [[nodiscard]] ::fixy::Option<End> advance(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots,
-                                              Pace const& pace) noexcept;
+                                              PackingPace const& pace) noexcept;
 
 private:
     friend struct RegionPacker;
 
     enum class Part : uint8_t {
+        begin,
         search,
         raise,
         sort,
         proof,
     };
 
-    explicit SlotPacking(PlanFigures const& figures, uint32_t num_ops, plan_lives::SlotIds&& ids,
-                         plan_lives::OpTops&& tops, ::fixy::HeapArray<uint32_t>&& rows,
-                         ::fixy::HeapArray<plan_blocks::BlockHead>&& heads) noexcept;
+    explicit SlotPacking(PlanFigures const& figures, plan_lives::SlotIds&& ids, plan_lives::OpTops&& tops,
+                         plan_cells::RoundRows&& rows) noexcept;
 
-    template <class Pace>
-    [[nodiscard]] ::fixy::Option<End> search_(::fixy::View<TensorSlot> slots, Pace const& pace) noexcept;
-    template <class Pace>
-    void raise_round_(::fixy::View<TensorSlot const> slots, Pace const& pace) noexcept;
+    void begin_round_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot const> slots) noexcept;
+    [[nodiscard]] ::fixy::Option<End> search_(::fixy::View<TensorSlot> slots, PackingPace const& pace) noexcept;
+    void raise_round_(::fixy::View<TensorSlot const> slots, PackingPace const& pace) noexcept;
     void sort_for_proof_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot const> slots) noexcept;
-    template <class Pace>
-    [[nodiscard]] ::fixy::Option<End> prove_(::fixy::View<TensorSlot const> slots, Pace const& pace) noexcept;
+    [[nodiscard]] ::fixy::Option<End> prove_(::fixy::View<TensorSlot const> slots, PackingPace const& pace) noexcept;
 
     // The end of the round of round_begin_ in the order of the search.
     [[nodiscard]] std::size_t round_end_() const noexcept;
@@ -72,19 +112,16 @@ private:
     // The ids of the slots of the pool, in the order of the search, and then in the order
     // of the offsets for the proof.
     plan_lives::SlotIds ids_;
-    // The tops of the rounds before, and then the tops of the proof.
+    // The tops of the search, and then the tops of the proof.
     plan_lives::OpTops tops_;
-    // The two runs of the blocks of a round, and the count of its blocks.
-    ::fixy::HeapArray<uint32_t> rows_;
-    ::fixy::HeapArray<plan_blocks::BlockHead> heads_;
-    std::size_t block_count_ = 0;
-    plan_blocks::StretchFloors floors_;
+    // The placed slots of the round.
+    plan_cells::RoundRows rows_;
     std::size_t round_begin_ = 0;
     // The next position of the part in hand in the ids.
     std::size_t next_ = 0;
     // The highest end of a placed slot in units.
     uint32_t pool_end_ = 0;
-    Part part_ = Part::search;
+    Part part_ = Part::begin;
 };
 
 // The packing of the slots of a built region that is not finished.  It owns the parts of
@@ -128,8 +165,6 @@ private:
     using Begun = ::fixy::OneOf<SlotPacking, SlotPacking::End>;
 
     [[nodiscard]] static Begun begin_(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots) noexcept;
-    template <class Pace>
-    [[nodiscard]] static Step advance_(PlanPacking packing, ::foundation::effects::Alloc a, Pace const& pace) noexcept;
 };
 
 }  // namespace crucible

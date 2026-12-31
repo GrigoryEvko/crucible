@@ -9,8 +9,10 @@
 #include <crucible/PlanLoad.h>
 
 #include "PlanLives.h"
+#include "PlanTops.h"
 
 #include <fixy/Core.h>
+#include <foundation/core/Sort.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -27,18 +29,32 @@ namespace {
     return !slot.is_external && slot.nbytes != 0;
 }
 
+// The units from start to end.
+struct UnitRange {
+    uint32_t start = 0;
+    uint32_t end = 0;
+};
+
+// The units that hold a byte of the slot, or no value for a slot that ends past the
+// largest pool.
+[[nodiscard]] constexpr ::fixy::Option<UnitRange> find_units(TensorSlot const& slot) noexcept {
+    CRUCIBLE_LET_ELSE(end_bytes, ::fixy::checked_add(slot.offset_bytes, slot.nbytes), ::fixy::Option<UnitRange>{});
+    if (end_bytes > PoolAllocator::kMaxPoolBytes) return ::fixy::none;
+    return ::fixy::some(UnitRange{.start = units_of(slot.offset_bytes), .end = units_of(end_bytes + (kUnitBytes - 1))});
+}
+
 }  // namespace
 
 OpTops::OpTops(::foundation::effects::Alloc alloc, uint32_t num_ops) noexcept {
-    const uint32_t leaves = ::fixy::bit_ceil(num_ops).expect("a plan covers at most kMaxPlanOps ops");
-    most_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint64_t>::of_width(2 * leaves), uint64_t{0});
-    whole_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint64_t>::of_width(leaves), uint64_t{0});
+    const uint32_t blocks = ::fixy::div_ceil(num_ops, kBlockOps);
+    blocks_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<OpBlock>::of_width(blocks), OpBlock{});
+    ranges_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<BlockRange>::of_width(blocks), BlockRange{});
 }
 
 void OpTops::clear() noexcept {
-    const auto fill_with_zeros = [](auto run) noexcept { ::fixy::fill(std::move(run), uint64_t{0}); };
-    most_ = ::fixy::with_mut(std::move(most_), fill_with_zeros);
-    whole_ = ::fixy::with_mut(std::move(whole_), fill_with_zeros);
+    blocks_ = ::fixy::with_mut(std::move(blocks_), [](auto run) noexcept { ::fixy::fill(std::move(run), OpBlock{}); });
+    ranges_ =
+        ::fixy::with_mut(std::move(ranges_), [](auto run) noexcept { ::fixy::fill(std::move(run), BlockRange{}); });
 }
 
 SlotIds ids_of_pool_slots(::foundation::effects::Alloc alloc, ::fixy::View<TensorSlot const> slots) noexcept {
@@ -58,9 +74,9 @@ SlotIds ids_of_pool_slots(::foundation::effects::Alloc alloc, ::fixy::View<Tenso
 }
 
 void sort_by_offset(::foundation::effects::Alloc alloc, SlotIds& ids, ::fixy::View<TensorSlot const> slots) noexcept {
-    sort_ids(alloc, ids, [slots](uint32_t first, uint32_t second) noexcept {
-        return slot_of(slots, first).offset_bytes < slot_of(slots, second).offset_bytes;
-    });
+    sort_ids(alloc, ids, ::foundation::core::order_by_key([slots](uint32_t id) noexcept -> uint32_t {
+                 return unit_key_of(slot_of(slots, id).offset_bytes);
+             }));
 }
 
 bool are_lives_apart(::fixy::View<TensorSlot const> slots, ::fixy::View<uint32_t const> ids_by_offset,
@@ -69,15 +85,11 @@ bool are_lives_apart(::fixy::View<TensorSlot const> slots, ::fixy::View<uint32_t
     tops.with_writer([&is_apart, slots, ids_by_offset](auto& writer) noexcept {
         for (uint32_t const id : ids_by_offset) {
             TensorSlot const& slot = slot_of(slots, id);
-            const bool is_above = writer.highest_over(life_of(slot)) <= slot.offset_bytes;
-            is_apart = is_above
-                    && ::fixy::checked_add(slot.offset_bytes, slot.nbytes)
-                           .match(
-                               [&slot, &writer](uint64_t end) noexcept {
-                                   writer.raise(life_of(slot), end);
-                                   return true;
-                               },
-                               []() noexcept { return false; });
+            is_apart = find_units(slot).match(
+                [&slot, &writer](UnitRange taken) noexcept {
+                    return writer.cover(life_of(slot), taken.end) <= taken.start;
+                },
+                []() noexcept { return false; });
             if (!is_apart) return;
         }
     });

@@ -482,6 +482,11 @@ crucible_test(test_merkle_loop)
 crucible_test(test_memory_plan)
 crucible_test(test_plan_packing)
 crucible_test(test_plan_blocks)
+# The slots of the recorded trace of the tree, planned beside the plain form.
+crucible_test(test_plan_recorded)
+target_compile_definitions(test_plan_recorded PRIVATE
+  CRUCIBLE_TEST_DATA_DIRECTORY="${CMAKE_SOURCE_DIR}/test/data"
+  CRUCIBLE_TEST_FIRST_FORMAT_TRACE="${CMAKE_SOURCE_DIR}/test/data/minigpt_cpu.crtrace")
 # The kernels of the CPU reference backend against the oracles of
 # test/exact_sum.h and test/product_rig.h.  On x86_64 the units of the levels
 # x86-64-v3 and x86-64-v4 compute the digests of the kernels with their own
