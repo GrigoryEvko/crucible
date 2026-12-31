@@ -23,6 +23,9 @@ A region holds at most about 262,000 ops, and the detector keeps the newest
     two branches       a forward with two branches after one prefix, whose
                        regions have more than 1,024 slots each.  A call of one
                        branch leaves the replay of the other one in the middle
+    the memory         the largest resident memory of the cases before it.  The
+                       copy of a region that a replay reads holds the tensors
+                       that the ops have, and not the most that an op can have
 """
 
 from __future__ import annotations
@@ -57,6 +60,10 @@ PAST_THE_LOG = 40_000
 WARM_CALLS = 12
 # The ops of the common prefix and of the tail of a forward with two branches.  Each op gives one slot.
 BRANCH_OPS = 700
+# The most resident memory of the test, in KiB.  The cases take about 720 MiB, and about 80 more when the kernel moves
+# the thread to another memory node between two copies of the largest region.  That region has 140,000 ops with 2.4
+# tensors each.  A copy with a place for 32 tensors at each op takes 730 MiB more, so it passes this limit.
+MOST_MEMORY_KIB = 1024 * 1024
 
 
 class Loop(nn.Module):
@@ -263,6 +270,16 @@ def judge_two_branches() -> list[str]:
     return problems
 
 
+def judge_the_memory() -> list[str]:
+    """Compare the largest resident memory of the process with its limit.
+
+    The count of the process starts at its exec, and ru_maxrss of getrusage can hold the memory of the parent.
+    """
+    lines = Path("/proc/self/status").read_text(encoding="utf-8").splitlines()
+    peak = next(int(line.split()[1]) for line in lines if line.startswith("VmHWM:"))
+    return [f"the cases took {peak} KiB of memory, more than {MOST_MEMORY_KIB}"] if peak > MOST_MEMORY_KIB else []
+
+
 def main() -> int:
     """Run each case, and return 0 when no case has a problem."""
     torch.set_num_threads(1)
@@ -273,6 +290,7 @@ def main() -> int:
         "refused ops": judge_refused_ops,
         "the reason": judge_the_reason,
         "two branches": judge_two_branches,
+        "the memory": judge_the_memory,
     }
     has_problem = False
     for name, judge in judges.items():
