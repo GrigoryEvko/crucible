@@ -467,6 +467,21 @@ class TensorMemory(enum.IntEnum):
     OF_CRUCIBLE = 1
 
 
+class MemoryPolicy(enum.IntEnum):
+    """The memory policy that a session gave its thread (CRUCIBLE_MEMORY_POLICY_* of vessel_api.h)."""
+
+    # The create gave this thread no policy, such as after a release of the Vigil by another thread.
+    NOT_JOINED = 0
+    # MPOL_LOCAL keeps the scan of the NUMA balancing of the kernel out of the thread.
+    LOCAL = 1
+    # The program or numactl gave the thread a policy before the session, and it stays.
+    OF_PROGRAM = 2
+    # The host has one memory node, so the kernel does not scan.
+    ONE_NODE = 3
+    # The kernel or a filter of system calls refused the policy.
+    REFUSED = 4
+
+
 class CrucibleConfiguration(ctypes.Structure):
     """The configuration of one Vigil, in the layout of CrucibleConfiguration of vessel_api.h.
 
@@ -2600,6 +2615,7 @@ MIRRORED_CONSTANTS: dict[str, type[enum.IntEnum]] = {
     "CRUCIBLE_CONFIGURATION_": ConfigurationLayout,
     "CRUCIBLE_PERF_REPORTS_": PerfReports,
     "CRUCIBLE_TENSOR_MEMORY_": TensorMemory,
+    "CRUCIBLE_MEMORY_POLICY_": MemoryPolicy,
 }
 
 # The library of an entry line of the layout table: an entry of vessel_api.h,
@@ -3241,6 +3257,14 @@ class _VesselLib:
         block = CrucibleStatus()
         check_handle_status(self._lib.crucible_read_status(h, ctypes.byref(block)), "crucible_read_status")
         return block
+
+    def memory_policy(self, h: int) -> MemoryPolicy:
+        """The memory policy that the create of the Vigil gave this thread (crucible_read_memory_policy).
+
+        Raises:
+            CrucibleHandleError: If the library refuses the handle (check_handle_status)
+        """
+        return MemoryPolicy(self._read("crucible_read_memory_policy", h, ctypes.c_uint32))
 
     def is_compiled(self, h: int) -> bool:
         """True once the Vigil replays a region instead of recording one."""
@@ -5474,6 +5498,10 @@ class CrucibleNative:
     def status(self) -> CrucibleStatus:
         """The status of the Vigil in one block: one call for each field that a caller reads together."""
         return self._live_vessel().status(self._handle)
+
+    def memory_policy(self) -> MemoryPolicy:
+        """The memory policy that the attach gave this thread, or the reason why it gave none."""
+        return self._live_vessel().memory_policy(self._handle)
 
     def is_compiled(self) -> bool:
         """True once the Vigil replays a region instead of recording one."""

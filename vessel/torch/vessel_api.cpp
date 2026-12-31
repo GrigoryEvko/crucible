@@ -27,7 +27,9 @@
 #include <crucible/Vigil.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/os/Fs.h>
+#include <fixy/os/LocalMemoryPolicy.h>
 #include <fixy/os/Path.h>
 #include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
@@ -320,11 +322,54 @@ configured_parts_of(::fixy::Option<ConfigurationWords> given) noexcept {
         [&parts]() noexcept { return Parts::some(std::move(parts)); });
 }
 
+static_assert(
+    crucible::vessel::kVigilSlots < ::fixy::thread::kMemoryPolicyUsers,
+    "each slot of the table of the handles is one user of the memory policy of a thread, and a create is one more");
+
+// The user of the memory policy of a thread for a create whose Vigil has no slot yet.
+static constexpr ::fixy::thread::MemoryPolicyUser kPolicyUserOfCreate{::fixy::index<crucible::vessel::kVigilSlots>()};
+
+// The user of the memory policy of a thread for the Vigil of a handle: its slot in the table.
+[[nodiscard]] static ::fixy::thread::MemoryPolicyUser policy_user_of(CrucibleHandle h) noexcept {
+    return ::fixy::thread::MemoryPolicyUser::check(h & crucible::vessel::kSlotIndexMask)
+        .expect("the mask of a handle leaves the index of a slot");
+}
+
+// Gives the calling thread MPOL_LOCAL for its create, so the kernel does not scan the memory of the program in the
+// recording thread (fixy/os/LocalMemoryPolicy.h).  The threads of the pipeline start after this step, so they inherit
+// the policy and keep it.  Their pages lie where the default policy puts them, and the kernel does not scan in them.
+static void join_memory_policy(::fixy::InitLoadCtx const& init, ::fixy::concurrent::HostFacts const& facts) noexcept {
+    static_cast<void>(::fixy::thread::join_local_memory_policy(
+        init, ::fixy::thread::MemoryNodeCount{::fixy::saturating_narrow<uint32_t>(facts.numa_nodes)},
+        kPolicyUserOfCreate));
+}
+
+// The CRUCIBLE_MEMORY_POLICY_* word of the Vigil of the handle on the calling thread.
+[[nodiscard]] static uint32_t memory_policy_word_of(CrucibleHandle h) noexcept {
+    switch (::fixy::thread::memory_policy_of(policy_user_of(h))) {
+        case ::fixy::thread::MemoryPolicyAnswer::not_joined:
+            return CRUCIBLE_MEMORY_POLICY_NOT_JOINED;
+        case ::fixy::thread::MemoryPolicyAnswer::local:
+            return CRUCIBLE_MEMORY_POLICY_LOCAL;
+        case ::fixy::thread::MemoryPolicyAnswer::own_policy:
+            return CRUCIBLE_MEMORY_POLICY_OF_PROGRAM;
+        case ::fixy::thread::MemoryPolicyAnswer::one_node:
+            return CRUCIBLE_MEMORY_POLICY_ONE_NODE;
+        case ::fixy::thread::MemoryPolicyAnswer::refused:
+            return CRUCIBLE_MEMORY_POLICY_REFUSED;
+        default:
+            ::fixy::unreachable();
+    }
+}
+
 // A new Vigil of the eager word and of the parts of the configuration in the
 // table of the handles, built through the init context of the session, and
 // its handle.  Else the refusal of a thread of its pipeline, or the refusal of
 // the admit of the table, and each one ends the new Vigil.  CreateRefusal holds
-// the CRUCIBLE_HANDLE_* status of a refusal.
+// the CRUCIBLE_HANDLE_* status of a refusal.  The calling thread holds the new
+// Vigil, so it gets the memory policy of a recording thread.  It gets the policy
+// before the start of the pipeline, so no system call stands between that start
+// and the return.  The mint of the Vigil finds the host facts loaded.
 struct CreateRefusal {
     uint32_t status = CRUCIBLE_HANDLE_REFUSED;
 };
@@ -335,53 +380,78 @@ create_vigil(::fixy::InitLoadCtx const& init, crucible::EagerNumerics eager, Con
     config.eager = eager;
     config.host_profiles = std::move(parts.host_profiles);
     config.perf = parts.perf;
-    return crucible::mint_boxed_vigil(init, std::move(config))
-        .match(
-            [](::fixy::Box<crucible::Vigil> vigil) noexcept -> Created {
-                return crucible::vessel::vigil_handles.admit(std::move(vigil))
-                    .match([](crucible::vessel::VigilHandle handle) noexcept -> Created { return handle.raw(); },
-                           [](crucible::vessel::HandleRefusal refused) noexcept -> Created {
-                               return ::fixy::err(CreateRefusal{.status = crucible::vessel::handle_code_of(refused)});
-                           });
-            },
-            [](crucible::VigilRefusal refused) noexcept -> Created {
-                bool const is_thread = refused == crucible::VigilRefusal::no_thread;
-                return ::fixy::err(
-                    CreateRefusal{.status = is_thread ? CRUCIBLE_HANDLE_NO_THREAD : CRUCIBLE_HANDLE_NO_MEMORY});
-            });
+    constexpr auto refuse_memory = [](::fixy::AllocError /*refused*/) noexcept {
+        return CreateRefusal{.status = CRUCIBLE_HANDLE_NO_MEMORY};
+    };
+    CRUCIBLE_TRY(
+        facts,
+        ::fixy::concurrent::ParallelismRule::try_load_host_facts(init, config.host_profiles).map_err(refuse_memory));
+    join_memory_policy(init, facts);
+    Created created =
+        crucible::mint_boxed_vigil(init, std::move(config))
+            .match(
+                [](::fixy::Box<crucible::Vigil> vigil) noexcept -> Created {
+                    return crucible::vessel::vigil_handles.admit(std::move(vigil))
+                        .match(
+                            [](crucible::vessel::VigilHandle handle) noexcept -> Created {
+                                ::fixy::thread::hand_over_local_memory_policy(kPolicyUserOfCreate,
+                                                                              policy_user_of(handle.raw()));
+                                return handle.raw();
+                            },
+                            [](crucible::vessel::HandleRefusal refused) noexcept -> Created {
+                                return ::fixy::err(CreateRefusal{.status = crucible::vessel::handle_code_of(refused)});
+                            });
+                },
+                [](crucible::VigilRefusal refused) noexcept -> Created {
+                    bool const is_thread = refused == crucible::VigilRefusal::no_thread;
+                    return ::fixy::err(
+                        CreateRefusal{.status = is_thread ? CRUCIBLE_HANDLE_NO_THREAD : CRUCIBLE_HANDLE_NO_MEMORY});
+                });
+    // A refused create still has its use here.  After an admit the slot has it, and this step makes no call.
+    ::fixy::thread::leave_local_memory_policy(kPolicyUserOfCreate);
+    return created;
 }
 
 // The end of the Vigil of the handle, and a CRUCIBLE_HANDLE_* status.  The
 // end of the Box that withdraw gives ends the Vigil and joins its background
-// thread.
+// thread.  The recording thread leaves the memory policy of the Vigil after
+// that, so no scan of the kernel makes the end longer.  Another thread that
+// ends a Vigil has no use of the policy, so its own policy stays.
 [[nodiscard]] static uint32_t destroy_vigil(CrucibleHandle h) noexcept {
+    const uint32_t status =
+        crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{h})
+            .match(
+                [](crucible::vessel::HeldVigil held) noexcept {
+                    return crucible::vessel::vigil_handles.withdraw(std::move(held))
+                        .match([](::fixy::Box<crucible::Vigil>) noexcept -> uint32_t { return CRUCIBLE_HANDLE_LIVE; },
+                               [](crucible::vessel::HandleRefusal refused) noexcept {
+                                   return crucible::vessel::handle_code_of(refused);
+                               });
+                },
+                [](crucible::vessel::HandleRefusal refused) noexcept {
+                    return crucible::vessel::handle_code_of(refused);
+                });
+    if (status == CRUCIBLE_HANDLE_LIVE) ::fixy::thread::leave_local_memory_policy(policy_user_of(h));
+    return status;
+}
+
+// The release of the producer claim of the Vigil of the handle, and a
+// CRUCIBLE_HANDLE_* status.  The thread leaves the memory policy of the Vigil.
+// The next thread that claims the Vigil gets no policy, because an op makes no
+// system call.
+[[nodiscard]] static uint32_t release_vigil_claim(CrucibleHandle h) noexcept {
     return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{h})
         .match(
-            [](crucible::vessel::HeldVigil held) noexcept {
-                return crucible::vessel::vigil_handles.withdraw(std::move(held))
+            [h](crucible::vessel::HeldVigil held) noexcept {
+                return crucible::vessel::vigil_handles.release(std::move(held))
                     .match(
-                        [](::fixy::Box<crucible::Vigil> ended) noexcept -> uint32_t {
-                            static_cast<void>(ended);
+                        [h](::fixy::Unit) noexcept -> uint32_t {
+                            ::fixy::thread::leave_local_memory_policy(policy_user_of(h));
                             return CRUCIBLE_HANDLE_LIVE;
                         },
                         [](crucible::vessel::HandleRefusal refused) noexcept {
                             return crucible::vessel::handle_code_of(refused);
                         });
-            },
-            [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
-}
-
-// The release of the producer claim of the Vigil of the handle, and a
-// CRUCIBLE_HANDLE_* status.
-[[nodiscard]] static uint32_t release_vigil_claim(CrucibleHandle h) noexcept {
-    return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{h})
-        .match(
-            [](crucible::vessel::HeldVigil held) noexcept {
-                return crucible::vessel::vigil_handles.release(std::move(held))
-                    .match([](::fixy::Unit) noexcept -> uint32_t { return CRUCIBLE_HANDLE_LIVE; },
-                           [](crucible::vessel::HandleRefusal refused) noexcept {
-                               return crucible::vessel::handle_code_of(refused);
-                           });
             },
             [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
 }
@@ -957,6 +1027,11 @@ uint32_t crucible_flush(CrucibleHandle h, uint32_t* out) noexcept {
 // The status of the Vigil of the handle (status_of).
 uint32_t crucible_read_status(CrucibleHandle h, CrucibleStatus* out) noexcept {
     return answer(h, out, [](crucible::Vigil& vigil) noexcept -> CrucibleStatus { return status_of(vigil); });
+}
+
+// The memory policy of the calling thread for the Vigil of the handle (memory_policy_word_of).
+uint32_t crucible_read_memory_policy(CrucibleHandle h, uint32_t* out) noexcept {
+    return answer(h, out, [h](crucible::Vigil&) noexcept -> uint32_t { return memory_policy_word_of(h); });
 }
 
 // The eager word on the Vigil of the handle (observe_eager_word).

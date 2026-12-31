@@ -980,6 +980,9 @@ target_compile_definitions(test_vessel_c_entries PRIVATE
 # pthread_create, so each start of libcrucible_vessel.so goes through it.
 crucible_test(test_vessel_start_refusals)
 target_link_libraries(test_vessel_start_refusals PRIVATE crucible_vessel)
+# The memory policy of the recording thread from the create of a Vigil to its end.
+crucible_test(test_vessel_memory_policy)
+target_link_libraries(test_vessel_memory_policy PRIVATE crucible_vessel)
 crucible_test(test_vessel_entry_slots)
 # The order of the steps of the open and the close of a session of a Vigil,
 # on steps that fail at each step in turn: a failed open leaves no live Vigil,

@@ -330,7 +330,9 @@ typedef struct {
 // and so does a process whose free slots all retired.  A thread of the
 // background pipeline that the host refuses gives NO_THREAD.  Refused memory gives
 // NO_MEMORY for the parts that the status names, and it ends the process for the
-// others.  The call returns when each thread of the pipeline runs.
+// others.  The call returns when each thread of the pipeline runs.  The calling
+// thread gets a memory policy for the life of the Vigil (CRUCIBLE_MEMORY_POLICY_*),
+// and the threads of the pipeline inherit it.  A refused create leaves no policy.
 CRUCIBLE_VESSEL_API uint32_t crucible_create(uint32_t eager_numerics, const CrucibleConfiguration* configuration,
                                              CrucibleHandle* out) CRUCIBLE_VESSEL_NOEXCEPT;
 
@@ -655,6 +657,27 @@ CRUCIBLE_VESSEL_API int crucible_is_structural_scalar(uint64_t schema_hash, uint
 // child of a fork the background thread runs only in the parent, so an op that
 // the child recorded gives 0, also with no wait.
 CRUCIBLE_VESSEL_API uint32_t crucible_flush(CrucibleHandle h, uint32_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
+
+// The memory policy that the create of a Vigil gave its thread (crucible_read_memory_policy).  The policy MPOL_LOCAL keeps
+// the scan of the NUMA balancing of the kernel out of the recording thread.  Each new page still lies on the node of the
+// thread that touches it first.  A refused policy is no error: the session records as with each other word.
+enum {
+    // The create gave this thread no policy: the thread took the Vigil after a release of another hold.
+    CRUCIBLE_MEMORY_POLICY_NOT_JOINED = 0,
+    // The thread has MPOL_LOCAL until the end of its last Vigil, or until it gives them up.
+    CRUCIBLE_MEMORY_POLICY_LOCAL = 1,
+    // The program or numactl gave the thread a policy before, and it stays.
+    CRUCIBLE_MEMORY_POLICY_OF_PROGRAM = 2,
+    // The host has one memory node, so the kernel does not scan.
+    CRUCIBLE_MEMORY_POLICY_ONE_NODE = 3,
+    // The kernel or a filter of system calls refused the policy, such as in a container of Docker with no CAP_SYS_NICE.
+    CRUCIBLE_MEMORY_POLICY_REFUSED = 4
+};
+
+// out: the CRUCIBLE_MEMORY_POLICY_* word of the Vigil on the calling thread.  The entry makes no system call, so it does
+// not see a policy that the program set after the create.  A dispatch reads the status of the Vigil, and this word is not
+// in that status, so no op pays for it.
+CRUCIBLE_VESSEL_API uint32_t crucible_read_memory_policy(CrucibleHandle h, uint32_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
 
 // The status of a Vigil in one block, which crucible_read_status writes.  The
 // owner of each field, and the load that reads it:

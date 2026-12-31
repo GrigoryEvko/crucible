@@ -10,8 +10,11 @@
 //   - After 100 refused creates, the process has the threads and the descriptors of before, and no refusal leaves a
 //     mapping behind.
 //   - A Vigil that a mint gives in place cannot give an error, so that mint ends the process with its text.
+//   - On a host with two memory nodes, a create has its memory policy before its first start, and a refused create
+//     leaves the default policy.
 
 #include "../vessel/torch/vessel_api.h"
+#include "memory_policy_probe.h"
 #include "threads_at_rest.h"
 
 #include <crucible/Vigil.h>
@@ -45,8 +48,14 @@ enum class AtTheStart : std::uint8_t {
 constinit ::fixy::Atomic<std::uint32_t> starts_to_the_case{0};
 constinit ::fixy::Atomic<AtTheStart> at_the_start{AtTheStart::refuse};
 
+// The starts of a thread with MPOL_LOCAL, and the starts of a thread with another policy.
+constinit ::fixy::Atomic<std::uint32_t> starts_with_the_policy{0};
+constinit ::fixy::Atomic<std::uint32_t> starts_with_no_policy{0};
+
 // Counts one start.  True for the start of the case.
 [[nodiscard]] bool is_start_of_the_case() noexcept {
+    bool const has_policy = crucible::test::has_memory_policy(::fixy::numa::ThreadPolicyKind::local);
+    static_cast<void>((has_policy ? starts_with_the_policy : starts_with_no_policy).fetch_add_acq_rel(1));
     std::uint32_t const left = starts_to_the_case.load_acquire();
     if (left == 0) return false;
     starts_to_the_case.store_release(left - 1);
@@ -184,6 +193,30 @@ void refused_creates_leave_nothing_behind(crucible::test::ThreadsAtRest const& a
     ::fixy::check::pass(kTest, "  refused_creates_leave_nothing_behind: PASSED\n");
 }
 
+// The policy comes before the first start, so no system call of it stands between the start of the pipeline and the return
+// of the create.
+void a_create_has_its_policy_before_its_first_start() {
+    using ::fixy::numa::ThreadPolicyKind;
+    ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+    bool const has_two_nodes = ::fixy::numa::read_allowed_numa_nodes(startup).is_ok_and(
+        [](::fixy::NumaNodeSet const& nodes) noexcept { return nodes.size() > 1; });
+    if (!has_two_nodes || !crucible::test::has_memory_policy(ThreadPolicyKind::first_touch)) {
+        ::fixy::check::pass(kTest, "  a_create_has_its_policy_before_its_first_start: [skipped] one memory node, or a "
+                                   "policy of the program\n");
+        return;
+    }
+    starts_with_the_policy.store_release(0);
+    starts_with_no_policy.store_release(0);
+    create_and_destroy();
+    CRUCIBLE_TEST_ASSERT(kTest, starts_with_the_policy.load_acquire() == kStartsOfOneCreate);
+    CRUCIBLE_TEST_ASSERT(kTest, starts_with_no_policy.load_acquire() == 0);
+    for (std::uint32_t start = 1; start <= kStartsOfOneCreate; ++start) {
+        create_with_no_thread(start, AtTheStart::refuse);
+        CRUCIBLE_TEST_ASSERT(kTest, crucible::test::has_memory_policy(ThreadPolicyKind::first_touch));
+    }
+    ::fixy::check::pass(kTest, "  a_create_has_its_policy_before_its_first_start: PASSED\n");
+}
+
 void a_mint_in_place_ends_the_process() {
     ::fixy::check::expect_dies(
         kTest,
@@ -202,6 +235,7 @@ void a_mint_in_place_ends_the_process() {
 int main() {
     crucible::test::ThreadsAtRest const at_rest{};
     create_and_destroy();
+    a_create_has_its_policy_before_its_first_start();
     a_mint_in_place_ends_the_process();
     each_refused_start_gives_no_vigil();
     refused_creates_leave_nothing_behind(at_rest);
