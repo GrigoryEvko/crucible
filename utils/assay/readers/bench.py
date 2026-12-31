@@ -92,7 +92,7 @@ Report
     branches of the measuring thread over the sampled loop, and those that the
     processor mispredicted.  mispredicted_calls is 1 for a row whose share of
     them is over the bound of the harness (the indirect branches of
-    bench/bench_harness.h).  A host with no such counter gives zeros.
+    bench/bench_harness.h).  A run with no such count leaves the three out.
 
 Rows
     The text of a report is one line, and it gives the percentiles in the

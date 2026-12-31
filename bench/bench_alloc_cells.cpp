@@ -95,11 +95,13 @@
 //   (Medians of the table).  start_root and arena have no counts
 //   (has_instructions).
 //   A processor has few counters, and the kernel gives them to all events of the
-//   host in turns.  The program drops the three fields when its event had to wait
-//   for one time.  The host of a virtual machine can also take the events of some
-//   time away with no sign.  Then a call counts less than an empty pair, or a loop
-//   of a known length has a wrong count, and the program drops the fields too.
-//   A build with a sanitizer has no counts.  The standard error gives the reason.
+//   host in turns.  The process that counts gives no number when its event had to
+//   wait for one time.  The host of a virtual machine can also take the events of
+//   some time away with no sign.  Then a call counts less than an empty pair, or a
+//   loop of a known length has a wrong count, and the process gives no number too.
+//   A build with a sanitizer has no counts.  In each of these cases, the process
+//   ends with a text that names the cell and the reason (NoCount).  The three
+//   fields are then absent, and the program writes that text to the standard error.
 //   These facts of the host and of the build change a count:
 //     - The compiler and its -march
 //     - The version of the kernel, for a new span: the take reads its node through
@@ -296,8 +298,68 @@ struct Instructions final {
     std::uint64_t round = 0;
 };
 
+// Why a process has no instructions of its cell (the instructions).
+enum class NoCount : std::uint8_t {
+    // The build has a sanitizer, or the host gives no such counter to the program.
+    no_counter,
+    // The event had to wait for a counter of the processor.
+    waited,
+    // The two times of a count came from two moments in each read of the door.
+    torn,
+    // The kernel gave an error to a read.
+    refused_read,
+    // A call counts less than an empty pair of reads, or more than 32 bits hold.
+    wrong_call,
+    // A loop of a known length has a wrong count.
+    wrong_loop,
+    // The cell made no take.
+    no_take,
+};
+
+[[nodiscard]] constexpr ::fixy::TextView text_of(NoCount reason) noexcept {
+    switch (reason) {
+        case NoCount::no_counter:
+            return "the host has no counter of them for this program, or the build has a sanitizer";
+        case NoCount::waited:
+            return "the event had to wait for a counter of the processor, because other events of the host took them all";
+        case NoCount::torn:
+            return "a switch of the thread came into each read of one count";
+        case NoCount::refused_read:
+            return "the kernel gave an error to a read of the counter";
+        case NoCount::wrong_call:
+            return "a call counts less than an empty pair of reads, so the host took the counter away";
+        case NoCount::wrong_loop:
+            return "a loop of a known length has a wrong count, so the host took the counter away";
+        case NoCount::no_take:
+            return "the cell made no take";
+        default:
+            break;
+    }
+    ::fixy::unreachable();
+}
+
+// The most instructions that a thousand turns of a loop count too many or too few.  An
+// interrupt in a loop adds one or two, and some pairs of reads count one less.
+constexpr std::uint64_t kLoopNoise = 3;
+
+// True when a loop of a thousand more turns has a thousand times a whole number of
+// instructions more.  Each turn has the same instructions, so no other growth is a
+// right count.
+[[nodiscard]] constexpr bool is_thousand_turns(std::uint64_t less, std::uint64_t more) noexcept {
+    if (more < less + 1000 - kLoopNoise) return false;
+    std::uint64_t const grown = more - less;
+    std::uint64_t const nearest = (grown + 500) / 1000 * 1000;
+    return ::fixy::max(grown, nearest) - ::fixy::min(grown, nearest) <= kLoopNoise;
+}
+
+// Three loops pass when the middle one counts two instructions more.  A loop that lost
+// four instructions does not pass.
+static_assert(is_thousand_turns(3132, 6134) && is_thousand_turns(6134, 9131));
+static_assert(!is_thousand_turns(3132, 6128) && !is_thousand_turns(3132, 3132) && !is_thousand_turns(2, 1));
+
 // The counter of the instructions of the calling thread in user space.  A counter
-// that no event opened counts nothing.
+// that no event opened counts nothing.  The first read with no count decides: the
+// counter keeps the reason, and finish() gives it in place of the counts.
 class InstructionCounter final {
 public:
     InstructionCounter() noexcept = default;
@@ -309,86 +371,107 @@ public:
     void start() noexcept {
         if (!handle_.is_open()) return;
         for (int turn = 0; turn < 1000; ++turn) {
-            std::uint64_t const before = read_();
-            add_(take_counts, before, read_());
+            read_before_();
+            read_after_();
+            add_(take_counts);
         }
         empty_ = take_counts.median();
-        is_lost_ = is_lost_ || !counts_known_loops_();
+        expect_known_loops_();
     }
 
-    // Runs one call, and adds its instructions to counts.
+    // Runs one call, and adds its instructions to counts.  The two reads keep their counts
+    // in the counter, because a count that is live during the call would add its own
+    // moves to the instructions.
     template <class Body>
     [[nodiscard, gnu::always_inline]] auto count(CallCounts& counts, Body const& body) noexcept {
         if (!handle_.is_open()) return body();
-        std::uint64_t const before = read_();
+        read_before_();
         auto result = body();
-        std::uint64_t const after = read_();
-        add_(counts, before, after);
+        read_after_();
+        add_(counts);
         return result;
     }
 
-    // The instructions of the cell, or no value when no event counted each call.
-    // The times start with the open of the event, so one read at the end tells of
-    // each wait.
-    [[nodiscard]] ::fixy::Option<Instructions> finish() noexcept {
-        bool const is_whole =
-            handle_.is_open() && !is_lost_ && counts_known_loops_()
-            && ::fixy::perf::read_timed_count(kCtx, handle_.ref())
-                   .is_ok_and([](::fixy::perf::TimedCount const& read) noexcept { return read.whole().is_some(); });
-        if (!is_whole || take_counts.count() == 0) return ::fixy::none;
+    // The instructions of the cell, or the reason of a count that is missing.
+    [[nodiscard]] ::fixy::Result<Instructions, NoCount> finish() noexcept {
+        if (!handle_.is_open()) return ::fixy::err(NoCount::no_counter);
+        expect_known_loops_();
+        if (take_counts.count() == 0) lose_(NoCount::no_take);
+        for (NoCount const reason : loss_)
+            return ::fixy::err(reason);
         std::uint64_t const sum = take_counts.sum() + give_counts.sum();
-        return ::fixy::some(Instructions{.take = take_counts.median(),
-                                         .give = give_counts.median(),
-                                         .round = (100 * sum + take_counts.count() / 2) / take_counts.count()});
+        return Instructions{.take = take_counts.median(),
+                            .give = give_counts.median(),
+                            .round = (100 * sum + take_counts.count() / 2) / take_counts.count()};
     }
 
 private:
-    // The count of this moment, or zero after a wait for a counter.  A wait stays in
-    // the times of the event, so finish() then gives no value.  The read is not inline,
-    // so a pair of reads adds the same count around each call.
-    [[nodiscard, gnu::noinline]] std::uint64_t read_() const noexcept {
+    // Keeps the first reason.
+    CRUCIBLE_COLD void lose_(NoCount reason) noexcept {
+        if (loss_.is_none()) loss_ = ::fixy::some(reason);
+    }
+
+    // The two reads around a call.  They are not inline, so a pair of them adds the same
+    // count around each call.
+    [[gnu::noinline]] void read_before_() noexcept { before_ = read_(); }
+    [[gnu::noinline]] void read_after_() noexcept { after_ = read_(); }
+
+    // The count of this moment.  A read with no count keeps its reason.
+    [[nodiscard]] ::fixy::Option<std::uint64_t> read_() noexcept {
         return ::fixy::perf::read_timed_count(kCtx, handle_.ref())
-            .ok()
-            .and_then([](::fixy::perf::TimedCount read) noexcept { return read.whole(); })
-            .value_or(0);
+            .match(
+                [this](::fixy::perf::TimedCount read) noexcept {
+                    ::fixy::Option<std::uint64_t> const count = read.whole();
+                    if (count.is_none()) [[unlikely]]
+                        lose_(NoCount::waited);
+                    return count;
+                },
+                [this](os::Errno error) noexcept {
+                    lose_(error == os::Errno::eagain ? NoCount::torn : NoCount::refused_read);
+                    return ::fixy::Option<std::uint64_t>{};
+                });
     }
 
-    // A pair of reads around a call counts more than an empty pair.  A smaller count
-    // tells that the host took the counter away.
-    [[gnu::noinline]] void add_(CallCounts& counts, std::uint64_t before, std::uint64_t after) noexcept {
-        if (after < before + empty_) {
-            is_lost_ = true;
-            return;
+    // Adds the instructions between the two reads when both have a count.
+    [[gnu::noinline]] void add_(CallCounts& counts) noexcept {
+        for (std::uint64_t const first : before_) {
+            for (std::uint64_t const last : after_) {
+                if (last < first + empty_) return lose_(NoCount::wrong_call);
+                return ::fixy::narrow<std::uint32_t>(last - first - empty_)
+                    .match([&counts](std::uint32_t value) noexcept { counts.add(value); },
+                           [this]() noexcept { lose_(NoCount::wrong_call); });
+            }
         }
-        ::fixy::narrow<std::uint32_t>(after - before - empty_)
-            .match([&counts](std::uint32_t value) noexcept { counts.add(value); },
-                   [this]() noexcept { is_lost_ = true; });
     }
 
-    // True when the counts of three loops grow by the same count for each more
-    // thousand turns, and by at least one instruction for each turn.
-    [[nodiscard]] bool counts_known_loops_() const noexcept {
-        std::uint64_t const one = count_loop_(1000);
-        std::uint64_t const two = count_loop_(2000);
-        std::uint64_t const three = count_loop_(3000);
-        if (two < one + 1000 || three < two + 1000) return false;
-        std::uint64_t const first = two - one;
-        std::uint64_t const second = three - two;
-        // An interrupt adds an instruction at most.
-        return ::fixy::max(first, second) - ::fixy::min(first, second) <= 4;
+    // Three loops of a known length must grow by whole turns.
+    void expect_known_loops_() noexcept {
+        for (std::uint64_t const one : count_loop_(1000)) {
+            for (std::uint64_t const two : count_loop_(2000)) {
+                for (std::uint64_t const three : count_loop_(3000)) {
+                    if (!is_thousand_turns(one, two) || !is_thousand_turns(two, three)) lose_(NoCount::wrong_loop);
+                }
+            }
+        }
     }
 
-    [[nodiscard, gnu::noinline]] std::uint64_t count_loop_(std::uint64_t turns) const noexcept {
-        std::uint64_t const before = read_();
+    [[nodiscard, gnu::noinline]] ::fixy::Option<std::uint64_t> count_loop_(std::uint64_t turns) noexcept {
+        read_before_();
         for (std::uint64_t turn = 0; turn < turns; ++turn)
             bench::do_not_optimize(turn);
-        return read_() - before;
+        read_after_();
+        for (std::uint64_t const first : before_) {
+            for (std::uint64_t const last : after_)
+                return ::fixy::some(last - first);
+        }
+        return ::fixy::none;
     }
 
     ::fixy::perf::PerfEventHandle handle_{};
+    ::fixy::Option<std::uint64_t> before_{};
+    ::fixy::Option<std::uint64_t> after_{};
     std::uint64_t empty_ = 0;
-    bool is_lost_ = false;
-    ::fixy::FixedArray<std::uint8_t, 7> pad_{};
+    ::fixy::Option<NoCount> loss_{};
 };
 
 // True in a build with AddressSanitizer or ThreadSanitizer.  The code that a
@@ -423,7 +506,7 @@ struct Counts final {
     std::uint64_t held = 0;
     std::uint64_t faults = 0;
     std::uint64_t mappings = 0;
-    ::fixy::Option<Instructions> instructions{};
+    ::fixy::Result<Instructions, NoCount> instructions{::fixy::err(NoCount::no_counter)};
 };
 
 // What a process measures.
@@ -934,7 +1017,8 @@ constexpr ::fixy::process::WaitLimit kLongestWait{600000};
 constexpr ::fixy::TextView kCallsArgument{"--calls"};
 constexpr ::fixy::TextView kInstructionsArgument{"--instructions"};
 
-// Prints the instructions of a take, of a give and of a round of a cell.
+// Prints the instructions of a take, of a give and of a round of a cell, or the text
+// with the cell and the reason when it has none.
 [[nodiscard]] int print_instructions(Cell const& cell) noexcept {
     Counts const counts = Runner{counted_part(cell), Pass::instructions}.run();
     return counts.instructions.match(
@@ -942,7 +1026,11 @@ constexpr ::fixy::TextView kInstructionsArgument{"--instructions"};
             bench::print("{} {} {}\n", found.take, found.give, found.round);
             return 0;
         },
-        []() noexcept { return kSkipped; });
+        [&cell](NoCount reason) noexcept {
+            CellName const name = name_of(cell);
+            bench::print("the instructions of the cell {} are absent, because {}\n", name.view(), text_of(reason));
+            return kSkipped;
+        });
 }
 
 // The system calls of a traced child that makes the table of the cell, and that
@@ -1008,7 +1096,7 @@ constexpr ::fixy::TextView kInstructionsArgument{"--instructions"};
 }
 
 // The end of the process that counts the instructions of a cell: the counts, no
-// counts from a host that has no counter for it, or a failure.
+// counts for a reason of NoCount, or a failure.
 struct InstructionsAnswer final {
     ::fixy::Option<Instructions> found{};
     bool has_failed = false;
@@ -1033,9 +1121,7 @@ struct InstructionsAnswer final {
 [[nodiscard]] InstructionsAnswer read_instructions(::fixy::process::ProgramChild child) noexcept {
     ::fixy::process::ChildReport const report = wait_for(std::move(child));
     if (report.is_exit_with(kSkipped)) {
-        ::fixy::report(::fixy::Sink::Err, "the instructions are absent, because {}\n",
-                       kIsSanitized ? ::fixy::TextView{"the build has a sanitizer"}
-                                    : ::fixy::TextView{"the host has no counter of them or took it away"});
+        ::fixy::report(::fixy::Sink::Err, "{}", report.output());
         return InstructionsAnswer{};
     }
     if (!report.is_exit_with(0)) {

@@ -37,6 +37,19 @@
 //   turns: the host of a virtual machine can take the events of some time away
 //   with no sign.
 //
+// Torn read
+//   The kernel reads the count, then the enabled time, then the running time
+//   (__perf_event_read_value of kernel/events/core.c).  Its lock keeps no thread
+//   of the event from a switch between them.  A switch between the two times gives
+//   a running time of a later moment, which is larger than the enabled time.  A
+//   wait makes the running time smaller, so the two never look alike.
+//   read_timed_count reads again after a torn read, so no TimedCount of it has more
+//   running time than enabled time.  It reads at most kMostCountReads times, and
+//   then it gives the error eagain.  A torn read needs a switch in the few
+//   instructions between the two times.  On a crowded host, one of about 50 million
+//   reads was torn.  So a second torn read in a row is rare already, and the bound
+//   only keeps the call from a loop with no end.
+//
 // The door file src/fixy/os/PerfEvent.cpp issues the calls with the raw
 // primitive of foundation/os/Syscall.h, so this header includes no system
 // header.  detail::EventAttributes holds the first published layout of the
@@ -233,6 +246,9 @@ public:
     [[nodiscard]] constexpr PartialCount partial() const noexcept { return read_; }
 };
 
+// The most reads of one count (the torn read).
+inline constexpr std::uint32_t kMostCountReads = 8;
+
 namespace detail {
 
 // The attributes of the event of tracepoint, with no sample.
@@ -256,8 +272,8 @@ open_event_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::perf_event_open> 
             std::uint32_t task) noexcept;
 
 // The count of the event of descriptor and its times: the three words of a read
-// with the format kReadTimes.  A call of the door file, with the key of its
-// call.
+// with the format kReadTimes, or eagain when each of kMostCountReads reads was
+// torn.  A call of the door file, with the key of its call.
 [[nodiscard]] ::foundation::core::Result<TimedCount, ::foundation::os::Errno>
 read_count_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::read> key,
             ::foundation::os::OpenNumber descriptor) noexcept;
@@ -414,7 +430,9 @@ concept CtxFitsPerfCountRead = eff::IsCtx<Ctx> && eff::CtxAdmits<Ctx, perf_count
 
 // The count of a counter that mint_perf_event opened with a period of zero (the times
 // of a count): the events of its task in its space since the open.  The borrow of an
-// empty handle gives ebadf.
+// empty handle gives ebadf.  A row of torn reads gives eagain (the torn read).
+// Complexity: one system call, and one more for each torn read, at most
+// kMostCountReads.
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsPerfCountRead<Ctx> && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::read>
 [[nodiscard]] inline ::foundation::core::Result<TimedCount, ::foundation::os::Errno>

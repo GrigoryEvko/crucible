@@ -60,20 +60,23 @@ core::Result<int, os::Errno> open_event_of_each_task_(OpenKey key, EventAttribut
 
 core::Result<TimedCount, os::Errno> read_count_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::read> key,
                                                 os::OpenNumber number) noexcept {
-    using Count = core::Result<TimedCount, os::Errno>;
     int const descriptor = number.raw();
-    CountWords words{};
-    // The kernel writes the three words or gives an error, so a shorter read
-    // is no count.
     auto const call = ::fixy::granted_call(key);
-    return os::result_of_restarted([call, descriptor, &words] {
-               return os::raw_syscall(call, descriptor, static_cast<void const*>(&words), sizeof(words));
-           })
-        .and_then([&words](std::uint64_t bytes) noexcept -> Count {
-            if (bytes != sizeof(words)) return core::err(os::Errno::eio);
+    for (std::uint32_t turn = 0; turn < kMostCountReads; ++turn) {
+        CountWords words{};
+        CRUCIBLE_TRY(bytes, os::result_of_restarted([call, descriptor, &words] {
+                         return os::raw_syscall(call, descriptor, static_cast<void const*>(&words), sizeof(words));
+                     }));
+        // The kernel writes the three words or gives an error, so a shorter read
+        // is no count.
+        if (bytes != sizeof(words)) return core::err(os::Errno::eio);
+        // More running time than enabled time is a torn read (the torn read).
+        if (words.running <= words.enabled) [[likely]] {
             return TimedCount{PartialCount{
                 .count = words.count, .enabled = EventTime{words.enabled}, .running = EventTime{words.running}}};
-        });
+        }
+    }
+    return core::err(os::Errno::eagain);
 }
 
 }  // namespace fixy::perf::detail

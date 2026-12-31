@@ -9,15 +9,20 @@
 // type that no PMU has is refused on each host.  A counter that includes the
 // children of the thread counts a thread that starts after the open, and a
 // counter of the thread alone does not.  The times of a count tell an event
-// that had to wait for a counter from one that did not.  The event of the CPU
+// that had to wait for a counter from one that did not.  A read whose two times
+// come from two moments is no wait, so the door reads again.  The event of the CPU
 // migrations counts each forced move, or the kernel refuses it.
 
 #include "../door_keys.h"
 
 #include <fixy/Core.h>
+#include <fixy/os/Fs.h>
+#include <fixy/os/GrantKey.h>
+#include <fixy/os/Handle.h>
 #include <fixy/os/PerfEvent.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/Sched.h>
+#include <fixy/os/Socket.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Quarantine.h>
 
@@ -238,7 +243,9 @@ count_so_far(perf::PerfEventRef<perf::perf_event_rights> counter) noexcept {
             [](fixy::Linear<perf::PerfEventHandle> opened) -> int {
                 perf::PerfEventHandle const handle = std::move(opened).consume();
                 auto const counter = handle.ref();
-                std::uint64_t before = count_so_far(counter).value_or(0);
+                auto first = count_so_far(counter);
+                if (first.is_err()) return 45;
+                std::uint64_t before = std::move(first).expect("the read of the counter gave its count");
                 for (std::uint32_t run = 0; run < kCountRuns; ++run) {
                     run_counted_steps();
                     auto read = count_so_far(counter);
@@ -382,6 +389,54 @@ constexpr std::size_t kSharedEvents = 64;
     return waiting != 0 ? 0 : 93;
 }
 
+// The three words of one read of the kernel: the count, the enabled time and the
+// running time.
+using CountWords = fixy::FixedArray<std::uint64_t, 3>;
+constexpr CountWords kTornWords{7, 5, 9};
+constexpr CountWords kWaitWords{7, 9, 5};
+constexpr CountWords kWholeWords{8, 9, 9};
+
+// The answer of the door to the words of some torn reads and of one last read.  A
+// stream socket holds the words, and each read of the door takes the next three.
+[[nodiscard]] foundation::core::Result<perf::TimedCount, Errno> read_after_torn(std::uint32_t torn,
+                                                                                CountWords const& last) noexcept {
+    using UnixStream = fixy::net::socket_kind::UnixStream;
+    IoBlockCtx const ctx{eff::testing::test()};
+    auto [first, second] = fixy::net::mint_socket_pair<UnixStream>(ctx).expect("the host makes a pair of sockets");
+    auto const writer = std::move(first).consume();
+    auto const reader = std::move(second).consume();
+    for (std::uint32_t turn = 0; turn <= torn; ++turn) {
+        auto const bytes = foundation::core::bit_cast<fixy::FixedArray<std::byte, sizeof(CountWords)>>(
+            turn < torn ? kTornWords : last);
+        CRUCIBLE_TEST_ASSERT(kTest, fixy::fs::write_full(ctx, writer.ref(), bytes.view()).is_ok());
+    }
+    CRUCIBLE_TRY(number, fixy::os::detail::HandleDoor::number_of(reader.ref()));
+    return perf::detail::read_count_(fixy::mint_grant_key<fixy::atom::syscall::SyscallId::read>(ctx), number);
+}
+
+// The kernel can give a running time of a later moment than the enabled time (the torn
+// read).  The door reads again until the times agree, and at most kMostCountReads
+// times.  A wait for a counter is no torn read, so the first read gives it.
+[[nodiscard]] int check_torn_reads() noexcept {
+    constexpr std::uint32_t kMost = perf::kMostCountReads;
+    auto const whole_after = [](std::uint32_t torn) noexcept {
+        return read_after_torn(torn, kWholeWords).ok().and_then([](perf::TimedCount read) noexcept {
+            return read.whole();
+        });
+    };
+    if (whole_after(0) != fixy::some(std::uint64_t{8})) return 111;
+    if (whole_after(1) != fixy::some(std::uint64_t{8})) return 112;
+    if (whole_after(kMost - 1) != fixy::some(std::uint64_t{8})) return 113;
+    if (read_after_torn(kMost, kWholeWords).err().value_or(Errno{}) != Errno::eagain) return 114;
+    return read_after_torn(0, kWaitWords)
+        .match(
+            [](perf::TimedCount read) -> int {
+                bool const is_wait = read.whole().is_none() && read.partial().running == perf::EventTime{5};
+                return is_wait ? 0 : 115;
+            },
+            [](Errno) -> int { return 116; });
+}
+
 // The borrow of an empty handle has no count.
 [[nodiscard]] int check_read_of_a_closed_handle() noexcept {
     IoBlockCtx ctx{eff::testing::test()};
@@ -436,6 +491,7 @@ int main() {
     if (failed == 0) failed = check_children();
     if (failed == 0) failed = check_whole_count();
     if (failed == 0) failed = check_shared_count();
+    if (failed == 0) failed = check_torn_reads();
     if (failed == 0) failed = check_read_of_a_closed_handle();
     if (failed == 0) failed = check_refusal_of_an_unknown_type();
     if (failed == 0) failed = check_refusal_of_an_unknown_tracepoint();

@@ -684,7 +684,8 @@ void test_indirect_branches_mark_a_row() {
                 bench::Report report{};
                 report.pct.n = samples;
                 report.batch = 4;
-                report.indirect_branches = bench::IndirectBranches{.retired = retired, .mispredicted = mispredicted};
+                report.keep_branches(
+                    ::fixy::some(bench::IndirectBranches{.retired = retired, .mispredicted = mispredicted}));
                 return report;
             };
             bench::Report const missed = report_of(4000, 2000);
@@ -699,6 +700,7 @@ void test_indirect_branches_mark_a_row() {
             bench::Report const rare = report_of(4000, 4000, 1000000);
             CRUCIBLE_TEST_EXPECT(checks, rare.indirect_miss_share().is_none() && !rare.has_mispredicted_calls());
             bench::Report const not_counted{};
+            CRUCIBLE_TEST_EXPECT(checks, not_counted.counted_branches().is_none() && few.counted_branches().is_some());
             CRUCIBLE_TEST_EXPECT(checks,
                                  not_counted.indirect_miss_share().is_none() && !not_counted.has_mispredicted_calls());
         });
