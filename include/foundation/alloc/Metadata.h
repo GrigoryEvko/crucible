@@ -174,6 +174,15 @@
 //   The start of a class in an empty slab leaves the bits.  The record of a chunk has the
 //   same bits for its units that no slab holds.
 //
+// Class of an address
+//   A block that foreign code holds goes back by its address alone, on each thread.  The records of its chunk then
+//   give its class.  The unit 0 tells the kind of the chunk: a medium class there names a medium slab, which is the
+//   whole chunk.  In each other chunk, the record of the unit of the address has the class.
+//   Each chunk with an owner has the record of its unit 0: a medium slab is the unit 0, the first small slab of a chunk
+//   starts there, and a chunk of large runs builds each record at its start.  The record of the unit of a live block
+//   stands too, and its class does not change while the block lives.  A small slab in the unit 0 can get another class
+//   at that time, and a run there can end.  Each of these values is no medium class, so the answer stays the same.
+//
 // This header is in the layer F0_primitives of utils/rule-table.txt.  It
 // holds plain arrays and includes no core/Array.h, because core/Array.h
 // includes core/Heap.h, and the allocation door of core/Heap.h reads the
@@ -740,9 +749,14 @@ public:
     SlabMeta& operator=(SlabMeta const&) = delete("a record lives at its place in the region");
 
     // The class of the slab, or none for a unit with no slab or a free run:
-    // the decode of the byte of the record.
+    // the decode of the byte of the record.  Only the owner of the chunk reads it here.
     [[nodiscard]] constexpr ::foundation::core::Option<SizeClass> size_class() const noexcept {
         return SizeClass::check(size_class_);
+    }
+    // The same for each thread, also while the owner of the chunk writes the byte (the class of an address).
+    [[nodiscard]] ::foundation::core::Option<SizeClass> shared_size_class() const noexcept {
+        return SizeClass::check(
+            ::foundation::core::detail::load_word<::foundation::core::detail::WordOrder::acquire>(size_class_));
     }
     // True when the slab holds the class: one compare of the byte of the
     // record with the number of the class, and no decode.  Only
@@ -780,9 +794,9 @@ public:
         return (std::uint64_t{page_marks_} | std::uint64_t{box_marks_} << 32) != 0;
     }
 
-    constexpr void set_size_class(SizeClass size_class) noexcept { size_class_ = size_class.number; }
+    constexpr void set_size_class(SizeClass size_class) noexcept { set_class_number_(size_class.number); }
     // Writes the byte zero, which names no class: the unit of a free run.
-    constexpr void clear_size_class() noexcept { size_class_ = 0; }
+    constexpr void clear_size_class() noexcept { set_class_number_(0); }
     constexpr void set_free_count(SlabSlotCount free_count) noexcept { free_count_ = free_count.raw(); }
     constexpr void set_summary(SummaryBits summary) noexcept { summary_ = summary; }
     constexpr void set_bitmap_word(BitmapWordIndex word, SlotBits bits) noexcept { bitmap_[word.raw()] = bits; }
@@ -890,6 +904,17 @@ private:
         page_marks_ = held != 0 ? 1 : 0;
     }
 
+    // Writes the byte of the class.  Only the owner of the chunk writes it, so the reads of the owner are plain.  A thread
+    // that gives a block back by its address can read it at the same time (the class of an address), so the write is
+    // atomic.  On x86-64 it is the plain store.
+    constexpr void set_class_number_(std::uint8_t number) noexcept {
+        if consteval {
+            size_class_ = number;
+            return;
+        }
+        ::foundation::core::detail::store_word<::foundation::core::detail::WordOrder::release>(size_class_, number);
+    }
+
     // The bits of each page of a small slab in the low half of the marks.
     static constexpr std::uint32_t kEachSmallPage = (std::uint32_t{1} << kPagesPerUnit) - 1;
 
@@ -942,6 +967,19 @@ public:
         if (((built >> unit.raw()) & 1U) == 0) return ::foundation::core::none;
         return ::foundation::core::Option<SlabBuilt>::some(SlabBuilt{
             chunk.index().raw() * kUnitsPerChunk + ::foundation::core::wrapping_narrow<std::uint32_t>(unit.raw())});
+    }
+
+    // The class of the block that starts at an offset of the window, from the records of its chunk (the class of an
+    // address).  The caller has the block, so its chunk has an owner.  None for an offset where no block starts and that
+    // no slab holds.  Complexity: O(1), at most two loads.
+    [[nodiscard]] static ::foundation::core::Option<SizeClass>
+    class_of_live_block(SlabView slabs, ::foundation::core::ByteCount offset) noexcept {
+        auto const unit = ::foundation::core::wrapping_narrow<std::uint32_t>(offset.raw() >> kUnitShift);
+        ::foundation::core::Option<SizeClass> const first =
+            slabs.at(SlabBuilt{unit - unit % kUnitsPerChunk})->shared_size_class();
+        if (first.is_some_and([](SizeClass found) noexcept { return slab_kind_of(found) == SlabKind::medium; }))
+            return first;
+        return slabs.at(SlabBuilt{unit})->shared_size_class();
     }
 
 private:

@@ -65,6 +65,8 @@ class StorageDoor;
 // takes the words of a request as one of these private types, and only
 // StorageDoor can name them.  So no other code calls a raw door: each owner takes its
 // storage with the token of a place, and it gives back only a block that its state shows.
+// ForeignBlockDoor of foundation/core/ForeignBlock.h, with a home owner row too, names the
+// bytes of the one take whose block goes back by its address alone.
 //
 // A word of an enum passes in the register of its number, so the key costs nothing.  An
 // empty class as one more argument is not free: GCC 16 gives a caller whose frame has an
@@ -72,6 +74,7 @@ class StorageDoor;
 // alloc_align take an enum as they take a number.
 class RawDoorWords final : ::foundation::NoObject<RawDoorWords> {
     friend class StorageDoor;
+    friend class ForeignBlockDoor;
 
     enum class Bytes : std::size_t {
     };
@@ -100,6 +103,7 @@ class RawDoorWords final : ::foundation::NoObject<RawDoorWords> {
     heap_ask_again_(Bytes bytes, Alignment alignment) noexcept;
     friend ::foundation::core::Result<void*, ::foundation::alloc::AllocError>
     heap_ask_again_zeroed_(Bytes bytes, Alignment alignment) noexcept;
+    friend void* heap_try_take_of_address_(Bytes bytes) noexcept;
 };
 
 // Gives back the storage that a take below gave, with the same layout.
@@ -176,6 +180,20 @@ using HeapTake = ::foundation::core::Result<void*, ::foundation::alloc::AllocErr
                                                                  RawDoorWords::Alignment alignment) noexcept;
 [[nodiscard, gnu::cold, gnu::noinline]] HeapTake heap_ask_again_zeroed_(RawDoorWords::Bytes bytes,
                                                                         RawDoorWords::Alignment alignment) noexcept;
+
+// The two doors of a block that goes back by its address alone, for foreign code that keeps no count (the blocks of an
+// address of foundation/alloc/AmbientBlock.h).  Only ForeignBlock of foundation/core/ForeignBlock.h calls them.  The
+// take gives storage at 64 bytes of alignment, or a null pointer for a refusal.  Its storage goes back through the
+// release here and through no other one.  The release is a free_door, and its storage is not null.
+inline constexpr std::size_t kAddressBlockAlignment = 64;
+
+[[= ::foundation::core::free_door{}]] void heap_release_address_(void* storage) noexcept;
+[[nodiscard, gnu::malloc, gnu::malloc(heap_release_address_, 1), gnu::alloc_size(1),
+  gnu::assume_aligned(kAddressBlockAlignment)]] void*
+heap_try_take_of_address_(RawDoorWords::Bytes bytes) noexcept;
+// True for the address of a block of this heap.  Foreign code can also hold blocks of another allocator.  In a build
+// whose allocator is the one of the C library, each address of that library belongs to this heap.
+[[nodiscard]] bool heap_holds_address_(void const* storage) noexcept;
 
 // Spare storage.  An owner that holds storage past its elements, such as
 // a GrowText between its count and its capacity, tells AddressSanitizer which

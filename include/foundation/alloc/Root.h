@@ -408,6 +408,10 @@ start_root_() noexcept;
 [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<::foundation::core::Unit, TakeRefusal>
 try_claim_calling_heap_() noexcept;
 
+// The view of the slab records of the host window, for the release of a block by its address on a thread that can have
+// no heap (src/foundation/alloc/AddressBlock.cpp).  The root is ready.
+[[nodiscard, gnu::cold]] SlabView window_slab_view_() noexcept;
+
 // The four doors of the window of a claimed heap for the refill
 // (src/foundation/alloc/Refill.cpp) and for the page step
 // (src/foundation/alloc/PageStep.cpp).  Each body reads the chunk source of the

@@ -2908,6 +2908,12 @@ foundation_neg_compile_test(neg_aligned_bytes_default_construction
 foundation_neg_compile_test(neg_aligned_bytes_without_allocation_marker
   "no matching function for call to .mint_aligned_bytes\\(foundation::effects::cap::IO, foundation::alloc::SlotCount<unsigned char, 8>\\)."
   "required for the satisfaction of .CanMintAlignedBytes<Marker>. \\[with Marker = foundation::core::IO\\]")
+foundation_neg_compile_test(neg_core_foreign_block_without_allocation_marker
+  "no matching function for call to .try_mint_foreign_block\\(foundation::effects::cap::IO, foundation::alloc::SlotCount<unsigned char, 64>\\)."
+  "required for the satisfaction of .CanMintForeignBlock<Marker>. \\[with Marker = foundation::core::IO\\]")
+foundation_neg_compile_test(neg_core_foreign_block_of_a_raw_count
+  "no matching function for call to .try_mint_foreign_block\\(foundation::core::Alloc, std::size_t\\)."
+  "cannot convert .100. \\(type .std::size_t. \\{aka .long unsigned int.\\}\\) to type .foundation::core::ForeignBlockBytes.")
 foundation_neg_compile_test(neg_aligned_bytes_view_of_temporary
   "use of deleted function .void foundation::AlignedBytes<Align, Place>::view\\(\\) && \\[with long unsigned int Align = 8; Place = foundation::core::Alloc\\]."
   "a view of a temporary AlignedBytes points into a block that the full expression gives back")
@@ -4759,6 +4765,11 @@ target_link_libraries(test_alloc_spans PRIVATE fixy)
 foundation_test(test_alloc_span_purge)
 target_link_libraries(test_alloc_span_purge PRIVATE fixy)
 crucible_test_reads_emulator(test_alloc_span_purge)
+# The blocks that go back by their address alone: each class, the spans, the blocks of another thread
+# and of a thread with no heap, and wrong addresses.  The tsan preset runs it with no suppression.
+foundation_test(test_alloc_address_blocks)
+target_link_libraries(test_alloc_address_blocks PRIVATE fixy)
+crucible_test_reads_emulator(test_alloc_address_blocks)
 # The spans with no stack whose unmap the kernel refuses: a give goes on, a later take gets
 # the span, a later unmap or a flip ends it, and four threads share such spans beside a
 # purger.  The tsan preset runs it with no suppression.
@@ -5101,6 +5112,9 @@ crucible_property_test(test_core_ref)
 # refusals in a child process through the Check family of fixy.
 foundation_test(test_core_immortal)
 target_link_libraries(test_core_immortal PRIVATE fixy)
+# The owner of a block whose foreign holder keeps only its address.
+foundation_test(test_core_foreign_block)
+target_link_libraries(test_core_foreign_block PRIVATE fixy)
 # The holder of foundation/core/Seat.h: a loop of steps and the take at its
 # end, one move of the payload for each step, one end of each payload, and the
 # linear marker of a Seat of a linear payload.

@@ -879,6 +879,12 @@ private:
             [[unlikely]] {
             return false;
         }
+        return try_release_inside_(front, size_class, word);
+    }
+
+    // The same for a word with no tag that its caller found inside the window.
+    [[nodiscard, gnu::always_inline]] static bool try_release_inside_(HeapFront& front, SizeClass size_class,
+                                                                      AddressWord word) noexcept {
         ChunkOwner const owner = front.chunk_map_.owner_of(word);
         if (owner == front.self_) [[likely]] {
             if (!front.has_room_(size_class)) [[unlikely]] {

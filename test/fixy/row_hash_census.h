@@ -186,6 +186,7 @@
 #include <foundation/core/CallRef.h>
 #include <foundation/core/CyclicCursor.h>
 #include <foundation/core/Domain.h>
+#include <foundation/core/ForeignBlock.h>
 #include <foundation/core/Immortal.h>
 #include <foundation/core/Keyed.h>
 #include <foundation/core/Seat.h>
@@ -1258,6 +1259,8 @@ inline constexpr StatedZero kZeros[] = {
      "an owned allocation of one object: it holds storage and makes no claim about what the object holds"},
     {^^::foundation::core::Hole,
      "the owned storage of one object with no object in it: it holds storage and makes no claim about a value"},
+    {^^::foundation::core::ForeignBlock,
+     "an owned block that foreign code can keep by its address: it holds storage and makes no claim about the bytes"},
     {^^::foundation::core::TakeNote,
      "the note of the refused takes of one owner: it lives with the construction of its owner, and is never a value in "
      "a kernel signature"},

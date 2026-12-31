@@ -459,6 +459,8 @@ struct RootDoor {
         return root.envelope_records_.get()->view();
     }
 
+    [[nodiscard]] static SlabView slab_view(AllocRoot& root) noexcept { return root.host_source_.get()->slab_view(); }
+
     // Pushes the envelope to the inbox of the heap of an owner entry (the
     // envelope table): the record of its slot, through the heap slot
     // voucher.  This door and the doors of the boxes reach the HeapState of
@@ -797,6 +799,8 @@ core::ElementCount claimed_window_chunks_(ClaimedHeap const& claimed) noexcept {
 core::Option<EnvelopeBuilt> claim_envelope_() noexcept { return RootDoor::claim_envelope(alloc_root_); }
 
 EnvelopeView envelope_view_() noexcept { return RootDoor::envelope_view(alloc_root_); }
+
+SlabView window_slab_view_() noexcept { return RootDoor::slab_view(alloc_root_); }
 
 void push_to_inbox_(ChunkOwner owner, EnvelopeLease envelope) noexcept {
     RootDoor::push_to_inbox(alloc_root_, owner, static_cast<EnvelopeLease&&>(envelope));

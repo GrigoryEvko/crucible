@@ -18,6 +18,13 @@
 //                     true when the block went back with no cold step
 //   detail::AmbientBlockDoor::release(first, bytes)
 //                     the block back to its heap or to its span source
+//   detail::AmbientBlockDoor::take_of_address(bytes), release_address(first)
+//                     the take and the release of a block that goes back by its
+//                     address alone (the blocks of an address)
+//   detail::AmbientBlockDoor::try_release_address(first)
+//                     true when such a block went back with no cold step
+//   detail::AmbientBlockDoor::holds_address(first)
+//                     true for the address of a block of this allocator
 //
 // Bytes
 //   The bytes of a take are the bytes of a layout, rounded up to a whole count
@@ -47,6 +54,19 @@
 //   for a slot finds no span, and the count of a slot for a span names an
 //   address outside the window.  Each of the two ends the process at the
 //   release.
+//
+// Blocks of an address
+//   Foreign code can hold a block and know only its address, such as the allocator hook of PyTorch.  The allocator then
+//   finds the bytes itself:
+//     a slot   the record of its slab has the class (the class of an address of foundation/alloc/Metadata.h)
+//     a span   no record has its bytes.  So the take asks for 64 bytes more, writes the bytes of the span and a mark
+//              there, and gives the address after them
+//   A slot comes from the plain take.  A span of a plain take ends the process at a release by its address.
+//   The release by the address asks no count of the owner, so no wrong count can reach it.  An address inside of a slot
+//   reaches the bin of the class, and the flush of the bin ends the process.
+//   Foreign code can mix the blocks of two allocators, and holds_address tells them apart.  No other allocator gets an
+//   address of the window.  A span can lie where a map of the C library could lie, so its mark decides, and the mark
+//   holds the address of the span.
 //
 // Refusals
 //   No take ends the process at a refusal, whatever part of the allocator
@@ -86,6 +106,18 @@ namespace foundation::alloc::detail {
 // of the take (the refusals).  src/foundation/alloc/Refill.cpp holds the body.
 [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<AddressWord, TakeRefusal>
 take_slot_(SizeClass size_class) noexcept;
+
+// The bytes in front of a span that goes back by its address alone (the blocks of an address): the alignment of each such
+// block.
+inline constexpr std::size_t kSpanFrontBytes = 64;
+
+// The cold steps of the blocks of an address.  The take gives a block of more than 2 MiB, or the address 0 for a refusal.
+// The release takes each block that the hot release left: one of a thread with no heap, one whose bin or envelope is
+// full, and a span.  The third one answers for an address outside of the window of the calling thread.
+// src/foundation/alloc/AddressBlock.cpp holds the bodies.
+[[nodiscard, gnu::cold, gnu::noinline]] AddressWord take_span_of_address_(::foundation::core::ByteCount bytes) noexcept;
+[[gnu::cold, gnu::noinline]] void release_address_cold_(AddressWord first) noexcept;
+[[nodiscard, gnu::cold, gnu::noinline]] bool holds_address_(AddressWord first) noexcept;
 
 // The door of the ambient blocks to the raw doors of a HeapState and to the
 // span source of the process.  It gives and takes raw words, so it is in
@@ -155,6 +187,51 @@ public:
         HeapState::release_any(current_front(),
                                ::foundation::core::Option<SizeClass>{size_class}.expect("the test above found a class"),
                                first);
+    }
+
+    // The take of a block that goes back by its address alone, or the address 0 for a refusal, and the release of such a
+    // block (the blocks of an address).
+    [[nodiscard, gnu::always_inline]] static AddressWord take_of_address(::foundation::core::ByteCount bytes) noexcept {
+        if (bytes.raw() > kLargestSlotBytes) [[unlikely]] {
+            return take_span_of_address_(bytes);
+        }
+        return take(bytes);
+    }
+    [[gnu::always_inline]] static void release_address(AddressWord first) noexcept {
+        if (!try_release_address(first)) [[unlikely]] {
+            release_address_cold_(first);
+        }
+    }
+
+    // The release of a slot by its address alone, which needs no cold step.  It gives false for each other block and
+    // changes nothing then, and the caller calls release_address_cold_ for the same block.  Complexity: O(1), the release
+    // of a slot and two loads of the records of its chunk.
+    [[nodiscard, gnu::always_inline]] static bool try_release_address(AddressWord first) noexcept {
+        HeapFront& front = current_front();
+        AddressWord const word = strip_tag(first);
+        std::uint64_t const offset = static_cast<std::uint64_t>(word) - static_cast<std::uint64_t>(front.window_base_);
+        if (offset >= front.window_bytes_) [[unlikely]] {
+            return false;
+        }
+        ::foundation::core::Option<SizeClass> const size_class = ChunkVoucher::class_of_live_block(
+            HeapState::behind(front).slab_records_, ::foundation::core::ByteCount{offset});
+        if (size_class.is_none()) [[unlikely]] {
+            return false;
+        }
+        return HeapState::try_release_inside_(
+            front, ::foundation::core::Option<SizeClass>{size_class}.expect("the test above found a class"), word);
+    }
+
+    // True for the address of a block of this allocator (the blocks of an address).  Complexity: O(1), two compares for a
+    // slot.
+    [[nodiscard, gnu::always_inline]] static bool holds_address(AddressWord first) noexcept {
+        HeapFront const& front = current_front();
+        std::uint64_t const offset =
+            static_cast<std::uint64_t>(strip_tag(first)) - static_cast<std::uint64_t>(front.window_base_);
+        if (offset >= front.window_bytes_) [[unlikely]] {
+            return holds_address_(first);
+        }
+        return true;
     }
 };
 

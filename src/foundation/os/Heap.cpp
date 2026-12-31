@@ -349,6 +349,12 @@ namespace {
     return take_or_null_(bytes, alignment);
 }
 
+// The same path for the take of a block that goes back by its address alone.
+[[nodiscard, gnu::cold, gnu::noinline]] void* try_take_of_address_cold_(std::size_t bytes) noexcept {
+    return __builtin_bit_cast(void*, ::foundation::alloc::detail::AmbientBlockDoor::take_of_address(
+                                         rounded_request_(bytes, kAddressBlockAlignment)));
+}
+
 }  // namespace
 
 void* heap_take_words_(RawDoorWords::Bytes asked, RawDoorWords::Alignment aligned) noexcept {
@@ -425,6 +431,38 @@ void heap_release_(void* storage, RawDoorWords::Given given) noexcept {
 
 void heap_release_storage_(void* storage, RawDoorWords::Bytes rounded) noexcept {
     give_storage_(storage, ByteCount{std::to_underlying(rounded)});
+}
+
+// The bodies of the two doors of a block that goes back by its address alone.  The allocator of the C library finds the
+// bytes of each block itself.
+void* heap_try_take_of_address_(RawDoorWords::Bytes asked) noexcept {
+    std::size_t const bytes = std::to_underlying(asked);
+#if CRUCIBLE_TAKES_FROM_THE_BASE_
+    for (::foundation::alloc::AddressWord const ready : pop_ready_block_(bytes, kAddressBlockAlignment)) {
+        return __builtin_bit_cast(void*, ready);
+    }
+    return try_take_of_address_cold_(bytes);
+#else
+    return take_or_null_(bytes, kAddressBlockAlignment);
+#endif
+}
+
+void heap_release_address_(void* storage) noexcept {
+#if CRUCIBLE_TAKES_FROM_THE_BASE_
+    ::foundation::alloc::detail::AmbientBlockDoor::release_address(
+        __builtin_bit_cast(::foundation::alloc::AddressWord, storage));
+#else
+    __builtin_free(storage);
+#endif
+}
+
+bool heap_holds_address_([[maybe_unused]] void const* storage) noexcept {
+#if CRUCIBLE_TAKES_FROM_THE_BASE_
+    return ::foundation::alloc::detail::AmbientBlockDoor::holds_address(
+        __builtin_bit_cast(::foundation::alloc::AddressWord, storage));
+#else
+    return true;
+#endif
 }
 
 #if defined(__SANITIZE_ADDRESS__)

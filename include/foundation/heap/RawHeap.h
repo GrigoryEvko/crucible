@@ -10,6 +10,12 @@
 //   RawHeap::release_any(test, heap, c, block)
 //                                          a raw word back to the heap of its
 //                                          chunk (the ambient free)
+//   RawHeap::take_of_address(test, bytes), RawHeap::release_address(test, first)
+//                                          a block of the calling thread that goes
+//                                          back by its address alone, and its
+//                                          release on each thread
+//   RawHeap::holds_address(test, first)    true for the address of a block of the
+//                                          allocator of the base
 //   RawHeap::write_first_word(test, block, word)
 //                                          a write into the first 8 bytes of a
 //                                          block, also of one that is free
@@ -35,6 +41,7 @@
 
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
+#include <foundation/alloc/AmbientBlock.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/FreePages.h>
 #include <foundation/alloc/HeapState.h>
@@ -135,6 +142,25 @@ public:
                                                    ::foundation::alloc::AddressWord block) noexcept {
         static_cast<void>(test);
         ::foundation::alloc::detail::RawHeapDoor::release_any_(heap, size_class, block);
+    }
+
+    // A block of the calling thread that goes back by its address alone, or the address 0 for a refusal, and its release
+    // on each thread (the blocks of an address of foundation/alloc/AmbientBlock.h).  Complexity: O(1).
+    [[nodiscard]] static ::foundation::alloc::AddressWord
+    take_of_address(::foundation::effects::Test const& test, ::foundation::core::ByteCount bytes) noexcept {
+        static_cast<void>(test);
+        return ::foundation::alloc::detail::AmbientBlockDoor::take_of_address(bytes);
+    }
+    static void release_address(::foundation::effects::Test const& test,
+                                ::foundation::alloc::AddressWord first) noexcept {
+        static_cast<void>(test);
+        ::foundation::alloc::detail::AmbientBlockDoor::release_address(first);
+    }
+    // True for the address of a block of the allocator of the base.
+    [[nodiscard]] static bool holds_address(::foundation::effects::Test const& test,
+                                            ::foundation::alloc::AddressWord first) noexcept {
+        static_cast<void>(test);
+        return ::foundation::alloc::detail::AmbientBlockDoor::holds_address(first);
     }
 
     // Writes the word into the first 8 bytes of the block, as a write after its

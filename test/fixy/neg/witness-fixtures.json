@@ -1252,6 +1252,11 @@
       "constructor": "(?<!~)\\bForeignAddressKey\\("
     },
     {
+      "name": "neg_witness_core_foreignblock_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bForeignBlock\\("
+    },
+    {
       "name": "neg_witness_core_foreigntext_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bForeignText\\("
@@ -4379,6 +4384,10 @@
     {
       "type": "foundation::core::Hole<8, 8>",
       "header": "foundation/core/Ref.h"
+    },
+    {
+      "type": "foundation::core::ForeignBlock",
+      "header": "foundation/core/ForeignBlock.h"
     },
     {
       "type": "foundation::core::detail::HoleKey",

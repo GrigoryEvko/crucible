@@ -1,0 +1,106 @@
+// The cold steps of the blocks that go back by their address alone (the blocks of an address of
+// foundation/alloc/AmbientBlock.h).
+
+#include <foundation/alloc/AmbientBlock.h>
+
+#include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/alloc/Metadata.h>
+#include <foundation/alloc/OwnerMap.h>
+#include <foundation/alloc/Root.h>
+#include <foundation/alloc/Spans.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Fatal.h>
+#include <foundation/core/Quantity.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace foundation::alloc::detail {
+
+namespace {
+
+// The two words at the first byte of a span.  The block starts kSpanFrontBytes after them.  The mark holds the address of
+// the span, so no other memory has it by chance, and the release takes it away.
+struct SpanFront final {
+    std::uint64_t bytes = 0;
+    std::uint64_t mark = 0;
+};
+[[nodiscard]] constexpr std::uint64_t mark_of_span(std::uint64_t span) noexcept {
+    constexpr std::uint64_t kSalt = 0x6B9F3D1C57A2E84DU;
+    return span ^ kSalt;
+}
+void write_front(std::uint64_t span, SpanFront front) noexcept { *__builtin_bit_cast(SpanFront*, span) = front; }
+// The two words, before the mark tells if a span is live there.  AddressSanitizer poisons a free span, and its report
+// would end the process in place of the refusal of this file.  So it checks no read here.
+[[nodiscard, gnu::no_sanitize_address]] SpanFront read_front(std::uint64_t span) noexcept {
+    return *__builtin_bit_cast(SpanFront const*, span);
+}
+// The front of the span whose block starts at the address, or none when no such block starts there.  A span starts at a
+// whole count of 2 MiB.  So the two words lie in the page of the first byte of the block, which its owner can read.
+[[nodiscard]] core::Option<SpanFront> front_of_block(std::uint64_t address) noexcept {
+    if (address % core::kHugePageBytes.raw() != kSpanFrontBytes) return core::none;
+    std::uint64_t const span = address - kSpanFrontBytes;
+    SpanFront const front = read_front(span);
+    if (front.mark != mark_of_span(span)) return core::none;
+    return core::Option<SpanFront>::some(front);
+}
+
+// The place of an address in the host window, or none for an address outside of it.
+[[nodiscard]] core::Option<core::ByteCount> offset_in_window(AddressWord word) noexcept {
+    if (!alloc_root_.is_ready()) return core::none;
+    WindowRecord const window = alloc_root_.window(kHostWindow);
+    core::ByteCount const offset{static_cast<std::uint64_t>(word) - static_cast<std::uint64_t>(window.base())};
+    if (offset >= window.length()) return core::none;
+    return core::Option<core::ByteCount>::some(offset);
+}
+
+[[noreturn]] CRUCIBLE_COLD void refuse_address(AddressWord first) noexcept {
+    core::fatal("foundation: a release by the address {} names no block of the allocator.  The address is wrong, or "
+                "the block went back before",
+                static_cast<std::uint64_t>(first));
+}
+
+// The class of a slot of the host window.  An address of no live block ends the process.
+[[nodiscard]] SizeClass class_of_slot(AddressWord word, core::ByteCount offset) noexcept {
+    if (heap_of(alloc_root_.window(kHostWindow).chunk_map().owner_of(word)).is_none()) refuse_address(word);
+    return ChunkVoucher::class_of_live_block(window_slab_view_(), offset)
+        .match([](SizeClass found) noexcept { return found; }, [word] noexcept -> SizeClass { refuse_address(word); });
+}
+
+}  // namespace
+
+AddressWord take_span_of_address_(core::ByteCount bytes) noexcept {
+    if (bytes.raw() > kMaxBlockBytes - kSpanFrontBytes) return AddressWord{0};
+    core::ByteCount const with_front{bytes.raw() + kSpanFrontBytes};
+    auto const span = static_cast<std::uint64_t>(try_take_block_span_(with_front));
+    if (span == 0) return AddressWord{0};
+    write_front(span, SpanFront{.bytes = with_front.raw(), .mark = mark_of_span(span)});
+    return AddressWord{span + kSpanFrontBytes};
+}
+
+bool holds_address_(AddressWord first) noexcept {
+    AddressWord const word = strip_tag(first);
+    return offset_in_window(word).is_some() || front_of_block(static_cast<std::uint64_t>(word)).is_some();
+}
+
+void release_address_cold_(AddressWord first) noexcept {
+    AddressWord const word = strip_tag(first);
+    offset_in_window(word).match(
+        [word](core::ByteCount offset) noexcept {
+            AmbientBlockDoor::release(word, slot_bytes(class_of_slot(word, offset)));
+        },
+        [word]() noexcept {
+            auto const address = static_cast<std::uint64_t>(word);
+            front_of_block(address).match(
+                [address](SpanFront front) noexcept {
+                    std::uint64_t const span = address - kSpanFrontBytes;
+                    write_front(span, SpanFront{});
+                    give_block_span_(AddressWord{span}, core::ByteCount{front.bytes});
+                },
+                [word]() noexcept { refuse_address(word); });
+        });
+}
+
+}  // namespace foundation::alloc::detail

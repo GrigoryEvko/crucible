@@ -456,6 +456,7 @@ add_library(foundation STATIC
   src/foundation/SingletonRoots.cpp
   src/foundation/SlotCell.cpp
   src/foundation/ThreadSlot.cpp
+  src/foundation/alloc/AddressBlock.cpp
   src/foundation/alloc/EpochArena.cpp
   src/foundation/alloc/Flush.cpp
   src/foundation/alloc/PageStep.cpp
