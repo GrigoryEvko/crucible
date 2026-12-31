@@ -135,7 +135,7 @@ def judge_names() -> list[str]:
                  for name in torch._C._dispatch_get_all_op_names() if name.startswith("aten::")}
     of_jit = {schema.name.removeprefix("aten::") for schema in torch._C._jit_get_all_schemas()
               if schema.name.startswith("aten::")}
-    others = {"", "add.Tensor", "aten::add", "no name", "a_name_of_no_one"}
+    others = {"", "add.Tensor", "aten::add", "no name", "a_name_of_no_one", "größe", "add\u0301", "a\ud800"}
     asked = {*dir(torch.Tensor), *dir(torch._C._VariableFunctions), *dir(torch._C), *dir(torch._C._nn), *refused_names(),
              *listed, *functions, *operators, *of_jit, *others}
     known, known_calls = (operators | listed) - refused_names(), (operators | functions) - refused_names()

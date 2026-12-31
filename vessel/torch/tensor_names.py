@@ -207,7 +207,8 @@ def _is_operator(name: str) -> bool:
     gives the overloads, in some 20 us, also for some names that are no operator of the dispatcher, such as append.  So the
     dispatcher tells about each overload.
     """
-    if not name.isidentifier():
+    if not (name.isascii() and name.isidentifier()):
+        # Each operator has a name of ASCII letters, and PyTorch reads another text with an error of its own.
         return False
     try:
         if torch._C._dispatch_has_kernel(f"aten::{name}"):
