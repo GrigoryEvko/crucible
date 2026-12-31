@@ -72,13 +72,22 @@ enum class Missing : std::uint8_t {
     second_fence,
 };
 
+// MemberCpus of fixy/concurrent/WorkerPool.h, whose header this file does not compile.
+enum class MemberCpus : std::uint8_t {
+    shared,
+    one_each,
+};
+
 constexpr std::uint32_t kWorkers = 3;
 constexpr ::fixy::FixedArray<cc::WorkerPlace, kWorkers> kPlaces{};
 
 template <Missing Rule>
 class Hall final {
 public:
-    explicit Hall(model::Run run) noexcept : roster_{kPlaces.view(), model::pick_spin_budget(run)} {}
+    // A pool whose members share a CPU, and one whose members have a CPU each.
+    explicit Hall(model::Run run) noexcept
+        : roster_{kPlaces.view(), model::pick_spin_budget(run)},
+          cpus_{run.pick(2) == 0 ? MemberCpus::shared : MemberCpus::one_each} {}
 
     // A call with one ticket for the worker that its map names.
     void call(std::uint32_t caller, std::uint32_t named) noexcept {
@@ -139,7 +148,9 @@ private:
     void wake_for_a_left_ticket_(std::uint32_t member) noexcept {
         if (roster_.counts(kSnapshot).sleeping == 0) return;
         for (std::uint32_t worker = 0; worker < kWorkers; ++worker) {
-            if (mailbox_(worker).has_ticket() && !roster_.is_waking(RosterWorker{worker}, kSnapshot)) {
+            cc::Mailbox const& mailbox = mailbox_(worker);
+            bool const needs_another = cpus_ == MemberCpus::shared || mailbox.is_marked_running();
+            if (needs_another && mailbox.has_ticket() && !roster_.is_waking(RosterWorker{worker}, kSnapshot)) {
                 wake_one_near_(member);
                 return;
             }
@@ -148,6 +159,7 @@ private:
 
     // A pool with many workers has no spin before a sleep, and a smaller one has it.
     cc::SleepRoster<kWorkers> roster_;
+    MemberCpus const cpus_;
     core::SharedRow<cc::Mailbox, kWorkers> mailboxes_{};
 };
 

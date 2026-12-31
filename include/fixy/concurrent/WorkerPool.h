@@ -599,7 +599,8 @@ class PoolKey final {
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
-// Whether each member of a pool has a CPU of its own (the stay of a member).
+// Whether each member of a pool has a CPU of its own (the stay of a member, and the look at
+// the left tickets in wake_for_a_left_ticket_).
 enum class MemberCpus : std::uint8_t {
     shared = 0,
     one_each = 1,
@@ -1270,8 +1271,7 @@ public:
     // at each park and at the end of a caller run.  Only an owner of a pool
     // builds the key (the doors of the pool).  The first pool of the process
     // probes the wake cost, when no host profile gave it (park_budget_of_).
-    // The owner also tells if each member has a CPU of its own (the stay of a
-    // member).
+    // The owner also tells if each member has a CPU of its own (MemberCpus).
     template <class Ctx>
         requires CtxRunsWorkerPool<Ctx>
     WorkerPool(PoolKey<MaxWorkers, MaxCallers> /*key*/, Ctx const& ctx, WorkerPlan<MaxWorkers> const& plan,
@@ -1283,7 +1283,8 @@ public:
           nondet_{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx)},
           alloc_{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx)},
           workers_{
-              ::foundation::core::narrow<std::uint32_t>(plan_.count()).expect("a plan holds at most 1023 workers")} {}
+              ::foundation::core::narrow<std::uint32_t>(plan_.count()).expect("a plan holds at most 1023 workers")},
+          cpus_{cpus} {}
 
     WorkerPool(WorkerPool const&) = delete("each worker borrows the pool at one address");
     WorkerPool& operator=(WorkerPool const&) = delete("each worker borrows the pool at one address");
@@ -1626,10 +1627,22 @@ private:
     }
 
     // A member whose wide search found an end: wakes one sleeper when it leaves
-    // a ticket in a mailbox (the tickets of others).  A ticket of a worker
-    // whose wake is on its way needs no other wake, because that worker looks
-    // for it first.  Complexity: one load, and one load for each worker while
-    // a member sleeps.
+    // a ticket in the mailbox of a worker that runs work (the tickets of
+    // others).  A ticket of a worker with a clear mark needs no wake from here.
+    // Such a worker searches, and its own mailbox comes first.  Or it took other
+    // work and did not set its mark yet, and then its second read of the mailbox
+    // in start_run_ wakes a sleeper.  So this look and wake_for_tickets_ both
+    // rely on that second read.  Two members of one call often find their
+    // tickets at the same time, and a wake of a third member would delay the
+    // first grain of one of them by the time of a system call.
+    //
+    // When members share a CPU, a worker that searches can wait behind another
+    // member for its CPU.  Then the look wakes a sleeper for each left ticket,
+    // whatever the mark tells (MemberCpus).
+    //
+    // A ticket of a worker whose wake is on its way needs no other wake, because
+    // that worker looks for it first.  Complexity: one load, and one load for
+    // each worker while a member sleeps.
     //
     // The rule prevents this order of steps, which most runs never show
     // (test/model/test_model_pool_tickets.cpp shows it):
@@ -1642,7 +1655,9 @@ private:
     void wake_for_a_left_ticket_(std::uint32_t member) const noexcept {
         if (roster_.counts(nondet_).sleeping == 0) return;
         for (std::uint32_t worker = 0; worker < workers_; ++worker) {
-            if (mailbox_(worker).has_ticket() && !roster_.is_waking(RosterWorker{worker}, nondet_)) {
+            Mailbox const& mailbox = mailbox_(worker);
+            bool const needs_another = cpus_ == MemberCpus::shared || mailbox.is_marked_running();
+            if (needs_another && mailbox.has_ticket() && !roster_.is_waking(RosterWorker{worker}, nondet_)) {
                 roster_.wake_sleepers(key_, RosterWorker{member}, PostedJobs{1});
                 return;
             }
@@ -2120,6 +2135,10 @@ private:
     ::foundation::effects::cap::Nondet const nondet_;
     ::foundation::effects::cap::Alloc const alloc_;
     std::uint32_t const workers_ = 0;
+    // Whether each member has a CPU of its own (wake_for_a_left_ticket_), and
+    // the bytes after it.
+    MemberCpus const cpus_ = MemberCpus::shared;
+    ::foundation::core::FixedArray<std::uint8_t, 3> const cpus_pad_{};
     // The steals, one shard for each thread (foundation/Sharded.h), so a
     // steal takes no line that another thief writes.  The member needs no
     // line of its own: it holds only the offset of the shards in the slot
