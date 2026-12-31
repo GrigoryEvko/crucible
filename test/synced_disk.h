@@ -777,8 +777,8 @@ private:
         ::DIR* const level = ::opendir(path.c_str());
         if (level == nullptr) end_model("a directory does not open");
         while (::dirent const* const entry = ::readdir(level)) {
-            std::string const name = entry->d_name;
-            if (name != "." && name != "..") names.push_back(name);
+            names.emplace_back(entry->d_name);
+            if (names.back() == "." || names.back() == "..") names.pop_back();
         }
         ::closedir(level);
         return names;
