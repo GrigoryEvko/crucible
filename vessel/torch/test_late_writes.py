@@ -76,7 +76,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import replay_pins
 from case_runner import run_cases
 from crucible_native import CrucibleNative, ReplayFollow, ReplayOutcome, _DispatchLib
-from replay_pins import _MOST_ITEMS, ForwardTrace, NameRecorder, ReplayPins, _lists_in, _PinWalk
+from replay_pins import _DICT_FIELD, _MOST_ITEMS, ForwardTrace, NameRecorder, ReplayPins, _lists_in, _PinWalk
 
 WIDTH = 8
 # The name of the module of the program of a case.
@@ -1706,6 +1706,13 @@ def judge_late_errors() -> list[str]:
     return problems
 
 
+def _names_in(state: tuple[tuple[Any, ...], ...]) -> list[tuple[Any, Any]]:
+    """The references of a pinned state that are neither the content of a closure cell nor the __dict__ of a function, each as
+    its name and its holder."""
+    return [(name, holder) for name, holder in zip(state[4][::3], state[4][1::3], strict=True)
+            if type(holder) is not types.CellType and name is not _DICT_FIELD]
+
+
 def judge_unread_list() -> list[str]:
     """Let another method of the model grow a list that the forward does not read, and look what the plan compares."""
     case = in_model("config.scale", "model.count()")
@@ -1737,8 +1744,8 @@ def judge_unread_list() -> list[str]:
     # The walk itself must stop at the bound, because it looks at the lists that nobody reads too.
     if _lists_in([1.0] * (_MOST_ITEMS + 1)) is not None or _lists_in([1.0] * _MOST_ITEMS) is None:
         problems.append("the walk takes another count of items")
-    # The references of a usual plan are the content of cells alone.
-    is_usual = states and states[-1][-2:] == ((), ()) and all(type(item) is types.CellType for item in states[-1][4][1::3])
+    # The references of a usual plan are the content of cells and the __dict__ of functions alone.
+    is_usual = states and states[-1][-2:] == ((), ()) and not _names_in(states[-1])
     return problems + ([] if is_usual else ["a usual plan has a probe, a name or a list"])
 
 
@@ -1994,7 +2001,7 @@ def judge_copied_names() -> list[str]:
                 ctx.flush()
         finally:
             ReplayPins.pinned_state = make_state
-    has_names = not states or any(type(item) is not types.CellType for item in states[-1][4][1::3])
+    has_names = not states or _names_in(states[-1])
     return ["the plan compares the names that a library copied"] if has_names else []
 
 

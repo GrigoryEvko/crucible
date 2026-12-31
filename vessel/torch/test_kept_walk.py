@@ -11,6 +11,12 @@ walk few steps for one call, so a small model has the tries of a large one.
     writes      a write at any point from the first try to the plan, by an attribute, a dict,
                 a class, a global, a default, a cell or a slot, leaves no plan with the former
                 object: a later change of the new one shows in the next call
+    silent      the same for nine writes with no event of CPython, such as a new __dict__ of a
+                function or a new class of an object
+    fields      each field that a program can write on a value of a class of C that the walk
+                follows ends the kept walk, or the walk does not read it
+    unheld      a read of a field whose later write nothing tells keeps no walk, and the model
+                gets its plan
     lost        a program that writes the state after each call loses each walk, and it gets a
                 plan as soon as it stops
     later       only the first plan of a model comes of a walk in parts: a program that writes
@@ -19,6 +25,8 @@ walk few steps for one call, so a small model has the tries of a large one.
     imports     an import between two tries ends the walk only when the forward reads the name
     refused    the calls that walk a part of the state take no call from the try of a refused
                 input, so a long walk brings the plan in one try
+    layers     a write of the layers in the middle of a try, as of another thread, and a forward
+                that gives an object with slots another class are no defect of the session
     steps      no call walks more steps than its bound, and a call with a trace walks few
     ends        the kept walk of a model ends with the model, with its wrap and with the
                 session, and the process then holds no plan and no watch of it
@@ -34,8 +42,11 @@ Exit 0 when each case passes, 1 otherwise.
 
 from __future__ import annotations
 
+import collections
 import contextlib
+import functools
 import gc
+import logging
 import sys
 import time
 import types
@@ -56,7 +67,7 @@ import test_late_writes
 from case_runner import run_cases, wait_for_regions
 from crucible_native import CrucibleNative, KeptWalk, ReplayOutcome, ReplayPins
 from replay_pins import Told
-from test_plan_start import HELD_KINDS, WARM_CALLS, WIDTH, Config, make_held
+from test_plan_start import HELD_KINDS, SILENT_KINDS, WARM_CALLS, WIDTH, Config, Held, Meta, SlotHolder, make_held
 
 # The steps of one call in these cases.  A step of the walk can count more, so the parts differ in their size.
 FEW_STEPS = 6
@@ -83,12 +94,14 @@ def facts_of(walk: Any) -> dict[str, Any]:
         "names": walk.names, "namespaces": walk.namespaces, "libraries": set(walk.libraries), "tensors": set(walk.tensors),
         "globals": {key: frozenset(names) for key, (_, names) in walk.globals.items()},
         "objects": {key: (id(pin.cls), id(pin.namespace)) for key, pin in walk.objects.items()},
-        "cells": {(id(cell), id(content)) for _, cell, content in (*walk.cells, *walk.library_cells)},
+        "cells": {(id(cell), id(content)) for _, cell, content in walk.cells},
+        "references": {key: id(content) for key, (_, _, content) in walk.door.references.items()},
+        "taken functions": set(walk.door.functions), "taken lists": set(walk.door.lists), "seen": set(walk.door.seen),
         "lists": {key: frozenset(held.readers) for key, held in walk.lists.items()},
         "slots": {key: frozenset(held.readers) for key, held in walk.slots.items()},
         "memos": set(walk.memos), "loggers": set(walk.loggers), "unwatched": {state.reader for state in walk.unwatched},
         "readers": walk.readers, "getters": set(walk.getters),
-        "flags": (walk.has_space, walk.computes_names, walk.has_whole_read, walk.reads_namespaces, walk.has_empty_cell)}
+        "flags": (walk.has_space, walk.computes_names, walk.has_whole_read, walk.reads_namespaces, walk.door.has_unheld)}
 
 
 def judge_same_walk(name: str) -> tuple[list[str], int]:
@@ -208,11 +221,11 @@ def follow_with_write(kind: str, point: int | None = None, after: int | None = N
     return Followed(starts[0], call + 1, replays, is_right, ctx.replay_refusal)
 
 
-def judge_writes() -> list[str]:
+def judge_writes(kinds: tuple[str, ...] = HELD_KINDS) -> list[str]:
     """Write at many points of the tries of a model and after each of them (follow_with_write).  A write inside of the
     forward refuses its input for some calls, and one between two calls refuses nothing."""
     problems = []
-    for kind in HELD_KINDS:
+    for kind in kinds:
         # The first try of a process fills tables, so the second one tells the counts.
         follow_with_write(kind)
         alone = follow_with_write(kind)
@@ -224,6 +237,130 @@ def judge_writes() -> list[str]:
         for name, found in (("at the start", inside), ("after the try", between)):
             problems += [f"{kind}: a write {name} {place}: {followed}" for place, followed in found.items()
                          if not followed.replays or not followed.is_right or (followed.refusal and found is between)]
+    return problems
+
+
+class Keeper(nn.Module):
+    """A layer that reads one value and gives it back."""
+
+    def __init__(self, value: Any) -> None:
+        """Keep the value."""
+        super().__init__()
+        self.value = value
+
+    def forward(self, _source: torch.Tensor) -> Any:
+        """The value."""
+        return self.value
+
+
+def make_function() -> Callable[..., Any]:
+    """A new function with a default of each kind and an annotation."""
+
+    def compute(first: int = 1, *, second: int = 2) -> int:
+        """The sum."""
+        return first + second
+
+    return compute
+
+
+# A maker of a value for each class of C and each form of an object that the walk follows and that has a field, and a class that
+# its objects can get, or None.
+VALUES: dict[str, tuple[Callable[[], Any], Callable[[], type] | None]] = {
+    "a function": (make_function, None),
+    "a method": (lambda: types.MethodType(make_function(), 1), None),
+    "a function of C": (lambda: [1].append, None),
+    "a partial": (lambda: functools.partial(make_function(), 1), None),
+    "a memo": (lambda: functools.lru_cache(make_function()), None),
+    "a property": (lambda: property(make_function()), None),
+    "a static method": (lambda: staticmethod(make_function()), None),
+    "a class method": (lambda: classmethod(make_function()), None),
+    "a cached property": (lambda: functools.cached_property(make_function()), None),
+    "a module": (lambda: types.ModuleType("module_of_the_walk"), lambda: type("Module", (types.ModuleType,), {})),
+    "a defaultdict": (lambda: collections.defaultdict(make_function()), None),
+    "an OrderedDict": (lambda: collections.OrderedDict(one=1, two=2), None),
+    "a namespace": (lambda: types.SimpleNamespace(one=1), None),
+    "a logger": (lambda: logging.Logger("walk"), lambda: type("Logger", (logging.Logger,), {})),
+    "an object": (lambda: Config(1.0), lambda: type("Config", (), {})),
+    "an object with a slot": (SlotHolder, lambda: type("SlotHolder", (), {"__slots__": ("config",)})),
+    "an object with no field": (lambda: type("Thing", (), {"__slots__": ()})(), lambda: type("Thing", (), {"__slots__": ()})),
+    "a number": (lambda: type("Number", (int,), {})(1), lambda: type("Number", (int,), {})),
+    "a class": (lambda: Meta("Kind", (), {}), lambda: type("Meta", (type,), {}))}
+# The writes of a field by a method.
+WRITES_BY_METHOD: dict[str, Callable[[Any], Any]] = {
+    "a partial": lambda value: value.__setstate__((make_function(), (2,), {}, None)),
+    "a property": lambda value: value.__init__(make_function()),
+    "a static method": lambda value: value.__init__(make_function()),
+    "a class method": lambda value: value.__init__(make_function()),
+    "a namespace": lambda value: value.__init__(one=2)}
+# The fields that the walk does not read: the texts of a value, what only the interpreter or a type checker asks for, and the
+# function that makes the annotations.  The walk reads the annotations themselves, and the first question for them runs that
+# function as code of the forward.
+UNREAD = frozenset({"__doc__", "__name__", "__qualname__", "__type_params__", "__isabstractmethod__", "__abstractmethods__",
+                    "__annotate__"})
+
+
+def judge_fields() -> list[str]:
+    """Write each field of each value of VALUES that a program can write, and ask a kept walk of the value for its state.
+
+    CPython lists the fields, so a field of a later version of it counts here too.
+    """
+    problems, count, told = [], 0, Told(names=frozenset({"__annotations__"}))
+    with CrucibleNative() as ctx:
+        module, handle = ctx._dispatch.replay_module(), ctx._handle
+
+        def is_found(value: Any, write: Callable[[], Any]) -> bool | None:
+            """Whether a kept walk of the value ends with a write, or None for a write that raises an error."""
+            pins = ReplayPins(Keeper(value), frozenset(), told)
+            plan = module.keep(handle, pins.walked_state())
+            if not module.holds(plan):
+                problems.append(f"the walk of {value!r} does not hold before a write")
+            try:
+                write()
+            except (AttributeError, TypeError, ValueError):
+                return None
+            return not module.holds(plan)
+
+        for name, (make, other) in VALUES.items():
+            fields = {key: field for base in reversed(type(make()).__mro__) for key, field in vars(base).items()
+                      if isinstance(field, (types.GetSetDescriptorType, types.MemberDescriptorType))}
+            for key, field in fields.items():
+                for new in (None, {"one": 2}, (2,), 2, "text", make_function(), make_function().__code__,
+                            None if other is None else other()):
+                    value = make()
+                    before = getattr(value, key, None)
+                    found = is_found(value, lambda value=value, field=field, new=new: field.__set__(value, new))
+                    if found is None or getattr(value, key, None) is before:
+                        continue
+                    count += 1
+                    if not found and key not in UNREAD and (name, key) != ("a function", "__module__"):
+                        problems.append(f"a kept walk holds after a write of the field {key} of {name}")
+            if name in WRITES_BY_METHOD:
+                value = make()
+                if not is_found(value, functools.partial(WRITES_BY_METHOD[name], value)):
+                    problems.append(f"a kept walk holds after a method wrote {name}")
+    return problems + ([] if count > 40 else [f"the case finds {count} writes"])
+
+
+def judge_unheld() -> list[str]:
+    """Take the row of a class of C out of the table of the fields, as a new kind of read has none, and call a model that
+    reads such a field."""
+    (model, _, put), source, problems = make_held("partial"), torch.randn(4, WIDTH), []
+    put(Config(2.0))
+    if ReplayPins(model, frozenset()).walked_state() is None:
+        problems.append("a walk of a partial has no state")
+    with mock.patch.dict(replay_pins._WRITTEN_FIELDS, {id(functools.partial): ()}):
+        if ReplayPins(model, frozenset()).walked_state() is not None:
+            problems.append("a walk that read a field with no answer has a state")
+        with walk_in_parts(), CrucibleNative() as ctx, torch.no_grad():
+            ctx.enable_region_replay(model)
+            kept, watches = ctx._live_forwards()[0].kept_walk, []
+            for _ in range(WARM_CALLS):
+                model(source)
+                ctx.flush()
+                watches.append(kept._watch is not None)
+            if not ctx.replay_outcomes[ReplayOutcome.DONE] or kept._lost == 0:
+                problems.append(f"{ctx.replay_outcomes[ReplayOutcome.DONE]} calls replay, the session lost {kept._lost} walks, and "
+                                f"it kept one after the calls {watches}")
     return problems
 
 
@@ -375,6 +512,70 @@ def judge_refused() -> list[str]:
     return problems
 
 
+class Machine(nn.Module):
+    """A forward that moves an object with slots from one class to another one, as a state machine does."""
+
+    def __init__(self) -> None:
+        """Make the object."""
+        super().__init__()
+        self.lin, self.holder = nn.Linear(WIDTH, WIDTH), SlotHolder()
+        self.holder.config, self.other = Config(2.0), type("SlotHolder", (), {"__slots__": ("config",)})
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """The layer, times the number of the object in its next class."""
+        self.holder.__class__ = self.other if type(self.holder) is SlotHolder else SlotHolder
+        return torch.relu(self.lin(source)) * self.holder.config.scale
+
+
+def judge_layers() -> list[str]:
+    """Write the tree of a model in the middle of its tries, as another thread does, and let a forward write the class of an
+    object.  Neither is a defect of the session."""
+    problems, source = [], torch.randn(4, WIDTH)
+    monitoring, tool = sys.monitoring, sys.monitoring.OPTIMIZER_ID
+    # The function starts of the walk of the tree are the first ones of a try.
+    for point in range(1, 120, 3):
+        (model, *_), starts = make_held("attribute", extra=2), [0]
+
+        def note_start(_code: Any, _offset: int, model: nn.Module = model, starts: list[int] = starts, point: int = point) -> None:
+            """Count a start, and put another layer into the tree and a new one beside it at the wanted one."""
+            starts[0] += 1
+            if starts[0] == point:
+                model.extra[1] = nn.Linear(2, 2)
+                model.extra.append(nn.Linear(2, 2))
+
+        with CrucibleNative() as ctx, torch.no_grad():
+            ctx.enable_region_replay(model)
+            for _ in range(2):
+                model(source)
+                ctx.flush()
+            wait_for_regions(ctx, 1)
+            monitoring.use_tool_id(tool, "layers of the tries")
+            try:
+                monitoring.register_callback(tool, monitoring.events.PY_START, note_start)
+                monitoring.set_events(tool, monitoring.events.PY_START)
+                model(source)
+                monitoring.set_events(tool, 0)
+            finally:
+                monitoring.free_tool_id(tool)
+            for _ in range(WARM_CALLS):
+                result = model(source)
+                ctx.flush()
+            with ctx.unrecorded():
+                is_right = torch.equal(result, Held.forward(model, source))
+            if "own error" in ctx.replay_refusals or not is_right or not ctx.replay_outcomes[ReplayOutcome.DONE]:
+                problems.append(f"a write of the layers at the start {point}: {dict(ctx.replay_refusals)}, "
+                                f"{ctx.replay_outcomes[ReplayOutcome.DONE]} calls replay, and the last one is right: {is_right}")
+    with walk_in_parts(), CrucibleNative() as ctx, torch.no_grad():
+        model = Machine().eval()
+        ctx.enable_region_replay(model)
+        for _ in range(WARM_CALLS):
+            model(source)
+            ctx.flush()
+        if "own error" in ctx.replay_refusals or "writes the class of" not in str(ctx.replay_refusal):
+            problems.append(f"a forward that writes the class of an object: {dict(ctx.replay_refusals)}, {ctx.replay_refusal}")
+    return problems
+
+
 def judge_steps() -> list[str]:
     """Count the steps of the walk in each call of a model, and look which calls run a trace."""
     problems, rows, take_steps, enter = [], [], ReplayPins._take_steps, crucible_native.ForwardTrace.__enter__
@@ -509,6 +710,18 @@ def judge_module() -> list[str]:
                 problems.append(f"{name}: the state holds after the end of the plan")
         if module.keep(handle, state_of(references=(0, cell, None))) is not None:
             problems.append("a state that changed before gets a plan")
+        slotted, slot = SlotHolder(), vars(SlotHolder)["config"]
+        held = state_of(references=(slot, slotted, slot))
+        plan, slotted.__class__ = module.keep(handle, held), type("SlotHolder", (), {"__slots__": ("config",)})
+        if plan is None or module.keep(handle, held) is not None:
+            problems.append(f"an object with slots gets a plan: {plan is not None}, or also after it got a class with other slots")
+        # A field of C that is null reads as None, and nobody asked the function for its annotations.
+        empty = state_of(references=(vars(property)["fset"], property(compute), None, 4, compute, 4))
+        plan = module.keep(handle, empty)
+        before, _ = module.holds(plan), compute.__annotations__
+        if not before or module.holds(plan):
+            problems.append(f"a state with empty fields holds: {before}, and also after the first question for annotations")
+        module.drop(plan)
         silent = types.new_class("Silent", (), {"metaclass": type("Meta", (type,), {"mro": lambda cls: type.mro(cls)})})
         if module.keep(handle, state_of(types=(silent,))) is not None:
             problems.append("a class whose changes give no event gets a plan")
@@ -528,10 +741,14 @@ def judge_module() -> list[str]:
 CASES: dict[str, Callable[[], list[str]]] = {
     "same": judge_same,
     "writes": judge_writes,
+    "silent": functools.partial(judge_writes, SILENT_KINDS),
+    "fields": judge_fields,
+    "unheld": judge_unheld,
     "lost": judge_lost,
     "later": judge_later,
     "imports": judge_imports,
     "refused": judge_refused,
+    "layers": judge_layers,
     "steps": judge_steps,
     "ends": judge_ends,
     "places": judge_places,

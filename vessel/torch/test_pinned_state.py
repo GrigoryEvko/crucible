@@ -70,7 +70,7 @@ WRONG = (
     ("a name of an object", "references", (0, HOLDER, "Holder")),
     ("a name of a class of C", "references", (1, int, "int")),
     ("a text of a class", "references", (3, Holder, Holder.__doc__)),
-    ("a sixth field of a function", "references", (5, scale, None)),
+    ("a seventh field of a function", "references", (6, scale, None)),
     ("a list with no items", "lists", (([1],),)),
     ("a tuple in the place of a list", "lists", (((1,), (1,)),)),
     ("a dict in the place of an OrderedDict", "lists", (({"a": 1}, ("a",)),)),

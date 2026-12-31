@@ -16,10 +16,14 @@
     gap         a write at any point of the call that makes a plan, by an attribute, a dict, a
                 class, a global, a default, a cell or a slot, leaves no plan with the former
                 object: a later change of the new one shows in the next call
-    forward     the same for a write at each instruction of the traced forward
+    silent      the same for nine writes with no event of CPython, such as a new __dict__ of a
+                function or a new class of an object
+    forward     the same for each of these writes at each instruction of the traced forward
     heard       the same for a default, a base class, a module of sys.modules and a name in a
                 module of torch.  Such a write costs the program one try and no replay after it
     library     the same for a function in a module of torch that only code of torch names
+    replaced    each of these writes after some replays gives the number of the new object at
+                once
     finalizer   the same for a garbage cycle whose finalizer writes the state
     log         a log of the replay module holds each write of what a try listens to, and no
                 other one, and its end leaves the watch of a plan
@@ -43,6 +47,7 @@ import contextlib
 import functools
 import gc
 import itertools
+import logging
 import signal
 import sys
 import threading
@@ -501,9 +506,62 @@ class Held(nn.Module):
         return torch.relu(self.lin(source)) * self.read(self)
 
 
+class Meta(type):
+    """The first metaclass of a class."""
+
+
+def make_rate() -> Callable[[], float]:
+    """A function that can keep a configuration beside its code."""
+
+    def rate() -> float:
+        """The number of the function itself."""
+        return 1.0
+
+    return rate
+
+
+def make_owner() -> Any:
+    """An object of a class whose static method gives the configuration."""
+    return type("Owner", (), {"told": staticmethod(lambda: None)})()
+
+
+# The names whose write gives no event of CPython: an object with such a name, the read of the configuration behind it, and the
+# write.  A second __init__ of a property is none of them, because the interpreter keeps the former getter in the code that asks
+# for it.
+SILENT_WAYS: dict[str, tuple[Callable[[], Any], Callable[[Any], Config], Callable[[Any, Config], None]]] = {
+    "annotations": (make_rate, lambda rate: rate.__annotations__["config"],
+                    lambda rate, new: setattr(rate, "__annotations__", {"config": new})),
+    "code of the annotations": (make_rate, lambda rate: rate.__annotations__["config"],
+                                lambda rate, new: setattr(rate, "__annotate__", lambda _form: {"config": new})),
+    "__dict__ of a function": (make_rate, lambda rate: rate.config, lambda rate, new: setattr(rate, "__dict__", {"config": new})),
+    "__dict__ of a logger": (lambda: logging.Logger("held"), lambda logger: logger.config,
+                             lambda logger, new: setattr(logger, "__dict__", {**vars(logger), "config": new})),
+    "class of an object": (lambda: type("Thing", (), {"__slots__": ()})(), lambda thing: thing.config,
+                           lambda thing, new: setattr(thing, "__class__", type("Thing", (), {"__slots__": (), "config": new}))),
+    "class of a number": (
+        lambda: type("Number", (int,), {"__slots__": ()})(1), lambda number: number.config,
+        lambda number, new: setattr(number, "__class__", type("Number", (int,), {"__slots__": (), "config": new}))),
+    "metaclass": (lambda: Meta("Kind", (), {}), lambda kind: kind.config,
+                  lambda kind, new: setattr(kind, "__class__", type("Meta", (type,), {"config": new}))),
+    "partial": (lambda: functools.partial(lambda config: config, None), lambda part: part(),
+                lambda part, new: part.__setstate__((lambda config: config, (new,), {}, None))),
+    "static method": (make_owner, lambda owner: owner.told(), lambda owner, new: vars(type(owner))["told"].__init__(lambda: new))}
+
+
+def make_silent(kind: str) -> tuple[Held, Callable[[], Config], Callable[[Config], None]]:
+    """make_held for a name of SILENT_WAYS."""
+    make, get, put = SILENT_WAYS[kind]
+    thing = make()
+    model = Held(lambda model: get(model.thing).scale, 0).eval()
+    model.thing = thing
+    return model, lambda: get(thing), lambda new: put(thing, new)
+
+
 def make_held(kind: str, extra: int = 0) -> tuple[Held, Callable[[], Config], Callable[[Config], None]]:
     """A model that reads its number behind one kind of name, with the read and the write of the object there.  No code of
     the model holds the write, because the pins would then watch more than the name."""
+    if kind in SILENT_WAYS:
+        return make_silent(kind)
     default, (cell, get_cell, put_cell) = make_default_reader(), make_cell_reader()
     base, get_base, put_base = make_base_reader()
 
@@ -535,7 +593,9 @@ def make_held(kind: str, extra: int = 0) -> tuple[Held, Callable[[], Config], Ca
 HELD_KINDS = ("attribute", "dict", "class attribute", "global", "keyword default", "cell", "slot")
 # The names whose writes only an event tells, because no compare after the forward reads them.
 HEARD_KINDS = ("default", "base class", "import", "name of torch")
-# The points of a try where the case writes.
+SILENT_KINDS = tuple(SILENT_WAYS)
+# The points of a try where the case writes.  One process can open some 500 sessions, because each one takes two of the 1000
+# version tags that CPython gives to torch.Tensor.
 POINTS = 40
 
 
@@ -595,14 +655,14 @@ def try_with_write(kind: str, point: int | None, is_inside: bool = False) -> tup
     return points[0], replays, has_plan, is_right
 
 
-def judge_gap() -> list[str]:
+def judge_gap(kinds: tuple[str, ...] = HELD_KINDS) -> list[str]:
     """Write at many points of the call that makes a plan, as a finalizer or another thread does.
 
     The pins would hold the former object, and the replay would give the former
     number after a change of the new one.
     """
     problems = []
-    for kind in HELD_KINDS:
+    for kind in kinds:
         # The first try of a process fills tables, so the second one tells the count.
         try_with_write(kind, None)
         count, replays, has_plan, is_right = try_with_write(kind, None)
@@ -706,6 +766,27 @@ def judge_library() -> list[str]:
     return [] if replays and is_right and not wrong and not silent else [
         f"with no write {replays} calls replay, and each result is right: {is_right}.  A write at the instructions {wrong} of "
         f"{count} leaves a plan with the former function, and one at {silent} leaves no replay"]
+
+
+def judge_replaced() -> list[str]:
+    """Give the name of a model that replays another object, and look at the next call."""
+    problems = []
+    for kind in HELD_KINDS + HEARD_KINDS + SILENT_KINDS:
+        (model, _, put), source = make_held(kind), torch.randn(4, WIDTH)
+        put(Config(2.0))
+        with CrucibleNative() as ctx, torch.no_grad():
+            ctx.enable_region_replay(model)
+            call_model(ctx, model, source, WARM_CALLS)
+            replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+            put(Config(7.0))
+            result = model(source)
+            with ctx.unrecorded():
+                is_right = torch.equal(result, torch.relu(model.lin(source)) * 7.0)
+        put(Config(2.0))
+        if not replays or not is_right:
+            problems.append(f"{kind}: {replays} calls replay, and the call after a write of the name is right: {is_right}: "
+                            f"{ctx.replay_refusal}, {dict(ctx.replay_refusals)}")
+    return problems
 
 
 class Restorer:
@@ -977,9 +1058,11 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "results": judge_results,
     "collector": judge_collector,
     "gap": judge_gap,
-    "forward": lambda: judge_inside(HELD_KINDS, needs_replays=False),
-    "heard": lambda: judge_inside(HEARD_KINDS, needs_replays=True),
+    "silent": functools.partial(judge_gap, SILENT_KINDS),
+    "forward": functools.partial(judge_inside, HELD_KINDS + SILENT_KINDS, needs_replays=False),
+    "heard": functools.partial(judge_inside, HEARD_KINDS, needs_replays=True),
     "library": judge_library,
+    "replaced": judge_replaced,
     "finalizer": judge_finalizer,
     "log": judge_log,
     "memory": judge_memory,

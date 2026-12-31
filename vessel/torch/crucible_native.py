@@ -4740,8 +4740,11 @@ class CrucibleNative:
                     raised.clear()
                     raise
                 planned[0] = None
-                reasons.note("own error")
-                if not has_told_error[0]:
+                # Another thread can write the state in the middle of a step, such as one that goes over the layers of a
+                # model.  The next try reads it again, and it shows a defect of the step itself.
+                is_written = bool(state_log.writes())
+                reasons.note("STALE" if is_written else "own error")
+                if not is_written and not has_told_error[0]:
                     has_told_error[0] = True
                     log.error("a step of the session raised an error in a call of %s, so the call ran eagerly. That is a "
                               "defect of the session (enable_region_replay)", type(model).__name__, exc_info=error)

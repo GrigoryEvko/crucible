@@ -25,10 +25,13 @@
 //       parts references and objects, which no watcher of CPython sees.
 //       references is a flat tuple of a name, a holder and an object for each
 //       reference: 0, a closure cell and its content, or the number of a field
-//       (_OWN_NAMES of replay_pins.py), a class or a function, and what the field
-//       holds, or the descriptor of a slot, an object, and what the slot holds.  An
-//       empty slot has its descriptor there.  objects is a flat tuple of an object, its
-//       class and its __dict__, or None, for each object.  A replay compares the value
+//       (_OWN_NAMES of replay_pins.py, and the __dict__ of a function after them), a class
+//       or a function, and what the field holds, or the descriptor of a slot or of a field
+//       of C, an object, and what it holds.  An empty slot has its descriptor there, and a
+//       function that nobody asked for its annotations has the number of this field.
+//       objects is a flat tuple of an object, its class and its __dict__, or None, for each
+//       object.  The class stands in the place of a __dict__ that does not count, as the one
+//       of a class, whose names give events.  A replay compares the value
 //       of each probe too.  probes holds a pair of a function of C and the value of its
 //       call for each fact with no event.
 //       lists holds pairs of a list or a set and a tuple of its items, and a replay
@@ -160,9 +163,10 @@
 // type, so none is freed while a plan holds it.  A submodule removed from
 // _modules ends the plan through the write to that dict.
 //
-// The compare: CPython has no watcher for five changes: a new content of a closure
-// cell, a new content of a slot of an object, a new __dict__ of an object, a new class
-// of an object and a new name of a class or of a function.
+// The compare: CPython has no watcher for six changes: a new content of a closure
+// cell, a new content of a slot of an object, a new __dict__ of an object or of a
+// function, a new class of an object, a new field of an object of C, such as the function
+// of a functools.partial, and a new name of a class or of a function.
 // Each of them is one reference in the memory of the object, so a replay reads
 // it and compares it by identity (holds_references).  The tuples hold a strong
 // reference of each expected object, so no other object can take its address
@@ -201,7 +205,8 @@
 //     values than numbers and texts.
 //   - The level and each other attribute of a logger, because a log changes no
 //     result.
-//   - The arguments of a functools.partial after a call of its __setstate__.
+//   - A property after a second call of its __init__.  The interpreter keeps the former getter
+//     in the code that asks for it, so such a program has no defined effect.
 //   - The error that the caller of the model handles, which the __context__ of an
 //     error of the forward gives.
 //   - A module of the tree that code of a library copies as a whole, such as
@@ -216,8 +221,10 @@
 //     event.  When it gets another content before the forward of the prepare and its old
 //     one after it, the plan has the numbers of the other content.  A class of a library
 //     that the walk of the pins did not know has a watch only from the end of that forward
-//     on.  Each other write in that time ends the try (begin_log), apart from one that the
-//     thread of the forward takes back before its end (StateLog.writes of replay_pins.py).
+//     on.  One write inside of that forward is enough for a name of a class or of a function,
+//     such as __qualname__, because the pins read it after the forward.  Each other write in
+//     that time ends the try (begin_log), apart from one that the thread of the forward takes
+//     back before its end (StateLog.writes of replay_pins.py).
 //
 //   No follow finds this, because the bits of the result are equal:
 //   - A side effect of the forward, such as print.  Only an eager call has it.
@@ -553,10 +560,11 @@ enum class PinnedPart : uint8_t {
     // The watched functions.
     functions,
     // A flat tuple with three items for each content of a closure cell, for each field of
-    // a class or of a function and for each slot of an object: the number of the field or
-    // the descriptor of the slot, the holder, and the content or the value.
+    // a class or of a function and for each slot or field of C of an object: the number of
+    // the field or the descriptor, the holder, and the content or the value.
     references,
-    // A flat tuple of an object, its class and its __dict__ or None for each object.
+    // A flat tuple of an object, its class and its __dict__ for each object, with None for an
+    // object that has none, and with the class again when it alone counts.
     objects,
     // Each fact that has no event and no reference to compare, as a pair of a
     // function of C and the value of its call with no argument.
@@ -774,11 +782,12 @@ struct PinnedReference {
     PyObject* object = nullptr;
 };
 
-// An object with the class and the __dict__ that it had at the prepare.
+// An object with the class and the __dict__ that it had at the prepare, and the place where
+// the object keeps its __dict__, or null when the class alone counts.
 struct PinnedObject {
     PyObject* object = nullptr;
     PyObject* cls = nullptr;
-    // The __dict__, or None for an object that has none.
+    PyObject* const* dict_place = nullptr;
     PyObject* dict = nullptr;
 };
 
@@ -913,12 +922,24 @@ using SlotPointer = PyMemberDescrObject*;
 using BytePointer = char const*;
 using ReferencePointer = PyObject* const*;
 
-// The place where an object keeps a slot, or null for an object of another class.  Only
-// a class of Python has such a member: a reference at a fixed distance from the start
-// of the object, which is null while the slot is empty.
+// The member of an object that a descriptor reads.
+[[nodiscard]] static PyMemberDef const& member_of(PyObject* slot) noexcept {
+    return *_Py_CAST(SlotPointer, slot)->d_member;
+}
+
+// True for a member of a class of C that reads as None while it is null, such as func of
+// functools.partial.  A slot of a class of Python reads as an error then.
+[[nodiscard]] static bool reads_null_as_none(PyObject* name) noexcept {
+    return is_slot(name) && member_of(name).type == _Py_T_OBJECT;
+}
+
+// The place where an object keeps a slot, or null for an object of another class.  A slot
+// of a class of Python and a member of a class of C with an object are a reference at a
+// fixed distance from the start of the object, which is null while the slot is empty.
 [[nodiscard]] static PyObject* const* place_of_slot(PyObject* holder, PyObject* slot) noexcept {
-    PyMemberDef const& member = *_Py_CAST(SlotPointer, slot)->d_member;
-    if (!PyObject_TypeCheck(holder, PyDescr_TYPE(slot)) || member.type != Py_T_OBJECT_EX || member.flags != 0)
+    PyMemberDef const& member = member_of(slot);
+    const bool has_object = member.type == Py_T_OBJECT_EX || member.type == _Py_T_OBJECT;
+    if (!PyObject_TypeCheck(holder, PyDescr_TYPE(slot)) || !has_object || (member.flags & ~Py_READONLY) != 0)
         return nullptr;
     return _Py_CAST(ReferencePointer, _Py_CAST(BytePointer, holder) + member.offset);
 }
@@ -926,8 +947,8 @@ using ReferencePointer = PyObject* const*;
 // The place where a closure cell keeps its content, where an object keeps a slot, or
 // where a function or a class of the heap keeps a field, or null for another holder and
 // for another number.  name is the descriptor of the slot, or a number, which follows
-// _OWN_NAMES of replay_pins.py.  A write replaces the reference there, and CPython gives
-// no event for it.
+// _OWN_NAMES of replay_pins.py, and the one after them is the __dict__ of a function.  A
+// write replaces the reference there, and CPython gives no event for it.
 [[nodiscard]] static PyObject* const* place_of_reference(PyObject* holder, PyObject* name) noexcept {
     if (is_slot(name)) return place_of_slot(holder, name);
     if (PyCell_Check(holder)) return &_Py_CAST(CellPointer, holder)->ob_ref;
@@ -935,7 +956,8 @@ using ReferencePointer = PyObject* const*;
     if (is_function(holder)) {
         PyFunctionObject const& function = *_PyFunction_CAST(holder);
         return value_at<PyObject* const*>(field, nullptr, &function.func_name, &function.func_qualname,
-                                          &function.func_module, &function.func_doc, &function.func_annotations);
+                                          &function.func_module, &function.func_doc, &function.func_annotations,
+                                          &function.func_dict);
     }
     if (!is_type(holder)) return nullptr;
     PyHeapTypeObject const& type = *_Py_CAST(HeapTypePointer, holder);
@@ -944,23 +966,50 @@ using ReferencePointer = PyObject* const*;
     return value_at<PyObject* const*>(field, nullptr, &type.ht_name, &type.ht_qualname);
 }
 
+// The number of the annotations of a function in _OWN_NAMES of replay_pins.py.
+inline constexpr long kAnnotationsField = 4;
+
+// The place of a slot in an object that got a class with no such slot after the read.  No
+// read gives a slot this content, apart from one that holds NotImplemented, and then the
+// class of the object tells the change (PinnedObject).
+CRUCIBLE_PROCESS_WIDE inline constinit PyObject* const lost_slot = Py_NotImplemented;
+
+// The reference of a holder with a name (place_of_reference), and the object that a read
+// gave.  An empty slot comes with its descriptor as the object, and a function that nobody
+// asked for its annotations with the number of this field.  Both are null in the memory.
+[[nodiscard]] static PinnedReference reference_of(PyObject* name, PyObject* holder, PyObject* object) {
+    PyObject* const* const place = place_of_reference(holder, name);
+    if (place == nullptr && is_slot(name)) return {.place = &lost_slot, .object = object};
+    const bool can_be_empty = is_slot(name) || (is_function(holder) && PyLong_AsLong(name) == kAnnotationsField);
+    const bool is_null = place != nullptr && *place == nullptr && object == Py_None && reads_null_as_none(name);
+    return {.place = place, .object = (can_be_empty && object == name) || is_null ? nullptr : object};
+}
+
+// The place of the __dict__ of an object that has none.
+CRUCIBLE_PROCESS_WIDE inline constinit PyObject* const no_dict = Py_None;
+
+// An object with the class and the __dict__ that a read gave.  The class stands in the place
+// of the __dict__ when it alone counts, as for a class, whose names give events.  The place
+// of a __dict__ in its object stays the same while the class does.
+[[nodiscard]] static PinnedObject object_of(PyObject* object, PyObject* cls, PyObject* dict) {
+    if (dict == cls) return {.object = object, .cls = cls};
+    PyObject* const* const place = _PyObject_GetDictPtr(object);
+    return {.object = object, .cls = cls, .dict_place = place == nullptr ? &no_dict : place, .dict = dict};
+}
+
 // The pinned state of the tuple of a prepare (is_pinned_state), which the
 // result borrows.  Linear in the references and the objects.
 [[nodiscard]] static PinnedState pinned_state_of(PyObject* tuple) {
     PinnedState pinned{.tuple = tuple, .references = {}, .objects = {}};
-    for_each_entry(
-        count_of(part_of(tuple, PinnedPart::references)), kReferenceItems, [&pinned, tuple](std::ptrdiff_t place) {
-            PyObject* const name = item_of(part_of(tuple, PinnedPart::references), place);
-            PyObject* const object = item_of(part_of(tuple, PinnedPart::references), place + 2);
-            pinned.references.push_back(PinnedReference{
-                .place = place_of_reference(item_of(part_of(tuple, PinnedPart::references), place + 1), name),
-                // An empty slot comes with its descriptor as the object.
-                .object = is_slot(name) && object == name ? nullptr : object});
-        });
-    for_each_entry(count_of(part_of(tuple, PinnedPart::objects)), kObjectItems, [&pinned, tuple](std::ptrdiff_t place) {
-        pinned.objects.push_back(PinnedObject{.object = item_of(part_of(tuple, PinnedPart::objects), place),
-                                              .cls = item_of(part_of(tuple, PinnedPart::objects), place + 1),
-                                              .dict = item_of(part_of(tuple, PinnedPart::objects), place + 2)});
+    PyObject* const references = part_of(tuple, PinnedPart::references);
+    PyObject* const objects = part_of(tuple, PinnedPart::objects);
+    for_each_entry(count_of(references), kReferenceItems, [&pinned, references](std::ptrdiff_t place) {
+        pinned.references.push_back(
+            reference_of(item_of(references, place), item_of(references, place + 1), item_of(references, place + 2)));
+    });
+    for_each_entry(count_of(objects), kObjectItems, [&pinned, objects](std::ptrdiff_t place) {
+        pinned.objects.push_back(
+            object_of(item_of(objects, place), item_of(objects, place + 1), item_of(objects, place + 2)));
     });
     return pinned;
 }
@@ -1025,9 +1074,8 @@ using ReferencePointer = PyObject* const*;
     return holds_every(pinned.references, [](PinnedReference const& held) { return *held.place == held.object; })
         && holds_every(pinned.objects,
                        [](PinnedObject const& held) {
-                           PyObject* const* const dict = _PyObject_GetDictPtr(held.object);
                            return &Py_TYPE(held.object)->ob_base.ob_base == held.cls
-                               && (dict == nullptr ? Py_None : *dict) == held.dict;
+                               && (held.dict_place == nullptr || *held.dict_place == held.dict);
                        })
         && !has_item(part_of(pinned.tuple, PinnedPart::probes), gives_other_value)
         && !has_item(part_of(pinned.tuple, PinnedPart::lists), has_other_items);
