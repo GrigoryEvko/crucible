@@ -62,6 +62,11 @@
 //     a span   no record has its bytes.  So the take asks for 64 bytes more, writes the bytes of the span and a mark
 //              there, and gives the address after them
 //   A slot comes from the plain take.  A span of a plain take ends the process at a release by its address.
+//   Foreign code has another allocator for a refusal, and the program itself has none.  So the last quarter of the window
+//   stays for the program: when the claims of fresh chunks reach it, a take of an address that finds no block in its bin
+//   gives the address 0.  With no such bound, the tensors of PyTorch fill the window of a process with a limited address
+//   space, and the next small take of the program ends the process.  Threads that ask at the same time can each pass the
+//   bound with one refill.
 //   The release by the address asks no count of the owner, so no wrong count can reach it.  An address inside of a slot
 //   reaches the bin of the class, and the flush of the bin ends the process.
 //   Foreign code can mix the blocks of two allocators, and holds_address tells them apart.  No other allocator gets an
@@ -111,11 +116,11 @@ take_slot_(SizeClass size_class) noexcept;
 // block.
 inline constexpr std::size_t kSpanFrontBytes = 64;
 
-// The cold steps of the blocks of an address.  The take gives a block of more than 2 MiB, or the address 0 for a refusal.
-// The release takes each block that the hot release left: one of a thread with no heap, one whose bin or envelope is
-// full, and a span.  The third one answers for an address outside of the window of the calling thread.
-// src/foundation/alloc/AddressBlock.cpp holds the bodies.
-[[nodiscard, gnu::cold, gnu::noinline]] AddressWord take_span_of_address_(::foundation::core::ByteCount bytes) noexcept;
+// The cold steps of the blocks of an address.  The take gives a block that the bin of its class did not have, or the
+// address 0 for a refusal.  The release takes each block that the hot release left: one of a thread with no heap, one
+// whose bin or envelope is full, and a span.  The third one answers for an address outside of the window of the calling
+// thread.  src/foundation/alloc/AddressBlock.cpp holds the bodies.
+[[nodiscard, gnu::cold, gnu::noinline]] AddressWord take_of_address_cold_(::foundation::core::ByteCount bytes) noexcept;
 [[gnu::cold, gnu::noinline]] void release_address_cold_(AddressWord first) noexcept;
 [[nodiscard, gnu::cold, gnu::noinline]] bool holds_address_(AddressWord first) noexcept;
 
@@ -192,10 +197,15 @@ public:
     // The take of a block that goes back by its address alone, or the address 0 for a refusal, and the release of such a
     // block (the blocks of an address).
     [[nodiscard, gnu::always_inline]] static AddressWord take_of_address(::foundation::core::ByteCount bytes) noexcept {
-        if (bytes.raw() > kLargestSlotBytes) [[unlikely]] {
-            return take_span_of_address_(bytes);
+        ::foundation::core::Option<SizeClass> const size_class = class_of_rounded_bytes(bytes);
+        if (size_class.is_some()) [[likely]] {
+            SizeClass const found =
+                ::foundation::core::Option<SizeClass>{size_class}.expect("the test above found a class");
+            HeapFront& front = current_front();
+            if (ConstantBlockDoor::holds_block(front, found)) [[likely]]
+                return ConstantBlockDoor::pop(front, found);
         }
-        return take(bytes);
+        return take_of_address_cold_(bytes);
     }
     [[gnu::always_inline]] static void release_address(AddressWord first) noexcept {
         if (!try_release_address(first)) [[unlikely]] {

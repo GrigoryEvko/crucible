@@ -284,7 +284,8 @@ print("each refusal raises the error of PyTorch")
 """
 
 # The window of the heap takes at most half of the address space that is free at its start (foundation/alloc/Root.h).  With
-# 6 GiB for the session and the heap, that is its smallest size of 1 GiB.  So the heap refuses a tensor after 1 GiB, where
+# 6 GiB for the session and the heap, that is its smallest size of 1 GiB.  The tensors get three quarters of it, and the
+# rest stays for Crucible itself (foundation/alloc/AmbientBlock.h).  So the heap refuses a tensor after 768 MiB, where
 # the C library still has room.  The case writes six of the tensors, and it counts the ones that lie outside of the window.
 LIMIT = PRELUDE + """
 import resource

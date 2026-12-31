@@ -71,15 +71,22 @@ void write_front(std::uint64_t span, SpanFront front) noexcept { *__builtin_bit_
         .match([](SizeClass found) noexcept { return found; }, [word] noexcept -> SizeClass { refuse_address(word); });
 }
 
-}  // namespace
-
-AddressWord take_span_of_address_(core::ByteCount bytes) noexcept {
+// A block of more than 2 MiB, or the address 0 for a refusal.
+[[nodiscard]] AddressWord take_span_of_address(core::ByteCount bytes) noexcept {
     if (bytes.raw() > kMaxBlockBytes - kSpanFrontBytes) return AddressWord{0};
     core::ByteCount const with_front{bytes.raw() + kSpanFrontBytes};
     auto const span = static_cast<std::uint64_t>(try_take_block_span_(with_front));
     if (span == 0) return AddressWord{0};
     write_front(span, SpanFront{.bytes = with_front.raw(), .mark = mark_of_span(span)});
     return AddressWord{span + kSpanFrontBytes};
+}
+
+}  // namespace
+
+AddressWord take_of_address_cold_(core::ByteCount bytes) noexcept {
+    if (bytes.raw() > kLargestSlotBytes) return take_span_of_address(bytes);
+    if (is_window_at_reserve_()) return AddressWord{0};
+    return AmbientBlockDoor::take(bytes);
 }
 
 bool holds_address_(AddressWord first) noexcept {

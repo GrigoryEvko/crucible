@@ -29,7 +29,8 @@
 //   The take and the end of each block go to the memory view of the profiler.  A tensor of no byte has the null address.
 //   The allocator of before gives each block that the heap refuses, such as one of more than 1 TiB (kMaxBlockBytes of
 //   foundation/alloc/Layout.h) or one under a limit of the address space.  When it refuses the block too, it raises the
-//   error of PyTorch, whose text programs search for to pick a smaller batch.
+//   error of PyTorch, whose text programs search for to pick a smaller batch.  The heap refuses a tensor before its window
+//   is full, so Crucible itself still gets its small blocks (the blocks of an address of foundation/alloc/AmbientBlock.h).
 //   The heap ignores THP_MEM_ALLOC_ENABLE of PyTorch, so a tensor gets no huge pages from it.
 //   Pinned memory, shared memory of a data loader and the memory of a NumPy array come from other places of PyTorch, and
 //   they stay there.

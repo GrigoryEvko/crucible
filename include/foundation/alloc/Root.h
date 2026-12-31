@@ -412,6 +412,10 @@ try_claim_calling_heap_() noexcept;
 // no heap (src/foundation/alloc/AddressBlock.cpp).  The root is ready.
 [[nodiscard, gnu::cold]] SlabView window_slab_view_() noexcept;
 
+// True when the claims of fresh chunks of the host window reached its last quarter, which stays for the program itself (the
+// blocks of an address of foundation/alloc/AmbientBlock.h).  It stays true from then on.  Complexity: O(1), two loads.
+[[nodiscard, gnu::cold]] bool is_window_at_reserve_() noexcept;
+
 // The four doors of the window of a claimed heap for the refill
 // (src/foundation/alloc/Refill.cpp) and for the page step
 // (src/foundation/alloc/PageStep.cpp).  Each body reads the chunk source of the

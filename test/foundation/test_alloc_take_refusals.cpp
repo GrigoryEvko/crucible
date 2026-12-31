@@ -25,6 +25,8 @@
 //   - A window with no free chunk, and a window whose last chunk ends in the
 //     middle of a refill: the take gives each block of the chunk first.  A
 //     release then serves the next take.
+//   - A window that foreign code fills with blocks that go back by their address.  The last quarter stays for the
+//     program itself.
 //   - A heap table with no free heap, on a thread with no heap: the take gives its error, and
 //     the release of a block of another thread brings the block home.
 //   - Eight threads start one root while the host refuses each request.  The
@@ -100,6 +102,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Immortal.h>
+#include <foundation/heap/RawHeap.h>
 #include <foundation/heap/RootTesting.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/Fork.h>
@@ -951,6 +954,31 @@ void full_window(TestRunnerCtx const& test) {
     });
     require_death(test, ending, core::TextView{"holds no free chunk: a claim took each of its 512 chunks"});
     pass(test, "  full_window: PASSED\n");
+}
+
+// Foreign code takes blocks by their address up to a refusal, and it leaves the last quarter of the window.  A block that
+// goes back serves foreign code again, and the program itself gets each chunk of the last quarter.
+void foreign_blocks_leave_a_quarter(TestRunnerCtx const& test) {
+    using ::foundation::heap::RawHeap;
+    fp::ChildReport const report = run_child(test, [&test](fp::ForkedChild const& forked) noexcept {
+        CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, kRoomOfSmallestRoot).is_ok());
+        auto const take_foreign = [&test]() noexcept {
+            return RawHeap::take_of_address(test.cap(), core::ByteCount{alloc::kLargestSlotBytes});
+        };
+        std::size_t blocks = 0;
+        alloc::AddressWord last{0};
+        for (alloc::AddressWord next = take_foreign(); next != alloc::AddressWord{0}; next = take_foreign()) {
+            last = next;
+            ++blocks;
+        }
+        CRUCIBLE_TEST_ASSERT(test, blocks == alloc::kChunksPerExtent / 4 * 3);
+        RawHeap::release_address(test.cap(), last);
+        CRUCIBLE_TEST_ASSERT(test, take_foreign() == last && take_foreign() == alloc::AddressWord{0});
+        CRUCIBLE_TEST_ASSERT(test, take_and_leak(kSmallBlock).is_none());
+        CRUCIBLE_TEST_ASSERT(test, 1 + leak_to_the_end(test, kChunkBlock) == kOwnableChunks - blocks);
+    });
+    require_clean_exit(test, report);
+    pass(test, "  foreign_blocks_leave_a_quarter: PASSED\n");
 }
 
 // One chunk of the window is left, and the small blocks take it.  The last
@@ -2055,13 +2083,15 @@ int main() {
     first_take_of_a_span(test);
     if (kIsUnderEmulator) {
         core::report(core::Sink::Err,
-                     "each_table_under_a_limit, window_leaves_room, full_window, last_chunk_ends_inside_a_refill, "
-                     "and each case of a refused span under a limit: SKIPPED (qemu-user ignores a limit of the "
-                     "address space, so the window has its full size and no mapping is refused)\n");
+                     "each_table_under_a_limit, window_leaves_room, full_window, foreign_blocks_leave_a_quarter, "
+                     "last_chunk_ends_inside_a_refill, and each case of a refused span under a limit: SKIPPED "
+                     "(qemu-user ignores a limit of the address space, so the window has its full size and no mapping "
+                     "is refused)\n");
     } else {
         each_table_under_a_limit(test);
         window_leaves_room(test);
         full_window(test);
+        foreign_blocks_leave_a_quarter(test);
         last_chunk_ends_inside_a_refill(test);
         refused_unmap_keeps_each_span(test, 0);
         refused_unmap_keeps_each_span(test, 3);

@@ -461,6 +461,12 @@ struct RootDoor {
 
     [[nodiscard]] static SlabView slab_view(AllocRoot& root) noexcept { return root.host_source_.get()->slab_view(); }
 
+    [[nodiscard]] static bool is_window_at_reserve(AllocRoot& root) noexcept {
+        if (!root.is_ready()) return false;
+        std::uint64_t const chunks = root.window(kHostWindow).chunk_count();
+        return root.host_source_.get()->claimed_chunks().raw() >= chunks - chunks / 4;
+    }
+
     // Pushes the envelope to the inbox of the heap of an owner entry (the
     // envelope table): the record of its slot, through the heap slot
     // voucher.  This door and the doors of the boxes reach the HeapState of
@@ -801,6 +807,8 @@ core::Option<EnvelopeBuilt> claim_envelope_() noexcept { return RootDoor::claim_
 EnvelopeView envelope_view_() noexcept { return RootDoor::envelope_view(alloc_root_); }
 
 SlabView window_slab_view_() noexcept { return RootDoor::slab_view(alloc_root_); }
+
+bool is_window_at_reserve_() noexcept { return RootDoor::is_window_at_reserve(alloc_root_); }
 
 void push_to_inbox_(ChunkOwner owner, EnvelopeLease envelope) noexcept {
     RootDoor::push_to_inbox(alloc_root_, owner, static_cast<EnvelopeLease&&>(envelope));

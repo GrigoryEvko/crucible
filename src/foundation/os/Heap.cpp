@@ -351,8 +351,8 @@ namespace {
 
 // The same path for the take of a block that goes back by its address alone.
 [[nodiscard, gnu::cold, gnu::noinline]] void* try_take_of_address_cold_(std::size_t bytes) noexcept {
-    return __builtin_bit_cast(void*, ::foundation::alloc::detail::AmbientBlockDoor::take_of_address(
-                                         rounded_request_(bytes, kAddressBlockAlignment)));
+    return __builtin_bit_cast(
+        void*, ::foundation::alloc::detail::take_of_address_cold_(rounded_request_(bytes, kAddressBlockAlignment)));
 }
 
 }  // namespace
