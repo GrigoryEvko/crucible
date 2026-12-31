@@ -51,6 +51,16 @@
 //   host empty, host reduce, host first map
 //              the empty loop and the two walks, each in one host.run of the
 //              caller on a host of count - 1 seats
+//   far start  the time from the start of a walk of 2 workers to the first grain of
+//              worker 1, whose core shares no L3 cache with the one of worker 0.  The
+//              row takes its two cores itself, so it does not depend on the cores
+//              that the claim gives to a pool.  Worker 1 alone starts the grains
+//              that count, so no race of the workers stands in the time.  Each
+//              cache line that a worker reads before its first grain shows in it
+//   on 4 cores reduce
+//              the walk of 8 workers on 4 cores.  The 7 started workers take the
+//              cores in turns, and the caller runs on the measuring core.  A
+//              worker that waits hot there holds the core of another one
 //   callers 1, callers 4
 //              a call of 3 ranges over 12 grains of the planes, on a host with
 //              4 caller slots and up to 8 seats.  callers 1 is one caller
@@ -61,12 +71,13 @@
 //
 // Reports
 //   Each row is a report, and the JSON tail gives it to loop bench and to the
-//   speed check of a landing.  Each row other than a first map row and a join
-//   idle row comes from bench::Run: one call of its body in each sample, after a
-//   warmup.  So it has the pause check and the steal of the cores of the claim.
-//   The other two time only a part of each turn, which bench::Run cannot do.  So
-//   they give their own samples (bench::report_of_samples), with no pause check
-//   and no steal.  A reduce row also gives a text line of raw p50 / reduce p50:
+//   speed check of a landing.  Each row other than a first map, a far start, a join
+//   idle and an on 4 cores row comes from bench::Run: one call of its body in each
+//   sample, after a warmup.  So it has the pause check and the steal of the cores of
+//   the claim.  The others give their own samples (bench::report_of_samples), with no
+//   pause check and no steal.  The first three of them time only a part of each turn,
+//   which bench::Run cannot do.  In the last one the workers of a core interrupt each
+//   other in each walk, so the pause check would refuse its windows.  A reduce row also gives a text line of raw p50 / reduce p50:
 //   1.0 or more is a walk at least as fast as one core.
 //
 // Cores
@@ -136,8 +147,9 @@ constexpr std::size_t kCallerGrains = 12;
 constexpr std::size_t kCallerSamples = 2000;
 // The reports of a run: raw and grain, the empty, the can fail, the reduce and the first
 // map of 4 pool counts, the few, the join and the join idle of 2 of them, the empty, the
-// reduce and the first map of 3 host counts, and the 2 rows of the callers.
-constexpr std::size_t kReports = 2 + 4 * 4 + 3 * 2 + 3 * 3 + 2;
+// reduce and the first map of 3 host counts, the far start, the on 4 cores reduce, and the
+// 2 rows of the callers.
+constexpr std::size_t kReports = 2 + 4 * 4 + 3 * 2 + 3 * 3 + 2 + 2;
 // The spin of the caller before each sample of the row join idle.
 constexpr std::uint64_t kIdleNanos = 50000;
 
@@ -443,6 +455,77 @@ void join_grains(Worker& worker, WalkPlanes const& planes, std::size_t first, st
     return rows;
 }
 
+// The first core of the claim that shares no L3 cache with the core of slot 0, or none.
+[[nodiscard]] ::fixy::Option<::fixy::CpuIndex> far_core_of(bench::Spread const& spread) noexcept {
+    ::fixy::AffinityMask const group =
+        bench::read_l3_group(spread.of_slot(bench::ThreadSlot{0}).expect("a claim has slot 0"));
+    if (group.is_empty()) return ::fixy::none;
+    for (std::uint32_t slot = 1; slot < spread.count(); ++slot) {
+        ::fixy::CpuIndex const cpu = spread.of_slot(bench::ThreadSlot{slot}).expect("a slot of the claim");
+        if (!group.holds(cpu)) return ::fixy::some(cpu);
+    }
+    return ::fixy::none;
+}
+
+// The far start row, with worker 1 on the far core.  The caller owns the first half of the
+// grains, and worker 1 the second one.  A grain takes some microseconds, so the caller ends
+// its half long after worker 1 started its own.
+[[nodiscard]] bench::Report run_far_start(::fixy::CpuIndex far, ::fixy::View<float const> left,
+                                          ::fixy::View<float const> right) noexcept {
+    ::fixy::thread::ThreadOptions const options{
+        .affinity = ::foundation::algebra::lattices::mask_of_cpu(far).expect("a CPU of a claim has a mask"),
+        .placement = ::fixy::thread::ThreadPlacement::OneCpuEach};
+    return cc::run_worker_pool<kMostWorkers>(
+               PoolCtx{eff::testing::bg()}, options, flat_plan(2),
+               [left, right](Worker& caller) noexcept {
+                   auto const map = [left, right](::foundation::core::GrainId grain) noexcept {
+                       std::uint64_t const now = bench::detail::read_monotonic_ns();
+                       bench::do_not_optimize(sum_run(left, right, grain.raw() * kGrain, kGrain));
+                       return grain.raw() < kWalkGrains / 2 ? ~std::uint64_t{0} : now;
+                   };
+                   auto const earlier = [](std::uint64_t first, std::uint64_t second) noexcept {
+                       return ::fixy::min(first, second);
+                   };
+                   return report_starts(row_name(2, "far start"), [&caller, &map, &earlier]() noexcept {
+                       cc::TaskScope const scope{};
+                       return caller
+                           .reduce_grains<kWalkGrains>(
+                               scope, ::foundation::core::GrainPlan<kGrain>{::fixy::ElementCount{kUnits}}, map, earlier)
+                           .expect("a walk with no cancel ends")
+                           .expect("a walk has grains");
+                   });
+               })
+        .expect("the bench starts the worker of the far core");
+}
+
+// The row of a pool with more workers than cores: 8 workers on the cores of the first 4
+// slots.  Each of the 7 started workers takes one core, because no load balancer moves a
+// thread between the isolated cores of a claim.
+[[nodiscard]] bench::Report run_shared_cores(bench::Spread const& spread, ::fixy::View<float const> left,
+                                             ::fixy::View<float const> right) noexcept {
+    return cc::run_worker_pool<kMostWorkers>(
+               PoolCtx{eff::testing::bg()}, options_of(spread, 0, 4), flat_plan(8),
+               [left, right](Worker& caller) noexcept {
+                   cc::TaskScope const scope{};
+                   auto const map = [left, right](::foundation::core::GrainId grain) noexcept {
+                       return sum_run(left, right, grain.raw() * kGrain, kGrain);
+                   };
+                   auto const combine = [](float first, float second) noexcept { return first + second; };
+                   return report_own_samples(
+                       row_name(8, "on 4 cores reduce"), [&caller, &scope, &map, &combine]() noexcept {
+                           std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+                           bench::do_not_optimize(
+                               caller
+                                   .reduce_grains<kWalkGrains>(
+                                       scope, ::foundation::core::GrainPlan<kGrain>{::fixy::ElementCount{kUnits}}, map,
+                                       combine)
+                                   .is_ok());
+                           return bench::detail::read_monotonic_ns() - started_ns;
+                       });
+               })
+        .expect("the bench starts the workers of the shared cores");
+}
+
 // One run of a caller on the host: a call of 3 ranges over the first 12 grains
 // of its planes.
 void run_caller(CallerHost const& host, ::fixy::View<float const> left, ::fixy::View<float const> right) noexcept {
@@ -562,6 +645,14 @@ int main() {
         bench::add_report(reports, std::move(rows.empty));
         bench::add_report(reports, std::move(rows.walk));
         bench::add_report(reports, std::move(rows.start));
+    }
+    if (core.is_some() && slots >= 4) {
+        far_core_of(spread).match(
+            [&reports, &left, &right](::fixy::CpuIndex far) noexcept {
+                bench::add_report(reports, run_far_start(far, left.view(), right.view()));
+            },
+            []() noexcept { bench::print("no core of the claim has another L3 cache: no row far start\n"); });
+        bench::add_report(reports, run_shared_cores(spread, left.view(), right.view()));
     }
     if (slots > kCallers) add_caller_rows(reports, spread, left.view(), right.view());
     bench::emit_reports(reports.view(), json);
