@@ -19,23 +19,26 @@ static_assert(std::is_empty_v<CompiledKernel>, "a compiled kernel holds no state
 static_assert(::foundation::transfer::holds_its_statement(^^CompiledKernel),
               "the definition of CompiledKernel holds the statement of its transfer facts");
 
-// A region takes only a kernel of an arena of kernels: a Ref of another brand,
-// also of a DAG arena, and a Ref that names no owner do not convert to a
-// KernelRef.
+// A region takes only a share of an arena of kernels.  A Ref of a kernel is no
+// share, and a Ref of another brand, also of a DAG arena, and a Ref that names no
+// owner do not convert to a KernelRef.
 using RegionKernel = decltype(std::declval<RegionNode&>().compiled);
-static_assert(std::is_same_v<RegionKernel, ::fixy::handle::BrandedPublishOnce<CompiledKernel const, KernelArena>>);
+static_assert(std::is_same_v<RegionKernel, ::fixy::KeptSlot<CompiledKernel const, KernelArena>>);
+static_assert(!std::is_convertible_v<KernelRef, KernelShare> && !std::is_constructible_v<KernelShare, KernelRef>);
 static_assert(std::is_convertible_v<::fixy::Ref<CompiledKernel, KernelArena>, KernelRef>);
 static_assert(!std::is_convertible_v<DagRef<CompiledKernel const>, KernelRef>);
 static_assert(!std::is_convertible_v<::fixy::Ref<CompiledKernel const>, KernelRef>);
 static_assert(sizeof(RegionKernel) == sizeof(void*), "the slot of a kernel takes one pointer");
 
-// Each object of a DAG arena holds borrows of the DAG arenas, and a region holds
-// a Ref of its kernel too, because DagArena states KernelArena.  The statement
-// has one direction, and no borrow of a different arena goes into the DAG.
+// Each object of a DAG arena holds borrows of the DAG arenas, and a region owns a
+// share of the arena of its kernel.  No borrow of a different arena goes into the
+// DAG, so a DAG arena keeps no Ref of a kernel.
 template <class Object>
 constexpr bool dag_keeps = ::foundation::core::ArenaKeeps<Object, DagArena>;
 static_assert(dag_keeps<TraceNode> && dag_keeps<RegionNode> && dag_keeps<BranchNode> && dag_keeps<LoopNode>);
-static_assert(dag_keeps<TraceEntry> && dag_keeps<MemoryPlan> && dag_keeps<BranchNode::Arm> && dag_keeps<KernelRef>);
+static_assert(dag_keeps<TraceEntry> && dag_keeps<MemoryPlan> && dag_keeps<BranchNode::Arm>);
+static_assert(!dag_keeps<KernelRef>);
+static_assert(::foundation::core::HoldsKeptSlot<RegionNode> && !::foundation::core::HoldsKeptSlot<BranchNode>);
 static_assert(!::foundation::core::ArenaKeeps<DagRef<TraceNode>, KernelArena>);
 static_assert(!::foundation::core::ArenaKeeps<RegionNode, KernelArena>);
 static_assert(!dag_keeps<::fixy::Ref<NumericalRecipe const, RecipeArena>>);

@@ -37,7 +37,7 @@
 
 namespace {
 
-constexpr std::size_t kRosterRows = 103;
+constexpr std::size_t kRosterRows = 101;
 
 using ::borrow_roster::BorrowForm;
 using ::borrow_roster::forms_of;
@@ -54,9 +54,9 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "The runs of its arrays are frame slots of DagArena, in the arena that holds the entry."},
     RosterRow{"crucible::TraceNode", forms_of(link_in_region),
               "The link to the next node is a FrameLink of DagArena, so the link and its node live in one arena."},
-    RosterRow{"crucible::RegionNode", forms_of(link_in_region, stage_handle),
+    RosterRow{"crucible::RegionNode", forms_of(link_in_region),
               "The base TraceNode, the run of its ops and the link of its plan are links of DagArena.  The member "
-              "compiled names a kernel of KernelArena across threads, and the arena of kernels owns the kernel."},
+              "compiled owns a share of the arena of its kernel."},
     RosterRow{"crucible::BranchNode", forms_of(link_in_region),
               "The base TraceNode and the run of its arms are links of DagArena."},
     RosterRow{"crucible::BranchNode::Arm", forms_of(link_in_region),
@@ -164,9 +164,6 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "cursor_ and current_ name entries of the region of the lease of the guard of the context that owns "
               "the engine.  The context binds them only from that lease, after its guard took it, so the lease "
               "holds each entry that they name."},
-    RosterRow{"crucible::KernelCache::KernelCacheSlot", forms_of(stage_handle),
-              "kernel_ names a compiled kernel of KernelArena.  The arena of kernels owns the kernel and outlives "
-              "the cache."},
     RosterRow{"crucible::RecipePool", forms_of(stage_handle, through_rows),
               "arena_ is a Ref of the RecipeArena of the owner of the pool, which outlives the pool.  Its slots have "
               "a row of their own."},
@@ -225,7 +222,7 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "The result of one build: the graph in the epoch of the scratch arena of the caller, and the parts of "
               "its region, which have a row of their own.  It carries the brand of the epoch."},
     RosterRow{"crucible::KernelCache::KernelCacheSlotSnapshot", forms_of(call_value),
-              "The copy of a slot that one read gives.  The kernel lives in KernelArena, which outlives the cache."},
+              "The copy of a slot that one read gives.  The cache keeps the kernel until its own end."},
     RosterRow{"crucible::ValidatedOp", forms_of(call_value),
               "One op of the record path: a Ref of its sealed ring entry and a View of its records, which live in "
               "the caller for the record of the op."},
@@ -277,8 +274,6 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "It holds the BackgroundThread, which has a row of its own, and no handle of it."},
     RosterRow{"crucible::Vigil::ReplayState", forms_of(through_rows),
               "It holds the CrucibleContext of the Vigil, which has a row of its own."},
-    RosterRow{"crucible::KernelCache", forms_of(through_rows),
-              "Its table holds KernelCacheSlot, which has a row of its own."},
     RosterRow{"crucible::RecipeRegistry", forms_of(through_rows),
               "Its entries are RecipeRegistry::Entry, which has a row of its own."},
     RosterRow{"crucible::forge::ir001::CollectiveAttrs", forms_of(through_rows),

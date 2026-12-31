@@ -29,15 +29,19 @@ static_assert(sizeof(Writer) == sizeof(Slot*), "a WriterHandle holds the slot an
 static_assert(!std::is_default_constructible_v<Writer> && !std::is_constructible_v<Writer, Slot&>);
 template <class Handle>
 concept PublishesByName =
-    requires(Handle& writer, RowHash row, KernelCache::KernelRef kernel) { writer.publish(row, kernel); };
+    requires(Handle& writer, RowHash row, KernelShare kernel) { writer.publish(row, std::move(kernel)); };
 template <class Handle>
 concept PublishesByMove =
-    requires(Handle& writer, RowHash row, KernelCache::KernelRef kernel) { std::move(writer).publish(row, kernel); };
+    requires(Handle& writer, RowHash row, KernelShare kernel) { std::move(writer).publish(row, std::move(kernel)); };
 static_assert(!PublishesByName<Writer> && PublishesByMove<Writer>);
+
+// A lookup lends a kernel of the cache, and lookup_share gives an owner.
+static_assert(std::is_same_v<KernelCache::FoundKernel, ::fixy::Option<KernelRef>>);
+static_assert(std::is_same_v<KernelCache::FoundShare, ::fixy::Option<KernelShare>>);
 
 // The lend row of the cache (foundation/core/LendTable.h).  lookup gives the
 // Ref of a kernel in the arena of the kernels out of a call, and no door of the
-// cache frees a kernel: a publish and a replace change only the word of a slot.
+// cache frees a kernel: a replace puts the old share on the list of the cache.
 // So the row agrees.
 template <class Cache>
 concept GivesKernel = requires(Cache const& cache, ::foundation::effects::cap::Nondet nondet, ContentHash content,

@@ -23,6 +23,7 @@
 #include "random_input.h"
 
 #include <crucible/KernelCache.h>
+#include <fixy/SharedArena.h>
 
 int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
@@ -48,21 +49,21 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
             return b;
         },
         [](const auto& b) {
-            KernelCache cache{::foundation::effects::testing::test().alloc};
+            constexpr ::foundation::effects::Alloc alloc = ::foundation::effects::testing::test().alloc;
+            KernelCache cache{alloc};
             constexpr ::foundation::effects::cap::Nondet nondet = ::foundation::effects::testing::test().nondet;
             constexpr unsigned N = 64;
 
             // The cache never reads a kernel, so the address of a kernel
             // stands for it.  The N kernels have N addresses, in an arena of
             // the check.
-            ::fixy::BumpArena<KernelArena> arena =
-                ::fixy::mint_bump_arena<KernelArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{4096});
-            ::fixy::FixedList<KernelCache::KernelRef, N> kernels{};
+            ::fixy::SharedArena<KernelArena> arena =
+                ::fixy::mint_shared_arena<KernelArena>(alloc, ::fixy::Quantity<::fixy::unit::Byte, size_t>{4096});
+            ::fixy::FixedList<KernelShare, N> kernels{};
             for ([[maybe_unused]] const ::fixy::Index<N> index : ::fixy::IndexRange<N>{}) {
-                if (kernels.append(arena.make<CompiledKernel>(::foundation::effects::testing::test().alloc)).is_err())
-                    return false;
+                if (kernels.append(arena.make<CompiledKernel const>(alloc)).is_err()) return false;
             }
-            const auto kernel_of = [&kernels](::fixy::Index<N> index) noexcept -> KernelCache::KernelRef {
+            const auto kernel_of = [&kernels](::fixy::Index<N> index) noexcept -> KernelShare const& {
                 return *kernels.view().get(index.raw()).expect("the list holds N kernels");
             };
 
@@ -73,7 +74,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
                 // insert.  insert() returns
                 // KernelCache::InsertResult, and table-full is the only
                 // error.
-                auto ins = cache.insert(nondet, b.hashes.at(index), RowHash{}, kernel_of(index));
+                auto ins = cache.insert(alloc, nondet, b.hashes.at(index), RowHash{}, kernel_of(index).another());
                 if (ins.is_err()) return false;
             }
 
@@ -102,7 +103,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
                 if (collision_with_later) continue;
 
                 const bool is_expected = actual.match(
-                    [expected = kernel_of(index)](KernelCache::KernelRef const& kernel) noexcept {
+                    [expected = kernel_of(index).ref()](KernelRef const& kernel) noexcept {
                         return ::fixy::same_object(kernel, expected);
                     },
                     []() noexcept { return false; });

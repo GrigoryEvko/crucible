@@ -1,4 +1,5 @@
 #include <crucible/KernelCache.h>
+#include <fixy/SharedArena.h>
 #include <foundation/contracts/Pre.h>
 
 #include "bench_harness.h"
@@ -13,6 +14,7 @@ namespace {
 using crucible::CompiledKernel;
 using crucible::ContentHash;
 using crucible::KernelCache;
+using crucible::KernelShare;
 using crucible::RowHash;
 
 constexpr ::fixy::FixedArray<std::uint64_t, 8> kRowClusterSlotBases{
@@ -25,15 +27,21 @@ constexpr std::uint64_t kHotKernels = 1024;
 // The tag of Nondet of each lookup and each insert of the bench.
 constexpr ::foundation::effects::cap::Nondet kNondet = ::foundation::effects::testing::test().nondet;
 
-// The arena of the kernels of the bench.  The caches keep the address of each
-// kernel, so the arena lives until the end of the bench.
-using Kernels = ::fixy::BumpArena<crucible::KernelArena>;
+// The capability of each allocation of the bench.
+constexpr ::foundation::effects::Alloc kAlloc = ::foundation::effects::testing::test().alloc;
+
+// The arena of the kernels of the typed cache, which owns a share of it for each
+// kernel.  The raw table keeps only an address, so its kernels have an arena that
+// lives until the end of the bench.
+using Kernels = ::fixy::SharedArena<crucible::KernelArena>;
+using RawKernels = ::fixy::BumpArena<crucible::KernelArena>;
 
 // A new kernel.  The cache never reads a kernel, so its address stands for it.
-[[nodiscard]] KernelCache::KernelRef make_kernel(Kernels& kernels CRUCIBLE_LIFETIMEBOUND) noexcept {
-    return kernels.make<CompiledKernel>(::foundation::effects::testing::test().alloc);
+[[nodiscard]] KernelShare make_kernel(Kernels& kernels) noexcept { return kernels.make<CompiledKernel const>(kAlloc); }
+[[nodiscard]] KernelCache::KernelRef make_kernel(RawKernels& kernels CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return kernels.make<CompiledKernel>(kAlloc);
 }
-void make_kernel(Kernels&&) = delete("a temporary arena releases the kernel at the end of the statement");
+void make_kernel(RawKernels&&) = delete("a temporary arena releases the kernel at the end of the statement");
 
 }  // namespace
 
@@ -92,11 +100,11 @@ public:
         return nullptr;
     }
 
-    // The typed cache takes the same kernel reference, so one seed serves the
+    // The arguments stand in the order of the typed cache, so one seed serves the
     // two caches.  The raw table keeps the address of the kernel.
-    [[nodiscard]] ::fixy::Result<::fixy::Unit, InsertError> insert(::foundation::effects::cap::Nondet /*nondet*/,
-                                                                   ContentHash content_hash, RowHash row_hash,
-                                                                   KernelCache::KernelRef kernel_ref) noexcept
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, InsertError>
+    insert(::foundation::effects::Alloc /*alloc*/, ::foundation::effects::cap::Nondet /*nondet*/,
+           ContentHash content_hash, RowHash row_hash, KernelCache::KernelRef kernel_ref) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(content_hash.raw() != 0);
         CompiledKernel const* const kernel = &*kernel_ref;
@@ -163,22 +171,22 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 namespace {
 
-template <typename Cache>
-void seed_cache(Cache& cache, Kernels& kernels) {
+template <typename Cache, typename Arena>
+void seed_cache(Cache& cache, Arena& kernels) {
     for (std::uint64_t position = 0; position < kHotKernels; ++position) {
-        auto inserted = cache.insert(kNondet, ContentHash{0x1000 + position}, RowHash{0}, make_kernel(kernels));
+        auto inserted = cache.insert(kAlloc, kNondet, ContentHash{0x1000 + position}, RowHash{0}, make_kernel(kernels));
         CRUCIBLE_BENCH_CHECK(inserted.is_ok());
     }
 }
 
-template <typename Cache>
-void seed_row_siblings(Cache& cache, Kernels& kernels) {
+template <typename Cache, typename Arena>
+void seed_row_siblings(Cache& cache, Arena& kernels) {
     for (auto [cluster, base] : kRowClusterSlotBases.view().enumerate()) {
         const std::uint64_t content = 0xABC00000ULL | *base;
         for (std::uint64_t row = 0; row < kRowsPerCluster; ++row) {
             auto inserted =
-                cache.insert(kNondet, ContentHash{content}, RowHash{0x200 + (cluster.raw() * kRowsPerCluster) + row},
-                             make_kernel(kernels));
+                cache.insert(kAlloc, kNondet, ContentHash{content},
+                             RowHash{0x200 + (cluster.raw() * kRowsPerCluster) + row}, make_kernel(kernels));
             CRUCIBLE_BENCH_CHECK(inserted.is_ok());
         }
     }
@@ -231,13 +239,14 @@ int main() {
     static_assert(alignof(KernelCache::KernelCacheSlot) == 8);
 
     RawKernelCache raw{4096};
-    KernelCache typed{::foundation::effects::testing::test().alloc, 4096};
+    KernelCache typed{kAlloc, 4096};
 
-    Kernels kernels =
-        ::fixy::mint_bump_arena<crucible::KernelArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 16});
-    seed_cache(raw, kernels);
+    constexpr ::fixy::Quantity<::fixy::unit::Byte, size_t> kBlock{size_t{1} << 16};
+    RawKernels raw_kernels = ::fixy::mint_bump_arena<crucible::KernelArena>(kBlock);
+    Kernels kernels = ::fixy::mint_shared_arena<crucible::KernelArena>(kAlloc, kBlock);
+    seed_cache(raw, raw_kernels);
     seed_cache(typed, kernels);
-    seed_row_siblings(raw, kernels);
+    seed_row_siblings(raw, raw_kernels);
     seed_row_siblings(typed, kernels);
 
     ::fixy::FixedArray<bench::Report, 6> reports{

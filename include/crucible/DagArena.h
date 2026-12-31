@@ -13,17 +13,15 @@
 // graph type that takes the brand of its own arena.
 //
 // KernelArena is the tag of each arena that holds compiled kernels.  Each
-// kernel is an object of a BumpArena<KernelArena>, and each Ref of a kernel
-// carries the tag.  So a region and the kernel cache keep no kernel of a
-// different owner.
+// kernel is an object of a SharedArena<KernelArena> (foundation/core/SharedArena.h),
+// and each Ref of a kernel carries the tag.  So a region and the kernel cache keep
+// no kernel of a different owner.
 //
-// A region publishes a Ref of its kernel (RegionNode of crucible/MerkleDag.h),
-// so DagArena states that each arena of kernels outlives each DAG arena.  A
-// borrow of each other arena does not go into the DAG.  No mint proves the
-// statement: the code that makes an arena of kernels keeps it until the last
-// region that publishes a kernel of it ends.  Kernels that never end, such as
-// the objects of an arena in an Immortal, would close the statement, and the
-// owner decides that with the content of a compiled kernel and the IR.
+// A region and the kernel cache hold a share of the arena of each kernel that they
+// name (RegionNode of crucible/MerkleDag.h, KernelCache of crucible/KernelCache.h).
+// The arena ends with its last share, so a region reads its kernel after the compile
+// and the cache end.  A DAG arena keeps no Ref of a kernel and no borrow of another
+// arena.
 
 #include <foundation/Brand.h>
 
@@ -31,7 +29,6 @@ namespace crucible {
 
 struct[[= ::foundation::brand::arena_family_brand{}]] KernelArena final {};
 
-struct[[= ::foundation::brand::arena_family_brand{}]][[= ::foundation::brand::outlived_by<KernelArena>{}]]
-    DagArena final {};
+struct[[= ::foundation::brand::arena_family_brand{}]] DagArena final {};
 
 }  // namespace crucible

@@ -2936,6 +2936,15 @@ crucible_neg_compile_test(neg_kernel_slot_writer_copied
   "use of deleted function .crucible::KernelCache::KernelCacheSlot::WriterHandle::WriterHandle\\(const crucible::KernelCache::KernelCacheSlot::WriterHandle&\\)."
   "a WriterHandle is the one writer of its slot")
 
+# A region owns a share of the arena of its kernel, and a kernel that a lookup lent
+# ends with the cache.
+crucible_neg_compile_test(neg_region_publishes_a_kernel_ref
+  "neg_region_publishes_a_kernel_ref\\.cpp:[0-9]+:[0-9]+: error: cannot convert .crucible::KernelRef. "
+  "to .foundation::core::ArenaKept<const crucible::CompiledKernel, crucible::KernelArena>.")
+crucible_neg_compile_test(neg_kernel_ref_after_its_cache
+  "neg_kernel_ref_after_its_cache\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of cache in late"
+  "after the end of the scope of cache")
+
 # The target of an arm is a link, and a link has no operator->.  A walk
 # reads the target through a match, a loop over the link, or
 # resolved_target().

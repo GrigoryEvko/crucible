@@ -8,23 +8,24 @@
 #include <crucible/KernelCache.h>
 #include <crucible/MerkleDag.h>
 #include <fixy/Core.h>
+#include <fixy/SharedArena.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
 #include <utility>
 
 int main() {
-    ::fixy::BumpArena<crucible::KernelArena> kernels =
-        ::fixy::mint_bump_arena<crucible::KernelArena>(::fixy::Quantity<::fixy::unit::Byte, std::size_t>{64});
-    crucible::KernelCache::KernelRef const held =
-        kernels.make<crucible::CompiledKernel>(::foundation::effects::testing::test().alloc);
+    auto const alloc = ::foundation::effects::testing::test().alloc;
+    ::fixy::SharedArena<crucible::KernelArena> kernels =
+        ::fixy::mint_shared_arena<crucible::KernelArena>(alloc, ::fixy::Quantity<::fixy::unit::Byte, std::size_t>{64});
+    crucible::KernelShare const held = kernels.make<crucible::CompiledKernel const>(alloc);
     crucible::KernelCache::KernelCacheSlot slot{};
     slot.claim(crucible::ContentHash{1})
         .match(
-            [held](crucible::KernelCache::KernelCacheSlot::WriterHandle writer) noexcept {
+            [&held](crucible::KernelCache::KernelCacheSlot::WriterHandle writer) noexcept {
                 crucible::KernelCache::KernelCacheSlot::WriterHandle second{writer};
-                std::move(writer).publish(crucible::RowHash{1}, held);
-                std::move(second).publish(crucible::RowHash{2}, held);
+                std::move(writer).publish(crucible::RowHash{1}, held.another());
+                std::move(second).publish(crucible::RowHash{2}, held.another());
             },
             [](crucible::ContentHash) noexcept {});
     return 0;

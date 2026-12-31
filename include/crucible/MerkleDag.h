@@ -14,7 +14,6 @@
 #include <fixy/Mutation.h>
 #include <fixy/Protocol.h>
 #include <fixy/Refined.h>
-#include <fixy/handle/PublishOnce.h>
 #include <foundation/Brand.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
@@ -68,8 +67,11 @@ namespace crucible {
 // type, such as the store check of a frame door, reads that it holds nothing.
 struct CompiledKernel final {};
 
-// A compiled kernel that an arena of kernels keeps (crucible/DagArena.h).  A
-// reader only reads it.
+// A share of the arena of a compiled kernel, with the kernel (crucible/DagArena.h).  The
+// arena of the kernel is open while the share lives.
+using KernelShare = ::fixy::ArenaKept<CompiledKernel const, KernelArena>;
+
+// A compiled kernel that an owner of a share lends.  A reader only reads it.
 using KernelRef = ::fixy::Ref<CompiledKernel const, KernelArena>;
 
 // The transfer facts of a compiled kernel (the opaque types of
@@ -604,7 +606,8 @@ using ValidContentHash = ::fixy::Refined<::fixy::non_zero, ContentHash>;
 // A compilable sequence of ops.
 struct RegionNode : TraceNode {
     explicit constexpr RegionNode(::foundation::core::ArenaBuildKey<DagArena, RegionNode> key) noexcept
-        : TraceNode{::fixy::mint_family_role<TraceNode>(key), std::move(key).for_base<TraceNode>()} {}
+        : TraceNode{::fixy::mint_family_role<TraceNode>(key), std::move(key).for_base<TraceNode>()},
+          compiled{::fixy::kept_slot_key<RegionNode, DagArena>{}, *this} {}
 
     ContentHash content_hash;
     // The hash of the numerics policy and the eager word that the content
@@ -614,10 +617,12 @@ struct RegionNode : TraceNode {
     NumericsHash numerics;
     // One writer publishes the compiled kernel once and every reader
     // acquire-loads it.  A reader only reads the kernel, so the slot holds
-    // a kernel of const.  The slot takes only a kernel of an arena of kernels,
-    // and it is one word, so the 88-byte layout below holds.  The kernel is an
-    // address of this process, so an image holds none.
-    [[= ::fixy::local_part{}]] ::fixy::handle::BrandedPublishOnce<CompiledKernel const, KernelArena> compiled;
+    // a kernel of const.  The slot owns a share of the arena of the kernel, and
+    // the end of the arena of the region gives it back.  So a region keeps its
+    // kernel after the compile and the cache end.  The slot is one word, so the
+    // 88-byte layout below holds.  The kernel is an address of this process, so
+    // an image holds none.
+    [[= ::fixy::local_part{}]] ::fixy::KeptSlot<CompiledKernel const, KernelArena> compiled;
 
     // The ops are in the arena of the node, and the node only borrows them as
     // a run slot of a frame.  A region only reads its ops.  The writer of an image

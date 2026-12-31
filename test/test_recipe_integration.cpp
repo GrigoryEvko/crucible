@@ -274,7 +274,8 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
 
             // Training under the first recipe inserts one kernel.
             auto const kernel_tc = make_kernel(kernels);
-            auto ins = cache.insert(g_test.nondet, region_tc.content_hash, RowHash{0}, kernel_tc);
+            auto ins =
+                cache.insert(alloc_cap(), g_test.nondet, region_tc.content_hash, RowHash{0}, kernel_tc.another());
             CRUCIBLE_TEST_ASSERT(kTest, ins.is_ok());
             CRUCIBLE_FATAL_INVARIANT(
                 is_found(cache.lookup(g_test.nondet, region_tc.content_hash, RowHash{0}), kernel_tc));
@@ -294,7 +295,8 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
             // Two kernels under two recipes coexist, each reachable only
             // through its own key.
             auto const kernel_ord = make_kernel(kernels);
-            auto ins2 = cache.insert(g_test.nondet, region_ord.content_hash, RowHash{0}, kernel_ord);
+            auto ins2 =
+                cache.insert(alloc_cap(), g_test.nondet, region_ord.content_hash, RowHash{0}, kernel_ord.another());
             CRUCIBLE_TEST_ASSERT(kTest, ins2.is_ok());
             CRUCIBLE_FATAL_INVARIANT(
                 is_found(cache.lookup(g_test.nondet, region_tc.content_hash, RowHash{0}), kernel_tc));

@@ -569,11 +569,12 @@ public:
     };
 
     // The bytes of the first block of the arena of each region past the bytes of its runs: at most the
-    // alignment of the first element of each run, and the RegionNode and the MemoryPlan with theirs.
+    // alignment of the first element of each run, and what the make of the RegionNode and of the
+    // MemoryPlan takes.  The region has a slot for its kernel, so its make takes the entry of the slot too.
     static constexpr size_t FIXED_BYTES = alignof(TraceEntry) + alignof(TensorMeta) + alignof(int64_t)
                                         + alignof(StorageSource) + alignof(SlotId) + alignof(TensorSlot)
-                                        + alignof(ScalarTailSlot) + sizeof(RegionNode) + alignof(RegionNode)
-                                        + sizeof(MemoryPlan) + alignof(MemoryPlan);
+                                        + alignof(ScalarTailSlot) + ::fixy::most_bytes_of_make<RegionNode>.raw()
+                                        + ::fixy::most_bytes_of_make<MemoryPlan>.raw();
     // The bytes of the runs for a record: its copy, its source, its slot id and at most one slot.
     static constexpr size_t RECORD_BYTES =
         sizeof(TensorMeta) + sizeof(StorageSource) + sizeof(SlotId) + sizeof(TensorSlot);

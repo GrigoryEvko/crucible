@@ -8,6 +8,8 @@
 //     and each lookup finds the kernel of its own row.
 //   - Two threads that insert one content hash under one row leave one of the
 //     two kernels under that row.
+//   - The cache keeps the share of a replaced kernel until its own end, and a
+//     full cache gives the share of a refused kernel back.
 //
 // The two-thread cases run under the tsan preset with no suppression.
 
@@ -45,27 +47,26 @@ constexpr std::uint64_t kContent = 0x5EED;
 // The caches of the two-thread cases.
 constexpr int kRounds = 400;
 
-// Two kernels of one arena.
+// Two kernels of one arena, which lives while one of them does.
 struct TwoKernels {
-    KernelCache::KernelRef first;
-    KernelCache::KernelRef second;
+    crucible::KernelShare first;
+    crucible::KernelShare second;
 };
 
-[[nodiscard]] TwoKernels make_two_kernels(Kernels& arena CRUCIBLE_LIFETIMEBOUND) noexcept {
-    auto const first = make_kernel(arena);
-    return TwoKernels{.first = first, .second = make_kernel(arena)};
+[[nodiscard]] TwoKernels make_two_kernels() noexcept {
+    Kernels arena = make_kernel_arena();
+    auto first = make_kernel(arena);
+    return TwoKernels{.first = std::move(first), .second = make_kernel(arena)};
 }
-void make_two_kernels(Kernels&&) = delete("a temporary arena releases the kernels at the end of the statement");
 
 void one_claim_of_a_slot_wins() {
-    Kernels arena = make_kernel_arena();
-    TwoKernels const kernels = make_two_kernels(arena);
+    TwoKernels const kernels = make_two_kernels();
     Slot slot{};
     // The claim that won publishes the row and the kernel of the slot.
     bool const is_claimed = slot.claim(ContentHash{kContent})
                                 .match(
                                     [&kernels](Slot::WriterHandle writer) noexcept {
-                                        std::move(writer).publish(RowHash{3}, kernels.first);
+                                        std::move(writer).publish(RowHash{3}, kernels.first.another());
                                         return true;
                                     },
                                     [](ContentHash) noexcept { return false; });
@@ -75,7 +76,7 @@ void one_claim_of_a_slot_wins() {
     auto const claim_again = [&slot, &kernels](ContentHash content) noexcept {
         return slot.claim(content).match(
             [&kernels](Slot::WriterHandle writer) noexcept {
-                std::move(writer).publish(RowHash{4}, kernels.second);
+                std::move(writer).publish(RowHash{4}, kernels.second.another());
                 return ::fixy::Option<ContentHash>{::fixy::none};
             },
             [](ContentHash held) noexcept { return ::fixy::some(held); });
@@ -97,10 +98,10 @@ template <class AreRight>
     for (int round = 0; round < kRounds; ++round) {
         KernelCache cache{kAlloc, /*capacity=*/16};
         auto insert_first = [&cache, &kernels, first_row] noexcept {
-            return cache.insert(kNondet, ContentHash{kContent}, first_row, kernels.first).is_ok();
+            return cache.insert(kAlloc, kNondet, ContentHash{kContent}, first_row, kernels.first.another()).is_ok();
         };
         auto insert_second = [&cache, &kernels, second_row] noexcept {
-            return cache.insert(kNondet, ContentHash{kContent}, second_row, kernels.second).is_ok();
+            return cache.insert(kAlloc, kNondet, ContentHash{kContent}, second_row, kernels.second.another()).is_ok();
         };
         ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
         auto const [is_first_placed, is_second_placed] =
@@ -114,8 +115,7 @@ template <class AreRight>
 }
 
 void two_inserts_of_two_rows_keep_their_pairs() {
-    Kernels arena = make_kernel_arena();
-    TwoKernels const kernels = make_two_kernels(arena);
+    TwoKernels const kernels = make_two_kernels();
     auto const find_each = [&kernels](KernelCache const& cache) noexcept {
         return is_found(cache.lookup(kNondet, ContentHash{kContent}, RowHash{1}), kernels.first)
             && is_found(cache.lookup(kNondet, ContentHash{kContent}, RowHash{2}), kernels.second);
@@ -125,8 +125,7 @@ void two_inserts_of_two_rows_keep_their_pairs() {
 }
 
 void two_inserts_of_one_row_leave_one_kernel() {
-    Kernels arena = make_kernel_arena();
-    TwoKernels const kernels = make_two_kernels(arena);
+    TwoKernels const kernels = make_two_kernels();
     auto const find_one = [&kernels](KernelCache const& cache) noexcept {
         KernelCache::FoundKernel const found = cache.lookup(kNondet, ContentHash{kContent}, RowHash{1});
         return is_found(found, kernels.first) || is_found(found, kernels.second);
@@ -135,12 +134,49 @@ void two_inserts_of_one_row_leave_one_kernel() {
     ::fixy::check::pass(kTest, "  two_inserts_of_one_row_leave_one_kernel: PASSED\n");
 }
 
+// The cache keeps the share of a kernel that an insert replaced, because a thread can still hold the
+// kernel of an earlier lookup.  The end of the cache gives each share back.  Each kernel has an arena of
+// its own, so the count of the arena shows the share of the cache beside the one of the arena.
+void a_replaced_kernel_stays_until_the_cache_ends() {
+    Kernels first_writer = make_kernel_arena();
+    Kernels second_writer = make_kernel_arena();
+    {
+        KernelCache cache{kAlloc, /*capacity=*/16};
+        auto const put = [&cache](Kernels& writer) noexcept {
+            return cache.insert(kAlloc, kNondet, ContentHash{kContent}, RowHash{1}, make_kernel(writer)).is_ok();
+        };
+        CRUCIBLE_TEST_ASSERT(kTest, put(first_writer) && first_writer.shares() == 2);
+        CRUCIBLE_TEST_ASSERT(kTest, put(second_writer) && second_writer.shares() == 2);
+        CRUCIBLE_TEST_ASSERT(kTest, first_writer.shares() == 2 && "a reader can still hold the first kernel");
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, first_writer.shares() == 1 && second_writer.shares() == 1);
+    ::fixy::check::pass(kTest, "  a_replaced_kernel_stays_until_the_cache_ends: PASSED\n");
+}
+
+// A full cache refuses a kernel under a key that it does not hold, and it gives the share back.
+void a_full_cache_gives_the_share_back() {
+    constexpr std::uint32_t kCapacity = 4;
+    Kernels held = make_kernel_arena();
+    Kernels refused = make_kernel_arena();
+    KernelCache cache{kAlloc, kCapacity};
+    for (std::uint32_t row = 0; row < kCapacity; ++row) {
+        CRUCIBLE_TEST_ASSERT(
+            kTest, cache.insert(kAlloc, kNondet, ContentHash{kContent}, RowHash{row}, make_kernel(held)).is_ok());
+    }
+    CRUCIBLE_TEST_ASSERT(
+        kTest, cache.insert(kAlloc, kNondet, ContentHash{kContent}, RowHash{kCapacity}, make_kernel(refused)).is_err());
+    CRUCIBLE_TEST_ASSERT(kTest, refused.shares() == 1 && held.shares() == kCapacity + 1);
+    ::fixy::check::pass(kTest, "  a_full_cache_gives_the_share_back: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
     one_claim_of_a_slot_wins();
     two_inserts_of_two_rows_keep_their_pairs();
     two_inserts_of_one_row_leave_one_kernel();
+    a_replaced_kernel_stays_until_the_cache_ends();
+    a_full_cache_gives_the_share_back();
     ::fixy::check::pass(kTest, "test_kernel_cache_claims: PASSED\n");
     return 0;
 }

@@ -290,9 +290,10 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
 
     // The arena of the region holds each part of the region in its first
     // block: the bytes of each run, and at most the alignment of its element
-    // for the bump of its first element.  publish_region builds the
+    // for the bump of its first element.  publish_region makes the
     // RegionNode and the MemoryPlan of the region in the same arena, so the
-    // block holds their bytes and their alignments too.  The bytes that do
+    // block holds the most bytes of each make too, with the entry of the slot
+    // of the kernel (most_bytes_of_make of BumpArena.h).  The bytes that do
     // not depend on the counts are a constant above zero, so the block is
     // too.  BuiltRegion::most_arena_bytes counts the same bytes, so a run that
     // comes here goes there too.

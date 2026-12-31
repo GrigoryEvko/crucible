@@ -181,15 +181,18 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
 
     CRUCIBLE_FATAL_INVARIANT(cache.lookup(test.nondet, ContentHash{0x1234}, RowHash{0}).is_none());
     auto const first = make_kernel(kernels);
-    CRUCIBLE_FATAL_INVARIANT(cache.insert(test.nondet, ContentHash{0x1234}, RowHash{0}, first).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(
+        cache.insert(test.alloc, test.nondet, ContentHash{0x1234}, RowHash{0}, first.another()).is_ok());
     CRUCIBLE_FATAL_INVARIANT(is_found(cache.lookup(test.nondet, ContentHash{0x1234}, RowHash{0}), first));
     auto const second = make_kernel(kernels);
-    CRUCIBLE_FATAL_INVARIANT(cache.insert(test.nondet, ContentHash{0x1234}, RowHash{0}, second).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(
+        cache.insert(test.alloc, test.nondet, ContentHash{0x1234}, RowHash{0}, second.another()).is_ok());
     CRUCIBLE_FATAL_INVARIANT(is_found(cache.lookup(test.nondet, ContentHash{0x1234}, RowHash{0}), second));
 
     auto const of_row = make_kernel(kernels);
     CRUCIBLE_FATAL_INVARIANT(cache.lookup(test.nondet, ContentHash{0x1234}, RowHash{0xAA}).is_none());
-    CRUCIBLE_FATAL_INVARIANT(cache.insert(test.nondet, ContentHash{0x1234}, RowHash{0xAA}, of_row).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(
+        cache.insert(test.alloc, test.nondet, ContentHash{0x1234}, RowHash{0xAA}, of_row.another()).is_ok());
     CRUCIBLE_FATAL_INVARIANT(is_found(cache.lookup(test.nondet, ContentHash{0x1234}, RowHash{0xAA}), of_row));
     CRUCIBLE_FATAL_INVARIANT(is_found(cache.lookup(test.nondet, ContentHash{0x1234}, RowHash{0}), second));
     CRUCIBLE_FATAL_INVARIANT(cache.lookup(test.nondet, ContentHash{0x1234}, RowHash{0xBB}).is_none());
@@ -197,13 +200,15 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
     // The probe distinguishes a variant update from a sibling row: an
     // insert under an occupied (content, row) replaces that slot alone.
     auto const of_row_again = make_kernel(kernels);
-    CRUCIBLE_FATAL_INVARIANT(cache.insert(test.nondet, ContentHash{0x1234}, RowHash{0xAA}, of_row_again).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(
+        cache.insert(test.alloc, test.nondet, ContentHash{0x1234}, RowHash{0xAA}, of_row_again.another()).is_ok());
     CRUCIBLE_FATAL_INVARIANT(is_found(cache.lookup(test.nondet, ContentHash{0x1234}, RowHash{0xAA}), of_row_again));
     CRUCIBLE_FATAL_INVARIANT(is_found(cache.lookup(test.nondet, ContentHash{0x1234}, RowHash{0}), second));
 
     // Row discrimination is not bound to one content_hash slot index.
     auto const of_other_content = make_kernel(kernels);
-    CRUCIBLE_FATAL_INVARIANT(cache.insert(test.nondet, ContentHash{0x9999}, RowHash{0xAA}, of_other_content).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(
+        cache.insert(test.alloc, test.nondet, ContentHash{0x9999}, RowHash{0xAA}, of_other_content.another()).is_ok());
     CRUCIBLE_FATAL_INVARIANT(is_found(cache.lookup(test.nondet, ContentHash{0x9999}, RowHash{0xAA}), of_other_content));
     CRUCIBLE_FATAL_INVARIANT(cache.lookup(test.nondet, ContentHash{0x9999}, RowHash{0}).is_none());
     CRUCIBLE_FATAL_INVARIANT(cache.lookup(test.nondet, ContentHash{0x1234}, RowHash{0xCC}).is_none());
@@ -213,7 +218,8 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
     auto const of_sentinel_row = make_kernel(kernels);
     CRUCIBLE_FATAL_INVARIANT(cache.lookup(test.nondet, ContentHash{0x1234}, RowHash::sentinel()).is_none());
     CRUCIBLE_FATAL_INVARIANT(
-        cache.insert(test.nondet, ContentHash{0x1234}, RowHash::sentinel(), of_sentinel_row).is_ok());
+        cache.insert(test.alloc, test.nondet, ContentHash{0x1234}, RowHash::sentinel(), of_sentinel_row.another())
+            .is_ok());
     CRUCIBLE_FATAL_INVARIANT(
         is_found(cache.lookup(test.nondet, ContentHash{0x1234}, RowHash::sentinel()), of_sentinel_row));
     CRUCIBLE_FATAL_INVARIANT(is_found(cache.lookup(test.nondet, ContentHash{0x1234}, RowHash{0}), second));
@@ -224,15 +230,15 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
     {
         crucible::KernelCache row_pressure_cache(test.alloc, /*capacity=*/16);
         constexpr uint32_t N = 8;  // half the table — leaves room for probes
-        ::fixy::FixedList<crucible::KernelCache::KernelRef, N> row_kernels{};
+        ::fixy::FixedList<crucible::KernelShare, N> row_kernels{};
         for (uint32_t i = 0; i < N; ++i) {
-            auto const kernel = make_kernel(kernels);
-            CRUCIBLE_FATAL_INVARIANT(row_kernels.append(kernel).is_ok());
+            auto kernel = make_kernel(kernels);
             CRUCIBLE_FATAL_INVARIANT(row_pressure_cache
-                                         .insert(test.nondet, ContentHash{0xABCDEF},  // one shared content
+                                         .insert(test.alloc, test.nondet, ContentHash{0xABCDEF},  // one shared content
                                                  RowHash{0x100 + i},  // distinct rows
-                                                 kernel)
+                                                 kernel.another())
                                          .is_ok());
+            CRUCIBLE_FATAL_INVARIANT(row_kernels.append(std::move(kernel)).is_ok());
         }
         for (uint32_t i = 0; i < N; ++i) {
             CRUCIBLE_FATAL_INVARIANT(
@@ -249,11 +255,12 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
         crucible::KernelCache tiny_cache(test.alloc, /*capacity=*/4);
         for (uint32_t i = 0; i < 4; ++i) {
             CRUCIBLE_FATAL_INVARIANT(
-                tiny_cache.insert(test.nondet, ContentHash{0x42}, RowHash{0xA00 + i}, make_kernel(kernels)).is_ok());
+                tiny_cache.insert(test.alloc, test.nondet, ContentHash{0x42}, RowHash{0xA00 + i}, make_kernel(kernels))
+                    .is_ok());
         }
         // The fifth insert finds no empty slot: all four hold the same
         // content under a different row, so none is a variant update.
-        auto fifth = tiny_cache.insert(test.nondet, ContentHash{0x42}, RowHash{0xA04},  // novel row
+        auto fifth = tiny_cache.insert(test.alloc, test.nondet, ContentHash{0x42}, RowHash{0xA04},  // novel row
                                        make_kernel(kernels));
         CRUCIBLE_TEST_ASSERT(kTest, std::move(fifth).err().match(
                                         [](crucible::KernelCache::InsertError error) noexcept {
@@ -263,8 +270,8 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
         // A full table still accepts a variant update.  TableFull is
         // returned only when no (content, row) match exists.
         auto const replacement = make_kernel(kernels);
-        auto variant = tiny_cache.insert(test.nondet, ContentHash{0x42}, RowHash{0xA00},  // existing row
-                                         replacement);
+        auto variant = tiny_cache.insert(test.alloc, test.nondet, ContentHash{0x42}, RowHash{0xA00},  // existing row
+                                         replacement.another());
         CRUCIBLE_TEST_ASSERT(kTest, variant.is_ok());
         CRUCIBLE_FATAL_INVARIANT(
             is_found(tiny_cache.lookup(test.nondet, ContentHash{0x42}, RowHash{0xA00}), replacement));
@@ -283,10 +290,12 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
         auto const row_0_second = make_kernel(kernels);
 
         CRUCIBLE_FATAL_INVARIANT(
-            audit2_cache.insert(test.nondet, ContentHash{0x55AA}, RowHash{0}, row_0_first).is_ok());
+            audit2_cache.insert(test.alloc, test.nondet, ContentHash{0x55AA}, RowHash{0}, row_0_first.another())
+                .is_ok());
 
         CRUCIBLE_FATAL_INVARIANT(
-            audit2_cache.insert(test.nondet, ContentHash{0x55AA}, RowHash{0xBEEF}, other_row).is_ok());
+            audit2_cache.insert(test.alloc, test.nondet, ContentHash{0x55AA}, RowHash{0xBEEF}, other_row.another())
+                .is_ok());
 
         CRUCIBLE_FATAL_INVARIANT(
             is_found(audit2_cache.lookup(test.nondet, ContentHash{0x55AA}, RowHash{0}), row_0_first));
@@ -294,7 +303,8 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
             is_found(audit2_cache.lookup(test.nondet, ContentHash{0x55AA}, RowHash{0xBEEF}), other_row));
 
         CRUCIBLE_FATAL_INVARIANT(
-            audit2_cache.insert(test.nondet, ContentHash{0x55AA}, RowHash{0}, row_0_second).is_ok());
+            audit2_cache.insert(test.alloc, test.nondet, ContentHash{0x55AA}, RowHash{0}, row_0_second.another())
+                .is_ok());
 
         CRUCIBLE_FATAL_INVARIANT(
             is_found(audit2_cache.lookup(test.nondet, ContentHash{0x55AA}, RowHash{0}), row_0_second));
@@ -396,7 +406,8 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
             crucible::KernelCache rcache{test.alloc};
             auto const tc_kernel = make_kernel(kernels);
             using crucible::RowHash;
-            CRUCIBLE_FATAL_INVARIANT(rcache.insert(test.nondet, r_tc.content_hash, RowHash{0}, tc_kernel).is_ok());
+            CRUCIBLE_FATAL_INVARIANT(
+                rcache.insert(test.alloc, test.nondet, r_tc.content_hash, RowHash{0}, tc_kernel.another()).is_ok());
             CRUCIBLE_FATAL_INVARIANT(is_found(rcache.lookup(test.nondet, r_tc.content_hash, RowHash{0}), tc_kernel));
             CRUCIBLE_FATAL_INVARIANT(rcache.lookup(test.nondet, r_strict.content_hash, RowHash{0}).is_none());
             CRUCIBLE_FATAL_INVARIANT(rcache.lookup(test.nondet, r_none.content_hash, RowHash{0}).is_none());

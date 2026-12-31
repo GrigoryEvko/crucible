@@ -8,6 +8,7 @@
 #include <crucible/NumericalRecipe.h>
 #include <crucible/Types.h>
 #include <fixy/Core.h>
+#include <fixy/SharedArena.h>
 #include <fixy/Tagged.h>
 #include <fixy/os/SpinBudget.h>
 #include <foundation/Linear.h>
@@ -38,11 +39,20 @@ namespace crucible {
 // the CAS gives the one writer of the slot, so row_hash is written once per
 // slot, with the kernel of the same insert.  A later insert under the same
 // pair replaces only the kernel, so a concurrent reader sees one kernel or
-// the other, both valid.
+// the other, both valid.  Each slot owns a share of the arena of its kernel
+// (foundation/core/KeptWord.h), and the cache keeps the share of a replaced
+// kernel until its own end.  So a kernel that a lookup gave is good while the
+// cache lives, and lookup_share gives a holder that can outlive the cache.
 //
-// The publish order is row_hash then kernel, both release.  kernel.store is
-// therefore the last store of the sequence, and a reader that acquire-loads a
-// non-null kernel is guaranteed to see the row that was published with it.
+// Each replace keeps one node on the heap and one share, and with it the arena
+// of the old kernel, until the cache ends.  Nothing bounds the count of them.
+// So a compile worker that inserts again and again under one key needs a bound
+// first, such as an end of the old shares when no lookup can hold them.
+//
+// The publish order is row_hash then kernel, both release.  The write of the
+// kernel is therefore the last one of the sequence, and a reader that
+// acquire-loads a non-null kernel is guaranteed to see the row that was
+// published with it.
 //
 // Both lookup and insert spin on the kernel, never on row_hash, when they
 // meet a CLAIMED slot.  row_hash defaults to 0 and 0 is also a legal row, so
@@ -81,12 +91,15 @@ public:
     template <typename Level, typename T>
     using AtLevel = ::fixy::Tagged<T, Level>;
 
-    // A compiled kernel in a slot.  The cache does not own the kernel: an
-    // arena of kernels does, and the reference names it.  A reference is never
-    // null, and a reader of the cache gets the kernel as const.
+    // A compiled kernel in a slot.  The slot owns a share of the arena of the
+    // kernel, and the reference names the kernel.  A reference is never null,
+    // and a reader of the cache gets the kernel as const.
     using KernelRef = ::crucible::KernelRef;
-    // The kernel of a key, or no value when no slot holds the key.
+    // The kernel of a key, or no value when no slot holds the key.  It is a borrow
+    // of the cache: the cache keeps each kernel that it ever held, until its end.
     using FoundKernel = ::fixy::Option<KernelRef>;
+    // The kernel of a key with a share of its own, which can outlive the cache.
+    using FoundShare = ::fixy::Option<KernelShare>;
 
     struct KernelCacheSlotSnapshot {
         uint64_t content_hash = 0;
@@ -146,9 +159,9 @@ public:
             // Publishes the row and the kernel of the slot, and ends the
             // claim.  The two stores must stay in this order: the kernel
             // store is what makes the row visible to readers.
-            void publish(RowHash row_hash, KernelRef kernel) && noexcept {
+            void publish(RowHash row_hash, KernelShare kernel) && noexcept {
                 slot_->row_hash_.store_release(row_hash.raw());
-                slot_->kernel_.store_release(::fixy::some(kernel));
+                slot_->kernel_.publish(std::move(kernel));
             }
         };
 
@@ -169,7 +182,7 @@ public:
             using tag_type = reader_tag;
 
             [[nodiscard]] snapshot_type load() const noexcept {
-                const FoundKernel kernel = slot_->kernel_.load_acquire();
+                const FoundKernel kernel = slot_->kernel_.observe();
                 uint64_t row = 0;
                 if (kernel.is_some()) {
                     row = slot_->row_hash_.load_acquire();
@@ -187,7 +200,7 @@ public:
 
             [[nodiscard]] CRUCIBLE_INLINE uint64_t row_hash() const noexcept { return slot_->row_hash_.load_acquire(); }
 
-            [[nodiscard]] CRUCIBLE_INLINE FoundKernel kernel() const noexcept { return slot_->kernel_.load_acquire(); }
+            [[nodiscard]] CRUCIBLE_INLINE FoundKernel kernel() const noexcept { return slot_->kernel_.observe(); }
         };
 
         // Claims an empty slot for the content hash.  One compare-and-swap
@@ -210,13 +223,21 @@ public:
 
         [[nodiscard]] CRUCIBLE_INLINE uint64_t row_hash() const noexcept { return row_hash_.load_acquire(); }
 
-        [[nodiscard]] CRUCIBLE_INLINE FoundKernel kernel() const noexcept { return kernel_.load_acquire(); }
+        [[nodiscard]] CRUCIBLE_INLINE FoundKernel kernel(this KernelCacheSlot const& self
+                                                         CRUCIBLE_LIFETIMEBOUND) noexcept {
+            return self.kernel_.observe();
+        }
+        void kernel(this KernelCacheSlot const&& self) = delete("a kernel of a temporary slot ends with the statement");
 
     private:
         // Replaces the kernel of a published slot, for an insert under the
         // content hash and the row of the slot.  The row does not change.
-        // Only the cache calls it, after it found the row.
-        CRUCIBLE_INLINE void replace_kernel_(KernelRef kernel) noexcept { kernel_.store_release(::fixy::some(kernel)); }
+        // Only the cache calls it, after it found the row.  The cache keeps the
+        // old kernel on its list, because a reader can hold it.
+        void replace_kernel_(::fixy::kept_word_key<KernelCache> const& key, ::foundation::effects::Alloc alloc,
+                             KernelShare kernel, ::fixy::ReplacedShares& replaced) noexcept {
+            kernel_.replace(key, alloc, std::move(kernel), replaced);
+        }
 
         // Every access is acquire or release, never relaxed: a relaxed load
         // would let a reader match the content and then read an incoherent
@@ -226,7 +247,7 @@ public:
         // EMPTY is decided from content_hash == 0 before the row is read.
         ::fixy::Atomic<uint64_t> content_hash_{};
         ::fixy::Atomic<uint64_t> row_hash_{};
-        ::fixy::Atomic<FoundKernel> kernel_{};
+        ::fixy::KeptWord<CompiledKernel const, KernelArena, KernelCache> kernel_{};
     };
 
     static_assert(sizeof(KernelCacheSlot) == 24, "KernelCacheSlot must stay exactly 8B content + 8B row + "
@@ -260,42 +281,37 @@ public:
     KernelCache& operator=(KernelCache&&) = delete("lock-free hash map with atomic state cannot be moved");
 
     // The time that a lookup or an insert waits on a CLAIMED slot before it
-    // takes the slot as foreign.  A claim and its publish are a compare and
-    // two release stores, so a longer wait means that the thread of the claim
+    // takes the slot as foreign.  A claim and its publish are two compares and
+    // one release store, so a longer wait means that the thread of the claim
     // was preempted.
     static constexpr ::fixy::time::SpinBudget kClaimedSpinBudget{2000};
 
     // A lookup of the zero hash would walk the entire table: it matches no
     // slot and terminates on no empty one.  The row needs no such guard,
     // because RowHash{0} is a real key that can coexist with any other.
-    [[nodiscard, gnu::hot]] FoundKernel lookup(::foundation::effects::cap::Nondet nondet, ContentHash content_hash,
-                                               RowHash row_hash) const noexcept CRUCIBLE_NO_THREAD_SAFETY {
-        CRUCIBLE_PRE(::foundation::decide::is_non_zero(content_hash));
-        const uint64_t lookup_hash = content_hash.raw();
-        const uint64_t lookup_row = row_hash.raw();
-        const std::size_t slots = table_.size();
-        for (std::size_t probe = 0; probe < slots; probe++) {
-            const KernelCacheSlot& entry = table_.at_masked(lookup_hash + probe);
-            uint64_t key = entry.content_hash_.load_acquire();
-            if (key == 0) return ::fixy::none;
-            if (key != lookup_hash) continue;
-            // The kernel must be loaded before the row: the release-acquire
-            // pair on the kernel is what makes the published row visible.
-            FoundKernel kernel = entry.kernel_.load_acquire();
-            if (kernel.is_none()) [[unlikely]] {
-                kernel = await_claimed_(nondet, entry);
-                if (kernel.is_none()) [[unlikely]] {
-                    // One content hash can occupy several slots, one per row,
-                    // so a stalled claim here must not hide a matching slot
-                    // further along the chain.
-                    continue;
-                }
-            }
-            uint64_t entry_row = entry.row_hash_.load_acquire();
-            if (entry_row == lookup_row) [[likely]]
-                return kernel;
-        }
-        return ::fixy::none;
+    // The kernel is a borrow of the cache.  The compiler ends it at the next
+    // insert of the same thread, so a caller that holds a kernel longer takes a
+    // share of it with lookup_share.
+    [[nodiscard, gnu::hot]] FoundKernel lookup(this KernelCache const& self CRUCIBLE_LIFETIMEBOUND,
+                                               ::foundation::effects::cap::Nondet nondet, ContentHash content_hash,
+                                               RowHash row_hash) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        return self.template find_<FoundKernel>(
+            nondet, content_hash, row_hash,
+            [](KernelCacheSlot const& /*entry*/, FoundKernel const& kernel) noexcept { return kernel; });
+    }
+    void lookup(this KernelCache const&& self, ::foundation::effects::cap::Nondet nondet, ContentHash content_hash,
+                RowHash row_hash) = delete("a kernel of a temporary cache ends with the statement: call lookup_share");
+
+    // The kernel of the key with a share of its own, for a holder that can
+    // outlive the cache, such as a region.  An insert that replaces the kernel at
+    // the same time can make this the newer one, and both are kernels of the key.
+    // Complexity: a lookup, and one atomic addition for a hit.
+    [[nodiscard]] FoundShare lookup_share(::foundation::effects::cap::Nondet nondet, ContentHash content_hash,
+                                          RowHash row_hash) const noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        return find_<FoundShare>(nondet, content_hash, row_hash,
+                                 [](KernelCacheSlot const& entry, FoundKernel const& /*kernel*/) noexcept {
+                                     return entry.kernel_.another();
+                                 });
     }
 
     enum class InsertError : uint8_t {
@@ -309,51 +325,47 @@ public:
     // Zero collides with the EMPTY marker, and UINT64_MAX is reserved as the
     // end-of-region marker, so neither can be a key.  The row again needs no
     // guard: RowHash{0} is a real key.
-    [[nodiscard]] InsertResult insert(::foundation::effects::cap::Nondet nondet, ContentHash content_hash,
-                                      RowHash row_hash, KernelRef kernel) CRUCIBLE_NO_THREAD_SAFETY {
+    //
+    // The cache takes the share, and a full table ends it.  An insert that
+    // replaces a kernel allocates one node, which keeps the old share until the
+    // end of the cache.
+    [[nodiscard]] InsertResult insert(::foundation::effects::Alloc alloc, ::foundation::effects::cap::Nondet nondet,
+                                      ContentHash content_hash, RowHash row_hash, KernelShare kernel)
+        CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(::foundation::decide::is_non_zero(content_hash));
         CRUCIBLE_PRE(::foundation::decide::not_sentinel_hash(content_hash));
         const uint64_t lookup_hash = content_hash.raw();
         // Each probe takes a Ref of its slot.  The slots are atomic cells, and
         // the door writes no state of the table, so two inserts can probe one
         // table at the same time.
-        enum class ProbeStep : uint8_t {
-            Placed,
-            Next,
-        };
         const std::size_t slots = table_.size();
         for (std::size_t probe = 0; probe < slots; probe++) {
             KernelCacheSlot& entry = *table_.ref_masked(lookup_hash + probe);
-            const ProbeStep step =
-                entry.claim(content_hash)
-                    .match(
-                        // The claim that won gives the one writer of the slot.
-                        [&size = size_, kernel, row_hash](KernelCacheSlot::WriterHandle writer) noexcept {
-                            std::move(writer).publish(row_hash, kernel);
-                            // Nothing branches on the exact count.  The content
-                            // hash CAS carries the real synchronization.
-                            (void)size.fetch_add_acq_rel(1);
-                            return ProbeStep::Placed;
-                        },
-                        [&entry, kernel, nondet, content_hash, row_hash](ContentHash held) noexcept {
-                            if (held != content_hash) return ProbeStep::Next;
-                            // The content matches, so the row decides.  Spin on
-                            // the kernel, never on the row: a CLAIMED slot reads
-                            // row 0, which is indistinguishable from a published
-                            // row of 0.
-                            bool is_published = entry.kernel_.load_acquire().is_some();
-                            if (!is_published) [[unlikely]] {
-                                is_published = await_claimed_(nondet, entry).is_some();
-                            }
-                            // A published kernel makes the row visible too.
-                            if (!is_published || entry.row_hash() != row_hash.raw()) return ProbeStep::Next;
-                            // Variant update: the row stays pinned and only the
-                            // kernel changes, so a concurrent reader observes one
-                            // kernel or the other and both are valid.
-                            entry.replace_kernel_(kernel);
-                            return ProbeStep::Placed;
-                        });
-            if (step == ProbeStep::Placed) return ::fixy::Unit{};
+            // The claim that won gives the one writer of the slot.  The share moves
+            // on a path that returns, so no later probe reads it.
+            ::fixy::Option<KernelCacheSlot::WriterHandle> writer = entry.claim(content_hash).ok();
+            if (writer.is_some()) {
+                std::move(writer).expect("the test found a writer").publish(row_hash, std::move(kernel));
+                // Nothing branches on the exact count.  The content hash CAS
+                // carries the real synchronization.
+                (void)size_.fetch_add_acq_rel(1);
+                return ::fixy::Unit{};
+            }
+            // The content hash of a slot never changes after its claim.
+            if (entry.content_hash() != lookup_hash) continue;
+            // The content matches, so the row decides.  Spin on the kernel, never
+            // on the row: a CLAIMED slot reads row 0, which is indistinguishable
+            // from a published row of 0.
+            bool is_published = entry.kernel_.is_published();
+            if (!is_published) [[unlikely]] {
+                is_published = await_claimed_(nondet, entry);
+            }
+            // A published kernel makes the row visible too.
+            if (!is_published || entry.row_hash() != row_hash.raw()) continue;
+            // Variant update: the row stays pinned and only the kernel changes, so a
+            // concurrent reader observes one kernel or the other and both are valid.
+            entry.replace_kernel_(::fixy::kept_word_key<KernelCache>{}, alloc, std::move(kernel), replaced_);
+            return ::fixy::Unit{};
         }
         return ::fixy::err(InsertError::TableFull);
     }
@@ -372,11 +384,13 @@ public:
     // came from, not how near it is to the core, so it is a provenance tag
     // and not a residency class.
     [[nodiscard, gnu::hot]] AtLevel<VendorNeutralLevel, FoundKernel>
-    lookup_l1(::foundation::effects::cap::Nondet nondet, ContentHash content_hash, RowHash row_hash) const noexcept
-        CRUCIBLE_NO_THREAD_SAFETY {
+    lookup_l1(this KernelCache const& self CRUCIBLE_LIFETIMEBOUND, ::foundation::effects::cap::Nondet nondet,
+              ContentHash content_hash, RowHash row_hash) noexcept CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(::foundation::decide::is_non_zero(content_hash));
-        return ::fixy::mint_tagged<VendorNeutralLevel>(lookup(nondet, content_hash, row_hash));
+        return ::fixy::mint_tagged<VendorNeutralLevel>(self.lookup(nondet, content_hash, row_hash));
     }
+    void lookup_l1(this KernelCache const&& self, ::foundation::effects::cap::Nondet nondet, ContentHash content_hash,
+                   RowHash row_hash) = delete("a kernel of a temporary cache ends with the statement");
 
     // The preconditions and the tag of Nondet on the two levels below match
     // L1's even though the bodies ignore their arguments: a backing store
@@ -405,26 +419,29 @@ public:
     // Both hash guards are needed here and on the two levels below: UINT64_MAX
     // is non-zero, and zero is not the reserved sentinel.
     [[nodiscard]]
-    AtLevel<VendorNeutralLevel, InsertResult> publish_l1(::foundation::effects::cap::Nondet nondet,
-                                                         ContentHash content_hash, RowHash row_hash, KernelRef kernel)
+    AtLevel<VendorNeutralLevel, InsertResult> publish_l1(::foundation::effects::Alloc alloc,
+                                                         ::foundation::effects::cap::Nondet nondet,
+                                                         ContentHash content_hash, RowHash row_hash, KernelShare kernel)
         CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(::foundation::decide::is_non_zero(content_hash));
         CRUCIBLE_PRE(::foundation::decide::not_sentinel_hash(content_hash));
-        return ::fixy::mint_tagged<VendorNeutralLevel>(insert(nondet, content_hash, row_hash, kernel));
+        return ::fixy::mint_tagged<VendorNeutralLevel>(
+            insert(alloc, nondet, content_hash, row_hash, std::move(kernel)));
     }
 
     [[nodiscard]]
-    AtLevel<VendorFamilyLevel, InsertResult> publish_l2(::foundation::effects::cap::Nondet /*nondet*/,
-                                                        ContentHash content_hash, RowHash /*row_hash*/,
-                                                        KernelRef /*kernel*/) noexcept {
+    AtLevel<VendorFamilyLevel, InsertResult>
+    publish_l2(::foundation::effects::Alloc /*alloc*/, ::foundation::effects::cap::Nondet /*nondet*/,
+               ContentHash content_hash, RowHash /*row_hash*/, KernelShare /*kernel*/) noexcept {
         CRUCIBLE_PRE(::foundation::decide::is_non_zero(content_hash));
         CRUCIBLE_PRE(::foundation::decide::not_sentinel_hash(content_hash));
         return ::fixy::mint_tagged<VendorFamilyLevel>(InsertResult{::fixy::err(InsertError::NotYetImplemented)});
     }
 
     [[nodiscard]]
-    AtLevel<ChipLevel, InsertResult> publish_l3(::foundation::effects::cap::Nondet /*nondet*/, ContentHash content_hash,
-                                                RowHash /*row_hash*/, KernelRef /*kernel*/) noexcept {
+    AtLevel<ChipLevel, InsertResult> publish_l3(::foundation::effects::Alloc /*alloc*/,
+                                                ::foundation::effects::cap::Nondet /*nondet*/, ContentHash content_hash,
+                                                RowHash /*row_hash*/, KernelShare /*kernel*/) noexcept {
         CRUCIBLE_PRE(::foundation::decide::is_non_zero(content_hash));
         CRUCIBLE_PRE(::foundation::decide::not_sentinel_hash(content_hash));
         return ::fixy::mint_tagged<ChipLevel>(InsertResult{::fixy::err(InsertError::NotYetImplemented)});
@@ -437,7 +454,7 @@ public:
     [[nodiscard]] SlotState diag_slot_state(std::size_t slot_index) const noexcept CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(slot_index < table_.size());
         const KernelCacheSlot& entry = table_.at_masked(slot_index);
-        return classify_(entry.content_hash_.load_acquire(), entry.kernel_.load_acquire().is_some());
+        return classify_(entry.content_hash_.load_acquire(), entry.kernel_.is_published());
     }
 
 private:
@@ -447,21 +464,56 @@ private:
         return SlotState::Published;
     }
 
+    // Walks the slots of the content hash to the one of the row, and gives what
+    // take reads of that slot and its kernel.  Complexity: O(capacity) in the
+    // worst case.
+    template <class Found, class Take>
+    [[nodiscard]] CRUCIBLE_INLINE Found find_(::foundation::effects::cap::Nondet nondet, ContentHash content_hash,
+                                              RowHash row_hash, Take const& take) const noexcept {
+        CRUCIBLE_PRE(::foundation::decide::is_non_zero(content_hash));
+        const uint64_t lookup_hash = content_hash.raw();
+        const uint64_t lookup_row = row_hash.raw();
+        const std::size_t slots = table_.size();
+        for (std::size_t probe = 0; probe < slots; probe++) {
+            const KernelCacheSlot& entry = table_.at_masked(lookup_hash + probe);
+            uint64_t key = entry.content_hash_.load_acquire();
+            if (key == 0) return ::fixy::none;
+            if (key != lookup_hash) continue;
+            // The kernel must be loaded before the row: the release-acquire
+            // pair on the kernel is what makes the published row visible.
+            FoundKernel kernel = entry.kernel_.observe();
+            if (kernel.is_none()) [[unlikely]] {
+                // One content hash can occupy several slots, one per row, so a
+                // stalled claim here must not hide a matching slot further along
+                // the chain.
+                if (!await_claimed_(nondet, entry)) [[unlikely]]
+                    continue;
+                kernel = entry.kernel_.observe();
+            }
+            uint64_t entry_row = entry.row_hash_.load_acquire();
+            if (entry_row == lookup_row) [[likely]]
+                return take(entry, kernel);
+        }
+        return ::fixy::none;
+    }
+
     // Outlined so that the hot lookup body stays compact.
-    // The kernel of a claimed slot, or no value when the slot still holds none
-    // after kClaimedSpinBudget.
-    [[gnu::cold, gnu::noinline]]
-    static FoundKernel await_claimed_(::foundation::effects::cap::Nondet nondet,
-                                      const KernelCacheSlot& entry) noexcept {
+    // Waits until the claimed slot holds a kernel.  False when it still holds none
+    // after kClaimedSpinBudget.  A slot that holds a kernel never loses it, so a
+    // read after a true answer gives a kernel.
+    [[nodiscard, gnu::cold, gnu::noinline]]
+    static bool await_claimed_(::foundation::effects::cap::Nondet nondet, const KernelCacheSlot& entry) noexcept {
         const ::fixy::time::SpinDeadline deadline = ::fixy::time::SpinDeadline::after(nondet, kClaimedSpinBudget);
-        static_cast<void>(::fixy::time::spin_until(
-            nondet, deadline, [&entry]() noexcept { return entry.kernel_.load_acquire().is_some(); }));
-        // A slot that holds a kernel never loses it, so this read gives a kernel
-        // when the spin saw one.
-        return entry.kernel_.load_acquire();
+        static_cast<void>(
+            ::fixy::time::spin_until(nondet, deadline, [&entry]() noexcept { return entry.kernel_.is_published(); }));
+        return entry.kernel_.is_published();
     }
 
     ::fixy::MaskedArray<KernelCacheSlot, ::fixy::WithHolder, 64> table_;
+    // The shares of the kernels that an insert replaced.  A lookup can hold such a
+    // kernel, so the list ends with the table, at the end of the cache.  That is
+    // the proof of the key of KeptWord (foundation/core/KeptWord.h).
+    ::fixy::ReplacedShares replaced_{};
     ::fixy::Atomic<uint32_t> size_{};
 };
 
@@ -527,10 +579,11 @@ add_branch(::foundation::effects::Alloc a, ::foundation::effects::cap::Nondet no
     // the right state for a region with no kernel yet.
     //
     // The content hash half of the key carries the recipe, because the region
-    // above was built under it.
-    kernel_cache.lookup(nondet, new_region->content_hash, RowHash{0})
+    // above was built under it.  The region takes a share of its own, so it can
+    // outlive the cache.
+    kernel_cache.lookup_share(nondet, new_region->content_hash, RowHash{0})
         .match([region =
-                    new_region.weaken()](KernelCache::KernelRef kernel) noexcept { region->compiled.publish(kernel); },
+                    new_region.weaken()](KernelShare kernel) noexcept { region->compiled.publish(std::move(kernel)); },
                []() noexcept {});
 
     const DagFrameRef<BranchNode, Fresh> branch = mint_dag_node<BranchNode>(a, frame);

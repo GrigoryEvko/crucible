@@ -1,6 +1,8 @@
 // The links of the Merkle DAG, the kind-checked doors of its nodes, and the
 // branch that add_branch builds at a point of divergence.
 
+#include "test_kernels.h"
+
 #include <crucible/KernelCache.h>
 #include <crucible/MerkleDag.h>
 #include <crucible/Serialize.h>
@@ -15,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <utility>
 
 namespace {
 
@@ -342,6 +345,30 @@ void check_add_branch(::foundation::effects::Alloc alloc, ::foundation::effects:
     CRUCIBLE_TEST_ASSERT(kTest, crucible::is_link_to(deep_region.next.option(), *suffix_region));
 }
 
+// The new region of a branch takes a share of the kernel that the cache holds for its content.
+// The share keeps the kernel after the cache and the writer of its arena end.
+template <class Fresh>
+void check_kernel_of_a_branch(::foundation::effects::Alloc alloc, ::foundation::effects::cap::Nondet nondet,
+                              crucible::DagFrame<Fresh>& frame) noexcept {
+    auto const divergence = crucible::make_terminal(alloc, frame);
+    auto ops_run = crucible::make_op_run(alloc, frame, 1);
+    ops_run.view().get(0).expect("the run holds one op")->schema_hash = crucible::SchemaHash{0xF6};
+    auto const same_content = crucible::make_region(alloc, frame, ops_run);
+    auto const branch = [&]() noexcept {
+        crucible::KernelCache cache{alloc};
+        auto kernel = crucible::test::make_kernel_arena().make<crucible::CompiledKernel const>(alloc);
+        CRUCIBLE_FATAL_INVARIANT(
+            cache.insert(alloc, nondet, same_content->content_hash, crucible::RowHash{0}, std::move(kernel)).is_ok());
+        return crucible::add_branch(alloc, nondet, frame, cache, divergence, ops_run, 1, 2, crucible::Guard{},
+                                    ::fixy::none, ::fixy::none);
+    }();
+    crucible::TraceNode const& new_node = branch->arms().get(1).expect("the branch holds two arms")->resolved_target();
+    // One more share reads the word of the arena, so an arena that ended shows here.
+    CRUCIBLE_TEST_ASSERT(kTest, new_node.expect_region()->compiled.is_published());
+    CRUCIBLE_TEST_ASSERT(kTest, new_node.expect_region()->compiled.another().is_some());
+    CRUCIBLE_TEST_ASSERT(kTest, !same_content->compiled.is_published());
+}
+
 }  // namespace
 
 [[gnu::cold]] int main() {
@@ -352,6 +379,7 @@ void check_add_branch(::foundation::effects::Alloc alloc, ::foundation::effects:
                                          [alloc = test.alloc](auto& frame) noexcept { check_links(alloc, frame); });
     ::foundation::core::with_arena_frame(arena, [alloc = test.alloc, nondet = test.nondet](auto& frame) noexcept {
         check_add_branch(alloc, nondet, frame);
+        check_kernel_of_a_branch(alloc, nondet, frame);
     });
 
     ::fixy::check::pass(kTest, "test_merkle_links: all tests passed\n");

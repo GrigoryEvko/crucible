@@ -56,7 +56,7 @@ static void test_lookup_l1_round_trip() {
     Kernels kernels = make_kernel_arena();
     KernelCache cache{kAlloc};
     auto const kernel = make_kernel(kernels);
-    auto pub = cache.publish_l1(kNondet, ContentHash{0xAAAA}, RowHash{0}, kernel);
+    auto pub = cache.publish_l1(kAlloc, kNondet, ContentHash{0xAAAA}, RowHash{0}, kernel.another());
     CRUCIBLE_TEST_ASSERT(kTest, std::move(pub).into().is_ok());
 
     const Found raw = cache.lookup(kNondet, ContentHash{0xAAAA}, RowHash{0});
@@ -76,12 +76,15 @@ static void test_each_level_names_its_level() {
         std::is_same_v<decltype(cache.lookup_l2(kNondet, ContentHash{1}, RowHash{0})), ::fixy::Tagged<Found, L2>>);
     static_assert(
         std::is_same_v<decltype(cache.lookup_l3(kNondet, ContentHash{1}, RowHash{0})), ::fixy::Tagged<Found, L3>>);
-    static_assert(std::is_same_v<decltype(cache.publish_l1(kNondet, ContentHash{1}, RowHash{0}, kernel)),
-                                 ::fixy::Tagged<PublishResult, L1>>);
-    static_assert(std::is_same_v<decltype(cache.publish_l2(kNondet, ContentHash{1}, RowHash{0}, kernel)),
-                                 ::fixy::Tagged<PublishResult, L2>>);
-    static_assert(std::is_same_v<decltype(cache.publish_l3(kNondet, ContentHash{1}, RowHash{0}, kernel)),
-                                 ::fixy::Tagged<PublishResult, L3>>);
+    static_assert(
+        std::is_same_v<decltype(cache.publish_l1(kAlloc, kNondet, ContentHash{1}, RowHash{0}, kernel.another())),
+                       ::fixy::Tagged<PublishResult, L1>>);
+    static_assert(
+        std::is_same_v<decltype(cache.publish_l2(kAlloc, kNondet, ContentHash{1}, RowHash{0}, kernel.another())),
+                       ::fixy::Tagged<PublishResult, L2>>);
+    static_assert(
+        std::is_same_v<decltype(cache.publish_l3(kAlloc, kNondet, ContentHash{1}, RowHash{0}, kernel.another())),
+                       ::fixy::Tagged<PublishResult, L3>>);
 }
 
 // The levels are provenance, not a residency order: no level stands in for
@@ -128,8 +131,8 @@ static void test_unbacked_levels() {
 
     static_assert(noexcept(cache.lookup_l2(kNondet, ContentHash{1}, RowHash{0})));
     static_assert(noexcept(cache.lookup_l3(kNondet, ContentHash{1}, RowHash{0})));
-    static_assert(noexcept(cache.publish_l2(kNondet, ContentHash{1}, RowHash{0}, kernel)));
-    static_assert(noexcept(cache.publish_l3(kNondet, ContentHash{1}, RowHash{0}, kernel)));
+    static_assert(noexcept(cache.publish_l2(kAlloc, kNondet, ContentHash{1}, RowHash{0}, kernel.another())));
+    static_assert(noexcept(cache.publish_l3(kAlloc, kNondet, ContentHash{1}, RowHash{0}, kernel.another())));
 
     // Neither level has a store, so the lookups miss for every key.
     CRUCIBLE_FATAL_INVARIANT(cache.lookup_l2(kNondet, ContentHash{0xEEEE}, RowHash{0}).into().is_none());
@@ -139,8 +142,8 @@ static void test_unbacked_levels() {
     // success would let a caller mistake a missing store for a completed
     // write, so the gap travels on the error channel where it can be branched
     // on.
-    auto r2 = cache.publish_l2(kNondet, ContentHash{0xFFFF}, RowHash{0}, kernel).into();
-    auto r3 = cache.publish_l3(kNondet, ContentHash{0xFFFF}, RowHash{0}, kernel).into();
+    auto r2 = cache.publish_l2(kAlloc, kNondet, ContentHash{0xFFFF}, RowHash{0}, kernel.another()).into();
+    auto r3 = cache.publish_l3(kAlloc, kNondet, ContentHash{0xFFFF}, RowHash{0}, kernel.another()).into();
     CRUCIBLE_TEST_ASSERT(kTest, is_not_yet_implemented(std::move(r2)));
     CRUCIBLE_TEST_ASSERT(kTest, is_not_yet_implemented(std::move(r3)));
 
@@ -153,9 +156,9 @@ static void test_three_level_publish() {
     KernelCache cache{kAlloc};
     auto const kernel = make_kernel(kernels);
 
-    auto r1 = cache.publish_l1(kNondet, ContentHash{0x1111}, RowHash{0xAAAA}, kernel).into();
-    auto r2 = cache.publish_l2(kNondet, ContentHash{0x1111}, RowHash{0xAAAA}, kernel).into();
-    auto r3 = cache.publish_l3(kNondet, ContentHash{0x1111}, RowHash{0xAAAA}, kernel).into();
+    auto r1 = cache.publish_l1(kAlloc, kNondet, ContentHash{0x1111}, RowHash{0xAAAA}, kernel.another()).into();
+    auto r2 = cache.publish_l2(kAlloc, kNondet, ContentHash{0x1111}, RowHash{0xAAAA}, kernel.another()).into();
+    auto r3 = cache.publish_l3(kAlloc, kNondet, ContentHash{0x1111}, RowHash{0xAAAA}, kernel.another()).into();
     CRUCIBLE_TEST_ASSERT(kTest, r1.is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, r2.is_err());
     CRUCIBLE_TEST_ASSERT(kTest, r3.is_err());
@@ -170,7 +173,8 @@ static void test_lookup_l1_miss() {
     // A publish under a different key must not make the original key hit
     // through probe pollution.
     auto const kernel = make_kernel(kernels);
-    CRUCIBLE_FATAL_INVARIANT(cache.publish_l1(kNondet, ContentHash{0x1234}, RowHash{0}, kernel).into().is_ok());
+    CRUCIBLE_FATAL_INVARIANT(
+        cache.publish_l1(kAlloc, kNondet, ContentHash{0x1234}, RowHash{0}, kernel.another()).into().is_ok());
     CRUCIBLE_FATAL_INVARIANT(cache.lookup_l1(kNondet, ContentHash{0xDEAD}, RowHash{0xBEEF}).into().is_none());
 }
 
@@ -182,8 +186,10 @@ static void test_publish_l1_variant_update() {
     KernelCache cache{kAlloc};
     auto const first = make_kernel(kernels);
     auto const second = make_kernel(kernels);
-    CRUCIBLE_FATAL_INVARIANT(cache.publish_l1(kNondet, ContentHash{0xAAAA}, RowHash{0}, first).into().is_ok());
-    CRUCIBLE_FATAL_INVARIANT(cache.publish_l1(kNondet, ContentHash{0xAAAA}, RowHash{0}, second).into().is_ok());
+    CRUCIBLE_FATAL_INVARIANT(
+        cache.publish_l1(kAlloc, kNondet, ContentHash{0xAAAA}, RowHash{0}, first.another()).into().is_ok());
+    CRUCIBLE_FATAL_INVARIANT(
+        cache.publish_l1(kAlloc, kNondet, ContentHash{0xAAAA}, RowHash{0}, second.another()).into().is_ok());
     CRUCIBLE_FATAL_INVARIANT(is_found(cache.lookup_l1(kNondet, ContentHash{0xAAAA}, RowHash{0}).into(), second));
 }
 
@@ -194,8 +200,10 @@ static void test_publish_l1_row_discrimination() {
     KernelCache cache{kAlloc};
     auto const of_row_a = make_kernel(kernels);
     auto const of_row_b = make_kernel(kernels);
-    CRUCIBLE_FATAL_INVARIANT(cache.publish_l1(kNondet, ContentHash{0x1234}, RowHash{0xAAAA}, of_row_a).into().is_ok());
-    CRUCIBLE_FATAL_INVARIANT(cache.publish_l1(kNondet, ContentHash{0x1234}, RowHash{0xBBBB}, of_row_b).into().is_ok());
+    CRUCIBLE_FATAL_INVARIANT(
+        cache.publish_l1(kAlloc, kNondet, ContentHash{0x1234}, RowHash{0xAAAA}, of_row_a.another()).into().is_ok());
+    CRUCIBLE_FATAL_INVARIANT(
+        cache.publish_l1(kAlloc, kNondet, ContentHash{0x1234}, RowHash{0xBBBB}, of_row_b.another()).into().is_ok());
     CRUCIBLE_FATAL_INVARIANT(is_found(cache.lookup_l1(kNondet, ContentHash{0x1234}, RowHash{0xAAAA}).into(), of_row_a));
     CRUCIBLE_FATAL_INVARIANT(is_found(cache.lookup_l1(kNondet, ContentHash{0x1234}, RowHash{0xBBBB}).into(), of_row_b));
     CRUCIBLE_FATAL_INVARIANT(cache.lookup_l1(kNondet, ContentHash{0x1234}, RowHash{0xCCCC}).into().is_none());
