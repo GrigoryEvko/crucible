@@ -3170,8 +3170,11 @@ class StateLog:
 
     def end(self) -> bool:
         """Hear nothing more, and tell whether the log holds each event.  A second call changes nothing."""
-        is_whole = [self._module.end_log(part) for part in (self.before, self.during, self.after)]
-        return all(is_whole) and max(map(len, (self.before, self.during, self.after))) < self._module.MOST_EVENTS
+        parts = self.before, self.during, self.after
+        for part in parts:
+            self._module.end_log(part)
+        # A full part can lack an event.
+        return max(map(len, parts)) < self._module.MOST_EVENTS
 
 
 class _Hearing:

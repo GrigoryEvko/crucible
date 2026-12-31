@@ -602,11 +602,12 @@ def judge_log() -> list[str]:
         module.begin_log(second)
         Watched.size = 5
         compute.__defaults__ = (2,)
-        is_whole = module.end_log(first), module.end_log(first)
+        module.end_log(first)
+        module.end_log(first)
         table.clear()
         wanted = [(table, "two"), (Watched, None), (compute, None)]
-        if first != wanted or second != [*wanted[1:], (table, None)] or is_whole != (True, True):
-            problems.append(f"the logs hold {first} and {second}, and they are whole: {is_whole}")
+        if first != wanted or second != [*wanted[1:], (table, None)]:
+            problems.append(f"the logs hold {first} and {second}")
         for step in range(2 * module.MOST_EVENTS):
             table[step] = step
         if len(second) != module.MOST_EVENTS:
