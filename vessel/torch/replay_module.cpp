@@ -1887,12 +1887,18 @@ static PyObject* listen(PyObject* /*module*/, PyObject* object) {
 
 // listen_to_modules(modules) -> None: listens to a dict of modules, such as sys.modules, and
 // to the names of each module in it.  A value of another class has no names of a module.  A
-// module that comes after the watch of the dict has an event there.  Linear in the modules.
+// module that comes after the watch of the dict has an event there.  Most of these dicts are in
+// no cache at the first try of a process, so a first pass asks for each one.  Then their misses
+// overlap.  Linear in the modules.
 static PyObject* listen_to_modules(PyObject* module, PyObject* modules) {
     if (!is_dict(modules)) return raise_type_error("listen_to_modules takes a dict of modules");
     Py_XDECREF(listen(module, modules));
     PyObject* const values = PyDict_Values(modules);
     if (values == nullptr) return nullptr;
+    for_each_row(values, [](PyObject* value) {
+        if (PyModule_Check(value))
+            ::foundation::core::prefetch<::foundation::core::PrefetchAccess::write, 3>(*PyModule_GetDict(value));
+    });
     for_each_row(values, [module](PyObject* value) {
         if (PyModule_Check(value)) Py_XDECREF(listen(module, PyModule_GetDict(value)));
     });
