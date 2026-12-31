@@ -56,11 +56,11 @@
 //   only spins uses the whole gap.
 //
 //   A doze is the wait of a writer with no wake, so it sleeps for short times and
-//   looks again.  These waits of the tree take it: the poll of a session step over a
-//   transport with no word for its waiter (wait_scope of fixy/session/Watch.h), and
-//   the two waits for the seal of a registration table (src/RegistrationTables.cpp).
-//   The wait of a thread while another one reports a deadlock takes it too, and that
-//   one ends with the process.
+//   looks again.  One wait of the tree takes it: the poll of a session step over a
+//   transport with no word for its waiter (wait_scope of fixy/session/Watch.h).  The
+//   text of the pole tables names these transports (fixy/session/Admission.h).  The
+//   wait of a thread while another one reports a deadlock takes it too, and that one
+//   ends with the process.
 //
 // Rate
 //   The bench prints the ticks of one second at the rate of the spin budget,

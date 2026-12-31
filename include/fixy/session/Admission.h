@@ -1294,6 +1294,15 @@ concept ChannelSidesAgree =
 // wait dozes (doze of foundation/os/WaitEngine.h).  A step whose context owns no
 // Div only spins (the polls of wait_scope of fixy/session/Watch.h).
 //
+// Three tables of the base have no such member: the ones of a log
+// (fixy/channels/LocalLogSession.h), of a channel of frames
+// (fixy/channels/SubstrateSessionBridge.h) and of a snapshot
+// (fixy/channels/SwmrSession.h).  Their writers publish with one store, and a wake
+// would add the read of a word to each store.  No step of the product waits over
+// them, because its stages wait on channels whose writer wakes them
+// (fixy/concurrent/ParkedChannel.h).  So two sides that wait for each other for long
+// take a ProtocolChannel, which has the two words.
+//
 // The registration stands in the file of its template, which is the header
 // of the channel or of the bridge of the channel.  The door reads the
 // tables where its gate is asked, so a unit that does not include the
