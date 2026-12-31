@@ -376,6 +376,10 @@ public:
         enter_forward(model);
         CRUCIBLE_FATAL_INVARIANT(record_tailed(MetaLog::TAIL_CAPACITY) == MetaLog::TAIL_CAPACITY
                                  && "the rings have room for each op");
+        // The trace ring holds no more ops than these.  A drain stage that got no CPU since the
+        // first of them took none, and the ring would then refuse the next op.
+        static_assert(TraceRing::CAPACITY == MetaLog::TAIL_CAPACITY);
+        wait_for_an_empty_trace_ring();
     }
 
     // Records ops with no tensor in the open forward until the trace ring refuses one, and
