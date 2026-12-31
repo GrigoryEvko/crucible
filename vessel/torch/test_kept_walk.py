@@ -27,6 +27,7 @@ walk few steps for one call, so a small model has the tries of a large one.
                 input, so a long walk brings the plan in one try
     calls      no model gets its first plan later than with a walk that starts again in each try
     count      the early count of the functions of a large model finds no more than its walk
+    owners     the pins name the dict that a forward wrote, also the one of a function
     layers     a write of the layers in the middle of a try, as of another thread, and a forward
                 that gives an object with slots another class are no defect of the session
     steps      no call walks more steps than its bound, and a call with a trace walks few
@@ -564,6 +565,14 @@ def judge_calls() -> list[str]:
     return problems
 
 
+def judge_owner_names() -> list[str]:
+    """Ask the pins for the name of the __dict__ of a layer, of a function of the program and of no pinned object."""
+    model = make_program(1, frozenset())
+    pins, select = ReplayPins(model, frozenset()), type(model).forward.__globals__["select"]
+    rows = ((vars(model.lin), "lin.__dict__"), (vars(select), "the function select.__dict__"), ({}, "a pinned dict"))
+    return [f"the name of {expected} is {name}" for owner, expected in rows if (name := pins.owner_name(owner)) != expected]
+
+
 def judge_count() -> list[str]:
     """Compare the early count of the functions with a whole walk, for a part of the programs of test_late_writes.py and for
     chains of helpers."""
@@ -821,6 +830,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "refused": judge_refused,
     "calls": judge_calls,
     "count": judge_count,
+    "owners": judge_owner_names,
     "layers": judge_layers,
     "steps": judge_steps,
     "ends": judge_ends,

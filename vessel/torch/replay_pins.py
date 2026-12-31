@@ -672,10 +672,12 @@ class ObjectPin(NamedTuple):
             return Written(f"the __dict__ of {self.place} as a whole", "__dict__")
         return None
 
-    def references(self) -> tuple[Any, Any, Any]:
-        """The object, its class and its __dict__ as pinned_state gives them.  The class stands in the place of a __dict__
-        that does not count."""
-        return self.holder, self.cls, self.cls if self.namespace is _CLASS_ALONE else self.namespace
+
+def _references_of(pins: Iterable[ObjectPin]) -> Iterator[Any]:
+    """Each object, its class and its __dict__ in turn, as pinned_state gives them.  The class stands in the place of a
+    __dict__ that does not count.  Linear in the objects."""
+    return itertools.chain.from_iterable([(holder, cls, cls if namespace is _CLASS_ALONE else namespace)
+                                          for _, holder, cls, namespace in pins])
 
 
 def is_constant(value: Any) -> bool:
@@ -3464,7 +3466,7 @@ class _Door:
         """The references, the objects and the lists that the door holds, as three parts of a state for the replay module
         (ReplayPins.pinned_state).  Linear in them."""
         return (tuple(itertools.chain.from_iterable((*self.references.values(), *self.function_dicts.values()))),
-                (*itertools.chain.from_iterable(pin.references() for pin in self.objects.values()),
+                (*_references_of(self.objects.values()),
                  *itertools.chain.from_iterable((value, cls, cls) for value, cls in self.seen.values())),
                 tuple(self.lists.values()))
 
@@ -3545,35 +3547,33 @@ def _has_more_functions(classes: Iterable[type], bound: int) -> bool:
     only the way to a plan and nothing that a plan holds.  Linear in the functions.
     """
     seen: set[int] = set()
-    functions: dict[int, types.FunctionType] = {}
-    pending: list[types.FunctionType] = []
-
-    def add(value: Any) -> None:
-        """Take a function, or the functions of a class with the ones of its bases."""
-        if type(value) is types.FunctionType:
-            if id(value) not in functions:
-                functions[id(value)] = value
-                pending.append(value)
-        elif _is_a(value, type):
-            for base in _class_field(value, "__mro__"):
-                if id(base) not in seen and _class_field(base, "__flags__") & _HEAP_CLASS:
-                    seen.add(id(base))
-                    space = _class_field(base, "__dict__")
-                    for function in (space.get("forward"),) if _is_library(base) else _functions_of_class(base):
-                        if type(function) is types.FunctionType:
-                            add(function)
-
-    for cls in classes:
-        add(cls)
+    functions = {id(function): function for cls in classes for function in _functions_with(cls, seen)}
+    pending = list(functions.values())
     while pending and len(functions) <= bound:
         function = pending.pop()
-        add(vars(function).get("__wrapped__"))
+        values = [dict.get(vars(function), "__wrapped__")]
         if not is_library_code(function.__code__):
-            for code in nested_codes(function.__code__):
-                for value in map(functools.partial(dict.get, function.__globals__), _loaded_globals(code)):
-                    if type(value) is types.FunctionType or (_is_a(value, type) and not _is_library(value)):
-                        add(value)
+            read = functools.partial(dict.get, function.__globals__)
+            values += (value for code in nested_codes(function.__code__) for value in map(read, _loaded_globals(code))
+                       if type(value) is types.FunctionType or (_is_a(value, type) and not _is_library(value)))
+        new = {id(found): found for value in values for found in _functions_with(value, seen) if id(found) not in functions}
+        functions |= new
+        pending += new.values()
     return len(functions) > bound
+
+
+def _functions_with(value: Any, seen: set[int]) -> list[types.FunctionType]:
+    """The functions that a walk surely takes with a value: the value itself, or the ones of a class and of its bases, or
+    none.  seen holds the ids of the classes that gave theirs before.  Linear in the names of the classes."""
+    if type(value) is types.FunctionType:
+        return [value]
+    found: list[types.FunctionType] = []
+    for base in _class_field(value, "__mro__") if _is_a(value, type) else ():
+        if id(base) not in seen and _class_field(base, "__flags__") & _HEAP_CLASS:
+            seen.add(id(base))
+            of_base = (_class_field(base, "__dict__").get("forward"),) if _is_library(base) else _functions_of_class(base)
+            found += (function for function in of_base if type(function) is types.FunctionType)
+    return found
 
 
 class _PinWalk:
@@ -4249,10 +4249,12 @@ class _PinWalk:
 
     def _walk_function(self, pending: Any) -> None:
         """Walk a function and each function that it wraps: its code, its closure and its defaults.  A function that the
-        walk took before gives its new code alone."""
+        walk took before gives its new code alone, and none to a walk of all code."""
         function = pending
         if id(function) in self.functions:
-            self._walk_codes(function)
+            if self._ran is not None:
+                self._walk_codes(function)
+            return
         while _is_a(function, types.FunctionType) and id(function) not in self.functions:
             self.functions[id(function)] = function
             self.steps += 1
@@ -4415,8 +4417,8 @@ class ReplayPins:
     The pins have no field of the walk before they are ready for a trace (is_ready).
     """
 
-    __slots__ = ("is_ready", "steps", "session_hooks", "_walk", "_tree_state", "fields", "glanced", "annotations",
-                 "owners", "sizes", "modules", "training", "hooks", "bound", "dicts", "names", "globals", "types",
+    __slots__ = ("is_ready", "steps", "session_hooks", "_walk", "_tree_state", "function_dicts", "fields", "glanced",
+                 "annotations", "owners", "sizes", "modules", "training", "hooks", "bound", "dicts", "names", "globals", "types",
                  "functions", "codes", "unwatched", "bindings", "cells", "objects", "computes_names", "known",
                  "spaces", "module_spaces", "attribute_dicts", "asked_attributes", "held_tensors", "unbound", "asked_tensors",
                  "readers", "getters", "held_slots", "slots", "state_readers",
@@ -4552,8 +4554,8 @@ class ReplayPins:
         self._take_steps(told, most)
 
     def end_walk(self) -> None:
-        """Release what only the walk needs, for pins that a plan holds."""
-        del self._walk, self._tree_state
+        """Release what only the walk needs, for pins that a plan holds or whose walk nothing goes on with."""
+        self._walk = self._tree_state = None
 
     def walked_state(self) -> tuple[tuple[Any, ...], ...] | None:
         """All that the walk read so far, as a state for the replay module (pinned_state), or None when it read something
@@ -4656,29 +4658,33 @@ class ReplayPins:
         door = walk.door
         self.objects: tuple[ObjectPin, ...] = tuple(door.objects.values())
         self.glanced: frozenset[int] = frozenset(walk.glanced)
-        attributed = [function for function in self.functions if not _is_vessel_file(function.__code__.co_filename)]
+        attributed = [door.function_dicts[id(function)] for function in self.functions
+                      if not _is_vessel_file(function.__code__.co_filename)]
         # What each replay compares beside the objects and the cells: the __dict__ of each function that can hold a value for
         # the forward, and each field of C of an object that the walk followed.
-        self.fields: tuple[tuple[Any, Any, Any], ...] = (
-            *map(door.function_dicts.__getitem__, dict.fromkeys(map(id, attributed)) | walk.read_functions),
-            *map(door.references.__getitem__, walk.compared))
+        self.function_dicts: tuple[tuple[int, types.FunctionType, dict[str, Any]], ...] = tuple(attributed)
+        if walk.read_functions:
+            known = {id(function) for _, function, _ in attributed}
+            self.function_dicts += tuple(door.function_dicts[key] for key in walk.read_functions if key not in known)
+        self.fields: tuple[tuple[Any, Any, Any], ...] = tuple(map(door.references.__getitem__, walk.compared))
         # The annotations of each function that the walk looked at (_Door.annotations_of).
         self.annotations: dict[int, Any] = {key: held for (key, field), (_, _, held) in door.references.items()
                                             if field == _ANNOTATIONS_FIELD}
         self._hold_attributes([(f"the tensor {name}", door.dict_of(tensor)) for name, tensor in tensors.values()
-                               if door.dict_of(tensor) is not None]
-                              + [(f"the function {function.__qualname__}", door.function_dicts[id(function)][2])
-                                 for function in attributed] + list(walk.loggers.values()), walk.reads_namespaces)
+                               if door.dict_of(tensor) is not None] + list(walk.loggers.values()),
+                              [namespace for _, _, namespace in attributed], walk.reads_namespaces)
 
-    def _hold_attributes(self, holders: list[tuple[str, dict[str, Any]]], is_whole: bool) -> None:
-        """Keep the __dict__ of each tensor, of each function and of each logger, with its place.
+    def _hold_attributes(self, holders: list[tuple[str, dict[str, Any]]], of_functions: list[dict[str, Any]],
+                         is_whole: bool) -> None:
+        """Keep the __dict__ of each tensor and of each logger, with its place, and the ones of the functions, whose place
+        only owner_name looks for.
 
         Most of them hold no attribute, but a forward can ask for one that the
         program sets later, such as getattr(self.weight, "scale", 1.0).  The
         module watches each such dict for the names that the program reads, which
         costs a replay nothing, or for each name when is_whole is true.
         """
-        self.attribute_dicts: tuple[dict[str, Any], ...] = tuple(namespace for _, namespace in holders)
+        self.attribute_dicts: tuple[dict[str, Any], ...] = (*(namespace for _, namespace in holders), *of_functions)
         # The names that code of a library asked of a tensor too (hold_library_names).
         self.asked_attributes: frozenset[str] = frozenset()
         self.names.update((id(namespace), f"{place}.__dict__") for place, namespace in holders if id(namespace) not in self.names)
@@ -4689,20 +4695,20 @@ class ReplayPins:
         """The state for the replay module, in the order of its PinnedPart: the watched dicts, globals, types and
         functions, then 0, a closure cell and its content in turn, with the fields of C and of functions, the names
         (_hold_names) and the slots (HeldSlots) after them, each object, its class and its __dict__ in turn
-        (ObjectPin.references), the pairs of a probe and its value, and the pairs of a list and its items, or of an
+        (_references_of), the pairs of a probe and its value, and the pairs of a list and its items, or of an
         OrderedDict and its keys.
 
         The kernels of the ops are no part of the state, because the plan compares them (KernelPlaces of
         crucible_fallback.cpp).  Linear in the cells, the slots and the objects.
         """
         chain = itertools.chain.from_iterable
-        cells = (*(item for _, cell, content in self.cells for item in (0, cell, content)), *chain(self.fields))
-        objects = tuple(chain(pin.references() for pin in self.objects))
+        references = (*(item for _, cell, content in self.cells for item in (0, cell, content)), *chain(self.function_dicts),
+                      *chain(self.fields), *self.names_of, *self.slots)
         # A model with many weights has many such dicts, and each of them has the same names.
         asked = self._names_of_attributes()
         attributes = tuple((owner, asked) for owner in self.attribute_dicts)
         return (self.dicts + self.memos, self.globals + attributes, self.types, self.functions,
-                cells + self.names_of + self.slots, objects, self.probes, self.lists)
+                references, tuple(_references_of(self.objects)), self.probes, self.lists)
 
     def holds_any(self, arguments: Iterable[Any]) -> bool:
         """True when an argument of a call is an object of the pins, such as a buffer of the module, or has the bytes of a
@@ -4908,8 +4914,11 @@ class ReplayPins:
         return {id(tensor): tensor for tensor in _with_bytes_of(self.unbound, self.bound)} if self.unbound else {}
 
     def owner_name(self, owner: dict) -> str:
-        """The name of a watched dict, such as "layers.2.__dict__", or "a pinned dict" for another dict."""
-        return self.names.get(id(owner), "a pinned dict")
+        """The name of a watched dict, such as "layers.2.__dict__", or "a pinned dict" for another dict.  Linear in the
+        functions."""
+        of_functions = (f"the function {function.__qualname__}.__dict__" for _, function, namespace in self.function_dicts
+                        if namespace is owner)
+        return self.names.get(id(owner)) or next(of_functions, "a pinned dict")
 
     @staticmethod
     def has_foreign_hooks(model: nn.Module, session_hooks: frozenset[int]) -> bool:
@@ -4930,7 +4939,9 @@ class ReplayPins:
         """The first global, class attribute, object or closure variable that has another value than at the pin, or
         None.  Linear in them."""
         classes = _ClassTable()
-        found = itertools.chain((binding.written() for binding in self.bindings), (pin.written(classes) for pin in self.objects))
+        # While the class of an object gives no __dict__, only a change of the class counts.
+        found = itertools.chain((binding.written() for binding in self.bindings), (
+            pin.written(classes) for pin in self.objects if pin.namespace is not None or type(pin.holder) is not pin.cls))
         for written in found:
             if written is not None:
                 return written
@@ -4941,11 +4952,12 @@ class ReplayPins:
                 is_same = False
             if not is_same:
                 return Written(f"the closure variable {name}", name)
+        for _, function, namespace in self.function_dicts:
+            if function.__dict__ is not namespace:
+                return Written(f"the __dict__ of {function.__qualname__}", "__dict__")
         for field, holder, content in self.fields:
-            is_dict = field == _DICT_FIELD
-            if (vars(holder) if is_dict else field.__get__(holder)) is not content:
-                name = "__dict__" if is_dict else field.__name__
-                return Written(f"the {name} of {holder.__qualname__ if is_dict else f'a {type(holder).__name__}'}", name)
+            if field.__get__(holder) is not content:
+                return Written(f"the {field.__name__} of a {type(holder).__name__}", field.__name__)
         return None
 
     def _held_ids(self) -> set[int]:

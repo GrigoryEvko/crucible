@@ -1183,20 +1183,19 @@ class KeptWalk:
     through the plan.
 
     Attributes:
+        keeps_walks: False once the session keeps no walk of the model any more
         is_split: True when the last call left a part of its walk or its trace for the next call
         spare_calls: The calls that can walk a part of the state with no trace
         library_code: The code of a library that the first forward of a large model ran (Told)
     """
 
-    __slots__ = ("is_split", "spare_calls", "library_code", "_is_open", "_lost", "_pins", "_watch")
+    __slots__ = ("keeps_walks", "is_split", "spare_calls", "library_code", "_lost", "_pins", "_watch")
 
     def __init__(self) -> None:
         """Start with no walk."""
-        self.is_split = False
-        self.spare_calls = 0
+        self.keeps_walks, self.is_split = True, False
+        self.spare_calls, self._lost = 0, 0
         self.library_code: dict[types.CodeType, dict[str, Any]] = {}
-        # False once the session keeps no walk of the model any more.
-        self._is_open, self._lost = True, 0
         self._pins: ReplayPins | None = None
         self._watch: Any = None
 
@@ -1208,13 +1207,13 @@ class KeptWalk:
     def note_first_forward(self, trace: ForwardTrace, has_readers: bool, misses_names: bool) -> None:
         """Take what the first forward of a large model told: whether code of a library read a state that no walk follows yet,
         and whether the forward computes a name for getattr or reads a whole namespace."""
-        if self._is_open:
+        if self.keeps_walks:
             self.library_code, self.spare_calls = library_code_of(trace), int(has_readers) + int(misses_names)
 
     def put(self, pins: ReplayPins, state_log: StateLog, module: Any, handle: int, is_split: bool = False) -> None:
         """Keep the walk of pins, when nothing wrote what it read since the start of the log of this try.  The watch starts
         before the end of the log, so no write is without one of the two."""
-        if not self._is_open:
+        if not self.keeps_walks:
             return
         self.spare_calls -= is_split
         state = pins.walked_state()
@@ -1240,7 +1239,7 @@ class KeptWalk:
     def end(self) -> None:
         """Keep no walk any more, as after the first plan of the model."""
         self.clear()
-        self._is_open, self.spare_calls, self.library_code = False, 0, {}
+        self.keeps_walks, self.spare_calls, self.library_code = False, 0, {}
 
     def _note_loss(self) -> None:
         """Count a walk that a write ended or that nothing can watch."""
@@ -4792,6 +4791,9 @@ class CrucibleNative:
             if pins is None:
                 pins = ReplayPins(model, session_hooks, told, constants, state_log.listen, kept_walk.most)
             state_readers.update(pins.state_readers)
+            if not kept_walk.keeps_walks:
+                # The collection after this step then sees none of the objects of the walk (run_uncollected).
+                pins.end_walk()
             return pins
 
         def keep_walk(pins: ReplayPins, state_log: StateLog, result: Any) -> Any:
