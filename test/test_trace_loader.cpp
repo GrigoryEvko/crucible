@@ -694,12 +694,11 @@ static TraceImage make_zero_op_header() {
 // on the standard error of the child.  The old load registered aten::add and
 // gave the trace.
 static void test_schema_name_table_collision_is_refused(::fixy::AbsolutePath const& trace_path) {
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     constexpr SchemaHash kFirstHash{0xAAAA111122223333ULL};
     constexpr SchemaHash kHeldHash{0xBBBB444455556666ULL};
     constexpr SchemaHash kLaterHash{0xCCCC777788889999ULL};
-    global_schema_table()
-        .mint_mutable_view(kVigilForeground)
+    global_schema_table.mint_mutable_view(kVigilForeground)
         .match(
             [&kHeldHash](SchemaTable::MutableView view) noexcept {
                 const bool was_registered =
@@ -715,10 +714,10 @@ static void test_schema_name_table_collision_is_refused(::fixy::AbsolutePath con
                 [&trace_path] noexcept {
                     const bool is_refused =
                         is_refused_as(load_named_trace(trace_path, kNoReservedNames), TraceLoadError::NameCollision);
-                    const bool skips_earlier = missing(global_schema_table().lookup(kFirstHash));
-                    const bool keeps_held = is_named(global_schema_table().lookup(kHeldHash), "aten::held");
-                    const bool skips_later = missing(global_schema_table().lookup(kLaterHash));
-                    const bool keeps_count = global_schema_table().count() == 1;
+                    const bool skips_earlier = missing(global_schema_table.lookup(kFirstHash));
+                    const bool keeps_held = is_named(global_schema_table.lookup(kHeldHash), "aten::held");
+                    const bool skips_later = missing(global_schema_table.lookup(kLaterHash));
+                    const bool keeps_count = global_schema_table.count() == 1;
                     if (!is_refused || !skips_earlier || !keeps_held || !skips_later || !keeps_count) {
                         ::fixy::fatal("the colliding name did not refuse the whole trace");
                     }
@@ -732,9 +731,9 @@ static void test_schema_name_table_collision_is_refused(::fixy::AbsolutePath con
                                              "the trace, so the load refuses the trace and registers none of its 3 "
                                              "names"})
                    .is_some());
-    CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table().lookup(kHeldHash), "aten::held"));
+    CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table.lookup(kHeldHash), "aten::held"));
 
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     ::fixy::check::pass(kTest, "  test_schema_name_table_collision_is_refused: PASSED\n");
 }
 
@@ -742,8 +741,7 @@ static void test_schema_name_table_collision_is_refused(::fixy::AbsolutePath con
 // on the hashes from 1.  A hash of the run time comes from outside, so each
 // name goes through sanitize_schema_name.
 static void register_outside_fillers(::fixy::ElementCount count) {
-    global_schema_table()
-        .mint_mutable_view(kVigilForeground)
+    global_schema_table.mint_mutable_view(kVigilForeground)
         .match(
             [count](SchemaTable::MutableView view) noexcept {
                 for (uint64_t filler = 1; filler <= count.raw(); ++filler) {
@@ -767,13 +765,13 @@ static void register_outside_fillers(::fixy::ElementCount count) {
 // load runs in a child, so the test reads the report on the standard error of
 // the child.  The old load put aten::add in the last place and gave the trace.
 static void test_schema_name_table_full_is_refused(::fixy::AbsolutePath const& trace_path) {
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     constexpr SchemaHash kFirstHash{0xAAAA111122223333ULL};
     constexpr SchemaHash kRefusedHash{0xBBBB444455556666ULL};
     constexpr SchemaHash kLaterHash{0xCCCC777788889999ULL};
     constexpr uint32_t kOutsideNames = SCHEMA_TABLE_CAP - SchemaTable::kInternalRoomNames;
     register_outside_fillers(::fixy::ElementCount{kOutsideNames - 2});
-    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table().count() == kOutsideNames - 2);
+    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table.count() == kOutsideNames - 2);
 
     const ::fixy::process::ChildReport report =
         ::fixy::process::wait(::fixy::process::spawn_child(
@@ -782,10 +780,10 @@ static void test_schema_name_table_full_is_refused(::fixy::AbsolutePath const& t
                                       const bool is_refused =
                                           is_refused_as(load_named_trace(trace_path, kNoReservedNames),
                                                         TraceLoadError::NameTableFull);
-                                      const bool skips_first = missing(global_schema_table().lookup(kFirstHash));
-                                      const bool skips_next = missing(global_schema_table().lookup(kRefusedHash));
-                                      const bool skips_later = missing(global_schema_table().lookup(kLaterHash));
-                                      const bool keeps_count = global_schema_table().count() == kOutsideNames - 2;
+                                      const bool skips_first = missing(global_schema_table.lookup(kFirstHash));
+                                      const bool skips_next = missing(global_schema_table.lookup(kRefusedHash));
+                                      const bool skips_later = missing(global_schema_table.lookup(kLaterHash));
+                                      const bool keeps_count = global_schema_table.count() == kOutsideNames - 2;
                                       if (!is_refused || !skips_first || !skips_next || !skips_later || !keeps_count) {
                                           ::fixy::fatal("the full schema table took a name of a refused trace");
                                       }
@@ -802,13 +800,13 @@ static void test_schema_name_table_full_is_refused(::fixy::AbsolutePath const& t
 
     // A table with three places for names from outside takes the three new
     // names of the trace.  The room of internal names stays out of the count.
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     register_outside_fillers(::fixy::ElementCount{kOutsideNames - 3});
     CRUCIBLE_TEST_ASSERT(kTest, load_named_trace(trace_path, kNoReservedNames).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table().count() == kOutsideNames);
-    CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table().lookup(kLaterHash), "aten::matmul"));
+    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table.count() == kOutsideNames);
+    CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table.lookup(kLaterHash), "aten::matmul"));
 
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     ::fixy::check::pass(kTest, "  test_schema_name_table_full_is_refused: PASSED\n");
 }
 
@@ -834,19 +832,19 @@ static constexpr ::fixy::Option<SchemaNameParts> find_mul_name_on_mul_hash(Schem
 // took no reserve, registered aten::mul, and the later internal name then
 // ended the process.
 static void test_schema_name_reserved_for_other_name_is_refused(::fixy::AbsolutePath const& trace_path) {
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     constexpr SchemaNameReserve kOtherName{SchemaNameSearchOf<&find_other_name_on_mul_hash>{}};
     constexpr SchemaNameReserve kSameName{SchemaNameSearchOf<&find_mul_name_on_mul_hash>{}};
     CRUCIBLE_TEST_ASSERT(kTest, is_refused_as(load_named_trace(trace_path, kOtherName), TraceLoadError::NameReserved));
-    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table().count() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table.count() == 0);
     CRUCIBLE_TEST_ASSERT(kTest, load_named_trace(trace_path, kSameName).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table().lookup(kMulHash), "aten::mul"));
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table.lookup(kMulHash), "aten::mul"));
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     ::fixy::check::pass(kTest, "  test_schema_name_reserved_for_other_name_is_refused: PASSED\n");
 }
 
 static void test_schema_name_table_round_trip() {
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
 
     auto buf = make_zero_op_header();
     append_le<uint32_t>(buf, 3);  // num_names
@@ -866,26 +864,26 @@ static void test_schema_name_table_round_trip() {
 
     // A load with no producer context reads the names and registers none.
     CRUCIBLE_TEST_ASSERT(kTest, load_test_trace(path).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table().count() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table.count() == 0);
 
     const LoadedTrace t = load_named_trace(path, kNoReservedNames).expect("a trace with names loads");
 
     CRUCIBLE_TEST_ASSERT(kTest, t.ops.size() == 0);
     CRUCIBLE_TEST_ASSERT(kTest, t.num_metas == 0);
 
-    CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table().lookup(SchemaHash{0xAAAA111122223333ULL}), "aten::add"));
-    CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table().lookup(SchemaHash{0xBBBB444455556666ULL}), "aten::mul"));
+    CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table.lookup(SchemaHash{0xAAAA111122223333ULL}), "aten::add"));
+    CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table.lookup(SchemaHash{0xBBBB444455556666ULL}), "aten::mul"));
     CRUCIBLE_TEST_ASSERT(kTest,
-                         is_named(global_schema_table().lookup(SchemaHash{0xCCCC777788889999ULL}), "aten::matmul"));
+                         is_named(global_schema_table.lookup(SchemaHash{0xCCCC777788889999ULL}), "aten::matmul"));
 
-    CRUCIBLE_TEST_ASSERT(kTest, missing(global_schema_table().lookup(SchemaHash{0xDEADBEEFULL})));
+    CRUCIBLE_TEST_ASSERT(kTest, missing(global_schema_table.lookup(SchemaHash{0xDEADBEEFULL})));
 
     test_schema_name_table_collision_is_refused(path);
     test_schema_name_table_full_is_refused(path);
     test_schema_name_reserved_for_other_name_is_refused(path);
     remove_image(kFileName);
 
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     ::fixy::check::pass(kTest, "  test_schema_name_table_round_trip: PASSED\n");
 }
 
@@ -894,7 +892,7 @@ static void test_schema_name_table_corrupt_zero_len() {
     // minimum, the hash would be bound to the empty string, and every later
     // lookup of that hash would return it.  The file is corrupt, so the load
     // refuses it whole.
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
 
     auto buf = make_zero_op_header();
     append_le<uint32_t>(buf, 1);  // num_names
@@ -909,10 +907,10 @@ static void test_schema_name_table_corrupt_zero_len() {
 
     // The check refused the image before the registration, so the hash
     // never reached the table.
-    CRUCIBLE_TEST_ASSERT(kTest, missing(global_schema_table().lookup(SchemaHash{0xDEADBEEFCAFEBABEULL})));
-    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table().count() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, missing(global_schema_table.lookup(SchemaHash{0xDEADBEEFCAFEBABEULL})));
+    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table.count() == 0);
 
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     ::fixy::check::pass(kTest, "  test_schema_name_table_corrupt_zero_len: PASSED\n");
 }
 
@@ -933,13 +931,13 @@ static void test_schema_name_table_corrupt_oversize_len() {
 // that registers the names refuses it for the same reason and registers no
 // name.
 static bool is_refused_whole(TraceImage const& image, TraceLoadError error) {
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     constexpr ::fixy::CText kFileName{"crtrace-refused-name.bin"};
     const ::fixy::AbsolutePath path = write_image(image.view(), kFileName);
     const bool is_load_refused = is_refused_as(load_named_trace(path, kNoReservedNames), error);
     remove_image(kFileName);
     return CheckedTraceImage::check(image.view(), kTest.cap().alloc).err() == ::fixy::some(error) && is_load_refused
-        && global_schema_table().count() == 0;
+        && global_schema_table.count() == 0;
 }
 
 // A name that sanitize_schema_name refuses, the one validator of the C entry
@@ -976,7 +974,7 @@ static void test_names_that_the_validator_refuses_are_refused() {
         append_text(repeated, "aten::x");
     }
     CRUCIBLE_TEST_ASSERT(kTest, is_refused_whole(repeated, TraceLoadError::NameRepeated));
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     ::fixy::check::pass(kTest, "  test_names_the_validator_refuses: PASSED\n");
 }
 
@@ -1145,23 +1143,23 @@ static void test_cut_files_at_the_section_boundaries_are_refused() {
                                                         sections.tails,  sections.count, sections.first_name};
     constexpr ::fixy::CText kFileName{"crtrace-cut.bin"};
     for (const std::size_t length : boundaries) {
-        global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+        global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
         const ::fixy::AbsolutePath path =
             write_image(image.view().window(0, length).expect("a cut is a prefix of the image"), kFileName);
         const ::fixy::Result<LoadedTrace, TraceLoadError> loaded = load_named_trace(path, kNoReservedNames);
         remove_image(kFileName);
         CRUCIBLE_TEST_ASSERT(kTest, loaded.is_err());
         CRUCIBLE_TEST_ASSERT(kTest, loaded.err() == cut_error(image, length));
-        CRUCIBLE_TEST_ASSERT(kTest, global_schema_table().count() == 0);
+        CRUCIBLE_TEST_ASSERT(kTest, global_schema_table.count() == 0);
     }
     // The whole file loads, with each of its names.
     const ::fixy::AbsolutePath path = write_image(image.view(), kFileName);
     const LoadedTrace trace = load_named_trace(path, kNoReservedNames).expect("the written file loads");
     remove_image(kFileName);
     CRUCIBLE_TEST_ASSERT(kTest, trace.ops.size() == 2 && trace.num_metas == 4);
-    CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table().lookup(SchemaHash{0xAAAA111122223333ULL}), "aten::add"));
-    CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table().lookup(SchemaHash{0xBBBB444455556666ULL}), "aten::mul"));
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table.lookup(SchemaHash{0xAAAA111122223333ULL}), "aten::add"));
+    CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table.lookup(SchemaHash{0xBBBB444455556666ULL}), "aten::mul"));
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     ::fixy::check::pass(kTest, "  test_cut_files_are_refused:     PASSED\n");
 }
 
@@ -1188,7 +1186,7 @@ static void test_trailing_byte_and_count_past_the_bound_are_refused() {
 // refused a table of more than 1024 names, though the late table holds
 // LATE_SCHEMA_TABLE_CAP names.
 static void test_the_writer_maxima_pass_the_check() {
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     auto longest = make_zero_op_header();
     append_le<uint32_t>(longest, 1);
     append_le<uint64_t>(longest, 0x10E6ULL);
@@ -1210,7 +1208,7 @@ static void test_the_writer_maxima_pass_the_check() {
     const bool is_registered = load_named_trace(longest_path, kNoReservedNames).is_ok();
     remove_image(kLongestFile);
     CRUCIBLE_TEST_ASSERT(kTest, is_registered);
-    CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table().lookup(SchemaHash{0x10E6ULL}), longest_name.view()));
+    CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table.lookup(SchemaHash{0x10E6ULL}), longest_name.view()));
 
     // The part of the global pool for names from outside holds one name of
     // the longest length and not two.  So a trace with a second such name
@@ -1230,9 +1228,9 @@ static void test_the_writer_maxima_pass_the_check() {
         is_refused_as(load_named_trace(second_path, kNoReservedNames), TraceLoadError::NameTableFull);
     remove_image(kSecondFile);
     CRUCIBLE_TEST_ASSERT(kTest, is_second_full);
-    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table().count() == 1);
-    CRUCIBLE_TEST_ASSERT(kTest, missing(global_schema_table().lookup(SchemaHash{0x10E7ULL})));
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table.count() == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, missing(global_schema_table.lookup(SchemaHash{0x10E7ULL})));
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
 
     const ::fixy::HeapArray<std::byte> widest =
         make_widest_name_table([](uint32_t index) noexcept { return uint64_t{index} + 1; });
@@ -1241,7 +1239,7 @@ static void test_the_writer_maxima_pass_the_check() {
         checked.match([](CheckedTraceImage const& image) noexcept { return image.num_names() == TRACE_NAMES_MAX; },
                       [](TraceLoadError) noexcept { return false; });
     CRUCIBLE_TEST_ASSERT(kTest, holds_each_name);
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     ::fixy::check::pass(kTest, "  test_the_writer_maxima:         PASSED\n");
 }
 
@@ -1573,8 +1571,8 @@ static void test_tails_load_with_their_ops() {
 // with no name in the table.  A trace with no name loads, and a load that
 // skips the names loads each trace.
 static void test_names_on_a_sealed_table_refuse_the_load() {
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
-    global_schema_table().seal(kTest);
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.seal(kTest);
 
     auto buf = make_zero_op_header();
     append_le<uint32_t>(buf, 1);  // num_names
@@ -1591,9 +1589,9 @@ static void test_names_on_a_sealed_table_refuse_the_load() {
 
     CRUCIBLE_TEST_ASSERT(kTest, is_refused);
     CRUCIBLE_TEST_ASSERT(kTest, is_skipped);
-    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table().is_sealed());
-    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table().count() == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, missing(global_schema_table().lookup(SchemaHash{0x5EA1ED0000000001ULL})));
+    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table.is_sealed());
+    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table.count() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, missing(global_schema_table.lookup(SchemaHash{0x5EA1ED0000000001ULL})));
 
     auto nameless = make_zero_op_header();
     append_le<uint32_t>(nameless, 0);
@@ -1603,7 +1601,7 @@ static void test_names_on_a_sealed_table_refuse_the_load() {
     remove_image(kNamelessFile);
     CRUCIBLE_TEST_ASSERT(kTest, is_nameless_loaded);
 
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     ::fixy::check::pass(kTest, "  test_names_on_sealed_table:     PASSED\n");
 }
 

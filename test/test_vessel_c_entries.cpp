@@ -672,7 +672,7 @@ void test_export_writes_only_names_that_the_loader_takes(CrucibleHandle handle) 
     // writes each of them, and the loader reads the file.  The old late table
     // gave the full refusal to the 513th name, and the old loader refused a
     // name table of more than 1024 names.
-    crucible::late_schema_table().clear(
+    crucible::late_schema_table.clear(
         crucible::TableReopen<crucible::LateSchemaTable>{::foundation::effects::testing::test()});
     constexpr uint32_t kLateNames = 2 * crucible::SCHEMA_TABLE_CAP + 76;
     constexpr uint64_t kFirstLateHash = 0x1A7E000000000000ULL;
@@ -689,7 +689,7 @@ void test_export_writes_only_names_that_the_loader_takes(CrucibleHandle handle) 
            "the export writes a table of valid names");
     EXPECT(loads_export_file(), "the loader reads a table of more than 1024 names");
     remove_export_file();
-    crucible::late_schema_table().clear(
+    crucible::late_schema_table.clear(
         crucible::TableReopen<crucible::LateSchemaTable>{::foundation::effects::testing::test()});
 }
 

@@ -681,7 +681,7 @@ void test_each_class_resets_the_policy_of_a_child() {
 // range, or no region.
 [[nodiscard]] ::fixy::Option<crucible::warden::HotRegion> region_at(::fixy::pages::PageRange range) noexcept {
     ::fixy::Option<crucible::warden::HotRegion> found{};
-    crucible::warden::HotRegionRegistry::instance().for_each_region(
+    crucible::warden::HotRegionRegistry::instance.for_each_region(
         [&range, &found](crucible::warden::HotRegion const& region) noexcept {
             if (region.range.has_same_start(range)) found = ::fixy::some(region);
         });
@@ -702,7 +702,7 @@ void test_each_class_resets_the_policy_of_a_child() {
 void test_registry_basic() {
     using namespace crucible::warden;
 
-    auto& reg = HotRegionRegistry::instance();
+    auto& reg = HotRegionRegistry::instance;
     const size_t baseline = reg.size();
 
     alignas(64)::fixy::FixedArray<std::byte, 4096> buf{};
@@ -747,10 +747,10 @@ void test_registry_applies_on_mint_hardening(crucible::warden::TopologyRef topol
 
     alignas(64)::fixy::FixedArray<std::byte, 4096> buf{};
     ::fixy::pages::PageRange const range = ::fixy::pages::storage_of(buf.view());
-    const size_t baseline = HotRegionRegistry::instance().size();
+    const size_t baseline = HotRegionRegistry::instance.size();
 
     HotRegionKey const key = register_hot_region(range, RegionShape::resized).expect("the registry has room");
-    CHECK(HotRegionRegistry::instance().size() == baseline + 1, "buf registered");
+    CHECK(HotRegionRegistry::instance.size() == baseline + 1, "buf registered");
 
     // This policy enables the region lock while staying on SCHED_OTHER,
     // so the walk runs without needing CAP_SYS_NICE.
@@ -762,7 +762,7 @@ void test_registry_applies_on_mint_hardening(crucible::warden::TopologyRef topol
     }
 
     unregister_hot_region(key);
-    CHECK(HotRegionRegistry::instance().size() == baseline, "registry clean after unregister");
+    CHECK(HotRegionRegistry::instance.size() == baseline, "registry clean after unregister");
 }
 
 // The tag of the two threads of the race of the registry.  The split of
@@ -809,7 +809,7 @@ void test_snapshot_pairs_each_start_with_its_own_length() {
     };
     auto const read_snapshots = [&]() noexcept {
         while (!is_written.load_acquire()) {
-            HotRegionRegistry::instance().for_each_region([&](HotRegion const& region) noexcept {
+            HotRegionRegistry::instance.for_each_region([&](HotRegion const& region) noexcept {
                 bool const is_torn_short = region.range.has_same_start(short_region) && region.range.size() != 64;
                 bool const is_torn_long = region.range.has_same_start(long_region) && region.range.size() != 4096;
                 if (is_torn_short || is_torn_long) static_cast<void>(torn_reads.fetch_add_acq_rel(1));

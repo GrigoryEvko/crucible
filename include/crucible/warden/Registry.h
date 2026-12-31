@@ -121,10 +121,8 @@ public:
     static constexpr size_t capacity = kHotRegionCapacity;
 
     // One registry for the process.  The two vessel libraries both reach it.
-    CRUCIBLE_PROCESS_WIDE [[nodiscard]] static HotRegionRegistry& instance() noexcept {
-        static HotRegionRegistry r;
-        return r;
-    }
+    // The constructor is private, so no other object of the class exists.
+    CRUCIBLE_PROCESS_WIDE static HotRegionRegistry instance;
 
     // Records the region in the first free slot from the slot of the calling
     // thread on (foundation/ThreadSlot.h), and gives its key.  So threads that
@@ -199,14 +197,13 @@ public:
     // The count of the registrations that a full table refused.
     [[nodiscard]] std::uint64_t refused_registrations() const noexcept { return refused_.load_acquire(); }
 
-    HotRegionRegistry(const HotRegionRegistry&) = delete("singleton — use instance()");
-    HotRegionRegistry& operator=(const HotRegionRegistry&) = delete("singleton — use instance()");
-    HotRegionRegistry(HotRegionRegistry&&) = delete("singleton — use instance()");
-    HotRegionRegistry& operator=(HotRegionRegistry&&) = delete("singleton — use instance()");
+    HotRegionRegistry(const HotRegionRegistry&) = delete("singleton: use HotRegionRegistry::instance");
+    HotRegionRegistry& operator=(const HotRegionRegistry&) = delete("singleton: use HotRegionRegistry::instance");
+    HotRegionRegistry(HotRegionRegistry&&) = delete("singleton: use HotRegionRegistry::instance");
+    HotRegionRegistry& operator=(HotRegionRegistry&&) = delete("singleton: use HotRegionRegistry::instance");
 
 private:
-    HotRegionRegistry() = default;
-    ~HotRegionRegistry() = default;
+    constexpr HotRegionRegistry() = default;
 
     // One slot of the table, on a cache line of its own, so two registrations
     // at the same time write two lines.  pad fills the rest of the line, so a
@@ -224,20 +221,22 @@ private:
     alignas(64)::fixy::Atomic<std::uint64_t> refused_{0};
 };
 
+inline constinit HotRegionRegistry HotRegionRegistry::instance{};
+
 // Records the region of an owner, and gives the key that withdraws it, or the
 // refusal (HotRegionRegistry::register_region).
 [[nodiscard]] inline ::fixy::Result<HotRegionKey, RegionRefusal>
 register_hot_region(::fixy::pages::PageRange range, RegionShape shape = RegionShape::resized) noexcept {
-    return HotRegionRegistry::instance().register_region(range, shape);
+    return HotRegionRegistry::instance.register_region(range, shape);
 }
 
 // Withdraws the region of the key (HotRegionRegistry::unregister_region).
-inline void unregister_hot_region(HotRegionKey key) noexcept { HotRegionRegistry::instance().unregister_region(key); }
+inline void unregister_hot_region(HotRegionKey key) noexcept { HotRegionRegistry::instance.unregister_region(key); }
 
 // Withdraws the first region with the start and the length of range, for an
 // owner that keeps no key (HotRegionRegistry::unregister_region_at).
 inline void unregister_hot_region_at(::fixy::pages::PageRange range) noexcept {
-    HotRegionRegistry::instance().unregister_region_at(range);
+    HotRegionRegistry::instance.unregister_region_at(range);
 }
 
 // The registry is a pinned singleton, so nothing can hand out a fresh
@@ -267,17 +266,17 @@ class HotRegionRegistryHandle final : public ::foundation::Pinned<HotRegionRegis
 public:
     [[nodiscard]] ::fixy::Result<HotRegionKey, RegionRefusal>
     register_region(::fixy::pages::PageRange range, RegionShape shape = RegionShape::resized) const noexcept {
-        return HotRegionRegistry::instance().register_region(range, shape);
+        return HotRegionRegistry::instance.register_region(range, shape);
     }
 
-    void unregister_region(HotRegionKey key) const noexcept { HotRegionRegistry::instance().unregister_region(key); }
+    void unregister_region(HotRegionKey key) const noexcept { HotRegionRegistry::instance.unregister_region(key); }
 
     template <class Body>
     void for_each_region(Body&& body) const noexcept {
-        HotRegionRegistry::instance().for_each_region(static_cast<Body&&>(body));
+        HotRegionRegistry::instance.for_each_region(static_cast<Body&&>(body));
     }
 
-    [[nodiscard]] size_t size() const noexcept { return HotRegionRegistry::instance().size(); }
+    [[nodiscard]] size_t size() const noexcept { return HotRegionRegistry::instance.size(); }
 };
 
 template <::foundation::effects::IsCtx Ctx>

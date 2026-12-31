@@ -320,7 +320,7 @@ The work goes from the shortest life to the longest. Each step lands alone.
    - Each member in the library gets its word, in one change of about 440 lines.
    - The end of a tensor pool gives its empty storage to the next pool.
 5. **Lease.** Each region arena holds a share of its kernel arena (`foundation/core/ArenaShare.h`), and no tag states the order of two arenas. The last release ends the arena.
-6. **Process.** Each check accepts the borrow that `ref_of_static` gives (`foundation/core/Ref.h`). The objects behind a function move to namespace scope. `LifetimeLattice` gets its name of durability.
+6. **Process.** Each check accepts the borrow that `ref_of_static` gives (`foundation/core/Ref.h`). The tables and the region registry of the process stand at namespace scope. `LifetimeLattice` gets its name of durability in a change of its own, because the row hash folds the name in.
 
 Three parts go beside these steps:
 

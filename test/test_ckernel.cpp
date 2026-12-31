@@ -245,17 +245,21 @@ int main() {
     }
 
     // The global table outlives this function, so it is returned to a
-    // known state for whatever runs next in the same process.
-    static_assert(std::is_same_v<decltype(global_ckernel_table()), CKernelTableSingleton>);
+    // known state for whatever runs next in the same process.  Two threads can
+    // write it, so its Ref crosses to each thread.
+    using TableLoan = decltype(::fixy::ref_of_static<^^global_ckernel_table>());
+    static_assert(std::is_same_v<TableLoan, ::fixy::Ref<CKernelTable, ::fixy::StaticStorageBrand>>);
+    static_assert(::foundation::transfer::SendableBeside<TableLoan>
+                  && ::foundation::transfer::SendableOwned<TableLoan>);
 
     // A registration after the seal is refused and changes nothing.
-    global_ckernel_table().value()->seal(kTest);
+    global_ckernel_table.seal(kTest);
     const bool was_registered_after_seal =
         register_schema_hash(kVigilForeground, external_hash(HASH_UNKNOWN), CKernelId::SDPA);
     CRUCIBLE_TEST_ASSERT(test, !was_registered_after_seal);
     CRUCIBLE_TEST_ASSERT(test, classify_kernel(HASH_UNKNOWN) == CKernelId::OPAQUE);
 
-    global_ckernel_table().value()->clear(reopen_of_test());
+    global_ckernel_table.clear(reopen_of_test());
 
     // A table holds 256 entries, and each padding byte of an entry costs one
     // store at each initialization of an automatic table (padding_bytes.h).

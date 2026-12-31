@@ -1225,8 +1225,8 @@ trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc 
     // A hash registered before the seal and again after it appears in
     // both, so the late table's copy is skipped -- the reader keys by
     // hash and a second record for one hash is a malformed trace.
-    const auto& table = crucible::global_schema_table();
-    const auto& late = crucible::late_schema_table();
+    const auto& table = crucible::global_schema_table;
+    const auto& late = crucible::late_schema_table;
     const auto is_in_global = [&table](crucible::SchemaHash hash) noexcept { return table.lookup(hash).is_some(); };
 
     // Each name of the tables passed the validator of the loader, or the

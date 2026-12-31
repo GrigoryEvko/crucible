@@ -6,6 +6,11 @@
 // first thread to touch either of two singletons that need each other
 // enters the initializer again and reads a peer that is half constructed.
 //
+// An object that lives as long as the process stands at namespace scope with a
+// constant initializer, and ref_of_static of foundation/core/Ref.h lends it.  It
+// has no lazy initializer, so it needs no row here.  Each singleton of the runtime
+// has that form, so the registry is empty.
+//
 // Register the tag of each singleton here when you add one, together with
 // each edge that its initializer makes.  An edge init_edge<From, To> reads
 // "the initializer of From touches the singleton To".
@@ -30,12 +35,6 @@
 namespace crucible::singleton_init_graph {
 
 namespace fg = ::fixy::atom::global;
-
-struct CKernelTableTag final {};  // global_ckernel_table()
-struct HotRegionRegistryTag final {};  // HotRegionRegistry::instance()
-
-using CKernelTableSingleton = fg::singleton<CKernelTableTag>;
-using HotRegionRegistrySingleton = fg::singleton<HotRegionRegistryTag>;
 
 // The initializer of From touches the singleton To.
 template <class From, class To>
@@ -125,9 +124,8 @@ struct init_graph final {
     using edges_type = Edges;
 };
 
-using registry = ::fixy::Pack<CKernelTableSingleton, HotRegionRegistrySingleton>;
-
-// Empty, because no registered initializer reaches another singleton.
+// The runtime has no function-local static singleton, and so no edge.
+using registry = ::fixy::Pack<>;
 using init_edges = ::fixy::Pack<>;
 
 using runtime_init_graph = init_graph<registry, init_edges>;

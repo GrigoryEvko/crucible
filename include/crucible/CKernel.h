@@ -256,14 +256,11 @@ inline bool view_ok(CKernelTable const& table, std::type_identity<ckernel_state:
     return table.is_sealed();
 }
 
-using CKernelTableSingleton = ::fixy::Tagged<CKernelTable*, ::fixy::tags::source::Singleton>;
-
 // One table for the process.  A registration in one shared library and a
-// classification in another reach the same table.
-CRUCIBLE_PROCESS_WIDE [[nodiscard]] inline CKernelTableSingleton global_ckernel_table() {
-    static CKernelTable table;
-    return ::fixy::mint_tagged<::fixy::tags::source::Singleton>(&table);
-}
+// classification in another reach the same table.  A function that keeps the
+// table past its call takes the Ref of ref_of_static<^^global_ckernel_table>(),
+// whose brand no other table of a frame has.
+CRUCIBLE_PROCESS_WIDE inline constinit CKernelTable global_ckernel_table{};
 
 // The refusal of a schema hash from outside the process.
 enum class SchemaHashRefusal : uint8_t {
@@ -290,7 +287,7 @@ struct SchemaHashCheck {
     return ::fixy::validate<SchemaHashCheck>(std::move(schema_hash))
         .match(
             [&fg, id](::fixy::Tagged<SchemaHash, ::fixy::tags::source::Sanitized> checked) {
-                CKernelTable& table = *global_ckernel_table().value();
+                CKernelTable& table = global_ckernel_table;
                 return table.mint_mutable_view(fg).match(
                     [&fg, &table, checked, id](CKernelTable::MutableView view) {
                         return table.try_enter_write_section(fg).match(
@@ -388,7 +385,7 @@ inline void publish_static_ckernel_table() noexcept {
 [[nodiscard]] inline CKernelId classify_kernel(SchemaHash schema_hash) noexcept {
     const CKernelId from_static = classify_static(schema_hash);
     if (from_static != CKernelId::OPAQUE) return from_static;
-    return global_ckernel_table().value()->classify(schema_hash);
+    return global_ckernel_table.classify(schema_hash);
 }
 
 [[nodiscard]] constexpr ::fixy::TextView ckernel_name(CKernelId id) {

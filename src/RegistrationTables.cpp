@@ -30,16 +30,16 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::Atomic<std::uint32_t> table_hooks
 
 void TableForkHooks::hold_tables_() noexcept {
     TableForkKey const key{};
-    global_schema_table().hold_for_fork(key);
-    late_schema_table().hold_for_fork(key);
-    global_ckernel_table().value()->hold_for_fork(key);
+    global_schema_table.hold_for_fork(key);
+    late_schema_table.hold_for_fork(key);
+    global_ckernel_table.hold_for_fork(key);
 }
 
 void TableForkHooks::give_tables_() noexcept {
     TableForkKey const key{};
-    global_ckernel_table().value()->give_after_fork(key);
-    late_schema_table().give_after_fork(key);
-    global_schema_table().give_after_fork(key);
+    global_ckernel_table.give_after_fork(key);
+    late_schema_table.give_after_fork(key);
+    global_schema_table.give_after_fork(key);
 }
 
 // Each library that holds this file runs the step, and the exchange gives the registration to

@@ -46,7 +46,7 @@ inline constexpr std::uint32_t kRaceTurns = 20000;
 inline constexpr std::size_t kShortBytes = 64;
 inline constexpr std::size_t kLongBytes = 4096;
 
-[[nodiscard]] warden::HotRegionRegistry& registry() noexcept { return warden::HotRegionRegistry::instance(); }
+[[nodiscard]] warden::HotRegionRegistry& registry() noexcept { return warden::HotRegionRegistry::instance; }
 
 // Spins until the count reaches the target.
 void wait_for_count(::fixy::Atomic<std::size_t> const& count, std::size_t target) noexcept {

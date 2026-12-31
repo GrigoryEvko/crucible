@@ -364,14 +364,14 @@ static void test_binary_search_across_many() {
 }
 
 static void test_global_table_convenience() {
-    clear_table(global_schema_table());  // this table outlives the test
-    const auto gv = global_schema_table().mint_mutable_view(kVigilForeground).expect("a cleared table is open");
+    clear_table(global_schema_table);  // this table outlives the test
+    const auto gv = global_schema_table.mint_mutable_view(kVigilForeground).expect("a cleared table is open");
     const bool was_registered = register_schema_name(kTest, gv, S(H(0xAA), "aten::relu")).is_ok();
     CRUCIBLE_TEST_ASSERT(kTest, was_registered);
     CRUCIBLE_TEST_ASSERT(kTest, eq(schema_name(H(0xAA)), "aten::relu"));
     CRUCIBLE_TEST_ASSERT(kTest, eq(schema_short_name(H(0xAA)), "relu"));
     CRUCIBLE_TEST_ASSERT(kTest, missing(schema_name(H(0xBB))));
-    clear_table(global_schema_table());
+    clear_table(global_schema_table);
     ::fixy::check::pass(kTest, "  test_global_helpers:            PASSED\n");
 }
 
@@ -718,7 +718,7 @@ static void test_register_names_writes_each_name_or_none() {
 // that a lookup gave before those moves keeps its characters.  The old late
 // table refused the 513th name with full.
 static void test_late_table_holds_many_names() {
-    LateSchemaTable& late = late_schema_table();
+    LateSchemaTable& late = late_schema_table;
     clear_table(late);
     const auto view = late.mint_mutable_view(kVigilForeground).expect("nothing seals the late table");
     constexpr uint64_t kSpread = 0x9E3779B97F4A7C15ULL;
@@ -751,7 +751,7 @@ static void test_late_table_holds_many_names() {
 // table keeps each name that it holds, and an internal name still finds a
 // place.
 static void test_late_table_refuses_names_past_its_bytes() {
-    LateSchemaTable& late = late_schema_table();
+    LateSchemaTable& late = late_schema_table;
     clear_table(late);
     const auto view = late.mint_mutable_view(kVigilForeground).expect("nothing seals the late table");
     ::fixy::FixedText<SCHEMA_NAME_MAX> longest{};
@@ -858,8 +858,8 @@ static void register_past_the_global_pool() noexcept {
 }
 
 static void register_past_the_late_pool() noexcept {
-    clear_table(late_schema_table());
-    register_past_the_pool_of(late_schema_table());
+    clear_table(late_schema_table);
+    register_past_the_pool_of(late_schema_table);
 }
 
 // An internal name fills the pool of each table to its last byte, and then a
@@ -902,11 +902,11 @@ static void test_global_table_takes_the_longest_outside_name() {
 // The sealed global table holds aten::global on a hash, and then an internal
 // name of the same hash registers late with another name.
 static void register_other_internal_name_of_a_global_hash() noexcept {
-    clear_table(global_schema_table());
-    clear_table(late_schema_table());
-    const auto gv = global_schema_table().mint_mutable_view(kVigilForeground).expect("a cleared table is open");
-    reg(global_schema_table(), gv, S(H(0x5A), "aten::global"));
-    global_schema_table().seal(kTest);
+    clear_table(global_schema_table);
+    clear_table(late_schema_table);
+    const auto gv = global_schema_table.mint_mutable_view(kVigilForeground).expect("a cleared table is open");
+    reg(global_schema_table, gv, S(H(0x5A), "aten::global"));
+    global_schema_table.seal(kTest);
     static_cast<void>(register_schema_name(kVigilForeground, S(H(0x5A), "aten::internal_other")));
 }
 
@@ -917,18 +917,18 @@ static void register_other_internal_name_of_a_global_hash() noexcept {
 // different name, so the lookup gave aten::global for an op that recorded
 // aten::other, and the export skipped aten::other.
 static void test_late_name_of_a_held_global_hash_is_a_collision() {
-    clear_table(global_schema_table());
-    clear_table(late_schema_table());
-    const auto gv = global_schema_table().mint_mutable_view(kVigilForeground).expect("a cleared table is open");
-    reg(global_schema_table(), gv, S(H(0x5A), "aten::global"));
-    global_schema_table().seal(kTest);
+    clear_table(global_schema_table);
+    clear_table(late_schema_table);
+    const auto gv = global_schema_table.mint_mutable_view(kVigilForeground).expect("a cleared table is open");
+    reg(global_schema_table, gv, S(H(0x5A), "aten::global"));
+    global_schema_table.seal(kTest);
     CRUCIBLE_TEST_ASSERT(
         kTest, is_collision(register_schema_name(kVigilForeground, sanitize_outside_name(H(0x5A), "aten::other"))));
     CRUCIBLE_TEST_ASSERT(
         kTest, register_schema_name(kVigilForeground, sanitize_outside_name(H(0x5A), "aten::global")).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, register_schema_name(kVigilForeground, S(H(0x5A), "aten::global")).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, late_schema_table().count() == 0 && eq(schema_name(H(0x5A)), "aten::global"));
-    clear_table(global_schema_table());
+    CRUCIBLE_TEST_ASSERT(kTest, late_schema_table.count() == 0 && eq(schema_name(H(0x5A)), "aten::global"));
+    clear_table(global_schema_table);
     ::fixy::check::expect_dies(
         kTest, register_other_internal_name_of_a_global_hash,
         ::fixy::TextView{"crucible: the schema hash 90 names two schemas, aten::global and aten::internal_other"});

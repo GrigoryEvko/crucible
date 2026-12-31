@@ -27,18 +27,17 @@ namespace {
 namespace sig = ::crucible::singleton_init_graph;
 namespace fg = ::fixy::atom::global;
 
-// The real registry: two distinct singleton atoms on the global-state
-// axis, with no edge between them.
-static_assert(::fixy::pack_size_v<sig::registry> == 2);
+// The real registry is empty, because each singleton of the runtime is an object at
+// namespace scope with a constant initializer.
+static_assert(::fixy::pack_size_v<sig::registry> == 0);
 static_assert(::fixy::pack_size_v<sig::init_edges> == 0);
 static_assert(sig::AcyclicInitGraph<sig::registry, sig::init_edges>);
 static_assert(std::is_same_v<sig::runtime_init_graph::registry_type, sig::registry>);
-static_assert(sig::CKernelTableSingleton::axis == ::fixy::Axis::GlobalState);
-static_assert(!std::is_same_v<sig::CKernelTableSingleton, sig::HotRegionRegistrySingleton>);
 
 using singleton_graph_tags::first_tag;
 using First = fg::singleton<first_tag>;
 using Second = fg::singleton<singleton_graph_tags::second_tag>;
+static_assert(First::axis == ::fixy::Axis::GlobalState && !std::is_same_v<First, Second>);
 using Third = fg::singleton<singleton_graph_tags::third_tag>;
 using Outside = fg::singleton<singleton_graph_tags::outside_tag>;
 using Three = ::fixy::Pack<First, Second, Third>;

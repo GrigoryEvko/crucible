@@ -307,7 +307,7 @@ inline void check_validate(InputCursor& cursor) noexcept {
 
 // The count of the names of the two schema tables.
 [[nodiscard]] inline std::size_t names_held() noexcept {
-    return std::size_t{global_schema_table().count()} + std::size_t{late_schema_table().count()};
+    return std::size_t{global_schema_table.count()} + std::size_t{late_schema_table.count()};
 }
 
 inline void check_name(InputCursor& cursor, NameForm form) noexcept {
@@ -590,10 +590,10 @@ inline void run_vessel_entries(::fixy::View<std::byte const> bytes) noexcept {
     // comes before the state of each input.
     static_cast<void>(vessel_entries::harness_vigil());
     static_cast<void>(vessel_entries::handle_state());
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
-    late_schema_table().clear(TableReopen<LateSchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    late_schema_table.clear(TableReopen<LateSchemaTable>{::foundation::effects::testing::test()});
     if (cursor.take<std::uint8_t>() % 2U == std::to_underlying(vessel_entries::TableState::GlobalSealed))
-        global_schema_table().seal(kHarnessCtx);
+        global_schema_table.seal(kHarnessCtx);
 
     for (std::size_t step = 0; step < vessel_entries::kMaxCommands && !cursor.is_empty(); ++step) {
         switch (::fixy::enum_at<Command>(std::size_t{cursor.take<std::uint8_t>()} % vessel_entries::kCommandCount)

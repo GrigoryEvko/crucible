@@ -1469,7 +1469,7 @@ load_trace_(Ctx const& io, ::foundation::os::RootSetRef const& roots, ::fixy::Ab
     };
     const SchemaRegistration registration = schema_table_view.match(
         [&io, &walk_names](SchemaTable::MutableView const& view) {
-            SchemaTable& table = global_schema_table();
+            SchemaTable& table = global_schema_table;
             return table.try_enter_write_section(io).match(
                 [&table, &io, &view, &walk_names](WriteSection<SchemaTable> section) {
                     return table.register_names(section, view, walk_names);
@@ -1505,7 +1505,7 @@ template <CtxFitsTraceLoad Ctx>
 [[nodiscard]] inline ::fixy::Result<LoadedTrace, TraceLoadError>
 load_trace(Ctx const& io, VigilFgCtx const& fg, ::foundation::os::RootSetRef const& roots,
            ::fixy::AbsolutePath const& path, SchemaNameReserve const& reserve) {
-    return load_trace_(io, roots, path, global_schema_table().mint_mutable_view(fg), TraceNameUse::register_names,
+    return load_trace_(io, roots, path, global_schema_table.mint_mutable_view(fg), TraceNameUse::register_names,
                        reserve);
 }
 

@@ -596,7 +596,7 @@ void test_schema_name_typed() {
     constexpr uint64_t hash_b = 0xB1B2B3B4B5B6B7B8ULL;
 
     constexpr crucible::VigilFgCtx fg = ::foundation::effects::testing::foreground<crucible::Vigil>();
-    crucible::global_schema_table().mint_mutable_view(fg).match(
+    crucible::global_schema_table.mint_mutable_view(fg).match(
         [&](crucible::SchemaTable::MutableView view) {
             const bool was_a_registered =
                 crucible::register_schema_name(
@@ -745,7 +745,7 @@ void test_schema_name_full_code() {
                 == CRUCIBLE_SCHEMA_NAME_FULL,
             "each new hash at a full table gives the code of a full table");
     }
-    crucible::late_schema_table().clear(
+    crucible::late_schema_table.clear(
         crucible::TableReopen<crucible::LateSchemaTable>{::foundation::effects::testing::test()});
 }
 

@@ -41,6 +41,13 @@ static_assert(::fixy::no_scoped_view_field_check<SchemaTable>());
 static_assert(::foundation::transfer::Synchronized<SchemaTable>);
 static_assert(::foundation::transfer::Synchronized<LateSchemaTable>);
 
+// The two tables of the process live as long as the process, and two threads can
+// write each one.  So their loans cross to each thread.
+using GlobalLoan = decltype(::fixy::ref_of_static<^^global_schema_table>());
+using LateLoan = decltype(::fixy::ref_of_static<^^late_schema_table>());
+static_assert(::foundation::transfer::SendableBeside<GlobalLoan> && ::foundation::transfer::SendableOwned<GlobalLoan>);
+static_assert(::foundation::transfer::SendableBeside<LateLoan> && ::foundation::transfer::SendableOwned<LateLoan>);
+
 // The section is the one token of a write section: no default constructor,
 // no copy and no assignment.  It moves, and the move leaves the source with
 // no binding.

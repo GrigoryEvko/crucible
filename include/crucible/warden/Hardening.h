@@ -361,7 +361,7 @@ public:
         // The walk of the registry takes no lock, so its body issues the
         // system calls.
         if (p.mlock_hot_regions || p.thp_hint_pools || p.prefault_hot_regions || p.thp_collapse_now) {
-            HotRegionRegistry::instance().for_each_region([&ctx, &g, &p](HotRegion const& r) noexcept {
+            HotRegionRegistry::instance.for_each_region([&ctx, &g, &p](HotRegion const& r) noexcept {
                 bool const is_stable = r.shape == RegionShape::stable;
                 if (p.thp_hint_pools && is_stable) {
                     (void)hint_hugepage(ctx, r.range, p.skipped_knob_reports);

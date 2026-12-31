@@ -96,7 +96,7 @@ void require_clean_child(Body const& body) {
                                           crucible::CKernelId::EWISE_ADD);
 }
 
-[[nodiscard]] crucible::CKernelTable& kernel_table() noexcept { return *crucible::global_ckernel_table().value(); }
+[[nodiscard]] crucible::CKernelTable& kernel_table() noexcept { return crucible::global_ckernel_table; }
 
 // Holds the write section of the table until the fork is over.  A fork that waits for the section is over only after the
 // end of the section, so the writer leaves after kMostNaps short sleeps.  A fork that does not wait finds the writer in
@@ -132,20 +132,20 @@ void a_first_write_beside_a_fork_is_whole() {
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
     auto writer = ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
                       wait_for(is_first_write_let);
-                      stand_in_the_section(crucible::late_schema_table());
+                      stand_in_the_section(crucible::late_schema_table);
                       wait_for(is_fork_over);
                   }).expect("the host starts the writer");
     is_first_write_due.store_release(1);
     require_clean_child([] noexcept {
-        CRUCIBLE_TEST_ASSERT(kTest, crucible::late_schema_table().try_enter_write_section(kTest).is_some());
+        CRUCIBLE_TEST_ASSERT(kTest, crucible::late_schema_table.try_enter_write_section(kTest).is_some());
     });
     std::move(writer).join();
-    CRUCIBLE_TEST_ASSERT(kTest, crucible::late_schema_table().try_enter_write_section(kTest).is_some());
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::late_schema_table.try_enter_write_section(kTest).is_some());
     ::fixy::check::pass(kTest, "  a_first_write_beside_a_fork_is_whole: PASSED\n");
 }
 
-// Give is the door of one table of the process, so the body of the thread borrows nothing.
-template <auto Give>
+// Table is one table of the process, so the body of the thread captures nothing.
+template <auto& Table>
 void fork_beside_a_writer_of() {
     is_in_the_section.store_release(0);
     is_fork_over.store_release(0);
@@ -153,24 +153,24 @@ void fork_beside_a_writer_of() {
     // The writer lives until the fork is over.  ThreadSanitizer reports a thread that ended before the fork, and that no
     // join took, as a leak of the child.
     auto writer = ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
-                      stand_in_the_section(Give());
+                      stand_in_the_section(Table);
                       wait_for(is_fork_over);
                   }).expect("the host starts the writer");
     wait_for(is_in_the_section);
     require_clean_child([] noexcept {
-        CRUCIBLE_TEST_ASSERT(kTest, !Give().is_sealed());
-        CRUCIBLE_TEST_ASSERT(kTest, Give().try_enter_write_section(kTest).is_some());
-        Give().seal(kTest);
-        CRUCIBLE_TEST_ASSERT(kTest, Give().is_sealed());
+        CRUCIBLE_TEST_ASSERT(kTest, !Table.is_sealed());
+        CRUCIBLE_TEST_ASSERT(kTest, Table.try_enter_write_section(kTest).is_some());
+        Table.seal(kTest);
+        CRUCIBLE_TEST_ASSERT(kTest, Table.is_sealed());
     });
     std::move(writer).join();
-    CRUCIBLE_TEST_ASSERT(kTest, !Give().is_sealed() && Give().try_enter_write_section(kTest).is_some());
+    CRUCIBLE_TEST_ASSERT(kTest, !Table.is_sealed() && Table.try_enter_write_section(kTest).is_some());
 }
 
 void a_fork_waits_for_each_writer() {
-    fork_beside_a_writer_of<&crucible::global_schema_table>();
-    fork_beside_a_writer_of<&crucible::late_schema_table>();
-    fork_beside_a_writer_of<&kernel_table>();
+    fork_beside_a_writer_of<crucible::global_schema_table>();
+    fork_beside_a_writer_of<crucible::late_schema_table>();
+    fork_beside_a_writer_of<crucible::global_ckernel_table>();
     ::fixy::check::pass(kTest, "  a_fork_waits_for_each_writer: PASSED\n");
 }
 
@@ -247,7 +247,7 @@ void use_a_table_in_a_held_fork() {
                       is_waiter_over.store_release(1);
                   }).expect("the host starts the waiter");
     require_clean_child([] noexcept {
-        CRUCIBLE_TEST_ASSERT(kTest, crucible::late_schema_table().try_enter_write_section(kTest).is_some());
+        CRUCIBLE_TEST_ASSERT(kTest, crucible::late_schema_table.try_enter_write_section(kTest).is_some());
     });
     is_hold_due.store_release(0);
     std::move(waiter).join();
@@ -256,15 +256,15 @@ void use_a_table_in_a_held_fork() {
 }
 
 [[nodiscard]] bool writes_the_late_table() noexcept {
-    return crucible::late_schema_table().try_enter_write_section(kTest).is_some();
+    return crucible::late_schema_table.try_enter_write_section(kTest).is_some();
 }
 
 // The write of the writer of a producer claim, which goes into the kernel table.
 [[nodiscard]] bool registers_a_kernel() noexcept { return registers(0); }
 
 [[nodiscard]] bool seals_the_late_table() noexcept {
-    crucible::late_schema_table().seal(kTest);
-    return crucible::late_schema_table().is_sealed();
+    crucible::late_schema_table.seal(kTest);
+    return crucible::late_schema_table.is_sealed();
 }
 
 // The seal comes last, because the late table takes no write after it.

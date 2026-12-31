@@ -44,7 +44,7 @@ concept clears_with = requires(CKernelTable& table, Proof&& proof) { table.clear
 static_assert(clears_with<TableReopen<CKernelTable>>);
 static_assert(!clears_with<::foundation::effects::Test const&>);
 
-static_assert(sizeof(CKernelTableSingleton) == sizeof(CKernelTable*));
+static_assert(sizeof(::fixy::ref_of_static<^^global_ckernel_table>()) == sizeof(CKernelTable*));
 
 // Each byte below ckernel_id_count names a kernel, and the count names none,
 // so enum_from widens exactly the bytes of the ids.

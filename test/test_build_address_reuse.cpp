@@ -906,8 +906,8 @@ void test_each_storage_of_a_work_with_few_outputs_has_one_slot() {
 int main() {
     // The kernel classification of a build reads the global tables, which
     // start() seals.  These tests build without start(), so they seal here.
-    crucible::global_schema_table().seal(kTest);
-    crucible::global_ckernel_table().value()->seal(kTest);
+    crucible::global_schema_table.seal(kTest);
+    crucible::global_ckernel_table.seal(kTest);
     test_moved_from_region_has_no_run();
     test_reused_address_keeps_the_hash();
     test_reused_address_gets_a_new_slot();

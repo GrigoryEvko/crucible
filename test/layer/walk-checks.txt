@@ -13,7 +13,7 @@
 #   test/layer/CMakeLists.txt divides the check files into units by weight.  --write keeps
 #   each weight, and --measure BUILD_DIR measures each weight again.
 crucible/BackgroundThread.cpp | 35.2 | ::foundation::transfer::door_probe_contexts, unknown
-crucible/CKernel.cpp | 6.7 | ::fixy::tags::admitted_retags, ::foundation::transfer::door_probe_contexts, unknown
+crucible/CKernel.cpp | 6.7 | ::foundation::transfer::door_probe_contexts, unknown
 crucible/CallSiteTable.cpp | 1.4 | ::foundation::transfer::door_probe_contexts, unknown
 crucible/Cipher.cpp | 8.4 | ::fixy::tags::admitted_retags
 crucible/DimHash.cpp | 2.0 | ::fixy::tags::admitted_retags

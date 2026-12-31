@@ -389,8 +389,8 @@ private:
 template <class Check>
 void with_foreground(crucible::test::RigLog& metalog, Foreground& foreground, crucible::PipelineLimits const& limits,
                      Check check) {
-    crucible::global_schema_table().seal(kTest);
-    crucible::global_ckernel_table().value()->seal(kTest);
+    crucible::global_schema_table.seal(kTest);
+    crucible::global_ckernel_table.seal(kTest);
     crucible::test::RigRing ring{};
     BackgroundThread::RegionReadyCall const ready =
         BackgroundThread::RegionReadyCall::bind<&Foreground::on_ready>(foreground);

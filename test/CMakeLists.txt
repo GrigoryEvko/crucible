@@ -2515,15 +2515,14 @@ crucible_neg_compile_test(neg_merkle_dag_variant_id_overflow
   "__builtin_trap.*is not a constant expression"
   "Monotonic<unsigned int(, foundation::core::Ascending)?>::bump\\(\\)")
 
-# The global CKernelTable carries source::Singleton provenance.  A raw
-# pointer and a pointer with a different tag must not satisfy a consumer
-# of the singleton.
+# A consumer that keeps the global CKernelTable takes the Ref with the brand of
+# static storage.  A raw pointer and the Ref of a local table do not convert to it.
 crucible_neg_compile_test(neg_ckernel_singleton_raw_pointer
-  "could not convert .& table. from .crucible::CKernelTable\\*. to .crucible::CKernelTableSingleton."
-  ".aka .fixy::Tagged<crucible::CKernelTable\\*, fixy::tags::source::Singleton>..")
-crucible_neg_compile_test(neg_ckernel_singleton_cross_tag
-  "could not convert .external. from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::External>."
-  "to .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::Singleton>.")
+  "could not convert .& crucible::global_ckernel_table. from .crucible::CKernelTable\\*. to .ProcessTable."
+  ".aka .foundation::core::Ref<crucible::CKernelTable, foundation::core::StaticStorageBrand>..")
+crucible_neg_compile_test(neg_ckernel_singleton_local_table
+  "could not convert .local. from .Ref<\\[\\.\\.\\.\\],foundation::core::<lambda\\(\\)>>."
+  "to .Ref<\\[\\.\\.\\.\\],foundation::core::StaticStorageBrand>.")
 # The readers keep the address of the published table, so
 # publish_static_ckernel_table takes the reflection of a table that lives as long as
 # the process.  A temporary table has no reflection, and a local table ends.

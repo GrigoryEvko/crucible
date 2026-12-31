@@ -1,15 +1,17 @@
 // Negative-compile test. This file must fail to compile.
 //
-// The global CKernelTable accessor returns
-// CKernelTableSingleton, not a raw CKernelTable*.  A raw pointer cannot
-// enter a singleton-only consumer without explicit provenance tagging.
+// A consumer that keeps the kernel table of the process takes the Ref that
+// ref_of_static<^^global_ckernel_table>() gives.  A raw pointer does not tell
+// how long its table lives, so it does not convert to that Ref.
 
 #include <crucible/CKernel.h>
+#include <fixy/Core.h>
 
-static void needs_singleton(crucible::CKernelTableSingleton) {}
+using ProcessTable = ::fixy::Ref<crucible::CKernelTable, ::fixy::StaticStorageBrand>;
+
+static void keep_table(ProcessTable) {}
 
 int main() {
-    crucible::CKernelTable table{};
-    needs_singleton(&table);
+    keep_table(&crucible::global_ckernel_table);
     return 0;
 }

@@ -41,10 +41,10 @@ ObjectKey own_object_key(unsigned index) noexcept {
     return key_at(
         ::fixy::FixedArray<::fixy::AddressKey, 8>{
             mint_address_key(&crucible::detail::static_ckernel_table_),
-            mint_address_key(crucible::global_ckernel_table().value()),
-            mint_address_key(&crucible::global_schema_table()),
-            mint_address_key(&crucible::late_schema_table()),
-            mint_address_key(&crucible::warden::HotRegionRegistry::instance()),
+            mint_address_key(&crucible::global_ckernel_table),
+            mint_address_key(&crucible::global_schema_table),
+            mint_address_key(&crucible::late_schema_table),
+            mint_address_key(&crucible::warden::HotRegionRegistry::instance),
             mint_address_key(&::foundation::alloc::alloc_root_),
             mint_address_key(&::foundation::alloc::sentinel_heap_),
             mint_address_key(&::foundation::alloc::sentinel_front_),

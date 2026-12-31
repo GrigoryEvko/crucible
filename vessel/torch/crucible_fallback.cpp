@@ -4682,8 +4682,8 @@ struct ThreadModes {
 // The count of the entries of the two schema tables.  Each table holds at
 // most 65536 names (crucible/SchemaTable.h), so the count fits a uint32_t.
 [[nodiscard]] static uint32_t schema_entry_count() noexcept {
-    return ::fixy::narrow<uint32_t>(crucible::global_schema_table().entries().size()
-                                    + crucible::late_schema_table().entries().size())
+    return ::fixy::narrow<uint32_t>(crucible::global_schema_table.entries().size()
+                                    + crucible::late_schema_table.entries().size())
         .expect("the two schema tables hold at most 2^17 names");
 }
 
@@ -4691,10 +4691,10 @@ struct ThreadModes {
 // then of each entry of the late table.  Linear in the entries.
 template <class Body>
 static void for_each_schema_entry(Body&& body) noexcept {
-    crucible::SchemaTable const& global = crucible::global_schema_table();
+    crucible::SchemaTable const& global = crucible::global_schema_table;
     for (const crucible::SchemaEntry& entry : global.entries())
         body(entry.hash, global.name_of(entry));
-    crucible::LateSchemaTable const& late = crucible::late_schema_table();
+    crucible::LateSchemaTable const& late = crucible::late_schema_table;
     for (const crucible::SchemaEntry& entry : late.entries())
         body(entry.hash, late.name_of(entry));
 }

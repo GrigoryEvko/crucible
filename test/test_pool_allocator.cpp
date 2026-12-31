@@ -1013,14 +1013,14 @@ static void test_hot_region_of_a_block() {
     auto const alloc = ::foundation::effects::testing::test().alloc;
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
     const crucible::DagRef<MemoryPlan const> plan = make_two_state_plan(arena);
-    std::size_t const regions = crucible::warden::HotRegionRegistry::instance().size();
+    std::size_t const regions = crucible::warden::HotRegionRegistry::instance.size();
     PoolAllocator pool;
     pool.init(alloc, *plan).expect("the host gives the table of the slots");
-    CRUCIBLE_TEST_ASSERT(kTest, crucible::warden::HotRegionRegistry::instance().size() == regions);
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::warden::HotRegionRegistry::instance.size() == regions);
     static_cast<void>(pool.back(alloc, *plan).expect("the host gives the block of the pool"));
-    CRUCIBLE_TEST_ASSERT(kTest, crucible::warden::HotRegionRegistry::instance().size() == regions + 1);
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::warden::HotRegionRegistry::instance.size() == regions + 1);
     pool.destroy();
-    CRUCIBLE_TEST_ASSERT(kTest, crucible::warden::HotRegionRegistry::instance().size() == regions);
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::warden::HotRegionRegistry::instance.size() == regions);
     ::fixy::check::pass(kTest, "  test_hot_region_of_a_block: PASSED\n");
 }
 

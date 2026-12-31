@@ -30,7 +30,7 @@ inline constexpr uint32_t SCHEMA_TABLE_CAP = 512;
 // operator when the operator first runs, and a library can define operators
 // at run time, so the late table holds many more names than the global one.
 // Its entries sit in its static object, which is constant-initialized
-// (constinit of late_schema_table()), so the bytes of the object stay zero
+// (constinit of late_schema_table), so the bytes of the object stay zero
 // and no constructor writes them.  So a page of entries costs memory only
 // when a name first writes it.
 inline constexpr uint32_t LATE_SCHEMA_TABLE_CAP = 65536;
@@ -1048,10 +1048,7 @@ using LateSchemaTable = SchemaTableOf<LATE_SCHEMA_TABLE_CAP, LATE_SCHEMA_TABLE_P
 // One table for the process.  A name registered in one shared library is
 // read in another, and the seal that one library puts on the table holds in
 // every library.
-CRUCIBLE_PROCESS_WIDE [[nodiscard]] inline SchemaTable& global_schema_table() {
-    static constinit SchemaTable table;
-    return table;
-}
+CRUCIBLE_PROCESS_WIDE inline constinit SchemaTable global_schema_table{};
 
 // The names that arrive after the global table is sealed.  An adapter learns
 // the name of an operator when the operator first runs, and the background
@@ -1059,12 +1056,9 @@ CRUCIBLE_PROCESS_WIDE [[nodiscard]] inline SchemaTable& global_schema_table() {
 // seals this table, and it takes writes only from the thread that holds the
 // producer claim of a Vigil.  So only that thread reads its entries while
 // the Vigil records.  One table for the process, as for the global table.
-// The table is constant-initialized, so its first call writes no entry, and
-// a process that registers no late name holds no page of its entries.
-CRUCIBLE_PROCESS_WIDE [[nodiscard]] inline LateSchemaTable& late_schema_table() {
-    static constinit LateSchemaTable table;
-    return table;
-}
+// The table is constant-initialized, so no code writes its entries at the
+// start, and a process that registers no late name holds no page of them.
+CRUCIBLE_PROCESS_WIDE inline constinit LateSchemaTable late_schema_table{};
 
 // The registration of one name in table, in a write section that the call
 // takes and ends (SchemaTableOf::register_name).  It gives the refusal sealed
@@ -1089,7 +1083,7 @@ template <typename Ctx, SchemaNameSource NameType>
     requires CtxMayEnterWriteSection<Ctx>
 [[nodiscard]] inline SchemaRegistration register_schema_name(Ctx const& writer, SchemaTable::MutableView const& view,
                                                              NameType const& name) {
-    return register_schema_name_in(global_schema_table(), writer, view, name);
+    return register_schema_name_in(global_schema_table, writer, view, name);
 }
 
 // True when a registration gave the refusal of a collision.
@@ -1120,7 +1114,7 @@ template <typename Ctx, SchemaNameSource NameType>
 template <SchemaNameSource NameType>
 [[nodiscard]] inline SchemaRegistration register_schema_name(VigilFgCtx const& fg, NameType const& name) {
     // A sealed table mints no view, which is the refusal of a sealed table.
-    SchemaTable& global_table = global_schema_table();
+    SchemaTable& global_table = global_schema_table;
     SchemaRegistration in_global = global_table.mint_mutable_view(fg).match(
         [&fg, &global_table, &name](SchemaTable::MutableView global_view) {
             return register_schema_name_in(global_table, fg, global_view, name);
@@ -1156,7 +1150,7 @@ template <SchemaNameSource NameType>
     if (global_hold == GlobalHold::other_name) return SchemaRegistration{::fixy::err(SchemaRefusal::collision)};
     // Nothing seals the late table, so its view exists and no seal refuses
     // its write.
-    LateSchemaTable& late_table = late_schema_table();
+    LateSchemaTable& late_table = late_schema_table;
     const LateSchemaTable::MutableView late_view =
         late_table.mint_mutable_view(fg).expect("nothing seals the late schema table, so it mints a mutable view");
     SchemaRegistration in_late = register_schema_name_in(late_table, fg, late_view, name);
@@ -1168,15 +1162,15 @@ template <SchemaNameSource NameType>
 // While a Vigil records, call them only from the thread that holds its
 // producer claim, because the late table is never sealed.
 [[nodiscard]] inline ::fixy::Option<InternedSchemaName> schema_name(SchemaHash hash) {
-    ::fixy::Option<InternedSchemaName> global_name = global_schema_table().lookup(hash);
+    ::fixy::Option<InternedSchemaName> global_name = global_schema_table.lookup(hash);
     if (global_name.is_some()) return global_name;
-    return late_schema_table().lookup(hash);
+    return late_schema_table.lookup(hash);
 }
 
 [[nodiscard]] inline ::fixy::Option<InternedSchemaName> schema_short_name(SchemaHash hash) {
-    ::fixy::Option<InternedSchemaName> global_name = global_schema_table().short_name(hash);
+    ::fixy::Option<InternedSchemaName> global_name = global_schema_table.short_name(hash);
     if (global_name.is_some()) return global_name;
-    return late_schema_table().short_name(hash);
+    return late_schema_table.short_name(hash);
 }
 
 }  // namespace crucible

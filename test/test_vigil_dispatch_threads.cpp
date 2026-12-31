@@ -105,20 +105,18 @@ void test_cold_gates_reject_a_context_on_another_thread(::fixy::TestRunnerCtx co
         kNotTheHolder);
     expect_gate_refuses_the_intruder(
         test,
-        [](Vigil&, VigilFgCtx const& fg) noexcept { static_cast<void>(global_schema_table().mint_mutable_view(fg)); },
+        [](Vigil&, VigilFgCtx const& fg) noexcept { static_cast<void>(global_schema_table.mint_mutable_view(fg)); },
         kNotTheBrandThread);
     expect_gate_refuses_the_intruder(
         test,
-        [](Vigil&, VigilFgCtx const& fg) noexcept {
-            static_cast<void>(global_ckernel_table().value()->mint_mutable_view(fg));
-        },
+        [](Vigil&, VigilFgCtx const& fg) noexcept { static_cast<void>(global_ckernel_table.mint_mutable_view(fg)); },
         kNotTheBrandThread);
 
     // The claiming thread passes the same gates.
     Vigil vigil = mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
     const VigilFgCtx fg = vigil.mint_producer_context();
-    static_cast<void>(global_schema_table().mint_mutable_view(fg));
-    static_cast<void>(global_ckernel_table().value()->mint_mutable_view(fg));
+    static_cast<void>(global_schema_table.mint_mutable_view(fg));
+    static_cast<void>(global_ckernel_table.mint_mutable_view(fg));
 
     ::fixy::check::pass(test, "  test_cold_gates_reject_a_context_on_another_thread: PASSED\n");
 }

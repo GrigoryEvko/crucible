@@ -2002,8 +2002,8 @@ BackgroundThread::~BackgroundThread() = default;
     // The store comes before the thread starts, so a flush after this start
     // waits for the pipeline, and the thread stores stopped at its end.
     begin_pipeline_run_();
-    global_schema_table().seal(startup);
-    global_ckernel_table().value()->seal(startup);
+    global_schema_table.seal(startup);
+    global_ckernel_table.seal(startup);
     rank_ = target.rank;
     world_size_ = target.world_size;
     device_capability_ = target.device_capability;

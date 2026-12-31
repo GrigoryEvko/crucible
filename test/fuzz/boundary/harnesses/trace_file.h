@@ -116,7 +116,7 @@ inline void claim_names_registered(::fixy::View<std::byte const> image) noexcept
     CRUCIBLE_FUZZ_CLAIM("trace_file", checked.is_ok());
     checked.match(
         [](CheckedTraceImage const& trace_image) noexcept {
-            CRUCIBLE_FUZZ_CLAIM("trace_file", global_schema_table().count() == trace_image.num_names());
+            CRUCIBLE_FUZZ_CLAIM("trace_file", global_schema_table.count() == trace_image.num_names());
             ::fixy::View<std::byte const> rest = trace_image.names();
             for (std::uint32_t index = 0; index < trace_image.num_names(); ++index) {
                 const detail::TraceName name =
@@ -130,7 +130,7 @@ inline void claim_names_registered(::fixy::View<std::byte const> image) noexcept
                         // No loaded name takes a reserved hash with another name.
                         CRUCIBLE_FUZZ_CLAIM("trace_file",
                                             !kHarnessReserve.is_reserved_for_other_name(name.hash, parts));
-                        const ::fixy::Option<InternedSchemaName> held = global_schema_table().lookup(name.hash);
+                        const ::fixy::Option<InternedSchemaName> held = global_schema_table.lookup(name.hash);
                         const bool is_held_name = held.match(
                             [&parts](InternedSchemaName const& found) noexcept {
                                 return found.value().view() == parts.name();
@@ -167,20 +167,20 @@ inline void run_trace_file(::fixy::View<std::byte const> bytes) noexcept {
     // The load takes the reserve of the harness.  The scratch directory is
     // beneath the tmp root, so the load reads beneath a set of the host roots.
     constexpr VigilFgCtx kForeground = ::foundation::effects::testing::foreground<Vigil>();
-    global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
+    global_schema_table.clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     const ::foundation::os::RootSet roots = ::fixy::fs::mint_test_root_set(kHarnessCtx, ::fixy::fs::RootPlan{});
     auto loaded = load_trace(kHarnessCtx, kForeground, roots.ref(), path, kHarnessReserve);
     // A refused load registers no name.  A refusal of a reserved hash names
     // a name of the image on a reserved hash.
     if (loaded.is_err()) {
-        CRUCIBLE_FUZZ_CLAIM("trace_file", global_schema_table().count() == 0);
+        CRUCIBLE_FUZZ_CLAIM("trace_file", global_schema_table.count() == 0);
         const bool is_reserved_refusal = loaded.err() == ::fixy::some(TraceLoadError::NameReserved);
         CRUCIBLE_FUZZ_CLAIM("trace_file", !is_reserved_refusal || holds_name_on_reserved_hash(image));
         return;
     }
     const LoadedTrace trace = std::move(loaded).expect("the load holds a trace after the check of its error");
 
-    CRUCIBLE_FUZZ_CLAIM("trace_file", global_schema_table().count() <= SCHEMA_TABLE_CAP);
+    CRUCIBLE_FUZZ_CLAIM("trace_file", global_schema_table.count() <= SCHEMA_TABLE_CAP);
     claim_names_registered(image);
     CRUCIBLE_FUZZ_CLAIM("trace_file", trace.metas.size() == trace.num_metas);
     for (const TensorMeta& meta : trace.metas)

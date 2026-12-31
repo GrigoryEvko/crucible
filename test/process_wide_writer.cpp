@@ -35,8 +35,7 @@ void process_wide_write() noexcept {
         crucible::CKernelId::EWISE_ADD);
     CRUCIBLE_FATAL_INVARIANT(was_kernel_registered);
 
-    const auto view = crucible::global_schema_table()
-                          .mint_mutable_view(kVigilForeground)
+    const auto view = crucible::global_schema_table.mint_mutable_view(kVigilForeground)
                           .expect("no code seals the global schema table before the writer runs");
     const bool was_name_registered =
         crucible::register_schema_name(

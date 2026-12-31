@@ -19,15 +19,18 @@ static_assert(!std::is_default_constructible_v<HotRegionRegistryHandle>,
 
 // The registry is a static of the process with no end at exit.  A withdrawal
 // from a destructor that runs after the end of main then finds a live table.
+// ref_of_static refuses an object with an end, so its loan is the proof.
+static_assert(std::is_same_v<decltype(::fixy::ref_of_static<^^HotRegionRegistry::instance>()),
+                             ::fixy::Ref<HotRegionRegistry, ::fixy::StaticStorageBrand>>,
+              "The table of the registry must end with no code, so the static of the registry has no end at exit.");
+// The one constructor is private, so no code builds a second registry.
+static_assert(!std::is_default_constructible_v<HotRegionRegistry> && !std::is_move_constructible_v<HotRegionRegistry>);
 // The slot of the table is private, so a probe slot of the same shape stands
 // in for it.
 struct alignas(64) RegistryProbeSlot {
     ::fixy::pages::PageRangeSlot<RegionShape> cell{};
     ::fixy::FixedArray<std::uint8_t, 64 - sizeof(::fixy::pages::PageRangeSlot<RegionShape>)> const pad{};
 };
-static_assert(std::is_trivially_destructible_v<::fixy::FixedArray<RegistryProbeSlot, kHotRegionCapacity>>
-                  && std::is_trivially_destructible_v<::fixy::Atomic<std::uint64_t>>,
-              "The table of the registry must end with no code, so the static of the registry has no end at exit.");
 static_assert(sizeof(RegistryProbeSlot) == 64, "each slot of the table sits on a cache line of its own");
 
 // A registration starts its scan at the slot of its thread, so each thread
