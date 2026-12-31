@@ -95,11 +95,11 @@ public:
 
     // Calls body with the same object, whose address the core knows only at the end of the
     // chain, and gives the result of body.  So each load of the object in body starts there.
-    // The result holds no borrow, so no reference to the object leaves the door.  Complexity:
-    // O(1), and the cost of body.
+    // The result borrows only from calls, so no reference to the object leaves the door.
+    // Complexity: O(1), and the cost of body.
     template <class T, class Body>
-        requires ::foundation::linear::LentCall<Body, T const&> && HoldsNoBorrow<detail::body_result_t<Body, T const&>>
-              && FrameGates<Body>
+        requires ::foundation::linear::LentCall<Body, T const&>
+              && BorrowsOnlyFromCalls<detail::body_result_t<Body, T const&>> && FrameGates<Body>
     [[gnu::always_inline]] auto with_held(T const& object, Body&& body) const
         noexcept(::foundation::linear::LentNothrowCall<Body, T const&>) {
         T const* address = __builtin_addressof(object);

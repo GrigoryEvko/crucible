@@ -47,8 +47,9 @@
 //     ends.  An owner that ends with no join joins the thread, and the value then
 //     ends with the frame.  So a linear value is refused.  The value crosses from
 //     the thread of the body to the thread that joins, so it is Sendable.  The
-//     body runs past the frame that started it, so its value holds no borrow
-//     (OwnedThreadValue).
+//     body runs past the frame that started it, so its value holds no borrow of
+//     that frame (OwnedThreadValue).  No capture gives the body a loan of a call
+//     (escaping_body_policy), so each loan in its value is one of the process.
 //
 //     has_ended() tells whether the body ended, with one load and no wait.  A join
 //     after it waits only for the end of the thread.
@@ -213,11 +214,11 @@ public:
 };
 
 // What a body of an owned thread can give: nothing, or a value that crosses to
-// the thread that joins, holds no borrow and can end with no reader (the value
-// of a body).
+// the thread that joins, borrows only from calls and can end with no reader (the
+// value of a body).
 template <typename Given>
 concept OwnedThreadValue = ::foundation::core::RecordElement<::foundation::core::body_value_t<Given>>
-                        && ::foundation::core::HoldsNoBorrow<::foundation::core::body_value_t<Given>>
+                        && ::foundation::core::BorrowsOnlyFromCalls<::foundation::core::body_value_t<Given>>
                         && ::foundation::core::DroppablePayload<::foundation::core::body_value_t<Given>>
                         && ::foundation::transfer::Sendable<::foundation::core::body_value_t<Given>>;
 

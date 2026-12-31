@@ -4,7 +4,7 @@
 // Violation: the body returns the walk of the keys by reference.  The walk
 // borrows the words of the set, so the reference would outlive the frame.
 //
-// Expected diagnostic: HoldsNoBorrow of foundation/core/Choice.h refuses the
+// Expected diagnostic: BorrowsOnlyFromCalls of foundation/core/Choice.h refuses the
 // result, which is a reference.  Thus the call finds no door with_keys.
 
 #include <foundation/core/BitSet.h>

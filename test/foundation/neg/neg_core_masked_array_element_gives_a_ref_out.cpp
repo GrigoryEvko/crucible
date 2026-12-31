@@ -4,7 +4,7 @@
 // Violation: the body returns a Ref of the element.  Another name of the
 // array could replace its storage, so the Ref would name freed storage.
 //
-// Expected diagnostic: HoldsNoBorrow of foundation/core/Choice.h refuses the
+// Expected diagnostic: BorrowsOnlyFromCalls of foundation/core/Choice.h refuses the
 // result, which holds an address.  Thus the call finds no door with_masked.
 
 #include <foundation/core/Array.h>

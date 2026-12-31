@@ -238,15 +238,16 @@ using library_scope_value_t =
 
 }  // namespace detail
 
-// A result of the body of with_library: void, or a value that holds no
-// borrow, holds no value of the brand of the scope (LeavesScope of
+// A result of the body of with_library: void, or a value that borrows only
+// from calls, holds no value of the brand of the scope (LeavesScope of
 // foundation/core/ScopeMint.h) and fits a Result.  The value leaves the scope,
 // and the end of the scope closes the library, so a function of the library in
 // it would name unmapped code (scope of a library).
 template <class Given, class Brand>
-concept LibraryScopeResult = std::is_void_v<Given>
-                          || (::foundation::core::HoldsNoBorrow<Given> && ::foundation::core::LeavesScope<Given, Brand>
-                              && ::foundation::core::ChoicePayload<std::remove_cv_t<Given>>);
+concept LibraryScopeResult =
+    std::is_void_v<Given>
+    || (::foundation::core::BorrowsOnlyFromCalls<Given> && ::foundation::core::LeavesScope<Given, Brand>
+        && ::foundation::core::ChoicePayload<std::remove_cv_t<Given>>);
 
 // The body of with_library: it takes the Library of the scope by a const
 // reference with no throw, its result leaves the scope, and it passes the two
@@ -401,16 +402,16 @@ auto with_library(Ctx const& /*ctx*/, ::foundation::core::CText path,
         });
 }
 
-// A body whose result holds a borrow or names the brand of the scope binds to
-// this overload, so the refusal gives its reason.
+// A body whose result holds a borrow that is no loan of a call, or names the brand of
+// the scope, binds to this overload, so the refusal gives its reason.
 template <class... Refused, eff::IsCtx Ctx, class DiagnosticBrand, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && CtxFitsLibraryLoad<Ctx> && RefusedLibraryScopeBody<Body, Fresh>
 void with_library(Ctx const& ctx, ::foundation::core::CText path,
                   ::foundation::core::Ref<LoaderDiagnostic, DiagnosticBrand> diagnostic, Body&& body) =
     delete("the end of the scope of with_library closes the library, so the result of the body holds no reference "
-           "and no address, and it names no brand of the library: call each function in the body, and give a "
-           "plain value");
+           "and no address, and it names no brand of the library: call each function in the body, "
+           "and " CRUCIBLE_RESULT_ADVICE);
 
 // A body that stores a borrow outside the scope binds to this overload, so
 // the refusal gives its reason.

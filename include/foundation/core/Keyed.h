@@ -138,7 +138,7 @@
 //   holder.take()       of the two heap arrays: the holder gives its array
 //                       back and is empty.  It keeps its key, so replace gives
 //                       it storage again
-// The result of a body holds no borrow, so no reference to an element leaves
+// The result of a body borrows only from calls, so no reference to an element leaves
 // its door.  A holder has no exchange and no update.
 
 #include <foundation/Brand.h>
@@ -272,7 +272,7 @@ concept HeldOwnerMake =
 
 // The arms of the element door of a holder of a HeapArray: on_some takes the
 // element and on_none takes nothing, with no throw, and the two give one type
-// that holds no borrow.  The arms and the element reach no key of the brand,
+// that borrows only from calls.  The arms and the element reach no key of the brand,
 // hold no linear value by value and store no borrow outside the call
 // (ArmsHoldNoLinearValue of foundation/core/DoorGates.h and
 // ArmsStoreNoBorrowOutside).
@@ -281,7 +281,7 @@ concept KeyedElementArms =
     LentElement<T> && ::foundation::linear::LentNothrowCall<OnSome&&, T&>
     && ::foundation::linear::LentNothrowCall<OnNone&&>
     && std::same_as<detail::body_result_t<OnSome&&, T&>, ::foundation::linear::lent_result_t<OnNone&&>>
-    && HoldsNoBorrow<::foundation::linear::lent_result_t<OnNone&&>> && ReachesNoLoanKey<OnSome, Brand>
+    && BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<OnNone&&>> && ReachesNoLoanKey<OnSome, Brand>
     && ReachesNoLoanKey<OnNone, Brand> && ReachesNoLoanKey<T, Brand> && ArmsHoldNoLinearValue<OnSome, OnNone>
     && ArmsStoreNoBorrowOutside<OnSome, OnNone>;
 
@@ -497,7 +497,7 @@ public:
         requires KeyedFrameGates<Body, T, key_brand>
     void with_view(Body&& body) const& = delete(
         "the body of the read door of a keyed holder takes the View of the const elements and throws nothing, and "
-        "its result leaves the door, so it holds no reference and no address: give a plain value");
+        "its result leaves the door, so it holds no reference and no address: " CRUCIBLE_RESULT_ADVICE);
     template <class Body>
     void with_view(Body&& body) && = delete("a read door of a temporary keyed holder lends elements that the full "
                                             "expression ends");

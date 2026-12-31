@@ -109,7 +109,8 @@
 // concrete types.
 //
 // The door refuses at compile time:
-//   - a result of the body that holds a borrow or names the epoch brand
+//   - a result of the body that holds a borrow that is no loan of a call
+//     (BorrowsOnlyFromCalls of foundation/core/Choice.h), or names the epoch brand
 //   - a capture that reaches a place that is not const and whose type can
 //     hold the epoch brand, by value, through a reference, a pointer or a
 //     borrow such as a Ref
@@ -840,12 +841,12 @@ private:
     core::Ref<detail::EpochCore, Brand> core_;
 };
 
-// The result of the body of an epoch: void, or a value that holds no borrow,
+// The result of the body of an epoch: void, or a value that borrows only from calls,
 // names no epoch brand of the tag and states none.
 template <class Given, class Tag>
 concept EpochResult =
     std::is_void_v<Given>
-    || (core::HoldsNoBorrow<Given> && !core::detail::names_brand(^^Given, ^^EpochOf<Tag>)
+    || (core::BorrowsOnlyFromCalls<Given> && !core::detail::names_brand(^^Given, ^^EpochOf<Tag>)
         && !core::detail::states_brand_(std::meta::dealias(^^std::remove_cvref_t<Given>), ^^EpochOf<Tag>));
 
 // The captures of the body of an epoch of the tag: no capture reaches a place
@@ -1003,15 +1004,15 @@ public:
         }
     }
 
-    // A body whose result holds a borrow or names the epoch brand binds to
-    // this overload, so the refusal gives its reason.
+    // A body whose result is no EpochResult binds to this overload, so the refusal
+    // gives its reason.
     template <class Plan = EpochPlan<>, class Body>
         requires EpochPlanList<Plan> && EpochCall<Body, Tag, Plan>
                   && (!EpochResult<EpochBodyResult<Body, Tag, Plan>, Tag>)
     void with_epoch(Body&&) & = delete(
         "the result of an epoch holds no borrow and names no epoch brand, because the end of the epoch ends each "
-        "byte that the epoch gave out: give a value with no reference and no address, or write a value that owns "
-        "its storage to a variable that the body captures");
+        "byte that the epoch gave out: write a value that owns its storage to a variable that the body captures, "
+        "or " CRUCIBLE_RESULT_ADVICE);
 
     // A body whose captures can keep a value of the epoch or reach the arena
     // binds to this overload, so the refusal gives its reason.

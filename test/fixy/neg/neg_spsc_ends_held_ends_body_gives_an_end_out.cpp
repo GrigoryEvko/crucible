@@ -6,7 +6,7 @@
 // next holder of the side.
 //
 // Expected diagnostic: SpscHeldEndsBody tests SpscFrameValue, which tests
-// HoldsNoBorrow of foundation/core/Choice.h on the result.  Thus the call
+// BorrowsOnlyFromCalls of foundation/core/Choice.h on the result.  Thus the call
 // finds no door with_held_ends.
 
 #include <fixy/Core.h>

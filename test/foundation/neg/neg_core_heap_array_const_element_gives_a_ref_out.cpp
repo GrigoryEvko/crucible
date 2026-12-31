@@ -4,7 +4,7 @@
 // Violation: on_some returns a Ref of the element.  The Ref would outlive
 // the frame, and a later write of the array could end the element.
 //
-// Expected diagnostic: HoldsNoBorrow of foundation/core/Choice.h refuses the
+// Expected diagnostic: BorrowsOnlyFromCalls of foundation/core/Choice.h refuses the
 // result of the arms, which holds an address.  Thus the call finds no door
 // with_element.
 

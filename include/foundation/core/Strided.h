@@ -159,9 +159,9 @@
 //   mint_strided_scope(unique, body)
 //                       the same scope over the elements of the unique view.
 //                       The mint borrows unique for the call.  The result of
-//                       body holds no borrow (HoldsNoBorrow of
+//                       body borrows only from calls (BorrowsOnlyFromCalls of
 //                       foundation/core/Choice.h), so the result holds no
-//                       writer
+//                       writer of the elements
 //   BrandedStridedView<T, Rank, Brand>
 //                       the view of one scope.  Its sizes never change, so an
 //                       index that it proves stays below its sizes
@@ -2066,14 +2066,14 @@ concept CanMintStridedScope =
     && LeavesScope<::foundation::linear::lent_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>, Brand>;
 
 // The arguments of the scope of a unique view: the arguments of
-// mint_strided_scope, and a result of the body that holds no borrow
-// (HoldsNoBorrow of foundation/core/Choice.h).  The branded view of the scope
+// mint_strided_scope, and a result of the body that borrows only from calls
+// (BorrowsOnlyFromCalls of foundation/core/Choice.h).  The branded view of the scope
 // writes, so a reference in the result would be a writer that outlives the
 // borrow of the call, and a plain view would read the elements after it.
 template <class T, std::size_t Rank, class Body, class Brand>
 concept CanMintUniqueStridedScope =
     CanMintStridedScope<T, Rank, Body, Brand>
-    && HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>>;
+    && BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>>;
 
 namespace detail {
 
@@ -2259,7 +2259,7 @@ void mint_strided_scope(StridedView<T, Rank> view, Body&& body) = delete(CRUCIBL
 // with the fresh brand of the instance of the mint, and gives the result of
 // body: the scope above.  The mint borrows view for the call, so the branded
 // view is a part of the one writer while body runs.  The mint refuses a body
-// whose result holds a borrow, so the result holds no writer.  The mint builds
+// whose result can borrow the elements, so the result holds no writer.  The mint builds
 // the branded view itself, so its own fresh brand is the brand of the scope.
 // The pack refuses each explicit argument, so no caller names the brand.
 // O(1), and one call of body.

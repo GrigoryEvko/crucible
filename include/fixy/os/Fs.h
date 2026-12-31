@@ -5453,12 +5453,12 @@ struct FrameScan {
 };
 
 // A body of a read of a framed log: it reads a View of the bytes of a buffer
-// of the door, and its result holds no borrow (HoldsNoBorrow of
+// of the door, and its result borrows only from calls (BorrowsOnlyFromCalls of
 // foundation/core/Choice.h).  The buffer ends with the read, so a View or a
 // Ref of its bytes in the result would name storage that ended.
 template <class Body>
 concept FrameReadBody = ::foundation::linear::LentCall<Body&, ::foundation::core::View<std::byte const>>
-                     && ::foundation::core::HoldsNoBorrow<
+                     && ::foundation::core::BorrowsOnlyFromCalls<
                             ::foundation::linear::lent_result_t<Body&, ::foundation::core::View<std::byte const>>>;
 
 // The file that a walk of a framed log reads: the number of its descriptor and

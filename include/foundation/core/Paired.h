@@ -215,11 +215,12 @@ using pair_element_t = typename decltype(name_pair_element_<Owner>())::type;
 
 }  // namespace detail
 
-// A closure that gives a value for an element, and no borrow.
+// A closure that gives a value for an element, and no borrow of the element
+// (BorrowsOnlyFromCalls of foundation/core/Choice.h).
 template <class Project, class Element>
 concept GivesPlainValue = std::is_nothrow_invocable_v<Project const&, Element const&>
                        && (!std::is_void_v<std::invoke_result_t<Project const&, Element const&>>)
-                       && HoldsNoBorrow<std::invoke_result_t<Project const&, Element const&>>;
+                       && BorrowsOnlyFromCalls<std::invoke_result_t<Project const&, Element const&>>;
 
 // The source of the values that a build reads (the build): one value for each
 // element of a run.  Only a pair makes one, for the call of one build.  The
@@ -445,7 +446,7 @@ public:
     // body.
     template <class Body>
         requires ::foundation::linear::LentNothrowCall<Body, Dependent&>
-              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, Dependent&>> && FrameGates<Body>
+              && BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body, Dependent&>> && FrameGates<Body>
               && LeadsToNoPair<Body, Paired> && LeadsToNoPair<Dependent, Paired>
     CRUCIBLE_INLINE auto update_dependent(Body&& body) & noexcept {
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), parts_.dependent_);

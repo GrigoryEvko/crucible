@@ -21,8 +21,8 @@
 //   leaves the door and no caller closes one twice.  The body takes the reads
 //   by reference.  It holds no linear value by value and stores no borrow
 //   outside the call (FrameGates of foundation/core/DoorGates.h), and its
-//   value holds no borrow (HoldsNoBorrow of foundation/core/Choice.h).  So no
-//   reference to the reads outlives the call.
+//   value borrows only from calls (BorrowsOnlyFromCalls of
+//   foundation/core/Choice.h).  So no reference to the reads outlives the call.
 //
 // Use
 //   read_file reads a file into one buffer and stops when the buffer is full.
@@ -130,13 +130,13 @@ private:
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
-// A body of a scoped read: it takes the reads with no throw, its value holds
-// no borrow, and it holds no linear value and stores no borrow outside the
+// A body of a scoped read: it takes the reads with no throw, its value borrows
+// only from calls, and it holds no linear value and stores no borrow outside the
 // call (the owner).
 template <class Body>
 concept FileReadsBody =
     ::foundation::linear::LentNothrowCall<Body&, FileReads&>
-    && core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&, FileReads&>> && core::FrameGates<Body>;
+    && core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body&, FileReads&>> && core::FrameGates<Body>;
 
 // The value of body on the reads of the file at path, or the error of the
 // open (the header).  Complexity: one open, the reads of body, and one close.

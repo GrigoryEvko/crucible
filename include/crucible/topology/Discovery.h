@@ -295,24 +295,25 @@ class TopologyGraphDoor {
 };
 
 // The body of with_graph: it takes the graph with no throw, its result is void
-// or holds no borrow, and it passes the gates of a body (FrameGates of
+// or borrows only from calls, and it passes the gates of a body (FrameGates of
 // foundation/core/DoorGates.h): it holds no linear value by value, and it
 // stores no borrow outside the frame.  So no graph and no view of the graph
 // outlives the call of the door.
 template <class Body>
-concept TopologyGraphBody = std::is_nothrow_invocable_v<Body&&, TopologyGraph const&>
-                         && (std::is_void_v<std::invoke_result_t<Body&&, TopologyGraph const&>>
-                             || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, TopologyGraph const&>>)
-                         && ::foundation::core::FrameGates<Body>;
+concept TopologyGraphBody =
+    std::is_nothrow_invocable_v<Body&&, TopologyGraph const&>
+    && (std::is_void_v<std::invoke_result_t<Body&&, TopologyGraph const&>>
+        || ::foundation::core::BorrowsOnlyFromCalls<std::invoke_result_t<Body&&, TopologyGraph const&>>)
+    && ::foundation::core::FrameGates<Body>;
 
-// A body of with_graph whose result holds a borrow.  The twin of the result
-// binds to it.  A body that also holds a linear value binds to the linear twin
-// alone, so one twin gives the refusal.
+// A body of with_graph whose result holds a borrow that is no loan of a call.  The
+// twin of the result binds to it.  A body that also holds a linear value binds to the
+// linear twin alone, so one twin gives the refusal.
 template <class Body>
 concept TopologyGraphBorrowGivingBody =
     ::foundation::linear::HoldsNoLinearValue<Body> && std::is_nothrow_invocable_v<Body&&, TopologyGraph const&>
     && !std::is_void_v<std::invoke_result_t<Body&&, TopologyGraph const&>>
-    && !::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, TopologyGraph const&>>;
+    && !::foundation::core::BorrowsOnlyFromCalls<std::invoke_result_t<Body&&, TopologyGraph const&>>;
 
 // A body of with_graph that holds a linear value by value (LinearBody of
 // foundation/core/DoorGates.h).  The linear twin binds to it.
@@ -321,13 +322,13 @@ concept TopologyGraphLinearBody =
     std::is_invocable_v<Body&&, TopologyGraph const&> && ::foundation::core::LinearBody<Body>;
 
 // A body of with_graph that stores a borrow outside the frame (StoringBody of
-// foundation/core/DoorGates.h).  The store twin binds to it.  A body whose
-// result holds a borrow binds to the twin of the result.
+// foundation/core/DoorGates.h).  The store twin binds to it.  A body that also
+// gives such a result binds to the twin of the result.
 template <class Body>
 concept TopologyGraphStoringBody =
     ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, TopologyGraph const&>
     && (std::is_void_v<std::invoke_result_t<Body&&, TopologyGraph const&>>
-        || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, TopologyGraph const&>>);
+        || ::foundation::core::BorrowsOnlyFromCalls<std::invoke_result_t<Body&&, TopologyGraph const&>>);
 
 // The result of a body of with_graph: the result of body, or Unit for a body
 // that gives void.
@@ -487,14 +488,14 @@ public:
         }
     }
 
-    // A body whose result holds a borrow, that holds a linear value by value,
+    // A body whose result does not leave the frame, that holds a linear value by value,
     // or that stores a borrow outside the frame binds to these overloads, so
     // the refusal gives its reason.
     template <class Ctx, class Body>
         requires CtxFitsTopologyGraph<Ctx> && TopologyGraphBorrowGivingBody<Body>
     void with_graph(Ctx const& ctx, Body&& body) const = delete(
-        "the result of a body of with_graph leaves the frame of the graph, so it holds no view and no reference: "
-        "give a plain value, such as a copy of an edge or a count");
+        "the result of a body of with_graph leaves the frame of the graph, so it holds no view and no reference: copy "
+        "an edge or a count, or " CRUCIBLE_RESULT_ADVICE);
     template <class Ctx, class Body>
         requires CtxFitsTopologyGraph<Ctx> && TopologyGraphLinearBody<Body>
     void with_graph(Ctx const& ctx, Body&& body) const = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);

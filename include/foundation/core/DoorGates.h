@@ -293,14 +293,19 @@ concept NamesNoArgument = sizeof...(Named) == 0;
 template <class Owner>
 concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
 
+// The way out of a refused result: what a result of a door can hold
+// (BorrowsOnlyFromCalls of foundation/core/Choice.h).  The reason of each result
+// twin ends with this text, so one place holds it.
+#define CRUCIBLE_RESULT_ADVICE \
+    "give a plain value, a loan of an outer call, or the Ref of ref_of_static for an object of the process"
+
 // The reason of the result twin of a frame door: the result does not leave
 // the frame (FrameResult of foundation/core/Choice.h).  The window doors of
 // foundation/core/WindowStack.h and of foundation/AlignedBytes.h give it.
 // The two reasons below end with this text, so one place holds it.
 #define CRUCIBLE_FRAME_RESULT_REFUSAL                                                                              \
     "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand " \
-    "of the frame: give a plain value, a loan of an outer call, or the Ref of ref_of_static for an object of the " \
-    "process"
+    "of the frame: " CRUCIBLE_RESULT_ADVICE
 
 // The reason of the twin of a door that gives an object only as const: the object is one
 // of the process, and its declaration is not const (GivesConstRef of

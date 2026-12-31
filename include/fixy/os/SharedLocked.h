@@ -21,7 +21,7 @@
 // because the outcome of each door depends on the other threads
 // (PoolCtx).
 //
-// The result of a body holds no borrow and fits a Record (LockedBody of
+// The result of a body borrows only from calls and fits a Record (LockedBody of
 // fixy/os/SpinLock.h), so no reference to the T leaves the body through the
 // return.  What stays open, as for each frame door (foundation/core/Frame.h):
 // a body can store a borrow of the T in an object outside the body through a
@@ -49,6 +49,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Record.h>
 #include <foundation/permissions/Permission.h>
 #include <foundation/permissions/SharedPermission.h>
@@ -79,13 +80,13 @@ public:
 
 // A T that gives up what it holds at the end of its lock: leave_lock takes the
 // key and gives a value that holds no borrow of the T and of what the T keeps
-// (HoldsNoBorrow of foundation/core/Choice.h).  The value can own a resource
-// and hold its address, as a mapping does: an owner of the base holds no
-// borrow when its type arguments hold none.
+// (BorrowsOnlyFromCalls of foundation/core/Choice.h).  The value can own a
+// resource and hold its address, as a mapping does: an owner of the base holds
+// no borrow when its type arguments hold none.
 template <typename T>
 concept LeavesLock = requires(T& data, SharedLockEndKey<T> const& key) {
     { data.leave_lock(key) } noexcept -> ::foundation::core::RecordElement;
-    requires ::foundation::core::HoldsNoBorrow<decltype(data.leave_lock(key))>;
+    requires ::foundation::core::BorrowsOnlyFromCalls<decltype(data.leave_lock(key))>;
 };
 
 // What a T gives up at the end of its lock.
@@ -159,16 +160,16 @@ public:
         }
     }
 
-    // A body whose result holds a borrow binds to these overloads, so the
-    // refusal gives its reason.
+    // A body whose result holds a borrow that is no loan of a call binds to these
+    // overloads, so the refusal gives its reason.
     template <typename Ctx, class Body>
         requires spin::LockedBorrowGivingBody<Body, T const>
     void with_read(Ctx const& ctx, Body&& body) = delete("the result of a body of a lock leaves the lock, so it holds "
-                                                         "no reference and no address: give a plain value");
+                                                         "no reference and no address: " CRUCIBLE_RESULT_ADVICE);
     template <typename Ctx, class Body>
         requires spin::LockedBorrowGivingBody<Body, T>
     void with_write(Ctx const& ctx, Body&& body) = delete("the result of a body of a lock leaves the lock, so it holds "
-                                                          "no reference and no address: give a plain value");
+                                                          "no reference and no address: " CRUCIBLE_RESULT_ADVICE);
 
     // Ends the lock.  The exclusive permission leaves the pool for good
     // (leave_pool), and the T gives up what it holds under the key of the end.

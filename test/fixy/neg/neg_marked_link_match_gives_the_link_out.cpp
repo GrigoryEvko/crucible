@@ -5,7 +5,7 @@
 // object can end after the match, as the posted object of post_and_wait ends
 // with the frame of its poster, so the Ref would name an object that ended.
 //
-// Expected diagnostic: HoldsNoBorrow of foundation/core/Choice.h refuses the
+// Expected diagnostic: BorrowsOnlyFromCalls of foundation/core/Choice.h refuses the
 // result of the arms, which holds an address.  Thus the call finds no match.
 
 #include <foundation/core/Choice.h>

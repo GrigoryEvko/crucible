@@ -194,7 +194,7 @@ SharedRegion(OwnedRegion<T, Tag, Brand>&&) -> SharedRegion<T, Tag, Brand>;
 // own run.
 //
 // The read lends its elements only to a body, for the time of the call, and
-// the result of the body holds no borrow (HoldsNoBorrow of
+// the result of the body borrows only from calls (BorrowsOnlyFromCalls of
 // foundation/core/Choice.h).  So no View and no reference of an element
 // outlives the call.  The read does not copy.  A move takes the share and
 // the run, and leaves the source with no share and an empty run, so the
@@ -249,12 +249,12 @@ public:
 
     // The read door of the run: body gets the View of the const elements for
     // the time of the call, and the door gives the result of body, which
-    // holds no borrow.  The body holds no linear value by value, and it stores
+    // borrows only from calls.  The body holds no linear value by value, and it stores
     // no borrow outside the call (FrameGates of foundation/core/DoorGates.h).
     // Complexity: O(1), and the cost of body.
     template <class Body>
         requires ::foundation::linear::LentCall<Body, ::foundation::core::View<T const>>
-              && ::foundation::core::HoldsNoBorrow<
+              && ::foundation::core::BorrowsOnlyFromCalls<
                      ::foundation::linear::lent_result_t<Body, ::foundation::core::View<T const>>>
               && ::foundation::core::FrameGates<Body>
     constexpr ::foundation::linear::lent_result_t<Body, ::foundation::core::View<T const>> with_view(Body&& body) const
@@ -262,15 +262,14 @@ public:
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), run_);
     }
 
-    // A body whose result holds a borrow binds to this overload, so the
-    // refusal gives its reason.
+    // A body whose result holds a borrow that is no loan of a call binds to this
+    // overload, so the refusal gives its reason.
     template <class Body>
         requires ::foundation::linear::LentCall<Body, ::foundation::core::View<T const>>
-                  && (!::foundation::core::HoldsNoBorrow<
+                  && (!::foundation::core::BorrowsOnlyFromCalls<
                       ::foundation::linear::lent_result_t<Body, ::foundation::core::View<T const>>>)
-    void with_view(Body&& body) const = delete("the result of a read door holds no borrow: a borrow of an element "
-                                               "would outlive the share of the read.  Give a value with no "
-                                               "reference and no address");
+    void with_view(Body&& body) const = delete("the result of a read door holds no borrow of an element, because the "
+                                               "borrow would outlive the share of the read: " CRUCIBLE_RESULT_ADVICE);
 
     // A body that holds a linear value by value binds to these overloads, so
     // the refusal gives its reason (LinearBody and ArmsHoldNoLinearValue of
@@ -288,11 +287,11 @@ public:
     // A body that can store a borrow of an element outside the door binds to
     // these overloads, so the refusal gives its reason (StoringBody of
     // foundation/core/DoorGates.h).  The borrow would outlive the share.  A
-    // body whose result holds a borrow binds to the result twin, as a linear
-    // body does, so each refused body binds one twin.
+    // body with a refused result binds to the result twin, as a linear body does
+    // to its own, so each refused body binds one twin.
     template <class Body>
         requires ::foundation::linear::LentCall<Body, ::foundation::core::View<T const>>
-                  && ::foundation::core::HoldsNoBorrow<
+                  && ::foundation::core::BorrowsOnlyFromCalls<
                       ::foundation::linear::lent_result_t<Body, ::foundation::core::View<T const>>>
                   && ::foundation::core::StoringBody<Body>
     void with_view(Body&& body) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
@@ -300,36 +299,36 @@ public:
         requires ::foundation::linear::LentCall<OnSome, T const&> && ::foundation::linear::LentCall<OnNone>
                   && std::same_as<::foundation::linear::lent_result_t<OnSome, T const&>,
                                   ::foundation::linear::lent_result_t<OnNone>>
-                  && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<OnNone>>
+                  && ::foundation::core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<OnNone>>
                   && ::foundation::core::ArmsHoldNoLinearValue<OnSome, OnNone>
                   && (!::foundation::core::LentArmStoresNoBorrow<OnSome, T>)
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
-    // Arms that give two types, or a type that holds a borrow, bind to this
-    // overload, so the refusal gives its reason.  A linear arm binds to the
-    // linear twin alone, and a storing arm with such a result binds to this
-    // twin alone.
+    // Arms that give two types, or a type that holds a borrow that is no loan of a
+    // call, bind to this overload, so the refusal gives its reason.  A linear arm
+    // binds to the linear twin alone, and a storing arm with such a result binds to
+    // this twin alone.
     template <class OnSome, class OnNone>
         requires ::foundation::linear::LentCall<OnSome, T const&> && ::foundation::linear::LentCall<OnNone>
                   && ::foundation::core::ArmsHoldNoLinearValue<OnSome, OnNone>
                   && (!std::same_as<::foundation::linear::lent_result_t<OnSome, T const&>,
                                     ::foundation::linear::lent_result_t<OnNone>>
-                      || !::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<OnNone>>)
+                      || !::foundation::core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<OnNone>>)
     void with_element(std::size_t position, OnSome&& on_some, OnNone&& on_none) const =
-        delete("the two arms of a read door give one type, and that type holds no borrow: a borrow of an element "
-               "would outlive the share of the read.  Give a value with no reference and no address");
+        delete("the two arms of a read door give one type, and that type holds no borrow of an element, because the "
+               "borrow would outlive the share of the read: " CRUCIBLE_RESULT_ADVICE);
 
     // The read door of one element: on_some gets the element at position for
     // the time of the call, and at or past size() on_none runs.  The two arms
-    // give the same type, which holds no borrow.  No type holds the count of
+    // give the same type, which borrows only from calls.  No type holds the count of
     // a read, so the position is a count, as for with_element of a HeapArray.
     // Complexity: one compare, and the cost of the arm.
     template <class OnSome, class OnNone>
         requires ::foundation::linear::LentCall<OnSome, T const&> && ::foundation::linear::LentCall<OnNone>
               && std::same_as<::foundation::linear::lent_result_t<OnSome, T const&>,
                               ::foundation::linear::lent_result_t<OnNone>>
-              && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<OnNone>>
+              && ::foundation::core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<OnNone>>
               && ::foundation::core::ArmsHoldNoLinearValue<OnSome, OnNone>
               && ::foundation::core::LentArmStoresNoBorrow<OnSome, T>
     constexpr ::foundation::linear::lent_result_t<OnNone> with_element(std::size_t position, OnSome&& on_some,

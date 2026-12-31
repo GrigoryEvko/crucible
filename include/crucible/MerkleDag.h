@@ -465,8 +465,8 @@ using ConstRegionLink = ::fixy::Option<DagRef<RegionNode const>>;
 
 // A body of a door that lends a region in the call, such as with_region of the
 // region store or of the table of leases: it reads the region with no throw,
-// gives nothing or a value that holds no borrow, and passes the gates of a frame
-// body (FrameGates of foundation/core/DoorGates.h).  So the body gives no link
+// gives nothing or a value that borrows only from calls, and passes the gates of a
+// frame body (FrameGates of foundation/core/DoorGates.h).  So the body gives no link
 // of the region out, neither as its value nor through a capture: ::fixy::to of
 // a node gives a link, and each of the two gates refuses it.  The plugin reads
 // a link of the DAG as a borrow of its arena, and no named object ends that
@@ -476,7 +476,7 @@ using ConstRegionLink = ::fixy::Option<DagRef<RegionNode const>>;
 template <class Body>
 concept RegionReadBody = std::is_nothrow_invocable_v<Body&&, RegionNode const&>
                       && (std::is_void_v<std::invoke_result_t<Body&&, RegionNode const&>>
-                          || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, RegionNode const&>>)
+                          || ::foundation::core::BorrowsOnlyFromCalls<std::invoke_result_t<Body&&, RegionNode const&>>)
                       && ::foundation::core::FrameGates<Body>;
 
 // The answer of a door that lends a region: the value of the body, or Unit for

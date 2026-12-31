@@ -5,7 +5,7 @@
 // The Ref would let the caller write the side after the frame, beside the
 // next holder of the side.
 //
-// Expected diagnostic: SpscEndsBody tests HoldsNoBorrow of
+// Expected diagnostic: SpscEndsBody tests BorrowsOnlyFromCalls of
 // foundation/core/Choice.h on the result.  Thus the call finds no door
 // with_ends.
 

@@ -68,7 +68,8 @@
 //     with_owner(split, body)                body gets the owner as const
 //   The move form of a door gives the token back: alone for a body that gives
 //   void, and after the result in a Record for each other body.  The result of
-//   a body holds no borrow, so no reference to an end leaves its frame.
+//   a body borrows only from calls (BorrowsOnlyFromCalls of foundation/core/Choice.h),
+//   so no reference to an end leaves its frame.
 //
 // Pair of ends
 //   A door of the owner that writes the two sides, such as the reset of a
@@ -383,7 +384,7 @@ concept ReachesNoSideToken =
     !::foundation::core::detail::reaches_loan_key_(^^std::remove_cvref_t<Body>, std::meta::dealias(^^Token));
 
 // The result of a body of a frame door of a split or of a held split: void, or
-// a value that holds no borrow and fits a Record.  The move form of a door of
+// a value that borrows only from calls and fits a Record.  The move form of a door of
 // a split gives the result in a Record with its token.  A door of a held split
 // gives the result alone, and for a value that a door gives back, a part of a
 // Record asks only an end and a move that throw nothing, as each noexcept door
@@ -391,10 +392,10 @@ concept ReachesNoSideToken =
 template <class Given>
 concept SpscFrameValue =
     std::is_void_v<Given>
-    || (::foundation::core::HoldsNoBorrow<Given> && ::foundation::core::RecordElement<std::remove_cv_t<Given>>);
+    || (::foundation::core::BorrowsOnlyFromCalls<Given> && ::foundation::core::RecordElement<std::remove_cv_t<Given>>);
 
-// The body of a frame door of one end: it takes the end with no throw, its
-// result holds no borrow and fits a Record, it reaches no token of the side,
+// The body of a frame door of one end: it takes the end with no throw, its result
+// borrows only from calls and fits a Record, it reaches no token of the side,
 // and it passes the gates of a body (FrameGates of
 // foundation/core/DoorGates.h): it holds no linear value by value, and it
 // stores no borrow outside the frame.  A Ref of the end in a capture would let
@@ -406,13 +407,13 @@ concept SpscEndBody = ::foundation::linear::LentNothrowCall<Body&&, End&>
                    && ReachesNoSideToken<Body, Token> && ::foundation::core::FrameGates<Body>;
 
 // The body of the frame door of the two ends of a split: it takes the two
-// ends with no throw, its result holds no borrow, it reaches no token of
+// ends with no throw, its result borrows only from calls, it reaches no token of
 // either side, it holds no linear value by value, and it stores no borrow
 // outside the frame.
 template <class Body, class Producer, class Consumer, class ProducerToken, class ConsumerToken>
 concept SpscEndsBody =
     ::foundation::linear::LentNothrowCall<Body&&, Producer&, Consumer&>
-    && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Producer&, Consumer&>>
+    && ::foundation::core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body&&, Producer&, Consumer&>>
     && ReachesNoSideToken<Body, ProducerToken> && ReachesNoSideToken<Body, ConsumerToken>
     && ::foundation::core::FrameGates<Body>;
 
@@ -424,17 +425,18 @@ class SpscEndPair;
 template <class Body, class Owner, class ProducerToken, class ConsumerToken>
 concept SpscEndPairBody =
     ::foundation::linear::LentNothrowCall<Body&&, SpscEndPair<Owner>&>
-    && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, SpscEndPair<Owner>&>>
+    && ::foundation::core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body&&, SpscEndPair<Owner>&>>
     && ReachesNoSideToken<Body, ProducerToken> && ReachesNoSideToken<Body, ConsumerToken>
     && ::foundation::core::FrameGates<Body>;
 
 // The body of a read of the owner: it takes the owner as const with no throw,
-// its result holds no borrow, it holds no linear value by value, and it stores
-// no borrow outside the frame.
+// its result borrows only from calls, it holds no linear value by value, and it
+// stores no borrow outside the frame.
 template <class Body, class Owner>
-concept SpscOwnerBody = ::foundation::linear::LentNothrowCall<Body&&, Owner const&>
-                     && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Owner const&>>
-                     && ::foundation::core::FrameGates<Body>;
+concept SpscOwnerBody =
+    ::foundation::linear::LentNothrowCall<Body&&, Owner const&>
+    && ::foundation::core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body&&, Owner const&>>
+    && ::foundation::core::FrameGates<Body>;
 
 // A body of a frame door of one end that reaches no token of the side and
 // holds a linear value by value: the linear twin of the door binds to it.
@@ -454,22 +456,22 @@ concept SpscTokenReachingBody = !ReachesNoSideToken<Body, Token>;
     "a body of a frame door of a split reaches the token of its side, so code in the body could open a second frame " \
     "of that side: capture only what the body reads, and keep the token with the caller"
 
-// A body of a frame door of one end whose result holds a borrow: the refused
-// twin of the door binds to it.  A body that also holds a linear value binds
-// to the linear twin alone, so one twin gives the refusal.  The two twins of
-// a body that reaches a side of a held split state the same.
+// A body of a frame door of one end whose result holds a borrow that is no loan of a
+// call: the refused twin of the door binds to it.  A body that also holds a linear
+// value binds to the linear twin alone, so one twin gives the refusal.  The two twins
+// of a body that reaches a side of a held split state the same.
 template <class Body, class End>
 concept SpscBorrowGivingBody =
     ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::linear::LentNothrowCall<Body&&, End&>
     && !std::is_void_v<::foundation::linear::lent_result_t<Body&&, End&>>
-    && !::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, End&>>;
+    && !::foundation::core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body&&, End&>>;
 
 // The result of a call of a store twin of a door of one end: void, or a value
-// that holds no borrow.  A body whose result holds a borrow binds to the twin
+// that borrows only from calls.  A body with another result binds to the twin
 // of the result, so one twin gives the refusal.
 template <class Body, class End>
 concept SpscGivesNoBorrow = std::is_void_v<::foundation::linear::lent_result_t<Body&&, End&>>
-                         || ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, End&>>;
+                         || ::foundation::core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body&&, End&>>;
 
 // A body of a frame door of one end that stores a borrow outside the frame
 // (StoringBody of foundation/core/DoorGates.h) and reaches no token of the
@@ -490,7 +492,7 @@ concept SpscReachesHeldSide =
     ::foundation::core::detail::reaches_borrowed_key_owner_(^^std::remove_cvref_t<Body>, std::meta::dealias(^^Proof));
 
 // The body of the door of a side of a held split: it takes the end with no
-// throw, its result holds no borrow and fits a Record, it reaches no side of
+// throw, its result borrows only from calls and fits a Record, it reaches no side of
 // the proof through a borrow, it holds no linear value by value, and it stores
 // no borrow outside the frame.
 template <class Body, class End, class Proof>
@@ -513,7 +515,7 @@ concept SpscHeldStoringEndBody = ::foundation::core::StoringBody<Body> && ::foun
                               && !SpscReachesHeldSide<Body, Proof> && SpscGivesNoBorrow<Body, End>;
 
 // The body of the door of two held sides: it takes the two ends with no
-// throw, its result holds no borrow and fits a Record, it reaches no side of
+// throw, its result borrows only from calls and fits a Record, it reaches no side of
 // either proof through a borrow, it holds no linear value by value, and it
 // stores no borrow outside the frame.
 template <class Body, class FirstEnd, class SecondEnd, class FirstProof, class SecondProof>
@@ -1047,9 +1049,9 @@ template <class Owner, class Brand, class Body>
 void with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>& token,
                    Body&& body) = delete(CRUCIBLE_SPSC_TOKEN_REACHING_BODY_REFUSAL);
 
-// A body whose result holds a borrow binds to these overloads, so the refusal
-// gives its reason, the reason of a result of a frame door of
-// foundation/core/DoorGates.h.
+// A body whose result holds a borrow that is no loan of a call binds to these
+// overloads, so the refusal gives its reason, the reason of a result of a frame door
+// of foundation/core/DoorGates.h.
 template <class Owner, class Brand, class Body>
     requires SpscBorrowGivingBody<Body, ProducerEnd<Owner>>
 void with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>&& token,
@@ -1174,7 +1176,7 @@ public:
     void with_end(Body&& body) & = delete("a side of a held split lends its end only with the proof of the side: "
                                           "call with_end(proof, body)");
 
-    // A body that reaches a side of the proof, whose result holds a borrow, or
+    // A body that reaches a side of the proof, whose result does not leave the frame, or
     // that holds a linear value by value binds to these overloads, so the
     // refusal gives its reason.
     template <class Body>

@@ -24,7 +24,8 @@
 //
 // Doors
 //   The ring gives no reference to an element out.  A body borrows one
-//   element for the time of a call, and its result holds no borrow:
+//   element for the time of a call, and its result borrows only from calls
+//   (BorrowsOnlyFromCalls of foundation/core/Choice.h):
 //     with_slot(slot, body)        the element of a slot, to read, and in a
 //                                  held ring also to write
 //     with_claim(body)             of a held ring: the slot of the next claim,
@@ -82,13 +83,13 @@
 namespace fixy {
 
 // The body of a door of a ring of Unkeyed: it takes the element, its result
-// holds no borrow, and it passes the gates of a body (FrameGates of
+// borrows only from calls, and it passes the gates of a body (FrameGates of
 // foundation/core/DoorGates.h): it holds no linear value by value, and it
 // stores no borrow of the element outside the door.  A later claim reuses
 // each slot, so a borrow that a body kept would name a later element.
 template <class Body, class Element>
 concept CyclicBody = ::foundation::core::LentElement<Element> && ::foundation::linear::LentCall<Body&&, Element&>
-                  && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Element&>>
+                  && ::foundation::core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body&&, Element&>>
                   && ::foundation::core::FrameGates<Body>;
 
 // A body of a door of a ring of Unkeyed that holds a linear value by value
@@ -99,7 +100,7 @@ concept CyclicBody = ::foundation::core::LentElement<Element> && ::foundation::l
 template <class Body, class Element>
 concept CyclicLinearBody = ::foundation::core::LinearBody<Body>;
 
-// A body of a door of a ring of Unkeyed whose result holds no borrow, that
+// A body of a door of a ring of Unkeyed whose result borrows only from calls, that
 // holds no linear value and that stores a borrow of the element outside the
 // door (StoringBody of foundation/core/DoorGates.h): the store twin of the
 // door binds to it.  The twin reads the capture facts before the call, so it
@@ -107,7 +108,7 @@ concept CyclicLinearBody = ::foundation::core::LinearBody<Body>;
 template <class Body, class Element>
 concept CyclicStoringBody =
     ::foundation::core::StoringElementOf<Body, Element> && ::foundation::linear::LentCall<Body&&, Element&>
-    && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Element&>>;
+    && ::foundation::core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body&&, Element&>>;
 
 // A body that takes its element to write it, and no const element: the refused
 // twin of the slot door of a ring of Unkeyed binds to it.
@@ -115,12 +116,12 @@ template <class Body, class Element>
 concept CyclicWritingBody =
     ::foundation::linear::LentCall<Body&&, Element&> && !::foundation::linear::LentCall<Body&&, Element const&>;
 
-// A body of a door of a ring whose result holds a borrow: the refused twin of
-// the door binds to it.
+// A body of a door of a ring whose result holds a borrow that is no loan of a call:
+// the refused twin of the door binds to it.
 template <class Body, class Element>
 concept CyclicBorrowGivingBody =
     ::foundation::linear::LentCall<Body&&, Element&>
-    && !::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Element&>>;
+    && !::foundation::core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body&&, Element&>>;
 
 // A body of a door of a held ring that reaches the key of the ring, so the
 // ring or an object that holds it: the refused twin of the door binds to it,
@@ -498,18 +499,18 @@ public:
         requires is_held_ && ::foundation::core::KeyedLinearElementBody<Body, T, key_brand>
     void with_slot(Index<N> slot, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-    // A body whose result holds a borrow binds to these overloads, so the
-    // refusal gives its reason.
+    // A body whose result holds a borrow that is no loan of a call binds to these
+    // overloads, so the refusal gives its reason.
     template <class Body>
         requires(!is_held_) && CyclicBorrowGivingBody<Body, T>
     void update(Index<N> slot, Body&& body) & =
         delete("a later claim reuses each slot of a CyclicBuffer, so the result of a door holds no reference and no "
-               "address: give a plain value");
+               "address: " CRUCIBLE_RESULT_ADVICE);
     template <class Body>
         requires is_held_ && CyclicBorrowGivingBody<Body, T>
     void with_claim(Body&& body) & =
         delete("a later claim reuses each slot of a CyclicBuffer, so the result of a door holds no reference and no "
-               "address: give a plain value");
+               "address: " CRUCIBLE_RESULT_ADVICE);
 
     template <class Body>
     void with_slot(Index<N> slot, Body&& body) && =

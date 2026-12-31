@@ -364,13 +364,13 @@ public:
 
     // The frame door of the elements (the frame doors): body gets the View
     // of the const elements, and the list lends them until body returns.  The
-    // result of body holds no borrow.  A body that writes the elements takes
+    // result of body borrows only from calls.  A body that writes the elements takes
     // with_mut, so no two Views of one list write the same elements.  The
     // body passes the gates of a body (FrameGates of
     // foundation/core/DoorGates.h).
     template <class Body>
         requires ::foundation::linear::LentCall<Body, View<T const>>
-              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, View<T const>>> && FrameGates<Body>
+              && BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body, View<T const>>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<Body, View<T const>>
         with_view(Body&& body) const& noexcept(::foundation::linear::LentNothrowCall<Body, View<T const>>) {
         [[maybe_unused]] auto const lend = this->state_.lends.lend();
@@ -388,7 +388,7 @@ public:
     void with_view(Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
         requires StoringBody<Body> && ::foundation::linear::LentCall<Body, View<T const>>
-                  && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, View<T const>>>
+                  && BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body, View<T const>>>
     void with_view(Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // The lend of the elements to the free frame door with_mut of
@@ -405,14 +405,14 @@ public:
                                                View<T>{SmallList::run_key_(), list.first_(), list.state_.count});
     }
 
-    // A body whose result holds a borrow binds to this overload, so the
-    // refusal gives its reason.
+    // A body whose result holds a borrow that is no loan of a call binds to this
+    // overload, so the refusal gives its reason.
     template <class Body>
         requires ::foundation::linear::LentCall<Body, View<T const>>
-                  && (!HoldsNoBorrow<::foundation::linear::lent_result_t<Body, View<T const>>>)
-    void with_view(Body&& body) const& = delete("the result of a frame door holds no borrow: the next append can move "
-                                                "the elements of the list.  Give a value with no reference and no "
-                                                "address");
+                  && (!BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body, View<T const>>>)
+    void with_view(Body&& body) const& =
+        delete("the result of a frame door holds no borrow: the next append can move the elements of the "
+               "list, so " CRUCIBLE_RESULT_ADVICE);
     template <class Body>
     void with_view(Body&& body) && = delete("a frame door of a temporary SmallList lends elements that the full "
                                             "expression ends");

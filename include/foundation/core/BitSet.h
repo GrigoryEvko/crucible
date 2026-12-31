@@ -747,7 +747,7 @@ public:
     // The frame door of the keys (the walk): body gets the walk of the keys
     // of the set for the time of the call, as in
     // `set.with_keys([&](auto const& keys) noexcept { for (Key key : keys) { ... } })`,
-    // and the door gives the result of body, which holds no borrow.  The walk
+    // and the door gives the result of body, which borrows only from calls.  The walk
     // and its cursors do not copy and do not move, so no cursor outlives the
     // set.  A cursor holds the bits of one word and reads each later word from
     // the set, so a change of the set in body would drop or add later keys.  The
@@ -759,7 +759,7 @@ public:
     // Complexity of a full walk: O(N / W + size()).
     template <class Body>
         requires ::foundation::linear::LentCall<Body, BitKeys<Key, Word> const&>
-              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, BitKeys<Key, Word> const&>>
+              && BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body, BitKeys<Key, Word> const&>>
               && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<Body,
                                                                                              BitKeys<Key, Word> const&>
@@ -992,7 +992,7 @@ public:
     // The frame door of the ids (the walk): body gets the walk of the ids of
     // the set for the time of the call, as in
     // `set.with_keys([&](auto const& ids) noexcept { for (BitId<Tag> id : ids) { ... } })`,
-    // and the door gives the result of body, which holds no borrow.  The walk
+    // and the door gives the result of body, which borrows only from calls.  The walk
     // and its cursors do not copy and do not move, so no cursor outlives the
     // storage of the set.  An id is not a proven index: each door of the set
     // compares an id with the count of the set.  The door calls body through the
@@ -1001,7 +1001,8 @@ public:
     // Complexity of a full walk: O(extent() / 64 + size()).
     template <class Body>
         requires ::foundation::linear::LentCall<Body, BitKeys<BitId<Tag>, std::uint64_t> const&>
-              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, BitKeys<BitId<Tag>, std::uint64_t> const&>>
+              && BorrowsOnlyFromCalls<
+                     ::foundation::linear::lent_result_t<Body, BitKeys<BitId<Tag>, std::uint64_t> const&>>
               && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<
         Body, BitKeys<BitId<Tag>, std::uint64_t> const&>

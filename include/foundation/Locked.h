@@ -54,7 +54,7 @@
 //
 // Body
 //   A body takes T& with no throw, its result leaves the lock (void, or a
-//   value that holds no borrow and fits a Record), and it passes the gates of
+//   value that borrows only from calls and fits a Record), and it passes the gates of
 //   a body (FrameGates of foundation/core/DoorGates.h).  A capture by
 //   reference can still store a borrow of T in an object outside the lock, as
 //   for each frame door.  The body reaches no worker and no host of a pool
@@ -120,12 +120,12 @@ template <class CtxT>
 concept SpinWaitCtx = effects::IsCtx<CtxT> && effects::CtxOwnsCapability<CtxT, effects::Effect::Div>
                    && !effects::CtxOwnsAnyOf<CtxT, effects::Effect::IO, effects::Effect::Block>;
 
-// A result that leaves the lock: void, or a value that holds no borrow and
-// fits a Record.  A borrow of the value would name data that a later holder
-// writes.
+// A result that leaves the lock: void, or a value that borrows only from calls
+// (BorrowsOnlyFromCalls of foundation/core/Choice.h) and fits a Record.  A borrow
+// of the value of the lock would name data that a later holder writes.
 template <class Given>
 concept LeavesTheLock =
-    std::is_void_v<Given> || (core::HoldsNoBorrow<Given> && core::RecordElement<std::remove_cv_t<Given>>);
+    std::is_void_v<Given> || (core::BorrowsOnlyFromCalls<Given> && core::RecordElement<std::remove_cv_t<Given>>);
 
 // A body of a door of Locked<T> (the body of the header comment).  Neither the body nor
 // the value reaches a door that parks its caller, such as a join of a worker of a pool.

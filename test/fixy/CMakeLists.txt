@@ -2703,6 +2703,9 @@ fixy_neg_compile_test(neg_ct_eq_static_view_extent_mismatch
   "use of deleted function .bool foundation::core::ct::eq\\(foundation::core::View<[A-Za-z]+, [A-Za-z]+>, foundation::core::View<[A-Za-z]+, [A-Za-z]+>\\) .with A = const std::byte. B = const std::byte. long unsigned int N = 3. long unsigned int M = 5."
   "ct::eq: the two views have static extents that differ, so they cannot hold one tag")
 fixy_test(test_cyclic_buffer)
+# A body of each door that lends an object gives a loan of the process or of an outer call
+# back, and no borrow of the lent object.
+fixy_test(test_result_loans)
 
 # The ring rejects a capacity that is not a power of two.  Its cursor
 # finds a slot with a mask, and a mask gives the remainder only for a
@@ -6499,18 +6502,18 @@ fixy_neg_compile_test(neg_spsc_ends_ref_alias
 fixy_neg_compile_test(neg_spsc_ends_body_gives_its_end_out
   "use of deleted function .void fixy::concurrent::with_producer\\(SpscSplit<Owner, Brand>&, ProducerToken<Owner, Brand>&, Body&&\\)"
   "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand of the frame")
-# Each other frame door of a split refuses a body whose result holds a
-# borrow: HoldsNoBorrow of foundation/core/Choice.h refuses a Ref of an end or
-# of the owner in the result.
+# Each other frame door of a split refuses a body whose result borrows a part of
+# the split: BorrowsOnlyFromCalls of foundation/core/Choice.h refuses a Ref of an
+# end or of the owner in the result.
 fixy_neg_compile_test(neg_spsc_ends_consumer_body_gives_its_end_out
   "use of deleted function .void fixy::concurrent::with_consumer\\(SpscSplit<Owner, Brand>&, ConsumerToken<Owner, Brand>&, Body&&\\)"
   "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand of the frame")
 fixy_neg_compile_test(neg_spsc_ends_ends_body_gives_an_end_out
   "no matching function for call to .with_ends\\(fixy::concurrent::SpscSplit<.anonymous.::Owner, "
-  "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<Body&&, [A-Za-z]+&, [A-Za-z]+&> >.")
+  "required for the satisfaction of .BorrowsOnlyFromCalls<foundation::linear::lent_result_t<Body&&, [A-Za-z]+&, [A-Za-z]+&> >.")
 fixy_neg_compile_test(neg_spsc_ends_owner_body_gives_the_owner_out
   "no matching function for call to .with_owner\\(fixy::concurrent::SpscSplit<.anonymous.::Owner, "
-  "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<Body&&, const [A-Za-z]+&> >.")
+  "required for the satisfaction of .BorrowsOnlyFromCalls<foundation::linear::lent_result_t<Body&&, const [A-Za-z]+&> >.")
 fixy_neg_compile_test(neg_spsc_ends_held_ends_body_gives_an_end_out
   "no matching function for call to .with_held_ends\\(fixy::concurrent::SpscHeldSplit<.anonymous.::Owner, .anonymous.::HeldBrand>::producer_side_type&, "
   "required for the satisfaction of .SpscFrameValue<foundation::linear::lent_result_t<Body&&, [A-Za-z]+&, [A-Za-z]+&> >.")
@@ -6585,7 +6588,7 @@ fixy_neg_compile_test(neg_spsc_end_pair_held_body_keeps_an_end
   "a body of a frame door stores no borrow outside the frame")
 fixy_neg_compile_test(neg_spsc_end_pair_returned
   "no matching function for call to .with_end_pair\\(fixy::concurrent::SpscSplit<.anonymous.::Owner, "
-  "HoldsNoBorrow")
+  "BorrowsOnlyFromCalls")
 fixy_neg_compile_test(neg_spsc_end_pair_held_nested_door
   "use of deleted function .void fixy::concurrent::SpscHeldSplit<Owner, Brand>::with_end_pair\\("
   "a body of the pair door of a held split reaches a side of its proofs through a borrow")
@@ -8088,7 +8091,7 @@ fixy_neg_compile_test(neg_marked_link_from_a_map
 # linked object leaves the match: the object can end after it.
 fixy_neg_compile_test(neg_marked_link_match_gives_the_link_out
   "no matching function for call to .foundation::core::MarkedLink<\\{anonymous\\}::Request, foundation::core::NoMark>::match\\("
-  "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<[A-Za-z]+&&> >.")
+  "required for the satisfaction of .BorrowsOnlyFromCalls<foundation::linear::lent_result_t<[A-Za-z]+&&> >.")
 
 # ── The snapshot and the single-writer many-reader channel ────────────
 #
@@ -12313,7 +12316,7 @@ fixy_neg_compile_test(neg_owned_thread_copied
   "one thread has one owner of its join.  A copy would join it two times")
 fixy_neg_compile_test(neg_owned_thread_value_holds_a_borrow
   "no matching function for call to .mint_owned_thread"
-  "required for the satisfaction of .HoldsNoBorrow<.*\\[with Given = foundation::core::View<const int")
+  "required for the satisfaction of .BorrowsOnlyFromCalls<.*\\[with Given = foundation::core::View<const int")
 fixy_neg_compile_test(neg_owned_thread_value_is_linear
   "no matching function for call to .mint_owned_thread"
   "required for the satisfaction of .DroppablePayload<.*\\[with Given = <unnamed>::Token\\]")
@@ -12353,7 +12356,7 @@ fixy_neg_compile_test(neg_fp_scope_copy
   "a scope restores the register of one thread, one time")
 fixy_neg_compile_test(neg_fp_scope_ref_returned
   "no matching function for call to .with_fp_scope<foundation::core::kFpModeIeee>"
-  "required for the satisfaction of .HoldsNoBorrow<")
+  "required for the satisfaction of .BorrowsOnlyFromCalls<")
 # The door run_in_fp_mode gives its body no scope, and it returns no borrow of
 # a part of the body.
 fixy_neg_compile_test(neg_fp_mode_body_takes_the_scope
@@ -12403,7 +12406,7 @@ fixy_neg_compile_test(neg_kernel_ctx_from_moved_scope
   "a kernel context holds the address of its scope")
 fixy_neg_compile_test(neg_kernel_ctx_returned_past_its_scope
   "no matching function for call to .with_fp_scope<foundation::core::kFpModeFlushToZero>"
-  "required for the satisfaction of .HoldsNoBorrow<")
+  "required for the satisfaction of .BorrowsOnlyFromCalls<")
 fixy_neg_compile_test(neg_kernel_ctx_direct_construction
   "is private within this context"
   "KernelSource\\(const foundation::os::FpScope<[^>]*>&, foundation::core::ThreadIdentity\\)")
@@ -12729,7 +12732,7 @@ fixy_neg_compile_test(neg_shared_locked_end_of_data_that_stays
 # gives a View of what it keeps has no end.
 fixy_neg_compile_test(neg_shared_locked_end_gives_a_view
   "no matching function for call to .fixy::SharedLocked<.anonymous.::LeavesAView, .*::end_lock\\("
-  "nested requirement .HoldsNoBorrow<decltype \\(data.leave_lock\\(key\\)\\)>. is not satisfied")
+  "nested requirement .BorrowsOnlyFromCalls<decltype \\(data.leave_lock\\(key\\)\\)>. is not satisfied")
 
 fixy_neg_compile_test(neg_blocking_gate_without_permission
   "no matching function for call to .fixy::spin::Gate<\\{anonymous\\}::GateTag, foundation::algebra::lattices::WaitStrategy::AcquireWait, \\(fixy::GateLevel\\)1>::with\\(\\{anonymous\\}::BgLoadCtx&, "

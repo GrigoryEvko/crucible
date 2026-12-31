@@ -246,16 +246,17 @@ struct CrucibleContext;
 class CompiledScope;
 
 // The body of with_compiled (the compiled scope), for the brand of the key of a
-// context: it takes the scope with no throw, its result holds no borrow, it
-// reaches no key of the brand, and it passes the gates of a frame body
-// (FrameGates of foundation/core/DoorGates.h): no linear value, and no borrow
-// outside.  The context holds its key as a member (the key of a context), so a
-// body that reaches no key of the brand reaches no context.  So no body changes
-// the mode of a context, opens a second scope, or keeps the scope past its call.
+// context: it takes the scope with no throw, its result borrows only from calls
+// (BorrowsOnlyFromCalls of foundation/core/Choice.h), it reaches no key of the
+// brand, and it passes the gates of a frame body (FrameGates of
+// foundation/core/DoorGates.h): no linear value, and no borrow outside.  The
+// context holds its key as a member (the key of a context), so a body that reaches
+// no key of the brand reaches no context.  So no body changes the mode of a
+// context, opens a second scope, or keeps the scope past its call.
 template <class Body, class Brand>
 concept CompiledBody = std::is_nothrow_invocable_v<Body&&, CompiledScope&>
                     && (std::is_void_v<std::invoke_result_t<Body&&, CompiledScope&>>
-                        || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, CompiledScope&>>)
+                        || ::foundation::core::BorrowsOnlyFromCalls<std::invoke_result_t<Body&&, CompiledScope&>>)
                     && ::foundation::core::ReachesNoLoanKey<Body, Brand> && ::foundation::core::FrameGates<Body>;
 
 // The result of a body of the scope: the result of body, or Unit for a body that
@@ -1145,7 +1146,7 @@ private:
 //   of a context), and the scope gives its context only by a reference to
 //   const.  So no body changes the mode of a context while a scope lives, and
 //   no body opens a second scope.  The scope does not copy or move, and the
-//   result of a body holds no borrow, so the scope ends with the call of its
+//   result of a body borrows only from calls, so the scope ends with the call of its
 //   body.  So no proof of the compiled mode outlives the mode, and no door of
 //   the scope tests the mode.  The scope holds its context and the plan that
 //   the context replays, and the plan is the proof of the mode.

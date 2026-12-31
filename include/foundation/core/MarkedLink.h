@@ -150,8 +150,9 @@ public:
 
     // The result of on_empty for the empty word, of on_link for a link, with
     // the Ref of its object, or of on_mark for a mark, with the mark.  The
-    // three arms give one type, and that type holds no borrow
-    // (HoldsNoBorrow of foundation/core/Choice.h).  The linked object can
+    // three arms give one type, and that type borrows only from calls
+    // (BorrowsOnlyFromCalls of foundation/core/Choice.h).  The Ref has no brand
+    // of a call (MarkedLinkTarget), so it is no such borrow.  The linked object can
     // end after the match, as the posted object of post_and_wait ends with
     // the frame of its poster, so no Ref of it leaves the match.
     // Complexity: two compares and one arm.
@@ -163,7 +164,7 @@ public:
                               ::foundation::linear::lent_result_t<OnLink&&, LinkRef>>
               && std::same_as<::foundation::linear::lent_result_t<OnEmpty&&>,
                               ::foundation::linear::lent_result_t<OnMark&&, Mark>>
-              && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<OnEmpty&&>>
+              && ::foundation::core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<OnEmpty&&>>
               && ::foundation::linear::HoldsNoLinearValue<OnEmpty> && ::foundation::linear::HoldsNoLinearValue<OnLink>
               && ::foundation::linear::HoldsNoLinearValue<OnMark>
     [[gnu::always_inline]] ::foundation::linear::lent_result_t<OnEmpty&&> match(OnEmpty&& on_empty, OnLink&& on_link,

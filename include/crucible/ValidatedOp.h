@@ -527,13 +527,13 @@ template <uint32_t Capacity>
 class RecordedOpRecords;
 
 // The body of with_recorded_source: it takes the source of the op for the
-// life of its frame, and its result holds no borrow, so no View of the
+// life of its frame, and its result borrows only from calls, so no View of the
 // records leaves the frame.
 template <class Body, uint32_t Capacity, class Build>
-concept RecordedSourceBody =
-    std::is_nothrow_invocable_v<Body&&, RecordedOpSource<Capacity, Build> const&>
-    && (std::is_void_v<std::invoke_result_t<Body&&, RecordedOpSource<Capacity, Build> const&>>
-        || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, RecordedOpSource<Capacity, Build> const&>>);
+concept RecordedSourceBody = std::is_nothrow_invocable_v<Body&&, RecordedOpSource<Capacity, Build> const&>
+                          && (std::is_void_v<std::invoke_result_t<Body&&, RecordedOpSource<Capacity, Build> const&>>
+                              || ::foundation::core::BorrowsOnlyFromCalls<
+                                  std::invoke_result_t<Body&&, RecordedOpSource<Capacity, Build> const&>>);
 
 // The door of the source of one op of a recording kernel.  It takes the slots
 // of the records, the one writer of the slots, by move, and the counts of the

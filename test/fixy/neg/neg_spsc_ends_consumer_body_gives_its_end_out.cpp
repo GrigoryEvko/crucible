@@ -5,7 +5,7 @@
 // would let the caller read the side after the frame, beside the next holder
 // of the side.
 //
-// Expected diagnostic: SpscFrameValue tests HoldsNoBorrow of
+// Expected diagnostic: SpscFrameValue tests BorrowsOnlyFromCalls of
 // foundation/core/Choice.h on the result, so the call takes the deleted twin
 // of with_consumer, which gives the reason.
 

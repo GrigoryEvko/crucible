@@ -6,7 +6,7 @@
 // it.
 //
 // Expected diagnostic: LockBody refuses the result through LeavesTheLock,
-// because HoldsNoBorrow of foundation/core/Choice.h refuses each reference.
+// because BorrowsOnlyFromCalls of foundation/core/Choice.h refuses each reference.
 // Thus the call finds no door with.
 
 #include <foundation/Locked.h>

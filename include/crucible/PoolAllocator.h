@@ -143,14 +143,14 @@ using PoolSlotColumns = ::fixy::HeapColumns<::fixy::Option<::fixy::RunAddress>, 
 using AddressColumn = ::fixy::View<const ::fixy::Option<::fixy::RunAddress>>;
 
 // The body of with_addresses: it takes the column with no throw, its result
-// holds no borrow, it reaches no writer of the columns of a pool, and it
+// borrows only from calls, it reaches no writer of the columns of a pool, and it
 // passes the gates of a frame body (FrameGates of foundation/core/DoorGates.h):
 // no linear value, and no borrow outside.  A writer of the columns could give
 // them new storage while the body holds the column of the old storage.
 template <class Body>
 concept PoolColumnBody = std::is_nothrow_invocable_v<Body&&, AddressColumn>
                       && (std::is_void_v<std::invoke_result_t<Body&&, AddressColumn>>
-                          || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, AddressColumn>>)
+                          || ::foundation::core::BorrowsOnlyFromCalls<std::invoke_result_t<Body&&, AddressColumn>>)
                       && ::foundation::core::ReachesNoWriterOf<std::remove_cvref_t<Body>, PoolSlotColumns>
                       && ::foundation::core::FrameGates<Body>;
 
@@ -443,7 +443,7 @@ public:
     // The column of addresses, for an inner loop that wants to hoist the
     // indirection out of itself.  The door gives body the View of the column
     // for the time of the call, and the door gives the result of body, which
-    // holds no borrow.  So no View of the column outlives the call.  A body
+    // borrows only from calls.  So no View of the column outlives the call.  A body
     // that reaches a writer of the columns, such as the pool or the context
     // by a reference that is not const, does not compile (PoolColumnBody), and
     // a change of the pool through a second name in the body ends the process

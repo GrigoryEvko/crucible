@@ -4,7 +4,7 @@
 // Violation: the body returns the TextView that the door lends.  The next
 // append can move the characters, so the view would name freed storage.
 //
-// Expected diagnostic: HoldsNoBorrow of foundation/core/Choice.h refuses the
+// Expected diagnostic: BorrowsOnlyFromCalls of foundation/core/Choice.h refuses the
 // result, which holds an address.  Thus the call takes the deleted twin of
 // with_view, which gives the reason.
 

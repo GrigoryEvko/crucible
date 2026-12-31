@@ -176,10 +176,10 @@ struct LoadFacts final {
 template <class Body>
 concept TakesLoadFacts = ::foundation::linear::LentNothrowCall<Body&&, LoadFacts const&>;
 
-// The result of a body leaves the frame of the facts, so it holds no borrow.
+// The result of a body leaves the frame of the facts, so it borrows only from calls.
 template <class Body>
 concept FactsResultLeaves =
-    ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, LoadFacts const&>>;
+    ::foundation::core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body&&, LoadFacts const&>>;
 
 // The bodies that the door takes.  The facts borrow the frame of the door with no
 // brand, so the gates of a frame door keep each borrow in it

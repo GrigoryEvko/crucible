@@ -350,13 +350,13 @@ class FpScope;
 
 // The body of an FP scope of Mode: it takes the scope by const reference, it
 // passes the gates of a frame body (FrameGates of foundation/core/DoorGates.h),
-// and it gives void or a value that holds no borrow (HoldsNoBorrow of
+// and it gives void or a value that borrows only from calls (BorrowsOnlyFromCalls of
 // foundation/core/Choice.h).  So no reference or address of the scope leaves
 // the frame, such as a kernel context of foundation/effects/Ctx.h, which holds
 // the address of its scope.
 template <class Body, core::FpMode Mode>
 concept FpScopeBody = core::FrameGates<Body> && ::foundation::linear::LentNothrowCall<Body&, FpScope<Mode> const&>
-                   && core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&, FpScope<Mode> const&>>;
+                   && core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body&, FpScope<Mode> const&>>;
 
 template <core::FpMode Mode, class Body>
     requires EncodableFpMode<Mode> && FpScopeBody<Body, Mode>

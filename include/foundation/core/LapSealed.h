@@ -48,8 +48,8 @@
 //   The door gives the Ref only to the body, through call_lent of
 //   foundation/Linear.h.  The body holds no linear value by value, it stores
 //   no borrow outside the door (FrameGates of foundation/core/DoorGates.h),
-//   and its result holds no borrow.  So the Ref of a lap does not outlive the
-//   lap.
+//   and its result borrows only from calls.  So the Ref of a lap does not outlive
+//   the lap.
 //
 // Readers
 //   copy_run and copy_at copy objects out of the slots, and they lend no Ref.  A
@@ -131,10 +131,10 @@ concept LapCallable = ::foundation::linear::LentNothrowCall<Body&&, LapRef<T>, A
 template <class Body, class T, class... Arguments>
 using lap_result_t = ::foundation::linear::lent_result_t<Body&&, LapRef<T>, Arguments&...>;
 
-// The result of a body leaves the door: it is void, or it holds no borrow.
+// The result of a body leaves the door: it is void, or it borrows only from calls.
 template <class Body, class T, class... Arguments>
 concept LapResultLeaves =
-    std::is_void_v<lap_result_t<Body, T, Arguments...>> || HoldsNoBorrow<lap_result_t<Body, T, Arguments...>>;
+    std::is_void_v<lap_result_t<Body, T, Arguments...>> || BorrowsOnlyFromCalls<lap_result_t<Body, T, Arguments...>>;
 
 // The body, the build and each argument reach no key of the brand of a holder.
 template <class Brand, class Body, class Build, class... Arguments>

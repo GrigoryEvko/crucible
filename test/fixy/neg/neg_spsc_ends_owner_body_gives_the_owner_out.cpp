@@ -5,7 +5,7 @@
 // const.  The Ref would outlive the frame, beside the holders of the sides
 // that write the owner.
 //
-// Expected diagnostic: SpscOwnerBody tests HoldsNoBorrow of
+// Expected diagnostic: SpscOwnerBody tests BorrowsOnlyFromCalls of
 // foundation/core/Choice.h on the result.  Thus the call finds no door
 // with_owner.
 

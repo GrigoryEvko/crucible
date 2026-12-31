@@ -66,7 +66,7 @@
 //     no door.  Locked<T, Tag, W, Level> owns its data: it holds the bare lock
 //     of W and one T, both private, and it lends the T only to a body inside
 //     the lock, under the context rule of design note 2.  The result of a
-//     body holds no borrow, so no reference to the T leaves the lock through
+//     body borrows only from calls, so no reference to the T leaves the lock through
 //     the return.  Code that guards data takes Locked.
 //
 //       locked.with(ctx, body)       takes the lock, lends T& to body, and
@@ -654,12 +654,12 @@ using gate_body_result_t = typename detail::gate_body_call<Body, Args>::template
 template <class Body, class Args>
 using gate_body_value_t = ::foundation::core::body_value_t<gate_body_result_t<Body, Args>>;
 
-// A result that leaves the gate: void, or a value that holds no borrow and
-// fits a Record.
+// A result that leaves the gate: void, or a value that borrows only from calls
+// (BorrowsOnlyFromCalls of foundation/core/Choice.h) and fits a Record.
 template <class Given>
 concept LeavesTheGate =
     std::is_void_v<Given>
-    || (::foundation::core::HoldsNoBorrow<Given> && ::foundation::core::RecordElement<std::remove_cv_t<Given>>);
+    || (::foundation::core::BorrowsOnlyFromCalls<Given> && ::foundation::core::RecordElement<std::remove_cv_t<Given>>);
 
 // A body of a door that lends data with no wait, which gets Data&: it takes
 // the data with no throw, its result leaves the door, and it passes the gates
@@ -674,14 +674,14 @@ concept LockedBody =
     ::foundation::core::LentElement<Data> && ::foundation::linear::LentNothrowCall<Body&&, Data&>
     && LeavesTheGate<::foundation::linear::lent_result_t<Body&&, Data&>> && ::foundation::core::FrameGates<Body>;
 
-// A body of such a door whose result holds a borrow: the refused twin of the
-// door binds to it.  A body that also holds a linear value binds to the
-// linear twin alone, so one twin gives the refusal.
+// A body of such a door whose result holds a borrow that is no loan of a call: the
+// refused twin of the door binds to it.  A body that also holds a linear value binds
+// to the linear twin alone, so one twin gives the refusal.
 template <class Body, class Data>
 concept LockedBorrowGivingBody =
     ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::linear::LentNothrowCall<Body&&, Data&>
     && !std::is_void_v<::foundation::linear::lent_result_t<Body&&, Data&>>
-    && !::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Data&>>;
+    && !::foundation::core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body&&, Data&>>;
 
 // A body of such a door that holds a linear value by value (LinearBody of
 // foundation/core/DoorGates.h): the refused twin of the door binds to it.
@@ -691,14 +691,14 @@ concept LockedLinearBody = ::foundation::core::LinearBody<Body>;
 
 // A body of such a door that stores a borrow outside the frame of the door
 // (StoringBody of foundation/core/DoorGates.h): the store twin of the door
-// binds to it.  A body whose result holds a borrow binds to the twin of the
+// binds to it.  A body with a refused result binds to the twin of the
 // result, so one twin gives the refusal.  The twin reads the capture facts
 // before the call, so it reads no call of an admitted body.
 template <class Body, class Data>
 concept LockedStoringBody =
     ::foundation::core::StoringElementOf<Body, Data> && ::foundation::linear::LentCall<Body&&, Data&>
     && (std::is_void_v<::foundation::linear::lent_result_t<Body&&, Data&>>
-        || ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Data&>>);
+        || ::foundation::core::BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body&&, Data&>>);
 
 // A body of a gate door with the arguments Args: it takes them with no throw,
 // its result leaves the gate, it passes the gates of a body (FrameGates of
@@ -712,14 +712,14 @@ concept GateBody =
     && LeavesTheGate<gate_body_result_t<Body, Args>> && ::foundation::core::FrameGates<Body>
     && ReachesNoGateContext<Body>;
 
-// A body of a gate door whose result holds a borrow: the refused twin of the
-// door binds to it.  A body that also holds a linear value binds to the linear
-// twin alone, so one twin gives the refusal.
+// A body of a gate door whose result holds a borrow that is no loan of a call: the
+// refused twin of the door binds to it.  A body that also holds a linear value binds
+// to the linear twin alone, so one twin gives the refusal.
 template <class Body, class Args>
 concept GateBorrowGivingBody =
     ::foundation::linear::HoldsNoLinearValue<Body> && detail::gate_body_call<Body, Args>::is_lent_call
     && !std::is_void_v<gate_body_result_t<Body, Args>>
-    && !::foundation::core::HoldsNoBorrow<gate_body_result_t<Body, Args>>;
+    && !::foundation::core::BorrowsOnlyFromCalls<gate_body_result_t<Body, Args>>;
 
 // A body of a gate door that holds a linear value by value (LinearBody of
 // foundation/core/DoorGates.h): the refused twin of the door binds to it.
@@ -736,14 +736,14 @@ concept GateStoringBody =
     && (!::foundation::core::StoresNoBorrowOutside<Body> || !detail::gate_body_call<Body, Args>::keeps_no_borrow)
     && detail::gate_body_call<Body, Args>::is_lent_call
     && (std::is_void_v<gate_body_result_t<Body, Args>>
-        || ::foundation::core::HoldsNoBorrow<gate_body_result_t<Body, Args>>);
+        || ::foundation::core::BorrowsOnlyFromCalls<gate_body_result_t<Body, Args>>);
 
 // A body of a gate door that passes the gates of a body and reaches a context
 // that can take a gate: the context twin of the door binds to it.
 template <class Body, class Args>
 concept GateContextBody = ::foundation::core::FrameGates<Body> && detail::gate_body_call<Body, Args>::is_lent_call
                        && (std::is_void_v<gate_body_result_t<Body, Args>>
-                           || ::foundation::core::HoldsNoBorrow<gate_body_result_t<Body, Args>>)
+                           || ::foundation::core::BorrowsOnlyFromCalls<gate_body_result_t<Body, Args>>)
                        && !ReachesNoGateContext<Body>;
 
 // The gate that guards no data (design notes 1 and 6).  Its doors take a
@@ -829,7 +829,7 @@ public:
     void try_with(CtxT const& ctx, perm::Permission<Tag, Brand>& proof,
                   Body&& body) = delete(CRUCIBLE_GATE_ORDER_REFUSAL);
 
-    // A body whose result holds a borrow, that holds a linear value by value,
+    // A body whose result does not leave the gate, that holds a linear value by value,
     // that stores a borrow outside the frame, or that reaches a context that
     // can take a gate binds to these overloads, so the refusal gives its
     // reason.
@@ -838,7 +838,7 @@ public:
                   && GateBorrowGivingBody<Body, detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>>>
     void with(CtxT const& ctx, perm::Permission<Tag, Brand>& proof,
               Body&& body) = delete("the result of a body of a gate leaves the gate, so it holds no reference and no "
-                                    "address: give a plain value");
+                                    "address: " CRUCIBLE_RESULT_ADVICE);
     template <typename CtxT, typename Brand, class Body>
         requires CtxMayTake<CtxT, Strategy, Level>
                   && GateLinearBody<Body, detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>>>
@@ -860,7 +860,7 @@ public:
                   && GateBorrowGivingBody<Body, detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>>>
     void try_with(CtxT const& ctx, perm::Permission<Tag, Brand>& proof,
                   Body&& body) = delete("the result of a body of a gate leaves the gate, so it holds no reference "
-                                        "and no address: give a plain value");
+                                        "and no address: " CRUCIBLE_RESULT_ADVICE);
     template <typename CtxT, typename Brand, class Body>
         requires CtxMayTake<CtxT, Strategy, Level>
                   && GateLinearBody<Body, detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>>>
@@ -1017,14 +1017,14 @@ public:
         requires CtxTakesOutOfOrder<CtxT, Strategy, Level>
     void try_with(CtxT const& ctx, Body&& body) const& = delete(CRUCIBLE_GATE_ORDER_REFUSAL);
 
-    // A body whose result holds a borrow, that holds a linear value by value,
+    // A body whose result does not leave the gate, that holds a linear value by value,
     // that stores a borrow outside the frame, or that reaches a context that
     // can take a gate binds to these overloads, so the refusal gives its
     // reason.
     template <typename CtxT, class Body>
         requires CtxMayTake<CtxT, Strategy, Level> && GateBorrowGivingBody<Body, args_t<CtxT, T, Body>>
     void with(CtxT const& ctx, Body&& body) & = delete("the result of a body of a lock leaves the lock, so it holds no "
-                                                       "reference and no address: give a plain value");
+                                                       "reference and no address: " CRUCIBLE_RESULT_ADVICE);
     template <typename CtxT, class Body>
         requires CtxMayTake<CtxT, Strategy, Level> && GateLinearBody<Body, args_t<CtxT, T, Body>>
     void with(CtxT const& ctx, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
@@ -1038,7 +1038,7 @@ public:
         requires CtxMayTake<CtxT, Strategy, Level> && GateBorrowGivingBody<Body, args_t<CtxT, T const, Body>>
     void with(CtxT const& ctx,
               Body&& body) const& = delete("the result of a body of a lock leaves the lock, so it holds "
-                                           "no reference and no address: give a plain value");
+                                           "no reference and no address: " CRUCIBLE_RESULT_ADVICE);
     template <typename CtxT, class Body>
         requires CtxMayTake<CtxT, Strategy, Level> && GateLinearBody<Body, args_t<CtxT, T const, Body>>
     void with(CtxT const& ctx, Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
@@ -1052,8 +1052,9 @@ public:
     // The same eight refusals for the try.
     template <typename CtxT, class Body>
         requires CtxMayTake<CtxT, Strategy, Level> && GateBorrowGivingBody<Body, args_t<CtxT, T, Body>>
-    void try_with(CtxT const& ctx, Body&& body) & = delete("the result of a body of a lock leaves the lock, so it "
-                                                           "holds no reference and no address: give a plain value");
+    void try_with(CtxT const& ctx,
+                  Body&& body) & = delete("the result of a body of a lock leaves the lock, so it "
+                                          "holds no reference and no address: " CRUCIBLE_RESULT_ADVICE);
     template <typename CtxT, class Body>
         requires CtxMayTake<CtxT, Strategy, Level> && GateLinearBody<Body, args_t<CtxT, T, Body>>
     void try_with(CtxT const& ctx, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
@@ -1067,7 +1068,7 @@ public:
         requires CtxMayTake<CtxT, Strategy, Level> && GateBorrowGivingBody<Body, args_t<CtxT, T const, Body>>
     void try_with(CtxT const& ctx,
                   Body&& body) const& = delete("the result of a body of a lock leaves the lock, so it holds no "
-                                               "reference and no address: give a plain value");
+                                               "reference and no address: " CRUCIBLE_RESULT_ADVICE);
     template <typename CtxT, class Body>
         requires CtxMayTake<CtxT, Strategy, Level> && GateLinearBody<Body, args_t<CtxT, T const, Body>>
     void try_with(CtxT const& ctx, Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);

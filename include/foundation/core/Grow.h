@@ -82,11 +82,11 @@
 //   steps of the count are plain, with no atomic step.  A frame door of an
 //   owner from a second thread is a race on the count.
 //
-//   The result of a body holds no borrow (HoldsNoBorrow of Choice.h), so no
-//   body gives the View, a Ref or an address out.  The concept refuses each
-//   class that holds an address, an owner too, so a body that builds an
-//   owner writes it to a variable of the caller.  A body that can store its
-//   View in a variable that it captures by reference does not compile
+//   The result of a body borrows only from calls (BorrowsOnlyFromCalls of
+//   Choice.h), so no body gives the View or an address of the text out.  The
+//   concept refuses each class that holds an address, an owner too, so a body
+//   that builds an owner writes it to a variable of the caller.  A body that can
+//   store its View in a variable that it captures by reference does not compile
 //   (StoresNoBorrowOutside of CaptureStore.h).
 //
 //   A SmallList counts its lends in a LendCount of one byte too, and its doors
@@ -544,11 +544,11 @@ public:
 
     // The frame door of the characters: body gets the TextView of the
     // characters, and the text lends its storage until body returns.  The
-    // result of body holds no borrow.  The body passes the gates of a body
+    // result of body borrows only from calls.  The body passes the gates of a body
     // (FrameGates of foundation/core/DoorGates.h).
     template <class Body>
         requires ::foundation::linear::LentCall<Body, TextView>
-              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, TextView>> && FrameGates<Body>
+              && BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body, TextView>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<Body, TextView>
         with_view(Body&& body) const& noexcept(::foundation::linear::LentNothrowCall<Body, TextView>) {
         [[maybe_unused]] auto const lend = state_.lends.lend();
@@ -566,17 +566,17 @@ public:
     void with_view(Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
         requires StoringBody<Body> && ::foundation::linear::LentCall<Body, TextView>
-                  && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, TextView>>
+                  && BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body, TextView>>
     void with_view(Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
-    // A body whose result holds a borrow binds to this overload, so the
-    // refusal gives its reason.
+    // A body whose result holds a borrow that is no loan of a call binds to this
+    // overload, so the refusal gives its reason.
     template <class Body>
         requires ::foundation::linear::LentCall<Body, TextView>
-                  && (!HoldsNoBorrow<::foundation::linear::lent_result_t<Body, TextView>>)
-    void with_view(Body&& body) const& = delete("the result of a frame door holds no borrow: the next append can end "
-                                                "the storage of the text.  Give a value with no reference and no "
-                                                "address, or freeze the text into a HeapText");
+                  && (!BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body, TextView>>)
+    void with_view(Body&& body) const& =
+        delete("the result of a frame door holds no borrow: the next append can end the storage of the text.  Freeze "
+               "the text into a HeapText, or " CRUCIBLE_RESULT_ADVICE);
     template <class Body>
     void with_view(Body&& body) const&& = delete("a frame door of a temporary GrowText lends storage that the full "
                                                  "expression frees");

@@ -234,8 +234,9 @@
 //                       that is not const takes only a Synchronized element
 // The holder Keyed of foundation/core/Keyed.h lends each element of a heap
 // array in place through a private slot door of the array, whose one caller is
-// the holder.  The result holds no borrow (HoldsNoBorrow of
-// foundation/core/Choice.h), so no reference to the element leaves the door,
+// the holder.  The result holds no borrow of the element: each borrow in it is a
+// loan of an outer call or of the process (BorrowsOnlyFromCalls of
+// foundation/core/Choice.h).  So no reference to the element leaves the door,
 // and the door gives no View.  A const array gives T const&.  The element door
 // of an array calls its body through the arm door call_arm of
 // foundation/core/DoorGates.h, so a body that reaches a writer of an array of
@@ -764,12 +765,12 @@ concept KeyedFrameGates = ReachesNoLoanKey<Body, Brand> && ReachesNoLoanKey<T, B
 
 // The call of a body of the read door of a holder, such as Keyed of
 // foundation/core/Keyed.h: it takes the View of the const elements with no throw, and its result is void, or a
-// value that holds no borrow and fits a Record.  So no View and no reference
-// of the run leaves the door.
+// value that borrows only from calls and fits a Record.  So no View and no
+// reference of the run leaves the door.
 template <class Body, class Run>
 concept KeyedViewCallable = ::foundation::linear::LentNothrowCall<Body&&, Run>
                          && (std::is_void_v<detail::body_result_t<Body&&, Run>>
-                             || (HoldsNoBorrow<detail::body_result_t<Body&&, Run>>
+                             || (BorrowsOnlyFromCalls<detail::body_result_t<Body&&, Run>>
                                  && RecordElement<std::remove_cv_t<detail::body_result_t<Body&&, Run>>>));
 
 // The body of the read door of a holder: a call of KeyedViewCallable that
@@ -1197,13 +1198,13 @@ copy_into_window_(View<T, N> run, std::size_t start, View<T const> source) noexc
 }  // namespace detail
 
 // The body of a keyed element door: it takes the element with no throw, its
-// result holds no borrow and fits a Record, and it passes the gates of a
+// result borrows only from calls and fits a Record, and it passes the gates of a
 // keyed frame body (KeyedFrameGates): it reaches no key of the brand, it
 // holds no linear value by value, and it stores no borrow outside the door.
 template <class Body, class T, class Brand>
 concept KeyedElementBody = LentElement<T> && ::foundation::linear::LentNothrowCall<Body&&, T&>
                         && (std::is_void_v<detail::body_result_t<Body&&, T&>>
-                            || (HoldsNoBorrow<detail::body_result_t<Body&&, T&>>
+                            || (BorrowsOnlyFromCalls<detail::body_result_t<Body&&, T&>>
                                 && RecordElement<std::remove_cv_t<detail::body_result_t<Body&&, T&>>>))
                         && KeyedFrameGates<Body, T, Brand>;
 
@@ -1410,7 +1411,7 @@ public:
 
     // The update door of one element: body gets a copy of the element at a
     // proven index, and then the door puts the copy in the place of the
-    // element.  The door gives the result of body, which holds no borrow.  No
+    // element.  The door gives the result of body, which borrows only from calls.  No
     // reference of the door names the storage of the array while body runs, so
     // a second door of the array, through a helper or an alias, finds whole
     // elements, and the door takes no key.  A nested update or a nested set of
@@ -1424,7 +1425,7 @@ public:
     // Complexity: O(1), and the cost of body, of one copy and of one move.
     template <class Body>
         requires UpdatableElement<T> && LentElement<T> && ::foundation::linear::LentCall<Body, T&>
-              && HoldsNoBorrow<detail::body_result_t<Body, T&>> && FrameGates<Body>
+              && BorrowsOnlyFromCalls<detail::body_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         update(this Owner& self, Index<N> index,
                Body&& body) noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
@@ -1521,7 +1522,7 @@ public:
 
     // The frame door of one element (the element door): body gets the
     // element at a proven index in place, for the time of the call, and the
-    // door gives the result of body.  The result holds no borrow, so no
+    // door gives the result of body.  The result borrows only from calls, so no
     // reference to the element leaves the door.  The door gives that result
     // by value: a deduced auto type is never a reference, and it reads the
     // call of body with no trait.  A const array gives a const element.  An
@@ -1531,7 +1532,7 @@ public:
     // cost of body.
     template <class Body>
         requires ::foundation::transfer::Synchronized<T> && LentElement<T> && ::foundation::linear::LentCall<Body, T&>
-              && HoldsNoBorrow<detail::body_result_t<Body, T&>> && FrameGates<Body>
+              && BorrowsOnlyFromCalls<detail::body_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         with_element(this Owner& self, Index<N> index,
                      Body&& body) noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
@@ -1551,8 +1552,8 @@ public:
         "same element: call set, exchange or update(index, body), or hold the array in a holder Keyed "
         "(foundation/core/Keyed.h) and call with_element(index, body)");
     template <class Body>
-        requires ::foundation::linear::LentCall<Body, T const&> && HoldsNoBorrow<detail::body_result_t<Body, T const&>>
-              && FrameGates<Body>
+        requires ::foundation::linear::LentCall<Body, T const&>
+              && BorrowsOnlyFromCalls<detail::body_result_t<Body, T const&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         with_element(this Owner const& self, Index<N> index,
                      Body&& body) noexcept(::foundation::linear::LentNothrowCall<Body, T const&>) {
@@ -1582,7 +1583,7 @@ public:
     template <class Body, class... Args>
         requires ::foundation::transfer::Synchronized<T> && (sizeof...(Args) > 0)
               && LentElement<T> && ::foundation::linear::LentCall<Body, T&, Args...>
-              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, T&, Args...>> && FrameGates<Body>
+              && BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body, T&, Args...>> && FrameGates<Body>
               && (GivesNoWriterOf<Args, Owner> && ...)
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         with_element(this Owner& self, Index<N> index, Body&& body,
@@ -2711,14 +2712,14 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // caller is the holder Keyed, whose gate keeps each arm away from a
     // second door of the holder.  The body is the body of the element door,
     // with no forced inline, so a door of the holder has the code of that
-    // door.  The two arms give the same type, which holds no borrow.
+    // door.  The two arms give the same type, which borrows only from calls.
     // Complexity: one compare, and the cost of the arm.
     template <class OnSome, class OnNone>
         requires ::foundation::linear::LentCall<OnSome, T&> && ::foundation::linear::LentCall<OnNone>
               && std::same_as<::foundation::linear::lent_result_t<OnSome, T&>,
                               ::foundation::linear::lent_result_t<OnNone>>
-              && HoldsNoBorrow<::foundation::linear::lent_result_t<OnNone>> && ArmsHoldNoLinearValue<OnSome, OnNone>
-              && ArmsStoreNoBorrowOutside<OnSome, OnNone>
+              && BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<OnNone>>
+              && ArmsHoldNoLinearValue<OnSome, OnNone> && ArmsStoreNoBorrowOutside<OnSome, OnNone>
     constexpr ::foundation::linear::lent_result_t<OnNone>
     lend_slot_(std::size_t position, OnSome&& on_some,
                OnNone&& on_none) & noexcept(::foundation::linear::LentNothrowCall<OnSome, T&>
@@ -2925,8 +2926,8 @@ public:
               && ::foundation::linear::LentCall<OnNone>
               && std::same_as<::foundation::linear::lent_result_t<OnSome, T&>,
                               ::foundation::linear::lent_result_t<OnNone>>
-              && HoldsNoBorrow<::foundation::linear::lent_result_t<OnNone>> && ArmsHoldNoLinearValue<OnSome, OnNone>
-              && ArmsStoreNoBorrowOutside<OnSome, OnNone>
+              && BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<OnNone>>
+              && ArmsHoldNoLinearValue<OnSome, OnNone> && ArmsStoreNoBorrowOutside<OnSome, OnNone>
     [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<OnNone>
         with_element(std::size_t position, OnSome&& on_some,
                      OnNone&& on_none) & noexcept(::foundation::linear::LentNothrowCall<OnSome, T&>
@@ -2948,8 +2949,8 @@ public:
         requires ::foundation::linear::LentCall<OnSome, T const&> && ::foundation::linear::LentCall<OnNone>
               && std::same_as<::foundation::linear::lent_result_t<OnSome, T const&>,
                               ::foundation::linear::lent_result_t<OnNone>>
-              && HoldsNoBorrow<::foundation::linear::lent_result_t<OnNone>> && ArmsHoldNoLinearValue<OnSome, OnNone>
-              && ArmsStoreNoBorrowOutside<OnSome, OnNone>
+              && BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<OnNone>>
+              && ArmsHoldNoLinearValue<OnSome, OnNone> && ArmsStoreNoBorrowOutside<OnSome, OnNone>
     [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<OnNone>
         with_element(std::size_t position, OnSome&& on_some,
                      OnNone&& on_none) const& noexcept(::foundation::linear::LentNothrowCall<OnSome, T const&>
@@ -3038,7 +3039,7 @@ public:
     // The update door of one element: body gets a copy of the element at
     // position, and then the door puts the copy in the place of the element
     // (detail::HeapUpdateFrame).  The door gives the result of body, which
-    // holds no borrow.  No reference into the storage lives while body runs,
+    // borrows only from calls.  No reference into the storage lives while body runs,
     // so a second door of the array, through a helper or a second name, finds
     // whole elements.  Such a door can replace the storage, so the frame finds
     // the slot again after body, and a position at or past the count of that
@@ -3051,7 +3052,7 @@ public:
     // Complexity: O(1), and the cost of body, of one copy and of one move.
     template <class Body>
         requires HeapUpdatableElement<T> && LentElement<T> && ::foundation::linear::LentCall<Body, T&>
-              && HoldsNoBorrow<detail::body_result_t<Body, T&>> && FrameGates<Body>
+              && BorrowsOnlyFromCalls<detail::body_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]]
         CRUCIBLE_INLINE constexpr auto update(std::size_t position,
                                               Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
@@ -3527,11 +3528,11 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // Its one caller is the holder Keyed, whose gate keeps each body away
     // from a second door of the holder.  The body is the body of the element
     // door, with no forced inline, so a door of the holder has the code of
-    // that door.  The result holds no borrow.  An empty array ends the
+    // that door.  The result borrows only from calls.  An empty array ends the
     // process, as at_masked does.  Complexity: O(1), and the cost of body.
     template <class Body>
         requires ::foundation::linear::LentCall<Body, T&>
-              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, T&>> && FrameGates<Body>
+              && BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body, T&>> && FrameGates<Body>
     constexpr ::foundation::linear::lent_result_t<Body, T&>
     lend_masked_slot_(std::uint64_t key, Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), held_()[key & this->state_.mask]);
@@ -3654,7 +3655,7 @@ public:
     // The element door of a masked key (the element door): body gets the
     // element at key & (count - 1) in place, as T&, for the time of the call,
     // and the door gives the result of body.  The mask keeps each key below
-    // the count, so the door has no none arm.  The result holds no borrow, so
+    // the count, so the door has no none arm.  The result borrows only from calls, so
     // no reference to the element leaves the door.  A const array gives a
     // const element.  The door writes no state of the array, so two threads
     // can call it on one shared array.  The door that is not const takes only
@@ -3667,7 +3668,7 @@ public:
     // the process, as at_masked does.  Complexity: O(1), and the cost of body.
     template <class Body>
         requires ::foundation::transfer::Synchronized<T> && LentElement<T> && ::foundation::linear::LentCall<Body, T&>
-              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, T&>> && FrameGates<Body>
+              && BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<Body, T&>
         with_masked(std::uint64_t key, Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
         return ::foundation::core::call_arm(*this, static_cast<Body&&>(body), held_()[key & this->state_.mask]);
@@ -3682,7 +3683,7 @@ public:
                "holder Keyed (foundation/core/Keyed.h) and call with_masked(key, body)");
     template <class Body>
         requires ::foundation::linear::LentCall<Body, T const&>
-              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, T const&>> && FrameGates<Body>
+              && BorrowsOnlyFromCalls<::foundation::linear::lent_result_t<Body, T const&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<Body, T const&>
         with_masked(std::uint64_t key,
                     Body&& body) const& noexcept(::foundation::linear::LentNothrowCall<Body, T const&>) {
@@ -3753,7 +3754,7 @@ public:
     // while body runs, so a second door of the array finds whole elements.
     // Such a door can replace the storage, so the frame finds the slot again
     // after body, through the mask of that time.  The door gives the result of
-    // body, which holds no borrow.  A nested update or a nested set of the same
+    // body, which borrows only from calls.  A nested update or a nested set of the same
     // element loses its write: a wrong value and no memory error, which a
     // build with the test oracles ends.  The element is trivially copyable, as
     // for update of a HeapArray.  An empty array ends the process, as
@@ -3761,7 +3762,7 @@ public:
     // of one move.
     template <class Body>
         requires HeapUpdatableElement<T> && LentElement<T> && ::foundation::linear::LentCall<Body, T&>
-              && HoldsNoBorrow<detail::body_result_t<Body, T&>> && FrameGates<Body>
+              && BorrowsOnlyFromCalls<detail::body_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] CRUCIBLE_INLINE constexpr auto
         update_masked(std::uint64_t key, Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
         ::foundation::core::admit_arm(*this, body);

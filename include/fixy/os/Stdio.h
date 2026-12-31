@@ -11,8 +11,8 @@
 //   as a TextView, without its newline, and gives the value of body.  The
 //   view borrows the buffer of the reader, and the next call moves the unread
 //   bytes over that buffer.  So the line lives only in the call of body: the
-//   value of body holds no borrow, and body stores no borrow outside the call
-//   (LineBody).  Body reaches no reader of the same capacity, so no call
+//   value of body borrows only from calls, and body stores no borrow outside the
+//   call (LineBody).  Body reaches no reader of the same capacity, so no call
 //   inside body reads over the line (ReachesNoLineReader).  The end of the
 //   input gives no value, and an empty line
 //   gives an empty view, so the two differ.  A last line with no newline is a
@@ -65,15 +65,15 @@ struct LineTooLong final {};
 // does not fit.
 using LineError = ::foundation::core::OneOf<::foundation::os::Errno, LineTooLong>;
 
-// A body of a line: it takes the line by value with no throw, its value holds
-// no borrow, and it holds no linear value and stores no borrow outside the call
+// A body of a line: it takes the line by value with no throw, its value borrows only
+// from calls, and it holds no linear value and stores no borrow outside the call
 // (FrameGates of foundation/core/DoorGates.h).  The line borrows the buffer of
 // the reader, so no part of it leaves the call.
 template <class Body>
-concept LineBody =
-    ::foundation::linear::LentNothrowCall<Body&&, ::foundation::core::TextView>
-    && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, ::foundation::core::TextView>>
-    && ::foundation::core::FrameGates<Body>;
+concept LineBody = ::foundation::linear::LentNothrowCall<Body&&, ::foundation::core::TextView>
+                && ::foundation::core::BorrowsOnlyFromCalls<
+                       ::foundation::linear::lent_result_t<Body&&, ::foundation::core::TextView>>
+                && ::foundation::core::FrameGates<Body>;
 
 // The answer of a door of a line: the value of the body on the line, or Unit
 // for a body that gives nothing, none at the end of the input, or the error.
@@ -224,7 +224,7 @@ public:
     template <::foundation::effects::IsCtx Ctx, class Body>
         requires CtxAdmitsStdinRead<Ctx> && ::foundation::linear::LentNothrowCall<Body&&, ::foundation::core::TextView>
                   && ::foundation::core::FrameGates<Body>
-                  && (!::foundation::core::HoldsNoBorrow<
+                  && (!::foundation::core::BorrowsOnlyFromCalls<
                       ::foundation::linear::lent_result_t<Body &&, ::foundation::core::TextView>>)
     void with_next_line(Ctx const&, Body&& body) & = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
 

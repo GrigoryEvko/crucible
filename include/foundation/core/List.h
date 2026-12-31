@@ -886,7 +886,7 @@ public:
 
     // The update door of one element (the writers): body gets a copy of the
     // element at index, and then the door puts the copy in the place of the
-    // element.  The door gives the result of body, which holds no borrow.  No
+    // element.  The door gives the result of body, which borrows only from calls.  No
     // reference of the door names a slot of the list while body runs.  A
     // nested set or update of the same element loses its write, as in the
     // update door of a FixedArray (foundation/core/Array.h).  An index at or
@@ -894,7 +894,7 @@ public:
     // of one copy and of one move.
     template <class Body>
         requires UpdatableElement<T> && LentElement<T> && is_assigned_in_place_
-              && ::foundation::linear::LentCall<Body, T&> && HoldsNoBorrow<detail::body_result_t<Body, T&>>
+              && ::foundation::linear::LentCall<Body, T&> && BorrowsOnlyFromCalls<detail::body_result_t<Body, T&>>
               && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         update(Index<N> index, Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
