@@ -155,6 +155,12 @@ struct ModelRegion {
 // (Vigil::find_region_of_model).  The caller stands between two forwards.
 CRUCIBLE_API ModelRegion region_of_model(CrucibleHandle handle, uint8_t model) noexcept;
 
+// Looks for a refused op in the region of region_of_model before its next forward.  The
+// outcome is the one that a prepare after a forward with no draw gives for the first such
+// op, DONE with no such op, or NO_REGION.  A prepare needs a trace of the forward, and this
+// scan needs none.  Linear in the ops of the region.
+CRUCIBLE_API ReplayStatus scan_region_of_model(CrucibleHandle handle, uint8_t model) noexcept;
+
 // The mark that an eager call of a wrapped module gives the Vigil: its entry,
 // or its exit with a result or with an error.  The mark forgotten tells that the
 // wrap of the module ended, so its number can go to another module.
@@ -218,6 +224,10 @@ schema_name_of(crucible::SchemaHash schema_hash) noexcept;
 // state gives DISPATCH_STATE, and so does a replay in another state than the
 // one of its prepare.
 CRUCIBLE_API bool has_plain_dispatch_state() noexcept;
+
+// True when an eager forward of the calling thread leaves nothing to the session: grad mode
+// is off, and no op reaches the recording kernels, whose gate mark_forward opens and closes.
+CRUCIBLE_API bool runs_unseen() noexcept;
 
 // Drops the plan at place, which a prepare for handle put there, and gives the
 // handle status.  LIVE and STALE mean that the plan is gone: a plan whose Vigil

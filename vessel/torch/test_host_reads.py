@@ -20,9 +20,9 @@ the record.  So the prepare must refuse a forward that asks for it.
                       no event.  The wrap refuses the forward with the name of
                       the function
 
-A storage object needs no names of its own.  A forward gets the storage of a
-tensor only through a host read, and the held cases refuse a storage that the
-module holds.
+A storage object needs no names of its own.  Its read and its write of a number
+are ops, and the scan of the region refuses them before the pins do.  The
+refusal then names the op.
 
 Usage:
     python test_host_reads.py [CASE ...]
@@ -146,11 +146,13 @@ WRITES: dict[str, Callable[[torch.Tensor], Any]] = {
     "numpy": lambda tensor: tensor.numpy().fill(0.0),
     "untyped_storage": lambda tensor: tensor.untyped_storage().fill_(0),
 }
+# The op that the refusal names in the place of the name, for a write that is an op.
+OPS_OF_WRITES = {"untyped_storage": "aten::set_"}
 # Each held object with the words of the refusal, the function that makes it and the read.
 HELD: dict[str, tuple[str, Callable[[torch.Tensor], Any], Callable[[Any], float]]] = {
     "array": ("Reader.held", lambda tensor: tensor.numpy(), lambda held: float(held[0])),
     "memoryview": ("Reader.held", lambda tensor: memoryview(tensor.numpy()), lambda held: float(held[0])),
-    "storage": ("Reader.held", lambda tensor: tensor.untyped_storage(), lambda held: float(held[3])),
+    "storage": ("aten::item", lambda tensor: tensor.untyped_storage(), lambda held: float(held[3])),
     "partial": ("Reader.held", lambda tensor: functools.partial(torch.Tensor.tolist, tensor), lambda held: held()[0]),
     "methodcaller": ("Tensor.tolist", lambda tensor: (operator.methodcaller("tolist"), tensor),
                      lambda held: held[0](held[1])[0]),
@@ -167,7 +169,7 @@ GIVEN: dict[str, tuple[str, Callable[[torch.Tensor], float]]] = {
 CASES: dict[str, Callable[[], list[str]]] = {
     **{f"read by {name}": lambda name=name, read=read: judge(Reader(read, None), name, False)
        for name, read in READS.items()},
-    **{f"write by {name}": lambda name=name, write=write: judge(Writer(write), name, True)
+    **{f"write by {name}": lambda text=OPS_OF_WRITES.get(name, name), write=write: judge(Writer(write), text, True)
        for name, write in WRITES.items()},
     **{f"held {name}": lambda text=text, hold=hold, read=read: judge(Reader(read, hold), text, False)
        for name, (text, hold, read) in HELD.items()},

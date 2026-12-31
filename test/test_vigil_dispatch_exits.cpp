@@ -172,9 +172,20 @@ public:
         return compiled;
     }
 
-    // True when the next forward of the model replays a region.
+    // True when the next forward of the model replays a region.  The Vigil then lends the
+    // region with that hash, from the context or from the cache, and none else.
     [[nodiscard]] bool has_region(uint8_t number) {
-        return bool{vigil.find_region_of_model(context(), IterationDetector::ModelNumber{number})};
+        const IterationDetector::ModelNumber model{number};
+        const ContentHash hash = vigil.find_region_of_model(context(), model);
+        const bool is_right = vigil
+                                  .with_region_of_model(context(), model,
+                                                        [hash](RegionNode const& region) noexcept {
+                                                            return region.content_hash == hash && region.num_ops() != 0;
+                                                        })
+                                  .match([hash](bool is_same) noexcept { return is_same && bool{hash}; },
+                                         [hash] noexcept { return !hash; });
+        CRUCIBLE_FATAL_INVARIANT(is_right);
+        return bool{hash};
     }
 
     // Runs count ops that no earlier op equals, and gives how many of them went

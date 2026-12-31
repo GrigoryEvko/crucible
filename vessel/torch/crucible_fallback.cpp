@@ -1966,6 +1966,18 @@ static void take_bound_scalars(RecordedOpPod& pod, std::size_t op_index, BoundSc
     });
 }
 
+// The copy of the region that the next forward of a model replays (copy_region), or none.
+// Its scalars are the ones of the recording, which decide no refusal of an op.  Linear in
+// the region.
+[[nodiscard]] static ::fixy::Option<CopiedRegion>
+copy_region_of_model(crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
+                     crucible::IterationDetector::ModelNumber model) noexcept {
+    const ::fixy::InitLoadCtx init{::foundation::effects::host::InitOwner::mint_init_context()};
+    return vigil.with_region_of_model(fg, model, [alloc = init.cap().alloc](crucible::RegionNode const& own) noexcept {
+        return copy_region(own, BoundScalarView{}, alloc);
+    });
+}
+
 // The tag of the scalar at position of an op (ScalarType2 of
 // crucible/TraceRing.h).
 [[nodiscard]] static uint32_t scalar_tag_at(RecordedOpPod const& pod, uint32_t position) noexcept {
@@ -4795,7 +4807,24 @@ void drop_all_replays() noexcept {
 
 bool has_plain_dispatch_state() noexcept { return is_plain_state(read_dispatch_state()); }
 
+bool runs_unseen() noexcept {
+    return !is_grad_mode_enabled() && !c10::impl::tls_is_dispatch_key_included(c10::DispatchKey::Crucible);
+}
+
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+ReplayStatus scan_region_of_model(CrucibleHandle handle, uint8_t model) noexcept {
+    ReplayStatus scanned{};
+    const ReplayStatus status =
+        enter_replay(handle, [model, &scanned](crucible::Vigil& vigil, crucible::VigilFgCtx const& fg) -> uint32_t {
+            CRUCIBLE_LET_ELSE(region, copy_region_of_model(vigil, fg, crucible::IterationDetector::ModelNumber{model}),
+                              uint32_t{CRUCIBLE_REPLAY_NO_REGION});
+            return scan_refused_ops(region, ForwardDraws::none, scanned.can_draw, scanned.refused_op);
+        });
+    scanned.handle_status = status.handle_status;
+    scanned.outcome = status.outcome;
+    return scanned;
+}
 
 uint32_t set_output_watch(CrucibleHandle handle, OutputWatch watch) noexcept {
     // Also when the Vigil of the forward ended inside of it.

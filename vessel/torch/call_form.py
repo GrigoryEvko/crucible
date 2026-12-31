@@ -41,6 +41,12 @@ The pause
     MOST_SKIPPED.  So a pause is no longer than the calls before it that ran without a replay.
     MISSES_BETWEEN_PAUSES calls between two pauses ask again, which is enough for a plan.  A
     call that a plan answers starts the count again.
+
+    A call with an object, such as a cache or a list, has no form, so no plan can answer it.
+    The calls with an object in a place that held one before have a pause of their own beside
+    the one of their names.  A decode gives the same names in each step, first with None for its
+    cache and then with the cache.  The first step can replay, and it does not end the pause of
+    the other ones.
 """
 
 from __future__ import annotations
@@ -66,6 +72,9 @@ _TENSOR = object()
 # The ids of the classes whose objects a key can hold as they are.  A set of the classes would ask a metaclass of the
 # program for a hash.
 _KINDS_BY_VALUE = frozenset(map(id, (type(None), bool, torch.dtype, torch.device, torch.layout, torch.memory_format)))
+# The ids of the classes whose objects are no object for a pause (Pause.for_call).  A tuple and a member of an enum are
+# one there, because only a search tells whether they are constants.
+_PLAIN_KINDS = _KINDS_BY_VALUE | frozenset(map(id, (torch.Tensor, torch.nn.Parameter, int, float, str, bytes)))
 # The ints that fit a word.
 _LEAST_INT, _END_OF_INTS = -1 << 63, 1 << 63
 
@@ -113,7 +122,7 @@ class CallForm:
     def __init__(self, positions: int, names: tuple[str, ...], slots: tuple[Any, ...]) -> None:
         """Keep the parts, with no replay yet."""
         self.positions, self.names, self.slots, self.turn = positions, names, slots, 0
-        self.pause = Pause()
+        self.pause = Pause(names)
         self.answer: Callable[..., Any] | None = None
         self.entry: Any = None
         self.has_ended: list[bool] = [False]
@@ -155,15 +164,38 @@ class Pause:
     """The calls with one set of names that no replay answered.
 
     Attributes:
+        names: The names of the keywords of the calls
         misses: The calls in a row that no replay answered, without the ones of a pause
         to_skip: The calls to come that run with no search
+        of_objects: The pause of the calls with an object in one of places, or None before the first such call
+        places: The positions and the names of the arguments that held an object
     """
 
-    __slots__ = ("misses", "to_skip")
+    __slots__ = ("names", "misses", "to_skip", "of_objects", "places")
 
-    def __init__(self) -> None:
+    def __init__(self, names: tuple[str, ...]) -> None:
         """Start with no call."""
+        self.names = names
         self.misses = self.to_skip = 0
+        self.of_objects: Pause | None = None
+        self.places: tuple[int | str, ...] = ()
+
+    def for_call(self, args: tuple[Any, ...], kwargs: Mapping[str, Any]) -> "Pause":
+        """The pause that counts a call with these names: the one of the objects when it gives one, or this one.  Linear
+        in the places."""
+        for place in self.places:
+            value = kwargs[place] if type(place) is str else args[place] if place < len(args) else None
+            if id(type(value)) not in _PLAIN_KINDS:
+                return self.of_objects or self
+        return self
+
+    def for_object(self, place: int | str) -> "Pause":
+        """The pause of the calls with an object, for a call that gives one in a place."""
+        if place not in self.places:
+            self.places += (place,)
+        if self.of_objects is None:
+            self.of_objects = Pause(self.names)
+        return self.of_objects
 
     def note_miss(self) -> int:
         """Count a call that no replay answered.  After many of them a pause begins, and each one is longer.
@@ -182,19 +214,23 @@ class Pause:
 class CallForms:
     """The forms of the calls of one model.
 
-    A call asks in three steps.  Most calls have the form of the call before, with the
-    same constants (usual).  Then a pause sends a call away with no search (pauses).  The
-    rest pays the search (find_call).  The wrap takes the first two steps itself, because a
-    call that no replay answers must cost what it costs with no form.
+    A call asks in four steps.  The names whose pause began last send most calls of a model
+    with no replay away at once (running).  Most other calls have the form of the call before,
+    with the same constants (usual).  Then another pause sends a call away with no search
+    (pauses).  The rest pays the search (find_call).  The wrap takes the first three steps
+    itself, because a call that no replay answers must cost what it costs with no form.
 
     Attributes:
+        running: One cell with the pause of the names whose calls began a pause last, or None.  A call with no name can
+            also be one of plain tensors, so it never stands there
         usual: The form of the last call that has one, or None.  A pause begins with None here, so it comes first
         pauses: The pause of each set of names
         is_waiting: True when the last search found no form for a key that can begin one, and no row of such searches
             stands before it.  So the first call of a form is no reason for a line in the log
     """
 
-    __slots__ = ("usual", "pauses", "is_waiting", "_forms", "_waiting", "_turn", "_places_to_take", "_end", "_counts")
+    __slots__ = ("running", "usual", "pauses", "is_waiting", "_forms", "_waiting", "_turn", "_places_to_take", "_end",
+                 "_counts")
 
     def __init__(self, end: Callable[[CallForm], None], counts: dict[str, int]) -> None:
         """Start with no form.
@@ -203,6 +239,7 @@ class CallForms:
             end: Ends the replay of a form whose place another one takes
             counts: The eager calls of the session for each reason.  A pause adds all its calls at its start
         """
+        self.running: list[Pause | None] = [None]
         self.usual: CallForm | None = None
         self.pauses: dict[tuple[str, ...], Pause] = {}
         self.is_waiting = False
@@ -221,13 +258,19 @@ class CallForms:
         keys = tuple(map(_key_of, values))
         is_known = None not in keys
         form = self._find_form((len(args), names, keys), values) if is_known else None
-        pause = self.pauses.get(names)
-        if pause is None:
+        of_names = self.pauses.get(names)
+        if of_names is None:
             if len(self.pauses) >= MOST_FORMS:
                 self.pauses.clear()
-            pause = self.pauses[names] = Pause()
+            of_names = self.pauses[names] = Pause(names)
+        pause = of_names
+        if not is_known:
+            place = keys.index(None)
+            # A text or a number with no key counts with the names, because for_call does not tell it from a constant.
+            if id(type(values[place])) not in _PLAIN_KINDS:
+                pause = of_names.for_object(place if place < len(args) else names[place - len(args)])
         if form is None:
-            self._note_miss(pause)
+            self._note_miss(pause, of_names)
             self.is_waiting = is_known and pause.misses <= MOST_FORMS
             return None
         self._turn += 1
@@ -241,17 +284,20 @@ class CallForms:
         shape, or autocast is on.  The replay has a pace of its own for its next try,
         and that pace counts the calls of the pause too (leave_out).
         """
-        calls = self._note_miss(form.pause)
+        calls = self._note_miss(form.pause, form.pause)
         if calls > 0:
             self.usual = None
             if form.entry is not None:
                 form.entry.leave_out(calls)
 
-    def _note_miss(self, pause: Pause) -> int:
-        """Count a call with no answer, and count and return the calls of the pause that it begins, 0 with none."""
+    def _note_miss(self, pause: Pause, of_names: Pause) -> int:
+        """Count a call with no answer, and count and return the calls of the pause that it begins, 0 with none.  pause
+        counts the call, and of_names is the pause of its names: the same one, or the one that holds it for objects."""
         calls = pause.note_miss()
         if calls > 0:
             self._counts["pause"] = self._counts.get("pause", 0) + calls
+            if of_names.names:
+                self.running[0] = of_names
         return calls
 
     def _find_form(self, key: tuple[int, tuple[str, ...], tuple[Any, ...]], values: tuple[Any, ...]) -> CallForm | None:

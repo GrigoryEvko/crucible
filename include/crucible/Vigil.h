@@ -675,6 +675,22 @@ public:
     // O(RegionCache::CAP).
     [[nodiscard]] ContentHash find_region_of_model(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept;
 
+    // Lends the region of find_region_of_model to body before the forward starts, and
+    // gives the result of body, or none when that hash is zero.  Body reads the region
+    // in the call, as for with_active_region.  Its complexity is O(RegionCache::CAP)
+    // and the body.
+    template <class Body>
+        requires RegionReadBody<Body>
+    [[nodiscard]] RegionReadAnswer<Body>
+    with_region_of_model(VigilFgCtx const& fg, IterationDetector::ModelNumber model, Body&& body) noexcept {
+        const ContentHash own = find_region_of_model(fg, model);
+        if (!own) return ::fixy::none;
+        if (own == hash_in_context_()) return replay_.context().with_active_region(static_cast<Body&&>(body));
+        for (RegionCache::Slot const slot : region_cache_.find(own))
+            return region_cache_.with_region(held_regions_, slot, static_cast<Body&&>(body));
+        return ::fixy::none;
+    }
+
     // Ends the use of the number of a model, whose wrap ended or which the
     // program dropped, so the number can go to another model at once.  Its region
     // leaves the context, and it leaves the cache when another one needs the

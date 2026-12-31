@@ -74,6 +74,14 @@
 //   has_plain_classes(*tensors) -> bool
 //       Whether the class of each tensor is torch.Tensor or
 //       torch.nn.Parameter itself.
+//   same_bytes(left, right) -> bool | None
+//       Whether two tensors have one element type, equal sizes and equal bytes.  None for a
+//       pair that needs the ops of PyTorch: a subclass, a view with steps, a sparse or a
+//       quantized tensor, or one with a negative or a conjugate bit (compare_bytes).
+//   runs_unseen(thread) -> bool
+//       Whether the calling thread has this number (threading.get_ident), its grad
+//       mode is off, and none of its ops reaches the session.  An eager forward then
+//       needs no mark.
 //   mark_forward(handle, word) -> int
 //       Marks the entry (0) of an eager forward of a wrapped module, or its
 //       exit with a result (1) or with an error (2), or the end of the wrap of
@@ -86,6 +94,10 @@
 //   region_of(handle, model) -> int
 //       The content hash of the region that the next forward of the module with
 //       the number model replays in the Vigil, or 0 when the Vigil records it.
+//   scan(handle, model) -> (outcome, name, index, can_draw, None)
+//       The first op of this region that a replay refuses, in the form of the result
+//       of a prepare, with the outcome DONE when there is none.  It needs no trace of a
+//       forward (scan_region_of_model of replay_api.h).
 //   drop(plan) -> None, drop(None) -> None
 //       Ends the plan and its watch now.  A later replay of it gives STALE.  The
 //       call also drops each plan that another thread ended, whose Vigil belongs
@@ -185,6 +197,11 @@
 //
 //   No follow finds this, because the bits of the result are equal:
 //   - A side effect of the forward, such as print.  Only an eager call has it.
+//
+//   No watch of CPython tells of this, and a follow finds it only when the result
+//   differs:
+//   - A write into the memory of an object by ctypes or by code of C, such as one
+//     into the co_consts of a code object.
 //
 //   The prepare refuses a result that requires a gradient, a view of a
 //   parameter, of a buffer or of an argument, and a tensor of an inference mode
@@ -617,6 +634,54 @@ constexpr void for_each_entry(std::ptrdiff_t size, std::ptrdiff_t step, Body&& b
             return folded;
         },
         fold_kind);
+}
+
+// What a compare of the bytes of two tensors tells (compare_bytes).
+enum class SameBytes : uint8_t {
+    no,
+    yes,
+    // The bytes of one of the two do not lie in one run, or they alone are not its values.
+    unknown,
+};
+
+// True when the bytes of a tensor alone are its values: they lie in one run of memory of the
+// host, and no negative and no conjugate bit changes them.
+[[nodiscard]] inline bool is_plain_run(SupportedTensor const& tensor) noexcept {
+    return tensor.is_defined() && tensor.is_on_host() && tensor.is_contiguous() && !tensor.is_neg()
+        && !tensor.is_conj();
+}
+
+// True when the storage of a tensor of is_plain_run holds each of its bytes.  A program can
+// make a storage shorter than its tensors (UntypedStorage.resize_).
+[[nodiscard]] inline bool has_all_bytes(SupportedTensor const& tensor) noexcept {
+    const std::size_t held = tensor.storage_nbytes();
+    const std::size_t offset =
+        tensor.item_bytes()
+        * ::fixy::narrow<std::size_t>(tensor.storage_offset()).expect("a storage offset is not negative");
+    return tensor.byte_count() == 0 || (offset <= held && tensor.byte_count() <= held - offset);
+}
+
+// Compares two tensors by their element type, their sizes and their bytes, so a NaN is equal
+// to the same NaN, and 0.0 is not equal to -0.0.  A tensor whose storage no longer holds all
+// its bytes is equal to none.  No op runs.  Linear in the bytes up to the first difference.
+[[nodiscard]] inline SameBytes compare_runs(SupportedTensor const& left, SupportedTensor const& right) noexcept {
+    if (!is_plain_run(left) || !is_plain_run(right)) return SameBytes::unknown;
+    const bool is_same = left.scalar_type() == right.scalar_type() && ::fixy::equal(left.sizes(), right.sizes())
+                      && has_all_bytes(left) && has_all_bytes(right) && ::fixy::equal(left.bytes(), right.bytes());
+    return is_same ? SameBytes::yes : SameBytes::no;
+}
+
+// compare_runs for two tensors of any kind.  A kind that no noexcept path can read gives
+// unknown.
+[[nodiscard]] inline SameBytes compare_bytes(::fixy::Result<SupportedTensor, TensorKind>&& left,
+                                             ::fixy::Result<SupportedTensor, TensorKind>&& right) noexcept {
+    return static_cast<::fixy::Result<SupportedTensor, TensorKind>&&>(left).match(
+        [&right](SupportedTensor one) noexcept {
+            return static_cast<::fixy::Result<SupportedTensor, TensorKind>&&>(right).match(
+                [&one](SupportedTensor other) noexcept { return compare_runs(one, other); },
+                [](TensorKind) noexcept { return SameBytes::unknown; });
+        },
+        [](TensorKind) noexcept { return SameBytes::unknown; });
 }
 
 // The input of a call with this count of arguments, or 0 for a call that is not
@@ -1491,15 +1556,44 @@ static PyObject* has_plain_classes(PyObject* /*module*/, PyObject* const* args, 
         holds_each(nargs, [args](std::ptrdiff_t position) { return !is_subclass_tensor(args[position]); }) ? 1 : 0);
 }
 
+// The result that made gives for the two arguments of a call, or a TypeError with the
+// text for another count of arguments.
+template <class Made>
+static PyObject* call_with_two(PyObject* const* args, Py_ssize_t nargs, char const* text, Made&& made) {
+    if (nargs != 2) return raise_type_error(text);
+    return made(args[0], args[1]);
+}
+
+// same_bytes(left, right) -> bool | None.  None for an object of another class than torch.Tensor and
+// torch.nn.Parameter too.
+static PyObject* same_bytes(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+    return call_with_two(args, nargs, "same_bytes takes two tensors", [](PyObject* left, PyObject* right) {
+        if (is_subclass_tensor(left) || is_subclass_tensor(right)) return Py_NewRef(Py_None);
+        const crucible::vessel::replay_module::SameBytes same = crucible::vessel::replay_module::compare_bytes(
+            crucible::vessel::mint_supported_tensor(*crucible::vessel::plain_tensor_of(left)),
+            crucible::vessel::mint_supported_tensor(*crucible::vessel::plain_tensor_of(right)));
+        return Py_NewRef(crucible::vessel::replay_module::value_at(
+            ::fixy::widen<std::ptrdiff_t>(::fixy::bit_cast<uint8_t>(same)), Py_None, Py_False, Py_True));
+    });
+}
+
+// runs_unseen(thread) -> bool.
+static PyObject* runs_unseen(PyObject* /*module*/, PyObject* thread) {
+    const unsigned long number = PyLong_AsUnsignedLong(thread);
+    if (PyErr_Occurred() != nullptr) return nullptr;
+    return PyBool_FromLong(number == PyThread_get_thread_ident() && crucible::vessel::replay::runs_unseen() ? 1 : 0);
+}
+
 // The result that made gives for the two numbers of a call, a handle and a word,
 // or null with a Python error: a TypeError with the text for another count of
 // arguments, or the error of an argument that is no number of 64 bits.
 template <class Made>
 static PyObject* call_with_word(PyObject* const* args, Py_ssize_t nargs, char const* text, Made&& made) {
-    if (nargs != 2) return raise_type_error(text);
-    CRUCIBLE_LET_ELSE(handle, handle_of(args[0]), nullptr);
-    CRUCIBLE_LET_ELSE(word, handle_of(args[1]), nullptr);
-    return made(handle, word);
+    return call_with_two(args, nargs, text, [&made](PyObject* first, PyObject* second) -> PyObject* {
+        CRUCIBLE_LET_ELSE(handle, handle_of(first), nullptr);
+        CRUCIBLE_LET_ELSE(word, handle_of(second), nullptr);
+        return made(handle, word);
+    });
 }
 
 // mark_forward(handle, word) -> int.
@@ -1521,6 +1615,21 @@ static PyObject* region_of(PyObject* /*module*/, PyObject* const* args, Py_ssize
         args, nargs, "region_of takes a handle and the number of a module", [](CrucibleHandle handle, uint64_t model) {
             return region_result(
                 crucible::vessel::replay::region_of_model(handle, ::fixy::saturating_narrow<uint8_t>(model)));
+        });
+}
+
+// The result of a scan in the form of a prepare that gave no plan, or the error of its handle status.
+static PyObject* scan_result(crucible::vessel::replay::ReplayStatus const& status) {
+    return status.handle_status == CRUCIBLE_HANDLE_LIVE ? prepare_result(status, Py_NewRef(Py_None))
+                                                        : raise_status(status.handle_status);
+}
+
+// scan(handle, model) -> tuple.
+static PyObject* scan(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+    return call_with_word(
+        args, nargs, "scan takes a handle and the number of a module", [](CrucibleHandle handle, uint64_t model) {
+            return scan_result(
+                crucible::vessel::replay::scan_region_of_model(handle, ::fixy::saturating_narrow<uint8_t>(model)));
         });
 }
 
@@ -1612,7 +1721,7 @@ static void free_module(void* /*module*/) {
 
 // The methods of the module.  _PyCFunction_CAST of CPython gives a fast-call
 // function the type of the slot of a method.
-CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 13> methods{{
+CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 16> methods{{
     {"prepare", _PyCFunction_CAST(prepare), METH_FASTCALL,
      "Build the plan of the active region, and watch the pinned dicts."},
     {"replay", _PyCFunction_CAST(replay), METH_FASTCALL,
@@ -1623,10 +1732,16 @@ CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 13> methods{{
      "The word of the sizes and the element types of the arguments, or 0 for a call that no replay can stand for."},
     {"has_plain_classes", _PyCFunction_CAST(has_plain_classes), METH_FASTCALL,
      "Whether the class of each tensor is torch.Tensor or torch.nn.Parameter itself."},
+    {"same_bytes", _PyCFunction_CAST(same_bytes), METH_FASTCALL,
+     "Whether two tensors have equal types, sizes and bytes, or None when the bytes alone do not tell it."},
+    {"runs_unseen", runs_unseen, METH_O,
+     "Whether the calling thread has a number, and an eager forward of it leaves nothing to the session."},
     {"mark_forward", _PyCFunction_CAST(mark_forward), METH_FASTCALL,
      "Mark the entry or the exit of an eager forward of a wrapped module."},
     {"region_of", _PyCFunction_CAST(region_of), METH_FASTCALL,
      "The content hash of the region that the next forward of a wrapped module replays, or 0."},
+    {"scan", _PyCFunction_CAST(scan), METH_FASTCALL,
+     "The first op of that region which a replay refuses, in the form of the result of a prepare."},
     {"drop", _PyCFunction_CAST(drop), METH_FASTCALL, "End a plan and its watch now."},
     {"counts", _PyCFunction_CAST(counts), METH_FASTCALL, "The counts of the watched writes and of the stale calls."},
     {"arm", _PyCFunction_CAST(arm), METH_FASTCALL,

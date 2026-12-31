@@ -93,12 +93,17 @@ class ResultForm(NamedTuple):
         return (self.text == other.text and len(self.constants) == len(other.constants)
                 and all(map(_is_same_constant, self.constants, other.constants)))
 
+    @property
+    def is_one_tensor(self) -> bool:
+        """True for a result that is one tensor alone, with no container."""
+        return self.text == _ONE_TENSOR
+
     def compile_builder(self) -> Callable[[Any], Any] | None:
         """The function that builds the result from what a replay gives, or None when the result is one tensor alone.
 
         A replay gives one tensor as it is, and more of them in a tuple.  Linear in the parts.
         """
-        if self.text == _ONE_TENSOR:
+        if self.is_one_tensor:
             return None
         body = self.text.replace(_ONE_TENSOR, "t") if self.tensor_count == 1 else self.text
         names = {f"c{place}": constant for place, constant in enumerate(self.constants)}

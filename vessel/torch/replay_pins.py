@@ -2044,19 +2044,23 @@ class ForwardTrace:
                  "checks_abc", "name_readers", "error_readers", "asked_names", "reads_whole", "shows", "own_error",
                  "namespaces", "context_values",
                  "_module", "_held", "_given", "_generation_at", "_first_new", "_storages", "_is_open", "_tool",
-                 "_codes_with_lines", "_tool_name", "_thread", "_read_ops", "_lines")
+                 "_codes_with_lines", "_tool_name", "_thread", "_read_ops", "_lines", "_last_op", "_started")
 
     # The traces that run.
     _running: set[Self] = set()
 
     def __init__(self, read_ops: Callable[[], int], module: Any = None,
                  held: Mapping[int, torch.Tensor] = types.MappingProxyType({}), given: tuple[Any, ...] = (),
-                 generation_at: Callable[[int], int] | None = None) -> None:
+                 generation_at: Callable[[int], int] | None = None, last_op: int | None = None) -> None:
         """Make a trace of no forward.  read_ops gives the count of the ops of the region that the Vigil passed, module
         is the replay module, which holds the reader of names, or None for a trace with no reader, held gives the
         tensors that the program holds, by their id, and given the arguments of the forward.  generation_at gives the
         generation of the storage at an address (the method of the dispatch library), or None for a trace that finds
-        no unheld tensor."""
+        no unheld tensor.  last_op is the index of an op for a trace that only gives the place of this op (place_of_op).
+        Such a trace judges no call, and its events stop at the first line after the op."""
+        self._last_op = last_op
+        # The code objects that gave an event, by their ids.  The hash of a code object reads all its bytes and constants.
+        self._started: dict[int, types.CodeType] = {}
         self._module = module
         self._held = held
         self._given = given
@@ -2106,8 +2110,10 @@ class ForwardTrace:
     def __enter__(self) -> Self:
         """Take a tool id and start the events, or stay inactive when each id is in use."""
         # The first call of each function fills its table, which must stay out of the trace.
-        silent = silent_names()
-        known_functions()
+        silent: frozenset[str] = frozenset()
+        if self._last_op is None:
+            silent = silent_names()
+            known_functions()
         monitoring = sys.monitoring
         self._thread = threading.get_ident()
         if self._generation_at is not None:
@@ -2131,7 +2137,8 @@ class ForwardTrace:
             monitoring.register_callback(tool, event, callback)
         # The start of a function of the program turns on the events of its lines (_on_start).
         events = monitoring.events
-        monitoring.set_events(tool, events.PY_START | events.PY_RESUME | events.PY_THROW | events.CALL | events.RAISE)
+        starts = events.PY_START | events.PY_RESUME | events.PY_THROW
+        monitoring.set_events(tool, starts | events.CALL | events.RAISE if self._last_op is None else starts)
         try:
             if self._module is not None and self._module.reads_names:
                 gc.callbacks.append(self._on_collect)
@@ -2182,23 +2189,41 @@ class ForwardTrace:
         for tool in _TOOL_IDS:
             if monitoring.get_tool(tool) != self._tool_name:
                 continue
-            monitoring.set_events(tool, 0)
-            # CPython keeps the events of a code object after the tool gives its id back, up to the next run of it.
-            for code in self._codes_with_lines:
-                monitoring.set_local_events(tool, code, 0)
+            self._stop_events(tool)
             for event in self._callbacks():
                 monitoring.register_callback(tool, event, None)
             monitoring.free_tool_id(tool)
         self._running.discard(self)
         self._is_open = False
-        self._look_at_codes()
+        if self._last_op is None:
+            self._look_at_codes()
+
+    def _stop_events(self, tool: int) -> None:
+        """Turn the events of a tool off.  Linear in the code objects of the program that ran."""
+        sys.monitoring.set_events(tool, 0)
+        # CPython keeps the events of a code object after the tool gives its id back, up to the next run of it.
+        for code in self._codes_with_lines:
+            sys.monitoring.set_local_events(tool, code, 0)
 
     def _callbacks(self) -> dict[int, Callable[..., Any]]:
         """The method for each event of the trace."""
         events = sys.monitoring.events
-        return {events.PY_START: self._on_start, events.PY_RESUME: self._on_start, events.PY_THROW: self._on_start,
+        on_start = self._on_start if self._last_op is None else self._on_start_of_lines
+        return {events.PY_START: on_start, events.PY_RESUME: on_start, events.PY_THROW: on_start,
                 events.CALL: self._on_call, events.LINE: self._on_line, events.PY_RETURN: self._on_return,
                 events.RAISE: self._on_raise}
+
+    def _on_start_of_lines(self, code: types.CodeType, _offset: int, *_: Any) -> None:
+        """Turn on the events of the lines and of the returns of a function of the program that starts or goes on, in a
+        trace of the lines alone."""
+        if threading.get_ident() != self._thread or id(code) in self._started:
+            return
+        self._started[id(code)] = code
+        if not is_library_code(code):
+            events = sys.monitoring.events
+            self.codes.add(code)
+            self._codes_with_lines.append(code)
+            sys.monitoring.set_local_events(self._tool, code, events.LINE | events.PY_RETURN)
 
     def _on_start(self, code: types.CodeType, _offset: int, *_: Any) -> Any:
         """Keep the code object of a function that starts or goes on, such as a generator that the program made before,
@@ -2212,8 +2237,9 @@ class ForwardTrace:
         if code.co_filename == __file__:
             # CPython takes no DISABLE for the event of a throw.
             return None if _ else sys.monitoring.DISABLE
-        if threading.get_ident() != self._thread:
+        if threading.get_ident() != self._thread or (id(code) in self._started and code is not _TENSOR_HASH):
             return None
+        self._started[id(code)] = code
         if code is _TENSOR_HASH and self.identity is None:
             started = sys._getframe(1)
             is_asked = started.f_back is not None and not is_library_code(started.f_back.f_code)
@@ -2287,6 +2313,9 @@ class ForwardTrace:
         if threading.get_ident() != self._thread:
             return
         reached = ProgramLine(self._read_ops(), code, line)
+        if self._last_op is not None and reached.ops_before > self._last_op:
+            self._stop_events(self._tool)
+            return
         if self._lines and reached.ops_before < self._lines[-1].ops_before:
             return
         if self._lines and reached.ops_before == self._lines[-1].ops_before:

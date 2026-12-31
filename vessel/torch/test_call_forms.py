@@ -16,6 +16,10 @@ that answers a call with another constant gives a wrong result.
                 enum, or another constant that looks equal comes
     misses      calls with another constant each time begin no replay, and the session
                 stops to search for their form
+    objects     the calls of a decode with a cache pause, also when each first call of a round
+                has None in its place and replays
+    skipped     a running pause takes each call with its names and an object, and none with other
+                names, with None, with grad mode or on another thread
     paused      calls of a form that never replay, such as ones with another shape each
                 time, run with no search and no record, and they replay after the reason
                 ends
@@ -39,6 +43,7 @@ Exit 0 when each case passes, 1 otherwise.
 from __future__ import annotations
 
 import collections
+import contextlib
 import enum
 import functools
 import gc
@@ -382,6 +387,124 @@ def judge_misses() -> list[str]:
         if begun or searches > most:
             problems.append(f"{name}: {begun} replays begin, and {searches} keys are asked, which is more than {most}")
     return problems
+
+
+class Decoding(nn.Module):
+    """A layer that takes a cache as a decoder does, and whose result does not depend on it."""
+
+    def __init__(self) -> None:
+        """Make the layer."""
+        super().__init__()
+        self.lin = nn.Linear(SIZE, SIZE)
+
+    def forward(self, source: torch.Tensor, mode: float, cache: Any, other: Any) -> torch.Tensor:
+        """The layer."""
+        return self.lin(source) * mode
+
+
+def judge_objects() -> list[str]:
+    """Run a decode in rounds: one call with None in the place of the cache, and then calls with a cache.
+
+    The names are the same in each call.  The call with None replays, and the
+    calls with a cache keep their pause over it.  In the second program the
+    class of the cache and its place change from call to call.
+    """
+    problems, rounds, steps = [], 64, 31
+    programs: dict[str, Callable[[int], dict[str, Any]]] = {
+        "one class": lambda step: {"mode": 2.0, "cache": [step], "other": None},
+        "other classes and places": lambda step: {"mode": 2.0, "cache": None, "other": None} | (
+            {"cache": [step]} if step % 3 == 0 else {"cache": {step: step}} if step % 3 == 1 else {"other": [step]})}
+    for name, give in programs.items():
+        model = Decoding()
+        with CrucibleNative() as ctx, torch.no_grad(), mock.patch.object(
+                call_form, "_key_of", wraps=call_form._key_of) as search:
+            ctx.enable_region_replay(model)
+            source, wrong = torch.rand(SIZE, SIZE), 0
+            for _ in range(rounds):
+                results = [model(source, mode=2.0, cache=None, other=None)]
+                # The plan needs the region that the background thread builds.
+                ctx.flush()
+                results += [model(source, **give(step)) for step in range(steps)]
+                with ctx.unrecorded():
+                    wrong += sum(not torch.equal(result, results[0]) for result in results[1:])
+            replays, searches = ctx.replay_outcomes[ReplayOutcome.DONE], search.call_count
+        # One search asks for the keys of the four arguments, and of the items of a dict and a list for none.
+        most = 4 * (most_asked(rounds * steps) + most_asked(rounds))
+        if wrong or replays < rounds // 2 or searches > most:
+            problems.append(f"{name}: {wrong} results are wrong, {replays} of {rounds} calls with None replay, and "
+                            f"{searches} keys are asked, of at most {most}")
+    return problems
+
+
+def judge_skipped() -> list[str]:
+    """Call a model in a running pause of its calls with a cache, and count the calls that the pause takes.
+
+    A call that differs in one thing is no call of the pause, and each result is right.
+    """
+    problems, kept, source = [], [], torch.rand(SIZE, SIZE)
+    model, make = Decoding(), call_form.CallForms
+    given = {"mode": 2.0, "cache": [1], "other": None}
+
+    def keep_forms(*args: Any) -> call_form.CallForms:
+        """Make the forms of the model, and keep them."""
+        kept.append(make(*args))
+        return kept[-1]
+
+    def call_elsewhere() -> None:
+        """Call the model on another thread."""
+        with torch.no_grad():
+            threads.append(model(source, **given))
+
+    def call_with_grad() -> torch.Tensor:
+        """Call the model with grad mode."""
+        with torch.enable_grad():
+            return model(source, **given).detach()
+
+    threads: list[torch.Tensor] = []
+    # Each call, and whether the pause takes it.
+    calls: dict[str, tuple[Callable[[], Any], bool]] = {
+        "the same names and a list": (lambda: model(source, **given), True),
+        "an object of another class": (lambda: model(source, **{**given, "cache": {1: 1}}), True),
+        "None in the place of the object": (lambda: model(source, **{**given, "cache": None}), False),
+        "another order of the names": (lambda: model(source, cache=[1], mode=2.0, other=None), False),
+        "a name less": (lambda: model(source, 2.0, cache=[1], other=None), False),
+        "grad mode": (call_with_grad, False),
+        "another thread": (lambda: run_thread(call_elsewhere) or threads.pop(), False),
+    }
+    with CrucibleNative() as ctx, torch.no_grad(), mock.patch.object(crucible_native, "CallForms", keep_forms):
+        ctx.enable_region_replay(model)
+        while kept[0].running[0] is None or kept[0].running[0].of_objects.to_skip < 2 * len(calls):
+            model(source, **given)
+        pause = kept[0].running[0].of_objects
+        with ctx.unrecorded():
+            wanted = model.lin(source) * 2.0
+        for name, (call, is_taken) in calls.items():
+            before = pause.to_skip
+            result = call()
+            with ctx.unrecorded():
+                if pause.to_skip != before - is_taken or not torch.equal(result, wanted):
+                    problems.append(f"{name}: the pause takes {before - pause.to_skip} calls, and the result is right: "
+                                    f"{torch.equal(result, wanted)}")
+        module, here = ctx._dispatch.replay_module(), threading.get_ident()
+        with torch.enable_grad():
+            has_grad = module.runs_unseen(here)
+        torch._C._dispatch_tls_set_dispatch_key_included(ctx._dispatch_key, True)
+        is_seen = module.runs_unseen(here)
+        torch._C._dispatch_tls_set_dispatch_key_included(ctx._dispatch_key, False)
+        found = module.runs_unseen(here), is_seen, module.runs_unseen(here + 1), has_grad
+        if found != (True, False, False, False):
+            problems.append(f"the module tells of the thread {found}")
+        with contextlib.suppress(TypeError):
+            module.runs_unseen("a text")
+            problems.append("runs_unseen takes a text")
+    return problems
+
+
+def run_thread(call: Callable[[], None]) -> None:
+    """Run a function on another thread to its end."""
+    thread = threading.Thread(target=call)
+    thread.start()
+    thread.join()
 
 
 def most_asked(calls: int) -> int:
@@ -757,6 +880,8 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "eager": judge_eager,
     "changed": judge_changed,
     "misses": judge_misses,
+    "objects": judge_objects,
+    "skipped": judge_skipped,
     "paused": judge_paused,
     "tries": judge_tries,
     "places": judge_places,

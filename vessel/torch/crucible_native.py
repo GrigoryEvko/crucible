@@ -68,6 +68,7 @@ from call_form import MOST_FORMS, CallForm, CallForms
 from replay_pins import (ForwardTrace, NameRecorder, Refusal, RefusalReach, ReplayPins, is_error_of_session, place_of,
                          place_of_name)
 from result_form import NoFormError, ResultForm, read_result
+from tensor_names import known_functions, silent_names
 
 if TYPE_CHECKING:
     import torch.nn as nn
@@ -711,6 +712,10 @@ REFUSED_OP_REASONS: dict[ReplayOutcome, str] = {
     ReplayOutcome.MISSING_KERNEL: "has no kernel and no fallback at a key of the dispatcher where PyTorch gives each op "
                                   "one, so a replay cannot see a kernel that a library registers there",
 }
+# The ones that the ops of a region alone decide, so the session knows them before the forward runs
+# (_DispatchLib.replay_scan).  The draws of the forward, the kernels of the process and the tensors of the call have a
+# part in the other ones.
+OUTCOMES_OF_REGION = frozenset({ReplayOutcome.HOST_READ, ReplayOutcome.MUTATES_INPUT, ReplayOutcome.DYNAMIC_SHAPE})
 
 
 class PrepareResult(NamedTuple):
@@ -734,6 +739,33 @@ class PrepareResult(NamedTuple):
     op_index: int
     can_draw: bool
     plan: Any
+
+
+def run_uncollected(step: Callable[..., Any], *args: Any) -> Any:
+    """Run a step of the session with no garbage collection of Python inside of it, and give its result.
+
+    A step such as the walk of the pins makes some ten thousand objects that live on, so Python would collect many times
+    inside of one call of the program.  One of these collections can look at each object of the process.  The step frees
+    what it drops by its counts, so nothing piles up.  Its bounds hold its memory (ReplayPins).
+
+    When the objects of the step make a collection due, the end collects the young objects alone.  Else the next
+    allocation of the program starts a collection, and that one can be a full one too.
+
+    The end stands in this function and in no context manager, because a signal handler can raise an error at the start of
+    a function.  The collector is on after it only when it was on before.  A thread that turns it off in the time of the
+    step finds it on again.
+    """
+    is_on = gc.isenabled()
+    try:
+        gc.disable()
+        return step(*args)
+    finally:
+        if is_on:
+            try:
+                if gc.get_count()[0] > gc.get_threshold()[0] > 0:
+                    gc.collect(0)
+            finally:
+                gc.enable()
 
 
 def read_generator() -> torch.Tensor:
@@ -1663,13 +1695,23 @@ class ReplayFollow:
         return calls < self.first or calls % self.every == 0
 
 
-def same_bits(left: torch.Tensor, right: torch.Tensor) -> bool:
+def same_bits(left: torch.Tensor, right: torch.Tensor,
+              same_bytes: Callable[[Any, Any], bool | None] | None = None) -> bool:
     """True when two tensors have one element type, one shape and the same bytes, so a NaN compares by its bits.
 
     The bytes are the bytes of the values: a tensor with the negative or the
     conjugate bit applies it first, because its storage holds the values
     without the bit.
+
+    Args:
+        left: One tensor
+        right: The other tensor
+        same_bytes: The compare of the replay module, which runs no op and judges most pairs, or None to compare with the
+            ops of PyTorch alone
     """
+    is_same = None if same_bytes is None else same_bytes(left, right)
+    if is_same is not None:
+        return is_same
     if left.dtype != right.dtype or left.shape != right.shape:
         return False
     return torch.equal(*(tensor.resolve_neg().resolve_conj().contiguous().reshape(-1).view(torch.uint8)
@@ -1768,20 +1810,26 @@ def gives_again(result: Any, loose: tuple[Any, ...]) -> bool:
     return any(id(container) in known for container in found)
 
 
-def is_same_result(result: Any, form: ResultForm, replayed: Any) -> bool:
+def is_same_result(result: Any, form: ResultForm, replayed: Any,
+                   same_bytes: Callable[[Any, Any], bool | None] | None = None) -> bool:
     """True when what an eager forward returned has the form of a plan, each of its tensors has the kind and the bits of
     the one of the replay (has_same_kind), and the tensors are views of the same ones of them (link_tensors).
 
-    replayed is what the replay module gave: the tensor for one, else a tuple of them.  Linear in the parts of the
-    result and in the bytes of the tensors.
+    replayed is what the replay module gave: the tensor for one, else a tuple of them.  same_bytes is the one of
+    same_bits.  Linear in the parts of the result and in the bytes of the tensors.
     """
+    if form.is_one_tensor and type(result) is torch.Tensor and type(replayed) is torch.Tensor:
+        # Most forwards end here, with no reader of the result and no list of its views.
+        return (has_same_kind(result, replayed) and (result._base is None) == (replayed._base is None)
+                and same_bits(replayed, result, same_bytes))
     try:
         taken = read_result(result)
     except NoFormError:
         return False
     replays = replayed if type(replayed) is tuple else (replayed,)
     return (taken.form.is_same(form) and all(map(has_same_kind, taken.tensors, replays))
-            and link_tensors(taken.tensors) == link_tensors(replays) and all(map(same_bits, replays, taken.tensors)))
+            and link_tensors(taken.tensors) == link_tensors(replays)
+            and all(same_bits(mine, given, same_bytes) for mine, given in zip(replays, taken.tensors)))
 
 
 # The library names of the two vessel libraries, and their build commands.
@@ -3540,6 +3588,23 @@ class _DispatchLib:
             raise
         return PrepareResult(REPLAY_OUTCOMES[code], name, index, can_draw, plan)
 
+    def replay_scan(self, handle: int, model: int) -> PrepareResult:
+        """Look for a refused op in the region that the next forward of the model with a number replays.
+
+        The result is the one of a prepare with no plan.  The scan needs no trace of the forward, and it knows nothing of
+        the draws of the forward and of its tensors, so only OUTCOMES_OF_REGION refuse the region.
+
+        Raises:
+            CrucibleHandleError: If the library refuses the handle
+        """
+        module = self.replay_module()
+        try:
+            code, name, index, can_draw, plan = module.scan(handle, model)
+        except module.HandleStatusError as error:
+            check_handle_status(error.args[0], "_crucible_replay.scan")
+            raise
+        return PrepareResult(REPLAY_OUTCOMES[code], name, index, can_draw, plan)
+
     def replay_drop(self, plan: Any) -> None:
         """End a plan and its watch now, also while something still holds its object.
 
@@ -4187,6 +4252,9 @@ class CrucibleNative:
         if dispatch is None:
             raise RuntimeError("enable_region_replay needs the dispatch library of the session")
         dispatch.replay_module()
+        # The tables of names, which each trace reads.  The first trace would fill them inside of a call of the program.
+        silent_names()
+        known_functions()
         # A second call for one model starts its replay again.
         self.disable_region_replay(model)
         self.replay_refusal = None
@@ -4236,9 +4304,10 @@ class CrucibleNative:
         plain_entry_word, returned_word, raised_word = (
             model_number << 3 | int(mark) for mark in (ForwardMark.ENTRY, ForwardMark.RETURNED, ForwardMark.RAISED))
         live = int(HandleStatus.LIVE)
-        # True while the ops of this thread reach the session (the gate of the
-        # record, mark_forward of replay_api.h).
-        is_recording = functools.partial(torch._C._dispatch_tls_is_dispatch_key_included, self._dispatch_key)
+        # runs_unseen(own_thread) is True on the thread of the session while its
+        # ops do not reach the session (the gate of the record, mark_forward of
+        # replay_api.h) and grad mode is off.
+        runs_unseen, own_thread = module.runs_unseen, self._thread
         is_inside = self._inside_forward
         # The pins of the plan, or None with no plan.  They hold the plan of the
         # replay module (ReplayPins.plan), so the plan ends with them.  The tests
@@ -4254,6 +4323,7 @@ class CrucibleNative:
         prepares = self.prepare_outcomes
         reasons = EagerReasons(type(model).__name__, self.replay_refusals)
         pauses = None if forms is None else forms.pauses
+        running = [None] if forms is None else forms.running
         history, pace = entry.history, entry.pace
         # The region of the last plan.
         plan_region = [0]
@@ -4289,6 +4359,8 @@ class CrucibleNative:
         known_codes: list[frozenset[types.CodeType] | None] = [None]
         # The code of a library that read a state in the traced forwards, each with its globals.
         state_readers: dict[types.CodeType, dict[str, Any]] = {}
+        # The last region with a refused op and the index of the op, and the line of the program that ran it.
+        refused_line: list[Any] = [None, None]
         # True once an error of the session wrote its line.
         has_told_error: list[bool] = [False]
         follows = self.follow_counts
@@ -4341,7 +4413,7 @@ class CrucibleNative:
             With an open gate the ops can belong to the iteration of a training
             loop, such as those of a teacher, and the call gets its marks.
             """
-            return run_eagerly(*args, **kwargs) if is_recording() else original(*args, **kwargs)
+            return original(*args, **kwargs) if runs_unseen(own_thread) else run_eagerly(*args, **kwargs)
 
         def run_elsewhere(*args: Any, **kwargs: Any) -> Any:
             """Run a call of another thread than the one of the session: the forward alone, and note the reason.
@@ -4366,10 +4438,11 @@ class CrucibleNative:
             tensors = None if form is None or form.names != names else form.take_tensors(args, kwargs)
             if tensors is None:
                 pause = pauses.get(names)
+                if pause is not None and pause.places:
+                    pause = pause.for_call(args, kwargs)
                 if pause is not None and pause.to_skip > 0:
-                    # Most calls with a name and no replay end here, so they pay no frame of run_refused.
                     pause.to_skip -= 1
-                    return run_eagerly(*args, **kwargs) if is_recording() else original(*args, **kwargs)
+                    return original(*args, **kwargs) if runs_unseen(own_thread) else run_eagerly(*args, **kwargs)
                 found = forms.find_call(names, args, kwargs)
                 if found is None:
                     if not forms.is_waiting:
@@ -4410,7 +4483,7 @@ class CrucibleNative:
         def has_generator_state(state: torch.Tensor) -> bool:
             """True when the default generator of the CPU is in a state of read_generator."""
             with self.unrecorded():
-                return same_bits(read_generator(), state)
+                return same_bits(read_generator(), state, module.same_bytes)
 
         def end_replay(reason: str) -> None:
             """Run the module eagerly for the rest of the session, and log the reason."""
@@ -4452,6 +4525,46 @@ class CrucibleNative:
                     "function of its parameters, its buffers, its tensor arguments and the state that the session "
                     "watches (enable_region_replay)", type(model).__name__, sizes_of(args), self.replay_refusal, promise,
                     CALLS_BETWEEN_TRIES)
+
+        def refuse_op(found: PrepareResult, place: str | None, args: tuple[Any, ...]) -> None:
+            """Refuse the input of a call whose region holds an op that a replay cannot repeat (REFUSED_OP_REASONS)."""
+            # A region holds an op with no name in the place of an op with a tensor that no record describes, such as one
+            # of more than eight dimensions.
+            name = found.refused_op or "an op with a tensor that the record cannot describe"
+            refuse(Refusal(f"{name} {REFUSED_OP_REASONS[found.outcome]} ({found.outcome.name})", place,
+                           RefusalReach.INPUT), args)
+
+        def run_refused_region(scanned: PrepareResult, region: int, before: CrucibleStatus, run: Callable[..., Any],
+                               *args: Any) -> Any:
+            """Run a call whose region holds a refused op, and refuse its input when the forward still runs that region.
+
+            The scan of the region tells this with no walk of the pins and with no trace of the calls.  Each later try of
+            the input scans again, so it costs little more than a recorded forward.  Only the line of the program that ran
+            the op needs a trace, and one of the lines alone gives it.  The line of the last region stays for its next
+            tries.
+            """
+            op = region, scanned.op_index
+            if refused_line[0] == op:
+                result, place = run(*args), refused_line[1]
+            else:
+                trace = ForwardTrace(lambda: vessel.status(self._handle).replay_cursor, last_op=scanned.op_index)
+                try:
+                    with trace:
+                        result = run(*args)
+                finally:
+                    # A signal handler can raise an error at the start of the end that the block runs.
+                    trace.end()
+                place = trace.place_of_op(scanned.op_index)
+            after = vessel.status(self._handle)
+            if not is_iteration_of(region, before, after):
+                # The forward ran other ops, so its lines tell nothing of the region.
+                reasons.note(reason_of_recording(after) or "other ops")
+                return result
+            refused_line[:] = op, place
+            region_inputs.note_iteration(region, input_of(*args))
+            prepares[scanned.outcome] += 1
+            refuse_op(scanned, place, args)
+            return result
 
         def runs_alone(call_input: int, calls: int) -> bool:
             """Take a plain call with no answer of a plan, and tell whether it runs alone (InputHistory.should_run_alone).
@@ -4568,9 +4681,13 @@ class CrucibleNative:
                     return run(*args)
                 if has_missed[0] and not pace_of_misses.should_verify(0):
                     return run(*args)
+            if region != 0 and can_run:
+                scanned = dispatch.replay_scan(self._handle, model_number)
+                if scanned.outcome in OUTCOMES_OF_REGION:
+                    return run_refused_region(scanned, region, before, run, *args)
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
-            pins = (ReplayPins(model, session_hooks, frozenset(learned), needs_namespaces[0], known_codes[0],
-                               dict(state_readers), constants) if region != 0 else None)
+            pins = (run_uncollected(ReplayPins, model, session_hooks, frozenset(learned), needs_namespaces[0],
+                                    known_codes[0], dict(state_readers), constants) if region != 0 else None)
             if pins is not None and not module.has_plain_classes(*pins.bound):
                 reasons.note("subclass")
                 return run(*args)
@@ -4697,12 +4814,7 @@ class CrucibleNative:
             else:
                 history.note_known_result(call_input)
             if outcome in REFUSED_OP_REASONS:
-                # A region holds an op with no name in the place of an op with
-                # a tensor that no record describes, such as one of more than
-                # eight dimensions.
-                name = prepared.refused_op or "an op with a tensor that the record cannot describe"
-                refuse(Refusal(f"{name} {REFUSED_OP_REASONS[outcome]} ({outcome.name})",
-                               trace.place_of_op(prepared.op_index), RefusalReach.INPUT), args)
+                refuse_op(prepared, trace.place_of_op(prepared.op_index), args)
             elif outcome == ReplayOutcome.SILENT_TYPE:
                 silent = pins.types[prepared.op_index]
                 refuse(Refusal(f"Python gives no event for a change of the class {silent.__qualname__}, because the "
@@ -4865,7 +4977,7 @@ class CrucibleNative:
             is_same = keeps_plan(region, before, vessel.status(self._handle))
             if is_same:
                 with self.unrecorded():
-                    is_same = is_same_result(result, form, replayed)
+                    is_same = is_same_result(result, form, replayed, module.same_bytes)
             if is_same:
                 divergences_in_row[0] = 0
                 history.note_good_follow(input_of(*args))
@@ -4905,6 +5017,13 @@ class CrucibleNative:
             """
             if is_inside[0] or has_ended[0]:
                 return original(*args, **kwargs)
+            if kwargs and (pause := running[0]) is not None and tuple(kwargs) == pause.names and runs_unseen(own_thread):
+                if pause.places:
+                    pause = pause.for_call(args, kwargs)
+                if pause.to_skip > 0:
+                    # Most calls with a name and no replay end here, with no frame of run_formed.
+                    pause.to_skip -= 1
+                    return original(*args, **kwargs)
             if kwargs or torch.is_grad_enabled() or self._handle == 0:
                 if self._handle == 0:
                     return run_eagerly(*args, **kwargs) if torch.is_grad_enabled() else run_refused(*args, **kwargs)
@@ -4922,7 +5041,7 @@ class CrucibleNative:
                     # Most calls of a model whose usual input is refused end here, so they pay no frame of run_refused
                     # and no call of InputHistory.
                     history.alone_record.to_skip -= 1
-                    return run_eagerly(*args) if is_recording() else original(*args)
+                    return original(*args) if runs_unseen(own_thread) else run_eagerly(*args)
                 if call_input == 0:
                     return run_unplain(*args)
                 if runs_alone(call_input, since_prepare[0]):
@@ -4960,7 +5079,7 @@ class CrucibleNative:
                     record.to_skip -= 1
                 else:
                     record.left_out += 1
-                return run_eagerly(*args) if is_recording() else original(*args)
+                return original(*args) if runs_unseen(own_thread) else run_eagerly(*args)
             if result == ReplayOutcome.UNPROVEN:
                 outcomes[ReplayOutcome.UNPROVEN] += 1
                 return follow_call(True, *args)

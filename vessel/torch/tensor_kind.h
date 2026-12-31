@@ -339,6 +339,17 @@ public:
         return storage_().nbytes();
     }
 
+    // The bytes of one element and of all elements, and whether they lie on the host.
+    [[nodiscard]] std::size_t item_bytes() const noexcept { return impl_().itemsize(); }
+    [[nodiscard]] std::size_t byte_count() const noexcept { return tensor_->nbytes(); }
+    [[nodiscard]] bool is_on_host() const noexcept { return device().is_cpu(); }
+    // The bytes of a contiguous tensor on the host whose storage holds each of them.
+    [[nodiscard]] ::fixy::View<std::byte const> bytes() const noexcept {
+        CRUCIBLE_PRE(is_on_host() && is_contiguous());
+        return ::fixy::mint_foreign_view(static_cast<std::byte const*>(data_address()),
+                                         ::fixy::ElementCount{byte_count()});
+    }
+
     // The version of the tensor, or 0 for a tensor with no version counter.  Only
     // the counter tells that.  An inference tensor has none, and it keeps none
     // when the program gives it the data of a normal tensor (tensor.data = other),

@@ -1529,7 +1529,7 @@ inputs = torch.randn(8, 16)
 follow = ReplayFollow(first=1, every=1)
 with CrucibleNative() as ctx:
     wrap_and_verify(ctx, model, inputs, follow)
-    crucible_native.same_bits = lambda left, right: False
+    crucible_native.same_bits = lambda left, right, same_bytes=None: False
     before = done(ctx)
     for _ in range(32):
         with torch.no_grad():
