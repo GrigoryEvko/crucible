@@ -22,6 +22,7 @@ from pathlib import Path
 from assay.core import testing
 from assay.core.paths import REPO_ROOT
 from assay.loop import bench, bench_leftovers
+from assay.loop.bench_groups import Share
 
 CPUS = (224, 226)
 SLICE = "bench.slice"
@@ -74,13 +75,13 @@ def plant_process(roots: bench.Roots, pid: int, name: str, cpus: tuple[int, ...]
     plant(roots.proc_root / str(pid) / "status", f"Name:\t{name}\nCpus_allowed:\t{mask_of(cpus)}\n")
 
 
-def claimed_cores(roots: bench.Roots, count: int) -> tuple[tuple[int, ...] | None, str]:
+def claimed_cores(roots: bench.Roots, count: int, share: Share = Share.SHARED) -> tuple[tuple[int, ...] | None, str]:
     """Take a claim on the planted host, and return its cores, or None when it waits, and the warnings."""
     hooks = bench.Hooks(lambda core: 0, bench.stop_waiting, lambda: 0.0, lambda core: None)
     said = io.StringIO()
     with contextlib.redirect_stderr(said), contextlib.redirect_stdout(io.StringIO()):
         try:
-            with bench.claimed(bench.Settings("b", "p"), bench.CoreCount(count), roots, hooks) as where:
+            with bench.claimed(bench.Settings("b", "p"), bench.CoreCount(count), roots, hooks, share=share) as where:
                 return where.cores, said.getvalue()
         except bench.Waited:
             return None, said.getvalue()
@@ -96,6 +97,11 @@ def killed_run_cases(expect: testing.Expect) -> None:
         expect(
             "a claim takes the free core beside a process of a killed run, and it names the process and its core",
             cores == (226,) and "pid 4242 (bench_memory) runs on cpu224 with no lock" in said,
+        )
+        cores, said = claimed_cores(roots, 1, Share.ALONE)
+        expect(
+            "a claim that is alone waits while such a process runs on a core of its L3 group, and it names the process",
+            cores is None and "pid 4242 (bench_memory) runs on cpu224 with no lock" in said,
         )
         cores, said = claimed_cores(roots, 2)
         expect(

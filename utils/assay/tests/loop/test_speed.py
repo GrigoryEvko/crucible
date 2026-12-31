@@ -17,14 +17,18 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 from assay.core import testing
 from assay.core.exit import ExitCode
-from assay.loop import bench_record, speed
+from assay.loop import bench, bench_record, speed
 
 WORDS = 'the owner, 2026-12-29: "this price is fine"'
 NOISY = [100.0, 97.0, 103.0, 98.0, 102.0, 99.0, 101.0, 96.0, 104.0]
 NONE = speed.Exceptions({})
+# The two L3 groups of a planted host.
+GROUP_A = tuple(range(224, 240, 2))
+GROUP_B = tuple(range(240, 256, 2))
 RunOne = Callable[[str, int], bench_record.RunRecord]
 
 
@@ -361,6 +365,90 @@ def turn_cases(expect: testing.Expect) -> None:
         "with no reserved cores, each bench has a turn of its own",
         alone == [[1], [1], [6], [9], [1]],
     )
+    order = (*GROUP_A, *GROUP_B)
+    turn = [speed.Bench(str(place), cores) for place, cores in enumerate((1, 6, 2, 6))]
+    parts = list(speed.parts_of_turn(turn, order, (GROUP_A, GROUP_B)).values())
+    held = [core for part in parts for core in part.order]
+    expect(
+        f"the benches of a turn take disjoint cores, each in one L3 group, with an idle core as the setup core: {parts}",
+        [len(part.order) for part in parts] == [1, 6, 2, 6]
+        and len(set(held)) == len(held)
+        and all(set(part.order) <= set(GROUP_A) or set(part.order) <= set(GROUP_B) for part in parts)
+        and all(part.setup in order and part.setup not in held for part in parts),
+    )
+    full = speed.parts_of_turn([speed.Bench("a", 8), speed.Bench("b", 8)], order, (GROUP_A, GROUP_B))
+    expect(
+        f"with no idle core, the last slot of each bench is its setup core: {list(full.values())}",
+        all(part.setup == part.order[-1] for part in full.values()),
+    )
+    expect(
+        "a bench that needs more cores than the claim has gets no part",
+        speed.parts_of_turn([speed.Bench("a", 17)], order, (GROUP_A, GROUP_B)) == {},
+    )
+    for part in (speed.Part((224, 226), 238), speed.Part((240,))):
+        expect(
+            f"a part reads back from its word {part.text()}",
+            speed.Part.of_text(part.text()) == part,
+        )
+
+
+def refuse_claim(count: int | None, limit_s: float) -> speed.ClaimOfHost:
+    """Refuse each claim of a compare, as on a host whose cores other benches hold."""
+    raise speed.CoresHeld(f"other benches held the reserved cores for {limit_s:.0f} s, and the claim takes {count}")
+
+
+# A host whose cores other benches hold.
+HELD_HOST = speed.Host(refuse_claim, lambda: len(GROUP_A))
+
+
+def claim_cases(expect: testing.Expect) -> None:
+    """Hold on which claims the benches run while another claim holds an L3 group."""
+    small, group, large = speed.Bench("small", 1), speed.Bench("group", 8), speed.Bench("large", 9)
+
+    def ran(is_whole_free: Callable[[float], bool], is_group_free: bool) -> tuple[list[object], list[str]]:
+        """Run the three benches on a planted host, and return the claims that it saw and the benches that ran."""
+        claims: list[object] = []
+
+        @contextmanager
+        def claim(count: int | None, limit_s: float) -> Iterator[bench.Placement]:
+            """Give the whole host, one group, or no core."""
+            claims.append((count, limit_s))
+            if not (is_whole_free(limit_s) if count is None else is_group_free):
+                raise speed.CoresHeld("another claim holds a core")
+            order = (*GROUP_A, *GROUP_B) if count is None else GROUP_A
+            yield bench.Placement(order, bench.Reserved(order, "partition", "bench.slice"), (), order=order)
+
+        def run_turn(build: Path, kept: Path, parts: Mapping[speed.Bench, speed.Part]) -> dict[speed.Bench, object]:
+            """Pass each bench of a turn with no run."""
+            return {item: (ExitCode.OK, "") for item in parts}
+
+        host = speed.Host(claim, lambda: len(GROUP_A))
+        with mock.patch.object(speed, "run_turn", run_turn):
+            results = speed.run_benches(Path("build"), Path("kept"), (small, group, large), host)
+        return claims, [item.name for item, (status, _) in results.items() if status == ExitCode.OK]
+
+    whole, one_group, whole_later = (None, 0.0), (8, speed.WAIT_LIMIT_S), (None, speed.WAIT_LIMIT_S)
+    claims, passed = ran(lambda limit_s: True, True)
+    expect(
+        f"on a free host, one claim takes each core for all the benches: {claims} {passed}",
+        claims == [whole] and sorted(passed) == ["group", "large", "small"],
+    )
+    claims, passed = ran(lambda limit_s: False, True)
+    expect(
+        f"beside a long claim in one group, the benches that fit run in the other, and the larger one does not: "
+        f"{claims} {passed}",
+        claims == [whole, one_group, whole_later] and sorted(passed) == ["group", "small"],
+    )
+    claims, passed = ran(lambda limit_s: limit_s > 0, True)
+    expect(
+        f"a larger bench runs when the other claim ends within the wait: {passed}",
+        sorted(passed) == ["group", "large", "small"],
+    )
+    claims, passed = ran(lambda limit_s: False, False)
+    expect(
+        f"with no free group, no bench is measured, after one wait: {claims} {passed}",
+        claims == [whole, one_group] and not passed,
+    )
 
 
 @contextmanager
@@ -415,7 +503,7 @@ def store_cases(expect: testing.Expect) -> None:
             speed.keep_programs(build, root, "t1".__eq__, "c1") == "",
         )
         expect("and the store has no program of main", kept_commit(root) == "")
-        status = speed.compare_build(build, store, 16)
+        status = speed.compare_build(build, store, host=HELD_HOST)
         expect(
             "a bench with no program of main passes, and the test is skipped",
             status == ExitCode.SKIPPED,
@@ -427,10 +515,19 @@ def store_cases(expect: testing.Expect) -> None:
             line == "" and kept_commit(root) == "c1",
         )
         expect(
-            "the same code needs no run",
-            speed.compare_build(build, store, 16) == ExitCode.OK,
+            "the same code needs no run and no claim",
+            speed.compare_build(build, store, host=HELD_HOST) == ExitCode.OK,
         )
         write_programs(directory, "second")
+        expect(
+            "a bench whose claim gets no cores is not measured",
+            speed.compare_build(build, store, host=HELD_HOST) == ExitCode.SKIPPED,
+        )
+        line = speed.keep_programs(build, root, lambda head: True, "c2")
+        expect(
+            f"a landing with that compare leaves the programs before, so the next landing compares with them: {line}",
+            "bench_a" in line and kept_commit(root) == "c1" and kept_commit(root, speed.EARLIER) == "c1",
+        )
         write_result(build, "t2")
         line = speed.keep_programs(build, root, "t1".__eq__, "c2")
         expect(
@@ -492,8 +589,8 @@ def verdict_cases(expect: testing.Expect) -> None:
             json.dumps({"exit": int(ExitCode.FINDINGS), "text": "slower"}),
             encoding="utf-8",
         )
-        status = speed.compare_build(build, store, 16)
-        expect("a refusal stands for the same programs", status == ExitCode.FINDINGS)
+        status = speed.compare_build(build, store, host=HELD_HOST)
+        expect("a refusal stands for the same programs, with no claim", status == ExitCode.FINDINGS)
         passed = json.loads((directory / speed.RESULT).read_text(encoding="utf-8"))["passed"]
         expect("and its bench does not pass", passed == {})
         write_programs(directory, "third")
@@ -525,6 +622,7 @@ def main(argv: list[str]) -> int:
         chance_cases,
         exception_cases,
         turn_cases,
+        claim_cases,
         store_cases,
         older_cases,
         verdict_cases,

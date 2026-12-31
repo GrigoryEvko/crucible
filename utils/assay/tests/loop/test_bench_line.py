@@ -20,6 +20,7 @@ from pathlib import Path
 from assay.core import testing
 from assay.core.paths import REPO_ROOT
 from assay.loop import bench, bench_line
+from assay.loop.bench_groups import Share
 
 CPUS = (224, 226, 228, 230)
 SLICE = "bench.slice"
@@ -78,9 +79,13 @@ class Host:
         pause: Callable[[float], None] = bench.stop_waiting,
         turn: bench_line.Turn = bench_line.Turn.IN_LINE,
     ) -> contextlib.AbstractContextManager[bench.Placement]:
-        """Return a claim whose wait between two tries is `pause`."""
+        """Return a claim whose wait between two tries is `pause`.
+
+        It shares the one L3 group of the host, so small claims can run beside each other.
+        """
         hooks = bench.Hooks(lambda core: 0, pause, lambda: self.now, lambda core: None)
-        return bench.claimed(bench.Settings("b", "p"), bench.CoreCount(count), self.roots, hooks, turn)
+        cores = bench.CoreCount(count)
+        return bench.claimed(bench.Settings("b", "p"), cores, self.roots, hooks, turn, Share.SHARED)
 
     def taken(self, count: int, turn: bench_line.Turn = bench_line.Turn.IN_LINE) -> tuple[int, str]:
         """Take a claim and end it, and return the count of its cores, or 0 when it waits, and what it printed."""

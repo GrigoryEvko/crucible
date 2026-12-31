@@ -10,7 +10,8 @@ The compare
     (assay.readers.bench), so the rows of two placements never compare as
     equal.  It also refuses a pair of two end reads: a run whose end read of
     each sample drains the stores first, and a run of a harness with no such
-    drain, whose rows of calls that store read fast.  A busy host is only a
+    drain, whose rows of calls that store read fast.  It refuses a run whose
+    claim shared its L3 groups too (assay.loop.bench_groups).  A busy host is only a
     note of a run on fenced cores (the judgment of assay.loop.bench_record),
     so the compare also refuses a pair whose shares of the other processes of
     the host are more than OTHERS_GAP_PCT points apart, or not known.
@@ -173,6 +174,8 @@ def refusals(first: bench_record.RunRecord, second: bench_record.RunRecord) -> l
             found.append(
                 f"the run {label} ({record.run}) is not valid: {'; '.join((*record.reasons, *record.drop_lines()))}"
             )
+        if record.is_shared:
+            found.append(f"in the run {label} ({record.run}), {bench_record.SHARED_VERDICT}")
     if first.target != second.target:
         found.append(f"the runs are of two targets, {first.target} and {second.target}")
     if first.host != second.host:
@@ -371,6 +374,8 @@ def ab_lines(result: AbResult, pairs: int) -> tuple[int, list[str]]:
         )
         return 1, [refusal]
     lines = [f"{VOICE}: each of the {len(names)} reports has {pairs} clean pairs after {len(result.pairs)} pairs"]
+    if any(record.is_shared for pair in result.pairs for record in pair):
+        lines.insert(0, f"{VOICE}: {bench_record.SHARED_VERDICT}")
     for name in sorted(names):
         kept = result.clean_pairs(name)
         changes = [

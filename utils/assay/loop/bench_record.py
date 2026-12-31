@@ -66,7 +66,10 @@ The record
     program, the host, the cores, the steal time of each core in ms, the
     share of the other processes, the exit, the reports of the JSON tail
     (assay.readers.bench), the reasons, the notes and the kind of each drop
-    of a report.  The name RUN is the UTC time,
+    of a report.  It also holds the share of the claim, its wall time, and each
+    run and claim that used a core of its L3 groups at the same time
+    (assay.loop.bench_groups).  The verdict of a run whose claim shared its
+    groups says that no number of it is of record.  The name RUN is the UTC time,
     the target and a short random part, such as
     20261211T140203-bench_philox-3fa9.  A record older than RECORD_DAYS days
     goes at the next write, and so does each record past the newest
@@ -135,6 +138,10 @@ ROUND_FACTOR = 3
 ROUNDS_DIR = Path("bench") / "rounds"
 # The benches whose result is the host profile, which they write themselves, and not a row of a report (the rounds).
 PROFILE_WRITERS = frozenset({"bench_host_calibrate"})
+# The share of a run whose claim let other claims use its L3 groups (Share of assay.loop.bench_groups), and the words of
+# its verdict.
+SHARE_SHARED = "shared"
+SHARED_VERDICT = "the claim shared its L3 groups (--shared), so no number of this run is of record"
 VOICE = "loop bench"
 
 
@@ -154,6 +161,11 @@ class RunRecord:
     run in the order of the claim, slot 0 first, or nothing for a run of no claim.  `words` holds the program and its
     arguments, so a record of the target "command" names its command.  `marks` maps the name of each marked row of a
     scale run to its loss (assay.loop.bench_scale), and it is empty for each other run.
+
+    `share` tells who could use the other cores of the L3 groups of the run: a value of Share of
+    assay.loop.bench_groups, or "" for a run of no claim and of an older tree.  `beside` holds a text for each run and
+    each claim that used a core of these groups while the run ran, and `wall_s` is the time of the run in seconds.
+    `spread` tells which slots stood in which L3 group, one text for each group, and it is empty for a run in one group.
     """
 
     run: str
@@ -174,6 +186,15 @@ class RunRecord:
     order: tuple[int, ...] = ()
     words: tuple[str, ...] = ()
     marks: dict[str, str] = field(default_factory=dict)
+    share: str = ""
+    beside: tuple[str, ...] = ()
+    wall_s: float = 0.0
+    spread: tuple[str, ...] = ()
+
+    @property
+    def is_shared(self) -> bool:
+        """True when the claim of the run let other claims use its L3 groups, so no number of it is of record."""
+        return self.share == SHARE_SHARED
 
     @property
     def is_usable(self) -> bool:
@@ -216,6 +237,8 @@ class RunRecord:
         """
         if not self.is_usable:
             return f"NOT VALID: {'; '.join(self.reasons)}"
+        if self.is_shared:
+            return SHARED_VERDICT
         if self.drops:
             return f"usable, with the reports {', '.join(sorted(self.drops))} dropped"
         if self.marks:
@@ -512,6 +535,8 @@ def read_record(name: str, directory: Path | None = None) -> RunRecord:
         value["order"] = tuple(value.get("order", ()))
         value["words"] = tuple(value.get("words", ()))
         value["marks"] = dict(value.get("marks", {}))
+        value["beside"] = tuple(value.get("beside", ()))
+        value["spread"] = tuple(value.get("spread", ()))
         return RunRecord(**value)
     except (OSError, ValueError, TypeError, KeyError) as problem:
         raise RecordError(f"the record of the run {name} does not read from {path}: {problem}") from None
@@ -566,6 +591,8 @@ class RoundsRecord:
     notes: tuple[str, ...]
     time: str = ""
     orders: tuple[tuple[int, ...], ...] = ()
+    # True when a claim of the rounds let other claims use its L3 groups, so no number of them is of record.
+    is_shared: bool = False
 
     @property
     def short(self) -> tuple[RowRecord, ...]:
@@ -733,6 +760,7 @@ def rounds_record(records: Sequence[RunRecord], needed: int, target: str, moment
         tuple(notes),
         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment)),
         tuple(record.order for record in records),
+        any(record.is_shared for record in records),
     )
 
 
@@ -775,7 +803,7 @@ def rounds_lines(record: RoundsRecord) -> tuple[int, list[str]]:
             f"{VOICE}: each of the {len(record.rows)} reports has {record.needed} clean copies after "
             f"{counted(len(record.runs), 'round')}"
         )
-    lines = [head]
+    lines = [f"{VOICE}: {SHARED_VERDICT}", head] if record.is_shared else [head]
     for row in record.rows:
         if row.copies == 0:
             continue

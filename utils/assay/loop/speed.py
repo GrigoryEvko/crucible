@@ -43,6 +43,24 @@ The compare
     compares with them again.  A line names each row that main has and the
     build does not.
 
+The cores
+    The compare takes each reserved core of the host in one claim, so no other
+    claim runs beside it (assay.loop.bench_groups).  When another claim holds a
+    core, the benches that fit in one L3 group run on the first group with no
+    other claim, and the larger ones then wait for the whole host.  So a long
+    claim in one group does not stop the compare.  Each of the two claims waits
+    for at most WAIT_LIMIT_S, and then its benches are not measured.  A landing
+    keeps no program of a bench that was not measured, so the next landing
+    compares with the programs before, and no slower row gets lost.
+
+    The benches run in turns.  The ones of one turn run at the same time, each
+    on a part of the claim, and in one L3 group when the group has room.  So the
+    rows of a turn share the L3 caches with the other benches of the turn, and a
+    row can be slower than in a claim of its own.  The two sides of a bench
+    change their turn on the same cores, so the other benches of the turn
+    disturb the two sides alike, and only the noise is larger.  A number of a
+    row for a person comes from `loop bench`, and not from here.
+
 One slow program
     A row can also be slow in one program file alone, in each of its runs.  One
     program of bench_worker_pool had 361 ns at the p99 of the row `pool 1
@@ -115,8 +133,10 @@ from typing import Any
 from assay.core import cache, cli, paths, proc
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
-from assay.loop import bench, bench_compare, bench_line, bench_record, cells
+from assay.loop import bench, bench_compare, bench_groups, bench_line, bench_record, cells
 from assay.readers import elf
+
+ClaimOfHost = contextlib.AbstractContextManager[bench.Placement]
 
 VOICE = "loop speed"
 # The directory of the programs in a build, and its two files: the names of the benches, and the result of the compare.
@@ -510,34 +530,62 @@ def bounded_pause(limit_s: float) -> Callable[[float], None]:
     return pause
 
 
-def measure(item: Bench, places: Mapping[str, Path], exceptions: Mapping[str, Exceptions]) -> int:
-    """Compare one bench with the ones of main on reserved cores, print its rows, and return the exit (the compare).
+def claim_of_host(count: int | None, limit_s: float) -> ClaimOfHost:
+    """Return a claim of a compare: `count` cores, or each reserved core for None, with no other claim in their L3
+    groups (the cores).
+
+    The claim waits for at most `limit_s`, and then it raises CoresHeld.  With 0, it tries one time.
+    """
+    hooks = replace(bench.HOST_HOOKS, pause=bounded_pause(limit_s))
+    roots = bench.Roots(bench.core_lock_dir())
+    asked = None if count is None else bench.CoreCount(count)
+    return bench.claimed(bench.Settings.from_environment(), asked, roots, hooks, bench_line.Turn.AT_ONCE)
+
+
+def room_of_host() -> int:
+    """Return the most reserved cores of one L3 group of the host, or 0 on a host that reserves none."""
+    reserved = bench.read_reserved(bench.Settings.from_environment().slice_name)
+    return max((len(group) for group in bench.cache_groups(bench.cores_of(reserved))), default=0)
+
+
+@dataclass(frozen=True, slots=True)
+class Host:
+    """How a compare gets its cores (the cores).
+
+    `claim` takes the count of the cores, or None for each reserved core, and the limit of the wait in seconds.  `room`
+    gives the most cores of one L3 group.
+    """
+
+    claim: Callable[[int | None, float], ClaimOfHost] = claim_of_host
+    room: Callable[[], int] = room_of_host
+
+
+THIS_HOST = Host()
+
+
+def measure(
+    item: Bench, places: Mapping[str, Path], exceptions: Mapping[str, Exceptions], where: bench.Placement
+) -> int:
+    """Compare one bench with the ones of main on its cores, print its rows, and return the exit (the compare).
 
     `places` gives the directory of the programs of each side, BUILD and one or both of SETS, and `exceptions` the ones
-    that count beside each main.
+    that count beside each main.  `where` holds the cores of the bench, a part of the claim of the compare.
 
     Raises:
-        CoresHeld: If other benches held the cores
         SpeedError: If a program of the build ends with an error or prints no reports
         KeptError: If a program of a main does so, or its runs do not compare with the ones of the build
-        bench.BenchError: If the host refuses the claim
     """
-    settings = bench.Settings.from_environment()
-    hooks = replace(bench.HOST_HOOKS, pause=bounded_pause(WAIT_LIMIT_S))
-    roots = bench.Roots(bench.core_lock_dir())
-    with bench.claimed(settings, bench.CoreCount(item.cores), roots, hooks, bench_line.Turn.AT_ONCE) as where:
-        bench.announce(where)
-        rounds = bench.Rounds(where, span=len(places))
+    bench.announce(where)
+    rounds = bench.Rounds(where, span=len(places))
 
-        def run_one(side: str, order: int) -> bench_record.RunRecord:
-            """Run the program of one side with one order of its sections."""
-            program = item.program(places[side], order)
-            words = (str(program), *bench.host_profile_words(os.environ))
-            return rounds.run(words, item.name, program, paths.REPO_ROOT, f"{side}, order {order}")
+    def run_one(side: str, order: int) -> bench_record.RunRecord:
+        """Run the program of one side with one order of its sections."""
+        program = item.program(places[side], order)
+        words = (str(program), *bench.host_profile_words(os.environ))
+        return rounds.run(words, item.name, program, paths.REPO_ROOT, f"{side}, order {order}")
 
-        mains = [side for side in SETS if side in places]
-        found = compare(run_one, lambda row: exceptions[row.beside].limit_of(item.name, row), mains)
-    return shown(item, found)
+    mains = [side for side in SETS if side in places]
+    return shown(item, compare(run_one, lambda row: exceptions[row.beside].limit_of(item.name, row), mains))
 
 
 # ── The programs of main ───────────────────────────────────────────────────
@@ -718,37 +766,117 @@ def keep_verdict(path: Path | None, done: proc.Completed) -> None:
     cache.hold_bound(path.parent.parent, cache.LIMITS[VERDICTS])
 
 
-def run_turn(build: Path, kept: Path, turn: Sequence[Bench], is_fresh: bool) -> dict[Bench, tuple[int, str]]:
-    """Run the compares of one turn at the same time, each in a process of its own, and return their exits and outputs.
+def run_turn(build: Path, kept: Path, parts: Mapping[Bench, Part]) -> dict[Bench, tuple[int, str]]:
+    """Run the compares of one turn at the same time, each in a process of its own on its part of the claim, and return
+    their exits and outputs.
 
-    A pass and a refusal of the same programs stand with no run, except with `is_fresh` (the kept verdict).  An error
-    and a stop signal end each process of the turn first, so no program stays on a reserved core.
+    A pass and a refusal are kept (the kept verdict).  An error and a stop signal end each process of the turn first,
+    so no program stays on a reserved core.
 
     Raises:
         proc.ToolFailed: If a compare cannot start, or it runs past its limit
     """
     results: dict[Bench, tuple[int, str]] = {}
     running: dict[Bench, proc.Running] = {}
-    verdicts = {item: verdict_path(build, kept, item) for item in turn}
     command = [sys.executable, str(paths.REPO_ROOT / "utils/bin/loop"), "speed", str(build), "--kept", str(kept)]
     try:
-        for item in turn:
-            earlier = None if is_fresh else stands(verdicts[item], item)
-            if earlier is not None:
-                results[item] = earlier
-                continue
-            words = [*command, "--program", item.name]
+        for item, part in parts.items():
+            words = [*command, "--program", item.name, "--within", part.text()]
             running[item] = proc.start(proc.Command(words, timeout_s=PROGRAM_LIMIT_S, stderr=proc.Output.MERGE))
         while running:
             for item, child in tuple(running.items()):
                 done = child.poll(POLL_S)
                 if done is not None:
                     del running[item]
-                    keep_verdict(verdicts[item], done)
+                    keep_verdict(verdict_path(build, kept, item), done)
                     results[item] = done.exit, done.out
     finally:
         for child in running.values():
             child.stop()
+    return results
+
+
+@dataclass(frozen=True, slots=True)
+class Part:
+    """The cores of one bench of a turn, slot 0 first, and its setup core or None (the cores of a run of
+    assay.loop.bench)."""
+
+    order: tuple[int, ...]
+    setup: int | None = None
+
+    def text(self) -> str:
+        """Return the part as a word of the command line, such as "224,226" or "224,226:238" with a setup core."""
+        cores = ",".join(str(core) for core in self.order)
+        return cores if self.setup is None else f"{cores}:{self.setup}"
+
+    @classmethod
+    def of_text(cls, text: str) -> Part:
+        """Read a part from its word.
+
+        Raises:
+            ValueError: If the word holds something other than CPU numbers in the form of text()
+        """
+        cores, _, setup = text.partition(":")
+        return cls(tuple(int(core) for core in cores.split(",")), int(setup) if setup else None)
+
+
+def parts_of_turn(turn: Sequence[Bench], order: Sequence[int], groups: bench_groups.Groups) -> dict[Bench, Part]:
+    """Return the part of the claim for each bench of a turn that finds enough cores (the cores).
+
+    A core that no bench of the turn uses is the setup core of each of them.  With no such core, the last slot of a
+    bench takes the role.
+    """
+    found = bench_groups.parts_of([item.cores for item in turn], order, groups)
+    taken = {core for part in found if part is not None for core in part}
+    idle = next((core for core in reversed(order) if core not in taken), None)
+    return {
+        item: Part(part, idle if idle is not None or len(part) == 1 else part[-1])
+        for item, part in zip(turn, found, strict=True)
+        if part is not None
+    }
+
+
+def run_benches(build: Path, kept: Path, benches: Sequence[Bench], host: Host) -> dict[Bench, tuple[int, str]]:
+    """Run the compare of each bench in turns, and return their exits and outputs (the cores).
+
+    One claim of each reserved core takes all the benches when no other claim holds a core.  Else the benches that fit
+    in one L3 group run on the first group with no other claim, and then the larger ones wait for the whole host.  A
+    bench that finds no cores gets the exit SKIPPED and a line with the reason.
+
+    Raises:
+        proc.ToolFailed: If a compare cannot start, or it runs past its limit
+    """
+    results: dict[Bench, tuple[int, str]] = {}
+    if not benches:
+        return results
+
+    def run_on(count: int | None, limit_s: float, some: Sequence[Bench]) -> None:
+        """Run some benches in turns on one claim."""
+        with host.claim(count, limit_s) as where:
+            groups = bench.cache_groups(bench.cores_of(where.reserved))
+            for turn in turns_of(some, len(where.order)):
+                results.update(run_turn(build, kept, parts_of_turn(turn, where.order, groups)))
+
+    reason = "the host has too few cores for it"
+    try:
+        try:
+            run_on(None, 0.0, benches)
+        except CoresHeld:
+            room = host.room()
+            small = [item for item in benches if item.cores <= room]
+            large = [item for item in benches if item.cores > room]
+            check_report.write_line(
+                f"{VOICE}: another claim holds reserved cores, so each bench of at most {room} cores runs in the first "
+                "free L3 group, and a larger one waits for the whole host"
+            )
+            if small:
+                run_on(max(item.cores for item in small), WAIT_LIMIT_S, small)
+            if large:
+                run_on(None, WAIT_LIMIT_S, large)
+    except (CoresHeld, bench.BenchError) as problem:
+        reason = f"the host gives no cores: {problem}"
+    for item in benches:
+        results.setdefault(item, (ExitCode.SKIPPED, f"{VOICE}: {item.name}: not measured, because {reason}"))
     return results
 
 
@@ -769,10 +897,11 @@ def turns_of(benches: Sequence[Bench], room: int) -> list[list[Bench]]:
     return turns
 
 
-def compare_build(build: Path, store: Path, room: int, is_fresh: bool = False) -> int:
+def compare_build(build: Path, store: Path, is_fresh: bool = False, host: Host = THIS_HOST) -> int:
     """Compare each bench of a build with the ones of main, and return the exit (the compare).
 
-    The benches of one turn run at the same time, each on cores of its own.  The result of the build names its commit,
+    A pass and a refusal of the same programs stand with no run, except with `is_fresh` (the kept verdict).  The others
+    run on the claims of run_benches().  The result of the build names its commit,
     the digest of each bench that passed, and each bench whose kept programs are not usable any more, which a landing
     replaces.  A bench that main does not have passes with no run.
 
@@ -804,16 +933,20 @@ def compare_build(build: Path, store: Path, room: int, is_fresh: bool = False) -
         gone = sorted({path.stem for path in (kept / MAIN).glob("*.json")} - {item.name for item in benches})
         if gone:
             check_report.write_line(f"{VOICE}: main has these benches, and the build does not: {', '.join(gone)}")
-        for turn in turns_of(changed, room):
-            results = run_turn(build, kept, turn, is_fresh)
-            for item in turn:
-                status, output = results[item]
-                check_report.write_line(shown_output(status, output))
-                if status == ExitCode.MISSING_INPUT:
-                    unusable.append(item.name)
-                elif status != ExitCode.OK:
-                    del passed[item.name]
-                states.append(ExitCode.SKIPPED if status == ExitCode.MISSING_INPUT else status)
+        results: dict[Bench, tuple[int, str]] = {}
+        for item in changed if not is_fresh else ():
+            earlier = stands(verdict_path(build, kept, item), item)
+            if earlier is not None:
+                results[item] = earlier
+        results.update(run_benches(build, kept, [item for item in changed if item not in results], host))
+        for item in changed:
+            status, output = results[item]
+            check_report.write_line(shown_output(status, output))
+            if status == ExitCode.MISSING_INPUT:
+                unusable.append(item.name)
+            elif status != ExitCode.OK:
+                del passed[item.name]
+            states.append(ExitCode.SKIPPED if status == ExitCode.MISSING_INPUT else status)
     result = {
         "head": bench.head_of(paths.REPO_ROOT),
         "passed": passed,
@@ -825,8 +958,9 @@ def compare_build(build: Path, store: Path, room: int, is_fresh: bool = False) -
     return ExitCode.SKIPPED if ExitCode.SKIPPED in states else ExitCode.OK
 
 
-def compare_one(build: Path, kept: Path, name: str) -> int:
-    """Compare one bench of a build with the programs of each main in a directory, and return the exit.
+def compare_one(build: Path, kept: Path, name: str, part: Part) -> int:
+    """Compare one bench of a build with the programs of each main in a directory, on its part of the claim of the
+    compare, and return the exit.
 
     The exit is SKIPPED when the host gives no cores, and MISSING_INPUT when the programs of a main are not usable any
     more, such as after a change of the harness or of the directory of the compiler.
@@ -851,8 +985,9 @@ def compare_one(build: Path, kept: Path, name: str) -> int:
         )
         check_report.write_line(f"{VOICE}: {name}: compare with {side} {str(facts['commit'])[:10]}")
     try:
-        return measure(item, places, exceptions)
-    except (CoresHeld, bench.BenchError) as problem:
+        where = bench.part_of_claim(part.order, part.setup, bench.Settings.from_environment())
+        return measure(item, places, exceptions, where)
+    except bench.BenchError as problem:
         check_report.write_line(f"{VOICE}: {name}: not measured, because the host gives no cores: {problem}")
         return ExitCode.SKIPPED
     except KeptError as problem:
@@ -894,22 +1029,28 @@ def run_command(argv: list[str]) -> int:
         metavar="DIR",
         help="a copy of the kept programs; only with --program",
     )
+    parser.add_argument(
+        "--within",
+        type=Part.of_text,
+        metavar="CORES",
+        help="the cores of the bench out of the claim of the caller, such as 224,226 or 224,226:238 with a setup core; "
+        "only with --program",
+    )
     options = parser.parse_args(argv)
     build: Path = options.build_dir.resolve()
     if options.is_landing and not os.environ.get(LANDING_VARIABLE):
         check_report.write_line(f"{VOICE}: this test runs only in a landing.  By hand: loop speed {build}")
         return ExitCode.SKIPPED
-    if bool(options.program) != (options.kept is not None):
-        parser.error("give --program and --kept together")
+    if not bool(options.program) == (options.kept is not None) == (options.within is not None):
+        parser.error("give --program, --kept and --within together")
     try:
         if options.program:
-            return compare_one(build, options.kept, options.program)
+            return compare_one(build, options.kept, options.program, options.within)
         store = cache.cache_root(STORE)
         if store is None:
             check_report.write_line(f"{VOICE}: the caches are off, so no programs of main are kept")
             return ExitCode.SKIPPED
-        reserved = bench.read_reserved(bench.Settings.from_environment().slice_name)
-        return compare_build(build, store, len(reserved.cpus), options.is_fresh)
+        return compare_build(build, store, options.is_fresh)
     except (
         SpeedError,
         bench.BenchError,

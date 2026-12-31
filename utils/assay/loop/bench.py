@@ -129,9 +129,17 @@ Cores of a run
     the role to the core of the worst share of steal that the claim does not
     hold, so a core that is out of the claims takes it.  Of two cores of one
     share, it takes the one in the L3 group of slot 0, then the higher number.
-    A run holds a shared lock on its setup core, and a claim takes exclusive
-    locks.  So several runs share a setup core, and no bench measures on one.
-    A claim of each reserved core has no setup core.
+    A claim that is alone takes the role from its idle cores, and one that uses
+    each core of its groups gives it to its last slot.  A claim with --shared
+    holds a shared lock on its setup core, and a claim takes exclusive locks.
+    So several such runs share a setup core, and no bench measures on one.  A
+    shared claim of each reserved core has no setup core.
+
+    Threads on cores of one L3 cache disturb each other.  So a claim takes the
+    L3 groups of its cores alone: it holds the lock of each reserved core of
+    them, and the cores that it does not use stay idle.  A claim with --shared
+    takes only its cores, other claims with --shared use the rest of the
+    groups, and no number of its runs is of record (assay.loop.bench_groups).
 
     claimed() takes the cores of one claim.  It reads the groups of the cores
     that share one L3 cache, from the cache of level 3 in sysfs
@@ -142,7 +150,8 @@ Cores of a run
     numbers (the steal time).  The group with the lower sum of the ranks of
     its cores comes first, then the lower sum of their shares, then the group
     of the lower first core.  A claim that fits in one group takes all its cores in
-    one group: the first group in which it holds enough free cores.  A claim
+    one group: the first group in which no other claim holds a core, and with
+    --shared the first one with enough free cores.  A claim
     larger than each group spans the groups, the group of the most clean
     cores first and the groups of one count in their order, and the command
     prints that its threads share no L3 cache.  So slot 0 and the slots after
@@ -159,7 +168,8 @@ Cores of a run
     of a landing.  The command holds the lock of each core of the claim for
     the run, and it frees the locks of a group in which it found too few free
     cores.  So no claim
-    holds a core while it waits for another.  On a host that isolates its
+    holds a core while it waits for another.  The file also names the process,
+    the cores and the command of the claim that holds it.  On a host that isolates its
     CPUs, the command then runs a busy loop on each core for PROBE_S seconds.
     The probe judges the core by the time that the loop lost: its wall time
     minus its thread CPU time, which holds each preemption at the resolution
@@ -316,10 +326,10 @@ Environment
     CRUCIBLE_BENCH_SLICE   The slice of the partition when the host has more than one
 
 Usage
-    loop bench [--no-build] [--cores N] [--rounds N] [TARGET]... [-- ARG...]
+    loop bench [--no-build] [--cores N] [--rounds N] [--shared] [TARGET]... [-- ARG...]
                                                                     build and run each TARGET, or the default set, in
                                                                     rounds until each report has N clean copies
-    loop bench --cores N --command -- WORD...                       run one command on a claim of N cores
+    loop bench --cores N [--shared] --command -- WORD...            run one command on a claim of N cores
     loop bench --scale N [--no-build] [--runs N] [--rows NAME,NAME...] [--wait S] [--drain S] [--limit S] TARGET...
         [-- ARG...]
                                                                     run each TARGET on N CPUs that the host does not
@@ -329,12 +339,14 @@ Usage
     loop bench --list                                               print the bench targets of the build directory
     loop bench --compare RUN_A RUN_B                                compare two records, and refuse a run that is not
                                                                     valid (assay.loop.bench_compare)
-    loop bench --ab --a PATH --b PATH [--pairs N] [--cores N] TARGET
+    loop bench --ab --a PATH --b PATH [--pairs N] [--cores N] [--shared] TARGET
                                                                     run an A/B of two builds on one claim of cores
                                                                     (assay.loop.bench_compare)
     guard selftest loop.bench
 
-    Each ARG after -- goes to each bench.  The default set is the hot-path
+    With --shared, other claims with --shared can use the other cores of the
+    L3 groups of the claim, so it waits less, and no number of its runs is of
+    record (assay.loop.bench_groups).  Each ARG after -- goes to each bench.  The default set is the hot-path
     latency set: bench_trace_ring, bench_swiss_table, bench_philox and
     bench_pool_allocator.  With no --cores, each bench gets the count of its
     definition CORES_DEFINE, and a command gets one core.  With no --rounds,
@@ -352,6 +364,7 @@ import collections
 import contextlib
 import dataclasses
 import fcntl
+import functools
 import io
 import os
 import shutil
@@ -359,15 +372,25 @@ import signal
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from assay.core import cache, git, proc, x86level
 from assay.core import configuration as build_config
 from assay.core.paths import REPO_ROOT
-from assay.loop import bench_compare, bench_leftovers, bench_line, bench_record, bench_scale, caps, heavy
+from assay.loop import (
+    bench_compare,
+    bench_groups,
+    bench_leftovers,
+    bench_line,
+    bench_record,
+    bench_scale,
+    caps,
+    heavy,
+)
 from assay.loop import history as loop_history
+from assay.loop.bench_groups import Share
 from assay.readers import bench as bench_reader
 from assay.readers import cmake as cmake_reader
 from assay.setup import pins as cmake_pin
@@ -495,7 +518,8 @@ class Request:
 
     cores is the count of --cores, or None for the count of each bench.  command holds the words of the form
     --command, and it is empty for the form of the targets.  rounds is the count of the clean copies that each report
-    of a bench needs, ROUNDS of assay.loop.bench_record or the count of --rounds (the record).
+    of a bench needs, ROUNDS of assay.loop.bench_record or the count of --rounds (the record).  share is Share.SHARED
+    for --shared (assay.loop.bench_groups).
     """
 
     should_build: bool
@@ -505,6 +529,7 @@ class Request:
     cores: CoreCount | None = None
     command: tuple[str, ...] = ()
     rounds: int = bench_record.ROUNDS
+    share: Share = Share.ALONE
 
 
 @dataclass(frozen=True, slots=True)
@@ -550,10 +575,11 @@ class HeldClaim:
     claim.  take() locks a free core and runs its probe, and release() frees the lock of a core that leaves the claim.
     reserved holds the reserved cores of the host, record the record of the steal time, and clock the time of now in
     seconds since the epoch.  setup is the setup core of the run, or None, and the claim holds its shared lock beside
-    the locks of its cores (take_setup()).
+    the locks of its cores (take_setup()).  share tells whether the claim is alone in its L3 groups, and then locks
+    holds each core of them, also the idle ones (assay.loop.bench_groups).
     """
 
-    __slots__ = ("clock", "cpu_root", "directory", "locks", "probed", "record", "reserved", "setup", "taskset")
+    __slots__ = ("clock", "cpu_root", "directory", "locks", "probed", "record", "reserved", "setup", "share", "taskset")
 
     def __init__(
         self,
@@ -564,6 +590,7 @@ class HeldClaim:
         clock: Callable[[], float],
         reserved: tuple[int, ...],
         taskset: str,
+        share: Share,
     ) -> None:
         """Hold a claim with no lock yet."""
         self.directory = directory
@@ -573,6 +600,7 @@ class HeldClaim:
         self.clock = clock
         self.reserved = reserved
         self.taskset = taskset
+        self.share = share
         self.setup: int | None = None
         self.locks: dict[int, int] = {}
 
@@ -586,11 +614,20 @@ class HeldClaim:
 
         The core of the worst share of steal comes first, then a core of the L3 group of slot 0, then the higher
         number.  The lock is shared, so the runs of several claims can hold one setup core, and a claim, which takes
-        exclusive locks, cannot take it.  Complexity: linear in the reserved cores.
+        exclusive locks, cannot take it.
+
+        A claim that is alone takes the role from its idle cores, in the same order, because a lock in another L3
+        group would keep the next claim out of it.  When such a claim uses each core of its groups, the core of its
+        last slot takes the role, so slot 0 keeps its first rows.  Complexity: linear in the reserved cores.
         """
         group = set(shared_cache_of(order[0], self.cpu_root))
         others = (core for core in self.reserved if core not in order)
-        for core in sorted(others, key=lambda core: (rank_of(core, load)[:2], core in group, core), reverse=True):
+        ranked = sorted(others, key=lambda core: (rank_of(core, load)[:2], core in group, core), reverse=True)
+        if self.share is Share.ALONE:
+            last = order[-1] if len(order) > 1 else None
+            self.setup = next((core for core in ranked if core in self.locks), last)
+            return
+        for core in ranked:
             descriptor = try_lock(self.directory, core, fcntl.LOCK_SH)
             if descriptor is not None:
                 self.setup = core
@@ -602,8 +639,13 @@ class HeldClaim:
         run).
 
         A core that another holder locks, with a process of a killed run, or whose probe lost more than
-        probe_bound_ns(), is not taken, and the claim frees the lock that it took for the probe.
+        probe_bound_ns(), is not taken, and the claim frees the lock that it took for the probe.  A claim that is alone
+        already holds the lock of each idle core of its groups, so it only looks at the core.  The setup core stays.
         """
+        if core == self.setup:
+            return False
+        if core in self.locks:
+            return not self.probed.has_leftover(core) and not self.probed.has_lost(core)
         descriptor = try_lock(self.directory, core)
         if descriptor is None:
             return False
@@ -614,15 +656,23 @@ class HeldClaim:
         return True
 
     def release(self, core: int) -> None:
-        """Free the lock of a core that leaves the claim."""
-        descriptor = self.locks.pop(core, None)
-        if descriptor is not None:
-            os.close(descriptor)
+        """Give up a core that leaves the slots of the claim: free its lock, or keep it as an idle core of a claim that
+        is alone."""
+        if self.share is Share.SHARED:
+            os.close(self.locks.pop(core))
 
     def close(self) -> None:
         """Free the lock of each core that the claim holds."""
-        for core in tuple(self.locks):
-            self.release(core)
+        for descriptor in self.locks.values():
+            os.close(descriptor)
+        self.locks.clear()
+
+    def write_holder(self, words: str) -> None:
+        """Write what the claim runs into the file of each lock that it holds alone (what ran beside a run of
+        assay.loop.bench_groups).  The file of a shared setup core belongs to several claims, so it gets no text."""
+        held = [core for core in self.locks if self.share is Share.ALONE or core != self.setup]
+        for core in held:
+            bench_groups.write_holder(self.locks[core], bench_groups.holder_text(held, self.share, words))
 
 
 @dataclass(frozen=True, slots=True)
@@ -634,7 +684,9 @@ class Placement:
     steal time).  order holds the cores in the order of the claim, the quietest core first, and prefix gives it to the
     program in ORDER_VARIABLE (the cores of a run).  setup is the core on which the program loads and frees its BPF
     programs, which prefix gives it in SETUP_VARIABLE, or None.  claim holds the locks of the cores of a claim, which a
-    change of the cores between two rounds takes and frees, or None for a placement of no claim (reranked()).
+    change of the cores between two rounds takes and frees, or None for a placement of no claim (reranked()).  share
+    tells who can use the other cores of the L3 groups of the run, or None for a run on no reserved core
+    (assay.loop.bench_groups).
     """
 
     cores: tuple[int, ...]
@@ -644,6 +696,7 @@ class Placement:
     order: tuple[int, ...] = ()
     setup: int | None = None
     claim: HeldClaim | None = dataclasses.field(default=None, compare=False)
+    share: Share | None = None
 
     def command(self, words: tuple[str, ...]) -> tuple[str, ...]:
         """Return the words that run a program and its arguments on the cores of the placement."""
@@ -690,7 +743,7 @@ def parse(argv: list[str]) -> Request:
         BenchError: If an option is unknown, if --cores or --rounds has no count, or if --command has a target, no
             word or --rounds
     """
-    should_build, should_list, is_command = True, False, False
+    should_build, should_list, is_command, share = True, False, False, Share.ALONE
     cores: CoreCount | None = None
     rounds: int | None = None
     targets: list[str] = []
@@ -706,6 +759,8 @@ def parse(argv: list[str]) -> Request:
             should_list = True
         elif word == "--command":
             is_command = True
+        elif word == "--shared":
+            share = Share.SHARED
         elif word == "--cores":
             _, count = next(words, (index, ""))
             cores = parse_core_count(count)
@@ -726,13 +781,14 @@ def parse(argv: list[str]) -> Request:
             bench_args,
             cores,
             rounds=rounds or bench_record.ROUNDS,
+            share=share,
         )
     if targets or not bench_args or rounds is not None:
         raise BenchError(
             "--command takes no target and no --rounds, and it runs the words after -- one time: loop bench --command "
             "-- WORD..."
         )
-    return Request(False, should_list, (), (), cores, bench_args)
+    return Request(False, should_list, (), (), cores, bench_args, share=share)
 
 
 def bench_targets(model: cmake_reader.CodeModel) -> tuple[str, ...]:
@@ -1476,9 +1532,52 @@ class Probed:
         return True
 
 
-def take_cores(
-    pool: tuple[int, ...], count: CoreCount, directory: Path, probed: Probed
-) -> list[tuple[int, int]] | None:
+@dataclass(frozen=True, slots=True)
+class Taken:
+    """The cores that one try of a claim took: `order` holds the cores of its slots, slot 0 first, and `locks` maps each
+    core that it holds to the open descriptor of its lock, also an idle core of a claim that is alone."""
+
+    order: tuple[int, ...]
+    locks: dict[int, int]
+
+
+def take_alone(
+    pool: tuple[int, ...], fence: tuple[int, ...], count: CoreCount, directory: Path, probed: Probed
+) -> Taken | None:
+    """Lock each core of the L3 groups of a pool, and give the first count cores of the pool that can run a thread, or
+    lock none and return None (the rule of assay.loop.bench_groups).
+
+    None means that another holder has a core of the groups, that a process of a killed run can run on one, or that too
+    few probes passed.  Complexity: linear in the groups, plus one probe of each core that the claim did not probe.
+
+    Args:
+        pool: The cores that the claim can use, in its order
+        fence: Each reserved core of the groups of the pool
+        count: The count of the cores of the claim
+        directory: The directory of the locks
+        probed: The probes of the claim
+    """
+    locks: dict[int, int] = {}
+    order: list[int] = []
+    for core in fence:
+        descriptor = try_lock(directory, core)
+        if descriptor is None:
+            break
+        locks[core] = descriptor
+    if len(locks) == len(fence):
+        # Each process of a killed run gets its line, so the claim looks at each core.
+        left = [core for core in fence if probed.has_leftover(core)]
+        for core in pool if not left else ():
+            if len(order) < count.value and not probed.has_lost(core):
+                order.append(core)
+    if len(order) == count.value:
+        return Taken(tuple(order), locks)
+    for descriptor in locks.values():
+        os.close(descriptor)
+    return None
+
+
+def take_cores(pool: tuple[int, ...], count: CoreCount, directory: Path, probed: Probed) -> Taken | None:
     """Lock count free cores of a pool, in the order of the pool, or lock none and return None (the cores of a run).
 
     A core that another holder locks is skipped.  A core with a process of a killed run, or whose probe lost more than
@@ -1486,7 +1585,7 @@ def take_cores(
     freed, so a claim never holds a core while it waits.  Complexity: linear in the pool, plus one probe of each core
     that the claim did not probe.
     """
-    held: list[tuple[int, int]] = []
+    held: dict[int, int] = {}
     for core in pool:
         if core in probed.lost:
             continue
@@ -1496,18 +1595,18 @@ def take_cores(
         if probed.has_leftover(core) or probed.has_lost(core):
             os.close(descriptor)
             continue
-        held.append((core, descriptor))
+        held[core] = descriptor
         if len(held) == count.value:
-            return held
-    for _, descriptor in held:
+            return Taken(tuple(held), held)
+    for descriptor in held.values():
         os.close(descriptor)
     return None
 
 
 def pools_of(
-    groups: tuple[tuple[int, ...], ...], count: CoreCount, lost: set[int]
+    groups: tuple[tuple[int, ...], ...], count: int, lost: Collection[int]
 ) -> tuple[tuple[tuple[int, ...], ...], bool]:
-    """Return the pools in which a claim tries its cores, and True when the claim spans the L3 groups.
+    """Return the pools in which a claim that shares its L3 groups tries its cores, and True when it spans the groups.
 
     A claim that fits in one group has one pool for each group with enough cores whose probes passed.  A larger claim
     has one pool: each group, one after another, the group of the most such cores first, and the groups of one count in
@@ -1516,12 +1615,12 @@ def pools_of(
     passed (the cores of a run).
     """
     clean = tuple(tuple(core for core in group if core not in lost) for group in groups)
-    fitting = tuple(group for group in clean if len(group) >= count.value)
+    fitting = tuple(group for group in clean if len(group) >= count)
     if fitting:
         return fitting, False
     largest_first = sorted(clean, key=len, reverse=True)
     spanned = tuple(core for group in largest_first for core in group)
-    return ((spanned,) if len(spanned) >= count.value else ()), True
+    return ((spanned,) if len(spanned) >= count else ()), True
 
 
 @dataclass(frozen=True, slots=True)
@@ -1608,29 +1707,41 @@ def returned_cores(
 
 def wait_for_cores(
     groups: tuple[tuple[int, ...], ...],
-    count: CoreCount,
+    whole: tuple[tuple[int, ...], ...],
+    asked: CoreCount | None,
     directory: Path,
     probed: Probed,
     hooks: Hooks,
     turn: bench_line.Turn,
-) -> list[tuple[int, int]]:
-    """Lock count cores of the ranked groups for a claim, and wait while other benches hold too many of them (the cores
+    share: Share,
+) -> Taken:
+    """Lock the cores of a claim out of the ranked groups, and wait while other benches hold too many of them (the cores
     of a run).
 
     The claim holds no core while it waits, and it has a place in the line of the waiting claims (assay.loop.bench_line).
+    With no count, the claim takes each core whose probe passed.
 
-    Returns:
-        Each core with the open descriptor of its lock, in the order of the claim
+    Args:
+        groups: The cores that the claim can use, in groups that share one L3 cache, in the order of the claim
+        whole: The same groups with each reserved core of the host
+        asked: The count of the cores, or None for each core
+        directory: The directory of the locks
+        probed: The probes of the claim
+        hooks: The wait and the clock
+        turn: Whether the claim lets the oldest waiting claim go before it
+        share: Whether the claim takes its groups alone (assay.loop.bench_groups)
 
     Raises:
         BenchError: If too few cores pass their probes
     """
     cores = tuple(sorted(core for group in groups for core in group))
+    pools_for = pools_of if share is Share.SHARED else bench_groups.alone_pools
     has_spanned = False
     said = ""
     with contextlib.closing(bench_line.Line(directory)) as line:
         while True:
-            pools, is_spanned = pools_of(groups, count, probed.lost)
+            count = asked if asked is not None else CoreCount(max(1, len(cores) - len(probed.lost)))
+            pools, is_spanned = pools_for(groups, count.value, probed.lost)
             if not pools:
                 raise BenchError(
                     f"only {len(cores) - len(probed.lost)} of the reserved cores {format_cpu_list(cores)} lost at most "
@@ -1647,22 +1758,26 @@ def wait_for_cores(
             probed.met_leftover = False
             before = line.claim_before(hooks.clock()) if turn is bench_line.Turn.IN_LINE else None
             for pool in pools if before is None else ():
-                held = take_cores(pool, count, directory, probed)
-                if held is not None:
-                    return held
+                if share is Share.SHARED:
+                    taken = take_cores(pool, count, directory, probed)
+                else:
+                    taken = take_alone(pool, bench_groups.fence_of(pool, whole), count, directory, probed)
+                if taken is not None:
+                    return taken
             if len(probed.lost) > lost_before:
                 # A probe lost too much, so the pools change: try them again at once, or refuse when none fits.
                 continue
             if probed.met_leftover or line.is_spent(hooks.clock()):
                 line.close()
-            line.join(hooks.clock(), f"{count.value} cores for pid {os.getpid()}")
+            wanted = bench_groups.wanted_text(count.value, share)
+            line.join(hooks.clock(), f"{wanted}, for pid {os.getpid()}")
             reason = (
-                f"other benches hold the free cores of {format_cpu_list(cores)}"
+                f"other benches hold cores of {format_cpu_list(cores)}"
                 if before is None
                 else f"an older claim goes first ({before})"
             )
             if reason != said:
-                log(f"{reason}: wait for {count.value} of them" if before is None else f"{reason}: wait")
+                log(f"{reason}: wait for {wanted}")
                 said = reason
             hooks.pause(WAIT_S)
 
@@ -1670,12 +1785,15 @@ def wait_for_cores(
 @contextlib.contextmanager
 def claimed(
     settings: Settings,
-    count: CoreCount = ONE_CORE,
+    count: CoreCount | None = ONE_CORE,
     roots: Roots = HOST_ROOTS,
     hooks: Hooks = HOST_HOOKS,
     turn: bench_line.Turn = bench_line.Turn.IN_LINE,
+    share: Share = Share.ALONE,
 ) -> Iterator[Placement]:
     """Hold count cores that no other bench holds for the block, and give their placement (the cores of a run).
+
+    A claim takes its L3 groups alone, except with Share.SHARED (assay.loop.bench_groups).
 
     With no reserved core and no CRUCIBLE_BENCH_CORE, the block gets no pin and no lock.  `loop evidence run
     measurement` takes a claim for each run of a bench (assay.loop.evidence.measurement).  A reserved core whose
@@ -1684,10 +1802,11 @@ def claimed(
 
     Args:
         settings: The values of the environment
-        count: The count of the cores of the claim
+        count: The count of the cores of the claim, or None for each reserved core that is not out of the claims
         roots: The directories of the locks, of sysfs and of the cgroups
         hooks: The probe, the wait and the clock
         turn: Whether the claim lets the oldest waiting claim go before it (assay.loop.bench_line)
+        share: Whether other claims can use the other cores of the L3 groups of the claim
 
     Raises:
         BenchError: If read_reserved() refuses, if taskset is not on PATH, if CRUCIBLE_BENCH_CORE is not a CPU number,
@@ -1741,24 +1860,44 @@ def claimed(
         cores = tuple(core for core in cores if core not in excluded or core in back)
         if back:
             load = read_steal_load(record, hooks.clock())
-    if count.value > len(cores):
+    if count is not None and count.value > len(cores):
         where = f"the reserved cores {format_cpu_list(cores)}" if reserved.source else "CRUCIBLE_BENCH_CORE"
         raise BenchError(
             f"a claim of {count.value} cores is larger than the {len(cores)} cores of {where}, so its threads would "
             "share cores.  Give the bench fewer threads, or run it on a host with more reserved cores"
         )
     groups = ranked_groups(cache_groups(cores, roots.cpu_root), load)
-    held = wait_for_cores(groups, count, directory, probed, hooks, turn)
-    claim = HeldClaim(directory, record, roots.cpu_root, probed, hooks.clock, reserved_cores, taskset)
-    for core, descriptor in held:
+    whole = cache_groups(reserved_cores, roots.cpu_root)
+    taken = wait_for_cores(groups, whole, count, directory, probed, hooks, turn, share)
+    claim = HeldClaim(directory, record, roots.cpu_root, probed, hooks.clock, reserved_cores, taskset, share)
+    for core, descriptor in taken.locks.items():
         claim.hold(core, descriptor)
     try:
-        order = tuple(core for core, _ in held)
-        claim.take_setup(order, load)
-        placed = placement_on(order, reserved, taskset, claim.setup)
-        yield dataclasses.replace(placed, record=record, claim=claim)
+        claim.take_setup(taken.order, load)
+        claim.write_holder("no run yet")
+        placed = placement_on(taken.order, reserved, taskset, claim.setup)
+        yield dataclasses.replace(placed, record=record, claim=claim, share=share)
     finally:
         claim.close()
+
+
+def part_of_claim(order: tuple[int, ...], setup: int | None, settings: Settings) -> Placement:
+    """Return the placement of a run on some cores of a claim that another process holds, such as one bench of a turn of
+    `loop speed` (Share.TURN of assay.loop.bench_groups).
+
+    The placement holds no lock, so slot 0 keeps its core (reranked()).
+
+    Raises:
+        BenchError: If read_reserved() refuses, if taskset is not on PATH, or if the host does not reserve a core
+    """
+    reserved = read_reserved(settings.slice_name)
+    taskset = shutil.which("taskset")
+    if taskset is None:
+        raise BenchError("taskset is not on PATH, and the benches run on a reserved core with it (util-linux)")
+    if not set(order).issubset(reserved.cpus):
+        raise BenchError(f"the host does not reserve each of the cores {format_cpu_list(tuple(sorted(order)))}")
+    placed = placement_on(order, reserved, taskset, setup)
+    return dataclasses.replace(placed, record=core_lock_dir() / STEAL_RECORD, share=Share.TURN)
 
 
 def round_share_pct(stolen_ms: float, wall_s: float) -> float:
@@ -1775,9 +1914,10 @@ def reranked(
 
     When the core of slot 0 lost more than SHARE_OUT_PCT % of the wall time of the last round to steal, slot 0 moves to
     another core of its L3 group, so each slot keeps its group:
-      - A free core of the group takes slot 0 when one exists: a reserved core that the claim does not hold, that the
+      - A free core of the group takes slot 0 when one exists: a reserved core with no slot of the claim, that the
         record of the steal time does not put out, whose lock takes with no wait and whose probe passes, in the order
-        of rank_of().  The core of the round leaves the claim, and its lock is freed.
+        of rank_of().  The core of the round leaves the slots.  A claim that is alone keeps its lock, and a shared
+        claim frees it.
       - Else the held core of the group that lost the least in the round takes slot 0, and the two cores swap their
         slots, when that core lost less than the core of slot 0.
     Each other placement, and a placement of no claim, stays as it is, and a change says one line.
@@ -1831,8 +1971,10 @@ def moved(where: Placement, order: tuple[int, ...]) -> Placement:
     """Return the placement of a claim on the cores of a new order, with the record and the locks of the claim."""
     claim = where.claim
     taskset = claim.taskset if claim is not None else "taskset"
-    placed = placement_on(order, where.reserved, taskset, where.setup)
-    return dataclasses.replace(placed, record=where.record, claim=claim)
+    # A claim that uses each core of its groups has its setup core in a slot, and slot 0 does not take the role.
+    setup = order[-1] if where.setup == order[0] else where.setup
+    placed = placement_on(order, where.reserved, taskset, setup)
+    return dataclasses.replace(placed, record=where.record, claim=claim, share=where.share)
 
 
 def steal_verdict(
@@ -1977,7 +2119,7 @@ def run(root: Path, request: Request, settings: Settings) -> int:
     if request.command:
         # The form --command builds nothing, so it takes the tool of the steal clock that a build already holds.
         clock = steal_clock_of((build_dir,))
-        with claimed(settings, request.cores or ONE_CORE, roots) as where:
+        with claimed(settings, request.cores or ONE_CORE, roots, share=request.share) as where:
             announce(where)
             log(f"run  {' '.join(request.command)}   (cpu {where.listed()})")
             program = Path(shutil.which(request.command[0]) or request.command[0])
@@ -2005,7 +2147,7 @@ def run(root: Path, request: Request, settings: Settings) -> int:
             continue
         words = (str(binary), *request.bench_args, *host_profile_words(os.environ))
         placed = tuple(caps.wrapped(words)) if is_launched else words
-        with claimed(settings, counts.get(target, ONE_CORE), roots) as where:
+        with claimed(settings, counts.get(target, ONE_CORE), roots, share=request.share) as where:
             announce(where)
             rounds = Rounds(where, clock=clock)
 
@@ -2073,17 +2215,19 @@ def core_counts(build_dir: Path, request: Request) -> dict[str, CoreCount]:
 
 @dataclass(frozen=True, slots=True)
 class AbRequest:
-    """The command line of an A/B: the two builds or programs, the count of the valid pairs, the target and --cores."""
+    """The command line of an A/B: the two builds or programs, the count of the valid pairs, the target, --cores and
+    --shared."""
 
     first: Path
     second: Path
     pairs: int
     target: str
     cores: CoreCount | None = None
+    share: Share = Share.ALONE
 
 
 def parse_ab(argv: list[str]) -> AbRequest:
-    """Read the words after --ab: --a PATH --b PATH [--pairs N] [--cores N] TARGET (the A/B).
+    """Read the words after --ab: --a PATH --b PATH [--pairs N] [--cores N] [--shared] TARGET (the A/B).
 
     Raises:
         BenchError: If a word is unknown, a value is absent, the count of pairs is not a number of at least one, or
@@ -2091,9 +2235,12 @@ def parse_ab(argv: list[str]) -> AbRequest:
     """
     values: dict[str, str] = {}
     targets: list[str] = []
+    share = Share.ALONE
     words = iter(argv)
     for word in words:
-        if word in ("--a", "--b", "--pairs", "--cores"):
+        if word == "--shared":
+            share = Share.SHARED
+        elif word in ("--a", "--b", "--pairs", "--cores"):
             value = next(words, "")
             if not value:
                 raise BenchError(f"{word} takes a value: loop bench --ab --a PATH --b PATH [--pairs N] TARGET")
@@ -2108,7 +2255,7 @@ def parse_ab(argv: list[str]) -> AbRequest:
     if not pairs.isdigit() or int(pairs) < 1:
         raise BenchError(f"the count of pairs {pairs!r} is not a decimal number of at least one")
     cores = parse_core_count(values["--cores"]) if "--cores" in values else None
-    return AbRequest(Path(values["--a"]), Path(values["--b"]), int(pairs), targets[0], cores)
+    return AbRequest(Path(values["--a"]), Path(values["--b"]), int(pairs), targets[0], cores, share)
 
 
 def program_of(path: Path, target: str) -> Path:
@@ -2141,7 +2288,7 @@ def run_ab(root: Path, request: AbRequest, settings: Settings) -> int:
     launched = {label: uses_launcher(program.parent.parent) for label, program in programs.items()}
     # The tool of the steal clock comes from the build of A, then from the build of the tree.
     clock = steal_clock_of((programs["A"].parent.parent, root / settings.build))
-    with claimed(settings, count or ONE_CORE, Roots(core_lock_dir())) as where:
+    with claimed(settings, count or ONE_CORE, Roots(core_lock_dir()), share=request.share) as where:
         announce(where)
         # The two runs of a pair share one placement, and slot 0 moves off a stolen core only between two pairs.
         pairs = Rounds(where, span=len(bench_compare.AB_ORDER) // 2, clock=clock)
@@ -2164,6 +2311,8 @@ def announce(where: Placement) -> None:
     reserved = where.reserved
     listed = format_cpu_list(reserved.cpus)
     loads = "" if where.setup is None else f", and cpu{where.setup} takes the load of the BPF programs"
+    if where.share is Share.SHARED:
+        warn(bench_record.SHARED_VERDICT)
     if reserved.source == "partition":
         log(
             f"reserved partition {reserved.slice_name} on cpus {listed}: the run takes the cpus {where.listed()} in "
@@ -2183,6 +2332,46 @@ def announce(where: Placement) -> None:
             f"the host reserves no cpu: each bench runs on cpu{where.listed()} of CRUCIBLE_BENCH_CORE, a shared cpu "
             "with a tick, and its results are NOISY"
         )
+
+
+def spread_of(where: Placement, cpu_root: Path = CPU_ROOT) -> tuple[str, ...]:
+    """Return which slots of a run stand in which L3 group (a run across groups of assay.loop.bench_groups).
+
+    The result has one text for each group, such as "slots 0-7 on cpu224,226", with the cores in the order of their
+    slots.  A run in one group, or on no reserved core, gives no text.  Complexity: linear in the cores times the
+    groups.
+    """
+    if where.share is None:
+        return ()
+    groups = cache_groups(cores_of(where.reserved, cpu_root), cpu_root)
+    held = [tuple(slot for slot, core in enumerate(where.order) if core in group) for group in groups]
+    used = sorted(slots for slots in held if slots)
+    if len(used) < 2:
+        return ()
+    return tuple(
+        f"slots {format_cpu_list(slots)} on cpu{','.join(str(where.order[slot]) for slot in slots)}" for slots in used
+    )
+
+
+def beside_run(where: Placement, records: Path, started: float, cpu_root: Path = CPU_ROOT) -> tuple[str, ...]:
+    """Return a text for each run and each claim that used a core of the L3 groups of a run while it ran (what ran
+    beside a run of assay.loop.bench_groups), or none for a run on no reserved core.
+
+    A bench of a turn of `loop speed` reads no lock, because the claim that holds it is the claim of the turn.
+
+    Args:
+        where: The placement of the run
+        records: The directory of the records of the runs
+        started: The time at which the run began, in seconds since the epoch
+        cpu_root: The directory of the CPUs in sysfs
+    """
+    if where.share is None:
+        return ()
+    groups = cache_groups(cores_of(where.reserved, cpu_root), cpu_root)
+    claim = where.claim
+    own = where.cores if claim is None else (*where.cores, *claim.locks)
+    locks = None if claim is None else claim.directory
+    return bench_groups.beside(locks, records, own, bench_groups.fence_of(where.cores, groups), started)
 
 
 def streamed(command: proc.Command) -> tuple[proc.Completed, str]:
@@ -2234,6 +2423,8 @@ def run_placed(
         The record of the run, with the exit status of the program
     """
     environment = {**proc.environment(), bench_reader.JSON_VARIABLE: "1"}
+    if where.claim is not None:
+        where.claim.write_holder(" ".join(words))
     clock_before = clock.read(where.cores) if clock is not None else None
     if clock_before is None:
         wake_cores(where)
@@ -2247,6 +2438,7 @@ def run_placed(
     )
     with bench_scale.watched_host(read_host) if is_scale else contextlib.nullcontext() as foreign:
         host_before = loop_history.sample_host()
+        began = time.time()
         started = time.monotonic()
         if is_scale:
             completed, text = streamed(command)
@@ -2255,6 +2447,7 @@ def run_placed(
             text = completed.out
         wall_s = time.monotonic() - started
     others_pct = loop_history.others_share(host_before, loop_history.sample_host(), wall_s)
+    beside = beside_run(where, records if records is not None else bench_record.runs_dir(), began)
     after = read_steals(where.cores)
     clock_after = clock.read(where.cores) if clock is not None and clock_before is not None else None
     stolen, steal_source = steal_of_run(before, after, clock_before, clock_after)
@@ -2307,7 +2500,15 @@ def run_placed(
         where.order,
         words,
         judgment.marks,
+        "" if where.share is None else where.share.value,
+        beside,
+        round(wall_s, 3),
+        spread_of(where),
     )
+    if record.spread:
+        warn(f"the run spans L3 groups that share no cache: {'; '.join(record.spread)}")
+    if beside:
+        warn(f"in the L3 groups of the run, at the same time: {'; '.join(beside)}")
     try:
         bench_record.written(record, records)
     except bench_record.RecordError as problem:
@@ -2560,22 +2761,26 @@ def l3_cases(expect: Callable[[str, bool], None], plant: Callable[[Path, str], N
     plant(cgroup_root / "bench.slice" / "cpuset.cpus.exclusive.effective", f"{format_cpu_list((*group_a, *group_b))}\n")
 
     def claim(
-        count: int,
+        count: int | None,
         lock_dir: Path = locks,
         return_probe: Callable[[int], int | None] = lambda core: None,
         clock: Callable[[], float] = lambda: now,
+        share: Share = Share.ALONE,
     ) -> contextlib.AbstractContextManager[Placement]:
         hooks = Hooks(lambda core: 0, stop_waiting, clock, return_probe)
         roots = Roots(lock_dir, cpu_root, cgroup_root)
-        return claimed(Settings("b", "p"), CoreCount(count), roots, hooks)
+        wanted = None if count is None else CoreCount(count)
+        return claimed(Settings("b", "p"), wanted, roots, hooks, share=share)
 
+    shared_claim = functools.partial(claim, share=Share.SHARED)
     expect(
         "the cache of level 3 gives two groups of eight cores, and the cache of level 1 does not count",
         cache_groups((*group_a, *group_b), cpu_root) == (group_a, group_b),
     )
-    with claim(2) as first, claim(2) as second:
+    alone_cases(expect, claim, shared_claim, work / "alone", group_a, group_b)
+    with shared_claim(2) as first, shared_claim(2) as second:
         expect(
-            f"two claims of two cores at the same time take disjoint cores of one L3 group: {first.cores} "
+            f"two shared claims of two cores at the same time take disjoint cores of one L3 group: {first.cores} "
             f"{second.cores}",
             first.cores == (224, 226)
             and second.cores == (228, 230)
@@ -2604,6 +2809,11 @@ def l3_cases(expect: Callable[[str, bool], None], plant: Callable[[Path, str], N
         "a claim that spans the groups puts the group of the most clean cores first, so slot 0 and slot 1 share one "
         f"L3 cache, and a group of one core after it takes the last slot: {nine.order}",
         nine.order == (*group_b, 228),
+    )
+    texts = (spread_of(nine, cpu_root), spread_of(dataclasses.replace(nine, order=nine.order[:8]), cpu_root))
+    expect(
+        f"the record of a run across groups tells which slots stand in which group, and a run in one has no text: {texts}",
+        texts == (("slots 0-7 on cpu240,242,244,246,248,250,252,254", "slots 8 on cpu228"), ()),
     )
     try:
         with claim(17):
@@ -2652,12 +2862,84 @@ def l3_cases(expect: Callable[[str, bool], None], plant: Callable[[Path, str], N
         and whole.prefix.index(ENV_PROGRAM) < whole.prefix.index("-c"),
     )
     exclusion_cases(expect, claim, work, now, group_a, group_b)
-    rerank_cases(expect, claim, work / "reranked", group_a)
+    rerank_cases(expect, shared_claim, work / "reranked", group_a)
     plant(cpu_root / "cpu256" / "topology" / "thread_siblings_list", "256\n")
     expect(
         "a core with no L3 cache in sysfs is a group of its own when other cores have one",
         cache_groups((224, 226, 256), cpu_root) == ((224, 226), (256,)),
     )
+
+
+def alone_cases(
+    expect: Callable[[str, bool], None],
+    claim: Callable[..., contextlib.AbstractContextManager[Placement]],
+    shared_claim: Callable[..., contextlib.AbstractContextManager[Placement]],
+    locks: Path,
+    group_a: tuple[int, ...],
+    group_b: tuple[int, ...],
+) -> None:
+    """Check the claims that take their L3 groups alone on the planted host of l3_cases() (assay.loop.bench_groups)."""
+
+    def waits(other: contextlib.AbstractContextManager[Placement]) -> str | None:
+        """Return what a claim says when it waits, or None when it gets its cores."""
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                with other:
+                    return None
+            except Waited:
+                return said.getvalue()
+
+    with claim(2, locks) as first:
+        tries = {core: try_lock(locks, core) for core in (*group_a, *group_b)}
+        held = tuple(core for core, descriptor in tries.items() if descriptor is None)
+        for descriptor in tries.values():
+            if descriptor is not None:
+                os.close(descriptor)
+        expect(
+            f"a claim of two cores holds the lock of each core of its L3 group: {first.cores} {held}",
+            first.cores == (224, 226) and held == group_a and first.setup == 238,
+        )
+        with claim(1, locks) as second:
+            said = waits(claim(1, locks))
+            expect(
+                f"a second claim takes the other L3 group, and a third one waits and says for what: {said}",
+                second.cores == (240,)
+                and said is not None
+                and "wait for 1 core in L3 groups with no other claim" in said,
+            )
+        expect("a claim of nine cores waits for both groups", waits(claim(9, locks)) is not None)
+        with shared_claim(3, locks) as beside:
+            expect("a shared claim takes no core beside a claim that is alone", beside.cores == group_b[:3])
+        moved_to = reranked(first, {224: 2200.0, 226: 0.0}, 10.0, lambda text: None)
+        still = try_lock(locks, 224)
+        expect(
+            f"a stolen slot 0 moves to an idle core, and the claim keeps the lock of the old one: {moved_to.order}",
+            moved_to.order == (228, 226) and still is None and moved_to.share is Share.ALONE,
+        )
+        if still is not None:
+            os.close(still)
+    with shared_claim(1, locks), claim(8, locks) as second:
+        expect(
+            "a claim takes no L3 group in which a shared claim holds one core",
+            second.cores == group_b and second.setup == second.order[-1],
+        )
+        expect("a claim waits when each group has another claim", waits(claim(1, locks)) is not None)
+        said = waits(shared_claim(8, locks))
+        expect(
+            f"a shared claim that waits says that it can stand beside others: {said}",
+            said is not None and "wait for 8 cores beside other shared claims" in said,
+        )
+    with claim(None, locks) as each:
+        expect(
+            "a claim with no count takes each reserved core",
+            each.cores == (*group_a, *group_b) and waits(shared_claim(1, locks)) is not None,
+        )
+    free = [try_lock(locks, core) for core in (*group_a, *group_b)]
+    expect("the end of a claim frees the lock of each core of its groups", all(lock is not None for lock in free))
+    for descriptor in free:
+        if descriptor is not None:
+            os.close(descriptor)
 
 
 def rerank_cases(
@@ -3052,12 +3334,14 @@ def self_test() -> int:
             probe: Callable[[int], int | None] = no_loss,
             pause: Callable[[float], None] = time.sleep,
             count: CoreCount = ONE_CORE,
+            share: Share = Share.ALONE,
         ) -> contextlib.AbstractContextManager[Placement]:
             return claimed(
                 settings,
                 count,
                 Roots(locks, cpu_root, cgroup_root),
                 Hooks(probe, pause, lambda: now, lambda core: None),
+                share=share,
             )
 
         for cpu in range(220, 256):
@@ -3151,13 +3435,13 @@ def self_test() -> int:
         )
         # The cases of the isolated file alone, with no partition.
         cgroup_root = Path(work, "cgroup-none")
-        with claim(Settings("b", "p")) as where:
+        with claim(Settings("b", "p"), share=Share.SHARED) as where:
             expect(
                 "isolcpus with no partition: taskset alone puts the bench on its core",
                 where.reserved.source == "isolated" and where.cores == (220,) and "sudo" not in where.prefix,
             )
-            with claim(Settings("b", "p")) as second:
-                expect("two claims at the same time take two cores", second.cores == (222,))
+            with claim(Settings("b", "p"), share=Share.SHARED) as second:
+                expect("two shared claims at the same time take two cores", second.cores == (222,))
         expect(
             "a sysfs with no L3 cache gives one group of each core",
             cache_groups((220, 222, 224, 226), cpu_root) == ((220, 222, 224, 226),),
@@ -3203,12 +3487,12 @@ def self_test() -> int:
         )
 
         with (
-            claim(Settings("b", "p")) as one,
-            claim(Settings("b", "p")) as two,
-            claim(Settings("b", "p")) as three,
+            claim(Settings("b", "p"), share=Share.SHARED) as one,
+            claim(Settings("b", "p"), share=Share.SHARED) as two,
+            claim(Settings("b", "p"), share=Share.SHARED) as three,
         ):
             expect(
-                "three claims of one core on four cores share the fourth one as their setup core, and the words of each "
+                "three shared claims of one core on four cores have the fourth one as their setup core, and the words of each "
                 f"placement name it: {one.setup} {two.setup} {three.setup}",
                 (one.cores, two.cores, three.cores) == ((220,), (222,), (224,))
                 and one.setup == two.setup == three.setup == 226
@@ -3216,14 +3500,19 @@ def self_test() -> int:
                 and three.prefix.index(ENV_PROGRAM) < three.prefix.index("-c"),
             )
             try:
-                with claim(Settings("b", "p"), pause=stop_waiting):
+                with claim(Settings("b", "p"), pause=stop_waiting, share=Share.SHARED):
                     expect("a claim waits while other holders have each core, and takes no setup core", False)
             except Waited:
                 expect("a claim waits while other holders have each core, and takes no setup core", True)
+        with claim(Settings("b", "p"), count=CoreCount(4), share=Share.SHARED) as each:
+            expect(
+                "a shared claim of each reserved core has no setup core, and its words name none",
+                each.setup is None and not any(SETUP_VARIABLE in word for word in each.prefix),
+            )
         with claim(Settings("b", "p"), count=CoreCount(4)) as each:
             expect(
-                "a claim of each reserved core has no setup core, and its words name none",
-                each.setup is None and not any(SETUP_VARIABLE in word for word in each.prefix),
+                f"a claim that is alone and uses each core of its group gives the role to its last slot: {each.setup}",
+                each.setup == each.order[-1] == 226 and f"{SETUP_VARIABLE}=226" in each.prefix,
             )
         stat = Path(work, "stat")
         plant(stat, "cpu  9 0 9 9 0 0 0 7 0 0\ncpu220 1 2 3 4 5 6 7 8 0 0\ncpu222 1 2 3 4 5 6 7 x 0 0\n")
@@ -3310,9 +3599,12 @@ def self_test() -> int:
             and rank_of(222, load) == (RANK_UNKNOWN, 0.0, 222)
             and rank_of(224, load)[0] == RANK_RAISED,
         )
-        with claim(Settings("b", "p")) as where:
+        with claim(Settings("b", "p"), share=Share.SHARED) as where:
             expect("a claim tries the core of a low share first", where.cores == (220,) and where.record == record)
-            with claim(Settings("b", "p")) as second, claim(Settings("b", "p")) as third:
+            with (
+                claim(Settings("b", "p"), share=Share.SHARED) as second,
+                claim(Settings("b", "p"), share=Share.SHARED) as third,
+            ):
                 expect(
                     "the cores of no run in the record come next, and the core of a raised share is the setup core of "
                     f"each claim: {where.setup} {second.setup} {third.setup}",
