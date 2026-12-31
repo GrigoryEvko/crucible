@@ -165,9 +165,11 @@ Cores of a run
     hypervisor, so the command frees it and does not try it again in that
     claim.  When other benches hold too many
     cores, the command waits, and it tries the cores again each WAIT_S
-    seconds.  A small claim can then go before a large one.  The core of
-    CRUCIBLE_BENCH_CORE takes the same lock and no probe, and a claim of more
-    than one core with it is refused.
+    seconds.  It takes a place in the line of the waiting claims
+    (assay.loop.bench_line).  A small claim can go before a large one for
+    bench_line.PATIENCE_S seconds, and then the oldest claim gets its cores
+    first.  The core of CRUCIBLE_BENCH_CORE takes the same lock and no probe,
+    and a claim of more than one core with it is refused.
 
 End of a run
     The locks of a claim must end after its program, because the next claim
@@ -361,7 +363,7 @@ from pathlib import Path
 from assay.core import configuration as build_config
 from assay.core import git, proc, x86level
 from assay.core.paths import REPO_ROOT
-from assay.loop import bench_compare, bench_leftovers, bench_record, bench_scale, caps, heavy
+from assay.loop import bench_compare, bench_leftovers, bench_line, bench_record, bench_scale, caps, heavy
 from assay.loop import history as loop_history
 from assay.readers import bench as bench_reader
 from assay.readers import cmake as cmake_reader
@@ -1419,7 +1421,7 @@ class Probed:
     it names each one time.
     """
 
-    __slots__ = ("clean", "is_run", "leftovers_of", "lost", "lost_of", "named")
+    __slots__ = ("clean", "is_run", "leftovers_of", "lost", "lost_of", "met_leftover", "named")
 
     def __init__(
         self,
@@ -1434,11 +1436,14 @@ class Probed:
         self.lost: set[int] = set()
         self.clean: set[int] = set()
         self.named: set[str] = set()
+        # True when a try of the claim met a process of a killed run.  The claim clears it before each try.
+        self.met_leftover = False
 
     def has_leftover(self, core: int) -> bool:
         """Tell whether a process of a killed run can run on a core that the claim locked, and warn one time for each
         such process (the end of a run)."""
         found = self.leftovers_of(core)
+        self.met_leftover = self.met_leftover or bool(found)
         for process in found:
             if process not in self.named:
                 self.named.add(process)
@@ -1597,12 +1602,74 @@ def returned_cores(
     return frozenset(back)
 
 
+def wait_for_cores(
+    groups: tuple[tuple[int, ...], ...],
+    count: CoreCount,
+    directory: Path,
+    probed: Probed,
+    hooks: Hooks,
+    turn: bench_line.Turn,
+) -> list[tuple[int, int]]:
+    """Lock count cores of the ranked groups for a claim, and wait while other benches hold too many of them (the cores
+    of a run).
+
+    The claim holds no core while it waits, and it has a place in the line of the waiting claims (assay.loop.bench_line).
+
+    Returns:
+        Each core with the open descriptor of its lock, in the order of the claim
+
+    Raises:
+        BenchError: If too few cores pass their probes
+    """
+    cores = tuple(sorted(core for group in groups for core in group))
+    has_spanned = False
+    said = ""
+    with contextlib.closing(bench_line.Line(directory)) as line:
+        while True:
+            pools, is_spanned = pools_of(groups, count, probed.lost)
+            if not pools:
+                raise BenchError(
+                    f"only {len(cores) - len(probed.lost)} of the reserved cores {format_cpu_list(cores)} lost at most "
+                    f"{PROBE_LOST_PCT:g} % of their probes, and the claim takes {count.value}"
+                )
+            if is_spanned and not has_spanned:
+                listed = "; ".join(format_cpu_list(tuple(sorted(group))) for group in groups)
+                log(
+                    f"a claim of {count.value} cores is larger than each group of cores that share one L3 cache "
+                    f"({listed}): it spans the groups, and its threads share no L3 cache"
+                )
+                has_spanned = True
+            lost_before = len(probed.lost)
+            probed.met_leftover = False
+            before = line.claim_before(hooks.clock()) if turn is bench_line.Turn.IN_LINE else None
+            for pool in pools if before is None else ():
+                held = take_cores(pool, count, directory, probed)
+                if held is not None:
+                    return held
+            if len(probed.lost) > lost_before:
+                # A probe lost too much, so the pools change: try them again at once, or refuse when none fits.
+                continue
+            if probed.met_leftover or line.is_spent(hooks.clock()):
+                line.close()
+            line.join(hooks.clock(), f"{count.value} cores for pid {os.getpid()}")
+            reason = (
+                f"other benches hold the free cores of {format_cpu_list(cores)}"
+                if before is None
+                else f"an older claim goes first ({before})"
+            )
+            if reason != said:
+                log(f"{reason}: wait for {count.value} of them" if before is None else f"{reason}: wait")
+                said = reason
+            hooks.pause(WAIT_S)
+
+
 @contextlib.contextmanager
 def claimed(
     settings: Settings,
     count: CoreCount = ONE_CORE,
     roots: Roots = HOST_ROOTS,
     hooks: Hooks = HOST_HOOKS,
+    turn: bench_line.Turn = bench_line.Turn.IN_LINE,
 ) -> Iterator[Placement]:
     """Hold count cores that no other bench holds for the block, and give their placement (the cores of a run).
 
@@ -1616,6 +1683,7 @@ def claimed(
         count: The count of the cores of the claim
         roots: The directories of the locks, of sysfs and of the cgroups
         hooks: The probe, the wait and the clock
+        turn: Whether the claim lets the oldest waiting claim go before it (assay.loop.bench_line)
 
     Raises:
         BenchError: If read_reserved() refuses, if taskset is not on PATH, if CRUCIBLE_BENCH_CORE is not a CPU number,
@@ -1676,44 +1744,17 @@ def claimed(
             "share cores.  Give the bench fewer threads, or run it on a host with more reserved cores"
         )
     groups = ranked_groups(cache_groups(cores, roots.cpu_root), load)
-    has_waited = has_spanned = False
-    while True:
-        pools, is_spanned = pools_of(groups, count, probed.lost)
-        if not pools:
-            raise BenchError(
-                f"only {len(cores) - len(probed.lost)} of the reserved cores {format_cpu_list(cores)} lost at most "
-                f"{PROBE_LOST_PCT:g} % of their probes, and the claim takes {count.value}"
-            )
-        if is_spanned and not has_spanned:
-            listed = "; ".join(format_cpu_list(tuple(sorted(group))) for group in groups)
-            log(
-                f"a claim of {count.value} cores is larger than each group of cores that share one L3 cache "
-                f"({listed}): it spans the groups, and its threads share no L3 cache"
-            )
-            has_spanned = True
-        lost_before = len(probed.lost)
-        for pool in pools:
-            held = take_cores(pool, count, directory, probed)
-            if held is None:
-                continue
-            claim = HeldClaim(directory, record, roots.cpu_root, probed, hooks.clock, reserved_cores, taskset)
-            for core, descriptor in held:
-                claim.hold(core, descriptor)
-            try:
-                order = tuple(core for core, _ in held)
-                claim.take_setup(order, load)
-                placed = placement_on(order, reserved, taskset, claim.setup)
-                yield dataclasses.replace(placed, record=record, claim=claim)
-            finally:
-                claim.close()
-            return
-        if len(probed.lost) > lost_before:
-            # A probe lost too much, so the pools change: try them again at once, or refuse when none fits.
-            continue
-        if not has_waited:
-            log(f"other benches hold the free cores of {format_cpu_list(cores)}: wait for {count.value} of them")
-            has_waited = True
-        hooks.pause(WAIT_S)
+    held = wait_for_cores(groups, count, directory, probed, hooks, turn)
+    claim = HeldClaim(directory, record, roots.cpu_root, probed, hooks.clock, reserved_cores, taskset)
+    for core, descriptor in held:
+        claim.hold(core, descriptor)
+    try:
+        order = tuple(core for core, _ in held)
+        claim.take_setup(order, load)
+        placed = placement_on(order, reserved, taskset, claim.setup)
+        yield dataclasses.replace(placed, record=record, claim=claim)
+    finally:
+        claim.close()
 
 
 def round_share_pct(stolen_ms: float, wall_s: float) -> float:

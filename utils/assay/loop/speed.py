@@ -105,7 +105,7 @@ from typing import Any
 from assay.core import cache, cli, paths, proc
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
-from assay.loop import bench, bench_compare, bench_record, cells
+from assay.loop import bench, bench_compare, bench_line, bench_record, cells
 from assay.readers import elf
 
 VOICE = "loop speed"
@@ -513,7 +513,7 @@ def measure(item: Bench, places: Mapping[str, Path], exceptions: Mapping[str, Ex
     settings = bench.Settings.from_environment()
     hooks = replace(bench.HOST_HOOKS, pause=bounded_pause(WAIT_LIMIT_S))
     roots = bench.Roots(bench.lock_dir_of(paths.REPO_ROOT))
-    with bench.claimed(settings, bench.CoreCount(item.cores), roots, hooks) as where:
+    with bench.claimed(settings, bench.CoreCount(item.cores), roots, hooks, bench_line.Turn.AT_ONCE) as where:
         bench.announce(where)
         rounds = bench.Rounds(where, span=len(places))
 
