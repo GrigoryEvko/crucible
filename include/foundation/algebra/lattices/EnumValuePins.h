@@ -35,7 +35,7 @@
 #include <foundation/algebra/lattices/ClockSourceLattice.h>
 #include <foundation/algebra/lattices/DetSafeLattice.h>
 #include <foundation/algebra/lattices/HotPathLattice.h>
-#include <foundation/algebra/lattices/LifetimeLattice.h>
+#include <foundation/algebra/lattices/DurabilityLattice.h>
 #include <foundation/algebra/lattices/MemoryScopeLattice.h>
 #include <foundation/algebra/lattices/RecipeFamilyLattice.h>
 #include <foundation/algebra/lattices/ResidencyHeatLattice.h>

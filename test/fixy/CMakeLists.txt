@@ -2577,7 +2577,7 @@ fixy_neg_compile_test(neg_bands_opaque_lifetime_key_context_not_test
   "no matching function for call to .mint_opaque_lifetime_key\\("
   "required for the satisfaction of .CtxMintsTestBandKey<Ctx>.")
 fixy_neg_compile_test(neg_bands_opaque_lifetime_no_key
-  "neg_bands_opaque_lifetime_no_key\\.cpp:8:[0-9]+: error: use of deleted function .B fixy::mint_band\\(band_value_t<B>\\) .with B = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::LifetimeLattice::At<foundation::algebra::lattices::Lifetime::PER_FLEET>"
+  "neg_bands_opaque_lifetime_no_key\\.cpp:8:[0-9]+: error: use of deleted function .B fixy::mint_band\\(band_value_t<B>\\) .with B = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::DurabilityLattice::At<foundation::algebra::lattices::Lifetime::PER_FLEET>"
   "a gate reads the tier of this band as evidence, so its mint takes the key of its lattice first")
 fixy_neg_compile_test(neg_bands_page_backing_key_outside_door
   "neg_bands_page_backing_key_outside_door\\.cpp:8:[0-9]+: error: .constexpr fixy::PageBackingKey::PageBackingKey\\(\\). is private within this context"

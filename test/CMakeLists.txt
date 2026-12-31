@@ -4624,7 +4624,7 @@ crucible_neg_compile_test(neg_philox_op_key_det_raw_uint64
 # cold storage).
 crucible_neg_compile_test(neg_opaque_lifetime_per_request_at_per_fleet_fence
   "no matching function for call to .crucible::Cipher::commit_per_fleet."
-  "the expression .satisfies_v<W, Scope> .with W = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::LifetimeLattice::At<foundation::algebra::lattices::Lifetime::PER_REQUEST>, foundation::core::Ref<const crucible::RegionNode, crucible::DagArena>, fixy::BandDoor>. Scope = foundation::algebra::lattices::Lifetime::PER_FLEET.. evaluated to .false.")
+  "the expression .satisfies_v<W, Scope> .with W = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::DurabilityLattice::At<foundation::algebra::lattices::Lifetime::PER_REQUEST>, foundation::core::Ref<const crucible::RegionNode, crucible::DagArena>, fixy::BandDoor>. Scope = foundation::algebra::lattices::Lifetime::PER_FLEET.. evaluated to .false.")
 
 # The rest of the lifetime to tier refusals.  A request-scoped region
 # does not reach the warm tier, which survives a restart, and a
@@ -4633,19 +4633,19 @@ crucible_neg_compile_test(neg_opaque_lifetime_per_request_at_per_fleet_fence
 # commit entry point.
 crucible_neg_compile_test(neg_opaque_lifetime_per_request_at_per_program_fence
   "no matching function for call to .crucible::Cipher::commit_per_program."
-  "the expression .satisfies_v<W, Scope> .with W = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::LifetimeLattice::At<foundation::algebra::lattices::Lifetime::PER_REQUEST>, foundation::core::Ref<const crucible::RegionNode, crucible::DagArena>, fixy::BandDoor>. Scope = foundation::algebra::lattices::Lifetime::PER_PROGRAM.. evaluated to .false.")
+  "the expression .satisfies_v<W, Scope> .with W = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::DurabilityLattice::At<foundation::algebra::lattices::Lifetime::PER_REQUEST>, foundation::core::Ref<const crucible::RegionNode, crucible::DagArena>, fixy::BandDoor>. Scope = foundation::algebra::lattices::Lifetime::PER_PROGRAM.. evaluated to .false.")
 crucible_neg_compile_test(neg_opaque_lifetime_per_program_at_per_fleet_fence
   "no matching function for call to .crucible::Cipher::commit_per_fleet."
-  "the expression .satisfies_v<W, Scope> .with W = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::LifetimeLattice::At<foundation::algebra::lattices::Lifetime::PER_PROGRAM>, foundation::core::Ref<const crucible::RegionNode, crucible::DagArena>, fixy::BandDoor>. Scope = foundation::algebra::lattices::Lifetime::PER_FLEET.. evaluated to .false.")
+  "the expression .satisfies_v<W, Scope> .with W = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::DurabilityLattice::At<foundation::algebra::lattices::Lifetime::PER_PROGRAM>, foundation::core::Ref<const crucible::RegionNode, crucible::DagArena>, fixy::BandDoor>. Scope = foundation::algebra::lattices::Lifetime::PER_FLEET.. evaluated to .false.")
 crucible_neg_compile_test(neg_cipher_commit_per_request_bare_pointer
   "no matching function for call to .crucible::Cipher::commit_per_request."
-  "the expression .is_band_of_v<foundation::algebra::lattices::LifetimeLattice, W> .with W = const crucible::RegionNode... evaluated to .false.")
+  "the expression .is_band_of_v<foundation::algebra::lattices::DurabilityLattice, W> .with W = const crucible::RegionNode... evaluated to .false.")
 crucible_neg_compile_test(neg_cipher_commit_per_request_wrong_band
   "no matching function for call to .crucible::Cipher::commit_per_request."
-  "the expression .is_band_of_v<foundation::algebra::lattices::LifetimeLattice, W> .with W = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::CipherTierLattice::At<foundation::algebra::lattices::CipherTierTag::Hot>, foundation::core::Ref<const crucible::RegionNode, crucible::DagArena>, fixy::BandDoor>.. evaluated to .false.")
+  "the expression .is_band_of_v<foundation::algebra::lattices::DurabilityLattice, W> .with W = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::CipherTierLattice::At<foundation::algebra::lattices::CipherTierTag::Hot>, foundation::core::Ref<const crucible::RegionNode, crucible::DagArena>, fixy::BandDoor>.. evaluated to .false.")
 crucible_neg_compile_test(neg_cipher_commit_per_program_bare_pointer
   "no matching function for call to .crucible::Cipher::commit_per_program."
-  "the expression .is_band_of_v<foundation::algebra::lattices::LifetimeLattice, W> .with W = const crucible::RegionNode... evaluated to .false.")
+  "the expression .is_band_of_v<foundation::algebra::lattices::DurabilityLattice, W> .with W = const crucible::RegionNode... evaluated to .false.")
 
 # Cipher::content_addressed takes a Ref of the region, so a null pointer
 # reaches no payload through it.  The empty payload has its own door.

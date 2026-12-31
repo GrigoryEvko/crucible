@@ -158,7 +158,7 @@
 #include <foundation/algebra/lattices/FractionalLattice.h>
 #include <foundation/algebra/lattices/HappensBefore.h>
 #include <foundation/algebra/lattices/HotPathLattice.h>
-#include <foundation/algebra/lattices/LifetimeLattice.h>
+#include <foundation/algebra/lattices/DurabilityLattice.h>
 #include <foundation/algebra/lattices/MemoryScopeLattice.h>
 #include <foundation/algebra/lattices/MonotoneLattice.h>
 #include <foundation/algebra/lattices/PinningRequirementLattice.h>

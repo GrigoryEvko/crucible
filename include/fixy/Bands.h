@@ -56,7 +56,7 @@
 #include <foundation/algebra/lattices/DetSafeLattice.h>
 #include <foundation/algebra/lattices/DualLattice.h>
 #include <foundation/algebra/lattices/HotPathLattice.h>
-#include <foundation/algebra/lattices/LifetimeLattice.h>
+#include <foundation/algebra/lattices/DurabilityLattice.h>
 #include <foundation/algebra/lattices/MemoryScopeLattice.h>
 #include <foundation/algebra/lattices/PageBackingLattice.h>
 #include <foundation/algebra/lattices/ProductLattice.h>
@@ -96,7 +96,7 @@ using ::foundation::algebra::lattices::AllocClassLattice;
 using ::foundation::algebra::lattices::CipherTierLattice;
 using ::foundation::algebra::lattices::DetSafeLattice;
 using ::foundation::algebra::lattices::HotPathLattice;
-using ::foundation::algebra::lattices::LifetimeLattice;
+using ::foundation::algebra::lattices::DurabilityLattice;
 using ::foundation::algebra::lattices::MemoryScopeLattice;
 using ::foundation::algebra::lattices::PageBackingLattice;
 using ::foundation::algebra::lattices::RecipeFamilyLattice;
@@ -379,7 +379,7 @@ using band_key_t = std::conditional_t<
     IsBandOf<DetSafeLattice, B>, DetSafeKey,
     std::conditional_t<IsBandOf<AllocClassLattice, B>, AllocClassKey,
                        std::conditional_t<IsBandOf<WaitLattice, B>, WaitKey,
-                                          std::conditional_t<IsBandOf<LifetimeLattice, B>, OpaqueLifetimeKey,
+                                          std::conditional_t<IsBandOf<DurabilityLattice, B>, OpaqueLifetimeKey,
                                                              std::conditional_t<IsBandOf<PageBackingLattice, B>,
                                                                                 PageBackingKey, void>>>>>;
 
@@ -552,7 +552,7 @@ using NumericalTier = ::foundation::algebra::Graded<::foundation::algebra::Modal
 // value dies with the request.
 template <Lifetime_v Scope, class T>
 using OpaqueLifetime = ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute,
-                                                     LifetimeLattice::At<Scope>, T, BandDoor>;
+                                                     DurabilityLattice::At<Scope>, T, BandDoor>;
 
 // The memory-visibility scope a publication was released under.  The
 // scopes form a partial order over two trunks that meet only at the

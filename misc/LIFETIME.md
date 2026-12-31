@@ -303,7 +303,7 @@ The design has two limits. The memory of PyTorch is foreign, so a descriptor giv
 
 ## Names
 
-- `LifetimeLattice` becomes `DurabilityLattice`. It tells how long saved state stays: for one request, one program or all machines.
+- `DurabilityLattice` tells how long saved state stays: for one request, one program or all machines. It is about no block of memory.
 - `foundation/Lifetime.h` keeps its name. It is about the start of an object over bytes.
 - New types use the word `Life`.
 
@@ -320,7 +320,7 @@ The work goes from the shortest life to the longest. Each step lands alone.
    - Each member in the library gets its word, in one change of about 440 lines.
    - The end of a tensor pool gives its empty storage to the next pool.
 5. **Lease.** Each region arena holds a share of its kernel arena (`foundation/core/ArenaShare.h`), and no tag states the order of two arenas. The last release ends the arena.
-6. **Process.** Each check accepts the borrow that `ref_of_static` gives (`foundation/core/Ref.h`). The tables and the region registry of the process stand at namespace scope. `LifetimeLattice` gets its name of durability in a change of its own, because the row hash folds the name in.
+6. **Process.** Each check accepts the borrow that `ref_of_static` gives (`foundation/core/Ref.h`). The tables and the region registry of the process stand at namespace scope.
 
 Three parts go beside these steps:
 

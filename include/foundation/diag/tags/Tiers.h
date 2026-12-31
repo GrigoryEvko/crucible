@@ -328,7 +328,7 @@ struct LifetimeViolation : tag_base {
 
     static constexpr Severity severity = Severity::Fatal;
     static constexpr tag_text_literal why_this_matters =
-        "OpaqueLifetime<L, T> (algebra/lattices/LifetimeLattice.h) "
+        "OpaqueLifetime<L, T> (algebra/lattices/DurabilityLattice.h) "
         "tags a value's persistence scope: PER_REQUEST ⊏ "
         "PER_PROGRAM ⊏ PER_FLEET.  A PER_REQUEST value contains "
         "request-local data (PII, session IDs, transient credentials); "

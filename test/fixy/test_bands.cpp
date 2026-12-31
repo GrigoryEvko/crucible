@@ -72,7 +72,7 @@ template <class B>
 template <typename L>
 inline constexpr bool is_gated_lattice =
     std::is_same_v<L, fixy::DetSafeLattice> || std::is_same_v<L, fixy::AllocClassLattice>
-    || std::is_same_v<L, fixy::WaitLattice> || std::is_same_v<L, fixy::LifetimeLattice>
+    || std::is_same_v<L, fixy::WaitLattice> || std::is_same_v<L, fixy::DurabilityLattice>
     || std::is_same_v<L, fixy::PageBackingLattice>;
 
 // A band over every tier of a lattice costs sizeof(T), aligns as T, is
@@ -133,7 +133,7 @@ static_assert(every_tier_is_a_band<fixy::PageBackingLattice, fixy::PageBacking>(
 static_assert(every_tier_is_a_band<fixy::CipherTierLattice, fixy::CipherTier>());
 static_assert(every_tier_is_a_band<fixy::WaitLattice, fixy::Wait>());
 static_assert(every_tier_is_a_band<fixy::ToleranceLattice, fixy::NumericalTier>());
-static_assert(every_tier_is_a_band<fixy::LifetimeLattice, fixy::OpaqueLifetime>());
+static_assert(every_tier_is_a_band<fixy::DurabilityLattice, fixy::OpaqueLifetime>());
 static_assert(every_tier_is_a_band<fixy::VendorLattice, fixy::Vendor>());
 static_assert(every_tier_is_a_band<fixy::ResidencyHeatLattice, fixy::ResidencyHeat>());
 
@@ -281,7 +281,7 @@ static_assert(tiers_stay_apart<fixy::PageBackingLattice, fixy::PageBacking>());
 static_assert(tiers_stay_apart<fixy::CipherTierLattice, fixy::CipherTier>());
 static_assert(tiers_stay_apart<fixy::WaitLattice, fixy::Wait>());
 static_assert(tiers_stay_apart<fixy::ToleranceLattice, fixy::NumericalTier>());
-static_assert(tiers_stay_apart<fixy::LifetimeLattice, fixy::OpaqueLifetime>());
+static_assert(tiers_stay_apart<fixy::DurabilityLattice, fixy::OpaqueLifetime>());
 static_assert(tiers_stay_apart<fixy::MemoryScopeLattice, fixy::ScopedFence>());
 static_assert(tiers_stay_apart<fixy::VendorLattice, fixy::Vendor>());
 static_assert(tiers_stay_apart<fixy::ResidencyHeatLattice, fixy::ResidencyHeat>());
@@ -290,7 +290,7 @@ static_assert(tiers_stay_apart<fixy::ResidencyHeatLattice, fixy::ResidencyHeat>(
 // generic W is admitted when it is a lifetime band that satisfies the
 // required scope.
 template <typename W, fixy::Lifetime_v Required>
-concept commit_admits = fixy::is_band_of_v<fixy::LifetimeLattice, W> && fixy::satisfies_v<W, Required>;
+concept commit_admits = fixy::is_band_of_v<fixy::DurabilityLattice, W> && fixy::satisfies_v<W, Required>;
 
 static_assert(commit_admits<fixy::opaque_lifetime::PerFleet<int>, fixy::Lifetime_v::PER_REQUEST>);
 static_assert(commit_admits<fixy::opaque_lifetime::PerFleet<int>, fixy::Lifetime_v::PER_FLEET>);

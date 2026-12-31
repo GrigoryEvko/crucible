@@ -20,7 +20,7 @@
 #include <foundation/algebra/lattices/DualLattice.h>
 #include <foundation/algebra/lattices/EnumValuePins.h>
 #include <foundation/algebra/lattices/HotPathLattice.h>
-#include <foundation/algebra/lattices/LifetimeLattice.h>
+#include <foundation/algebra/lattices/DurabilityLattice.h>
 #include <foundation/algebra/lattices/MemoryScopeLattice.h>
 #include <foundation/algebra/lattices/NumaNodeLattice.h>
 #include <foundation/algebra/lattices/PageBackingLattice.h>
@@ -111,7 +111,7 @@ static_assert(every_tier_collapses<fl::CipherTierLattice>());
 static_assert(every_tier_collapses<fl::ResidencyHeatLattice>());
 static_assert(every_tier_collapses<fl::ToleranceLattice>());
 static_assert(every_tier_collapses<fl::WaitLattice>());
-static_assert(every_tier_collapses<fl::LifetimeLattice>());
+static_assert(every_tier_collapses<fl::DurabilityLattice>());
 static_assert(every_tier_collapses<fl::BarrierStrengthLattice>());
 static_assert(every_tier_collapses<fl::SuspendBehaviorLattice>());
 static_assert(every_tier_collapses<fl::PinningRequirementLattice>());
@@ -146,7 +146,7 @@ template <typename L, typename E = typename L::element_type>
 
 static_assert(every_at_name_is_reflected<fl::DetSafeLattice>());
 static_assert(every_at_name_is_reflected<fl::ToleranceLattice>());
-static_assert(every_at_name_is_reflected<fl::LifetimeLattice>());
+static_assert(every_at_name_is_reflected<fl::DurabilityLattice>());
 static_assert(every_at_name_is_reflected<fl::VendorLattice>());
 static_assert(every_at_name_is_reflected<fl::ResidencyHeatLattice>());
 static_assert(every_at_name_is_reflected<fl::ClockSourceLattice, fl::ClockSource>());
@@ -248,7 +248,7 @@ using pin_at_t = typename L::template At<V>;
         pin_source<fl::PageBackingLattice>(),     pin_source<fl::HotPathLattice>(),
         pin_source<fl::CipherTierLattice>(),      pin_source<fl::ResidencyHeatLattice>(),
         pin_source<fl::ToleranceLattice>(),       pin_source<fl::WaitLattice>(),
-        pin_source<fl::LifetimeLattice>(),        pin_source<fl::BarrierStrengthLattice>(),
+        pin_source<fl::DurabilityLattice>(),      pin_source<fl::BarrierStrengthLattice>(),
         pin_source<fl::SuspendBehaviorLattice>(), pin_source<fl::PinningRequirementLattice>(),
         pin_source<fl::SchedulerPolicyLattice>(), pin_source<fl::VendorLattice>(),
         pin_source<fl::MemoryScopeLattice>(),     pin_source<fl::ClockSourceLattice, fl::ClockSource>()};
@@ -293,7 +293,7 @@ template <typename... Lattices>
 static_assert(leq_refuses_foreign_elements<
               fl::DetSafeLattice, fl::AllocClassLattice, fl::PageBackingLattice, fl::HotPathLattice,
               fl::CipherTierLattice, fl::ResidencyHeatLattice, fl::ToleranceLattice, fl::WaitLattice,
-              fl::LifetimeLattice, fl::BarrierStrengthLattice, fl::SuspendBehaviorLattice,
+              fl::DurabilityLattice, fl::BarrierStrengthLattice, fl::SuspendBehaviorLattice,
               fl::PinningRequirementLattice, fl::SchedulerPolicyLattice, fl::VendorLattice, fl::MemoryScopeLattice,
               fl::RecipeFamilyLattice, fl::NumaNodeLattice, fl::AffinityLattice, fl::ClockSourceLattice>());
 
@@ -544,16 +544,16 @@ void wait_lattice_runs_at_run_time() {
     [[maybe_unused]] WaitStrategy rec = e;
 }
 
-void lifetime_lattice_runs_at_run_time() {
+void durability_lattice_runs_at_run_time() {
     using namespace fa;
     using namespace fl;
     Lifetime a = Lifetime::PER_REQUEST;
     Lifetime b = Lifetime::PER_FLEET;
-    [[maybe_unused]] bool l1 = LifetimeLattice::leq(a, b);
-    [[maybe_unused]] Lifetime j1 = LifetimeLattice::join(a, b);
-    [[maybe_unused]] Lifetime m1 = LifetimeLattice::meet(a, b);
-    [[maybe_unused]] Lifetime bot = LifetimeLattice::bottom();
-    [[maybe_unused]] Lifetime top = LifetimeLattice::top();
+    [[maybe_unused]] bool l1 = DurabilityLattice::leq(a, b);
+    [[maybe_unused]] Lifetime j1 = DurabilityLattice::join(a, b);
+    [[maybe_unused]] Lifetime m1 = DurabilityLattice::meet(a, b);
+    [[maybe_unused]] Lifetime bot = DurabilityLattice::bottom();
+    [[maybe_unused]] Lifetime top = DurabilityLattice::top();
 
     OneByteValue v{42};
     fa::Graded<fa::ModalityKind::Comonad, lifetime::PerFleetTier, OneByteValue> initial{
@@ -945,7 +945,7 @@ int main() {
     cipher_tier_lattice_runs_at_run_time();
     tolerance_lattice_runs_at_run_time();
     wait_lattice_runs_at_run_time();
-    lifetime_lattice_runs_at_run_time();
+    durability_lattice_runs_at_run_time();
     vendor_lattice_runs_at_run_time();
     recipe_family_lattice_runs_at_run_time();
     barrier_strength_lattice_runs_at_run_time();

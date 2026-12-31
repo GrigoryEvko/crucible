@@ -193,7 +193,7 @@ private:
 // band would leak its region into storage that outlives it.  The band
 // holds a Ref of the region, so a band holds a region in each case.
 template <typename W, ::fixy::Lifetime_v Scope>
-concept LifetimePinnedRegion = ::fixy::is_band_of_v<::fixy::LifetimeLattice, W> && ::fixy::satisfies_v<W, Scope>
+concept LifetimePinnedRegion = ::fixy::is_band_of_v<::fixy::DurabilityLattice, W> && ::fixy::satisfies_v<W, Scope>
                             && std::convertible_to<::fixy::band_value_t<W>, ::fixy::Ref<const RegionNode, DagArena>>;
 
 // The gate of each operation of the store, the commit to the head log too,

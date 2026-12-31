@@ -33,7 +33,7 @@ static_assert(!IsBand<RecipeSpec<int>>, "the grade of a RecipeSpec is stored, no
 
 static_assert(IsBandOf<DetSafeLattice, PureInt>);
 static_assert(!IsBandOf<CipherTierLattice, PureInt>);
-static_assert(is_band_of_v<LifetimeLattice, opaque_lifetime::PerRequest<int>>);
+static_assert(is_band_of_v<DurabilityLattice, opaque_lifetime::PerRequest<int>>);
 
 static_assert(std::is_same_v<band_value_t<PureInt>, int>);
 static_assert(std::is_same_v<band_lattice_t<PureInt>, DetSafeLattice>);

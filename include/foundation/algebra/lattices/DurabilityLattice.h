@@ -31,17 +31,17 @@ enum class Lifetime : std::uint8_t {
 };
 
 // A longer scope is the stronger claim.
-struct LifetimeLattice : EnumChainLattice<LifetimeLattice, Lifetime, ClaimOrientation::stronger_is_higher> {
+struct DurabilityLattice : EnumChainLattice<DurabilityLattice, Lifetime, ClaimOrientation::stronger_is_higher> {
     template <Lifetime L>
-    struct At : PinnedAt<LifetimeLattice, L> {
+    struct At : PinnedAt<DurabilityLattice, L> {
         static constexpr Lifetime scope = L;
     };
 };
 
 namespace lifetime {
-using PerRequestTier = LifetimeLattice::At<Lifetime::PER_REQUEST>;
-using PerProgramTier = LifetimeLattice::At<Lifetime::PER_PROGRAM>;
-using PerFleetTier = LifetimeLattice::At<Lifetime::PER_FLEET>;
+using PerRequestTier = DurabilityLattice::At<Lifetime::PER_REQUEST>;
+using PerProgramTier = DurabilityLattice::At<Lifetime::PER_PROGRAM>;
+using PerFleetTier = DurabilityLattice::At<Lifetime::PER_FLEET>;
 }  // namespace lifetime
 
 }  // namespace foundation::algebra::lattices

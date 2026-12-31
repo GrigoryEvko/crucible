@@ -321,10 +321,10 @@ static void test_per_request_cannot_satisfy_per_program() {
 // A type that is not a lifetime band is refused at the band check
 // rather than at the scope comparison.
 static void test_non_opaque_lifetime_rejected() {
-    static_assert(!::fixy::is_band_of_v<::fixy::LifetimeLattice, int>);
-    static_assert(!::fixy::is_band_of_v<::fixy::LifetimeLattice, ContentHash>);
-    static_assert(!::fixy::is_band_of_v<::fixy::LifetimeLattice, Cold<StoreResult>>);
-    static_assert(::fixy::is_band_of_v<::fixy::LifetimeLattice, OpaqueLifetime<Lifetime_v::PER_FLEET, ContentHash>>);
+    static_assert(!::fixy::is_band_of_v<::fixy::DurabilityLattice, int>);
+    static_assert(!::fixy::is_band_of_v<::fixy::DurabilityLattice, ContentHash>);
+    static_assert(!::fixy::is_band_of_v<::fixy::DurabilityLattice, Cold<StoreResult>>);
+    static_assert(::fixy::is_band_of_v<::fixy::DurabilityLattice, OpaqueLifetime<Lifetime_v::PER_FLEET, ContentHash>>);
     static_assert(!crucible::cipher::LifetimePinnedRegion<RegionRef, Lifetime_v::PER_REQUEST>);
     static_assert(!crucible::cipher::LifetimePinnedRegion<Cold<RegionRef>, Lifetime_v::PER_REQUEST>);
     static_assert(
