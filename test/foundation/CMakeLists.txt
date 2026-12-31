@@ -4436,10 +4436,32 @@ target_link_libraries(test_alloc_extent_claim PRIVATE fixy)
 # the start-up hook of fixy.
 foundation_test(test_os_wait_budget)
 target_link_libraries(test_os_wait_budget PRIVATE fixy)
-# The word waits of foundation/os/WakeWord.h: a wait on another value returns,
+# The word waits of foundation/os/WordWait.h: a wait on another value returns,
 # and a wake ends the wait of each waiter of a word.
 foundation_test(test_os_word_wait)
 target_link_libraries(test_os_word_wait PRIVATE fixy)
+# The word of a park on its own state (foundation/os/SleeperWord.h): the answers
+# of its doors on one thread, and two waiters that sleep until a change.
+foundation_test(test_os_sleeper_word)
+target_link_libraries(test_os_sleeper_word PRIVATE fixy)
+# An enum with a state that gives no answer fits no word, and neither do an enum with two
+# names of one number and a number state with a second member.  A changer stores no state
+# that a thread waits on, and no number that the enum does not name.
+foundation_neg_compile_test(neg_sleeper_word_state_with_no_answer
+  "template constraint failure for .template<class State> *requires *SleeperState<State>"
+  "required for the satisfaction of .SleeperState<State>. .with State = .*DoorState")
+foundation_neg_compile_test(neg_sleeper_word_two_names_of_one_number
+  "template constraint failure for .template<class State> *requires *SleeperState<State>"
+  "required for the satisfaction of .SleeperState<State>. .with State = .*DoorState")
+foundation_neg_compile_test(neg_sleeper_word_state_with_a_second_member
+  "template constraint failure for .template<class State> *requires *SleeperState<State>"
+  "required for the satisfaction of .SleeperState<State>. .with State = .*PartsLeft")
+foundation_neg_compile_test(neg_sleeper_word_change_to_a_waited_state
+  "no matching function for call to .foundation::os::SleeperWord<.*DoorState>::change_to<.*DoorState::half_open>"
+  "required for the satisfaction of .EndsWaits<kNext>. .with kNext = .*DoorState::half_open")
+foundation_neg_compile_test(neg_sleeper_word_change_to_a_number_with_no_name
+  "no matching function for call to .foundation::os::SleeperWord<.*DoorState>::change_to<.*DoorState.7>"
+  "the expression .foundation::os::detail::is_state.kState. .with kState = .*DoorState.7.. evaluated to .false.")
 # The barrier of foundation/os/ProcessBarrier.h: two registrations, and a child
 # of a fork that runs the barrier with the registration of its parent.
 foundation_test(test_os_process_barrier)

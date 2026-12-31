@@ -217,6 +217,7 @@ foundation/os/Directory.cpp | 0.0 | ::foundation::transfer::door_probe_contexts,
 foundation/os/File.cpp | 0.5 | ::foundation::os
 foundation/os/RangeEnd.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/os/RootSet.cpp | 1.5 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/os/SleeperWord.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/os/WakeWord.cpp | 0.0 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/os/WideAtomic.cpp | 0.0 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/os/WipeOnForkBox.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
