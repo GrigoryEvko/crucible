@@ -415,6 +415,14 @@ private:
         for (std::uint32_t raw = from.chunk().raw(); raw < end; ++raw) {
             ChunkIndex const index{raw};
             if (bound.map_entries == 0 || bound.chunks == 0) return PageCursor{index, page};
+            std::uint32_t const passed =
+                count_foreign_entries(heap.chunk_map(), base, index, core::min(end - raw, bound.map_entries), self_id);
+            if (passed != 0) {
+                bound.map_entries -= passed;
+                raw += passed - 1;
+                page = 0;
+                continue;
+            }
             --bound.map_entries;
             if (!is_guard_chunk(index)) {
                 AddressWord const first_byte{static_cast<std::uint64_t>(base) + (std::uint64_t{raw} << kChunkShift)};
@@ -436,6 +444,19 @@ private:
             page = 0;
         }
         return PageCursor{};
+    }
+
+    // The entries of the map from the one of a chunk on that do not name the heap, up to the first one that does, and at
+    // most count.  In a process with many heaps, nearly each entry of a walk is one of them, so this loop does nothing
+    // else.  A guard chunk names no heap.  Complexity: O(n) for the n entries that it passes.
+    [[nodiscard]] static std::uint32_t count_foreign_entries(BiasedChunkMap map, AddressWord base, ChunkIndex first,
+                                                             std::uint32_t count, HeapId self) noexcept {
+        ChunkOwner const own = owner_entry_of(self);
+        std::uint64_t address = static_cast<std::uint64_t>(base) + (std::uint64_t{first.raw()} << kChunkShift);
+        std::uint32_t passed = 0;
+        for (; passed < count && map.owner_of(AddressWord{address}) != own; ++passed)
+            address += std::uint64_t{1} << kChunkShift;
+        return passed;
     }
 
     // The bits of the 16 pages of a unit.
