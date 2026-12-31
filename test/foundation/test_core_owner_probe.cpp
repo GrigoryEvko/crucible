@@ -69,6 +69,7 @@
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/SegmentList.h>
+#include <foundation/core/SharedArena.h>
 #include <foundation/core/SlotMap.h>
 #include <foundation/core/SmallList.h>
 #include <foundation/effects/Effect.h>
@@ -1171,6 +1172,104 @@ struct GuardedRegionProbe {
     }
 };
 
+// ── The shared arena and a share of it ──────────────────────────────────
+
+struct[[= ::foundation::brand::arena_family_brand{}]] SharedProbeTag final {};
+using ProbeArena = ::foundation::core::SharedArena<SharedProbeTag>;
+using ProbeShare = ::foundation::core::ArenaKept<int const, SharedProbeTag>;
+
+ProbeArena probe_shared_arena() {
+    return ::foundation::core::mint_shared_arena<SharedProbeTag>(
+        kAlloc, ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{std::size_t{256}});
+}
+
+// The writer of a shared arena counts the shares, so the count shows each release.  An object of
+// the arena holds no owner, so there is no child move and no linear element.
+struct SharedArenaProbe {
+    using Owner = ProbeArena;
+
+    // A lost share is a leak, and a share that ends two times ends the arena below the object.
+    static void self_move() {
+        Owner held = probe_shared_arena();
+        ProbeShare const kept = held.make<int const>(kAlloc, 1);
+        {
+            Owner inner{static_cast<Owner&&>(held)};
+            move_into(inner, inner);
+        }
+        CRUCIBLE_FATAL_INVARIANT(*kept.ref() == 1);
+    }
+
+    static void child_move() {}
+
+    // The assignment gives the share of the old arena back, and a share of an object keeps that
+    // arena.
+    static void moved_from() {
+        Owner target = probe_shared_arena();
+        ProbeShare const old = target.make<int const>(kAlloc, 1);
+        Owner source = probe_shared_arena();
+        ProbeShare const other = source.make<int const>(kAlloc, 2);
+        target = static_cast<Owner&&>(source);
+        CRUCIBLE_FATAL_INVARIANT(target.shares() == 2 && *old.ref() == 1 && *other.ref() == 2);
+    }
+
+    static void linear() {}
+
+    // Empty: each door of a moved-from writer ends the process.
+    static void empty() {
+        ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+        Owner source = probe_shared_arena();
+        Owner const target{static_cast<Owner&&>(through(source))};
+        CRUCIBLE_FATAL_INVARIANT(target.shares() == 1);
+        expect_dies(
+            test, [&source] noexcept { static_cast<void>(through(source).shares()); },
+            ::foundation::core::TextView{
+                "foundation: fatal: a SharedArena that holds no arena: the program moved it before"});
+    }
+};
+
+struct ArenaKeptProbe {
+    using Owner = ProbeShare;
+
+    static void self_move() {
+        ProbeArena arena = probe_shared_arena();
+        {
+            Owner held = arena.make<int const>(kAlloc, 1);
+            move_into(held, held);
+            CRUCIBLE_FATAL_INVARIANT(arena.shares() == 2);
+        }
+        CRUCIBLE_FATAL_INVARIANT(arena.shares() == 1);
+    }
+
+    static void child_move() {}
+
+    // The assignment gives the old share back, and the source ends with none.
+    static void moved_from() {
+        ProbeArena arena = probe_shared_arena();
+        {
+            Owner target = arena.make<int const>(kAlloc, 1);
+            Owner source = arena.make<int const>(kAlloc, 2);
+            target = static_cast<Owner&&>(source);
+            CRUCIBLE_FATAL_INVARIANT(arena.shares() == 2 && *target.ref() == 2);
+        }
+        CRUCIBLE_FATAL_INVARIANT(arena.shares() == 1);
+    }
+
+    static void linear() {}
+
+    // Empty: each door of a moved-from share ends the process.
+    static void empty() {
+        ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+        ProbeArena arena = probe_shared_arena();
+        Owner source = arena.make<int const>(kAlloc, 1);
+        Owner const target{static_cast<Owner&&>(through(source))};
+        CRUCIBLE_FATAL_INVARIANT(*target.ref() == 1);
+        expect_dies(
+            test, [&source] noexcept { static_cast<void>(through(source).another()); },
+            ::foundation::core::TextView{
+                "foundation: fatal: an ArenaKept that holds no object: the program moved it before"});
+    }
+};
+
 // ── The owned thread ────────────────────────────────────────────────────
 
 // The context that starts the threads of the probe: it owns Bg, which starts
@@ -1311,10 +1410,10 @@ struct ProbeList {
     static void run() { (run_probe<Probes>(), ...); }
 };
 
-using AllProbes =
-    ProbeList<BoxProbe, HoleProbe, HeapArrayProbe, MaskedArrayProbe, GrowTextProbe, HeapTextProbe, SegmentListProbe,
-              SmallListProbe, AlignedBytesProbe, AnyAlignedBytesProbe, HeapBitSetProbe, SlotMapProbe,
-              SwissTableBufferProbe, OwnedMmapProbe, GuardedRegionProbe, OwnedThreadProbe, OwnedRegionProbe>;
+using AllProbes = ProbeList<BoxProbe, HoleProbe, HeapArrayProbe, MaskedArrayProbe, GrowTextProbe, HeapTextProbe,
+                            SegmentListProbe, SmallListProbe, AlignedBytesProbe, AnyAlignedBytesProbe, HeapBitSetProbe,
+                            SlotMapProbe, SwissTableBufferProbe, OwnedMmapProbe, GuardedRegionProbe, SharedArenaProbe,
+                            ArenaKeptProbe, OwnedThreadProbe, OwnedRegionProbe>;
 
 static_assert(AllProbes::gaps == 0,
               "an owner state of the core has no probe in this file, or a probe names an owner off the core, an owner "

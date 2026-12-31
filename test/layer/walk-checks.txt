@@ -178,6 +178,7 @@ foundation/alloc/FreePages.cpp | unmeasured | ::foundation::transfer::door_probe
 foundation/alloc/HeapSeat.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/alloc/SpanCache.cpp | unmeasured | unknown
 foundation/core/ArenaFrame.cpp | 1.1 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/ArenaShare.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Array.cpp | 4.2 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Atomic.cpp | 1.1 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/BumpArena.cpp | 4.6 | ::foundation::transfer::door_probe_contexts, unknown
@@ -189,6 +190,7 @@ foundation/core/Columns.cpp | 1.7 | ::foundation::transfer::door_probe_contexts,
 foundation/core/Frame.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/HandoffSlot.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Immortal.cpp | 0.0 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/KeptWord.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/KeyWalk.cpp | 2.4 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Keyed.cpp | 3.3 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/LapSealed.cpp | 0.3 | ::foundation::transfer::door_probe_contexts, unknown
@@ -201,6 +203,7 @@ foundation/core/Region.cpp | 4.2 | ::foundation::transfer::door_probe_contexts, 
 foundation/core/RingCells.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Sealed.cpp | 0.6 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/SegmentList.cpp | 1.8 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/SharedArena.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/SharedRow.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Storage.cpp | 11.2 | ::foundation::core::detail::owner, ::foundation::core::detail::still_owner
 foundation/core/Strided.cpp | 1.8 | ::foundation::transfer::door_probe_contexts, unknown

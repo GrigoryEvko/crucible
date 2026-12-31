@@ -399,8 +399,8 @@ that the axis does not apply to the row.
 | mint | site | nd | cx | ne | rq | cb | fit | HS14 |
 |---|---|---|---|---|---|---|---|---|
 | `mint_alignment` | `include/foundation/alloc/Layout.h` | Y | Y | Y | · | token | · | HS14: 2 |
-| `mint_epoch_arena(foundation::alloc::EpochBacking<T0_0>&&)` | `include/foundation/alloc/EpochArena.h` | Y | - | Y | Y | token | · | HS14: 32 |
-| `mint_epoch_arena(foundation::core::ArenaBlockSize)` | `include/foundation/alloc/EpochArena.h` | Y | - | Y | Y | token | · | HS14: 32 |
+| `mint_epoch_arena(foundation::alloc::EpochBacking<T0_0>&&)` | `include/foundation/alloc/EpochArena.h` | Y | - | Y | Y | token | · | HS14: 33 |
+| `mint_epoch_arena(foundation::core::ArenaBlockSize)` | `include/foundation/alloc/EpochArena.h` | Y | - | Y | Y | token | · | HS14: 33 |
 | `mint_layout` | `include/foundation/alloc/Layout.h` | Y | Y | Y | · | token | · | HS14: 2 |
 | `mint_node_span` | `include/foundation/alloc/Spans.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_page_box` | `include/foundation/alloc/PageOwners.h` | Y | - | Y | Y | token | · | HS14: 3 |
@@ -421,7 +421,7 @@ that the axis does not apply to the row.
 | `mint_box_built` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 3 |
 | `mint_branded_scope(foundation::core::View<T0_1, T0_2>, T0_3&&)` | `include/foundation/core/Branded.h` | Y | Y | Y | Y | token | · | HS14: 35 |
 | `mint_branded_scope(foundation::core::ViewMut<T0_1, T0_2, T0_3>&&, T0_4&&)` | `include/foundation/core/Branded.h` | Y | Y | Y | Y | token | · | HS14: 35 |
-| `mint_bump_arena` | `include/foundation/core/BumpArena.h` | Y | - | Y | Y | token | · | HS14: 62 |
+| `mint_bump_arena` | `include/foundation/core/BumpArena.h` | Y | - | Y | Y | token | · | HS14: 66 |
 | `mint_c_text` | `include/foundation/core/Text.h` | Y | Y | Y | · | token | · | HS14: 3 |
 | `mint_checked_segments` | `include/foundation/core/Reduce.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_erased_address` | `include/foundation/core/CallRef.h` | Y | Y | Y | Y | token | · | HS14: 15 |
@@ -462,6 +462,7 @@ that the axis does not apply to the row.
 | `mint_run_address(foundation::core::View<T0_0, T0_1>, std::size_t)` | `include/foundation/core/DataAddress.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_scan_grain_range` | `include/foundation/core/Reduce.h` | Y | Y | Y | Y | token | · | HS14: 4 |
 | `mint_seat` | `include/foundation/core/Seat.h` | Y | Y | Y | Y | token | · | HS14: 7 |
+| `mint_shared_arena` | `include/foundation/core/SharedArena.h` | Y | - | Y | Y | token | · | HS14: 12 |
 | `mint_slot_map` | `include/foundation/core/SlotMap.h` | Y | - | Y | Y | token | · | HS14: 22 |
 | `mint_small_list` | `include/foundation/core/SmallList.h` | Y | Y | Y | Y | token | · | HS14: 24 |
 | `mint_sole_writer` | `include/foundation/core/Atomic.h` | Y | - | Y | Y | token | · | HS14: 10 |
@@ -535,4 +536,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 90 | 51 | 29 | 10 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 281 | 115 | 161 | 5 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 282 | 115 | 162 | 5 | 0 | 0 |

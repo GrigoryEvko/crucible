@@ -5269,6 +5269,69 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE)
     PASS_REGULAR_EXPRESSION "AddressSanitizer: use-after-poison")
 endif()
 
+# An arena that ends with its last share, and the slots of an arena that own one.
+foundation_test(test_core_shared_arena)
+target_link_libraries(test_core_shared_arena PRIVATE fixy)
+# A slot takes a share and no Ref.  A share does not copy, and each owner of a share can use the
+# object on its own thread.
+foundation_neg_compile_test(neg_core_kept_slot_takes_a_ref
+  "neg_core_kept_slot_takes_a_ref\\.cpp:[0-9]+:[0-9]+: error: cannot convert .foundation::core::Ref<const Kernel, KernelTag>."
+  "to .foundation::core::ArenaKept<const Kernel, KernelTag>.")
+foundation_neg_compile_test(neg_core_arena_kept_copied
+  "use of deleted function .foundation::core::ArenaKept<T, Tag>::ArenaKept\\(const foundation::core::ArenaKept<T, Tag>&\\)"
+  "a copy would hide the step that takes a share: call another\\(\\)")
+foundation_neg_compile_test(neg_core_shared_arena_make_writable
+  "use of deleted function .void foundation::core::SharedArena<Tag>::make\\(Marker, Args&& ...\\) .with T = Kernel. "
+  "each owner of a share can use the object on its own thread")
+foundation_neg_compile_test(neg_core_shared_arena_make_mutable_part
+  "use of deleted function .void foundation::core::SharedArena<Tag>::make\\(Marker, Args&& ...\\) .with T = const .anonymous.::Counted. "
+  "each owner of a share can use the object on its own thread")
+# A Ref of a share is read after the share ends or changes, a Ref of a slot after the arena of the
+# slot, and a Ref of a word after its table.
+foundation_neg_compile_test(neg_core_arena_kept_ref_after_an_assignment
+  "neg_core_arena_kept_ref_after_an_assignment\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of held in old"
+  "after an assignment of held")
+foundation_neg_compile_test(neg_core_arena_kept_ref_after_its_end
+  "neg_core_arena_kept_ref_after_its_end\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of last in late"
+  "after the end of the scope of last")
+foundation_neg_compile_test(neg_core_kept_slot_ref_after_its_arena
+  "neg_core_kept_slot_ref_after_its_arena\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of nodes in late"
+  "after the end of the scope of nodes")
+foundation_neg_compile_test(neg_core_kept_word_ref_after_its_table
+  "neg_core_kept_word_ref_after_its_table\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of table.word in late"
+  "after the end of the scope of table")
+# Only an object that an arena builds holds a slot, and only a member of the object builds the key of
+# the slot.  A slot in each other place would keep its share for ever.
+foundation_neg_compile_test(neg_core_kept_slot_on_a_frame
+  "use of deleted function .foundation::core::KeptSlot<T, Tag>::KeptSlot\\(\\) .with T = const Kernel. Tag = KernelTag.."
+  "a slot takes its holder, which only an arena builds")
+foundation_neg_compile_test(neg_core_kept_slot_beside_a_node
+  "neg_core_kept_slot_beside_a_node\\.cpp:[0-9]+:[0-9]+: error: "
+  "foundation::core::kept_slot_key<Holder, Home>::kept_slot_key\\(\\) .with Holder = Node. Home = NodeTag.. is private within this context")
+foundation_neg_compile_test(neg_core_kept_slot_in_a_run
+  "neg_core_kept_slot_in_a_run\\.cpp:[0-9]+:[0-9]+: error: "
+  "foundation::core::kept_slot_key<Holder, Home>::kept_slot_key\\(\\) .with Holder = Node. Home = NodeTag.. is private within this context")
+foundation_neg_compile_test(neg_core_kept_slot_in_an_open_class
+  "use of deleted function .foundation::core::KeptSlot<T, Tag>::KeptSlot\\(const foundation::core::kept_slot_key<Holder, Home>&, const Holder&\\) .with Holder = .anonymous.::Open. Home = NodeTag."
+  "only the end of an arena releases the share of a slot")
+foundation_neg_compile_test(neg_core_kept_slot_in_a_shared_arena
+  "use of deleted function .foundation::core::KeptSlot<T, Tag>::KeptSlot\\(const foundation::core::kept_slot_key<Holder, Home>&, const Holder&\\) .with Holder = .anonymous.::Ring. Home = KernelTag."
+  "only the end of an arena releases the share of a slot")
+foundation_neg_compile_test(neg_core_kept_slot_in_an_epoch
+  "use of deleted function .foundation::core::KeptSlot<T, Tag>::KeptSlot\\(const foundation::core::kept_slot_key<Holder, Home>&, const Holder&\\) .with Holder = .anonymous.::Loose. Home = NodeTag."
+  "only the end of an arena releases the share of a slot")
+# Only the class that holds a word and the list of its replaced shares replaces the share.
+foundation_neg_compile_test(neg_core_kept_word_replace_with_no_key
+  "neg_core_kept_word_replace_with_no_key\\.cpp:[0-9]+:[0-9]+: error: "
+  "foundation::core::kept_word_key<Authority>::kept_word_key\\(\\) .with Authority = .anonymous.::Table.. is private within this context")
+# The mint asks the capability of an allocation and a named tag of an arena.
+foundation_neg_compile_test(neg_core_mint_shared_arena_no_alloc
+  "no matching function for call to .mint_shared_arena<KernelTag>\\(foundation::effects::cap::Nondet, const foundation::core::ArenaBlockSize&\\)."
+  "constraints not satisfied")
+foundation_neg_compile_test(neg_core_mint_shared_arena_of_no_tag
+  "no matching function for call to .mint_shared_arena<Kernel>\\(const foundation::effects::Alloc&, const foundation::core::ArenaBlockSize&\\)."
+  "NamedArenaTag")
+
 # The frame of an arena of a family: the stores into the slots of objects of
 # its arena, the setter of many slots, a window of a run, a follow of a slot, a
 # link to a base, and a parcel.

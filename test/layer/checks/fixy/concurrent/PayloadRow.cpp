@@ -12,10 +12,10 @@ static_assert(rosters_are_disjoint(), "A payload family is on two of the four ro
                                       "belongs to exactly one: it carries a row, it hides a payload, its parts "
                                       "are its type arguments, or it is a leaf.");
 
-static_assert(sizeof(argument_carrying_payload_families) == 4 * sizeof(std::meta::info),
-              "Four families have their type arguments as their parts: a Record, a OneOf, a FixedColumns and a "
-              "ChunkQueue.  The walk reads each type argument and no value argument, such as the capacity of a "
-              "FixedColumns.  A new family is one roster line plus this pin.");
+static_assert(sizeof(argument_carrying_payload_families) == 5 * sizeof(std::meta::info),
+              "Five families have their type arguments as their parts: a Record, a OneOf, a FixedColumns, a "
+              "ChunkQueue and an ArenaKept.  The walk reads each type argument and no value argument, such as the "
+              "capacity of a FixedColumns.  A new family is one roster line plus this pin.");
 
 }  // namespace detail
 
@@ -148,6 +148,12 @@ static_assert(std::is_same_v<payload_row_t<::foundation::core::Option<BgComp>>, 
 static_assert(std::is_same_v<payload_row_t<::foundation::core::Option<::foundation::core::Box<BgComp>>>,
                              eff::Row<eff::Effect::Bg>>);
 static_assert(std::is_same_v<payload_row_t<::foundation::core::Option<int>>, eff::Row<>>);
+
+// A share of a shared arena names one object, so it answers for that object.
+struct[[= ::foundation::brand::arena_family_brand{}]] ShareTag final {};
+static_assert(
+    std::is_same_v<payload_row_t<::foundation::core::ArenaKept<BgComp const, ShareTag>>, eff::Row<eff::Effect::Bg>>);
+static_assert(std::is_same_v<payload_row_t<::foundation::core::ArenaKept<int const, ShareTag>>, eff::Row<>>);
 static_assert(!payload_row_is_classified<::foundation::core::Option<int const*>>(),
               "an Option of an address holds a borrow of an object that no part of the payload owns");
 struct borrowed_brand {};

@@ -468,8 +468,10 @@ add_library(foundation STATIC
   src/foundation/alloc/Spans.cpp
   src/foundation/alloc/Window.cpp
   src/foundation/core/Grow.cpp
+  src/foundation/core/KeptWord.cpp
   src/foundation/core/KeyedHash.cpp
   src/foundation/core/Report.cpp
+  src/foundation/core/SharedArena.cpp
   src/foundation/os/Abort.cpp
   src/foundation/os/AbiRecords.cpp
   src/foundation/os/Auxiliary.cpp

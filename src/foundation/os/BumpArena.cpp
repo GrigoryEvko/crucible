@@ -42,9 +42,30 @@ void refuse_arena_address_(std::size_t alignment) noexcept {
     fatal("the next address of an arena does not fit in the address space at the alignment {}", alignment);
 }
 
+void BumpArenaCore::add_kept_entries_(PlaceRight<Alloc> right, ElementCount count) noexcept {
+    for (std::size_t added = 0; added < count.raw(); ++added) {
+        void* const storage = bump_(right, sizeof(KeptEntry), alignof(KeptEntry));
+        kept_ = ::new(storage) KeptEntry{.next = kept_};
+    }
+}
+
+// No publisher fills a slot of an arena at its end, so each slot is empty or filled for good.
+// The release of a share can end a shared arena.  An object of that arena holds no slot, so the
+// end does not come back here with a list.
+void BumpArenaCore::release_kept_(KeptEntry const* entry) noexcept {
+    for (; entry != nullptr; entry = entry->next) {
+        KeptBase* const base = entry->word->load_acquire().base;
+        if (base != nullptr) entry->release(*base);
+    }
+}
+
 // The bytes of a block that the bump did not give out are poisoned, and the give makes
-// each block addressable first.  Complexity: O(max_blocks).
-BumpArenaCore::~BumpArenaCore() { OwnerBlocks::give_blocks(state_); }
+// each block addressable first.  The list of the slots stands in the blocks, so its shares go
+// back first.  Complexity: O(max_blocks), and linear in the slots that own a share.
+BumpArenaCore::~BumpArenaCore() {
+    if (kept_ != nullptr) release_kept_(kept_);
+    OwnerBlocks::give_blocks(state_);
+}
 
 void* BumpArenaCore::bump_slow_(PlaceRight<Alloc> right, std::size_t bytes, std::size_t alignment) noexcept {
     // The block holds the bytes at each address that the alignment can give.

@@ -922,6 +922,11 @@
       "constructor": "(?<!~)\\bArenaFrameDoor\\("
     },
     {
+      "name": "neg_witness_core_arenakept_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bArenaKept\\("
+    },
+    {
       "name": "neg_witness_core_arenaparcel_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bArenaParcel\\("
@@ -1377,6 +1382,26 @@
       "constructor": "(?<!~)\\bIO\\("
     },
     {
+      "name": "neg_witness_core_kept_slot_key_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bkept_slot_key\\("
+    },
+    {
+      "name": "neg_witness_core_kept_word_key_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bkept_word_key\\("
+    },
+    {
+      "name": "neg_witness_core_keptrefdoor_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bKeptRefDoor\\("
+    },
+    {
+      "name": "neg_witness_core_keptslot_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bKeptSlot\\("
+    },
+    {
       "name": "neg_witness_core_keyedmintframekeydoor_direct_construction",
       "reason": "use of deleted function",
       "constructor": "(?<!~)\\bKeyedMintFrameKeyDoor\\("
@@ -1595,6 +1620,11 @@
       "name": "neg_witness_core_segmentruncursor_direct_construction",
       "reason": "no matching function for call",
       "constructor": "(?<!~)\\bSegmentRunCursor\\("
+    },
+    {
+      "name": "neg_witness_core_sharedarena_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bSharedArena\\("
     },
     {
       "name": "neg_witness_core_slotcursor_direct_construction",
@@ -4555,6 +4585,30 @@
     {
       "type": "foundation::core::ArenaWriteLease<int>",
       "header": "foundation/core/BumpArena.h"
+    },
+    {
+      "type": "foundation::core::KeptRefDoor",
+      "header": "foundation/core/ArenaShare.h"
+    },
+    {
+      "type": "foundation::core::ArenaKept<int const, forge::arena>",
+      "header": "foundation/core/ArenaShare.h"
+    },
+    {
+      "type": "foundation::core::kept_slot_key<forge::brand, forge::arena>",
+      "header": "foundation/core/ArenaShare.h"
+    },
+    {
+      "type": "foundation::core::KeptSlot<int const, forge::arena>",
+      "header": "foundation/core/ArenaShare.h"
+    },
+    {
+      "type": "foundation::core::SharedArena<forge::arena>",
+      "header": "foundation/core/SharedArena.h"
+    },
+    {
+      "type": "foundation::core::kept_word_key<forge::brand>",
+      "header": "foundation/core/KeptWord.h"
     },
     {
       "type": "foundation::core::FrameRef<int, forge::arena, forge::brand>",

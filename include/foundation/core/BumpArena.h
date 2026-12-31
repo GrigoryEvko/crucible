@@ -53,6 +53,12 @@
 // nothing, and its bytes die when the arena ends, or when the epoch that gave
 // them ends.
 //
+// One part of an object has an end: a KeptSlot of foundation/core/ArenaShare.h, which
+// owns a share of a different arena.  make puts each such slot of the new object on a
+// list of the arena, in 24 bytes of the arena, and the end of the arena releases the
+// share of each filled slot.  A class with a slot takes the build key of a named tag, so
+// only make of such an arena builds it, and no array and no epoch holds one.
+//
 // The Ref<T, Brand> of make copies, and so does the View<T> of a run.  Each
 // copy of a target that is not const can write the object.  So an object of an
 // arena can have more than one name that writes it, on one thread and outside
@@ -76,6 +82,8 @@
 //       itself, because two arenas can have one tag, and the other one can end
 //       first.  The walk reads the brand of a borrow as owner_brand of
 //       foundation/core/TypeParts.h
+//     - A KeptSlot of foundation/core/ArenaShare.h passes, because it owns a share
+//       of the arena of its object
 //     - A slot of a frame passes when it names the tag of the arena, such as a
 //       FrameLink of foundation/core/ArenaFrame.h.  Only a store of a frame
 //       fills it, with a holder and a target in one arena
@@ -166,6 +174,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/AllocTag.h>
+#include <foundation/core/ArenaShare.h>
 #include <foundation/core/ArenaTag.h>
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Bits.h>
@@ -697,6 +706,13 @@ struct BumpArenaState final {
 
 }  // namespace still_owner
 
+// One slot of an object of an arena that owns a share, and the slot before it.
+struct KeptEntry final {
+    Atomic<KeptAddress> const* word = nullptr;
+    ReleaseOfBase* release = nullptr;
+    KeptEntry* next = nullptr;
+};
+
 // The state of an arena of each brand and its cold bodies.  Only BumpArena
 // and the doors of ArenaBuilds reach it.  The arena owns its blocks, and no
 // door stores a pointer or a borrow that a caller gives.
@@ -725,6 +741,9 @@ private:
     template <class Arena, class Brand>
         requires ArenaOfBrand<Arena, Brand>
     friend class ::foundation::core::ArenaBuilds;
+    template <class Tag>
+        requires NamedArenaTag<Tag>
+    friend class ::foundation::core::SharedArena;
 
     // One T that the arguments build in new bytes, at the alignment of T, as a
     // Ref of the brand.  The brand is the tag of the build key too.  A T that
@@ -738,12 +757,36 @@ private:
     [[nodiscard, gnu::always_inline]] Ref<T, Brand> make_(PlaceRight<Alloc> const& right, Args&&... args) noexcept {
         void* const storage = bump_(right, sizeof(T), alignof(T));
         if constexpr (std::is_nothrow_constructible_v<T, Args&&...>) {
-            return ArenaRefDoor::lend_<Brand>(*::new(storage) T(static_cast<Args&&>(args)...));
+            return keep_slots_<Brand>(right, *::new(storage) T(static_cast<Args&&>(args)...));
         } else {
-            return ArenaRefDoor::lend_<Brand>(
-                *::new(storage) T(ArenaRefDoor::build_key_<Brand, T>(), static_cast<Args&&>(args)...));
+            return keep_slots_<Brand>(right, *::new(storage)
+                                                 T(ArenaRefDoor::build_key_<Brand, T>(), static_cast<Args&&>(args)...));
         }
     }
+
+    // Puts each KeptSlot of the object on the list of the arena, and gives the object as a
+    // Ref of the brand.  An object with no slot costs nothing.  Complexity: the slots of T.
+    template <class Brand, class T>
+    [[nodiscard, gnu::always_inline]] Ref<T, Brand> keep_slots_(PlaceRight<Alloc> const& right, T& object) noexcept {
+        if constexpr (HoldsKeptSlot<T>) {
+            add_kept_entries_(hand_on_(right), ElementCount{kept_slot_count_v<T>});
+            KeptEntry* entry = kept_;
+            auto const keep = [&entry]<class Object, class Tag>(KeptSlot<Object, Tag> const& slot) noexcept {
+                entry->word = &slot.word_;
+                entry->release = &release_base_<Object>;
+                entry = entry->next;
+            };
+            visit_kept_slots_(object, keep);
+        }
+        return ArenaRefDoor::lend_<Brand>(object);
+    }
+
+    // Puts count entries on the list, and the caller gives a slot to each one.  An object with a
+    // slot is rare, so each make calls one body.  Complexity: linear in the count.
+    void add_kept_entries_(PlaceRight<Alloc> right, ElementCount count) noexcept;
+
+    // Releases the share of each filled slot of the list.  Complexity: linear in the slots.
+    CRUCIBLE_COLD static void release_kept_(KeptEntry const* entry) noexcept;
 
     // count copies of fill in new bytes, at the alignment of T, as a run of
     // the brand.  A count of zero gives the empty run and takes no bytes.  A
@@ -852,6 +895,8 @@ private:
     // The cold fields, read on the cold path and by the query.
     std::size_t block_size_ = 0;
     std::size_t retained_bytes_ = 0;
+    // The slots of the objects of the arena that own a share, the last one first.
+    KeptEntry* kept_ = nullptr;
     still_owner::BumpArenaState state_{};
 };
 
@@ -866,6 +911,13 @@ struct BumpArenaDoor final : ::foundation::NoObject<BumpArenaDoor> {
 };
 
 }  // namespace detail
+
+// The most bytes that one make of T takes out of a block of an arena: the object, one entry for each
+// slot in it that owns a share, and the bytes that the alignment of each one can skip.  A program that
+// sizes a block for its objects adds this for each object.
+template <RefTarget T>
+inline constexpr ByteCount most_bytes_of_make{
+    sizeof(T) + alignof(T) + detail::kept_slot_count_v<T> * (sizeof(detail::KeptEntry) + alignof(detail::KeptEntry))};
 
 // The position of one object of T in one BumpArena of the brand: the
 // identity of the arena, the block of the object and its offset in that

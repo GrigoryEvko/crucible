@@ -79,6 +79,7 @@
 #include <fixy/Tags.h>
 #include <foundation/algebra/Graded.h>
 #include <foundation/core/ArenaFrame.h>
+#include <foundation/core/ArenaShare.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/ChunkQueue.h>
@@ -170,6 +171,7 @@ inline constexpr std::meta::info argument_carrying_payload_families[] = {
     ^^::foundation::core::OneOf,  // the alternatives of the sum, each held by value
     ^^::foundation::core::FixedColumns,  // the element of each column; the capacity holds no row
     ^^::foundation::core::ChunkQueue,  // the element of each column; the rows of a chunk hold no row
+    ^^::foundation::core::ArenaKept,  // the object of a shared arena that the share names; the tag holds no row
 };
 
 // A family admitted as carrying nothing.  Every entry is a claim that

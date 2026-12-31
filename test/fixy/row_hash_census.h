@@ -189,8 +189,10 @@
 #include <foundation/core/Domain.h>
 #include <foundation/core/ForeignBlock.h>
 #include <foundation/core/Immortal.h>
+#include <foundation/core/KeptWord.h>
 #include <foundation/core/Keyed.h>
 #include <foundation/core/Seat.h>
+#include <foundation/core/SharedArena.h>
 #include <foundation/diag/Catalog.h>
 #include <foundation/diag/FailClosed.h>
 #include <foundation/diag/Insights.h>
@@ -1152,6 +1154,8 @@ inline constexpr StatedZero kZeros[] = {
      "a door of Immortal to the door of a Ref: static members only, never a value"},
     {^^::foundation::core::ArenaRefDoor,
      "a door of BumpArena and Epoch to the door of a Ref: static members only, never a value"},
+    {^^::foundation::core::KeptRefDoor,
+     "a door of ArenaKept and KeptSlot to the door of a Ref: static members only, never a value"},
     {^^::foundation::core::HeapScopeRefDoor,
      "a door of HeapScope to the door of a Ref: static members only, never a value"},
     {^^::foundation::core::ScopedViewRefDoor,
@@ -1290,6 +1294,25 @@ inline constexpr StatedZero kZeros[] = {
      "nothing"},
     {^^::foundation::core::BumpArena,
      "the blocks of an arena: it holds storage and makes no claim about the objects in it"},
+    {^^::foundation::core::SharedArena,
+     "the writer of an arena that ends with its last share: it holds storage and makes no claim about the objects in "
+     "it"},
+    {^^::foundation::core::ArenaKept,
+     "one share of a shared arena with one object of it: an owner, as a Box is, and it makes no claim about what the "
+     "object holds"},
+    {^^::foundation::core::KeptSlot,
+     "a slot of an object of an arena that owns a share: a cell of its object, which makes no claim that a grade "
+     "carries"},
+    {^^::foundation::core::KeptWord,
+     "a word of a table that owns a share: a cell of its object, which makes no claim that a grade carries"},
+    {^^::foundation::core::ReplacedShares,
+     "the shares that a table keeps for its readers: it holds them until the table ends, and is never a value in a "
+     "kernel signature"},
+    {^^::foundation::core::kept_word_key,
+     "the proof that a member of the authority replaces the share of a word: it lives for one call, and holds nothing"},
+    {^^::foundation::core::kept_slot_key,
+     "the proof that a member of the holder builds a slot: it lives for the construction of the slot, and holds "
+     "nothing"},
     {^^::foundation::core::ArenaBuilds,
      "the base of the doors make, array, build_array and write_array of a BumpArena: it holds no member, and it is "
      "never a value in a signature"},

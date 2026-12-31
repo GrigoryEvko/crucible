@@ -1944,6 +1944,7 @@ The life of an object chooses the place of its storage:
 | It is one of many small objects, and it ends on its own thread inside one call, at a time of its own | A `LocalBox` in a heap scope | `mint_box<T>(scope.place(), ...)` inside `mint_heap_scope` (`fixy/HeapScope.h`) |
 | It leaves the call, or it goes to another thread | A `Box` | `mint_box<T>(alloc, ...)` (`fixy/Core.h`) |
 | It ends together with many others, and its end runs no code | An arena | `BumpArena` (`fixy/Core.h`) or `EpochArena` (`fixy/EpochArena.h`) |
+| It has some owners, and no type can tell which one ends last | An arena that ends with its last share | `make` of a `SharedArena` (`fixy/SharedArena.h`) |
 
 `test/fixy/test_heap_scope_use.cpp` holds an example of a heap scope.
 

@@ -77,6 +77,14 @@
 //   UnwrittenSpan     nothing                  none (zeroed takes an rvalue)   none         no_borrow       agrees
 //   GuardedRegion     data_mut                 none (keep_until_exit takes an  none         flow_kind       agrees
 //                                              rvalue)
+//   SharedArena       nothing: make gives an   none                            none         no_borrow       agrees
+//                     ArenaKept
+//   ArenaKept         ref                      none                            none         flow_kind       agrees
+//   KeptSlot          observe                  none (the end of its arena      owns         storage_stays   agrees
+//                                              releases the share)
+//   KeptWord          observe                  none (replace keeps the old     owns         storage_stays   agrees
+//                                              share in a list)
+//   ReplacedShares    nothing                  none                            owns         no_borrow       agrees
 //
 // Classes that own no storage
 //   A Link, a FrameLink and a BrandedView hold a borrow and own nothing.  A
@@ -158,6 +166,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/FixedHeapArray.h>
 #include <foundation/core/Grow.h>
+#include <foundation/core/KeptWord.h>
 #include <foundation/core/Keyed.h>
 #include <foundation/core/Link.h>
 #include <foundation/core/List.h>
@@ -168,6 +177,7 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Seat.h>
 #include <foundation/core/SegmentList.h>
+#include <foundation/core/SharedArena.h>
 #include <foundation/core/SlotMap.h>
 #include <foundation/core/SmallList.h>
 #include <foundation/core/Text.h>
@@ -262,6 +272,11 @@ using Span = ::foundation::alloc::ResidentSpan;
 using NodeSpanOwner = ::foundation::alloc::NodeSpan;
 using UnwrittenSpanOwner = ::foundation::alloc::UnwrittenSpan;
 using Region = ::foundation::os::GuardedRegion;
+using Shared = SharedArena<Family>;
+using Kept = ArenaKept<int const, Family>;
+using KeptPlace = KeptSlot<int const, Family>;
+class KeptTable final {};
+using KeptCellWord = KeptWord<int const, Family, KeptTable>;
 
 // The instances of the classes that own no storage.
 using Arrow = Link<int, Family>;
@@ -611,6 +626,33 @@ static_assert(!GivesBorrowOut<Region> && std::is_same_v<decltype(std::declval<Re
 static_assert(KeepsAnRvalue<Region> && !KeepsAnLvalue<Region>);
 static_assert(holds_row<Region>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
+// A SharedArena gives its objects only as owners of a share.
+static_assert(!GivesBorrowOut<Shared>);
+static_assert(holds_row<Shared>(LendClass::gives_nothing, StorageMark::bare, LendStep::no_borrow, LendRule::agrees));
+
+// An ArenaKept lends its object from an lvalue, and no named door of it gives the share back: its
+// end, its move and its assignment do, and the kind stale-borrow reads the three.
+template <class Owner>
+concept LendsItsObject = requires(Owner const& owner) { owner.ref(); };
+static_assert(!GivesBorrowOut<Kept> && LendsItsObject<Kept>);
+static_assert(holds_row<Kept>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
+
+// A slot and a word lend the object that they own a share of.  No code moves one or assigns to it.
+// The end of the arena of a slot releases its share, and a replace of a word puts the old share into
+// the list of the table.  So no member ends an object below a borrow, which the storage mark states.
+template <class Owner>
+concept LendsItsWord = requires(Owner const& owner) { owner.observe(); };
+static_assert(!GivesBorrowOut<KeptPlace> && LendsItsWord<KeptPlace>);
+static_assert(!GivesBorrowOut<KeptCellWord> && LendsItsWord<KeptCellWord>);
+static_assert(!std::is_move_constructible_v<KeptPlace> && !std::is_move_constructible_v<KeptCellWord>);
+static_assert(holds_row<KeptPlace>(LendClass::gives_out, StorageMark::owns_its_storage, LendStep::storage_stays,
+                                   LendRule::agrees));
+static_assert(holds_row<KeptCellWord>(LendClass::gives_out, StorageMark::owns_its_storage, LendStep::storage_stays,
+                                      LendRule::agrees));
+static_assert(!GivesBorrowOut<ReplacedShares> && !std::is_move_constructible_v<ReplacedShares>);
+static_assert(holds_row<ReplacedShares>(LendClass::gives_nothing, StorageMark::owns_its_storage, LendStep::no_borrow,
+                                        LendRule::agrees));
+
 // The classes that own no storage.  A Link and a FrameLink give the Ref that
 // they hold and a cursor of it, and a BrandedView gives the View that it
 // holds.  Each states no storage mark, and its end frees nothing.
@@ -627,11 +669,12 @@ static_assert(!owns_no_storage<Heap> && !owns_no_storage<Segments>);
 // The roster: one instance of each owner kind with a pin.
 template <class... Owners>
 struct LendRoster final {};
-using Roster = LendRoster<Words, Heap, Masked, FixedHeap, Frozen, Characters, KeyedWords, KeyedTable, KeyedLine,
-                          KeyedHeapLine, List, Map, Bytes, AnyBytes, Small, Grown, Seated, Segments, Live, Arena,
-                          Epochs, Backing, Unique, Bits, Boxed, Holed, Line, Table, PlainOption, NicheOption,
-                          OwningOption, EmptiedOption, PlainResult, OwningResult, Sum, Frame, Windows, Parcel,
-                          Unwritten, KeyedBlock, Chunks, Span, NodeSpanOwner, UnwrittenSpanOwner, Region>;
+using Roster =
+    LendRoster<Words, Heap, Masked, FixedHeap, Frozen, Characters, KeyedWords, KeyedTable, KeyedLine, KeyedHeapLine,
+               List, Map, Bytes, AnyBytes, Small, Grown, Seated, Segments, Live, Arena, Epochs, Backing, Unique, Bits,
+               Boxed, Holed, Line, Table, PlainOption, NicheOption, OwningOption, EmptiedOption, PlainResult,
+               OwningResult, Sum, Frame, Windows, Parcel, Unwritten, KeyedBlock, Chunks, Span, NodeSpanOwner,
+               UnwrittenSpanOwner, Region, Shared, Kept, KeptPlace, KeptCellWord, ReplacedShares>;
 
 // The count of the owner states of the home namespace that no owner of the
 // roster covers.  An owner of the roster with no state on OwnerCore counts as
