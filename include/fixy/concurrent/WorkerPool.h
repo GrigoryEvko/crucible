@@ -881,7 +881,7 @@ public:
         ::foundation::linear::lend_kept(body);
         constexpr ::foundation::closure::ClosureVerdict verdict = grain_verdict_<GrainDoor::ForEachWaitingSpan, Body>();
         static_assert(verdict.is_admitted(), verdict);
-        run_call_(plan.grain_count(), shape, body);
+        run_call_<Body>(plan.grain_count(), shape, body, body);
         if (scope.is_cancelled(nondet_)) return ::foundation::core::err(Cancelled::by_scope);
         return ::foundation::core::Unit{};
     }
@@ -980,9 +980,11 @@ private:
     // The grains [0, grains) as one call of the shape (the grains):
     // body(worker, span) runs one time for each span that a member of the call
     // takes.  A call of one range, and a call of a worker at the
-    // depth of its deque, runs the whole span inline.
-    template <class Body>
-    void run_call_(std::size_t grains, CallShape shape, Body const& body) noexcept {
+    // depth of its deque, runs the whole span inline.  Held is the type of the
+    // body in the call, which the call builds from the parts.  It gives the
+    // same grains as body.
+    template <class Held, class Body, class... Parts>
+    void run_call_(std::size_t grains, CallShape shape, Body const& body, Parts&... parts) noexcept {
         if (grains == 0) return;
         CRUCIBLE_PRE(grains <= kMostCallGrains);
         std::uint32_t const ranges =
@@ -992,7 +994,8 @@ private:
                 body, *this, GrainSpan{::foundation::core::GrainId{0}, ::foundation::core::GrainId{grains}});
             return;
         }
-        pool_.run_call(*this, grains, CallShape{.most_ranges = RangeCount{ranges}, .order = shape.order}, body);
+        pool_.template run_call<Held>(*this, grains, CallShape{.most_ranges = RangeCount{ranges}, .order = shape.order},
+                                      parts...);
     }
 
     // The doors of the grains, whose names the refusal of a body gives.
@@ -1056,7 +1059,50 @@ private:
         ::foundation::linear::lend_kept(body);
         constexpr ::foundation::closure::ClosureVerdict verdict = grain_verdict_<GrainDoor::RunSpans, Body>();
         static_assert(verdict.is_admitted(), verdict);
-        run_call_(plan.grain_count(), shape, body);
+        run_call_<Body>(plan.grain_count(), shape, body, body);
+    }
+
+    // The body of the call of a loop, which runs the body of a grain for each grain of a
+    // span: for a body that cannot fail and for one that can.  Grain is the type of the body
+    // of a grain, or a reference to a const one.
+    template <class Grain>
+    struct GrainsOf final {
+        TaskScope const& scope;
+        Grain body;
+
+        void operator()(PoolWorker& worker, GrainSpan span) const noexcept { worker.run_span_(scope, span, body); }
+    };
+    template <class Error, class Grain>
+    struct FailingGrainsOf final {
+        TaskScope const& scope;
+        LowestFailure<Error>& failure;
+        Grain body;
+
+        void operator()(PoolWorker& worker, GrainSpan span) const noexcept {
+            worker.run_failing_span_(scope, failure, span, body);
+        }
+    };
+
+    // The body of a grain in the body of the call of a loop.  A small one is there by value, so
+    // the line of the call holds it too (the line of a call of fixy/concurrent/RangeCall.h),
+    // and each other one is there by its address.  OtherBytes are the bytes beside it: the
+    // count of the ranges and the addresses of the scope and of the lowest failure.
+    template <class Body, std::size_t OtherBytes>
+    using HeldGrain = std::conditional_t<FitsCallLine<Body, OtherBytes>, Body, Body const&>;
+
+    // The call of a loop.  A call that runs inline uses the body of a grain in its place, and
+    // copies nothing.
+    template <class Body>
+    void run_each_(TaskScope const& scope, std::size_t grains, Body const& body) noexcept {
+        run_call_<GrainsOf<HeldGrain<Body, 2 * sizeof(void*)>>>(
+            grains, kEachMember, GrainsOf<Body const&>{.scope = scope, .body = body}, scope, body);
+    }
+    template <class Error, class Body>
+    void run_each_failing_(TaskScope const& scope, LowestFailure<Error>& failure, std::size_t grains,
+                           Body const& body) noexcept {
+        run_call_<FailingGrainsOf<Error, HeldGrain<Body, 3 * sizeof(void*)>>>(
+            grains, kEachMember, FailingGrainsOf<Error, Body const&>{.scope = scope, .failure = failure, .body = body},
+            scope, failure, body);
     }
 
     // One call that runs body(worker, grain) for each of the grains, in ranges over each
@@ -1070,10 +1116,7 @@ private:
             using Stop = GrainStop<grain_error_t<Given>>;
             CRUCIBLE_PRE(grains <= kMostFailingGrains);
             LowestFailure<grain_error_t<Given>> failure{};
-            auto const each = [&scope, &failure, &body](PoolWorker& worker, GrainSpan span) noexcept {
-                worker.run_failing_span_(scope, failure, span, body);
-            };
-            run_call_(grains, kEachMember, each);
+            run_each_failing_(scope, failure, grains, body);
             if (scope.is_cancelled(nondet_)) return Answer{::foundation::core::err(Stop{Cancelled::by_scope})};
             return failure.read().match(
                 [](GrainFailure<grain_error_t<Given>> lowest) noexcept {
@@ -1081,10 +1124,7 @@ private:
                 },
                 []() noexcept { return Answer{::foundation::core::Unit{}}; });
         } else {
-            auto const each = [&scope, &body](PoolWorker& worker, GrainSpan span) noexcept {
-                worker.run_span_(scope, span, body);
-            };
-            run_call_(grains, kEachMember, each);
+            run_each_(scope, grains, body);
             if (scope.is_cancelled(nondet_)) return Answer{::foundation::core::err(Cancelled::by_scope)};
             return Answer{::foundation::core::Unit{}};
         }
@@ -1309,8 +1349,8 @@ public:
     // of the shape, of exactly its most ranges and in its order of the
     // members, with the worker as its caller, at the depth of the
     // worker, which the worker checked (the life of a call of
-    // fixy/concurrent/RangeCall.h).  It opens the words and the job of the
-    // call, posts the ticket of each range after range 0, runs range 0 and
+    // fixy/concurrent/RangeCall.h).  It opens the call and its slot, posts
+    // the ticket of each range after range 0, runs range 0 and
     // the backs of the other ranges, takes back each ticket that no member
     // took, and waits until each ticket of the call settled.  body(worker,
     // span) runs one time for each span that a member takes.  Complexity:
@@ -1319,22 +1359,21 @@ public:
         std::uint32_t const members = self.index_ < workers_ ? workers_ : workers_ + 1;
         return grains < members ? static_cast<std::uint32_t>(grains) : members;
     }
-    template <class SpanBody>
-    void run_call(Worker& self, std::size_t grains, CallShape shape, SpanBody const& body) const noexcept {
+    template <class SpanBody, class... Parts>
+    void run_call(Worker& self, std::size_t grains, CallShape shape, Parts&... parts) const noexcept {
         // The worker checked that its depth is below the depth of the deque,
         // so the mask gives the depth itself.  The mask takes no Fmt, so an
         // instantiation of the call evaluates no constant text of its own.
         FrameDepth const depth = FrameDepth::mask(self.depth_);
         CallSlot& slot = call_slot_(self.index_, depth);
-        CallWords<kMembers> const words{grains, shape.most_ranges.raw()};
-        auto job = [&words, &body](CallArg& arg) noexcept { run_ranges_(words, body, arg.worker, arg.range); };
+        RangeCall<kMembers, SpanBody> call{grains, shape.most_ranges.raw(), parts...};
         // The pool mints the proof of the opener only here, on the thread of
         // the member of the slot, at the depth of the member.
         ::foundation::SoleWriterProof<WorkerPool, CallOpener> const proof{};
-        slot.open(typename CallSlot::OpenKey{proof}, job, shape.most_ranges.raw() - 1, self.fp_control_.current());
+        slot.open(typename CallSlot::OpenKey{proof}, call, shape.most_ranges.raw() - 1, self.fp_control_.current());
         ++self.depth_;
         PostedTickets const posted = post_tickets_(self.index_, depth, shape, slot);
-        run_ranges_(words, body, self, 0);
+        call.run_member(self, 0);
         take_back_tickets_(self.index_, depth, posted, slot);
         wait_call_(self, slot);
         --self.depth_;
@@ -1610,27 +1649,6 @@ private:
             slot.control(), [](CallSlot const& call, CallArg& range) noexcept { call.run(range); }, slot, arg);
         end_run_(self);
         if (slot.settle(1)) roster_.wake_one(key_, RosterWorker{caller});
-    }
-
-    // The takes of one member of a call (the takes of
-    // fixy/concurrent/RangeCall.h): the front of its own range, then the back
-    // of each other range, from the next range on.  At its end each word of the
-    // call was empty at a read of this member.  Complexity: the grains that it
-    // takes, and O(ranges) for the empty ranges.
-    template <class SpanBody>
-    static void run_ranges_(CallWords<kMembers> const& words, SpanBody const& body, Worker& worker,
-                            std::uint32_t own) noexcept {
-        auto const run = [&body, &worker](GrainSpan span) noexcept {
-            ::foundation::linear::call_lent(body, worker, span);
-            return true;
-        };
-        auto const empty = []() noexcept { return false; };
-        while (words.take_front(own).match(run, empty)) {}
-        std::uint32_t const ranges = words.ranges();
-        for (std::uint32_t step = 1; step < ranges; ++step) {
-            std::uint32_t const other = (own + step) % ranges;
-            while (words.take_back(other).match(run, empty)) {}
-        }
     }
 
     // A ticket of the mailbox of the member first, then a job of a victim,

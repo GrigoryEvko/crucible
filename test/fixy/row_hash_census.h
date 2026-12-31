@@ -2972,8 +2972,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::RangeWord,
      "the grains of one range of a call that no member took: a word that the members of a call share, never a "
      "value in a kernel signature"},
-    {^^::fixy::concurrent::CallWords,
-     "the words of the ranges of one call in the frame of its caller, never a value in a kernel signature"},
+    {^^::fixy::concurrent::RangeCall,
+     "one call with its body and the words of its ranges, in the frame of its caller, never a value in a kernel "
+     "signature"},
     {^^::fixy::concurrent::TicketCaller, "the tag of the caller field of a ticket: it holds no value"},
     {^^::fixy::concurrent::TicketDepth, "the tag of the depth field of a ticket: it holds no value"},
     {^^::fixy::concurrent::TicketRange, "the tag of the range field of a ticket: it holds no value"},

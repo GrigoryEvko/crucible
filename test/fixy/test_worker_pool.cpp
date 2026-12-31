@@ -8,7 +8,7 @@
 // host of two packages searches by the rings of its steal order, and its
 // reduce gives the same bits.  A reduce whose range 1 a busy worker owns ends
 // with the same bits, and loops in the grains of a loop run each cell of
-// their grid one time.
+// their grid one time.  A loop holds a small body in the line of its call.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -452,6 +452,45 @@ void test_the_spans_of_a_call_tile_its_grains() {
                         kGrains);
 }
 
+// A body of a grain that counts the grains whose body lies in two cache lines: one of its
+// words then starts a line.  It has 48 bytes, which fit the line of a call beside the count of
+// the ranges and the scope.  It holds a View, as the body of a loop over a plane does.
+struct PlacedGrain final {
+    Atomic<std::uint64_t>& splits;
+    ::fixy::View<std::uint64_t const> input{};
+    ::fixy::FixedArray<std::uint64_t, 3> words{};
+
+    void operator()(Worker& /*worker*/, ::foundation::core::GrainId /*grain*/) const noexcept {
+        for (std::uint64_t const& word : words)
+            if (::fixy::address_of(::fixy::to(word)).is_aligned<cc::kCallLineBytes>())
+                static_cast<void>(splits.fetch_add_acq_rel(1));
+    }
+};
+
+// The same body 32 bytes after the start of a line, so its object lies in two lines.
+struct alignas(cc::kCallLineBytes) ShiftedGrain final {
+    ::fixy::FixedArray<std::uint64_t, 4> before{};
+    PlacedGrain body;
+    ::fixy::FixedArray<std::uint64_t, 6> after{};
+};
+
+// A loop holds a small body in the line of its call, wherever the caller keeps the body.  So
+// each member reads one line for the count of the ranges, the scope and the body.
+void test_a_loop_holds_a_small_body_in_one_line() {
+    static_assert(sizeof(PlacedGrain) == 48 && sizeof(ShiftedGrain) == 128);
+    Atomic<std::uint64_t> splits{0};
+    ShiftedGrain const shifted{.body = PlacedGrain{.splits = splits}};
+    bool const is_complete = run_pool(4, [&shifted](Worker& caller) noexcept {
+        cc::TaskScope const scope{};
+        return caller
+            .for_each_waiting_grain(kTestRunner, "each grain counts a body that two lines hold", scope,
+                                    ::foundation::core::GrainPlan<1>{::fixy::ElementCount{256}}, shifted.body)
+            .is_ok();
+    });
+    CRUCIBLE_FATAL_INVARIANT(is_complete && splits.load_acquire() == 0);
+    ::fixy::check::pass(kTestRunner, "  a loop holds a body of {} bytes in one line\n", sizeof(PlacedGrain));
+}
+
 void test_a_pool_of_the_caller_alone() {
     bool const has_counted = run_pool(1, [](Worker& caller) noexcept {
         return count_fib_leaves(caller, 16) == 1597 && caller.index(kSnapshot) == 0;
@@ -504,6 +543,7 @@ int main() {
     test_a_busy_owner_blocks_no_range();
     test_nested_loops_run_each_cell_one_time();
     test_the_spans_of_a_call_tile_its_grains();
+    test_a_loop_holds_a_small_body_in_one_line();
     ::fixy::check::pass(kTestRunner, "test_worker_pool: ALL PASSED\n");
     return 0;
 }

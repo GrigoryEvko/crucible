@@ -6,7 +6,8 @@
 // takes from the front take each grain of a range one time.  A mailbox holds
 // one ticket: a second post fails, its member takes the ticket one time, and
 // the caller takes back only the ticket that it posted and that no member
-// took.  A ticket keeps its caller, its depth and its range.
+// took.  A ticket keeps its caller, its depth and its range.  A call holds a small body in
+// the line of the count of its ranges.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -126,6 +127,60 @@ void test_a_mailbox_holds_one_ticket() {
     ::fixy::check::pass(kTestRunner, "  a mailbox holds one ticket, and the caller takes back only its own\n");
 }
 
+// What the body of the next test leaves: the address of the body that ran, whether the body
+// lies in one line, and its grains.
+struct SeenBody final {
+    ::fixy::Option<::fixy::Address> place{};
+    bool is_in_one_line = false;
+    std::size_t grains = 0;
+};
+
+// A body of some words, which tells where it lies.
+template <std::size_t Words>
+struct PlacedBody final {
+    ::fixy::FixedArray<std::uint64_t, Words> words{};
+
+    [[nodiscard]] ::fixy::Address place_of(std::size_t word) const noexcept {
+        return ::fixy::address_of(words.view().get(word).expect("a word of the body"));
+    }
+
+    // The body lies in one line when no word after the first one starts a line.
+    void operator()(SeenBody& seen, cc::GrainSpan span) const noexcept {
+        seen.place = ::fixy::some(place_of(0));
+        seen.is_in_one_line = true;
+        for (std::size_t word = 1; word < Words; ++word)
+            seen.is_in_one_line = seen.is_in_one_line && !place_of(word).template is_aligned<cc::kCallLineBytes>();
+        seen.grains += span.grain_count();
+    }
+};
+
+// The most words of a body beside the count of the ranges.
+constexpr std::size_t kMostHeldWords = cc::kCallLineBytes / sizeof(std::uint64_t) - 1;
+using SmallBody = PlacedBody<kMostHeldWords>;
+using LargeBody = PlacedBody<kMostHeldWords + 1>;
+static_assert(cc::FitsCallLine<SmallBody, sizeof(void*)> && !cc::FitsCallLine<LargeBody, sizeof(void*)>);
+static_assert(sizeof(cc::RangeCall<2, SmallBody>) == 3 * cc::kCallLineBytes);
+static_assert(sizeof(cc::RangeCall<2, LargeBody>) == 3 * cc::kCallLineBytes);
+
+// A call of two ranges has three lines, and the words of the ranges fill two.  So a small
+// body that the call holds lies beside the count of the ranges, and a member reads one line
+// for the two.  A larger body stays with the caller of the call.
+void test_a_call_holds_a_small_body_in_its_line() {
+    constexpr std::size_t kGrains = 24;
+    SmallBody const small{};
+    cc::RangeCall<2, SmallBody> const near{kGrains, 2, small};
+    SeenBody held{};
+    near.run_member(held, 0);
+    CRUCIBLE_FATAL_INVARIANT(held.grains == kGrains && held.is_in_one_line
+                             && held.place != ::fixy::some(small.place_of(0)));
+    LargeBody const large{};
+    cc::RangeCall<2, LargeBody> const far{kGrains, 2, large};
+    SeenBody named{};
+    far.run_member(named, 1);
+    CRUCIBLE_FATAL_INVARIANT(named.grains == kGrains && named.place == ::fixy::some(large.place_of(0)));
+    ::fixy::check::pass(kTestRunner, "  a call holds a body of at most {} words in its first line\n", kMostHeldWords);
+}
+
 }  // namespace
 
 int main() {
@@ -133,6 +188,7 @@ int main() {
     test_the_takes_of_one_thread_cover_the_range();
     test_racing_takes_give_each_grain_one_time();
     test_a_mailbox_holds_one_ticket();
+    test_a_call_holds_a_small_body_in_its_line();
     ::fixy::check::pass(kTestRunner, "test_range_call: ALL PASSED\n");
     return 0;
 }

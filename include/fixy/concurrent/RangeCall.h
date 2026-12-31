@@ -12,6 +12,11 @@
 //                        reads the word
 //   word.take_front()    the owner of the range: the next grains of the front
 //   word.take_back()     each other member: the last grains of the range
+//   RangeCall            one call in the frame of its caller: the count of its
+//                        ranges, its body and the word of each range
+//   call.run_member(worker, own)
+//                        a member of the call: the takes of its own range, then
+//                        the takes of each other range
 //   Ticket               one range of the call of one member, in one word
 //   Mailbox              the one ticket that a member holds for the call of
 //                        another member
@@ -49,6 +54,23 @@
 //   idle member of the pool can take the ticket from the mailbox, the caller
 //   and the other members take each grain of its range, and the caller takes a
 //   ticket that is left back from the mailbox at the end of the call.
+//
+// Line of a call
+//   Before its first grain, a member that took a ticket reads the slot of the
+//   call, the count of the ranges, the body and the word of its range.  The
+//   caller wrote each of these lines for this call, so each line is a cache
+//   miss of each member.  When one line holds the address of the next one, the
+//   member also waits for the two misses one after the other.  So the count and
+//   the body share one line: a call holds a small body by value when its copy is
+//   a copy of its bytes (FitsCallLine).  The body of a loop holds a small body of
+//   a grain in the same way (run_each_ of fixy/concurrent/WorkerPool.h).  A
+//   larger body stays in the frame of the loop, and the call holds its address,
+//   which costs each member one line more.
+//
+//   The caller writes the lines too, before its own first grain.  So a call
+//   writes only the words of its ranges (HeadedRow of
+//   foundation/core/SharedRow.h), and it builds the body in the line from the
+//   parts of the body, with one copy of a small body of a grain.
 //
 // Life of a call
 //   The slot of a call is a part of the pool, one for each member and each
@@ -92,10 +114,12 @@
 #include <foundation/core/Index.h>
 #include <foundation/core/PackedWord.h>
 #include <foundation/core/Reduce.h>
+#include <foundation/core/SharedRow.h>
 #include <foundation/os/FpControl.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace fixy::concurrent {
 
@@ -199,15 +223,39 @@ private:
     ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(::foundation::core::Atomic<RangeBounds>)> const pad_{};
 };
 
-// The words of the ranges of one call, in the frame of the caller (the map).
-// Range r holds the grains [shard_start(grains, ranges, r), shard_start(grains,
-// ranges, r + 1)).  The members of the call share the words.
-template <std::size_t MaxRanges>
-class[[= ::foundation::transfer::synchronized{}]] CallWords : ::foundation::Pinned<CallWords<MaxRanges>> {
+// What a member gives the job of a call: its worker and the range of its
+// ticket.
+template <class Worker>
+struct RangeArg {
+    Worker& worker;
+    std::uint32_t range = 0;
+};
+
+// The bytes of a cache line, which the count of the ranges and the body of a call share
+// (the line of a call).
+inline constexpr std::size_t kCallLineBytes = 64;
+
+// A body that a call holds by value beside some other bytes, all in one cache line (the
+// line of a call).  Its copy is a copy of its bytes, and its end runs no code.  The
+// assignment is no part of the question, because a call assigns no body, and a body that
+// holds a View has an assignment of its own.
+template <class Body, std::size_t OtherBytes>
+concept FitsCallLine = std::is_trivially_copy_constructible_v<Body> && std::is_trivially_destructible_v<Body>
+                    && alignof(Body) <= alignof(void*) && sizeof(Body) + OtherBytes <= kCallLineBytes;
+
+// One call, in the frame of its caller: the count of its ranges, its body and the word of
+// each range (the map, the line of a call).  Range r holds the grains
+// [shard_start(grains, ranges, r), shard_start(grains, ranges, r + 1)).  The members of
+// the call share it, and it is the job that the slot of the call names.
+template <std::size_t MaxRanges, class Body>
+class RangeCall : ::foundation::Pinned<RangeCall<MaxRanges, Body>> {
 public:
-    // Opens the word of each range.  Complexity: O(ranges).
-    CallWords(std::size_t grains, std::uint32_t ranges) noexcept : ranges_{ranges} {
-        CRUCIBLE_PRE(ranges >= 1 && ranges <= MaxRanges && grains <= kMostCallGrains);
+    // Opens the word of each range, and builds the body in the line of the call from its
+    // parts, or from the body itself.  The caller keeps a body that does not fit the line of
+    // the call alive until the call returned.  Complexity: O(ranges).
+    template <class... Parts>
+    RangeCall(std::size_t grains, std::uint32_t ranges, Parts&... parts) noexcept : row_{ranges, parts...} {
+        CRUCIBLE_PRE(ranges >= 1 && grains <= kMostCallGrains);
         for (std::uint32_t range = 0; range < ranges; ++range) {
             word_(range).open(
                 GrainSpan{::foundation::core::GrainId{::foundation::core::shard_start(grains, ranges, range)},
@@ -215,24 +263,41 @@ public:
         }
     }
 
-    [[nodiscard]] std::uint32_t ranges() const noexcept { return ranges_; }
-
-    // The take of the owner of a range, and the take of each other member.
-    [[nodiscard]] ::foundation::core::Option<GrainSpan> take_front(std::uint32_t range) const noexcept {
-        return word_(range).take_front();
+    // The takes of one member of the call (the takes): the front of its own range, then the
+    // back of each other range, from the next range on.  body(worker, span) runs one time
+    // for each take.  At its end each word of the call was empty at a read of this member.
+    // Complexity: the grains that it takes, and O(ranges) for the empty ranges.
+    template <class Worker>
+    void run_member(Worker& worker, std::uint32_t own) const noexcept {
+        auto const run = [this, &worker](GrainSpan span) noexcept {
+            ::foundation::linear::call_lent(row_.peek(), worker, span);
+            return true;
+        };
+        auto const empty = []() noexcept { return false; };
+        while (word_(own).take_front().match(run, empty)) {}
+        for (std::uint32_t step = 1; step < row_.size(); ++step) {
+            RangeWord const& other = word_((own + step) % row_.size());
+            while (other.take_back().match(run, empty)) {}
+        }
     }
-    [[nodiscard]] ::foundation::core::Option<GrainSpan> take_back(std::uint32_t range) const noexcept {
-        return word_(range).take_back();
+
+    // The job of the call: a member that took a ticket runs its takes.
+    template <class Worker>
+    void operator()(RangeArg<Worker>& arg) const noexcept {
+        run_member(arg.worker, arg.range);
     }
 
 private:
     [[nodiscard]] RangeWord const& word_(std::uint32_t range) const noexcept {
-        CRUCIBLE_PRE(range < ranges_);
-        return words_.at(::foundation::core::Index<MaxRanges>::check(range).expect("a range of a call has a word"));
+        return row_.at(::foundation::core::Index<MaxRanges>::check(range).expect("a range of a call has a word"));
     }
 
-    std::uint32_t const ranges_;
-    ::foundation::core::FixedArray<RangeWord, MaxRanges> const words_{};
+    using HeldBody = std::conditional_t<FitsCallLine<Body, sizeof(void*)>, Body, Body const&>;
+
+    // The count of the ranges, the body and the words of the ranges.  The constructor starts
+    // only the words of its ranges: a pool of 64 members has 64 words of a line, and a call of
+    // two ranges writes two of them.
+    ::foundation::core::HeadedRow<HeldBody, RangeWord, MaxRanges> const row_;
 };
 
 // The fields of a ticket: the member that called, the depth of the call on
@@ -328,14 +393,6 @@ private:
     // The rest of the cache line, so the mailbox holds no padding byte.
     ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(::foundation::core::Atomic<TicketBits>)
                                                      - sizeof(::foundation::core::Atomic<bool>)> const pad_{};
-};
-
-// What a member gives the job of a call: its worker and the range of its
-// ticket.
-template <class Worker>
-struct RangeArg {
-    Worker& worker;
-    std::uint32_t range = 0;
 };
 
 // The role of the caller of a call, which opens the slot of the call.

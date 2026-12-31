@@ -1,8 +1,8 @@
 // A call returns only after each member left it, in the executions of some small programs.
 //
-// The programs use the words, the mailboxes and the slot of fixy/concurrent/RangeCall.h.  A
+// The programs use the call, the mailboxes and the slot of fixy/concurrent/RangeCall.h.  A
 // pool starts threads, which the model checker does not model, so the programs take the
-// steps of a caller and of a member themselves, in the order of run_call, run_ranges_,
+// steps of a caller and of a member themselves, in the order of run_call,
 // take_back_tickets_, wait_call_ and run_ticket_ of fixy/concurrent/WorkerPool.h.  So a
 // change of these functions needs the same change here.  The wake of a caller that parks
 // belongs to test/model/test_model_sleep_roster.cpp.
@@ -50,17 +50,6 @@ enum class Changed : std::uint8_t {
 
 constexpr std::size_t kMostGrains = 4;
 
-template <std::uint32_t Ranges, Changed Step>
-class Yard;
-
-// What the job of a call gets from a member: the yard, and the range of its ticket.  The job
-// captures the words of the call only.
-template <std::uint32_t Ranges, Changed Step>
-struct Part final {
-    Yard<Ranges, Step>& yard;
-    std::uint32_t range = 0;
-};
-
 // One call of Ranges ranges with a caller and one worker for each other range.  Its plain
 // numbers have no lock, so the race detector of the model checker sees each step that comes
 // too early.
@@ -73,13 +62,13 @@ public:
 
     // The caller: the whole call, and then the end of its frame.
     void call(std::size_t grains) noexcept {
-        cc::CallWords<Ranges> const words{grains, Ranges};
-        auto job = [&words](Part<Ranges, Step>& part) noexcept { part.yard.run_ranges(words, part.range); };
+        auto const body = [](Yard& yard, cc::GrainSpan span) noexcept { yard.run_span(span); };
+        cc::RangeCall<Ranges, decltype(body)> job{grains, Ranges, body};
         ::foundation::SoleWriterProof<Yard, cc::CallOpener> const proof{};
         slot_.open(typename Slot::OpenKey{proof}, job, Ranges - 1, ::foundation::os::FpControlWord::at_process_start());
         for (std::uint32_t range = 1; range < Ranges; ++range)
             run_.require(mailbox_(range).try_post(Ticket::of(0, 0, range)), "an empty mailbox refuses a ticket");
-        run_ranges(words, 0);
+        job.run_member(*this, 0);
         for (std::uint32_t range = 1; range < Ranges; ++range) {
             if (mailbox_(range).try_take_back(Ticket::of(0, 0, range))) static_cast<void>(slot_.settle(1));
         }
@@ -94,7 +83,7 @@ public:
     void serve(std::uint32_t range) noexcept {
         for (Ticket const ticket : mailbox_(range).take()) {
             if constexpr (Step == Changed::settle_before_the_grains) static_cast<void>(slot_.settle(1));
-            Part<Ranges, Step> part{.yard = *this, .range = ticket.range()};
+            cc::RangeArg<Yard> part{.worker = *this, .range = ticket.range()};
             slot_.run(part);
             if constexpr (Step != Changed::settle_before_the_grains) static_cast<void>(slot_.settle(1));
         }
@@ -106,33 +95,21 @@ public:
             run_.require(runs_.at(grain) == (grain.raw() < grains ? 1U : 0U), "a grain did not run one time");
     }
 
-    // The job of a member: the front of its own range, then the back of each other one.
-    void run_ranges(cc::CallWords<Ranges> const& words, std::uint32_t own) noexcept {
-        auto const run = [this](cc::GrainSpan span) noexcept {
-            run_span_(span);
-            return true;
-        };
-        auto const empty = []() noexcept { return false; };
-        while (words.take_front(own).match(run, empty)) {}
-        for (std::uint32_t step = 1; step < Ranges; ++step) {
-            while (words.take_back((own + step) % Ranges).match(run, empty)) {}
-        }
-    }
-
-private:
-    using Slot = cc::RangeSlot<Part<Ranges, Step>, Yard>;
-
-    [[nodiscard]] cc::Mailbox& mailbox_(std::uint32_t range) noexcept {
-        return mailboxes_.at(::fixy::Index<Ranges>::check(range).expect("a range has a mailbox"));
-    }
-
-    void run_span_(cc::GrainSpan span) noexcept {
+    // The body of the call: the grains of one take of a member.
+    void run_span(cc::GrainSpan span) noexcept {
         for (std::size_t grain = span.first().raw(); grain < span.end().raw(); ++grain) {
             run_.require(is_open_, "a member runs a grain of a call that returned");
             ::fixy::Index<kMostGrains> const at =
                 ::fixy::Index<kMostGrains>::check(grain).expect("a grain of the call");
             runs_.set(at, runs_.at(at) + 1);
         }
+    }
+
+private:
+    using Slot = cc::RangeSlot<cc::RangeArg<Yard>, Yard>;
+
+    [[nodiscard]] cc::Mailbox& mailbox_(std::uint32_t range) noexcept {
+        return mailboxes_.at(::fixy::Index<Ranges>::check(range).expect("a range has a mailbox"));
     }
 
     model::Run run_;
