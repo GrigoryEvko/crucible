@@ -69,7 +69,7 @@ MOST_CALLS = 120
 def walk_in_parts(steps: int = FEW_STEPS) -> Iterator[None]:
     """Give each model a walk of the code that ran, with few steps for one call."""
     with mock.patch.object(replay_pins, "_MOST_STEPS_OF_ALL_CODE", -1), mock.patch.object(
-            crucible_native, "STEPS_OF_CALL", steps), mock.patch.object(crucible_native, "STEPS_BESIDE_TRACE", steps):
+            crucible_native, "STEPS_OF_CALL", steps), mock.patch.object(replay_pins, "STEPS_BESIDE_TRACE", steps):
         yield
 
 

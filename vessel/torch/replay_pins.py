@@ -4062,10 +4062,10 @@ class ReplayPins:
     The walk of a model with much code takes more than one call of the program, and a
     try that gives no plan tells it what more to read.  So the pins can go on with
     their walk (go_on), and walked_state gives what must stay the same up to then.
-    The pins have no field of the walk before its end (is_whole).
+    The pins have no field of the walk before they are ready for a trace (is_ready).
     """
 
-    __slots__ = ("is_whole", "steps", "session_hooks", "_walk", "_hearing", "_tree_state",
+    __slots__ = ("is_ready", "steps", "session_hooks", "_walk", "_hearing", "_tree_state",
                  "owners", "sizes", "modules", "training", "hooks", "bound", "dicts", "names", "globals", "types",
                  "functions", "codes", "unwatched", "bindings", "cells", "objects", "computes_names", "known",
                  "spaces", "module_spaces", "attribute_dicts", "asked_attributes", "held_tensors", "unbound", "asked_tensors",
@@ -4079,7 +4079,7 @@ class ReplayPins:
         """Pin the state of model, with the ids of the scope hooks that the session owns, what its earlier forwards told
         (Told), and the constants of the form of the call (CallForm).  listen gets each dict and each class before the
         read of it (StateLog), or it is None for pins that no plan uses.  The walk takes about most steps, or all with
-        None (is_whole)."""
+        None (is_ready)."""
         # The door of StateLog, for what the pins read after the walk (_hold_items).
         self.listen = listen
         self.session_hooks = session_hooks
@@ -4168,15 +4168,17 @@ class ReplayPins:
             self._take_steps(told, most)
 
     def _take_steps(self, told: Told, most: int | None) -> None:
-        """Walk on for about most steps, and take what the walk found at its end."""
+        """Walk on for about most steps, and take what the walk found when it is at its end and this call has the time for a
+        trace too (is_ready)."""
         self.has_library_read = told.reads_namespaces
         self.state_readers = told.state_readers
         # The code that the walk took, or None when it took all code.
         self.ran = told.codes
         before = self._walk.steps
-        self.is_whole = self._walk.go_on(most)
+        is_at_end = self._walk.go_on(most)
         self.steps = self._walk.steps - before
-        if self.is_whole:
+        self.is_ready = is_at_end and (most is None or self.steps <= STEPS_BESIDE_TRACE)
+        if self.is_ready:
             self._take(self._walk, dict(self._tree_state))
 
     def go_on(self, told: Told, listen: Callable[[Any], None], most: int | None) -> None:

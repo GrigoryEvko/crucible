@@ -65,8 +65,8 @@ import torch
 from torch.optim.optimizer import register_optimizer_step_post_hook
 
 from call_form import MOST_FORMS, CallForm, CallForms
-from replay_pins import (STEPS_BESIDE_TRACE, STEPS_OF_CALL, ForwardTrace, LargeWalkError, NameRecorder, Refusal, RefusalReach,
-                         ReplayPins, StateLog, Told, is_error_of_session, place_of, place_of_name, touches)
+from replay_pins import (STEPS_OF_CALL, ForwardTrace, LargeWalkError, NameRecorder, Refusal, RefusalReach, ReplayPins, StateLog,
+                         Told, is_error_of_session, place_of, place_of_name, touches)
 from result_form import NoFormError, ResultForm, read_result
 
 if TYPE_CHECKING:
@@ -4825,7 +4825,7 @@ class CrucibleNative:
             if pins is not None and not module.has_plain_classes(*pins.bound):
                 reasons.note("subclass")
                 return run(*args)
-            if pins is not None and kept_walk.most is not None and (not pins.is_whole or pins.steps > STEPS_BESIDE_TRACE):
+            if pins is not None and not pins.is_ready:
                 # The trace and the rest of the walk come in the next calls, so no call takes the time of both.
                 kept_walk.put(pins, state_log, module, self._handle, is_split=True)
                 history.note_split(call_input)
