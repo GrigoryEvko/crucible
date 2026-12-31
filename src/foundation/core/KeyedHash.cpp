@@ -499,87 +499,100 @@ template <std::size_t Width, std::size_t... Rounds>
     (blake3_round_lanes_<Width, Rounds>(state, message, parked), ...);
 }
 
-// One input of a run of the lanes: blocks blocks from first, from the key,
-// with the counter counter.  Its first block adds start_flags and its last
-// block adds end_flags to the flags of the run.  A full chunk has 16 blocks
-// with CHUNK_START and CHUNK_END, the full blocks of a short last chunk
-// before its last block have no CHUNK_END, and a parent has one block.
-struct Blake3Input final {
+// A run of count inputs of one shape, one each stride bytes from first: the
+// chunks of a batch, or the pairs of a level of the tree.  Each input has
+// blocks blocks and starts from the key.  Its first block adds start_flags and
+// its last block adds end_flags to flags.  The counter of an input is counter
+// plus counter_step times its index.  A batch starts at a multiple of its size,
+// so the counters of a run have one high half.
+//
+// The last input can be short: the full blocks of a short last chunk before its
+// last block.  Then last_blocks is less than blocks, and that input has no
+// block with end_flags.
+struct Blake3Run final {
     std::byte const* first = nullptr;
+    std::size_t stride = 0;
+    std::size_t count = 0;
     std::size_t blocks = 0;
+    std::size_t last_blocks = 0;
     std::uint64_t counter = 0;
+    std::uint32_t counter_step = 0;
+    std::uint32_t flags = 0;
     std::uint32_t start_flags = 0;
     std::uint32_t end_flags = 0;
+
+    // The run of the count inputs from the index at on.
+    [[nodiscard]] Blake3Run part(std::size_t at, std::size_t part_count) const noexcept {
+        Blake3Run inputs = *this;
+        inputs.first = first + at * stride;
+        inputs.count = part_count;
+        if (at + part_count != count) inputs.last_blocks = blocks;
+        inputs.counter = counter + at * counter_step;
+        return inputs;
+    }
+
+    // The count of the steps that the last input waits before its first block.
+    [[nodiscard]] std::size_t wait_steps() const noexcept { return blocks - last_blocks; }
+
+    // The index of the last input, as a word to compare the numbers of lanes with.
+    [[nodiscard]] std::uint32_t last_index() const noexcept { return static_cast<std::uint32_t>(count - 1); }
+
+    // The address that the input at index reads at the step 0.  A short last
+    // input ends with the others, so it starts before its first block.
+    [[nodiscard]] std::byte const* first_of(std::size_t index) const noexcept {
+        return first + index * stride - (index + 1 == count ? wait_steps() * blake3_block_bytes : 0);
+    }
 };
 
-// The chaining values of count inputs, at most Width, in the lanes.  Each
+// The vector of the numbers of the lanes, 0 to Width - 1.
+template <std::size_t Width, std::size_t... Lane>
+[[nodiscard]] consteval Blake3Lanes<Width> blake3_lane_numbers_(std::index_sequence<Lane...>) noexcept {
+    return Blake3Lanes<Width>{static_cast<std::uint32_t>(Lane)...};
+}
+
+// The chaining values of the inputs of run, two to Width, in the lanes.  Each
 // step compresses one block of each lane.  The run has a step for each block
-// of its longest input, and an input of fewer blocks waits: it reads the
-// bytes before its first block while it waits, and it takes the key as its
-// value at its first block, so each lane ends at the last step and no lane
-// keeps a value of its own across the rounds.  Thus an input of fewer blocks
-// needs as many readable bytes before it as the blocks it waits.  A lane
-// past count repeats input 0.  The time of a run hardly depends on count: the
-// lanes run in parallel, where one input alone waits for each step of its
-// rounds.  Complexity: one compression of the lanes for each block of the
-// longest input.
+// of a full input, and a short last input waits: it reads the bytes before its
+// first block while it waits, and it takes the key as its value at its first
+// block, so each lane ends at the last step and no lane keeps a value of its
+// own across the rounds.  Thus a short last input needs as many readable bytes
+// before it as the blocks it waits, and it has them in the input before it.  A
+// lane past the count of the run reads the input 0 again.  The time of a run
+// hardly depends on the count: the lanes run in parallel, where one input alone
+// waits for each step of its rounds.  Complexity: one compression of the lanes
+// for each block of a full input.
 template <std::size_t Width>
-inline void blake3_run_lanes_(Blake3Cv key, Blake3Input const* inputs, std::size_t count, std::uint32_t flags,
-                              Blake3Cv* out) noexcept {
+inline void blake3_run_lanes_(Blake3Cv key, Blake3Run const& run, Blake3Cv* out) noexcept {
     using Lanes = Blake3Lanes<Width>;
     constexpr std::size_t part = blake3_part_words<Width>;
+    constexpr Lanes numbers = blake3_lane_numbers_<Width>(std::make_index_sequence<Width>{});
     std::uint32_t key_words[8] = {};
     __builtin_memcpy(&key_words[0], &key.low, sizeof(key.low));
     __builtin_memcpy(&key_words[4], &key.high, sizeof(key.high));
-    std::size_t steps = 0;
-    for (std::size_t lane = 0; lane < count; ++lane) {
-        steps = steps < inputs[lane].blocks ? inputs[lane].blocks : steps;
-    }
+    std::size_t const steps = run.blocks;
+    std::size_t const wait = run.wait_steps();
     std::byte const* firsts[Width] = {};
-    std::uint32_t counter_low[Width] = {};
-    std::uint32_t counter_high[Width] = {};
-    std::uint32_t start_flags[Width] = {};
-    std::uint32_t end_flags[Width] = {};
-    std::uint32_t waits[Width] = {};
-    std::size_t longest_wait = 0;
     for (std::size_t lane = 0; lane < Width; ++lane) {
-        Blake3Input const& input = inputs[lane < count ? lane : 0];
-        std::size_t const wait = steps - input.blocks;
-        firsts[lane] = input.first - wait * blake3_block_bytes;
-        counter_low[lane] = static_cast<std::uint32_t>(input.counter);
-        counter_high[lane] = static_cast<std::uint32_t>(input.counter >> 32);
-        start_flags[lane] = input.start_flags;
-        end_flags[lane] = input.end_flags;
-        waits[lane] = static_cast<std::uint32_t>(wait);
-        longest_wait = longest_wait < wait ? wait : longest_wait;
+        firsts[lane] = run.first_of(lane < run.count ? lane : 0);
     }
-    Lanes low_lanes{};
-    Lanes high_lanes{};
-    Lanes start_lanes{};
-    Lanes end_lanes{};
-    Lanes wait_lanes{};
-    __builtin_memcpy(&low_lanes, counter_low, sizeof(Lanes));
-    __builtin_memcpy(&high_lanes, counter_high, sizeof(Lanes));
-    __builtin_memcpy(&start_lanes, start_flags, sizeof(Lanes));
-    __builtin_memcpy(&end_lanes, end_flags, sizeof(Lanes));
-    __builtin_memcpy(&wait_lanes, waits, sizeof(Lanes));
+    Lanes const low_lanes = static_cast<std::uint32_t>(run.counter) + numbers * run.counter_step;
+    Lanes const high_lanes = Lanes{} + static_cast<std::uint32_t>(run.counter >> 32);
+    // All ones in the lane of a short last input.
+    Lanes const is_short = wait == 0 ? Lanes{} : static_cast<Lanes>(numbers == run.last_index());
     Lanes value[8] = {};
     for (int word = 0; word < 8; ++word) {
         value[word] = Lanes{} + key_words[word];
     }
     for (std::size_t step = 0; step < steps; ++step) {
-        Lanes step_flags = Lanes{} + flags;
-        if (step <= longest_wait) {
-            // All ones in each lane whose first block is at this step.
-            Lanes const is_first = static_cast<Lanes>(wait_lanes == static_cast<std::uint32_t>(step));
-            step_flags |= is_first & start_lanes;
-            if (step != 0) {
-                for (int word = 0; word < 8; ++word) {
-                    value[word] = (value[word] & ~is_first) | ((Lanes{} + key_words[word]) & is_first);
-                }
+        Lanes step_flags = Lanes{} + run.flags;
+        if (step == 0) step_flags |= run.start_flags & ~is_short;
+        if (wait != 0 && step == wait) {
+            step_flags |= run.start_flags & is_short;
+            for (int word = 0; word < 8; ++word) {
+                value[word] = (value[word] & ~is_short) | (key_words[word] & is_short);
             }
         }
-        if (step + 1 == steps) step_flags |= end_lanes;
+        if (step + 1 == steps) step_flags |= run.end_flags & ~is_short;
         // The words of the block of each lane: one load of a part of the
         // block of one lane, one insert of the same part of the block of a
         // second lane, and a transpose of the parts.
@@ -630,10 +643,10 @@ inline void blake3_run_lanes_(Blake3Cv key, Blake3Input const* inputs, std::size
             Blake3Lanes<part> const high =
                 blake3_part_of_<Width, Width / part - 1>(rows[row], std::make_index_sequence<part>{});
             std::byte* const words_first = static_cast<std::byte*>(static_cast<void*>(out)) + group * part * 4;
-            if (row < count) {
+            if (row < run.count) {
                 __builtin_memcpy(words_first + row * sizeof(Blake3Cv), &low, sizeof(low));
             }
-            if (part != Width && row + part < count) {
+            if (part != Width && row + part < run.count) {
                 __builtin_memcpy(words_first + (row + part) * sizeof(Blake3Cv), &high, sizeof(high));
             }
         }
@@ -692,9 +705,10 @@ template <std::size_t Count>
 // one word for each column, or for each diagonal in its place after the turn.
 // In the round 0, words holds the block.  In each round after it, words holds
 // the four results of the round before, and the round takes a fixed permutation
-// of them.  So a round needs 9 shuffles and 2 blends, where the picks from
-// words in the order of the block need 15 shuffles.  The inputs side by side
-// keep the shuffle units of the core busy, so each shuffle counts here.
+// of them, the one of the official BLAKE3.  So a round needs 9 shuffles and 2
+// blends, where the picks from words in the order of the block need about 15
+// shuffles and 9 blends.  The inputs side by side keep the shuffle units of the
+// core busy, so each shuffle counts here.
 template <std::size_t Round, int Half, std::size_t Count>
 [[nodiscard, gnu::always_inline]] inline Blake3Rows<Count>
 blake3_permute_words_(Blake3Rows<Count> const (&words)[4]) noexcept {
@@ -772,50 +786,49 @@ template <std::size_t Count, std::size_t Groups, std::size_t... Rounds>
     (blake3_round_groups_<Rounds, Count, Groups>(rows, words), ...);
 }
 
-// The chaining values of count inputs, at most Groups times Count / 4, in
+// The number of the input whose row holds each word of a vector of stacked
+// rows, for the first vector.
+template <std::size_t Count, std::size_t... Positions>
+[[nodiscard]] consteval Blake3Rows<Count> blake3_input_numbers_(std::index_sequence<Positions...>) noexcept {
+    return Blake3Rows<Count>{static_cast<std::uint32_t>(Positions / 4)...};
+}
+
+// The chaining values of the inputs of run, two to Groups times Count / 4, in
 // Groups vectors of stacked rows of Count words.  A vector stays at the width
 // of a register of the target, and two groups run side by side where one
-// register holds too few inputs.  As in the lanes, each input runs for the
-// steps of its longest input, and a shorter input waits on the bytes before
-// it until its first block.  An input past count repeats input 0.
-// Complexity: one compression of the rows for each block of the longest
-// input.
+// register holds too few inputs.  As in the lanes, a short last input waits on
+// the bytes before it until its first block, and an input past the count of
+// the run repeats the input 0.  Complexity: one compression of the rows for
+// each block of a full input.
 template <std::size_t Count, std::size_t Groups>
-inline void blake3_run_rows_(Blake3Cv key, Blake3Input const* inputs, std::size_t count, std::uint32_t flags,
-                             Blake3Cv* out) noexcept {
+inline void blake3_run_rows_(Blake3Cv key, Blake3Run const& run, Blake3Cv* out) noexcept {
     using Rows = Blake3Rows<Count>;
     constexpr std::size_t stacked = Count / 4;
-    constexpr std::size_t total = Groups * stacked;
     constexpr auto positions = std::make_index_sequence<Count>{};
-    std::size_t steps = 0;
-    for (std::size_t input = 0; input < count; ++input) {
-        steps = steps < inputs[input].blocks ? inputs[input].blocks : steps;
+    std::size_t const steps = run.blocks;
+    std::size_t const wait = run.wait_steps();
+    std::byte const* firsts[Groups * stacked] = {};
+    for (std::size_t input = 0; input < Groups * stacked; ++input) {
+        firsts[input] = run.first_of(input < run.count ? input : 0);
     }
-    std::byte const* firsts[total] = {};
-    std::size_t waits[total] = {};
-    std::size_t longest_wait = 0;
-    std::uint32_t fourth_words[Groups * Count] = {};
-    std::uint32_t start_words[Groups * Count] = {};
-    std::uint32_t end_words[Groups * Count] = {};
-    for (std::size_t input = 0; input < total; ++input) {
-        Blake3Input const& source = inputs[input < count ? input : 0];
-        std::size_t const wait = steps - source.blocks;
-        firsts[input] = source.first - wait * blake3_block_bytes;
-        waits[input] = wait;
-        longest_wait = longest_wait < wait ? wait : longest_wait;
-        fourth_words[4 * input] = static_cast<std::uint32_t>(source.counter);
-        fourth_words[4 * input + 1] = static_cast<std::uint32_t>(source.counter >> 32);
-        fourth_words[4 * input + 2] = static_cast<std::uint32_t>(blake3_block_bytes);
-        fourth_words[4 * input + 3] = flags;
-        start_words[4 * input + 3] = source.start_flags;
-        end_words[4 * input + 3] = source.end_flags;
-    }
+    Rows const counter_steps = blake3_repeat_row_<Count>(Blake3Row{run.counter_step, 0, 0, 0}, positions);
+    Rows const start_flags = blake3_repeat_row_<Count>(Blake3Row{0, 0, 0, run.start_flags}, positions);
+    Rows const end_flags = blake3_repeat_row_<Count>(Blake3Row{0, 0, 0, run.end_flags}, positions);
+    Rows const fourth_first = blake3_repeat_row_<Count>(
+        Blake3Row{static_cast<std::uint32_t>(run.counter), static_cast<std::uint32_t>(run.counter >> 32),
+                  static_cast<std::uint32_t>(blake3_block_bytes), run.flags},
+        positions);
     Rows fourth_base[Groups] = {};
-    Rows start_rows[Groups] = {};
-    Rows end_rows[Groups] = {};
-    __builtin_memcpy(&fourth_base[0], fourth_words, sizeof(fourth_base));
-    __builtin_memcpy(&start_rows[0], start_words, sizeof(start_rows));
-    __builtin_memcpy(&end_rows[0], end_words, sizeof(end_rows));
+    // All ones in the rows of a short last input.
+    Rows is_short[Groups] = {};
+    for (std::size_t group = 0; group < Groups; ++group) {
+        Rows const numbers =
+            blake3_input_numbers_<Count>(positions) + static_cast<std::uint32_t>(group * stacked);
+        fourth_base[group] = fourth_first + numbers * counter_steps;
+        if (wait != 0) {
+            is_short[group] = static_cast<Rows>(numbers == run.last_index());
+        }
+    }
     Rows const key_low = blake3_repeat_row_<Count>(key.low, positions);
     Rows const key_high = blake3_repeat_row_<Count>(key.high, positions);
     Rows const iv =
@@ -830,31 +843,13 @@ inline void blake3_run_rows_(Blake3Cv key, Blake3Input const* inputs, std::size_
         Rows fourth[Groups] = {};
         for (std::size_t group = 0; group < Groups; ++group) {
             fourth[group] = fourth_base[group];
-        }
-        if (step <= longest_wait) {
-            // All ones in the block of each input whose first block is at
-            // this step.
-            std::uint32_t is_first_words[Groups * Count] = {};
-            for (std::size_t input = 0; input < total; ++input) {
-                std::uint32_t const is_first = waits[input] == step ? ~std::uint32_t{0} : 0;
-                for (std::size_t word = 0; word < 4; ++word) {
-                    is_first_words[4 * input + word] = is_first;
-                }
+            if (step == 0) fourth[group] |= start_flags & ~is_short[group];
+            if (wait != 0 && step == wait) {
+                fourth[group] |= start_flags & is_short[group];
+                first[group] = (first[group] & ~is_short[group]) | (key_low & is_short[group]);
+                second[group] = (second[group] & ~is_short[group]) | (key_high & is_short[group]);
             }
-            Rows is_first[Groups] = {};
-            __builtin_memcpy(&is_first[0], is_first_words, sizeof(is_first));
-            for (std::size_t group = 0; group < Groups; ++group) {
-                fourth[group] |= start_rows[group] & is_first[group];
-                if (step != 0) {
-                    first[group] = (first[group] & ~is_first[group]) | (key_low & is_first[group]);
-                    second[group] = (second[group] & ~is_first[group]) | (key_high & is_first[group]);
-                }
-            }
-        }
-        if (step + 1 == steps) {
-            for (std::size_t group = 0; group < Groups; ++group) {
-                fourth[group] |= end_rows[group];
-            }
+            if (step + 1 == steps) fourth[group] |= end_flags & ~is_short[group];
         }
         std::size_t const offset = step * blake3_block_bytes;
         Rows rows[Groups][4] = {};
@@ -874,13 +869,13 @@ inline void blake3_run_rows_(Blake3Cv key, Blake3Input const* inputs, std::size_
             second[group] = rows[group][1] ^ rows[group][3];
         }
     }
-    for (std::size_t input = 0; input < count; ++input) {
+    for (std::size_t input = 0; input < run.count; ++input) {
         out[input] = Blake3Cv{blake3_row_of_<Count>(first[input / stacked], input % stacked),
                               blake3_row_of_<Count>(second[input / stacked], input % stacked)};
     }
 }
 
-// The chaining values of count inputs into out: runs of the widest lanes
+// The chaining values of the inputs of run into out: runs of the widest lanes
 // while they fill, then one run of the narrowest form that holds the rest.
 // One input runs in the rows.  Two inputs run in one vector of 256 bits of
 // stacked rows with AVX2 or AVX-512, else in two vectors of 128 bits side by
@@ -890,51 +885,49 @@ inline void blake3_run_rows_(Blake3Cv key, Blake3Input const* inputs, std::size_
 // 512 bits in two halves, and a vector wider than the registers of the
 // target loses each shuffle to scalar code.  Complexity: one compression of
 // the lanes for each block of each run.
-inline void blake3_run_inputs_(Blake3Cv key, Blake3Input const* inputs, std::size_t count, std::uint32_t flags,
-                               Blake3Cv* out) noexcept {
+inline void blake3_run_inputs_(Blake3Cv key, Blake3Run const& run, Blake3Cv* out) noexcept {
     std::size_t done = 0;
-    while (count - done >= blake3_widest_lanes) {
-        blake3_run_lanes_<blake3_widest_lanes>(key, inputs + done, blake3_widest_lanes, flags, out + done);
+    while (run.count - done >= blake3_widest_lanes) {
+        blake3_run_lanes_<blake3_widest_lanes>(key, run.part(done, blake3_widest_lanes), out + done);
         done += blake3_widest_lanes;
     }
-    std::size_t const rest = count - done;
-    if (rest == 0) return;
-    if (rest == 1) {
-        Blake3Input const& input = inputs[done];
+    if (done == run.count) return;
+    Blake3Run const rest = run.part(done, run.count - done);
+    if (rest.count == 1) {
         Blake3Cv value = key;
-        for (std::size_t block = 0; block < input.blocks; ++block) {
+        for (std::size_t block = 0; block < rest.last_blocks; ++block) {
             Blake3Row words[4]{};
-            blake3_load_rows_(input.first + block * blake3_block_bytes, words);
-            std::uint32_t const block_flags =
-                flags | (block == 0 ? input.start_flags : 0) | (block + 1 == input.blocks ? input.end_flags : 0);
-            value = blake3_compress_cv_(value, words, input.counter, blake3_block_bytes, block_flags);
+            blake3_load_rows_(rest.first + block * blake3_block_bytes, words);
+            std::uint32_t const block_flags = rest.flags | (block == 0 ? rest.start_flags : 0)
+                                            | (block + 1 == rest.blocks ? rest.end_flags : 0);
+            value = blake3_compress_cv_(value, words, rest.counter, blake3_block_bytes, block_flags);
         }
         out[done] = value;
         return;
     }
-    if (rest == 2) {
+    if (rest.count == 2) {
         if constexpr (blake3_widest_lanes >= 8) {
-            blake3_run_rows_<8, 1>(key, inputs + done, rest, flags, out + done);
+            blake3_run_rows_<8, 1>(key, rest, out + done);
         } else {
-            blake3_run_rows_<4, 2>(key, inputs + done, rest, flags, out + done);
+            blake3_run_rows_<4, 2>(key, rest, out + done);
         }
-    } else if (rest <= 4) {
+    } else if (rest.count <= 4) {
         if constexpr (blake3_widest_lanes >= 8) {
-            blake3_run_rows_<8, 2>(key, inputs + done, rest, flags, out + done);
+            blake3_run_rows_<8, 2>(key, rest, out + done);
         } else {
-            blake3_run_lanes_<4>(key, inputs + done, rest, flags, out + done);
+            blake3_run_lanes_<4>(key, rest, out + done);
         }
     } else if constexpr (blake3_widest_lanes >= 8) {
-        if (rest <= 8) {
-            blake3_run_lanes_<8>(key, inputs + done, rest, flags, out + done);
+        if (rest.count <= 8) {
+            blake3_run_lanes_<8>(key, rest, out + done);
         } else {
-            blake3_run_lanes_<blake3_widest_lanes>(key, inputs + done, rest, flags, out + done);
+            blake3_run_lanes_<blake3_widest_lanes>(key, rest, out + done);
         }
     }
 }
 
-// The most chunks that one batch of the tree hashes: their inputs and
-// chaining values are on the stack.
+// The most chunks that one batch of the tree hashes: their chaining values are
+// on the stack.
 inline constexpr std::size_t blake3_batch_chunks = 64;
 
 // The most chunks of a last batch that runs with arrays of its own small
@@ -946,18 +939,17 @@ inline constexpr std::size_t blake3_small_batch_chunks = 16;
 // alone.  The pair of two neighbor values is the 64 bytes of the block of
 // their parent.  The pairs run in lanes.  Each run reads its blocks before it
 // writes its values, and a run writes only the values below the pairs of the
-// runs after it, so the level needs no copy.  Count is at most Batch.
-// Returns the count of the values of the next level.  Complexity: one
-// compression for each pair.
-template <std::size_t Batch>
+// runs after it, so the level needs no copy.  Returns the count of the values
+// of the next level.  Complexity: one compression for each pair.
 inline std::size_t blake3_join_level_(Blake3Cv key, Blake3Cv* values, std::size_t count) noexcept {
     std::size_t const pairs = count / 2;
-    std::byte const* const pair_bytes = static_cast<std::byte const*>(static_cast<void const*>(values));
-    Blake3Input inputs[Batch / 2] = {};
-    for (std::size_t index = 0; index < pairs; ++index) {
-        inputs[index] = Blake3Input{.first = pair_bytes + index * blake3_block_bytes, .blocks = 1};
-    }
-    blake3_run_inputs_(key, inputs, pairs, blake3_keyed_hash | blake3_parent, values);
+    Blake3Run const run{.first = static_cast<std::byte const*>(static_cast<void const*>(values)),
+                        .stride = blake3_block_bytes,
+                        .count = pairs,
+                        .blocks = 1,
+                        .last_blocks = 1,
+                        .flags = blake3_keyed_hash | blake3_parent};
+    blake3_run_inputs_(key, run, values);
     if (count % 2 != 0) values[pairs] = values[count - 1];
     return pairs + count % 2;
 }
@@ -966,23 +958,30 @@ inline std::size_t blake3_join_level_(Blake3Cv key, Blake3Cv* values, std::size_
 // values, until stop values remain: one for the root of a subtree, two for
 // the pair of the root of the message.  The chunks form one subtree, whose
 // left subtrees are full, so the levels of pairs from the left give the
-// parents of the tree.  Count is at most Batch.  Returns the count of the
-// values that remain.  Linear in count.
-template <std::size_t Batch>
+// parents of the tree.  Returns the count of the values that remain.  Linear
+// in count.
 inline std::size_t blake3_join_levels_(Blake3Cv key, Blake3Cv* values, std::size_t count, std::size_t stop) noexcept {
     while (count > stop) {
-        count = blake3_join_level_<Batch>(key, values, count);
+        count = blake3_join_level_(key, values, count);
     }
     return count;
 }
 
-// The input of the full chunk at the index chunk of the message from first.
-[[nodiscard]] inline Blake3Input blake3_chunk_input_(std::byte const* first, std::size_t chunk) noexcept {
-    return Blake3Input{.first = first + chunk * blake3_chunk_bytes,
-                       .blocks = blake3_chunk_bytes / blake3_block_bytes,
-                       .counter = chunk,
-                       .start_flags = blake3_chunk_start,
-                       .end_flags = blake3_chunk_end};
+// The run of count full chunks of the message from first, from the index chunk
+// on.
+[[nodiscard]] inline Blake3Run blake3_chunk_run_(std::byte const* first, std::size_t chunk,
+                                                 std::size_t count) noexcept {
+    constexpr std::size_t blocks = blake3_chunk_bytes / blake3_block_bytes;
+    return Blake3Run{.first = first + chunk * blake3_chunk_bytes,
+                     .stride = blake3_chunk_bytes,
+                     .count = count,
+                     .blocks = blocks,
+                     .last_blocks = blocks,
+                     .counter = chunk,
+                     .counter_step = 1,
+                     .flags = blake3_keyed_hash,
+                     .start_flags = blake3_chunk_start,
+                     .end_flags = blake3_chunk_end};
 }
 
 // The block of the root of a message of count bytes into node, from its last
@@ -1000,32 +999,31 @@ template <std::size_t Batch>
                                                  Blake3Node& node) noexcept {
     std::size_t const chunks = (count - 1) / blake3_chunk_bytes + 1;
     std::size_t const batch = chunks - last_first;
-    Blake3Input inputs[Batch] = {};
     Blake3Cv values[Batch] = {};
-    for (std::size_t index = 0; index < batch; ++index) {
-        inputs[index] = blake3_chunk_input_(first, last_first + index);
-    }
+    Blake3Run run = blake3_chunk_run_(first, last_first, batch);
     std::size_t const last_bytes = count - (chunks - 1) * blake3_chunk_bytes;
     bool const is_short = last_bytes < blake3_chunk_bytes;
-    std::size_t runs = batch;
+    // The full blocks of a short last chunk before its last block.
+    std::size_t const full_blocks = (last_bytes - 1) / blake3_block_bytes;
     Blake3Node tail{};
     if (is_short) {
-        Blake3Input& last = inputs[batch - 1];
-        last.blocks = (last_bytes - 1) / blake3_block_bytes;
-        last.end_flags = 0;
-        if (last.blocks == 0) --runs;
-        std::size_t const tail_bytes = last_bytes - last.blocks * blake3_block_bytes;
-        blake3_load_partial_rows_(last.first + last.blocks * blake3_block_bytes, tail_bytes, tail.words);
+        if (full_blocks == 0) {
+            --run.count;
+        } else {
+            run.last_blocks = full_blocks;
+        }
+        std::size_t const tail_bytes = last_bytes - full_blocks * blake3_block_bytes;
+        blake3_load_partial_rows_(first + count - tail_bytes, tail_bytes, tail.words);
         tail.counter = chunks - 1;
         tail.bytes = static_cast<std::uint32_t>(tail_bytes);
-        tail.flags = blake3_keyed_hash | (last.blocks == 0 ? blake3_chunk_start : 0) | blake3_chunk_end;
+        tail.flags = blake3_keyed_hash | (full_blocks == 0 ? blake3_chunk_start : 0) | blake3_chunk_end;
     }
-    blake3_run_inputs_(key, inputs, runs, blake3_keyed_hash, values);
+    blake3_run_inputs_(key, run, values);
     if (is_short) {
-        Blake3Cv const prefix = runs == batch ? values[batch - 1] : key;
+        Blake3Cv const prefix = full_blocks == 0 ? key : values[batch - 1];
         values[batch - 1] = blake3_compress_cv_(prefix, tail.words, tail.counter, tail.bytes, tail.flags);
     }
-    std::size_t const left = blake3_join_levels_<Batch>(key, values, batch, depth == 0 ? 2 : 1);
+    std::size_t const left = blake3_join_levels_(key, values, batch, depth == 0 ? 2 : 1);
     Blake3Cv left_value = values[0];
     Blake3Cv right_value = values[left - 1];
     if (depth != 0) {
@@ -1066,16 +1064,12 @@ template <std::size_t Batch>
         }
         return;
     }
-    Blake3Input inputs[blake3_batch_chunks] = {};
     Blake3Cv values[blake3_batch_chunks] = {};
     Blake3Cv stack[blake3_max_depth] = {};
     std::size_t depth = 0;
     for (std::size_t batch_first = 0; batch_first < last_first; batch_first += blake3_batch_chunks) {
-        for (std::size_t index = 0; index < blake3_batch_chunks; ++index) {
-            inputs[index] = blake3_chunk_input_(first, batch_first + index);
-        }
-        blake3_run_inputs_(key, inputs, blake3_batch_chunks, blake3_keyed_hash, values);
-        blake3_join_levels_<blake3_batch_chunks>(key, values, blake3_batch_chunks, 1);
+        blake3_run_inputs_(key, blake3_chunk_run_(first, batch_first, blake3_batch_chunks), values);
+        blake3_join_levels_(key, values, blake3_batch_chunks, 1);
         Blake3Cv value = values[0];
         for (std::size_t total = batch_first / blake3_batch_chunks + 1; (total & 1U) == 0; total >>= 1) {
             value = blake3_parent_cv_(key, stack[depth - 1], value);
