@@ -37,7 +37,14 @@ constexpr std::size_t kMostWorkers = 64;
 using Worker = cc::PoolWorker<kMostWorkers, 0>;
 constexpr std::size_t kGrains = 4096;
 constexpr core::GrainPlan<1> kPlan{::fixy::ElementCount{kGrains}};
-constexpr std::uint32_t kTurns = 200;
+
+// A pool of a test, and the turns of the test on it.  Each worker searches for work until the
+// last turn ends, so the cost of a turn is the time of the turn on each worker.
+struct Turns {
+    std::size_t workers = 0;
+    std::uint32_t count = 0;
+};
+constexpr ::fixy::FixedArray<Turns, 4> kTurns{Turns{1, 200}, Turns{2, 200}, Turns{7, 100}, Turns{64, 10}};
 
 enum class Trouble : std::uint8_t {
     a_seventh = 7,
@@ -119,9 +126,9 @@ constexpr ::fixy::FixedArray<std::size_t, 4> kWorkerCounts{1, 2, 7, 64};
 constexpr ::fixy::FixedArray<std::size_t, 5> kFirstFailures{0, 1, 700, 2049, kGrains - 8};
 
 void test_the_lowest_failure_wins() {
-    for (std::size_t const workers : kWorkerCounts) {
-        bool const has_the_same = run_pool(workers, [](Worker& caller) noexcept {
-            for (std::uint32_t turn = 0; turn < kTurns; ++turn)
+    for (Turns const turns : kTurns) {
+        bool const has_the_same = run_pool(turns.workers, [turns](Worker& caller) noexcept {
+            for (std::uint32_t turn = 0; turn < turns.count; ++turn)
                 for (std::size_t const first : kFirstFailures)
                     if (!gives_the_lowest_failure(caller, FailsFrom{first})) return false;
             return true;
@@ -216,11 +223,11 @@ void test_the_error_of_an_inner_loop_goes_up() {
                 [](cc::GrainFailure<Trouble> lowest) noexcept { return lowest.error(); });
         });
     };
-    for (std::size_t const workers : kWorkerCounts) {
-        bool const is_row_three = run_pool(workers, [&run_row](Worker& caller) noexcept {
+    for (Turns const turns : kTurns) {
+        bool const is_row_three = run_pool(turns.workers, [&run_row, turns](Worker& caller) noexcept {
             cc::TaskScope const scope{};
             Stop const expected{cc::GrainFailure<Trouble>{core::GrainId{3}, Trouble::a_prime}};
-            for (std::uint32_t turn = 0; turn < kTurns; ++turn) {
+            for (std::uint32_t turn = 0; turn < turns.count; ++turn) {
                 bool const has_the_same = caller.for_each_grain(scope, kRows, run_row)
                                               .match([](core::Unit) noexcept { return false; },
                                                      [&expected](Stop stop) noexcept { return stop == expected; });
