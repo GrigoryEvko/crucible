@@ -778,7 +778,7 @@ def run_uncollected(step: Callable[..., Any], *args: Any) -> Any:
         return step(*args)
     finally:
         try:
-            is_due = is_on and gc.get_count()[0] > gc.get_threshold()[0] // 8 > 0
+            is_due = is_on and gc.get_count()[0] > gc.get_threshold()[0] // 4 > 0
         finally:
             if is_on:
                 gc.enable()
