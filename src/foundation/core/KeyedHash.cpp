@@ -38,7 +38,7 @@ template <std::size_t Count>
 struct Blake3RowTypes final {
     typedef std::uint32_t Words __attribute__((vector_size(4 * Count)));
     typedef std::uint16_t Halves __attribute__((vector_size(4 * Count)));
-    typedef std::uint8_t Bytes __attribute__((vector_size(4 * Count)));
+    typedef char Chars __attribute__((vector_size(4 * Count)));
 };
 
 template <std::size_t Count>
@@ -91,16 +91,16 @@ template <std::size_t Count, std::size_t... Positions>
 template <int Rotation, std::size_t Count, std::size_t... Positions>
 [[nodiscard]] inline Blake3Rows<Count> blake3_rotr_row_bytes_(Blake3Rows<Count> row,
                                                               std::index_sequence<Positions...>) noexcept {
-    using Bytes = typename Blake3RowTypes<Count>::Bytes;
-    Bytes const bytes = __builtin_bit_cast(Bytes, row);
+    using Chars = typename Blake3RowTypes<Count>::Chars;
+    Chars const bytes = __builtin_bit_cast(Chars, row);
     return __builtin_bit_cast(Blake3Rows<Count>,
                               __builtin_shufflevector(bytes, bytes, blake3_rotr_byte_index_<Rotation>(Positions)...));
 }
 
-// A rotation right of each word of a row.  With AVX-512 each rotation is one
-// instruction.  Else a rotation by 16 is one shuffle of the halves, which
-// SSE2 does in two steps, a rotation by 8 with SSSE3 or NEON is one shuffle
-// of the bytes, and the others are two shifts and an or.
+// A rotation right of each word of a vector of rows or of lanes.  With AVX-512
+// each rotation is one instruction.  Else a rotation by 16 is one shuffle of
+// the halves, which SSE2 does in two steps, a rotation by 8 with SSSE3 or NEON
+// is one shuffle of the bytes, and the others are two shifts and an or.
 template <int Rotation, std::size_t Count>
 [[nodiscard]] inline Blake3Rows<Count> blake3_rotr_row_(Blake3Rows<Count> row) noexcept {
 #if !defined(__AVX512VL__) && (defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__))
@@ -278,52 +278,42 @@ inline constexpr std::size_t blake3_widest_lanes = 8;
 inline constexpr std::size_t blake3_widest_lanes = 4;
 #endif
 
-// The vector types of Width lanes: a word of 32 bits in each lane, and the
-// bytes of such a vector.
+// A word of 32 bits in each of Width lanes.
 template <std::size_t Width>
-struct Blake3LaneTypes final {
-    typedef std::uint32_t Words __attribute__((vector_size(4 * Width)));
-    typedef std::uint8_t Bytes __attribute__((vector_size(4 * Width)));
-};
+using Blake3Lanes = Blake3Rows<Width>;
 
-template <std::size_t Width>
-using Blake3Lanes = typename Blake3LaneTypes<Width>::Words;
-
-template <std::size_t Width>
-using Blake3LaneBytes = typename Blake3LaneTypes<Width>::Bytes;
-
-template <int Count, std::size_t Width, std::size_t... Positions>
-[[nodiscard]] inline Blake3Lanes<Width> blake3_rotr_bytes_(Blake3Lanes<Width> lanes,
-                                                           std::index_sequence<Positions...>) noexcept {
-    Blake3LaneBytes<Width> const bytes = __builtin_bit_cast(Blake3LaneBytes<Width>, lanes);
-    return __builtin_bit_cast(Blake3Lanes<Width>,
-                              __builtin_shufflevector(bytes, bytes, blake3_rotr_byte_index_<Count>(Positions)...));
+#if defined(__SSSE3__) && !defined(__AVX512VL__)
+// A rotation by a multiple of 8 in the round Round, as one shuffle of the
+// bytes whose mask is an operand in memory.  The state of the lanes needs each
+// of the 16 registers of the target, and GCC keeps a mask that all the rounds
+// share in one of them.  The shuffle ignores the bits 4 to 6 of a byte of its
+// mask.  So the number of the round stands there, each round has a mask of its
+// own, and none has enough uses for a register.
+template <int Rotation, std::size_t Round, std::size_t Width, std::size_t... Positions>
+[[nodiscard]] inline Blake3Lanes<Width> blake3_rotr_by_mask_(Blake3Lanes<Width> lanes,
+                                                             std::index_sequence<Positions...>) noexcept {
+    using Chars = typename Blake3RowTypes<Width>::Chars;
+    constexpr Chars mask{
+        static_cast<char>(blake3_rotr_byte_index_<Rotation>(Positions % 16) | static_cast<int>(Round << 4))...};
+    Chars const bytes = __builtin_bit_cast(Chars, lanes);
+    if constexpr (Width == 4) {
+        return __builtin_bit_cast(Blake3Lanes<Width>, __builtin_ia32_pshufb128(bytes, mask));
+    } else {
+        return __builtin_bit_cast(Blake3Lanes<Width>, __builtin_ia32_pshufb256(bytes, mask));
+    }
 }
+#endif
 
-// A rotation right of each word.  With AVX-512 each rotation is one
-// instruction.  Else a rotation by 16 or by 8 is one shuffle of bytes, and
-// a rotation by 12 or by 7 is two shifts and an or.
-template <int Count, std::size_t Width>
+// A rotation right of each word of the lanes in the round Round: the one of
+// the rows, but for the masks of the shuffles.
+template <int Rotation, std::size_t Round, std::size_t Width>
 [[nodiscard]] inline Blake3Lanes<Width> blake3_rotr_lanes_(Blake3Lanes<Width> lanes) noexcept {
-#if !defined(__AVX512VL__) && (defined(__SSSE3__) || defined(__ARM_NEON) || defined(__ARM_NEON__))
-    if constexpr (Count == 16 || Count == 8) {
-        return blake3_rotr_bytes_<Count, Width>(lanes, std::make_index_sequence<4 * Width>{});
+#if defined(__SSSE3__) && !defined(__AVX512VL__)
+    if constexpr (Rotation % 8 == 0) {
+        return blake3_rotr_by_mask_<Rotation, Round, Width>(lanes, std::make_index_sequence<4 * Width>{});
     }
 #endif
-    return (lanes >> Count) | (lanes << (32 - Count));
-}
-
-template <std::size_t Width>
-inline void blake3_g_lanes_(Blake3Lanes<Width> (&state)[16], int first, int second, int third, int fourth,
-                            Blake3Lanes<Width> mix_x, Blake3Lanes<Width> mix_y) noexcept {
-    state[first] = state[first] + state[second] + mix_x;
-    state[fourth] = blake3_rotr_lanes_<16, Width>(state[fourth] ^ state[first]);
-    state[third] = state[third] + state[fourth];
-    state[second] = blake3_rotr_lanes_<12, Width>(state[second] ^ state[third]);
-    state[first] = state[first] + state[second] + mix_y;
-    state[fourth] = blake3_rotr_lanes_<8, Width>(state[fourth] ^ state[first]);
-    state[third] = state[third] + state[fourth];
-    state[second] = blake3_rotr_lanes_<7, Width>(state[second] ^ state[third]);
+    return blake3_rotr_row_<Rotation, Width>(lanes);
 }
 
 // The count of words of one part of a vector of Width lanes.  A vector of 8
@@ -437,25 +427,76 @@ template <std::size_t Width, std::size_t At, std::size_t... Positions>
     return __builtin_shufflevector(words, words, (At * blake3_part_words<Width> + Positions)...);
 }
 
+// True on a target whose 16 vector registers hold the state and nothing more:
+// x86 before AVX-512.  AVX-512 and NEON have 32.
+#if defined(__SSE2__) && !defined(__AVX512VL__)
+inline constexpr bool blake3_parks_row = true;
+#else
+inline constexpr bool blake3_parks_row = false;
+#endif
+
+// The row of the third four that waits in memory after the half round Half.
+[[nodiscard]] consteval std::size_t blake3_parked_row_(int half) noexcept { return half / 2 == 0 ? 8 : 10; }
+
+// One half of the four g functions of a step, side by side.  The halves 0 and
+// 1 mix the columns of the state, and the halves 2 and 3 mix its diagonals.
+// Side by side, each instruction has three others that wait on nothing of it.
+//
+// A rotation of the second four rows by 12 or by 7 needs one register beside
+// the 16 rows.  So, on a target with 16, one row of the third four waits in
+// parked: it goes there after its use in this half, and it comes back at its
+// next use in the half that follows.
+//
+// Keep the slot, and keep it volatile.  Without it the bits are the same, but
+// GCC gives some row to the stack for its whole life, so a value that the core
+// has computed in this moment goes through a store and a load before its next
+// use, and a long message takes about a tenth longer.
+template <std::size_t Width, std::size_t Round, int Half, std::size_t... Columns>
+[[gnu::always_inline]] inline void
+blake3_half_round_lanes_(Blake3Lanes<Width> (&state)[16], Blake3Lanes<Width> const (&message)[16],
+                         Blake3Lanes<Width> volatile& parked, std::index_sequence<Columns...>) noexcept {
+    constexpr auto const& order = blake3_schedule[Round];
+    constexpr std::size_t turn = Half / 2;
+    constexpr std::size_t words = 8 * turn + Half % 2;
+    constexpr int rotation_fourth = Half % 2 == 0 ? 16 : 8;
+    constexpr int rotation_second = Half % 2 == 0 ? 12 : 7;
+    constexpr bool is_first = Round == 0 && Half == 0;
+    constexpr bool is_last = Round == 6 && Half == 3;
+    // The rows of the g function of each column: a diagonal takes the second,
+    // the third and the fourth row one, two and three columns further.
+    constexpr std::size_t second[4] = {4 + (Columns + turn) % 4 ...};
+    constexpr std::size_t third[4] = {8 + (Columns + 2 * turn) % 4 ...};
+    constexpr std::size_t fourth[4] = {12 + (Columns + 3 * turn) % 4 ...};
+    ((state[Columns] = state[Columns] + message[order[words + 2 * Columns]]), ...);
+    ((state[Columns] = state[Columns] + state[second[Columns]]), ...);
+    ((state[fourth[Columns]] = state[fourth[Columns]] ^ state[Columns]), ...);
+    ((state[fourth[Columns]] = blake3_rotr_lanes_<rotation_fourth, Round, Width>(state[fourth[Columns]])), ...);
+    if constexpr (blake3_parks_row && !is_first) state[blake3_parked_row_((Half + 3) % 4)] = parked;
+    ((state[third[Columns]] = state[third[Columns]] + state[fourth[Columns]]), ...);
+    ((state[second[Columns]] = state[second[Columns]] ^ state[third[Columns]]), ...);
+    if constexpr (blake3_parks_row && !is_last) parked = state[blake3_parked_row_(Half)];
+    ((state[second[Columns]] = blake3_rotr_lanes_<rotation_second, Round, Width>(state[second[Columns]])), ...);
+}
+
 // The 7 rounds over the state of the lanes, with the order of the message
 // of each round a constant.
 template <std::size_t Width, std::size_t Round>
-inline void blake3_round_lanes_(Blake3Lanes<Width> (&state)[16], Blake3Lanes<Width> const (&message)[16]) noexcept {
-    constexpr auto const& order = blake3_schedule[Round];
-    blake3_g_lanes_<Width>(state, 0, 4, 8, 12, message[order[0]], message[order[1]]);
-    blake3_g_lanes_<Width>(state, 1, 5, 9, 13, message[order[2]], message[order[3]]);
-    blake3_g_lanes_<Width>(state, 2, 6, 10, 14, message[order[4]], message[order[5]]);
-    blake3_g_lanes_<Width>(state, 3, 7, 11, 15, message[order[6]], message[order[7]]);
-    blake3_g_lanes_<Width>(state, 0, 5, 10, 15, message[order[8]], message[order[9]]);
-    blake3_g_lanes_<Width>(state, 1, 6, 11, 12, message[order[10]], message[order[11]]);
-    blake3_g_lanes_<Width>(state, 2, 7, 8, 13, message[order[12]], message[order[13]]);
-    blake3_g_lanes_<Width>(state, 3, 4, 9, 14, message[order[14]], message[order[15]]);
+[[gnu::always_inline]] inline void blake3_round_lanes_(Blake3Lanes<Width> (&state)[16],
+                                                       Blake3Lanes<Width> const (&message)[16],
+                                                       Blake3Lanes<Width> volatile& parked) noexcept {
+    constexpr auto columns = std::make_index_sequence<4>{};
+    blake3_half_round_lanes_<Width, Round, 0>(state, message, parked, columns);
+    blake3_half_round_lanes_<Width, Round, 1>(state, message, parked, columns);
+    blake3_half_round_lanes_<Width, Round, 2>(state, message, parked, columns);
+    blake3_half_round_lanes_<Width, Round, 3>(state, message, parked, columns);
 }
 
 template <std::size_t Width, std::size_t... Rounds>
-inline void blake3_rounds_lanes_(Blake3Lanes<Width> (&state)[16], Blake3Lanes<Width> const (&message)[16],
-                                 std::index_sequence<Rounds...>) noexcept {
-    (blake3_round_lanes_<Width, Rounds>(state, message), ...);
+[[gnu::always_inline]] inline void blake3_rounds_lanes_(Blake3Lanes<Width> (&state)[16],
+                                                        Blake3Lanes<Width> const (&message)[16],
+                                                        std::index_sequence<Rounds...>) noexcept {
+    Blake3Lanes<Width> volatile parked{};
+    (blake3_round_lanes_<Width, Rounds>(state, message, parked), ...);
 }
 
 // One input of a run of the lanes: blocks blocks from first, from the key,
@@ -828,7 +869,7 @@ inline void blake3_run_inputs_(Blake3Cv key, Blake3Input const* inputs, std::siz
         if (rest <= 8) {
             blake3_run_lanes_<8>(key, inputs + done, rest, flags, out + done);
         } else {
-            blake3_run_lanes_<16>(key, inputs + done, rest, flags, out + done);
+            blake3_run_lanes_<blake3_widest_lanes>(key, inputs + done, rest, flags, out + done);
         }
     }
 }
