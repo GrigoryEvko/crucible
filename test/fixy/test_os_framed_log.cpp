@@ -437,7 +437,7 @@ constexpr fixy::FixedArray<LargeFrame, 5> kLargeFrames{
                     return ::foundation::os::Visit::proceed;
                 }).is_err_and([frame](fs::DurableFault const& fault) noexcept {
                     return fault.step == fs::DurableStep::corrupt
-                        && fault.offset.raw() == static_cast<std::int64_t>(frame.place);
+                        && fault.offset.raw() == fixy::saturating_narrow<std::int64_t>(frame.place);
                 });
             if (!is_refused) {
                 fixy::report(fixy::Sink::Err, "the log with the sectors {} of a frame at {} and a frame behind opens\n",
