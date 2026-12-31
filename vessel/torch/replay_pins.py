@@ -129,7 +129,7 @@ import torch
 
 from calls_of_c import (CALLED_PARAMETERS, FRAME_NAMES, MAKERS_OF_TENSORS, METHODS_FOR_PLAIN, NUMBERS_OF_NUMPY,
                         REFUSED_FORMS, WHOLE_NAMES, CallKind, is_array, is_class_of_numbers, kind_in_torch, kind_of, names_asked)
-from code_reader import Instruction, instructions_of, operators_of, units_of, value_of
+from code_reader import Instruction, instructions_of, new_record, operators_of, units_of, value_of
 from tensor_names import (AUTOGRAD_CALLS, FACT_CALLS, FACT_FUNCTIONS, HOST_READS, TENSOR_FACTS, compared_names,
                           is_known_function, is_known_tensor_name, is_silent_name, refused_names, silent_names)
 
@@ -407,8 +407,8 @@ _KINDS_OF_READS = (CallKind.QUIET, CallKind.SHOWS, CallKind.WHOLE, CallKind.GETT
 _ABSENT = object()
 
 
-class ReadKind(enum.Enum):
-    """Where code looks for a name."""
+class ReadKind(enum.StrEnum):
+    """Where code looks for a name.  A kind is a text, whose hash is one of C: a walk hashes some thousand reads."""
 
     GLOBAL = "global"
     ATTRIBUTE = "attribute"
@@ -860,7 +860,7 @@ def reads_of(code: types.CodeType) -> frozenset[Read]:
     opcodes, arguments = units_of(code)
     named = [(place, value_of(code, opcode, arguments[place])) for place, opcode in enumerate(opcodes) if opcode in _NAME_KINDS]
     found = {Read(ReadKind.CELL, name) for name in code.co_freevars}
-    found.update(Read(kind, name) for kind, name in {(_NAME_KINDS[opcodes[place]], name) for place, name in named})
+    found.update(new_record(Read, row) for row in {(_NAME_KINDS[opcodes[place]], name) for place, name in named})
     found |= _hidden_reads(code, opcodes, arguments, named)
     if not _COMPUTING_NAMES.isdisjoint(code.co_names):
         found |= _computed_reads(instructions_of(code))
@@ -3356,35 +3356,52 @@ class _Door:
         self.lists: dict[int, tuple[Any, tuple[Any, ...]]] = {}
         self.has_unheld = False
 
-    def copy(self) -> _Door:
-        """Another door that holds the same objects, for a second walk from here on.  Linear in them."""
-        other = _Door(self.listen)
-        for name in ("facts", "dicts", "classes", "functions", "objects", "seen", "references", "function_dicts", "lists"):
-            getattr(other, name).update(getattr(self, name))
-        other.has_unheld = self.has_unheld
+    def _tables(self) -> tuple[dict[Any, Any], ...]:
+        """Each table of the door."""
+        return (self.facts, self.dicts, self.classes, self.functions, self.objects, self.seen, self.references,
+                self.function_dicts, self.lists)
+
+    def mark(self) -> tuple[tuple[int, ...], bool]:
+        """The state of the door now, for go_back(): the count of the entries of each table, and has_unheld."""
+        return tuple(map(len, self._tables())), self.has_unheld
+
+    def go_back(self, mark: tuple[tuple[int, ...], bool]) -> _Door:
+        """Another door that holds what this one held at a mark, for a second walk from there on.  A table keeps the order of
+        its entries, and no later read takes one away, so they are the first ones.  Linear in them."""
+        other, (counts, other_has_unheld) = _Door(self.listen), mark
+        for table, whole, count in zip(other._tables(), self._tables(), counts, strict=True):
+            table.update(itertools.islice(whole.items(), count))
+        other.has_unheld = other_has_unheld
         return other
 
-    def take(self, value: Any, place: str) -> type:
-        """Give the class of an object, and hold it with its __dict__ and with its fields of C.  The class of a class is its
-        metaclass, and the names of the class are for hear_class.  A function has methods of its own."""
+    def take(self, value: Any, place: str) -> tuple[type, _ClassFacts, dict[str, Any] | None]:
+        """Give the class of an object, the facts of the class and the __dict__ of the object, and hold it with its class, its
+        __dict__ and its fields of C.  The __dict__ is None for an object with none, for one whose class gives another one
+        than CPython, and for a class, whose names are for hear_class.  The class of a class is its metaclass.  A function
+        has methods of its own.
+
+        The walk calls this for each object that it meets, so one answer holds the three, and a step asks one time."""
         pin = self.objects.get(id(value))
         if pin is not None:
-            return pin.cls
+            _, _, cls, namespace = pin
+            return cls, self.facts[id(cls)], None if namespace is _CLASS_ALONE else namespace
         cls = type(value)
-        facts = self.facts_for(cls)
-        if facts.fields:
-            self.hold_fields(value, facts.fields)
-        if not (facts.can_change or facts.has_dict):
-            return cls
+        facts = self.facts.get(id(cls)) or self.facts_for(cls)
+        _, _, has_dict, is_usual, can_change, fields = facts
+        if fields:
+            self.hold_fields(value, fields)
+        if not (can_change or has_dict):
+            return cls, facts, None
         if issubclass(cls, type):
-            if facts.can_change:
-                self.objects[id(value)] = ObjectPin(place, value, cls, _CLASS_ALONE)
-        else:
-            namespace = facts.dict_of(value)
-            if namespace is not None:
-                self.hear(namespace)
-            self.objects[id(value)] = ObjectPin(place, value, cls, _CLASS_ALONE if facts.has_dict and namespace is None else namespace)
-        return cls
+            if can_change:
+                self.objects[id(value)] = new_record(ObjectPin, (place, value, cls, _CLASS_ALONE))
+            return cls, facts, None
+        namespace = None if not has_dict else vars(value) if is_usual else _dict_of(value)
+        if namespace is not None:
+            self.hear(namespace)
+        self.objects[id(value)] = new_record(ObjectPin, (
+            place, value, cls, _CLASS_ALONE if has_dict and namespace is None else namespace))
+        return cls, facts, namespace
 
     def facts_for(self, cls: type) -> _ClassFacts:
         """The facts of a class, after the log hears it."""
@@ -3392,12 +3409,6 @@ class _Door:
         if facts is None:
             facts = self.facts[id(cls)] = _facts_of_class(self.hear_class(cls))
         return facts
-
-    def dict_of(self, value: Any) -> dict[str, Any] | None:
-        """The __dict__ of an object that take() took, or None for an object with none and for one whose class gives another
-        one than CPython."""
-        pin = self.objects.get(id(value))
-        return None if pin is None or pin.namespace is _CLASS_ALONE else pin.namespace
 
     def class_of(self, value: Any) -> type:
         """Give the class of a value that the walk only looks at, and hold it when a program can change it."""
@@ -3492,8 +3503,9 @@ class _Door:
 
     def hear(self, holder: dict[Any, Any]) -> dict[Any, Any]:
         """Give a dict back after the log hears it."""
-        if id(holder) not in self.dicts:
-            self.dicts[id(holder)] = holder
+        key = id(holder)
+        if key not in self.dicts:
+            self.dicts[key] = holder
             if self.listen is not None:
                 self.listen(holder)
         return holder
@@ -3692,10 +3704,10 @@ class _PinWalk:
         self.has_whole_read = False
         self.reads_namespaces = told.reads_namespaces
         self._tree = {id(module) for module in modules}
-        # The functions to walk, the names to follow, each with its holder and its read, and the values whose annotations
-        # wait for a question for some (_follow_annotations).
+        # The functions to walk, the names to follow, each with the namespace and the place of its holder and with its read,
+        # and the values whose annotations wait for a question for some (_follow_annotations).
         self._pending: list[Any] = []
-        self._wanted: collections.deque[tuple[_Holder, str, Read]] = collections.deque()
+        self._wanted: collections.deque[tuple[Mapping[str, Any], str, str, Read]] = collections.deque()
         self._annotated: list[tuple[Any, str]] = []
         # The functions of the classes with no code that ran, and the code of each walked function that counted so far.
         self._idle: list[types.FunctionType] = []
@@ -3728,39 +3740,41 @@ class _PinWalk:
         self._leveled: set[int] = set()
         for module in modules:
             place = places[id(module)]
-            cls, namespace = door.take(module, place), door.dict_of(module) or module.__dict__
+            cls, facts, namespace = door.take(module, place)
+            namespace = namespace or module.__dict__
             self._add_class(cls, _LAYER_READ)
-            if slots := door.facts_for(cls).slots:
-                self._hold_slots(module, slots, _LAYER_READ, place)
+            if facts.slots:
+                self._hold_slots(module, cls, facts.slots, _LAYER_READ, place)
             self.holders.append(_Holder(namespace, place, _MODULE_FIELDS, set(), None, True))
             self._hold_lists_of_layer(cls, namespace, place)
             for owner in (module._parameters, module._buffers):
                 for name, tensor in owner.items():
                     if tensor is not None:
-                        door.take(tensor, f"the tensor {place}.{name}")
-                        self._hold_lazily(tensor, door.dict_of(tensor), f"{place}.{name}")
+                        self._hold_lazily(tensor, door.take(tensor, f"the tensor {place}.{name}")[2], f"{place}.{name}")
         for constant in constants:
             self._follow(constant, _LAYER_READ, "an argument of the call")
 
     def go_on(self, most: int | None = None) -> bool:
         """Walk on for about most steps, or up to the end with None, and tell whether the walk is at its end."""
-        last = None if most is None else self.steps + most
+        last, counted = None if most is None else self.steps + most, None
         while (self._pending or self._wanted or self._look_at_holders() or self._follow_library_state()
                or self._look_at_annotations()):
             while self._pending or self._wanted:
                 if last is not None and self.steps >= last:
                     return False
-                if self._ran is None:
+                if self._ran is None and self.steps != counted:
+                    # Each value and each function that the walk took counts a step.
+                    counted = self.steps
                     self._look_at_size()
                 if self._pending:
                     self._walk_function(self._pending.pop())
                 else:
-                    holder, name, read = self._wanted.popleft()
-                    value = holder.namespace.get(name, _ABSENT)
+                    namespace, place, name, read = self._wanted.popleft()
+                    value = namespace.get(name, _ABSENT)
                     # Most values are numbers and texts, or functions that another read reached.
                     if (value is not _ABSENT and id(type(value)) not in _PLAIN_CONSTANTS
                             and (id(value), read) not in self._seen):
-                        self._follow(value, read, f"{holder.place}.{name}")
+                        self._follow(value, read, f"{place}.{name}")
         return True
 
     def extend(self, told: Told) -> None:
@@ -3796,7 +3810,7 @@ class _PinWalk:
             if base.__flags__ & _HEAP_CLASS and id(base) not in self.types:
                 self._watch_class(base)
             if id(base) in self._specials:
-                self._add_class(self.door.take(base, base.__qualname__), reader)
+                self._add_class(self.door.take(base, base.__qualname__)[0], reader)
                 for name, value in self._specials[id(base)]:
                     self._follow_called(value, reader, f"{base.__qualname__}.{name}")
 
@@ -3813,7 +3827,7 @@ class _PinWalk:
             (name, value) for name, value in vars(cls).items() if name.startswith("__") and callable(value)
             and not _is_a(value, (type, types.FunctionType)) and value is not torch._C._disabled_torch_function_impl
             and not _is_of_extension(cls, value))
-        kind = self.door.take(cls, cls.__qualname__)
+        kind = self.door.take(cls, cls.__qualname__)[0]
         if kind is not type:
             self._follow_library_reads(kind, cls)
         for value in vars(cls).values():
@@ -3884,23 +3898,25 @@ class _PinWalk:
         self._looked, self._looked_for = len(self.holders), frozenset(self.names)
         self._looked_for_each = has_each = (self.has_whole_read, self.reads_namespaces)
         for place in range(looked if not new and has_each == had_each else 0, len(self.holders)):
-            holder = self.holders[place]
-            is_told = holder.is_module or holder.lazy is not None
+            namespace, name_of_holder, skipped, followed, lazy, is_module = self.holders[place]
+            is_told = is_module or lazy is not None
             asks_each = has_each[0 if is_told else 1]
             is_known = place < looked and (not asks_each or had_each[0 if is_told else 1])
-            if is_known and holder.namespace.keys().isdisjoint(new):
+            if is_known and namespace.keys().isdisjoint(new):
                 continue
-            names = holder.namespace.keys() & new if is_known else (
-                list(holder.namespace) if asks_each else holder.namespace.keys() & self.names)
-            wanted = [(name, read) for name in names if name not in holder.skipped
-                      for read in self._reads_of_name(name, is_told) if (name, read) not in holder.followed]
-            if wanted and holder.lazy is not None:
-                self._pin_object(holder.lazy, holder.namespace, holder.place)
+            names = namespace.keys() & new if is_known else (
+                list(namespace) if asks_each else namespace.keys() & self.names)
+            wanted = [(name, read) for name in names if name not in skipped
+                      for read in self._reads_of_name(name, is_told) if (name, read) not in followed]
+            if not wanted:
+                continue
+            if lazy is not None:
+                self._pin_object(lazy, namespace, name_of_holder)
             if len(wanted) > 1:
-                wanted.sort(key=lambda item: (item[0], item[1].kind.value))
-            for name, read in wanted:
-                holder.followed.add((name, read))
-                self._wanted.append((holder, name, read))
+                # A read is its kind and its name, so the order is the one of the names and then of the kinds.
+                wanted.sort()
+            followed.update(wanted)
+            self._wanted.extend((namespace, name_of_holder, name, read) for name, read in wanted)
         return len(self._wanted) > 0
 
     def _follow_library_state(self) -> bool:
@@ -3934,8 +3950,7 @@ class _PinWalk:
                 elif _is_a(value, types.FunctionType):
                     self._hold_lazily(value, self.door.dict_of_function(value), place)
                 elif not _is_a(value, _NAMESPACES):
-                    self._glance(value, place)
-                    self._hold_lazily(value, self.door.dict_of(value), place)
+                    self._hold_lazily(value, self._glance(value, place)[1], place)
             known |= names
         if self._state_readers:
             self._hear(sys.modules)
@@ -3965,11 +3980,12 @@ class _PinWalk:
             self._held.add(id(value))
             self.holders.append(_Holder(namespace, place, skipped, set(), value if is_lazy else None))
 
-    def _glance(self, value: Any, place: str) -> type:
-        """Give the class of an object of which the walk reads some names alone, and hold it (_Door.take)."""
+    def _glance(self, value: Any, place: str) -> tuple[type, dict[str, Any] | None]:
+        """Give the class and the __dict__ of an object of which the walk reads some names alone, and hold it (_Door.take)."""
         if id(value) not in self.door.objects:
             self.glanced.add(id(value))
-        return self.door.take(value, place)
+        cls, _, namespace = self.door.take(value, place)
+        return cls, namespace
 
     def _hold_lazily(self, value: Any, namespace: dict[str, Any] | None, place: str) -> None:
         """Read the names of the walked code in the __dict__ of a tensor or of a function, and watch each write of it only
@@ -4001,16 +4017,17 @@ class _PinWalk:
             self.unwatched.append(UnwatchedState(reader, f"{place}, an OrderedDict with a key whose hash or compare is "
                                                          f"code of Python"))
 
-    def _hold_slots(self, value: Any, slots: tuple[types.MemberDescriptorType, ...], reader: Read | types.CodeType,
-                    place: str) -> None:
-        """Hold what each slot of an object holds, and read the names of the walked code in the slots.  Linear in them."""
+    def _hold_slots(self, value: Any, cls: type, slots: tuple[types.MemberDescriptorType, ...],
+                    reader: Read | types.CodeType, place: str) -> None:
+        """Hold what each slot of an object holds, and read the names of the walked code in the slots.  cls is the class of
+        the object, which the door took.  Linear in the slots."""
         if id(value) not in self.slots:
             held = HeldSlots(value, self.door.slots_of(value, slots), place, set())
             self.slots[id(value)] = held
             self.holders.append(_Holder(held.contents(), place, frozenset(), set(), None))
         held = self.slots[id(value)]
         held.readers.add(reader)
-        self._follow_reads_in_library(self.door.take(value, place), held.contents(), reader, place)
+        self._follow_reads_in_library(cls, held.contents(), reader, place)
 
     def _follow_reads_in_library(self, cls: type, namespace: Mapping[str, Any], reader: Read | types.CodeType,
                                  place: str) -> None:
@@ -4041,22 +4058,21 @@ class _PinWalk:
             self._annotated.append((value, place))
             return
         # Each step below goes by the class of this one read, and the state holds it (_Door).
-        cls = self.door.take(value, place)
+        cls, (slots, is_code, has_dict, _, _, fields), namespace = self.door.take(value, place)
         if self.glanced:
             self.glanced.discard(id(value))
-        facts, namespace = self.door.facts_for(cls), self.door.dict_of(value)
-        if facts.fields:
-            self.compared.update(((id(value), field.__name__), None) for field in facts.fields)
-        if facts.slots:
-            self._hold_slots(value, facts.slots, reader, place)
-        is_code = facts.is_code or value is sys.modules
+        if fields:
+            self.compared.update(((id(value), field.__name__), None) for field in fields)
+        if slots:
+            self._hold_slots(value, cls, slots, reader, place)
+        is_code = is_code or value is sys.modules
         if is_code and issubclass(cls, _WRAPPERS) and namespace is not None:
             self._pin_object(value, namespace, place)
             self._hold(value, namespace, place)
-        if is_code and self._follow_code(value, cls, reader, place):
+        if is_code and self._follow_code(value, cls, namespace, reader, place):
             return
         self._add_class(cls, reader)
-        if namespace is None and facts.has_dict:
+        if namespace is None and has_dict:
             self.unwatched.append(UnwatchedState(reader, f"{place}, a value of the type {cls.__qualname__} with an own __dict__"))
         if namespace is not None:
             self._pin_object(value, namespace, place)
@@ -4098,14 +4114,15 @@ class _PinWalk:
             self.lists.setdefault(id(value), HeldList(((value, items),), place, set())).readers.add(reader)
             for item in items:
                 self._follow(item, reader, f"an item of {place}")
-        elif not _has_known_state(cls, len(facts.slots)):
+        elif not _has_known_state(cls, len(slots)):
             self.unwatched.append(UnwatchedState(reader, f"{place}, a value of the type {cls.__qualname__}"))
 
-    def _follow_code(self, value: Any, cls: type, reader: Read | types.CodeType, place: str) -> bool:
-        """Follow a value that is code, a namespace of code or state of torch, and return True when it is one.  cls is the
-        class of the value, which the door took."""
+    def _follow_code(self, value: Any, cls: type, held: dict[str, Any] | None, reader: Read | types.CodeType,
+                     place: str) -> bool:
+        """Follow a value that is code, a namespace of code or state of torch, and return True when it is one.  cls and held
+        are the class and the __dict__ of the value, as the door gave them (_Door.take)."""
         if cls is logging.Logger:
-            self._follow_logger(value, cls, reader, place)
+            self._follow_logger(value, cls, held, reader, place)
         elif issubclass(cls, torch.nn.Module):
             # The pins hold the parameters, the training flag and the hooks of
             # the modules of the tree only.
@@ -4115,7 +4132,7 @@ class _PinWalk:
             # region.  A forward can also compare an argument with the tensor
             # by "is", which runs no op.
             self.tensors.setdefault(id(value), (place, value))
-            self._hold_lazily(value, self.door.dict_of(value), place)
+            self._hold_lazily(value, held, place)
         elif value is sys.modules:
             self.unwatched.append(UnwatchedState(reader, f"{place}, which is sys.modules"))
         elif issubclass(cls, _NAMESPACES) and _is_library(self._hear_namespace(value)):
@@ -4141,7 +4158,7 @@ class _PinWalk:
             for name in ("func", "args", "keywords"):
                 self._follow(self.door.field(value, name), reader, place)
         elif issubclass(cls, functools._lru_cache_wrapper):
-            self._follow((self.door.dict_of(value) or {}).get("__wrapped__"), reader, place)
+            self._follow((held or {}).get("__wrapped__"), reader, place)
             self.memos.setdefault(id(value), HeldMemo(value, place, _counts_of(value)))
         elif _is_hidden_read(value):
             self.unwatched.append(UnwatchedState(reader, f"{place}, a function that reads a tensor on the host, a fact "
@@ -4149,7 +4166,7 @@ class _PinWalk:
         elif issubclass(cls, (types.BuiltinFunctionType, types.MethodWrapperType)):
             self._follow_bound(value, reader, place)
         elif issubclass(cls, (property, functools.cached_property)):
-            accessors = (((self.door.dict_of(value) or {}).get("func"),) if issubclass(cls, functools.cached_property)
+            accessors = (((held or {}).get("func"),) if issubclass(cls, functools.cached_property)
                          else [self.door.field(value, name) for name in ("fget", "fset", "fdel")])
             for accessor in accessors:
                 if accessor is not None:
@@ -4169,20 +4186,20 @@ class _PinWalk:
                 given = _parts_of_caller(value)[1] if issubclass(cls, operator.methodcaller) else value.__reduce__()[1]
                 self._follow(given, reader, f"the arguments of {place}")
             if issubclass(cls, logging.Logger):
-                self._follow_logger(value, cls, reader, place)
+                self._follow_logger(value, cls, held, reader, place)
             # A descriptor of C belongs to a class of C, which no program can write, and the judge of the calls takes the
             # function of each call.
             return issubclass(cls, (logging.Logger, *_DESCRIPTORS, *_FIXED_OBJECTS))
         return True
 
-    def _follow_logger(self, logger: logging.Logger, cls: type, reader: Read | types.CodeType, place: str) -> None:
+    def _follow_logger(self, logger: logging.Logger, cls: type, namespace: dict[str, Any] | None,
+                       reader: Read | types.CodeType, place: str) -> None:
         """Follow each value that the program keeps on a logger, and watch the fields that decide its level.  Its class cls
-        can be one of the program.
+        can be one of the program.  namespace is its __dict__, or None when its class gives another one than CPython.
 
         A logger with no level has the one of its parent, and the manager can turn off each level.  The logger keeps an
         answer in a cache, so the code of a forward does not show these reads.  Linear in the parents.
         """
-        namespace = self.door.dict_of(logger)
         if namespace is None:
             self.unwatched.append(UnwatchedState(reader, f"{place}, a logger with an own __dict__"))
             return
@@ -4191,7 +4208,7 @@ class _PinWalk:
         holder: Any = logger
         # The parents of a parent are the same for each logger below it.
         while holder is not None:
-            kind, fields = self._glance(holder, f"a parent of {place}"), self.door.dict_of(holder)
+            kind, fields = self._glance(holder, f"a parent of {place}")
             if fields is None or id(fields) in self._leveled:
                 break
             self._leveled.add(id(fields))
@@ -4201,8 +4218,7 @@ class _PinWalk:
         manager = None if id(cls) in self._leveled else _find_in_class(cls, "manager")
         self._leveled.add(id(cls))
         if _is_a(manager, logging.Manager):
-            self._glance(manager, f"the manager of {place}")
-            fields = self.door.dict_of(manager) or vars(manager)
+            fields = self._glance(manager, f"the manager of {place}")[1] or vars(manager)
             self.globals.setdefault(id(fields), (self._hear(fields), set()))[1].add("_disable")
 
     def _follow_bound(self, function: Any, reader: Read | types.CodeType, place: str) -> None:
@@ -4438,8 +4454,8 @@ class ReplayPins:
     """
 
     __slots__ = ("is_ready", "steps", "session_hooks", "_walk", "_tree_state", "function_dicts", "fields", "glanced",
-                 "annotations", "owners", "sizes", "modules", "training", "hooks", "bound", "dicts", "names", "globals", "types",
-                 "functions", "codes", "unwatched", "bindings", "cells", "objects", "computes_names", "known",
+                 "annotations", "owners", "sizes", "modules", "places", "training", "hooks", "bound", "dicts", "names", "globals",
+                 "types", "functions", "codes", "unwatched", "bindings", "cells", "objects", "computes_names", "known",
                  "spaces", "module_spaces", "attribute_dicts", "asked_attributes", "held_tensors", "unbound", "asked_tensors",
                  "readers", "getters", "held_slots", "slots", "state_readers",
                  "held_memos", "memos", "held_lists", "tree_tables", "lists", "has_space", "token", "probes", "read_names", "names_of",
@@ -4479,37 +4495,35 @@ class ReplayPins:
         self.bound: list[torch.Tensor] = []
         seen: set[int] = set()
         watched: dict[int, dict] = {}
-        # The name of each watched dict, such as "layers.2._parameters", for
-        # the error of a forward that writes one (owner_name).
+        # The name of each watched dict beside the ones of the tree, for the error of a forward that writes one (owner_name).
         self.names: dict[int, str] = {}
-        places: dict[int, str] = {}
+        # The place of each module, by its id.
+        self.places: dict[int, str] = {}
+        places, hear, owners = self.places, door.hear, self.owners
         # One pass gives the modules and their places, so another thread that writes the tree meanwhile gives no module
         # without a place.
         for prefix, module in model.named_modules():
             # The walk of the tree reads the children of a module after this step.
             path = places[id(module)] = prefix or type(module).__name__
             door.take(module, path)
-            for field, owner in (("__dict__", module.__dict__), ("_parameters", module._parameters),
-                                 ("_buffers", module._buffers), ("_modules", module._modules),
-                                 ("_forward_hooks", module._forward_hooks),
-                                 ("_forward_pre_hooks", module._forward_pre_hooks)):
-                self.names.setdefault(id(door.hear(owner)), f"{path}.{field}")
-            for owner in (module.__dict__, module._parameters, module._buffers, module._modules):
-                watched.setdefault(id(owner), owner)
             self.modules.append(module)
-            for owner in (module._parameters, module._buffers, module._modules):
+            tables = parameters, buffers, children = module._parameters, module._buffers, module._modules
+            for owner in (module.__dict__, *tables):
+                watched.setdefault(id(owner), hear(owner))
+            for owner in tables:
                 self.sizes.append((owner, len(owner)))
-            for owner in (module._parameters, module._buffers):
+            for owner in (parameters, buffers):
                 for name, tensor in owner.items():
-                    self.owners.append((owner, name, tensor))
+                    owners.append((owner, name, tensor))
                     if tensor is not None and id(tensor) not in seen:
                         seen.add(id(tensor))
                         self.bound.append(tensor)
-            for name, child in module._modules.items():
-                self.owners.append((module._modules, name, child))
-            if module is not model:
-                for hooks in (module._forward_hooks, module._forward_pre_hooks):
-                    self.hooks.append((hooks, frozenset(hooks.keys()) & session_hooks))
+            for name, child in children.items():
+                owners.append((children, name, child))
+            for hooks in (module._forward_hooks, module._forward_pre_hooks):
+                hear(hooks)
+                if module is not model:
+                    self.hooks.append((hooks, frozenset(hooks.keys() & session_hooks)))
         self.training = tuple(module.training for module in self.modules)
         globals_ = door.hear_namespace(torch.nn.modules.module)
         for hooks, _ in self.hooks:
@@ -4527,14 +4541,14 @@ class ReplayPins:
             for owner, size in self.sizes if size > 1 and _is_a(owner, collections.OrderedDict))
         # The steps of the walk in this call.
         self.steps = 0
-        tree_door = door.copy() if told.codes is None else door
+        of_tree = door.mark()
         try:
             self._walk = _PinWalk(self.modules, places, told, constants, door)
             self._take_steps(told, most)
         except LargeWalkError:
             # The first forward of such a model tells its code to the next walk.
             told = told._replace(codes=frozenset())
-            self._walk = _PinWalk(self.modules, places, told, constants, tree_door)
+            self._walk = _PinWalk(self.modules, places, told, constants, door.go_back(of_tree))
             self._take_steps(told, most)
 
     def _take_steps(self, told: Told, most: int | None) -> None:
@@ -4690,8 +4704,8 @@ class ReplayPins:
         # The annotations of each function that the walk looked at (_Door.annotations_of).
         self.annotations: dict[int, Any] = {key: held for (key, field), (_, _, held) in door.references.items()
                                             if field == _ANNOTATIONS_FIELD}
-        self._hold_attributes([(f"the tensor {name}", door.dict_of(tensor)) for name, tensor in tensors.values()
-                               if door.dict_of(tensor) is not None] + list(walk.loggers.values()),
+        self._hold_attributes([(f"the tensor {name}", namespace) for name, tensor in tensors.values()
+                               if (namespace := door.take(tensor, name)[2]) is not None] + list(walk.loggers.values()),
                               [namespace for _, _, namespace in attributed], walk.reads_namespaces)
 
     def _hold_attributes(self, holders: list[tuple[str, dict[str, Any]]], of_functions: list[dict[str, Any]],
@@ -4935,10 +4949,14 @@ class ReplayPins:
 
     def owner_name(self, owner: dict) -> str:
         """The name of a watched dict, such as "layers.2.__dict__", or "a pinned dict" for another dict.  Linear in the
-        functions."""
+        modules and in the functions."""
+        fields = ("_parameters", "_buffers", "_modules", "_forward_hooks", "_forward_pre_hooks")
+        of_tree = (f"{self.places[id(module)]}.{field}" for module in self.modules
+                   for field, held in (("__dict__", vars(module)), *((field, vars(module).get(field)) for field in fields))
+                   if held is owner)
         of_functions = (f"the function {function.__qualname__}.__dict__" for _, function, namespace in self.function_dicts
                         if namespace is owner)
-        return self.names.get(id(owner)) or next(of_functions, "a pinned dict")
+        return next(of_tree, None) or self.names.get(id(owner)) or next(of_functions, "a pinned dict")
 
     @staticmethod
     def has_foreign_hooks(model: nn.Module, session_hooks: frozenset[int]) -> bool:

@@ -36,6 +36,9 @@ _PAIRS = frozenset(dis.opmap[name] for name in ("LOAD_FAST_LOAD_FAST", "LOAD_FAS
                                                 "STORE_FAST_LOAD_FAST", "STORE_FAST_STORE_FAST"))
 _LOCALS = frozenset(opcode for opcode in (*dis.haslocal, *dis.hasfree) if opcode in _OPCODES) - _PAIRS
 _SYMBOLS = tuple(symbol for _, symbol in dis._nb_ops)
+# Makes one record of a class of NamedTuple from a tuple of its fields.  A call of the class runs a function of Python that
+# does the same.  A walk of the pins makes some thousand records, and that function costs more than their content.
+new_record = tuple.__new__
 
 
 class Instruction(NamedTuple):
@@ -111,6 +114,6 @@ def instructions_of(code: types.CodeType) -> list[Instruction]:
     opcodes, arguments = units_of(code)
     whole = code.co_code[::2]
     offsets = [2 * place for place, opcode in enumerate(whole) if opcode not in (0, _EXTENDED)]
-    return [Instruction(opcode, _NAMES[opcode], arg, value_of(code, opcode, arg), offset) if opcode in _HAS_ARGUMENT
-            else Instruction(opcode, _NAMES[opcode], None, None, offset)
+    return [new_record(Instruction, (opcode, _NAMES[opcode], arg, value_of(code, opcode, arg), offset)
+                       if opcode in _HAS_ARGUMENT else (opcode, _NAMES[opcode], None, None, offset))
             for opcode, arg, offset in zip(opcodes, arguments, offsets, strict=True)]

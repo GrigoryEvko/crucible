@@ -27,6 +27,9 @@ walk few steps for one call, so a small model has the tries of a large one.
                 input, so a long walk brings the plan in one try
     calls      no model gets its first plan later than with a walk that starts again in each try
     count      the early count of the functions of a large model finds no more than its walk
+    door       a second read of an object gives the answer of the first one, a walk that starts
+                again after a too large one finds what it finds alone, and the log hears each
+                dict that the plan watches
     owners     the pins name the dict that a forward wrote, also the one of a function
     layers     a write of the layers in the middle of a try, as of another thread, and a forward
                 that gives an object with slots another class are no defect of the session
@@ -565,6 +568,55 @@ def judge_calls() -> list[str]:
     return problems
 
 
+def make_reader_of_nothing() -> Callable[[Any], Any]:
+    """A function whose closure cell is empty, so nothing tells its first content."""
+
+    def read(value: Any) -> Any:
+        """Read the cell."""
+        return value * late
+
+    return read
+    late = 1.0
+
+
+class OwnNamespace:
+    """An object whose class gives another __dict__ than CPython."""
+
+    @property
+    def __dict__(self) -> dict[str, Any]:
+        """A new dict for each question."""
+        return {"scale": 3.0}
+
+
+def judge_door() -> list[str]:
+    """Take each kind of object two times, and let the walk of a large model start again.
+
+    Each answer of the door is the first one.  A walk of all code that gets too large leaves nothing of what it read, so the
+    walk after it finds what a walk of the code that ran finds alone.  The door hears each dict that the plan watches.
+    """
+    problems, door, config, weight = [], replay_pins._Door(None), Config(2.0), torch.ones(2)
+    rows = {"an object": (config, vars(config)), "an object with a __dict__ of its class": (OwnNamespace(), None),
+            "a class": (Config, None), "a number": (2.0, None), "a tensor": (weight, vars(weight)),
+            "a module of Python": (nn.functional, vars(nn.functional))}
+    for name, (value, namespace) in rows.items():
+        first, second = door.take(value, name), door.take(value, name)
+        if first[0] is not type(value) or first[2] is not namespace or any(one is not two for one, two in zip(first, second)):
+            problems.append(f"the door gives {first} for {name}, and then {second}")
+    model = make_program(replay_pins._MOST_FUNCTIONS + 100, frozenset())
+    # The walk meets one of the first and of the last helpers before it gets too large.
+    space = type(model).forward.__globals__
+    helpers = sorted(name for name in space if name.startswith("helper_"))
+    space[helpers[0]] = space[helpers[-1]] = make_reader_of_nothing()
+    again, alone = ReplayPins(model, frozenset()), ReplayPins(model, frozenset(), Told(codes=frozenset()))
+    found, wanted = ({**facts_of(pins._walk), "heard": set(pins._walk.door.dicts), "classes": set(pins._walk.door.classes)}
+                     for pins in (again, alone))
+    if again.ran != frozenset():
+        problems.append("the walk of all code of a large model comes to its end")
+    problems += [f"a walk that starts again differs in {name}" for name in wanted if found[name] != wanted[name]]
+    unheard = [again.owner_name(owner) for owner in again.dicts if id(owner) not in again._walk.door.dicts]
+    return problems + ([f"the plan watches {unheard}, and no log hears them"] if unheard else [])
+
+
 def judge_owner_names() -> list[str]:
     """Ask the pins for the name of the __dict__ of a layer, of a function of the program and of no pinned object."""
     model = make_program(1, frozenset())
@@ -830,6 +882,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "refused": judge_refused,
     "calls": judge_calls,
     "count": judge_count,
+    "door": judge_door,
     "owners": judge_owner_names,
     "layers": judge_layers,
     "steps": judge_steps,
