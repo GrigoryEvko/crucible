@@ -95,12 +95,40 @@ void test_refused_value() {
     ::fixy::check::pass(kTestRunner, "  a value that the rule refuses ends the walk\n");
 }
 
+// The address of a node takes no part, and each other field does.
+struct SameNode {
+    using left_out = core::LeftOut<^^Node::address, ^^Node::pad>;
+};
+struct SameNodeInOneProcess {
+    using left_out = core::LeftOut<^^Node::pad>;
+};
+
+// Two nodes are equal exactly when each field is that the list does not name.
+void test_equal_fields() {
+    for (std::uint32_t shift = 0; shift < 64; ++shift) {
+        Node const node{.address = 3, .key = 5, .kind = Kind::view, .device = 2};
+        Node moved = node;
+        moved.address ^= std::uint64_t{1} << shift;
+        moved.pad = 9;
+        CRUCIBLE_FATAL_INVARIANT(core::equal_fields<SameNode>(node, moved));
+        CRUCIBLE_FATAL_INVARIANT(!core::equal_fields<SameNodeInOneProcess>(node, moved));
+        Node other = node;
+        other.key ^= std::uint64_t{1} << shift;
+        CRUCIBLE_FATAL_INVARIANT(!core::equal_fields<SameNode>(node, other));
+    }
+    Node const node{};
+    CRUCIBLE_FATAL_INVARIANT(!core::equal_fields<SameNode>(node, Node{.kind = Kind::copy}));
+    CRUCIBLE_FATAL_INVARIANT(!core::equal_fields<SameNode>(node, Node{.device = 0}));
+    ::fixy::check::pass(kTestRunner, "  two objects are equal in each field that the rule takes\n");
+}
+
 }  // namespace
 
 int main() {
     ::fixy::check::pass(kTestRunner, "test_core_field_pairs:\n");
     test_round_trip();
     test_refused_value();
+    test_equal_fields();
     ::fixy::check::pass(kTestRunner, "test_core_field_pairs: ALL PASSED\n");
     return 0;
 }

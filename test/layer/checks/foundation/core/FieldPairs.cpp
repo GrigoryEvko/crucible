@@ -367,6 +367,29 @@ struct Difference {
 }
 static_assert(combines_each_field());
 
+// The fields of a base take part in the compare, and each field that the list does not name.  A
+// local part is in no list here, so it takes part too.  A rule with no list compares nothing,
+// because a mark would then leave a field out in silence.
+struct SameReading {
+    using left_out = LeftOut<^^Reading::pad>;
+};
+struct SameReadingOfOtherBytes {
+    using left_out = LeftOut<^^Reading::bytes, ^^Reading::pad>;
+};
+static_assert(ListedFieldRule<SameReading> && FieldRule<Difference> && !ListedFieldRule<Difference>);
+[[nodiscard]] consteval bool compares_each_field() {
+    Reading const reading{{.inputs = 9, .outputs = 7}, 100, Level::low, 8, 3};
+    Reading const padded{{.inputs = 9, .outputs = 7}, 100, Level::low, 8, 4};
+    Reading const other_base{{.inputs = 9, .outputs = 6}, 100, Level::low, 8, 3};
+    Reading const other_bytes{{.inputs = 9, .outputs = 7}, 101, Level::low, 8, 3};
+    Reading const other_address{{.inputs = 9, .outputs = 7}, 100, Level::low, 9, 3};
+    return equal_fields<SameReading>(reading, padded) && !equal_fields<SameReading>(reading, other_base)
+        && !equal_fields<SameReading>(reading, other_bytes) && !equal_fields<SameReading>(reading, other_address)
+        && equal_fields<SameReadingOfOtherBytes>(reading, other_bytes)
+        && !equal_fields<SameReadingOfOtherBytes>(reading, other_address);
+}
+static_assert(compares_each_field());
+
 // The rule takes the type of the field itself.  A conversion of the language could cut a
 // value, so a rule for another type does not combine the field.
 struct WideSum {

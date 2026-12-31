@@ -12,6 +12,10 @@
 //   combine_fields<Rule>(left, right)
 //                       a new object of the one class of both, whose each field is
 //                       the answer of the rule for the two fields of its name
+//   equal_fields<Rule>(left, right)
+//                       true when each field that the list of the rule does not name is
+//                       equal in the two objects of one class.  The list names each pad
+//                       part too
 //   pairs_each_field<Target, Rule, Sources...>()
 //                       the check of the pairs of gather_fields alone, for which
 //                       the rule names each pad part of a source too
@@ -20,6 +24,8 @@
 //   read_public_field<Field>(object), write_public_field<Field>(object, value)
 //                       the value of one public field of an object, and its write
 //   FieldRule<Rule>     a class with no state whose call converts a field
+//   ListedFieldRule<Rule>
+//                       a rule that states its list left_out
 //   LeftOut<Fields...>  the statement of a rule whose pairs take each field other
 //                       than Fields and the pads
 //
@@ -91,6 +97,11 @@ namespace foundation::core {
 template <class Rule>
 concept FieldRule =
     std::is_empty_v<Rule> && std::is_trivially_default_constructible_v<Rule> && std::is_trivially_copyable_v<Rule>;
+
+// A rule that states its list, which can be empty.  A door that keeps no field out in silence
+// takes only such a rule.
+template <class Rule>
+concept ListedFieldRule = FieldRule<Rule> && requires { typename Rule::left_out; };
 
 // The statement of a rule, as its member type left_out, that its pairs take each field
 // other than Fields and the pad parts.
@@ -494,6 +505,19 @@ template <class Rule, std::size_t... Indexes, class T>
     (combine_field_<Rule, Indexes>(target, left, right), ...);
 }
 
+// Each field is compared, also after one that differs, so the compare has no branch
+// between two fields.
+template <class Rule, std::size_t... Indexes, class T>
+[[nodiscard, gnu::always_inline]] constexpr bool equal_all_(std::index_sequence<Indexes...> /*fields*/, T const& left,
+                                                            T const& right) noexcept {
+    constexpr auto const& table = field_pairs_v_<left_out_of_t<Rule>, T, T>;
+    bool is_equal = true;
+    ((is_equal &= ::foundation::core::equal(public_field_<table.fields[Indexes]>(left),
+                                            public_field_<table.fields[Indexes]>(right))),
+     ...);
+    return is_equal;
+}
+
 }  // namespace detail
 
 // True when each field of Target and each field of each source is in one pair, or the rule
@@ -594,6 +618,24 @@ template <FieldRule Rule, class T>
     T target{};
     detail::combine_all_<Rule>(std::make_index_sequence<pair_count>{}, target, left, right);
     return target;
+}
+
+// True when each field of left equals the field of its name in right (equal of
+// foundation/core/Equatable.h), other than the fields that left_out of the rule names.  A
+// field that a person adds is in the compare with no edit, so two objects that differ there
+// are not equal.  Complexity: one equal for each field, with no stop at the first difference.
+//
+// The answer true tells that a code can use one object for the other.  So no field stays out
+// in silence.  The rule states its list, which can be empty, and the list names each pad part
+// too, as for pairs_each_field.  A mark alone keeps no field out here: with a list, a local
+// part is in the compare, and a pad part that the list does not name stops the build.
+template <ListedFieldRule Rule, class T>
+    requires std::is_class_v<T>
+[[nodiscard]] constexpr bool equal_fields(T const& left, T const& right) noexcept {
+    using Left = detail::left_out_of_t<Rule>;
+    static_assert(detail::pairs_each_field_<detail::PadAnswer::list, Left, T>(^^T));
+    constexpr std::size_t pair_count = detail::field_pairs_v_<Left, T, T>.count;
+    return detail::equal_all_<Rule>(std::make_index_sequence<pair_count>{}, left, right);
 }
 
 }  // namespace foundation::core

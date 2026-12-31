@@ -7436,6 +7436,17 @@ foundation_neg_compile_test(neg_core_field_pairs_combine_type_with_no_call
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression"
   "the field Reading::host has the type Host, and the rule has no call with no throw that takes two values of this type itself and gives one")
+foundation_neg_compile_test(neg_core_field_pairs_equal_private_field
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field Handle::owner is not public, so it needs the mark local_part or pad_part")
+foundation_neg_compile_test(neg_core_field_pairs_equal_type_with_no_equality
+  "error: no matching function for call to .equal\\(const Limits&, const Limits&\\)."
+  "requires +Equatable<T> constexpr bool foundation::core::equal\\(")
+foundation_neg_compile_test(neg_core_field_pairs_equal_value_with_a_pad_mark
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field Setting::rounding_mode has the mark pad_part, and left_out of the rule does not name it")
 foundation_neg_compile_test(neg_core_field_pairs_private_field
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression"
