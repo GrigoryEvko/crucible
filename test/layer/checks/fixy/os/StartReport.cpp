@@ -5,6 +5,8 @@
 #include <fixy/Ctx.h>
 #include <foundation/core/TypeParts.h>
 #include <foundation/core/Verbs.h>
+#include <foundation/effects/Ctx.h>
+#include <foundation/effects/Effect.h>
 
 #include <type_traits>
 
@@ -27,5 +29,11 @@ template <class Ctx>
 concept CanWait = requires(StartReport& report, Ctx const& ctx) { static_cast<void>(report.wait(ctx)); };
 static_assert(CanTell<BgLoadCtx> && CanWait<InitLoadCtx>);
 static_assert(!CanTell<HotFgCtx> && !CanWait<HotFgCtx> && !CanWait<ColdInitCtx>);
+
+// A context with Block and no Alloc can tell.  It cannot wait, because the wait posts the open envelopes of the heap.
+namespace eff = ::foundation::effects;
+using NoAllocCtx =
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+static_assert(CanTell<NoAllocCtx> && !CanWait<NoAllocCtx>);
 
 }  // namespace fixy::thread::start_report_checks

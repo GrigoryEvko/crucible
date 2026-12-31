@@ -144,7 +144,7 @@ fixy/os/OwnedMmap.cpp | 0.9 | ::fixy::detail::owner
 fixy/os/Path.cpp | 0.0 | ::fixy::tags::admitted_retags
 fixy/os/Sched.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/os/Socket.cpp | 0.6 | ::foundation::transfer::door_probe_contexts, unknown
-fixy/os/StartReport.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+fixy/os/StartReport.cpp | unmeasured | ::foundation::effects::cap, ::foundation::transfer::door_probe_contexts, unknown
 fixy/os/ThreadTasks.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/os/Time.cpp | 0.4 | ::fixy::session::combinators
 fixy/os/UnsharedHandle.cpp | unmeasured | ::fixy::session::combinators, ::foundation::transfer::door_probe_contexts, unknown

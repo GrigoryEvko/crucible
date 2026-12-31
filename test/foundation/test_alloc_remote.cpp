@@ -48,7 +48,8 @@
 //   - A wait of an event count in each of its three forms, a park of a park
 //     word and a park of a seat of a sleep roster post each open envelope
 //     before they can park.
-//   - The join of a thread posts each open envelope before it sleeps.
+//   - The join of a thread and the wait for the report of a started thread post
+//     each open envelope before they sleep.
 
 #include "../bounded_wait.h"
 #include "test_purger.h"
@@ -72,6 +73,7 @@
 #include <fixy/concurrent/SleepRoster.h>
 #include <fixy/os/Futex.h>
 #include <fixy/os/SpinLock.h>
+#include <fixy/os/StartReport.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
 #include <foundation/Platform.h>
@@ -91,6 +93,9 @@ using ::fixy::TestRunnerCtx;
 using ::fixy::check::expect_dies;
 using ::fixy::check::pass;
 using ::fixy::concurrent::operator""_us;
+
+// The context of a thread that waits.
+constexpr ::fixy::BgLoadCtx kBg{::foundation::effects::testing::bg()};
 
 // The allocation capability of the test, for each claim of a heap.
 [[nodiscard]] ::foundation::core::Alloc grant_alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
@@ -1319,50 +1324,84 @@ void parks_post_each_open_envelope(TestRunnerCtx const& test) {
     pass(test, "  parks_post_each_open_envelope: PASSED\n");
 }
 
+// True when a wait posts the open envelopes of its thread before it sleeps.  A
+// waiter frees the blocks of an owner, which opens envelopes, and calls
+// wait_until(is_home).  That call waits for a thread that acts only when the owner
+// holds each block again.  So the blocks come home while the waiter waits, and not
+// after the wait.  A wait with no post leaves the owner at the failure bound of its
+// own wait.
+template <class WaitUntil>
+[[nodiscard]] bool posts_before_it_sleeps(Blocks& blocks, WaitUntil const& wait_until) noexcept {
+    core::Atomic<bool> has_blocks{false};
+    core::Atomic<bool> is_home{false};
+    bool is_empty_after_wait = false;
+    auto owner = [&blocks, &has_blocks, &is_home]() noexcept {
+        alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
+        for (std::size_t position = 0; position < kOpenBlocks; ++position) {
+            blocks.words.set(block_at(position), allocate_raw(heap, class_at(position)));
+        }
+        heap.flush_bins();
+        has_blocks.store_release(true);
+        bounded_wait::wait_for("the blocks that a waiter freed", [&heap]() noexcept { return holds_each_block(heap); });
+        is_home.store_release(true);
+    };
+    auto waiter = [&blocks, &has_blocks, &is_home, &is_empty_after_wait, &wait_until]() noexcept {
+        while (!has_blocks.load_acquire())
+            CRUCIBLE_SPIN_PAUSE;
+        free_open(blocks);
+        wait_until(is_home);
+        is_empty_after_wait = open_envelopes_of_thread() == 0;
+    };
+    ::fixy::thread::run_joined_raw_probe(kBg, ::fixy::TestRunnerCtx{::foundation::effects::testing::test()},
+                                         "the waiter frees blocks of the owner on purpose",
+                                         ::fixy::thread::ThreadOptions{}, std::move(owner), std::move(waiter))
+        .expect("the host starts the owner and the waiter");
+    return is_empty_after_wait;
+}
+
+// Waits for the owner of the blocks (the posts of a wait).
+void spin_until(core::Atomic<bool> const& is_home) noexcept {
+    while (!is_home.load_acquire())
+        CRUCIBLE_SPIN_PAUSE;
+}
+
 // A thread that joins a longer thread posts its open envelopes before it sleeps.
-// The joiner frees the blocks of an owner, which opens envelopes, and joins a
-// thread that ends only when the owner holds each block again.  So the blocks
-// come home while the joiner waits, and not after the join.  A join with no post
-// leaves the owner at the failure bound of its wait.
 void join_posts_each_open_envelope(TestRunnerCtx const& test) {
+    auto const join = [](core::Atomic<bool> const& is_home) noexcept {
+        ::fixy::thread::run_joined(kBg, ::fixy::thread::ThreadOptions{}, [&is_home]() noexcept {
+            spin_until(is_home);
+        }).expect("the host starts the thread that the joiner waits for");
+    };
     core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
-    [[maybe_unused]] auto [is_flushed, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
-        core::Atomic<bool> has_blocks{false};
-        core::Atomic<bool> is_home{false};
-        bool is_empty_after_join = false;
-        auto owner = [&blocks, &has_blocks, &is_home]() noexcept {
-            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
-            for (std::size_t position = 0; position < kOpenBlocks; ++position) {
-                blocks.words.set(block_at(position), allocate_raw(heap, class_at(position)));
-            }
-            heap.flush_bins();
-            has_blocks.store_release(true);
-            bounded_wait::wait_for("the blocks that a joiner freed",
-                                   [&heap]() noexcept { return holds_each_block(heap); });
-            is_home.store_release(true);
-        };
-        auto joiner = [&blocks, &has_blocks, &is_home, &is_empty_after_join]() noexcept {
-            while (!has_blocks.load_acquire())
-                CRUCIBLE_SPIN_PAUSE;
-            free_open(blocks);
-            ::fixy::thread::run_joined(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
-                                       ::fixy::thread::ThreadOptions{},
-                                       [&is_home]() noexcept {
-                                           while (!is_home.load_acquire())
-                                               CRUCIBLE_SPIN_PAUSE;
-                                       })
-                .expect("the host starts the thread that the joiner waits for");
-            is_empty_after_join = open_envelopes_of_thread() == 0;
-        };
-        ::fixy::thread::run_joined_raw_probe(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
-                                             ::fixy::TestRunnerCtx{::foundation::effects::testing::test()},
-                                             "the joiner frees blocks of the owner on purpose",
-                                             ::fixy::thread::ThreadOptions{}, std::move(owner), std::move(joiner))
-            .expect("the host starts the owner and the joiner");
-        return is_empty_after_join;
-    });
+    [[maybe_unused]] auto [is_flushed, scratch] = core::with_mut(
+        std::move(held), [&join](Blocks& blocks) noexcept { return posts_before_it_sleeps(blocks, join); });
     CRUCIBLE_TEST_ASSERT(test, is_flushed);
     pass(test, "  join_posts_each_open_envelope: PASSED\n");
+}
+
+// A starter that waits for the report of its thread posts its open envelopes before
+// it sleeps.  The thread tells its start only when the owner holds each block again.
+void start_report_wait_posts_each_open_envelope(TestRunnerCtx const& test) {
+    auto const wait_for_the_start = [](core::Atomic<bool> const& is_home) noexcept {
+        ::fixy::thread::StartReport const report{};
+        auto tell = [&is_home, &report]() noexcept {
+            CRUCIBLE_FATAL_INVARIANT(report.keep_to_the_end(kBg));
+            spin_until(is_home);
+            report.tell_started(kBg);
+        };
+        [[maybe_unused]] auto [ended, is_started] =
+            ::fixy::thread::run_beside(kBg, ::fixy::thread::ThreadOptions{}, std::move(tell), [&report]() noexcept {
+                return report.wait(kBg).is_ok();
+            }).expect("the host starts the thread that tells its start");
+        CRUCIBLE_FATAL_INVARIANT(is_started);
+    };
+    core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+    [[maybe_unused]] auto [is_flushed, scratch] =
+        core::with_mut(std::move(held), [&wait_for_the_start](Blocks& blocks) noexcept {
+            return posts_before_it_sleeps(blocks, wait_for_the_start);
+        });
+    CRUCIBLE_TEST_ASSERT(test, is_flushed);
+    pass(test, "  start_report_wait_posts_each_open_envelope: PASSED\n");
 }
 
 // An address outside the window of the heap, such as an address of the C
@@ -1416,6 +1455,7 @@ int main() {
     adopted_heap_forgets_the_used_classes(test);
     parks_post_each_open_envelope(test);
     join_posts_each_open_envelope(test);
+    start_report_wait_posts_each_open_envelope(test);
     pass(test, "test_alloc_remote: PASSED\n");
     return 0;
 }

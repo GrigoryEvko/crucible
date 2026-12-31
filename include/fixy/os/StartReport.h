@@ -29,7 +29,10 @@
 // Wait
 //   The starter spins by the wait budget of the process, and then it sleeps on the
 //   word of the report with a futex wait (fixy/os/Futex.h).  The thread wakes it only
-//   when it sleeps.
+//   when it sleeps.  The start of the thread can take any time.  So the starter first
+//   posts the open envelopes of its heap, and no block of another heap waits in its
+//   outbox while it sleeps (foundation/alloc/Outbox.h).  The context owns Alloc for
+//   that (CtxMayAwaitStart).
 //
 // Life
 //   The owner of the report joins the thread before the report ends, because the end
@@ -52,15 +55,24 @@
 #include <fixy/os/GrantKey.h>
 #include <foundation/Pinned.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/TypeParts.h>
+#include <foundation/effects/Ctx.h>
+#include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
 
 #include <cstdint>
 
 namespace fixy::thread {
+
+// A context that can wait for the report of a thread: it may use the futex, and it owns
+// Alloc for the post of the outbox (the wait).
+template <class Ctx>
+concept CtxMayAwaitStart = ::fixy::futex::CtxMayUseFutex<Ctx>
+                        && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>;
 
 class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::core::keeps_own_borrows{}]] StartReport final
     : ::foundation::Pinned<StartReport> {
@@ -91,9 +103,12 @@ public:
     }
 
     // Waits for the outcome (the wait).
-    template <::fixy::futex::CtxMayUseFutex Ctx>
+    template <CtxMayAwaitStart Ctx>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     wait(Ctx const& ctx) const noexcept {
+        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
+        static_cast<void>(flushed);
         wait_(key_of_(ctx));
         return outcome();
     }
