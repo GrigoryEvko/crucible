@@ -123,6 +123,7 @@ import torch
 
 from calls_of_c import (CALLED_PARAMETERS, FRAME_NAMES, MAKERS_OF_TENSORS, METHODS_FOR_PLAIN, NUMBERS_OF_NUMPY,
                         REFUSED_FORMS, WHOLE_NAMES, CallKind, is_array, is_class_of_numbers, kind_in_torch, kind_of, names_asked)
+from code_reader import Instruction, instructions_of, operators_of, units_of, value_of
 from tensor_names import (AUTOGRAD_CALLS, FACT_CALLS, FACT_FUNCTIONS, HOST_READS, TENSOR_FACTS, compared_names,
                           known_functions, known_tensor_names, refused_names, silent_names)
 
@@ -285,9 +286,9 @@ _HEAP_CLASS = 1 << 9
 # can have a __dict__.  A set of the classes would ask a metaclass of the program for a hash and for ==.
 _PLAIN_CONSTANTS = frozenset(map(id, (type(None), bool, int, float, complex, str, bytes, *NUMBERS_OF_NUMPY)))
 
-# The opcodes that read or bind a name in the globals of a function.
-_GLOBAL_OPCODES = frozenset({"LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS", "STORE_GLOBAL", "DELETE_GLOBAL",
-                             "STORE_NAME", "DELETE_NAME"})
+# The operations that read or bind a name in the globals of a function.
+_GLOBAL_OPERATIONS = frozenset({"LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS", "STORE_GLOBAL", "DELETE_GLOBAL",
+                                "STORE_NAME", "DELETE_NAME"})
 # The names of the functions and the fields that read a name from a text.
 _NAME_READERS = frozenset({"getattr", "hasattr", "vars", "globals", "attrgetter", "methodcaller", "__dict__"})
 # Those whose object calls or reads a name from C code.
@@ -409,8 +410,19 @@ _WHOLE_READ = Read(ReadKind.WHOLE, "")
 _ANNOTATIONS_READ = Read(ReadKind.ATTRIBUTE, "__annotations__")
 # The read that reaches the class of each layer, which a forward always makes.
 _LAYER_READ = Read(ReadKind.WHOLE, "a layer")
-# The instructions that make a text of an object.
-_TEXT_OPCODES = frozenset({"FORMAT_SIMPLE", "FORMAT_WITH_SPEC", "CONVERT_VALUE"})
+# Where each opcode with a name looks for it.
+_NAME_KINDS = {opcode: ReadKind.GLOBAL if dis.opname[opcode] in _GLOBAL_OPERATIONS
+               else ReadKind.IMPORT if dis.opname[opcode] == "IMPORT_NAME" else ReadKind.ATTRIBUTE for opcode in dis.hasname}
+# The opcodes that can compare two objects or make a text of one: in, and an f-string.  The operators ==, != and the % of
+# a text do it too.
+_TEXT_OPCODES = frozenset(dis.opmap[name] for name in ("FORMAT_SIMPLE", "FORMAT_WITH_SPEC", "CONVERT_VALUE", "CONTAINS_OP"))
+_OPERATORS_OF_OBJECTS = frozenset({"==", "!=", "%"})
+# The opcodes that put a mapping into another one.
+_MERGE_OPCODES = frozenset(dis.opmap[name] for name in ("DICT_MERGE", "DICT_UPDATE"))
+_MATCH_CLASS, _PUSH_NULL = dis.opmap["MATCH_CLASS"], dis.opmap["PUSH_NULL"]
+# The names that _computed_reads and _hidden_reads look for.  Most functions hold none of them.
+_COMPUTING_NAMES = frozenset({*_ATTRIBUTE_READERS, *_MODULE_LOOKUPS, *_NAMESPACE_FUNCTIONS, "attrgetter", "__dict__"})
+_TOLD_NAMES = frozenset({*TENSOR_FACTS, *FACT_CALLS, *_READER_NAMES, *itertools.chain(*_HIDDEN_FUNCTIONS.values())})
 
 
 # The names that a function of C can read from a tensor with no event.
@@ -639,7 +651,7 @@ def is_constant(value: Any) -> bool:
                                   or (_is_a(value, numpy.dtype) and value.names is None and value.subdtype is None))
 
 
-def _call_of(instructions: list[dis.Instruction], index: int) -> tuple[int, dict[int, dis.Instruction]] | None:
+def _call_of(instructions: list[Instruction], index: int) -> tuple[int, dict[int, Instruction]] | None:
     """The call of the global function that the instruction at index loads, or None when the code does another thing
     with the function or a jump runs inside the arguments.
 
@@ -655,7 +667,7 @@ def _call_of(instructions: list[dis.Instruction], index: int) -> tuple[int, dict
             return None
         index += 1
     depth = 0
-    makers: dict[int, dis.Instruction] = {}
+    makers: dict[int, Instruction] = {}
     for position in range(index, len(instructions)):
         instruction = instructions[position]
         if instruction.opcode in dis.hasjump:
@@ -669,12 +681,12 @@ def _call_of(instructions: list[dis.Instruction], index: int) -> tuple[int, dict
     return None
 
 
-def _is_text(instruction: dis.Instruction | None) -> bool:
+def _is_text(instruction: Instruction | None) -> bool:
     """True when an instruction loads a text constant."""
     return instruction is not None and instruction.opname == "LOAD_CONST" and isinstance(instruction.argval, str)
 
 
-def _has_constant_key(instructions: list[dis.Instruction], index: int) -> bool:
+def _has_constant_key(instructions: list[Instruction], index: int) -> bool:
     """True when the code reads the namespace that the instruction at index makes by one text constant: with a
     subscript, or with get().
 
@@ -697,7 +709,7 @@ def _has_constant_key(instructions: list[dis.Instruction], index: int) -> bool:
     return bool(rest) and rest[0].opname == "CALL" and rest[0].arg == 1
 
 
-def _computed_reads(instructions: list[dis.Instruction]) -> set[Read]:
+def _computed_reads(instructions: list[Instruction]) -> set[Read]:
     """The reads of a code object whose name or whose key the code computes.  Linear in the instructions."""
     found: set[Read] = set()
     for index, instruction in enumerate(instructions):
@@ -728,23 +740,16 @@ def _read_of(name: str) -> Read:
     return _NAMESPACE_READ if name in WHOLE_NAMES else Read(ReadKind.ATTRIBUTE, name)
 
 
-def _shows_an_object(instruction: dis.Instruction) -> bool:
-    """True for an instruction that can compare two objects or make a text of one: ==, !=, in, an f-string, and the %
-    of a text."""
-    return (instruction.opname in _TEXT_OPCODES or instruction.opname == "CONTAINS_OP"
-            or (instruction.opname == "COMPARE_OP" and instruction.argval in ("==", "!="))
-            or (instruction.opname == "BINARY_OP" and instruction.argrepr == "%"))
-
-
-def _is_own_attribute(code: types.CodeType, before: dis.Instruction | None) -> bool:
-    """True when the instruction before a load of an attribute loads self in a method of a class of the program, so
-    the attribute is one of its object and not one of a tensor."""
+def _loads_self(code: types.CodeType, opcode: int, arg: int) -> bool:
+    """True for an instruction that loads the local self in a method of a class of the program, so an attribute that the
+    next instruction loads is one of its object and not one of a tensor."""
     owner = code.co_qualname.rpartition(".")[0]
-    return (before is not None and before.opname.startswith("LOAD_FAST") and before.argval == "self"
+    return (dis.opname[opcode].startswith("LOAD_FAST") and value_of(code, opcode, arg) == "self"
             and owner != "" and not owner.endswith("<locals>"))
 
 
-def _hidden_reads(code: types.CodeType, instructions: list[dis.Instruction]) -> set[Read]:
+def _hidden_reads(code: types.CodeType, opcodes: bytes, arguments: list[int] | bytes,
+                  named: list[tuple[int, str]]) -> set[Read]:
     """The reads of a code object that give no event: a function of _HIDDEN_FUNCTIONS or of FACT_CALLS that the code
     loads and does not call at once, and a field of a tensor (TENSOR_FACTS).
 
@@ -752,29 +757,36 @@ def _hidden_reads(code: types.CodeType, instructions: list[dis.Instruction]) -> 
     calls of map(torch.Tensor.tolist, rows), of sorted(rows, key=id) and of
     operator.methodcaller("tolist")(row).  A function that the code itself
     calls gives an event.  An attribute of another object with such a name
-    counts too, but not one of self.  Linear in the instructions and in the
-    constants.
+    counts too, but not one of self.  Linear in the names and in the constants.
+
+    Args:
+        code: The code object
+        opcodes: The opcode of each instruction (units_of)
+        arguments: The argument of each instruction
+        named: The place and the name of each instruction with a name
     """
     functions: set[str] = set()
     facts: set[str] = set()
     readers: set[str] = set()
-    # The prefix of an instruction with a large argument is no load.
-    instructions = [instruction for instruction in instructions if instruction.opname != "EXTENDED_ARG"]
-    for before, instruction, following in zip([None, *instructions], instructions, instructions[1:]):
-        name = instruction.argval
-        if instruction.opcode not in dis.hasname or _is_own_attribute(code, before):
+    for place, name in named:
+        # The code goes on after each load, so an instruction with none after it loads nothing.
+        if name not in _TOLD_NAMES or place + 1 == len(opcodes):
             continue
-        if name in TENSOR_FACTS and instruction.opname.endswith("_ATTR"):
+        before = None if place == 0 else (opcodes[place - 1], arguments[place - 1])
+        if before is not None and _loads_self(code, *before):
+            continue
+        opname = dis.opname[opcodes[place]]
+        if name in TENSOR_FACTS and opname.endswith("_ATTR"):
             facts.add(name)
-        is_function = name in _HIDDEN_FUNCTIONS.get(instruction.opname, ()) or (
-            name in FACT_CALLS and before is not None and before.argval in _FACT_OWNERS)
+        is_function = name in _HIDDEN_FUNCTIONS.get(opname, ()) or (
+            name in FACT_CALLS and before is not None and value_of(code, *before) in _FACT_OWNERS)
         # Bit 0 of the argument, or the next instruction, pushes the empty slot of a call.
-        is_value = not instruction.arg & 1 and following.opname != "PUSH_NULL"
+        is_value = not arguments[place] & 1 and opcodes[place + 1] != _PUSH_NULL
         if is_function and is_value:
             functions.add(name)
-        if name in _READER_NAMES and is_value and instruction.opname == "LOAD_ATTR":
+        if name in _READER_NAMES and is_value and opname == "LOAD_ATTR":
             readers.add(name)
-    names = {instruction.argval for instruction in instructions if instruction.opcode in dis.hasname}
+    names = {name for _, name in named}
     texts = {text for text in code.co_consts if isinstance(text, str)}
     if names & _C_READERS:
         functions |= texts & (HOST_READS | FACT_CALLS)
@@ -797,30 +809,26 @@ def reads_of(code: types.CodeType) -> frozenset[Read]:
     name (_computed_reads).  A function that C code can call and a field of a
     tensor give a read of the kinds VALUE and FACT too (_hidden_reads).
     """
+    opcodes, arguments = units_of(code)
+    named = [(place, value_of(code, opcode, arguments[place])) for place, opcode in enumerate(opcodes) if opcode in _NAME_KINDS]
     found = {Read(ReadKind.CELL, name) for name in code.co_freevars}
-    instructions = list(dis.get_instructions(code))
-    found |= _computed_reads(instructions) | _hidden_reads(code, instructions)
-    for instruction in instructions:
-        if instruction.opname in _GLOBAL_OPCODES:
-            found.add(Read(ReadKind.GLOBAL, instruction.argval))
-        elif instruction.opname == "IMPORT_NAME":
-            found.add(Read(ReadKind.IMPORT, instruction.argval))
-        elif instruction.opcode in dis.hasname:
-            found.add(Read(ReadKind.ATTRIBUTE, instruction.argval))
-    if any(map(_shows_an_object, instructions)):
+    found.update(Read(kind, name) for kind, name in {(_NAME_KINDS[opcodes[place]], name) for place, name in named})
+    found |= _hidden_reads(code, opcodes, arguments, named)
+    if not _COMPUTING_NAMES.isdisjoint(code.co_names):
+        found |= _computed_reads(instructions_of(code))
+    operators = operators_of(opcodes, arguments)
+    if not _TEXT_OPCODES.isdisjoint(opcodes) or not _OPERATORS_OF_OBJECTS.isdisjoint(operators):
         found.add(_WHOLE_READ)
-    if any(instruction.opname in ("DICT_MERGE", "DICT_UPDATE") or (
-            instruction.opname == "BINARY_OP" and instruction.argrepr in ("|", "|=")) for instruction in instructions):
+    if not _MERGE_OPCODES.isdisjoint(opcodes) or "|" in operators or "|=" in operators:
         # Code of C asks a mapping for its keys.
         found.add(Read(ReadKind.ATTRIBUTE, "keys"))
     names = {read.name for read in found}
     texts = [text for text in code.co_consts if isinstance(text, str)]
     has_place = False
-    for before, instruction in itertools.pairwise(instructions):
-        if instruction.opname == "MATCH_CLASS":
-            # A class pattern reads the names of a tuple.  A pattern by place reads the ones of __match_args__ too.
-            found.update(Read(ReadKind.ATTRIBUTE, name) for name in before.argval)
-            has_place = has_place or instruction.arg != 0
+    for place in (place for place, opcode in enumerate(opcodes) if opcode == _MATCH_CLASS):
+        # A class pattern reads the names of a tuple.  A pattern by place reads the ones of __match_args__ too.
+        found.update(Read(ReadKind.ATTRIBUTE, name) for name in value_of(code, opcodes[place - 1], arguments[place - 1]))
+        has_place = has_place or arguments[place] != 0
     if has_place or not _NAMESPACE_METHODS.isdisjoint((*names, *texts)):
         found.add(_NAMESPACE_READ)
     if names & _NAME_READERS:
@@ -1219,7 +1227,7 @@ class _Load(NamedTuple):
     opname: str
     arg: int | None
     argval: Any
-    argrepr: str
+    symbol: str
     offset: int
     effect: int | None
 
@@ -1228,13 +1236,13 @@ class _Load(NamedTuple):
 def _loads_in(code: types.CodeType) -> tuple[_Load, ...]:
     """The instructions of a code object.  One that loads two locals counts as two.  Linear in them."""
     found = []
-    for instruction in dis.get_instructions(code):
+    for instruction in instructions_of(code):
         opname, arg, argval = instruction.opname, instruction.arg, instruction.argval
         if opname.startswith("LOAD_FAST") and type(argval) is tuple:
             found += [_Load("LOAD_FAST", None, name, "", instruction.offset, 1) for name in argval]
-        elif opname != "EXTENDED_ARG":
+        else:
             effect = None if instruction.opcode in dis.hasjump else dis.stack_effect(instruction.opcode, arg)
-            found.append(_Load(opname, arg, argval, instruction.argrepr, instruction.offset, effect))
+            found.append(_Load(opname, arg, argval, instruction.symbol, instruction.offset, effect))
     return tuple(found)
 
 
@@ -1306,7 +1314,7 @@ def _loaded_value(loads: tuple[_Load, ...], frame: types.FrameType) -> Any:
         if maker is operator.itemgetter or (maker is operator.attrgetter and all(type(name) is str for name in given)):
             return maker(*given)
         return _ABSENT
-    if last.opname == "BINARY_OP" and last.argrepr == "[]" and len(parts := _parts_before(loads[:-1], 2)) == 2:
+    if last.opname == "BINARY_OP" and last.symbol == "[]" and len(parts := _parts_before(loads[:-1], 2)) == 2:
         owner, key = (_loaded_value(part, frame) for part in parts)
         if _is_exactly(owner, (list, tuple, dict)) and _is_exactly(key, (int, str)):
             with contextlib.suppress(LookupError, TypeError):
@@ -1370,7 +1378,7 @@ def _told_values(loads: tuple[_Load, ...], frame: types.FrameType) -> list[Any] 
     if len(parts) != count or None in told:
         return None
     values = list(itertools.chain.from_iterable(told))
-    is_item = last.argrepr == "[]" and len(values) > 0 and (
+    is_item = last.symbol == "[]" and len(values) > 0 and (
         _is_exactly(values[0], (list, tuple, dict)) or is_array(values[0]))
     is_known = last.opname not in ("BINARY_OP", "COMPARE_OP", "UNARY_NEGATIVE") or is_item or all(
         id(type(value)) in _PLAIN_CONSTANTS or is_array(value) for value in values)
@@ -1529,7 +1537,7 @@ def _is_reader(function: Any) -> bool:
 def _names_only_classes(code: types.CodeType) -> bool:
     """True when each read of a name of _OWN_NAMES in a code object is one of a class: type(x).__name__ or
     x.__class__.__name__.  Linear in the instructions."""
-    instructions = list(dis.get_instructions(code))
+    instructions = instructions_of(code)
     of_class = {index + 1 for index, instruction in enumerate(instructions) if instruction.argval == "__class__"}
     for index, instruction in enumerate(instructions):
         if instruction.opname == "LOAD_GLOBAL" and instruction.argval == "type":
@@ -1555,7 +1563,7 @@ def _can_take_a_tensor(name: str, text: str) -> bool:
 def _names_of_super(code: types.CodeType) -> dict[int, str]:
     """The name of each attribute of super() that a code object reads, by the offset of the instruction.  Linear in the
     instructions."""
-    return {instruction.offset: instruction.argval for instruction in dis.get_instructions(code)
+    return {instruction.offset: instruction.argval for instruction in instructions_of(code)
             if instruction.opname == "LOAD_SUPER_ATTR"}
 
 
@@ -1694,8 +1702,8 @@ _VESSEL_DIRECTORY = os.path.join(os.path.dirname(os.path.realpath(__file__)), ""
 # The files of the session that run beside a forward: its scope hooks and the
 # wrap of the forward.
 _VESSEL_FILES = frozenset(_VESSEL_DIRECTORY + name
-                          for name in ("call_form.py", "calls_of_c.py", "crucible_native.py", "replay_pins.py",
-                                       "tensor_names.py"))
+                          for name in ("call_form.py", "calls_of_c.py", "code_reader.py", "crucible_native.py",
+                                       "replay_pins.py", "tensor_names.py"))
 
 
 @functools.cache
