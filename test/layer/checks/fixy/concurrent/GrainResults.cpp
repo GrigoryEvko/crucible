@@ -49,6 +49,13 @@ static_assert(sizeof(GrainFailure<Wide>) == 8 && std::is_trivially_copyable_v<Gr
 static_assert(std::is_same_v<loop_result_t<core::Unit, void>, core::Result<core::Unit, Cancelled>>);
 static_assert(std::is_same_v<loop_result_t<int, int>, core::Result<int, Cancelled>>);
 static_assert(std::is_same_v<loop_result_t<int, core::Result<int, Small>>, core::Result<int, GrainStop<Small>>>);
+
+// The word of the lowest failure names the type of its error.  A body that cannot fail has
+// no such type, so its loop cannot hold the word.
+template <class Given>
+concept NamesAnError = requires { typename LowestFailure<grain_error_t<Given>>; };
+static_assert(NamesAnError<core::Result<core::Unit, Small>>);
+static_assert(!NamesAnError<void> && !NamesAnError<int> && !NamesAnError<core::Unit>);
 static_assert(GrainGiven<void> && GrainGiven<int> && GrainGiven<core::Result<int, Small>>);
 static_assert(!GrainGiven<core::Result<int, EightBytes>>);
 
