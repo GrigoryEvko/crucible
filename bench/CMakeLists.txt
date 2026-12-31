@@ -534,6 +534,8 @@ crucible_bench(bench_file_doors)
 # Reads of a ring of io_uring beside the plain reads of one thread and of eight threads, from the memory
 # of the kernel and from the disk.
 crucible_bench(bench_ring_requests CORES 8)
+# The commit of 1, 8 and 64 regions to a store on the disk, in one call and one by one.
+crucible_bench(bench_cipher_commit_regions)
 # One getsockopt through the borrow of a socket Handle and through its shared
 # ref, which a table of cntp stores.
 crucible_bench(bench_socket_doors)

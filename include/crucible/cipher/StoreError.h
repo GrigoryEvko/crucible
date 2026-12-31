@@ -7,6 +7,7 @@
 
 #include <fixy/Core.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace crucible {
@@ -114,5 +115,22 @@ enum class StoreCommitError : std::uint8_t {
             ::fixy::unreachable();
     }
 }
+
+// The place where a commit of many regions stopped (Cipher::commit_regions), and its reason.
+struct [[nodiscard]] StoreRegionsStop {
+    // The count of the regions of the call that have their commit: the first ones, in the
+    // order of the call.  So it is the place of the region that failed.  For head_write, each
+    // region has its commit, and the count is the count of the call.
+    std::size_t committed = 0;
+    // A StoreError tells that the object of the region has no place on the disk.  A
+    // StoreCommitError tells that the log or HEAD did not take the commit.
+    ::fixy::OneOf<StoreError, StoreCommitError> reason;
+    ::fixy::FixedArray<std::uint8_t, 6> pad{};
+
+    [[nodiscard]] constexpr ::fixy::TextView text() const noexcept {
+        return reason.match([](StoreError error) noexcept { return store_error_text(error); },
+                            [](StoreCommitError error) noexcept { return store_commit_error_text(error); });
+    }
+};
 
 }  // namespace crucible

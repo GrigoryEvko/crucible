@@ -706,6 +706,43 @@ public:
         return advance_head(file_ctx_(ctx), view, object, step_id);
     }
 
+    // A region and the step of its commit.
+    struct RegionCommit {
+        ContentAddressedRegionPayload payload;
+        ::fixy::session::StepId step_id{std::uint64_t{0}};
+    };
+
+    using CommitRegionsResult = ::fixy::Result<::fixy::Unit, StoreRegionsStop>;
+
+    // Stores each region and commits it at its step, in the order of commits.
+    // The store then holds what a store() and a record_event() of each region,
+    // one after the other, give it: the same objects, commits and places.
+    //
+    // The writer sleeps for the disk less often.  The regions go in groups of at
+    // most 64, and a group has these steps:
+    //   1. The images of all objects, each with its sync, in one wait
+    //      (fixy/os/DurableBatch.h).
+    //   2. The names of the objects.
+    //   3. The syncs of all shard directories, in one wait.
+    //   4. The records of the log.
+    // HEAD gets its new value one time, after the last group.  One region, and a
+    // host that gives no io_uring, take the calls of store() for each object.
+    //
+    // A failure ends the call at the region that failed.  The regions before it
+    // have their commits, and no later region has one.  An object of a later
+    // region can be in the store with no commit, as after a store() alone.  A stop
+    // of the host leaves the commits of the first regions of the call, and each
+    // commit in the log has its whole object.
+    //
+    // The images of a group hold at most 64 MiB, or one image.  Complexity:
+    // linear in the bytes of the images.
+    template <typename CtxT>
+        requires ::crucible::CtxFitsCipherPersistence<CtxT>
+    [[nodiscard]] CommitRegionsResult commit_regions(CtxT const& ctx, OpenView const& view,
+                                                     ::fixy::View<RegionCommit const> commits) {
+        return commit_regions_(file_ctx_(ctx), view, commits);
+    }
+
     // The steps of a log that one batch stores, from first to last, both
     // included.  The preset window holds each step of the log.
     struct SessionEventWindow {
@@ -965,11 +1002,69 @@ private:
     [[nodiscard]] ::fixy::Result<::fixy::fs::DurableCommitted<Commit>, ::fixy::fs::DurableFault>
     put_file_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText name, Content content) noexcept;
 
-    // The commit that record_event starts.  The commit takes the next place
-    // of commits_, and the in-memory event and the log line each hold that
-    // place.
+    // Removes the files that earlier owners left (put_file_), one time for this
+    // store, when a write used an exclusive name.  No file of this store may be
+    // open under such a name.
+    template <class Ctx>
+    void remove_left_names_once_(Ctx const& ctx, bool has_exclusive_name) noexcept;
+
+    // The commit that record_event starts: one record of the log, and HEAD.
     [[nodiscard]] CommitResult advance_head(FileCtx const& file_ctx, OpenView const&, StoredObject object,
                                             ::fixy::session::StepId step_id);
+
+    // The regions of a group that have their object on the disk: the first
+    // count ones.  stop is the reason that the next one has none.
+    struct StoredGroup {
+        std::size_t count = 0;
+        ::fixy::Option<StoreError> stop{};
+    };
+
+    // The body of commit_regions.
+    [[nodiscard]] CommitRegionsResult commit_regions_(FileCtx const& file_ctx, OpenView const& view,
+                                                      ::fixy::View<RegionCommit const> commits);
+
+    // Stores the objects of the first regions of commits, at least one of them
+    // when nothing fails.
+    template <class Ctx>
+    [[nodiscard]] StoredGroup store_group_(Ctx const& ctx, FileCtx const& file_ctx, OpenView const& view,
+                                           ::fixy::View<RegionCommit const> commits);
+
+    // Stores the objects of the first regions of commits with one wait for each
+    // slow step (commit_regions).  commits has at most one region for each entry
+    // of ring.
+    template <class Ring, class Ctx>
+    [[nodiscard]] StoredGroup store_together_(Ctx const& ctx, FileCtx const& file_ctx, OpenView const& view,
+                                              ::fixy::View<RegionCommit const> commits, ::fixy::Linear<Ring> ring);
+
+    // Stores the objects of commits one after the other.
+    [[nodiscard]] StoredGroup store_in_turn_(FileCtx const& file_ctx, OpenView const& view,
+                                             ::fixy::View<RegionCommit const> commits);
+
+    // The records that a call of append_commits_ put on the disk: the first count
+    // ones.  stop is the reason that the next one is not there.
+    struct AppendedCommits {
+        std::size_t count = 0;
+        ::fixy::Option<CommitError> stop{};
+    };
+
+    // A commit whose object is on the disk.
+    struct StoredCommit {
+        ContentHash hash{};
+        ::fixy::session::StepId step_id{std::uint64_t{0}};
+    };
+
+    // Appends one record to the log for each commit, in order, and moves the head
+    // in memory to the last one that is on the disk.  Each append to the log of
+    // the commits goes through it.  A record takes the next place of commits_, and
+    // the event in memory and the line of the log each hold that place.  A commit
+    // whose append fails keeps its place, and no later one takes one.
+    [[nodiscard]] AppendedCommits append_commits_(FileCtx const& file_ctx, ::fixy::View<StoredCommit const> commits);
+
+    // Appends the record of one commit (append_commits_).
+    [[nodiscard]] CommitResult append_commit_(FileCtx const& file_ctx, StoredCommit commit);
+
+    // Puts the head of the memory into HEAD.  False for a write that fails.
+    [[nodiscard]] bool write_head_(FileCtx const& file_ctx);
 
     [[nodiscard]] PersistResult persist_session_events_(FileCtx const& file_ctx, OpenView const&,
                                                         ::foundation::effects::Alloc allocation,

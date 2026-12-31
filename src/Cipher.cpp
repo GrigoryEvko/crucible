@@ -8,7 +8,9 @@
 #include <crucible/Serialize.h>
 #include <crucible/cipher/CipherDurable.h>
 #include <crucible/cipher/FederationProtocol.h>
+#include <fixy/os/DurableBatch.h>
 #include <fixy/os/Fs.h>
+#include <fixy/os/Io.h>
 #include <foundation/core/Oracle.h>
 #include <foundation/core/Sort.h>
 #include <foundation/os/PathText.h>
@@ -106,6 +108,11 @@ using EntryCommit = ::fixy::fs::atomicity::RenameAt2NoReplace;
 // step can give the same errno, and then the reason is another one.
 [[nodiscard]] bool has_no_keep_(::fixy::fs::DurableFault const& fault) noexcept {
     return fault.step == ::fixy::fs::DurableStep::keep;
+}
+
+// The reason of a store whose EntryCommit gave fault.
+[[nodiscard]] StoreError store_error_of_(::fixy::fs::DurableFault fault) noexcept {
+    return has_no_keep_(fault) ? StoreError::no_keep_commit : StoreError::write_failed;
 }
 
 // One name of an entry in a directory: a constant text with no slash.  The
@@ -281,6 +288,31 @@ template <class Ctx>
     return read.is_ok_and([hash](::fixy::HeapArray<std::byte> const& bytes) noexcept {
         return stored_region_fault(bytes.view(), hash).is_none();
     });
+}
+
+// The image of the object of region, or the reason that no load would take it.  A commit
+// of a StoredObject must give a head that loads.  So the store writes no region that no load
+// takes: an image past the bound of a load, more ops than a load takes, or a hash that is
+// not the fold of the load.  The build of a region in the background pipeline holds the
+// other claims that a load checks, and the store does not check them for a region that a
+// caller made by hand.  Complexity: linear in the ops of the region and in the image.
+[[nodiscard]] ::fixy::Result<::fixy::HeapArray<std::byte>, StoreError>
+loadable_image_(::foundation::effects::Alloc allocation, RegionNode const& region) noexcept {
+    const ::fixy::ByteCount image_size = region_image_size(region);
+    if (!Cipher::is_loadable_size(::fixy::ElementCount{region.num_ops()}, image_size)) {
+        return ::fixy::err(StoreError::unloadable_size);
+    }
+    if (loadable_content_hash(region.ops.view(), region.numerics) != ::fixy::some(region.content_hash)) {
+        return ::fixy::err(StoreError::unloadable_hash);
+    }
+    auto [written_bytes, image] =
+        ::fixy::with_mut(::fixy::mint_heap_array(allocation,
+                                                 ::fixy::HeapCount<std::byte>::expect_fits(
+                                                     image_size.raw(), "the image of a region fits a layout"),
+                                                 std::byte{0}),
+                         [&region](auto run) noexcept { return serialize_region(::fixy::to(region), std::move(run)); });
+    CRUCIBLE_FATAL_INVARIANT(written_bytes == image_size.raw());
+    return std::move(image);
 }
 
 // An owned copy of bytes in new storage of allocation.  Complexity: one
@@ -466,11 +498,15 @@ Cipher::put_file_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy
                       .and_then([this, &ctx, name](fs::DurableFile<fs::durable_state::Synced, Commit> synced) noexcept {
                           return fs::commit_at(ctx, proc_root_.ref(), std::move(synced), name);
                       });
-    if (has_exclusive_name && !has_removed_left_names_) {
-        has_removed_left_names_ = true;
-        static_cast<void>(fs::remove_left_names(ctx, root_lock_, root_directory_.ref()).is_ok());
-    }
+    remove_left_names_once_(ctx, has_exclusive_name);
     return placed;
+}
+
+template <class Ctx>
+void Cipher::remove_left_names_once_(Ctx const& ctx, bool has_exclusive_name) noexcept {
+    if (!has_exclusive_name || has_removed_left_names_) return;
+    has_removed_left_names_ = true;
+    static_cast<void>(::fixy::fs::remove_left_names(ctx, root_lock_, root_directory_.ref()).is_ok());
 }
 
 bool Cipher::is_loadable_size(::fixy::ElementCount ops, ::fixy::ByteCount image) noexcept {
@@ -517,27 +553,9 @@ StoreResult Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     });
     if (is_present && with_file_ctx_(file_ctx, is_sound_and_flushed)) return stored;
 
-    // A commit of a StoredObject must give a head that loads.  So the store writes no region
-    // that no load takes: an image past the bound of a load, more ops than a load takes, or
-    // a hash that is not the fold of the load.  The two walks of these checks stand on the
-    // path of a write alone, because the store that wrote an object made them.  The build of
-    // a region in the background pipeline holds the other claims that a load checks, and the
-    // store does not check them for a region that a caller made by hand.
-    const ::fixy::ByteCount image_size = region_image_size(region);
-    if (!is_loadable_size(::fixy::ElementCount{region.num_ops()}, image_size)) {
-        return ::fixy::err(StoreError::unloadable_size);
-    }
-    if (loadable_content_hash(region.ops.view(), region.numerics) != ::fixy::some(hash)) {
-        return ::fixy::err(StoreError::unloadable_hash);
-    }
-
-    auto [written_bytes, image] =
-        ::fixy::with_mut(::fixy::mint_heap_array(allocation_,
-                                                 ::fixy::HeapCount<std::byte>::expect_fits(
-                                                     image_size.raw(), "the image of a region fits a layout"),
-                                                 std::byte{0}),
-                         [&region](auto run) noexcept { return serialize_region(::fixy::to(region), std::move(run)); });
-    CRUCIBLE_FATAL_INVARIANT(written_bytes == image_size.raw());
+    // The store that wrote an object checked it, so the checks and the image stand on the
+    // path of a write alone.
+    CRUCIBLE_TRY(image, loadable_image_(allocation_, region));
     const ::fixy::View<const std::byte> written = image.view();
 
     // The write puts the image in a temporary file of this writer in the
@@ -558,10 +576,7 @@ StoreResult Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     };
     const auto place_object = [&]() -> Placed {
         return with_file_ctx_(file_ctx, [&](auto const& ctx) -> Placed {
-            return put_file_<EntryCommit>(ctx, shard_dir, leaf.c_text(), written)
-                .map_err([](::fixy::fs::DurableFault fault) noexcept {
-                    return has_no_keep_(fault) ? StoreError::no_keep_commit : StoreError::write_failed;
-                });
+            return put_file_<EntryCommit>(ctx, shard_dir, leaf.c_text(), written).map_err(store_error_of_);
         });
     };
     CRUCIBLE_TRY(placed, is_present ? replace_object() : place_object());
@@ -572,6 +587,204 @@ StoreResult Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
 
     remember_cached_bytes(hash, written);
     return stored;
+}
+
+namespace {
+
+// The most regions of one group of a commit of many regions.  Each of them has an entry in
+// the ring of the group.
+constexpr std::size_t kGroupRegions = 64;
+
+// The most bytes of the images of a group with more than one image.
+constexpr std::size_t kGroupImageBytes = std::size_t{64} << 20;
+
+using GroupEngine = ::fixy::atom::io::engine<::fixy::io::engine::IoUring>;
+using GroupEntries = ::fixy::atom::io::sq_entries<std::uint32_t{kGroupRegions}>;
+using GroupIssuer = ::fixy::atom::io::ring_flag<::fixy::io::ring_flag::SingleIssuer>;
+using GroupTaskrun = ::fixy::atom::io::ring_flag<::fixy::io::ring_flag::DeferTaskrun>;
+
+// The new objects of a group: the files that the disk does not have yet, their images and
+// their names.  The three lists have one order.
+using GroupFiles = ::fixy::fs::OpenFiles<EntryCommit, kGroupRegions>;
+struct GroupObjects final {
+    ::fixy::FixedList<::fixy::HeapArray<std::byte>, kGroupRegions> images{};
+    ::fixy::FixedList<LeafName, kGroupRegions> leaves{};
+    std::size_t image_bytes = 0;
+};
+
+// What add_object_ did with a region.
+enum class AddedObject : std::uint8_t {
+    // The group has the file of the object.
+    opened,
+    // The store has an entry at the name of the object.  The group does nothing with it.
+    present,
+    // The image of the object is past the bound of the group.
+    no_room,
+};
+
+// Opens the file of the object of payload in its shard under objects_dir, and adds it to the
+// group with its image.
+template <class Ctx>
+[[nodiscard]] ::fixy::Result<AddedObject, StoreError>
+add_object_(Ctx const& ctx, ::foundation::effects::Alloc allocation, ::fixy::fs::ProcRootRef proc,
+            ::fixy::fs::DirectoryHandle const& objects_dir, Cipher::ContentAddressedRegionPayload payload,
+            GroupObjects& objects, GroupFiles& files) noexcept {
+    CRUCIBLE_LET_ELSE(held, payload.get(), ::fixy::err(StoreError::no_payload));
+    const RegionNode& region = *held;
+    const std::uint64_t hash = region.content_hash.raw();
+    if (hash == 0) return ::fixy::err(StoreError::no_payload);
+    const ShardName shard = object_shard_(hash);
+    const LeafName leaf = object_leaf_(hash);
+    const ::fixy::fs::DirectoryHandle shard_dir = open_level_(ctx, objects_dir, shard.c_text());
+    if (!shard_dir.is_open()) return ::fixy::err(StoreError::directory_failed);
+    if (::fixy::fs::has_entry_at(ctx, shard_dir.ref(), leaf.c_text()).value_or(false)) return AddedObject::present;
+    const std::size_t image_bytes = region_image_size(region).raw();
+    if (objects.image_bytes != 0 && image_bytes > kGroupImageBytes - objects.image_bytes) return AddedObject::no_room;
+    CRUCIBLE_TRY(image, loadable_image_(allocation, region));
+    CRUCIBLE_TRY(file,
+                 ::fixy::fs::mint_durable_file_at<EntryCommit>(ctx, proc, shard_dir.ref()).map_err(store_error_of_));
+    static_cast<void>(files.append(std::move(file)).expect("a group has room for each of its files"));
+    static_cast<void>(objects.images.append(std::move(image)).expect("a group has room for each of its images"));
+    static_cast<void>(objects.leaves.append(leaf).expect("a group has room for each of its names"));
+    objects.image_bytes = image_bytes > kGroupImageBytes ? kGroupImageBytes : objects.image_bytes + image_bytes;
+    return AddedObject::opened;
+}
+
+}  // namespace
+
+Cipher::StoredGroup Cipher::store_in_turn_(FileCtx const& file_ctx, OpenView const& view,
+                                           ::fixy::View<RegionCommit const> commits) {
+    std::size_t count = 0;
+    for (RegionCommit const& commit : commits) {
+        const StoreResult stored = store_(file_ctx, view, commit.payload);
+        if (stored.is_err()) return StoredGroup{.count = count, .stop = stored.err()};
+        ++count;
+    }
+    return StoredGroup{.count = count};
+}
+
+template <class Ring, class Ctx>
+Cipher::StoredGroup Cipher::store_together_(Ctx const& ctx, FileCtx const& file_ctx, OpenView const& view,
+                                            ::fixy::View<RegionCommit const> commits, ::fixy::Linear<Ring> ring) {
+    namespace fs = ::fixy::fs;
+    // Make each shard directory, and then sync the directory of the shards one time.  The
+    // sync puts each new shard on the disk, and also one whose maker ended before its sync.
+    const fs::DirectoryHandle objects_dir = open_level_(ctx, root_directory_, "objects");
+    for (RegionCommit const& commit : commits) {
+        for (const auto region : commit.payload.get()) {
+            const ShardName shard = object_shard_(region->content_hash.raw());
+            static_cast<void>(fs::make_directory_at(ctx, objects_dir.ref(), shard.c_text()).is_ok());
+        }
+    }
+    const bool has_shards = fs::sync<fs::sync_op::FsyncParentDir>(ctx, objects_dir.ref()).is_ok();
+
+    // The regions up to the first one that fails go on.  The files of a region before it
+    // are open, so they go through the whole batch in each case.
+    GroupFiles files{};
+    GroupObjects objects{};
+    ::fixy::BitSet<kGroupRegions> is_new{};
+    StoredGroup prepared{};
+    if (!has_shards) prepared.stop = ::fixy::some(StoreError::directory_failed);
+    for (RegionCommit const& commit : commits) {
+        if (prepared.stop.is_some()) break;
+        const ::fixy::Result<AddedObject, StoreError> added =
+            add_object_(ctx, allocation_, proc_root_.ref(), objects_dir, commit.payload, objects, files);
+        prepared.stop = added.err();
+        if (added.is_err() || added.is_ok_and([](AddedObject what) { return what == AddedObject::no_room; })) break;
+        if (added.is_ok_and([](AddedObject what) { return what == AddedObject::opened; })) {
+            is_new.set(::fixy::Index<kGroupRegions>::check(prepared.count).expect("a group has at most 64 regions"));
+        }
+        ++prepared.count;
+    }
+
+    bool has_exclusive_name = false;
+    for (auto const& file : files)
+        has_exclusive_name = has_exclusive_name || file.has_exclusive_name();
+    auto [ends, ring_back] = fs::commit_each_at(
+        ctx, proc_root_.ref(), std::move(ring), std::move(files),
+        [&objects](std::size_t place) noexcept {
+            return ::fixy::View<std::byte const>{objects.images.get(place).expect("each file has its image")->view()};
+        },
+        [&objects](std::size_t place) noexcept {
+            return objects.leaves.get(place).expect("each file has its name")->c_text();
+        });
+    static_cast<void>(std::move(ring_back).consume());
+    remove_left_names_once_(ctx, has_exclusive_name);
+
+    // An entry that was there, or that another writer or the same call made, takes the way of
+    // store(): a sound one counts as stored, and a damaged one gets the image of this region.
+    std::size_t new_place = 0;
+    std::size_t place = 0;
+    for (RegionCommit const& commit : commits.window(0, prepared.count).expect("the group holds its first regions")) {
+        const auto index = ::fixy::Index<kGroupRegions>::check(place).expect("a group has at most 64 regions");
+        bool is_written = false;
+        if (is_new.test(index)) {
+            ::fixy::Result<fs::ReplaceOutcome, fs::DurableFault> given =
+                *ends.get(new_place).expect("each file has its end");
+            const ::fixy::Result<fs::ReplaceOutcome, StoreError> end = std::move(given).map_err(store_error_of_);
+            if (end.is_err()) return StoredGroup{.count = place, .stop = end.err()};
+            is_written = end.is_ok_and([](fs::ReplaceOutcome placed) { return placed == fs::ReplaceOutcome::written; });
+            if (is_written) {
+                remember_cached_bytes(commit.payload.get().expect("a new object has its region")->content_hash,
+                                      objects.images.get(new_place).expect("each file has its image")->view());
+            }
+            ++new_place;
+        }
+        if (!is_written) {
+            const StoreResult stored = store_(file_ctx, view, commit.payload);
+            if (stored.is_err()) return StoredGroup{.count = place, .stop = stored.err()};
+        }
+        ++place;
+    }
+    return prepared;
+}
+
+template <class Ctx>
+Cipher::StoredGroup Cipher::store_group_(Ctx const& ctx, FileCtx const& file_ctx, OpenView const& view,
+                                         ::fixy::View<RegionCommit const> commits) {
+    const ::fixy::View<RegionCommit const> group =
+        commits.window(0, ::fixy::min(commits.size(), kGroupRegions)).expect("a group is a part of its call");
+    // A child after a fork owns no store, and store() gives its reason.
+    if (group.size() == 1 || !root_lock_.is_of_this_process()) return store_in_turn_(file_ctx, view, group);
+    return ::fixy::io::mint_io_uring_ring<GroupEngine, GroupEntries, GroupIssuer, GroupTaskrun>(ctx).match(
+        [&](auto ring) { return store_together_(ctx, file_ctx, view, group, std::move(ring)); },
+        [&](::foundation::os::Errno) { return store_in_turn_(file_ctx, view, group); });
+}
+
+Cipher::CommitRegionsResult Cipher::commit_regions_(FileCtx const& file_ctx, OpenView const& view,
+                                                    ::fixy::View<RegionCommit const> commits) {
+    std::size_t committed = 0;
+    ::fixy::Option<StoreRegionsStop> stop{};
+    while (committed != commits.size() && stop.is_none()) {
+        const ::fixy::View<RegionCommit const> rest =
+            commits.window(committed, commits.size() - committed).expect("the loop stays in the call");
+        const StoredGroup stored =
+            with_file_ctx_(file_ctx, [&](auto const& ctx) { return store_group_(ctx, file_ctx, view, rest); });
+        CRUCIBLE_FATAL_INVARIANT(stored.count != 0 || stored.stop.is_some());
+        ::fixy::FixedList<StoredCommit, kGroupRegions> records{};
+        for (RegionCommit const& commit : rest.window(0, stored.count).expect("a group is a part of its call")) {
+            static_cast<void>(
+                records
+                    .append(StoredCommit{.hash = commit.payload.get().expect("a stored region is there")->content_hash,
+                                         .step_id = commit.step_id})
+                    .expect("a group has room for each of its records"));
+        }
+        const AppendedCommits appended = append_commits_(file_ctx, records.view());
+        committed += appended.count;
+        for (const CommitError reason : appended.stop) {
+            stop = ::fixy::some(StoreRegionsStop{.committed = committed, .reason = reason});
+        }
+        for (const StoreError reason : stored.stop) {
+            if (stop.is_none()) stop = ::fixy::some(StoreRegionsStop{.committed = committed, .reason = reason});
+        }
+    }
+    // HEAD is a copy of the last commit of the log.  After another failure, HEAD that stays
+    // behind the log is no failure of its own.
+    if (committed != 0 && !write_head_(file_ctx) && stop.is_none()) {
+        stop = ::fixy::some(StoreRegionsStop{.committed = committed, .reason = CommitError::head_write});
+    }
+    return stop.match([](StoreRegionsStop const& at) -> CommitRegionsResult { return ::fixy::err(at); },
+                      []() -> CommitRegionsResult { return ::fixy::Unit{}; });
 }
 
 ::fixy::cipher_tier::Hot<StoreResult> Cipher::publish_hot(OpenView const&,
@@ -1278,7 +1491,52 @@ ContentHash Cipher::latest_committed_head() const noexcept {
 
 Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView const&, StoredObject object,
                                           ::fixy::session::StepId step_id) {
-    const ContentHash content_hash = object.hash();
+    if (!root_lock_.is_of_this_process()) {
+        return ::fixy::err(CommitError::forked_child);
+    }
+    if (object.open_ != open_id_) {
+        return ::fixy::err(CommitError::object_of_another_store);
+    }
+    const ::fixy::FixedArray<StoredCommit, 1> commits{StoredCommit{.hash = object.hash(), .step_id = step_id}};
+    const AppendedCommits appended = append_commits_(file_ctx, commits.view());
+    for (const CommitError reason : appended.stop)
+        return ::fixy::err(reason);
+    // The append of the event and the store of the head above state them, so
+    // the check is an oracle of the test builds.
+    CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                    head_ == object.hash() && !log_.empty() && log_.back().step_id() == step_id);
+    if (!write_head_(file_ctx)) {
+        return ::fixy::err(CommitError::head_write);
+    }
+    return ::fixy::Unit{};
+}
+
+bool Cipher::write_head_(FileCtx const& file_ctx) {
+    // HEAD is a copy of the last commit of the log.  The durable replace of
+    // fixy/os/Fs.h puts the new HEAD in place, so a reader sees the whole old
+    // HEAD or the whole new one.  A failed write leaves HEAD at an earlier
+    // commit, and the open takes the head from the log.
+    const ::fixy::FixedText<17> head_line = ::fixy::join_text<17>(hex_digits_(head_.raw()), ::fixy::TextLiteral{"\n"});
+    return with_file_ctx_(file_ctx, [&](auto ctx) {
+        return put_file_<cipher::durable::head_advance_stance::commit_type>(ctx, root_directory_, "HEAD",
+                                                                            head_line.view())
+            .is_ok();
+    });
+}
+
+Cipher::AppendedCommits Cipher::append_commits_(FileCtx const& file_ctx, ::fixy::View<StoredCommit const> commits) {
+    std::size_t count = 0;
+    for (StoredCommit const& commit : commits) {
+        const CommitResult appended = append_commit_(file_ctx, commit);
+        if (appended.is_err()) return AppendedCommits{.count = count, .stop = appended.err()};
+        ++count;
+    }
+    return AppendedCommits{.count = count};
+}
+
+Cipher::CommitResult Cipher::append_commit_(FileCtx const& file_ctx, StoredCommit commit) {
+    const ContentHash content_hash = commit.hash;
+    const ::fixy::session::StepId step_id = commit.step_id;
     // Weakly increasing, not strictly: duplicate step ids are accepted
     // at this gate.  The strict consecutive-by-one check belongs to the
     // session-event batch invariant, not to the head log.  The log of an
@@ -1286,12 +1544,6 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     // order is an error of the commit.  A refused step writes nothing and
     // takes no place, and load_log refuses a step above the ceiling, so each
     // commit that this function makes loads again.
-    if (!root_lock_.is_of_this_process()) {
-        return ::fixy::err(CommitError::forked_child);
-    }
-    if (object.open_ != open_id_) {
-        return ::fixy::err(CommitError::object_of_another_store);
-    }
     if (step_id.raw() > MAX_COMMIT_STEP) {
         return ::fixy::err(CommitError::step_above_limit);
     }
@@ -1332,25 +1584,6 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     log_.append(allocation_, SessionEvent::cipher_event(::fixy::session::SessionOp::StoreCommitted, step_id,
                                                         ::fixy::session::StateHash{content_hash.raw()}, order));
     head_ = content_hash;
-
-    // HEAD is a copy of the last commit of the log.  The durable replace of
-    // fixy/os/Fs.h puts the new HEAD in place, so a reader sees the whole old
-    // HEAD or the whole new one.  A failed write leaves HEAD at an earlier
-    // commit, and the open takes the head from the log.
-    const ::fixy::FixedText<17> head_line = ::fixy::join_text<17>(hash_digits, ::fixy::TextLiteral{"\n"});
-    const bool is_head_written = with_file_ctx_(file_ctx, [&](auto ctx) {
-        return put_file_<cipher::durable::head_advance_stance::commit_type>(ctx, root_directory_, "HEAD",
-                                                                            head_line.view())
-            .is_ok();
-    });
-
-    // The append of the event and the store of the head above state them, so
-    // the check is an oracle of the test builds.
-    CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
-                    head_ == content_hash && !log_.empty() && log_.back().step_id() == step_id);
-    if (!is_head_written) {
-        return ::fixy::err(CommitError::head_write);
-    }
     return ::fixy::Unit{};
 }
 

@@ -663,6 +663,10 @@ crucible_test(test_cipher_tier_promotion)
 crucible_test(test_cipher_durable)
 crucible_test(test_cipher_root)
 crucible_test(test_cipher_sync_dirs)
+# The commit of many regions in one call: the store that it gives, each place where it stops, and a stop of
+# the owner before each system call of it.
+crucible_test(test_cipher_commit_regions)
+crucible_test(test_cipher_cut_commit)
 crucible_test(test_kernel_cache_levels)
 # One claim of a slot of the kernel cache gives its one writer.  Two threads
 # insert one content hash at the same time, and the tsan preset runs them.
