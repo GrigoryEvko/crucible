@@ -26,6 +26,53 @@ static_assert(!std::is_copy_assignable_v<FreePages> && !std::is_move_assignable_
 static_assert(!std::is_trivially_copyable_v<FreePages> && !::foundation::transfer::Sendable<FreePages>);
 static_assert(::foundation::reflect::names_each_byte<FreeRun>());
 
+// The table of the slots of a page (the census of a slab).  The last page of a slab has its last slot in the word 0 only
+// when the whole slab has one word.  A page of 16 bytes has four words, and the two between the first and the last are
+// whole.  A page of 256 bytes has 16 slots in one word, and the page 4 starts the word 1.  The second page of the class
+// of 96 bytes has the slots 42 to 85, which lie in two words.  One taken slot of a class whose slots are longer than a
+// page takes each page that the slot touches.
+namespace page_slots_check {
+[[nodiscard]] consteval SizeClass class_of(std::size_t bytes) {
+    return class_of_rounded_bytes(::foundation::core::ByteCount{bytes}).expect("the size has a class");
+}
+[[nodiscard]] consteval bool last_page_tells_the_words() {
+    for (std::size_t row = 1; row <= kLastSmallClass; ++row) {
+        bool const has_one_word = detail::kSlotFacts.rows[row].slab_slots <= 64;
+        if (has_one_word != (detail::kPageSlots.rows[row].last[kPagesPerUnit - 1] == 0)) return false;
+    }
+    return true;
+}
+struct Page final {
+    std::uint8_t first = 0;
+    std::uint8_t last = 0;
+    std::uint64_t low = 0;
+    std::uint64_t high = 0;
+
+    [[nodiscard]] friend constexpr bool operator==(Page, Page) noexcept = default;
+};
+[[nodiscard]] consteval Page page_of(std::size_t bytes, std::size_t page) {
+    detail::PageSlots const& slots = detail::page_slots_of_(class_of(bytes));
+    return Page{.first = slots.first[page], .last = slots.last[page], .low = slots.low[page], .high = slots.high[page]};
+}
+[[nodiscard]] consteval std::uint64_t taken_pages(std::size_t bytes, std::uint64_t taken) {
+    return detail::taken_pages_of_word_(~taken, detail::page_slots_of_(class_of(bytes)));
+}
+inline constexpr std::uint64_t kWholeWord = ~std::uint64_t{0};
+}  // namespace page_slots_check
+static_assert(page_slots_check::last_page_tells_the_words());
+static_assert(page_slots_check::page_of(16, 1)
+              == page_slots_check::Page{
+                  .first = 4, .last = 7, .low = page_slots_check::kWholeWord, .high = page_slots_check::kWholeWord});
+static_assert(page_slots_check::page_of(64, 15)
+              == page_slots_check::Page{.first = 15, .last = 15, .low = page_slots_check::kWholeWord});
+static_assert(page_slots_check::page_of(256, 4) == page_slots_check::Page{.first = 1, .last = 1, .low = 0xFFFF});
+static_assert(page_slots_check::page_of(96, 1)
+              == page_slots_check::Page{
+                  .last = 1, .low = page_slots_check::kWholeWord << 42, .high = (std::uint64_t{1} << 22) - 1});
+static_assert(page_slots_check::taken_pages(1024, 0) == 0 && page_slots_check::taken_pages(1024, ~0ULL) == 0xFFFF);
+static_assert(page_slots_check::taken_pages(1024, 0x10) == 0x2 && page_slots_check::taken_pages(4096, 2) == 0x2);
+static_assert(page_slots_check::taken_pages(8192, 2) == 0xC && page_slots_check::taken_pages(6144, 1) == 0x3);
+
 // The whole pages of the host in a set of the pages of a unit (the pages of the host).  With
 // pages of 4 KiB, each set is whole.  Each other set loses the pages of a host page that lies in
 // it only in part, and a run of whole ones stays.
