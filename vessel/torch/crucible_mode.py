@@ -690,7 +690,8 @@ class CrucibleMode(TorchDispatchMode):
         The C++ encoder of vessel_api.cpp (crucible_export_crtrace) writes the
         file.  It is the one writer of the format, so the file of this mode
         and the file of the native vessel hold the same fields, the guard word
-        of each op included.
+        of each op included.  The file holds one iteration as the Vigil recorded
+        it (CrucibleNative.export_trace).
 
         Args:
             path: The path of the file to write

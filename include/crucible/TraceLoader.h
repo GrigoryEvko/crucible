@@ -19,6 +19,13 @@
 //     uint16 tags of the scalar values (ScalarType2), two bits for each,
 //     uint8  data slots (DataSlots), three zero bytes
 //
+//   A trace of the vessel holds one iteration, as the Vigil recorded it.  The
+//   gradient flag, the operation flags, the callsites and the values of the data
+//   scalars are those of that iteration.  A later iteration replays the region with
+//   no new record.  It can run in other modes and with other values, and the file
+//   does not tell them.  So a reader takes them for facts of the recording, and not
+//   of the last iteration.
+//
 //   Metadata records, 176 bytes each, the image of a TraceMetaRecord.  Each
 //   record goes through decode_tensor_meta, the checked door of TensorMeta.
 //
@@ -132,6 +139,7 @@ struct[[= ::fixy::derive_protocol{}]] TraceOpRecord {
     uint16_t num_inputs = 0;
     uint16_t num_outputs = 0;
     uint16_t num_scalars = 0;
+    // The gradient mode of the recorded iteration.
     uint8_t grad_enabled = 0;
     // The name is a misnomer this byte is stuck with: it carries the whole
     // packed set of operation flags, not one of them.

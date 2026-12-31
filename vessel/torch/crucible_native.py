@@ -5272,6 +5272,11 @@ class CrucibleNative:
         Requires at least 2 complete iterations for the IterationDetector
         to have built a region.  Returns True on success.
 
+        The file holds one iteration, as the Vigil recorded it.  A later
+        iteration that replays the region leaves no record.  So the gradient
+        mode, the other modes, the callsites and the values of the data scalars
+        are those of the recorded iteration.
+
         Raises:
             CrucibleStaleHandleError: If the controller has no live Vigil
             RuntimeError: If the background thread stopped before the flush completed

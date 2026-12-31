@@ -855,6 +855,8 @@ typedef struct {
 // new file.  A stop of the process in the export can leave the temporary file
 // beside path.  It is no trace, and no later export removes it, because a writer
 // on another host can own it.
+// The file holds one iteration as the Vigil recorded it.  A replay leaves no
+// record, so the modes and the data scalars of a later iteration are not in it.
 // vessel_root: the directory beneath which the export can write, the value of
 // CRUCIBLE_VESSEL_ROOT that the Python side reads, or NULL for none.  The
 // directory of path must be beneath the vessel root or beneath the temporary
