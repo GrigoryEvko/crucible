@@ -10927,6 +10927,10 @@ foundation_neg_compile_test(neg_thread_slot_offset_of_a_nonzero_default
 foundation_neg_compile_test(neg_thread_slot_offset_of_a_wide_cell
   "no matching function for call to .mint_slot_offset<.anonymous.::WideCell>"
   "required for the satisfaction of .SlotCell<T>.")
+# The end of an offset is the one release of its run.
+foundation_neg_compile_test(neg_thread_slot_offset_released_by_hand
+  "error: .release_slot_offset. is not a member of .foundation."
+  "neg_thread_slot_offset_released_by_hand\\.cpp:16:[0-9]+: error")
 # The walk over the slots gives the value of one word, and no reference.
 foundation_neg_compile_test(neg_thread_slot_walk_of_two_words
   "no matching function for call to .for_each_slot_word"

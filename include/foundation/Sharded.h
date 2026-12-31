@@ -45,8 +45,8 @@
 //   slots that a thread ever held.
 //
 // End
-//   The cell owns its offset.  The destructor gives the offset back
-//   (release_slot_offset), which zeroes the shard in each block.  An add
+//   The cell owns its offset, whose end gives the run back and zeroes the
+//   shard in each block (the release of foundation/SlotCell.h).  An add
 //   after the end of the cell is a use of an ended object, so the end of the
 //   cell proves that no thread adds to it any more.  The offsets of the
 //   process are bounded (kSlotOffsetWords words of the map), so a cell is
@@ -157,9 +157,6 @@ class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::transfer::len
 
 public:
     ShardedCell() noexcept : offset_{mint_slot_offset<T>()} {}
-
-    // Gives the offset back, and zeroes the shard in each block (the end).
-    ~ShardedCell() { release_slot_offset(std::move(offset_)); }
 
     // Combines value into the shard of the calling thread.  The first add of
     // a thread claims its slot.  Complexity: one load of the thread storage,

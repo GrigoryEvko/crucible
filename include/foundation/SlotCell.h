@@ -8,10 +8,10 @@
 //                                fits one word of the map of the offsets
 //   SlotOffset<T>                the offset of one cell of T in each block
 //   mint_slot_offset<T>()        takes a run of the blocks for a cell of T,
-//                                the same run in each block.  Cold
+//                                the same run in each block.  The end of the
+//                                offset gives the run back.  Both are cold
 //   own_slot_cell(offset)        the cell of T in the block of the calling
 //                                thread, which writes it with no other writer
-//   release_slot_offset(offset)  gives the run back.  Cold
 //   for_each_slot_word(offset, body)
 //                                gives body the value of the word of each
 //                                slot that a thread ever held, for a read of
@@ -36,14 +36,15 @@
 //   a sum over the slots keeps the adds of each ended thread.
 //
 // Release
-//   An offset lives for the process by default, for an object of static
-//   storage.  An object with an end gives its offset back through
-//   release_slot_offset, which zeroes the cell in each block that a thread
-//   ever held.  The release is correct only when no thread uses the cell any
-//   more, such as after a join of each writer or after the end of the last
-//   handle of the object.  The owner of the object proves it.  A release
-//   store of the map orders the zero bytes before the next mint of the run.
-//   An offset is pinned, so no copy of it outlives its release.
+//   An offset owns its run.  The end of the offset gives the run back, and
+//   zeroes the cell in each block that a thread ever held.  So a run goes back
+//   one time, at the end of the object that holds the offset, and a use of the
+//   cell after that is a use of an ended object.  No thread uses the cell at
+//   the end, such as after a join of each writer or after the end of the last
+//   handle of the object: the owner of the object proves it.  A release store
+//   of the map orders the zero bytes before the next mint of the run.  An
+//   offset is pinned, so no copy of it outlives its run.  An object of static
+//   storage takes a StaticSlotCell, which keeps its run for the process.
 //
 // Fork
 //   A child of a fork keeps only the slot of the thread that called fork:
@@ -133,20 +134,25 @@ public:
 
 }  // namespace detail
 
-// The offset of one cell of T in each block (mint_slot_offset).  It is pinned: no copy
-// of it outlives release_slot_offset.  Each thread that reads the offset writes the cell
+// The offset of one cell of T in each block (mint_slot_offset).  It owns the run of the
+// cell, and its end gives the run back (the release).  It is pinned: no copy of it
+// outlives its run.  Each thread that reads the offset writes the cell
 // of its own block (own_slot_cell), so the class states synchronized{}.  It shows only a
 // number, so const protects no cell that it names (first_writable_cell of
 // foundation/Transfer.h).
 template <SlotCell T>
-class[[= ::foundation::transfer::synchronized{}]] SlotOffset {
+class [[nodiscard]][[= ::foundation::transfer::synchronized{}]] SlotOffset {
 public:
     SlotOffset(SlotOffset const&) = delete(
-        "a slot offset has one owner, which gives it back through release_slot_offset; a copy would outlive "
-        "that release and name the cell of a later owner of the run");
-    SlotOffset& operator=(SlotOffset const&) =
-        delete("a slot offset has one owner, which gives it back through release_slot_offset");
-    ~SlotOffset() = default;
+        "a slot offset has one owner, whose end gives the run back; a copy would outlive that end and name the cell "
+        "of a later owner of the run");
+    SlotOffset& operator=(SlotOffset const&) = delete("a slot offset has one owner, whose end gives the run back");
+
+    // Gives the run back: the cell holds T{} again in each block, and a later
+    // mint can take the run.  The owner of the offset proves that no thread uses
+    // the cell any more (the release).  Cold.  Complexity: linear in the slots
+    // that a thread ever held and in the bytes of the cell.
+    ~SlotOffset() { detail::SlotCellDoor::give_run(byte_offset_, detail::SlotCellDoor::units_of<T>); }
 
     // An offset of a free run that this call takes from the map.  Ends the process when the
     // map has no free run for T.  Cold.  Complexity: linear in the units of the map.
@@ -188,16 +194,6 @@ template <SlotCell T>
     void* const cell = __builtin_assume_aligned(&block->bytes[offset.byte_offset()], alignof(T));
     [[assume(cell != nullptr)]];
     return *::foundation::lifetime::detail::start_over_own_bytes_<T>(static_cast<unsigned char*>(cell), 1);
-}
-
-// Gives the run of the offset back: the cell holds T{} again in each block,
-// and a later mint can take the run.  Correct only after the owner of the
-// offset proves that no thread uses the cell any more (the release).  Cold.
-// Complexity: linear in the slots that a thread ever held and in the bytes
-// of the cell.
-template <SlotCell T>
-void release_slot_offset(SlotOffset<T>&& offset) noexcept {
-    detail::SlotCellDoor::give_run(offset.byte_offset(), detail::SlotCellDoor::units_of<T>);
 }
 
 // Calls body with the value of the word at the offset in the block of each

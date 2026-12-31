@@ -240,12 +240,12 @@ public:
     SharedPoolState& operator=(SharedPoolState const&) = delete("the state of a pool lives in its pool");
 
 protected:
-    // Gives the cell of the counts back, which zeroes the count of each slot.
-    // The pool ends only when the sum of the counts is zero, so no guard
-    // writes a count after this end.  The destructor is user-provided, so the
+    // The end of shares_ gives the cell of the counts back, which zeroes the
+    // count of each slot.  The pool ends only when the sum of the counts is
+    // zero, so no guard writes a count after this end.  That end is code, so the
     // class is not trivially copyable and no byte route, such as
     // std::bit_cast, builds a state.
-    ~SharedPoolState() { release_slot_offset(std::move(shares_)); }
+    ~SharedPoolState() = default;
 
     // Adds delta to the count of the slot of the calling thread, modulo 2^64.
     // The thread is the one writer of its count, so the add is a relaxed load

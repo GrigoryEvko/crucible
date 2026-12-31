@@ -43,8 +43,7 @@ std::uint32_t SlotCellDoor::take_run(std::uint32_t units, std::uint32_t align_un
     }
     core::fatal(
         "the blocks of the thread slots have no free run of {} bytes at an alignment of {} bytes: offsets hold the "
-        "{} bytes of each block.  Release the offsets of objects that ended (release_slot_offset), or raise "
-        "kSlotBlockBytes.",
+        "{} bytes of each block.  End the objects that no thread uses any more, or raise kSlotBlockBytes.",
         units * kSlotUnitBytes, align_units * kSlotUnitBytes, kSlotBlockBytes);
 }
 
