@@ -69,6 +69,20 @@ static_assert(!std::is_copy_constructible_v<FixedList<LinearToken, 2>>);
 static_assert(::foundation::linear::is_linear_v<Full<LinearToken>>);
 static_assert(std::is_empty_v<Full<int>> && std::is_trivially_copyable_v<Full<int>>);
 
+// The slots of an element with a sum in it hold the tag of the sum, so they
+// state closed_tag.  The slots of each other element do not.
+template <class T>
+constexpr bool states_closed_tag_ = ::foundation::reflect::carries_annotation(^^ListSlots<T, 2>, ^^closed_tag);
+struct HoldsOption final {
+    Option<int> maybe{};
+};
+enum class Fault : std::uint8_t {
+    late
+};
+static_assert(states_closed_tag_<Option<int>> && states_closed_tag_<Result<LinearToken, Fault>>);
+static_assert(states_closed_tag_<HoldsOption> && states_closed_tag_<Option<LinearToken>>);
+static_assert(!states_closed_tag_<int> && !states_closed_tag_<Owner> && !states_closed_tag_<LinearToken>);
+
 template <class List>
 concept Clears = requires(List& list) { list.clear(); };
 static_assert(Clears<FixedList<int, 2>> && !Clears<FixedList<LinearToken, 2>>);

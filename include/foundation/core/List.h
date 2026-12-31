@@ -141,6 +141,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/ByteMarks.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/CopyElement.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Full.h>
@@ -203,8 +204,20 @@ namespace detail {
 // and the list then copies its bytes.  For each other element the list
 // copies, moves and ends each element below its count itself.  The count of
 // the list is the tag of the union: no code reads a slot at or past it.
+//
+// An element with a sum in it, such as a Result, makes the union the holder of
+// the tag of that sum.  The union then states closed_tag{}: only the constructor
+// of an element writes a byte of a slot, because no code writes the member of
+// bytes.
+template <class T>
+concept HoldsSumTag = !std::is_trivially_default_constructible_v<T> && holds_sum_tag_v<T>;
+template <class T>
+using slots_mark_t_ =
+    std::conditional_t<HoldsSumTag<T>, ::foundation::core::closed_tag, ::foundation::core::counted_slots>;
+
 template <class T, std::size_t N>
-union[[= ::foundation::core::counted_slots{}]][[= ::foundation::core::ends_only_its_parts{}]] ListSlots {
+union[[= ::foundation::core::counted_slots{}]][[= ::foundation::core::ends_only_its_parts{}]][[= slots_mark_t_<T>{}]]
+    ListSlots {
 private:
     // The active member before the first append of an element that is not
     // trivially default constructible.  It holds no value.

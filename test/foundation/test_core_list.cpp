@@ -200,6 +200,35 @@ void test_full_gives_a_linear_value_back() {
     std::move(list).expect_empty("the test took each token out of the list");
 }
 
+// A list holds a sum, also one with a linear value: each door gives the
+// alternative that the append put there.
+enum class TokenFault : std::uint8_t {
+    early,
+    late
+};
+void test_list_of_sums() {
+    using Ended = ::fixy::Result<Token, TokenFault>;
+    FixedList<Ended, 3> list{};
+    static_cast<void>(list.append(Ended{Token{7}}).expect("the list has room"));
+    static_cast<void>(list.append(::fixy::err(TokenFault::late)).expect("the list has room"));
+    static_cast<void>(list.append(Ended{Token{9}}).expect("the list has room"));
+    Ended middle = list.remove(::fixy::index<1>()).expect("the list has three elements");
+    CRUCIBLE_TEST_ASSERT(kTest, std::move(middle).match(
+                                    [](Token token) noexcept {
+                                        ::foundation::linear::drop(std::move(token));
+                                        return false;
+                                    },
+                                    [](TokenFault fault) noexcept { return fault == TokenFault::late; }));
+    int ids = 0;
+    while (list.size() != 0) {
+        Token token = list.take_last().expect("the list holds an element").expect("each error left the list");
+        ids = ids * 10 + token.id;
+        ::foundation::linear::drop(std::move(token));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, ids == 97);
+    std::move(list).expect_empty("the test took each element out of the list");
+}
+
 // One step of the property of appends and takes: a take when the door is 0,
 // in one step of three, and else an append of the value.
 struct AppendStep {
@@ -1183,6 +1212,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, Proper
     test_expect_empty();
     test_each_element_ends_once();
     test_full_gives_a_linear_value_back();
+    test_list_of_sums();
     test_list_agrees_with_the_model(plan);
     test_value_doors_agree_with_the_model(plan);
     test_value_doors_end_each_element_once();
