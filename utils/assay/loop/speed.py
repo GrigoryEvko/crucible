@@ -132,6 +132,8 @@ EARLIER = "earlier"
 SETS = (MAIN, EARLIER)
 BUILD = "build"
 STORE_LOCK = "speed.lock"
+# The last lines of the output of a compare that ends with an error, which the command shows.
+ERROR_LINES = 60
 # The cache of the kept verdicts.
 VERDICTS = "speed-verdicts"
 # The variable that the gate gives to the tests of a landing.
@@ -692,12 +694,27 @@ def stands(path: Path | None, item: Bench) -> tuple[int, str] | None:
     return int(verdict["exit"]), f"{VOICE}: {item.name}: the verdict of the same programs stands\n{verdict['text']}"
 
 
+def own_lines(output: str) -> str:
+    """Return the lines of this command in the output of a compare."""
+    return "\n".join(line for line in output.splitlines() if line.startswith(VOICE))
+
+
+def shown_output(status: int, output: str) -> str:
+    """Return what a landing shows of a compare: the lines of this command, and the end of the output after an error.
+
+    ctest cuts the end of a long output off, and there stand the refusals and the text of an error.  So the tables of
+    the runs stay out.  The history of the benches holds each run.
+    """
+    if status in (ExitCode.OK, ExitCode.FINDINGS, ExitCode.SKIPPED):
+        return own_lines(output)
+    return "\n".join([own_lines(output), *output.splitlines()[-ERROR_LINES:]])
+
+
 def keep_verdict(path: Path | None, done: proc.Completed) -> None:
     """Keep the verdict of a compare that passed or refused, with its lines of this command (the kept verdict)."""
     if path is None or done.exit not in (ExitCode.OK, ExitCode.FINDINGS):
         return
-    lines = "\n".join(line for line in done.out.splitlines() if line.startswith(VOICE))
-    cache.write_atomic(path, json.dumps({"exit": done.exit, "text": lines}).encode("utf-8"))
+    cache.write_atomic(path, json.dumps({"exit": done.exit, "text": own_lines(done.out)}).encode("utf-8"))
     cache.hold_bound(path.parent.parent, cache.LIMITS[VERDICTS])
 
 
@@ -791,7 +808,7 @@ def compare_build(build: Path, store: Path, room: int, is_fresh: bool = False) -
             results = run_turn(build, kept, turn, is_fresh)
             for item in turn:
                 status, output = results[item]
-                check_report.write_line(output.rstrip("\n"))
+                check_report.write_line(shown_output(status, output))
                 if status == ExitCode.MISSING_INPUT:
                     unusable.append(item.name)
                 elif status != ExitCode.OK:

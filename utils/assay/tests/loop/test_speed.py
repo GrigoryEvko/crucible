@@ -501,6 +501,19 @@ def verdict_cases(expect: testing.Expect) -> None:
         expect("another program has no verdict yet", other != path)
 
 
+def output_cases(expect: testing.Expect) -> None:
+    """Hold that a landing shows the verdict of a compare without the tables of its runs, and the end of an error."""
+    verdict = f"{speed.VOICE}: REFUSED, bench_a: push"
+    table = [f"  row {number}" for number in range(speed.ERROR_LINES * 2)]
+    output = "\n".join([*table, verdict, "Traceback", "OSError: the last line"])
+    for status in (ExitCode.OK, ExitCode.FINDINGS, ExitCode.SKIPPED):
+        expect(f"the exit {int(status)} shows only the verdict", speed.shown_output(status, output) == verdict)
+    lines = speed.shown_output(1 + max(int(code) for code in ExitCode), output).splitlines()
+    expect("an error shows the verdict first", lines[0] == verdict)
+    expect("and its last line last", lines[-1] == "OSError: the last line")
+    expect("with a bound on its lines", len(lines) == 1 + speed.ERROR_LINES)
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
     cases = (
@@ -515,5 +528,6 @@ def main(argv: list[str]) -> int:
         store_cases,
         older_cases,
         verdict_cases,
+        output_cases,
     )
     return testing.run(__name__.removeprefix("assay."), argv, cases)
