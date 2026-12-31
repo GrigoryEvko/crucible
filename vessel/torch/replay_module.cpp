@@ -972,7 +972,7 @@ inline constexpr long kAnnotationsField = 4;
 // The place of a slot in an object that got a class with no such slot after the read.  No
 // read gives a slot this content, apart from one that holds NotImplemented, and then the
 // class of the object tells the change (PinnedObject).
-CRUCIBLE_PROCESS_WIDE inline constinit PyObject* const lost_slot = Py_NotImplemented;
+inline constinit PyObject* const lost_slot = Py_NotImplemented;
 
 // The reference of a holder with a name (place_of_reference), and the object that a read
 // gave.  An empty slot comes with its descriptor as the object, and a function that nobody
@@ -986,7 +986,7 @@ CRUCIBLE_PROCESS_WIDE inline constinit PyObject* const lost_slot = Py_NotImpleme
 }
 
 // The place of the __dict__ of an object that has none.
-CRUCIBLE_PROCESS_WIDE inline constinit PyObject* const no_dict = Py_None;
+inline constinit PyObject* const no_dict = Py_None;
 
 // An object with the class and the __dict__ that a read gave.  The class stands in the place
 // of the __dict__ when it alone counts, as for a class, whose names give events.  The place
