@@ -440,6 +440,8 @@ crucible_contract_ignore_target(test_background_thread_handles_ignore)
 crucible_test(test_background_thread_flush)
 # A flush that waits with no end fails the test at the time limit.
 set_tests_properties(test_background_thread_flush PROPERTIES TIMEOUT 120)
+# Each door of the foreground in a child of a fork, where no stage runs.
+crucible_test(test_background_thread_fork)
 # The build stage copies the records of a work before the publish stage
 # releases them.  The run writes the metadata log two times.  Under the tsan
 # preset, a release before the copy races the write of the producer into a

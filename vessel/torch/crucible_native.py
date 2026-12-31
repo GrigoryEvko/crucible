@@ -790,6 +790,10 @@ TRY_CALLS = 4
 CALLS_TO_REASON = 16
 CALLS_TO_NO_REGION = 1024
 
+# The error of a flush whose ops no background thread processes.
+FLUSH_NOT_COMPLETE = ("the background thread of the Vigil did not complete the flush: it stopped, or this process is a "
+                      "child of a fork, where it does not run")
+
 # The end of the reason of a model past the most models or plans.
 MODELS_ARE_FULL = "which is the most, so end the wrap of one (disable_region_replay) and wrap this model again"
 
@@ -3143,14 +3147,15 @@ class _VesselLib:
 
         crucible_flush writes 1 when the work is complete, and 0 when the
         background thread stopped first.  The ops after the stop stay
-        unprocessed, so a stop is an error, as in crucible_mode.
+        unprocessed, so a stop is an error, as in crucible_mode.  In a child of
+        a fork no background thread runs, so an op of the child gives that error.
 
         Raises:
-            RuntimeError: If the background thread stopped before the flush completed
+            RuntimeError: If the background thread stopped before the flush completed, or runs only in the parent
             CrucibleHandleError: If the library refuses the handle
         """
         if self._read("crucible_flush", h, ctypes.c_uint32) == 0:
-            raise RuntimeError("the background thread of the Vigil stopped before the flush completed")
+            raise RuntimeError(FLUSH_NOT_COMPLETE)
 
     def status(self, h: int) -> CrucibleStatus:
         """The status of the Vigil behind the handle H in one block (crucible_read_status).
@@ -5257,7 +5262,7 @@ class CrucibleNative:
         # the tables that the export reads.
         result = self._live_vessel().export_crtrace(self._handle, path)
         if not result.is_flushed:
-            raise RuntimeError("the background thread of the Vigil stopped before the flush completed")
+            raise RuntimeError(FLUSH_NOT_COMPLETE)
         if self._verbose:
             if result.num_ops == 0:
                 log.info("[crucible] no active region (bg_iterations=%d)", result.bg_iterations)

@@ -55,6 +55,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/Fork.h>
 #include <foundation/os/WaitBudget.h>
 #include <foundation/reflect/Mix.h>
 
@@ -103,6 +104,10 @@ enum class FlushRefusal : uint8_t {
     // the ring held at the call.  The rest of the ops stay in the ring, and a
     // later start of the pipeline reads them.
     pipeline_stopped,
+    // The caller is a child of a fork, and the pipeline runs only in the parent.
+    // The child has a copy of the ring, and no thread of the child reads the ops
+    // of that copy.
+    forked_child,
 };
 
 // The result of a flush: Unit when the pipeline processed each op that the
@@ -1481,6 +1486,12 @@ private:
     // Posts the call to the mailbox of the publish stage and waits for it, or
     // runs it on the caller while no publish stage runs.
     //
+    // In a child of a fork the stage of the parent does not run, so a job for it
+    // ends the process.  A caller that can go on with no job asks
+    // has_pipeline_in_parent first, as Vigil::rollback does.  A pipeline that the
+    // parent stopped before the fork left its state whole, so the job then runs on
+    // its caller, also in the child.
+    //
     // A thread that holds the stage would wait on itself here, so the check
     // ends the process.  Only the private region callback of the Vigil
     // (Vigil::on_region_ready) can reach this door on the stage, through bg_.
@@ -1508,13 +1519,21 @@ private:
         };
         while (true) {
             const JobLink seen = owner_mailbox_.load_acquire();
+            // In a child of a fork, a job runs only when the parent ran no pipeline and
+            // the mailbox is closed.  Each other word waits for a stage or for a caller
+            // that runs in the parent.  The stage opens the mailbox some time after the
+            // start, so the word alone would give two answers for one program.
+            const bool is_closed = seen == JobLink::mark(MailboxMark::closed);
+            if (has_pipeline_in_parent() || (!is_closed && is_copy_in_a_child_())) [[unlikely]] {
+                refuse_job_in_a_child_();
+            }
             if (seen.is_empty()) {
                 if (::fixy::post_and_wait(owner_mailbox_, seen, request, wait_for_done).is_ok()) {
                     return;
                 }
                 continue;
             }
-            if (seen == JobLink::mark(MailboxMark::closed)) {
+            if (is_closed) {
                 if (owner_mailbox_.cas_acq_rel(seen, JobLink::mark(MailboxMark::runs_inline)).is_ok()) {
                     const StageHolder held_before = stage_held_by_this_thread_();
                     stage_held_by_this_thread_() = stage_holder_();
@@ -1933,6 +1952,11 @@ public:
     // that never started gives Unit when its ring took no op after the
     // construction, and pipeline_stopped when the ring took one.
     //
+    // A child of a fork has a copy of the counts and of the run state, and the
+    // threads that write them run only in the parent.  So the flush of a child
+    // gives forked_child with no wait when its copy of the ring holds an op that
+    // the pipeline did not process, and else Unit.
+    //
     // Before each test of its wait, the flush lowers the target of the flushes
     // (flush_target_) to its own target, and then it reads the count.  The
     // publish stage reads the target after each count, and it notifies the
@@ -1960,6 +1984,9 @@ public:
         CRUCIBLE_FATAL_INVARIANT(!holds_stage_on_this_thread_());
         const uint64_t target_produced =
             ring_->with_owner([](TraceRing const& ring) noexcept { return ring.total_produced(); });
+        if (has_pipeline_in_parent() && count_processed_ring_ops() < target_produced) [[unlikely]] {
+            return ::fixy::err(FlushRefusal::forked_child);
+        }
         // The test captures the cells that it reads and not this object, which
         // holds borrows (StoresNoBorrowOutside of
         // foundation/core/CaptureStore.h).
@@ -1977,6 +2004,13 @@ public:
         ::fixy::concurrent::wait_for<FlushPolicy>(ctx, processed_events_, is_settled);
         if (count_processed_ring_ops() >= target_produced) return ::fixy::Unit{};
         return ::fixy::err(FlushRefusal::pipeline_stopped);
+    }
+
+    // True in a child of a fork whose parent ran the pipeline at the fork.  No
+    // thread of the child runs a stage, so no op of its copy of the ring is
+    // processed, and no region comes.  Two acquire loads at most.
+    [[nodiscard]] bool has_pipeline_in_parent() const noexcept {
+        return pipeline_run_.load_acquire() == PipelineRun::running && is_copy_in_a_child_();
     }
 
     // The count of the ops of the ring that no pipeline has to process any
@@ -2999,7 +3033,7 @@ private:
     // that no other run is active.
     // A stage thread that the host refuses ends the process here.
     void run_in_row_(PipelineCtx const& ctx) noexcept CRUCIBLE_NO_THREAD_SAFETY {
-        pipeline_run_.store_release(PipelineRun::running);
+        begin_pipeline_run_();
         start_report_.rearm();
         run_pipeline_(ctx);
         end_pipeline_run_(ctx);
@@ -3361,10 +3395,32 @@ private:
         processed_events_.notify_all(ctx);
     }
 
+    // The begin of a run of the pipeline in the calling process.
+    void begin_pipeline_run_() noexcept {
+        run_epoch_.store_release(::foundation::os::current_fork_epoch());
+        pipeline_run_.store_release(PipelineRun::running);
+    }
+
     // A start, a run of run_in_row and the end of a run write the run state, and
-    // each flush reads it.  It has a line of its own, with the report of the last
-    // start.
+    // each flush reads it.  It has a line of its own, with the epoch of the run and
+    // the report of the last start.
     alignas(64)::fixy::Atomic<PipelineRun> pipeline_run_{PipelineRun::stopped};
+
+    // The epoch of the fork (foundation/os/Fork.h) of the process that built this
+    // object, or of the one that began the last run.  A child of a fork has a copy
+    // of each cell of this object, and no thread that writes it.  So each door that
+    // waits for a stage compares this epoch with the one of its process first.
+    ::fixy::Atomic<::foundation::os::ForkEpoch> run_epoch_{::foundation::os::current_fork_epoch()};
+
+    // True in a child of a fork whose parent built this object or began its last run.
+    [[nodiscard]] bool is_copy_in_a_child_() const noexcept {
+        return run_epoch_.load_acquire() != ::foundation::os::current_fork_epoch();
+    }
+
+    [[noreturn]] CRUCIBLE_COLD static void refuse_job_in_a_child_() noexcept {
+        ::fixy::fatal("a job of the publish stage in a child of a fork: the pipeline runs only in the parent, so no "
+                      "thread of the child runs the job");
+    }
 
     // What the pipeline thread tells the start: the thread of each stage runs, or
     // the error number of the one that the host refused (fixy/os/StartReport.h).

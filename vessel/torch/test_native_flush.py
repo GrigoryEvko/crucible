@@ -23,7 +23,7 @@ from typing import Any, cast
 
 import torch
 
-from crucible_native import CrucibleNative, DeclaredEntries, HandleStatus, _VesselLib
+from crucible_native import FLUSH_NOT_COMPLETE, CrucibleNative, DeclaredEntries, HandleStatus, _VesselLib
 
 # One intra-op thread and one inter-op thread, as in each vessel test.
 torch.set_num_threads(1)
@@ -32,8 +32,8 @@ torch.set_num_interop_threads(1)
 # The handle of the cases.  The stand-in reads no Vigil behind it.
 HANDLE = 1
 
-# The error text of crucible_mode, which crucible_native raises too.
-STOPPED_TEXT = "the background thread of the Vigil stopped before the flush completed"
+# The error text of a flush that did not complete.
+STOPPED_TEXT = FLUSH_NOT_COMPLETE
 
 
 class FlushLibrary:

@@ -173,6 +173,10 @@ struct RestoredRegion {
 
 bool Vigil::rollback() {
     const VigilFgCtx fg = assert_producer_thread_();
+    // The transaction log belongs to the publish stage, which can stand in the
+    // middle of a write at a fork.  So a child of the fork takes nothing back.
+    if (bg_.shared().has_pipeline_in_parent()) [[unlikely]]
+        return false;
     // No op reaches the ring while this thread rolls back, so this is the
     // point of the rollback.
     const uint64_t ops_before = ring_total_produced();

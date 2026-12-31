@@ -1648,7 +1648,7 @@ BackgroundThread::~BackgroundThread() = default;
     ::fixy::time::probe_wake_cost_once(startup);
     // The store comes before the thread starts, so a flush after this start
     // waits for the pipeline, and the thread stores stopped at its end.
-    pipeline_run_.store_release(PipelineRun::running);
+    begin_pipeline_run_();
     global_schema_table().seal(startup);
     global_ckernel_table().value()->seal(startup);
     rank_ = target.rank;

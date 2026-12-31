@@ -843,13 +843,17 @@ public:
     // of the caller owns Block and Nondet: an init, test or background
     // context.  The foreground context of the hot path owns neither.  When
     // the background thread stops before it reaches the count, the result is
-    // FlushRefusal::pipeline_stopped, and the call does not hang.
+    // FlushRefusal::pipeline_stopped, and the call does not hang.  In a child of
+    // a fork it is FlushRefusal::forked_child, because the background thread runs
+    // only in the parent.
     template <class Ctx>
         requires ::fixy::concurrent::CtxFitsWaitPolicy<Ctx, BackgroundThread::FlushPolicy>
     [[nodiscard]] FlushResult flush(Ctx const& ctx) noexcept {
         return bg_.shared().flush(ctx);
     }
 
+    // True when the pipeline processed each op that the ring holds.  The answer never changes in a child of
+    // a fork, so a program that polls it flushes instead.
     [[nodiscard]] bool flush_complete() const {
         return bg_.shared().count_processed_ring_ops() >= ring_total_produced();
     }
@@ -867,7 +871,8 @@ public:
     // rollback has no transaction yet.  So the rollback takes back the last
     // published region, and the region in hand ends with no publish.  With no
     // region before the last published one, the rollback gives false and sets
-    // no mark, so it changes nothing.  The foreground part then acts
+    // no mark, so it changes nothing.  In a child of a fork no publish stage
+    // runs, so the rollback gives false there too.  The foreground part then acts
     // on that copy alone, on the producer thread (adopt_region_).  The body
     // is in src/Vigil.cpp.  The log stamps the two transactions with places of
     // its own count and reads no clock, so the rollback takes no tag.

@@ -637,7 +637,9 @@ CRUCIBLE_VESSEL_API int crucible_is_structural_scalar(uint64_t schema_hash, uint
 // that exists at the call.  That work includes the build and the publication
 // of a region.  The wait spins, and then it parks in the kernel.  out: 1 when
 // the work is complete, and 0 when the background thread stopped before it
-// completed the work.  The call does not wait for a stopped background.
+// completed the work.  The call does not wait for a stopped background.  In a
+// child of a fork the background thread runs only in the parent, so an op that
+// the child recorded gives 0, also with no wait.
 CRUCIBLE_VESSEL_API uint32_t crucible_flush(CrucibleHandle h, uint32_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
 
 // The status of a Vigil in one block, which crucible_read_status writes.  The
