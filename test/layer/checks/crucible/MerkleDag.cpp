@@ -72,6 +72,16 @@ static_assert(std::is_nothrow_default_constructible_v<TraceEntry>, "a run of ent
 static_assert(!std::is_copy_constructible_v<TraceEntry> && !std::is_move_constructible_v<TraceEntry>
               && !std::is_copy_assignable_v<TraceEntry> && !std::is_move_assignable_v<TraceEntry>);
 
+// The content hash of a region reads each field of an op, of a tensor, of a scalar of a
+// tail and of a region, or a list names the field with the reason.
+static_assert(::foundation::core::pairs_each_field<OpHashFacts, TraceEntry::HashRule, TraceEntry>());
+static_assert(::foundation::core::pairs_each_field<TensorHashFacts, TensorHashRule, TensorMeta>());
+static_assert(::foundation::core::pairs_each_field<TailHashFacts, TailHashRule, ScalarTailSlot>());
+static_assert(::foundation::core::pairs_each_field<RegionHashFacts, RegionHashRule, RegionNode>());
+static_assert((kHashedTensorBits | kTensorBitsLeftOut) == meta_flags::KNOWN_BITS
+                  && (kHashedTensorBits & kTensorBitsLeftOut) == 0,
+              "each known flag of a tensor is in the content hash or in the list of those that it leaves out");
+
 static_assert(sizeof(Guard) == 12, "Guard must be 12 bytes");
 CRUCIBLE_ASSERT_TRIVIALLY_RELOCATABLE_STRICT(Guard);
 

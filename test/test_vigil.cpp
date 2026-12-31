@@ -391,6 +391,64 @@ static void test_region_of_other_numerics_does_not_replay(::fixy::TextView direc
     ::fixy::check::pass(kTest, "  region_of_other_numerics_does_not_replay: PASSED\n");
 }
 
+// The count of the ops of the region of a replay that were recorded with gradients on.
+[[nodiscard]] static uint32_t count_ops_with_gradients(crucible::Vigil const& vigil) {
+    return vigil.context()
+        .with_active_region([](crucible::RegionNode const& region) noexcept {
+            uint32_t count = 0;
+            for (crucible::TraceEntry const& op : region.ops.view())
+                count += op.grad_enabled ? 1 : 0;
+            return count;
+        })
+        .expect("the Vigil replays a region");
+}
+
+// The content hash of a region leaves the gradient mode of an op out (TraceEntry::HashRule of
+// crucible/MerkleDag.h).  So a store holds one region for a loop with gradients on and for the
+// loop with gradients off.  One Vigil records the loop with gradients on and stores the region,
+// and a second one gets the same name with gradients off.  A third one loads the region and
+// replays the loop with gradients off, because no guard reads the mode.  The region then still
+// says that gradients are on.  So the modes in a loaded region are those of its recording, and
+// a kernel must not take them for the modes of the run.
+static void test_loaded_region_replays_under_another_gradient_mode(::fixy::TextView directory) {
+    const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
+    ::fixy::fs::RootPlan plan{};
+    crucible::Cipher::RootKey const key = plan_store(plan, directory, "/gradients");
+    const ::foundation::os::RootSet set = ::fixy::fs::mint_test_root_set(ctx, plan);
+    const auto replay_one_iteration = [](crucible::Vigil& vigil, crucible::OpFlags flags) {
+        crucible::ReplayStatus last = crucible::ReplayStatus::DIVERGED;
+        for (uint32_t i = 0; i < divrig::NUM_OPS; i++) {
+            auto live = divrig::op_at(3, i);
+            live.entry.op_flags = flags;
+            last = crucible::test::dispatch_synthetic(vigil, live.entry, live.metas, live.n_metas).status();
+        }
+        return last;
+    };
+    const crucible::OpFlags with_gradients = crucible::OpFlags{}.with_grad_enabled();
+    crucible::ContentHash stored{};
+    {
+        crucible::Vigil recorder =
+            crucible::mint_vigil(kStartup, config_with_store(set.ref(), key, crucible::NumericsPolicy{}));
+        divrig::feed_one_region(recorder, 0, with_gradients);
+        crucible::test::flush_and_wait_region_published(kTest, recorder);
+        (void)replay_one_iteration(recorder, with_gradients);
+        CRUCIBLE_TEST_ASSERT(kTest, recorder.persist(ctx).is_ok() && "the recorder stores its region");
+        stored = newest_region(recorder).content_hash;
+    }
+    crucible::Vigil without_gradients = crucible::mint_vigil(kStartup, {});
+    divrig::feed_one_region(without_gradients, 0);
+    crucible::test::flush_and_wait_region_published(kTest, without_gradients);
+    CRUCIBLE_TEST_ASSERT(kTest, newest_region(without_gradients).content_hash == stored);
+
+    crucible::Vigil loader =
+        crucible::mint_vigil(kStartup, config_with_store(set.ref(), key, crucible::NumericsPolicy{}));
+    CRUCIBLE_TEST_ASSERT(kTest, loader.load(ctx, ctx.cap().alloc) && "the store gives the region of its head");
+    CRUCIBLE_TEST_ASSERT(kTest, replay_one_iteration(loader, {}) == crucible::ReplayStatus::COMPLETE);
+    CRUCIBLE_TEST_ASSERT(kTest, loader.diverged_count() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, count_ops_with_gradients(loader) == divrig::NUM_OPS);
+    ::fixy::check::pass(kTest, "  loaded_region_replays_under_another_gradient_mode: PASSED\n");
+}
+
 // Repeated loads of one head keep only the regions that the foreground can
 // still read.  Each load puts its region in an arena of its own, and the
 // next load ends each arena whose region no holder names.  The holders name
@@ -538,6 +596,7 @@ int main() {
         test_store_of_an_earlier_run_takes_a_later_step(path);
         test_second_process_runs_with_no_store(path);
         test_region_of_other_numerics_does_not_replay(path);
+        test_loaded_region_replays_under_another_gradient_mode(path);
         test_repeated_loads_keep_a_bounded_heap(path);
         return plan_store(plan, path, "");
     });

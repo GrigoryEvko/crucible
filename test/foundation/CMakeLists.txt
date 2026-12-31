@@ -7296,6 +7296,24 @@ foundation_neg_compile_test(neg_core_field_pairs_local_part_past_left_out
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression"
   "the field Handle::owner has no partner")
+foundation_neg_compile_test(neg_core_field_pairs_check_alone_name_with_no_field
+  "neg_core_field_pairs_check_alone_name_with_no_field\\.cpp:[0-9]+:[0-9]+: error: non-constant condition for static assertion"
+  "the field ReadNames::depth has no partner")
+foundation_neg_compile_test(neg_core_field_pairs_check_alone_value_with_a_pad_mark
+  "neg_core_field_pairs_check_alone_value_with_a_pad_mark\\.cpp:[0-9]+:[0-9]+: error: non-constant condition for static assertion"
+  "the field Source::rounding_mode has the mark pad_part, and left_out of the rule does not name it")
+foundation_neg_compile_test(neg_core_public_field_private
+  "neg_core_public_field_private\\.cpp:[0-9]+:[0-9]+: error: no matching function for call to .write_public_field<"
+  "the expression .is_public\\(.*uses_left_.* evaluated to .false")
+foundation_neg_compile_test(neg_core_public_field_private_copy
+  "neg_core_public_field_private_copy\\.cpp:[0-9]+:[0-9]+: error: no matching function for call to .read_public_field<"
+  "is_copy_constructible_v<.* evaluated to .false")
+foundation_neg_compile_test(neg_core_public_field_anonymous_union
+  "neg_core_public_field_anonymous_union\\.cpp:[0-9]+:[0-9]+: error: no matching function for call to .read_public_field<"
+  "the expression .has_identifier\\(.* evaluated to .false")
+foundation_neg_compile_test(neg_core_public_field_borrow
+  "neg_core_public_field_borrow\\.cpp:[0-9]+:[0-9]+: error: no matching function for call to .read_public_field<"
+  "the expression .is_plain_field_<.* evaluated to .false")
 foundation_neg_compile_test(neg_core_field_pairs_combine_type_with_no_call
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression"

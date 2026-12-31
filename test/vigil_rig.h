@@ -59,8 +59,9 @@ struct OpData {
 OpData op_at(uint32_t iter, uint32_t op_idx);
 
 // Two whole iterations and one signature-length head, which is the shortest
-// input that makes the detector confirm a boundary and publish a region.
-void feed_one_region(crucible::Vigil& vigil, uint32_t first_iter);
+// input that makes the detector confirm a boundary and publish a region.  Each op has the
+// flags.
+void feed_one_region(crucible::Vigil& vigil, uint32_t first_iter, crucible::OpFlags flags = {});
 
 }  // namespace divrig
 

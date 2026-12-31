@@ -21,6 +21,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/ArenaFrame.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/FieldPairs.h>
 #include <foundation/core/Oracle.h>
 #include <foundation/contracts/Decide.h>
 #include <foundation/contracts/Post.h>
@@ -250,6 +251,10 @@ private:
         ::fixy::RunOf<ScalarTailSlot const, kTailCount>, ::fixy::RunOf<StorageSource const, kOutputCount>> arrays_{};
 
 public:
+    // The fields of an op that the content hash of a region leaves out, each with its
+    // reason (OpHashFacts).
+    struct HashRule;
+
     bool grad_enabled = false;
 
     // The inference mode, the mutability (an op in place or with an out=
@@ -955,19 +960,25 @@ using TensorFields =
                        ::fixy::BitField<side::TensorDeviceIndexField, 8>, ::fixy::BitField<side::TensorRankField, 8>,
                        ::fixy::BitField<side::TensorLayoutField, 8>, ::fixy::BitField<side::TensorValueBitsField, 8>>;
 
+// The flags of a tensor that its word folds, and those that it leaves out: the state of
+// autograd, the contiguity, which follows from the strides, and the mark of a view, which
+// changes no element.  Each known flag is in one of the two.
+inline constexpr uint8_t kHashedTensorBits = meta_flags::IS_NEG | meta_flags::IS_CONJ;
+inline constexpr uint8_t kTensorBitsLeftOut =
+    meta_flags::IS_LEAF | meta_flags::HAS_GRAD_FN | meta_flags::IS_CONTIGUOUS | meta_flags::IS_VIEW;
+
 // The fields of meta other than its rank, with the rank field zero.  The device
 // comes through device_of.  This is the placement word of the overflow digest
 // of vessel/torch/entry_slots.h, which folds the rank by itself.  Each value
 // is a byte of its field, so each write has no test.
 [[nodiscard, gnu::always_inline]] inline TensorFields placement_fields_of(const TensorMeta& meta) noexcept {
-    constexpr auto kValueBits = static_cast<uint8_t>(meta_flags::IS_NEG | meta_flags::IS_CONJ);
     const TensorDevice device = device_of(meta);
     return TensorFields{}
         .with_fitting<side::TensorDtypeField>(::fixy::bit_cast<uint8_t>(meta.dtype))
         .with_fitting<side::TensorDeviceTypeField>(::fixy::bit_cast<uint8_t>(device.type()))
         .with_fitting<side::TensorDeviceIndexField>(::fixy::bit_cast<uint8_t>(device.index()))
         .with_fitting<side::TensorLayoutField>(::fixy::bit_cast<uint8_t>(meta.layout))
-        .with_fitting<side::TensorValueBitsField>(static_cast<uint8_t>(meta.flags & kValueBits));
+        .with_fitting<side::TensorValueBitsField>(static_cast<uint8_t>(meta.flags & kHashedTensorBits));
 }
 
 // The fields of meta: its placement fields and its rank.
@@ -1012,6 +1023,118 @@ using TensorFields =
     const uint64_t source_word = uint64_t{source.bits()} * detail::kStorageSourceMix;
     return (raw_dim_hash(dims) + offset_word + source_word) ^ tensor_fields_of(meta).bits();
 }
+
+// Facts of the content hash
+//
+// Four classes below name each field that the content hash of a region reads, of a
+// tensor, of a scalar of a tail, of an op and of a region.  The rule beside each class
+// names each other field, with the reason.  Two of these are no value but a slot of
+// arrays that the hash does read: arrays_ of an op and ops of a region.  The check file of this
+// header asks for one answer for each field (pairs_each_field of
+// foundation/core/FieldPairs.h).  So a field that a person adds to one of the four stops
+// the build, until it is in the hash or in a list.  test_content_hash_fields changes
+// each field, and it holds the hash to the lists.  No object of the four classes exists.
+//
+// Two programs that differ only in a field of a list have one hash, and thus one region in
+// a store.  The replay of the region follows both programs, because it compares the guard
+// word of each op, which leaves the same fields out.  This is correct while PyTorch
+// computes each op in the modes of the live thread.  A reason with the words "no kernel
+// reads it" names a fact that a kernel of a region must know.  Before the first such
+// kernel, the fact moves into the hash.
+
+struct TensorHashFacts {
+    TensorDimArray sizes{};
+    TensorDimArray strides{};
+    TensorRank ndim{};
+    ScalarType dtype{};
+    DeviceType device_type{};
+    int8_t device_idx = 0;
+    Layout layout{};
+    // The negative and the conjugate bit alone (kHashedTensorBits).
+    TensorFlags flags{};
+    int64_t storage_offset = 0;
+};
+
+struct TensorHashRule {
+    using left_out = ::foundation::core::LeftOut<
+        // The address and the number of an allocation of one process.
+        ^^TensorMeta::data_ptr, ^^TensorMeta::storage_generation,
+        // The state of autograd.  PyTorch keeps it for the live tensor, and no kernel reads
+        // it.
+        ^^TensorMeta::requires_grad, ^^TensorMeta::output_nr, ^^TensorMeta::grad_fn_hash,
+        // The count of the writes to the storage, which grows at each iteration.
+        ^^TensorMeta::version,
+        // The size of the whole storage.  The sizes, the strides and the offset give the
+        // elements that an op reads from its view.  The op resize_ is an exception: a larger
+        // storage takes the old bytes over, and their count is in no name.  PyTorch computes
+        // resize_ from the live size, and no kernel reads it.
+        ^^TensorMeta::storage_nbytes>;
+};
+
+struct TailHashFacts {
+    uint8_t position = 0;
+    ScalarType2 tag{};
+    TailRole role{};
+    // For a length and for the count of the tensors with no record.  The value of a
+    // scalar of a tail is an input of the region, or the digest slot folds it.
+    int64_t value = 0;
+};
+
+struct TailHashRule {
+    using left_out = ::foundation::core::LeftOut<^^ScalarTailSlot::pad>;
+};
+
+struct OpHashFacts {
+    SchemaHash schema_hash{};
+    ShapeHash shape_hash{};
+    OpDepth depth{};
+    ScalarSlotKinds scalar_kinds{};
+};
+
+struct TraceEntry::HashRule {
+    using left_out = ::foundation::core::LeftOut<
+        // The module and the line of the call.  They change no result.
+        ^^TraceEntry::scope_hash, ^^TraceEntry::callsite_hash,
+        // The gradient mode of the recording.  PyTorch computes each op in the mode of the
+        // live thread, and no kernel reads it.
+        ^^TraceEntry::grad_enabled,
+        // The mutability, which the schema gives, and the inference mode, the phase and the
+        // torch function mode of the recording.  PyTorch takes those of the live thread, and
+        // no kernel reads it.
+        ^^TraceEntry::flags,
+        // The row of the kernel table for the schema, in the process that recorded the op.
+        // An op of a store keeps that row, so it can differ from the row of this process.
+        // PyTorch picks the kernel of the live op, and no kernel reads it.
+        ^^TraceEntry::kernel_id,
+        // A byte that is always zero.
+        ^^TraceEntry::pad0,
+        // The hash does read the arrays.  They are in no pair, because the fold answers for
+        // each of them with its binding of run_indexes().
+        ^^TraceEntry::arrays_>;
+};
+
+struct RegionHashFacts {
+    // The policy and the eager word of the run, or zero for a region with no policy.
+    NumericsHash numerics{};
+};
+
+struct RegionHashRule {
+    using left_out = ::foundation::core::LeftOut<
+        // The place of the node in its DAG.  The merkle hash folds the content hash.
+        ^^TraceNode::kind, ^^TraceNode::merkle_hash, ^^TraceNode::next,
+        // Bytes that are always zero.
+        ^^TraceNode::pad,
+        // The hash itself.
+        ^^RegionNode::content_hash,
+        // The hash does read the ops.  They are in no pair, because OpHashFacts answers for
+        // each field of an op.  The first op gives its schema.
+        ^^RegionNode::ops, ^^RegionNode::first_op_schema,
+        // What a region gets after its hash: the kernel, its variant and its time.
+        ^^RegionNode::compiled, ^^RegionNode::variant_id, ^^RegionNode::measured_ms,
+        // The memory plan, for one rank, one world size and one device ability.  The load
+        // compares none of the three with those of the run, and no kernel reads the plan.
+        ^^RegionNode::plan>;
+};
 
 // The whole region content-hash format, and the only place it is written.
 //
@@ -1135,7 +1258,9 @@ private:
     // inputs and the schema give it for most ops.  An op with a storage as an
     // argument, such as set_, takes a storage that no input names.  The kernel of
     // resize_ reads the size of the storage: a storage that must grow is a new
-    // one, and another one keeps the elements past the end of the input.
+    // one, and another one keeps the elements past the end of the input.  A new
+    // one takes the old bytes over, and no step folds their count (storage_nbytes
+    // of TensorHashRule).
     //
     // No slot id folds.  The source of each input gives the wiring, and a slot
     // id adds only the number that the build gave a storage.  The build gives

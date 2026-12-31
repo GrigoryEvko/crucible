@@ -12,6 +12,13 @@
 //   combine_fields<Rule>(left, right)
 //                       a new object of the one class of both, whose each field is
 //                       the answer of the rule for the two fields of its name
+//   pairs_each_field<Target, Rule, Sources...>()
+//                       the check of the pairs of gather_fields alone, for which
+//                       the rule names each pad part of a source too
+//   keeps_field_out<Rule>(field)
+//                       true for a field that is in no pair of the rule
+//   read_public_field<Field>(object), write_public_field<Field>(object, value)
+//                       the value of one public field of an object, and its write
 //   FieldRule<Rule>     a class with no state whose call converts a field
 //   LeftOut<Fields...>  the statement of a rule whose pairs take each field other
 //                       than Fields and the pads
@@ -179,24 +186,38 @@ template <class Left, class... Parts>
     return found;
 }
 
+// What answers for a pad part: its mark alone, or its name in the list of the rule too.
+enum class PadAnswer : unsigned char {
+    mark,
+    list,
+};
+
 // True when each field of type and of its base classes has its one partner in Parts
 // or a mark that keeps it out.  Each other field stops the build with its name.  The
 // walk reads the private fields too, for their names and marks alone, because a
 // private field with no mark would else stay out in silence.  Complexity: the
 // fields of type times the fields of Parts.
-template <class Left, class... Parts>
+template <PadAnswer Pads, class Left, class... Parts>
 [[nodiscard]] consteval bool pairs_each_field_(std::meta::info type) {
     using ::foundation::reflect::refuse_with_parts;
     if (base_count(type) != std::meta::bases_of(type, std::meta::access_context::unprivileged()).size()) {
         refuse_with_parts({"the class ", type, " has a base class that is not public, so it takes no pair"}, type);
     }
     for (std::meta::info const base : std::meta::bases_of(type, std::meta::access_context::unprivileged())) {
-        static_cast<void>(pairs_each_field_<Left, Parts...>(std::meta::type_of(base)));
+        static_cast<void>(pairs_each_field_<Pads, Left, Parts...>(std::meta::type_of(base)));
     }
     for (std::meta::info const member :
          std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
         if (!std::meta::has_identifier(member) || std::meta::is_bit_field(member)) {
             refuse_with_parts({"the field ", member, " has no name or is a bit-field, so it takes no pair"}, member);
+        }
+        if constexpr (Pads == PadAnswer::list) {
+            if (::foundation::reflect::carries_annotation(member, ^^pad_part) && !FieldsLeftOut_<Left>::holds(member)) {
+                refuse_with_parts({"the field ", member,
+                                   " has the mark pad_part, and left_out of the rule does not name it.  Name it there "
+                                   "when each byte of it is always zero.  A field with a value is no pad part"},
+                                  member);
+            }
         }
         bool const is_kept_out = is_kept_out_<Left>(member);
         FieldPartner const partner = find_partner_<Left, Parts...>(member);
@@ -219,8 +240,9 @@ template <class Left, class... Parts>
         }
         if (partners == 0) {
             refuse_with_parts({"the field ", member,
-                               " has no partner.  Give the other side a field of its name, give this field the mark "
-                               "local_part or pad_part, or name it in left_out of the rule"},
+                               " has no partner.  Give the other side a field of its name, or name this field in "
+                               "left_out of the rule.  The mark local_part is for a value with no meaning outside its "
+                               "process, and pad_part is for bytes that are always zero"},
                               member);
         }
         if (partners != 1) refuse_with_parts({"the field ", member, " has more than one partner"}, member);
@@ -474,6 +496,58 @@ template <class Rule, std::size_t... Indexes, class T>
 
 }  // namespace detail
 
+// True when each field of Target and each field of each source is in one pair, or the rule
+// or a mark keeps it out.  Each other field stops the build with its name.  A code that
+// reads the fields of a source by itself asks this door, such as a hash that must answer
+// for each field.  Target then only names the fields that the code reads, and no object of
+// it exists.  The door compares the names and not the types.
+//
+// The list left_out must name each pad part of a source too.  A mark is easy to copy, so a
+// field with a value can take the place of a pad and keep its mark.  Such a field is in no
+// list, and the build stops with its name.
+template <class Target, FieldRule Rule, class... Sources>
+    requires(sizeof...(Sources) != 0) && std::is_class_v<Target> && (std::is_class_v<Sources> && ...)
+[[nodiscard]] consteval bool pairs_each_field() {
+    using Left = detail::left_out_of_t<Rule>;
+    return detail::pairs_each_field_<detail::PadAnswer::mark, Left, Sources...>(^^Target)
+        && (detail::pairs_each_field_<detail::PadAnswer::list, Left, Target>(^^Sources) && ...);
+}
+
+// True for a field that is in no pair of Rule: a field of its list left_out, or a pad
+// part.  For a rule with no list, a local part too.  A test of such a code asks it, so
+// the list of the rule and the code cannot say two things.
+template <FieldRule Rule>
+[[nodiscard]] consteval bool keeps_field_out(std::meta::info field) {
+    return detail::is_kept_out_<detail::left_out_of_t<Rule>>(field);
+}
+
+// A field that each code can name in an object of T: a public field of T itself with a name that
+// is no bit-field.  An anonymous union is a field with no name.  A field of a base class is
+// refused, because T can have the base with less access.  The field is of a type that a pair
+// takes, so a copy of its value holds no borrow.
+template <class T, std::meta::info Field>
+concept PublicFieldOf =
+    std::is_class_v<T> && std::meta::is_nonstatic_data_member(Field) && std::meta::is_public(Field)
+    && std::meta::has_identifier(Field) && !std::meta::is_bit_field(Field) && (std::meta::parent_of(Field) == ^^T)
+    && detail::is_plain_field_<std::remove_const_t<detail::public_field_t<Field>>>;
+
+// The value of the public field of object that Field names, and the write of a value into it.
+// The language makes no access check for a splice of a member, so the constraint of the two
+// doors makes it.  A walk over the fields of a class uses them, such as a test that changes
+// each field.  The write takes no const field, and the read takes no field whose type keeps its
+// copy private.
+template <std::meta::info Field, class T>
+    requires PublicFieldOf<T, Field> && std::is_copy_constructible_v<std::remove_const_t<detail::public_field_t<Field>>>
+[[nodiscard, gnu::always_inline]] constexpr auto read_public_field(T const& object) noexcept {
+    return detail::public_field_<Field>(object);
+}
+template <std::meta::info Field, class T>
+    requires PublicFieldOf<T, Field> && std::is_copy_assignable_v<detail::public_field_t<Field>>
+[[gnu::always_inline]] constexpr void
+write_public_field(T& object, std::type_identity_t<detail::public_field_t<Field>> const& value) noexcept {
+    detail::public_field_<Field>(object) = value;
+}
+
 // A new Target from the fields of the sources.  Each field of Target and each
 // field of each source is in one pair, or it has a mark that keeps it out.  So
 // a field that a person adds to one of the classes stops the build until the
@@ -483,8 +557,8 @@ template <class Target, FieldRule Rule, class... Sources>
          && std::is_nothrow_default_constructible_v<Target>
 [[nodiscard]] constexpr Target gather_fields(Sources const&... sources) noexcept {
     using Left = detail::left_out_of_t<Rule>;
-    static_assert(detail::pairs_each_field_<Left, Sources...>(^^Target));
-    static_assert((detail::pairs_each_field_<Left, Target>(^^Sources) && ...));
+    static_assert(detail::pairs_each_field_<detail::PadAnswer::mark, Left, Sources...>(^^Target));
+    static_assert((detail::pairs_each_field_<detail::PadAnswer::mark, Left, Target>(^^Sources) && ...));
     constexpr std::size_t pair_count = detail::field_pairs_v_<Left, Target, Sources...>.count;
     Target target{};
     detail::gather_all_<Rule>(std::make_index_sequence<pair_count>{}, target, sources...);
@@ -501,8 +575,8 @@ template <FieldRule Rule, class Source, class... Targets>
          && (!std::is_const_v<Targets> && ...)
 [[nodiscard]] constexpr bool scatter_fields(Source const& source, Targets&... targets) noexcept {
     using Left = detail::left_out_of_t<Rule>;
-    static_assert(detail::pairs_each_field_<Left, Targets...>(^^Source));
-    static_assert((detail::pairs_each_field_<Left, Source>(^^Targets) && ...));
+    static_assert(detail::pairs_each_field_<detail::PadAnswer::mark, Left, Targets...>(^^Source));
+    static_assert((detail::pairs_each_field_<detail::PadAnswer::mark, Left, Source>(^^Targets) && ...));
     constexpr std::size_t pair_count = detail::field_pairs_v_<Left, Source, Targets...>.count;
     return detail::scatter_all_<Rule>(std::make_index_sequence<pair_count>{}, source, targets...);
 }
@@ -515,7 +589,7 @@ template <FieldRule Rule, class T>
     requires std::is_class_v<T> && std::is_nothrow_default_constructible_v<T>
 [[nodiscard]] constexpr T combine_fields(T const& left, T const& right) noexcept {
     using Left = detail::left_out_of_t<Rule>;
-    static_assert(detail::pairs_each_field_<Left, T>(^^T));
+    static_assert(detail::pairs_each_field_<detail::PadAnswer::mark, Left, T>(^^T));
     constexpr std::size_t pair_count = detail::field_pairs_v_<Left, T, T>.count;
     T target{};
     detail::combine_all_<Rule>(std::make_index_sequence<pair_count>{}, target, left, right);

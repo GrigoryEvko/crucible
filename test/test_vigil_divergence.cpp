@@ -54,17 +54,18 @@ OpData op_at(uint32_t iter, uint32_t op_idx) {
     return made;
 }
 
-void feed_one_region(crucible::Vigil& vigil, uint32_t first_iter) {
-    for (uint32_t iter = first_iter; iter < first_iter + 2; iter++) {
-        for (uint32_t i = 0; i < NUM_OPS; i++) {
-            auto recorded = op_at(iter, i);
-            (void)crucible::test::record_synthetic(vigil, recorded.entry, recorded.metas, recorded.n_metas);
-        }
-    }
-    for (uint32_t i = 0; i < K; i++) {
-        auto recorded = op_at(first_iter + 2, i);
+void feed_one_region(crucible::Vigil& vigil, uint32_t first_iter, crucible::OpFlags flags) {
+    const auto record = [&vigil, flags](uint32_t iter, uint32_t op_idx) {
+        auto recorded = op_at(iter, op_idx);
+        recorded.entry.op_flags = flags;
         (void)crucible::test::record_synthetic(vigil, recorded.entry, recorded.metas, recorded.n_metas);
+    };
+    for (uint32_t iter = first_iter; iter < first_iter + 2; iter++) {
+        for (uint32_t i = 0; i < NUM_OPS; i++)
+            record(iter, i);
     }
+    for (uint32_t i = 0; i < K; i++)
+        record(first_iter + 2, i);
 }
 
 }  // namespace divrig

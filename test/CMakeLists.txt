@@ -976,6 +976,9 @@ crucible_test(test_tensor_words)
 # GUARD_WORD_VERSION, which the versions of the store and of the trace file
 # follow.
 crucible_test(test_guard_word_version)
+# Each field of an op, of a tensor and of a scalar of a tail against the lists of
+# the content hash: a field of a list moves no hash, and each other one does.
+crucible_test(test_content_hash_fields)
 # The table of the handles of the Vigils of the vessel: each status of a
 # handle, on a table of two slots, and the end of a Vigil against the claims
 # and the reads of a second thread.
@@ -2876,6 +2879,10 @@ crucible_neg_compile_test(neg_dag_op_arrays_set_on_a_plain_op
 crucible_neg_compile_test(neg_dag_runs_bound_without_one
   "neg_dag_runs_bound_without_one\\.cpp:[0-9]+:[0-9]+: error: only 7 names provided for structured binding"
   "decomposes into 8 elements")
+# The content hash of a region answers for each field of an op by its name.
+crucible_neg_compile_test(neg_dag_content_hash_new_field_of_an_op
+  "neg_dag_content_hash_new_field_of_an_op\\.cpp:[0-9]+:[0-9]+: error: non-constant condition for static assertion"
+  "the field WiderOp::rounding_mode has no partner")
 crucible_neg_compile_test(neg_dag_op_with_no_store_of_its_tail
   "static assertion failed: no store filled the run of the set at this index"
   "the comparison reduces to .\\(6 == 8\\).")

@@ -207,6 +207,40 @@ static_assert(field_pairs_v_<void, Leaf, LeafRecord>.partners[3] == ^^LeafRecord
 }
 static_assert(pairs_the_fields_of_each_base());
 
+// The check of the pairs alone takes a class of names that no conversion fills: the types
+// of a pair can differ, and it asks no rule for a call.
+struct LeafNames {
+    bool kind = false;
+    bool depth = false;
+    bool hash = false;
+};
+struct LeafNamesRule {
+    using left_out = LeftOut<^^Leaf::variant, ^^Leaf::address, ^^Root::pad>;
+};
+static_assert(pairs_each_field<LeafNames, LeafNamesRule, Leaf>());
+
+// A field of the list and a pad part are out of the pairs, and each other field is in one.
+static_assert(keeps_field_out<LeafNamesRule>(^^Leaf::variant) && keeps_field_out<LeafNamesRule>(^^Leaf::address));
+static_assert(keeps_field_out<LeafNamesRule>(^^Root::pad) && !keeps_field_out<LeafNamesRule>(^^Root::depth));
+static_assert(keeps_field_out<LeafToRecord>(^^Leaf::address) && !keeps_field_out<LeafToRecord>(^^Leaf::variant));
+
+// The doors of one public field read and write the value of the field.  A field of a base class,
+// a field of another class and a bit-field are no such field.  The fixtures neg_core_public_field_*
+// hold the other refusals.
+struct HoldsBits {
+    std::uint32_t low : 4 = 0;
+};
+static_assert(PublicFieldOf<Leaf, ^^Leaf::variant> && !PublicFieldOf<Leaf, ^^Root::depth>);
+static_assert(!PublicFieldOf<Leaf, ^^LeafRecord::depth> && !PublicFieldOf<HoldsBits, ^^HoldsBits::low>);
+static_assert(std::is_same_v<decltype(read_public_field<^^Counts::inputs>(kCounts)), std::uint16_t>);
+static_assert(read_public_field<^^Root::kind>(Root{}) == 7);
+[[nodiscard]] consteval bool writes_one_public_field() {
+    Counts counts = kCounts;
+    write_public_field<^^Counts::inputs>(counts, 8);
+    return read_public_field<^^Counts::inputs>(counts) == 8 && counts.outputs == kCounts.outputs;
+}
+static_assert(writes_one_public_field());
+
 // A record with another kind than the constructor wrote gives false.
 [[nodiscard]] consteval bool refuses_another_kind() {
     Leaf read{};
