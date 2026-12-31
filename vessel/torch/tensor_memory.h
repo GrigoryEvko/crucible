@@ -2,8 +2,9 @@
 
 // The memory of the CPU tensors of PyTorch from the heap of Crucible, through the hook c10::SetCPUAllocator of PyTorch.
 //
-//   settle_tensor_memory(wanted)    the first call of the process decides who gives the memory, and each later call
-//                                   changes nothing (CrucibleConfiguration.tensor_memory of vessel_api.h)
+//   TensorMemoryStep::settle_tensor_memory(wanted)
+//                     the first call of the process decides who gives the memory, and each later call changes nothing
+//                     (CrucibleConfiguration.tensor_memory of vessel_api.h)
 //
 // Switch
 //   The switch is off by default, and a process with the switch off keeps the allocator of PyTorch and pays nothing.  With
@@ -41,9 +42,12 @@
 
 namespace crucible::vessel {
 
-// A CRUCIBLE_TENSOR_MEMORY_* value, which the create of the Vigil of the session checked.  The caller holds the one
-// producer role of the process, so no two calls run at the same time.  PyTorch says that its hook is not safe beside a
-// take of another thread, so a program opens its first session before it starts threads that make tensors.
-void settle_tensor_memory(std::uint32_t wanted) noexcept;
+// The last step of the open of a session (session_steps.h).
+struct TensorMemoryStep {
+    // A CRUCIBLE_TENSOR_MEMORY_* value, which the create of the Vigil of the session checked.  The caller holds the one
+    // producer role of the process, so no two calls run at the same time.  PyTorch says that its hook is not safe beside
+    // a take of another thread, so a program opens its first session before it starts threads that make tensors.
+    static void settle_tensor_memory(std::uint32_t wanted) noexcept;
+};
 
 }  // namespace crucible::vessel

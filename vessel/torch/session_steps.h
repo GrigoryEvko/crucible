@@ -14,6 +14,13 @@
 // only through a defect, and such a defect ends the process: a failed undo
 // would leave a live Vigil with no owner.
 //
+// The last step gives the wish of the configuration for the memory of the CPU
+// tensors to the process (tensor_memory.h), and it cannot fail.  A failed open
+// does not reach it, so such an open decides nothing for the process.  The
+// thread holds its Vigil in this step, and the create refuses each other thread
+// while a Vigil has a holder (vigil_handles.h).  So no two opens run it at the
+// same time.
+//
 // The close clears the TLS state and ends the Vigil.  It writes the handle 0
 // after the end of the Vigil.  So a second close, after a close that stopped
 // at the end, does only the step that is left.
@@ -28,6 +35,7 @@
 //   uint32_t create(uint32_t eager, const CrucibleSession& session, CrucibleHandle& handle)
 //   uint32_t set_record_mode()
 //   uint32_t set_context(CrucibleHandle handle)
+//   void     settle_tensor_memory(uint32_t wanted)
 //   void     clear_tls()
 //   uint32_t destroy(CrucibleHandle handle)
 
@@ -86,6 +94,8 @@ template <class Steps>
             return fail(CRUCIBLE_SESSION_STEP_TLS_CONTEXT, context_status);
         }
     }
+    // The create checked the record of the configuration, so it is there.
+    steps.settle_tensor_memory(session.configuration->tensor_memory);
     session.handle = handle;
     session.eager_numerics = eager;
     session.step = CRUCIBLE_SESSION_STEP_DONE;

@@ -3,8 +3,11 @@
 //
 // A failed open leaves nothing behind: for each step of the open that fails
 // in turn, the open gives the status of that step and names it, and no Vigil
-// stays live and the TLS state is clear.  An open with each step gives the
-// handle and the eager word, and its close ends each resource.  A close that
+// stays live and the TLS state is clear.  Such an open also decides nothing
+// about the memory of the tensors.  An open with each step gives the
+// handle and the eager word, it gives the memory value of its configuration to
+// the process one time while it holds its Vigil, and its close ends each
+// resource.  A close that
 // stops at the end of the Vigil keeps the Vigil, and a second close ends only
 // the Vigil.  A
 // block with an option bit that has no name or a pad word that is not zero is
@@ -39,7 +42,7 @@ constexpr CrucibleConfiguration kConfiguration{
     .version = CRUCIBLE_CONFIGURATION_VERSION,
     .size = sizeof(CrucibleConfiguration),
     .perf_reports = CRUCIBLE_PERF_REPORTS_FAILURES,
-    .tensor_memory = CRUCIBLE_TENSOR_MEMORY_OF_PYTORCH,
+    .tensor_memory = CRUCIBLE_TENSOR_MEMORY_OF_CRUCIBLE,
     .pmu_period_hardware = 0,
     .pmu_period_dynamic = 0,
     .pmu_period_software = 0,
@@ -56,6 +59,9 @@ struct CountingSteps {
     int live_vigils = 0;
     bool is_mode_set = false;
     bool is_context_set = false;
+    // How many times the open gave the memory value of the record to the
+    // process on a live Vigil.
+    int settled = 0;
 
     [[nodiscard]] uint32_t status_of(uint8_t step, uint8_t failing_step) const noexcept {
         return step == failing_step ? refusal : uint32_t{CRUCIBLE_HANDLE_LIVE};
@@ -82,6 +88,9 @@ struct CountingSteps {
         const uint32_t status = status_of(CRUCIBLE_SESSION_STEP_TLS_CONTEXT, fail_at);
         if (status == CRUCIBLE_HANDLE_LIVE && handle == kHandle) is_context_set = true;
         return status;
+    }
+    void settle_tensor_memory(uint32_t wanted) noexcept {
+        if (live_vigils == 1 && wanted == kConfiguration.tensor_memory) ++settled;
     }
     void clear_tls() noexcept {
         is_mode_set = false;
@@ -118,7 +127,7 @@ void test_failed_open_leaves_nothing() {
         CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::open_session(steps, session) == CRUCIBLE_HANDLE_WRONG_THREAD);
         CRUCIBLE_TEST_ASSERT(kTest, session.step == step);
         CRUCIBLE_TEST_ASSERT(kTest, session.handle == 0);
-        CRUCIBLE_TEST_ASSERT(kTest, steps.holds_nothing());
+        CRUCIBLE_TEST_ASSERT(kTest, steps.holds_nothing() && steps.settled == 0);
     }
 }
 
@@ -130,7 +139,7 @@ void test_open_then_close_ends_each_resource() {
     CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::open_session(steps, session) == CRUCIBLE_HANDLE_LIVE);
     CRUCIBLE_TEST_ASSERT(kTest, session.step == CRUCIBLE_SESSION_STEP_DONE);
     CRUCIBLE_TEST_ASSERT(kTest, session.handle == kHandle && session.eager_numerics == kEagerWord);
-    CRUCIBLE_TEST_ASSERT(kTest, steps.live_vigils == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, steps.live_vigils == 1 && steps.settled == 1);
     CRUCIBLE_TEST_ASSERT(kTest, steps.is_mode_set && steps.is_context_set);
 
     CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::close_session(steps, session) == CRUCIBLE_HANDLE_LIVE);
@@ -151,7 +160,7 @@ void test_open_with_no_option_only_creates() {
                             .pad0 = 0,
                             .configuration = &kConfiguration};
     CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::open_session(steps, session) == CRUCIBLE_HANDLE_LIVE);
-    CRUCIBLE_TEST_ASSERT(kTest, session.handle == kHandle && steps.live_vigils == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, session.handle == kHandle && steps.live_vigils == 1 && steps.settled == 1);
     CRUCIBLE_TEST_ASSERT(kTest, !steps.is_mode_set && !steps.is_context_set);
     CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::close_session(steps, session) == CRUCIBLE_HANDLE_LIVE);
     CRUCIBLE_TEST_ASSERT(kTest, steps.holds_nothing());

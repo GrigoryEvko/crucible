@@ -4967,8 +4967,9 @@ namespace {
 // The steps of a session (session_steps.h) on the entries of the two
 // libraries.  The create and the destroy are entries of the vessel library,
 // which this library links, and the two share the table of the handles
-// (vigil_handles.h).
-struct LibrarySessionSteps {
+// (vigil_handles.h).  The step for the memory of the tensors comes from
+// tensor_memory.h.
+struct LibrarySessionSteps : crucible::vessel::TensorMemoryStep {
     [[nodiscard]] uint32_t read_eager_numerics(uint32_t& eager) noexcept {
         return crucible_dispatch_eager_numerics(&eager);
     }
@@ -5034,10 +5035,7 @@ CRUCIBLE_API uint32_t crucible_dispatch_last_error(char* out, uint32_t capacity,
 CRUCIBLE_API uint32_t crucible_dispatch_open_session(CrucibleSession* io) noexcept {
     if (io == nullptr) return CRUCIBLE_HANDLE_REFUSED;
     LibrarySessionSteps steps{};
-    const uint32_t status = crucible::vessel::open_session(steps, *io);
-    // The create checked the record, so a live session has one.
-    if (status == CRUCIBLE_HANDLE_LIVE) crucible::vessel::settle_tensor_memory(io->configuration->tensor_memory);
-    return status;
+    return crucible::vessel::open_session(steps, *io);
 }
 
 // The close of a session on the steps of the two libraries (dispatch_api.h).
