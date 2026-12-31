@@ -97,8 +97,13 @@ struct GraphPublishTag {};
 //     the park makes a system call, which wakes the stage: the record that
 //     reaches the position, or a later one when that record misses the park.
 //     The drain counts such wakes (BackgroundThread::drain_record_wakes).
+//   - After a pop of few ops, a drain stage with a CPU of its own rests on
+//     drain_rest_park_ of BackgroundThread for kDrainRest, with no spin.  A flush
+//     and a stop end the rest at once.
 //   - The exit of a forward and a flush ask the drain stage for the ops of the
-//     ring, and they wake it at once (BackgroundThread::ask_drain_).
+//     ring, and they wake a stage that parks on the ring at once
+//     (BackgroundThread::ask_drain_).  An exit wakes no stage that rests, so it
+//     makes no call of the kernel then, and the stage reads the ask after the rest.
 //   - The detect stage and the build stage receive with receive_waiting of
 //     StagePolicy, so they park until the stage before them pushes or closes.
 //   - A detect stage that keeps a marker or a work with no room parks on
@@ -241,6 +246,16 @@ inline constexpr uint32_t kWaitOps = 512;
 static_assert(uint64_t{kWaitOps} * kMaxOpRecords <= MetaLog::SEGMENT_RECORDS
                   && MetaLog::SEGMENT_RECORDS <= MetaLog::MIN_CAPACITY / 2,
               "the ops of one wait of the drain fill at most half of the smallest metadata log");
+
+// The ops of a pop that is not a small one, and the rest after a small one.  A drain with a CPU
+// of its own rests after it took fewer ops, and then it takes each op that came.  A region needs
+// some hundred microseconds or more, so nothing waits for one op.  With no rest, a program that
+// records an op each microsecond gives one batch for each op, and the drain stage and the detect
+// stage then use two whole CPUs.  Each look of the drain also reads a line of the ring that the
+// record of an op writes.  A fast program fills a pop, so it gets no rest.  The kernel ends the
+// rest some microseconds late, and at 10 ns an op that time gives some thousand ops.
+inline constexpr size_t kFewOps = 64;
+inline constexpr ::fixy::Quantity<::fixy::unit::Nanosecond, uint64_t> kDrainRest{uint64_t{30000}};
 
 // The wait of the drain stage after a pop.
 //   ops come    kWaitOps ops, or kOpAgeLimitNanos.  A slow program then pays one
@@ -821,6 +836,8 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
           allocation, ::fixy::HeapCount<::fixy::Option<RegionKey>>::of_width(setup.limits.region_store.raw()),
           ::fixy::Option<RegionKey>{}, note)},
       uncompiled_regions_{allocation, setup.limits.uncompiled_queue, note},
+      drain_rest_park_{
+          ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.park_seed().with_fenced_sides(); })},
       publish_park_{
           ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.park_seed().with_fenced_sides(); })},
       detect_park_{
@@ -1318,6 +1335,22 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
         if (was_woken && !is_called()) static_cast<void>(record_wakes.bump());
         return ::foundation::os::ParkOutcome::woke;
     };
+    // One rest after a pop of few ops (kFewOps).  It is false when the clock does not read.  A
+    // flush and a stop end the rest at once, and the stage reads each other ask after it.
+    uint64_t const rest_nanos =
+        ::fixy::Option<DrainRest>{owner.drain_rest_}.value_or(detail::bg_pipeline::kDrainRest).raw();
+    auto const rest = [&rest_park = std::as_const(owner.drain_rest_park_), rest_nanos, &ctx, &is_called]() noexcept {
+        return ::fixy::futex::Deadline::after(
+                   ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx),
+                   ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), rest_nanos)
+            .match(
+                [&rest_park, &ctx, &is_called](::fixy::futex::Deadline deadline) noexcept {
+                    static_cast<void>(rest_park.park_unless_until(ctx, deadline, is_called));
+                    return true;
+                },
+                [](::foundation::os::Errno) noexcept { return false; });
+    };
+    const bool can_rest = owner.drain_rest_.is_some() || (takes_each_op && owner.drain_budget_.is_none());
 
     while (true) {
         if (owner.stop_requested.peek()) break;
@@ -1332,10 +1365,12 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
         TraceRing::OpColumns ops = pop();
         if (ops.size() < BATCH_SIZE) asks_taken = asks_now;
         is_idle = ops.size() == 0 && !was_asked;
+        bool const took_few = !is_idle && ops.size() < detail::bg_pipeline::kFewOps;
 
         // An ask gets a batch, also one with no op: the detect stage takes the
         // exit of a forward at the end of a batch.
         if (!is_idle) push(out, std::move(ops));
+        if (can_rest && took_few && rest()) continue;
 
         // The spin of the budget, then the parks, until the ring holds the
         // entries of the wait, a deadline passes, or a call holds

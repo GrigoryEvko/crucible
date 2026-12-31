@@ -426,6 +426,7 @@ crucible_test(test_background_thread_start_stop)
 crucible_test(test_background_thread_long_forward)
 # The gate of the region callback holds the build stage while the program records.
 crucible_test(test_background_thread_held_build)
+crucible_test(test_background_thread_drain_rest)
 crucible_test(test_background_thread_waiting_regions)
 # The publish stage takes the commit markers between two steps of a packing, and it
 # commits them after the publish of the region in hand.
@@ -2838,6 +2839,10 @@ crucible_neg_compile_test(neg_background_thread_start_takes_no_sides
 # no product code shortens or lengthens it.
 crucible_neg_compile_test(neg_background_thread_drain_budget_without_test
   "no matching function for call to .crucible::BackgroundThread::Stopped<.anonymous.::Scope>::fix_drain_budget\\(fixy::InitLoadCtx"
+  "requires +CtxOwnsCapability<Ctx, foundation::effects::Effect::Test>")
+# The rest of the drain has the same rule.
+crucible_neg_compile_test(neg_background_thread_drain_rest_without_test
+  "no matching function for call to .crucible::BackgroundThread::Stopped<.anonymous.::Scope>::fix_drain_rest\\(fixy::InitLoadCtx"
   "requires +CtxOwnsCapability<Ctx, foundation::effects::Effect::Test>")
 # Fixed columns of the ops of a trace hold the one key of their frames.  A body of
 # the fill door that reaches the batch does not compile, so no body opens a second

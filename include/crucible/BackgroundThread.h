@@ -1232,6 +1232,12 @@ private:
     // its start, after the start of its thread.
     ::fixy::Option<::foundation::os::WaitBudget> drain_budget_{};
 
+    // The rest of the drain stage that a test fixed (Stopped::fix_drain_rest), or none: a stage
+    // with a CPU of its own then rests for kDrainRest (src/BackgroundThread.cpp).  The owner writes
+    // it as drain_budget_.
+    using DrainRest = ::fixy::Quantity<::fixy::unit::Nanosecond, uint64_t>;
+    ::fixy::Option<DrainRest> drain_rest_{};
+
     // The parks of the drain stage that a record ended (drain_record_wakes).
     // The drain stage is the one writer.
     ::fixy::AtomicMonotonic<uint64_t> drain_record_wakes_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
@@ -1961,6 +1967,7 @@ public:
     void signal_stop() const noexcept {
         stop_requested.signal();
         ring_->with_owner([](TraceRing const& ring) noexcept { ring.wake_consumer(); });
+        drain_rest_park_.notify();
     }
 
 private:
@@ -1980,13 +1987,21 @@ private:
     // reference can ask, and two threads can.
     mutable ::fixy::Atomic<uint64_t> drain_asks_{0};
 
-    // Asks the drain stage for the ops of the ring, and ends its park.
-    // Complexity: one atomic add, one fence and one load, and one futex wake
-    // when the stage parks.
+    // Asks the drain stage for the ops of the ring, and ends its park on the ring.
+    // A stage that rests (drain_rest_park_) reads the ask after its rest.
+    // Complexity: one atomic add, one fence and one load, and one futex wake when
+    // the stage parks on the ring.
     void ask_drain_() const noexcept {
         static_cast<void>(drain_asks_.fetch_add_acq_rel(1));
         ring_->with_owner([](TraceRing const& ring) noexcept { ring.wake_consumer(); });
     }
+
+    // The word on which the drain stage rests after a pop of few ops, with a short deadline
+    // (kDrainRest of src/BackgroundThread.cpp).  Only a flush and a stop notify it, because their
+    // callers wait for the stage.  The exit of a forward does not, so it makes no call of the kernel
+    // for a stage that rests.  Each rest ends at its deadline, and the stage then reads the asks.
+    // The word takes a fence on both sides, as publish_park_ does.
+    alignas(64)::fixy::concurrent::ParkWord drain_rest_park_;
 
     // The word on which the publish stage parks with no deadline
     // (fixy/concurrent/ParkWord.h).  The build stage notifies it after each
@@ -2118,9 +2133,12 @@ public:
             ::fixy::fence_seq_cst();
             return base + processed.load_acquire() >= target_produced || run.load_acquire() != PipelineRun::running;
         };
-        // The drain stage can wait for more ops, so the flush asks it for the
-        // ops that the ring holds.
-        if (count_processed_ring_ops() < target_produced) ask_drain_();
+        // The drain stage can wait for more ops or rest, so the flush asks it for
+        // the ops that the ring holds, and it ends the rest.
+        if (count_processed_ring_ops() < target_produced) {
+            ask_drain_();
+            drain_rest_park_.notify();
+        }
         ::fixy::concurrent::wait_for<FlushPolicy>(ctx, processed_events_, is_settled);
         if (count_processed_ring_ops() >= target_produced) return ::fixy::Unit{};
         return ::fixy::err(FlushRefusal::pipeline_stopped);
@@ -2164,6 +2182,11 @@ public:
     // publish_sleeps.
     [[nodiscard]] uint32_t detect_sleeps(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
         return detect_park_.count_sleeps();
+    }
+
+    // The rests of the drain stage, as publish_sleeps.
+    [[nodiscard]] uint32_t drain_rests(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
+        return drain_rest_park_.count_sleeps();
     }
 
     // The parks of the build stage that waited for the rows of a region, as publish_sleeps.
@@ -3724,6 +3747,16 @@ public:
         requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>
     void fix_drain_budget(Ctx const& /*ctx*/, ::foundation::os::WaitBudget budget) & noexcept {
         held_().drain_budget_ = ::fixy::some(budget);
+    }
+
+    // Fixes the rest of the drain stage after a pop of few ops for a test, before a start.  The
+    // stage then rests also when it shares its CPU.  A test gives a rest that is longer than its
+    // run, so only a flush or a stop can end one, and no clock decides the test.  The door takes a
+    // context that owns Test, as fix_drain_budget does.  Each later start keeps the rest.
+    template <class Ctx>
+        requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>
+    void fix_drain_rest(Ctx const& /*ctx*/, ::fixy::Quantity<::fixy::unit::Nanosecond, uint64_t> rest) & noexcept {
+        held_().drain_rest_ = ::fixy::some(rest);
     }
 
     // Runs the pipeline on the thread of the caller (run_in_row_).  The context
