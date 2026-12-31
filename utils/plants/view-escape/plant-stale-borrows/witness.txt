@@ -1563,3 +1563,29 @@ error raw_regions src/raw_regions.cpp:20 | this use reads a borrow of items in v
 error raw_regions src/raw_regions.cpp:28 | this use reads a borrow of items in view after an assignment of items
 text raw_regions | the region 'PROBE[one-raw-read]' covers raw types and raw calls, and it does not name the kind 'stale-borrow'
 text raw_regions | the region 'PROBE[no-raw-read]' covers raw types and raw calls, and it does not name the kind 'stale-borrow'
+
+# In the unit new_homes an owner moves into a new home, and the home ends it.  A closure holds
+# the owner by value and the View beside it, and its body ends the owner, so the call of the
+# closure is the use: a move into a local (39), a call (47) and an assignment in a closure that a
+# callee runs (52).  A list takes the owner, and the list ends (65), a clear ends the element
+# (74), and a clear ends an element that a set put there (84).  An exchange puts the owner into
+# an array that ends (94), and a temporary Record ends with its expression (101).
+compile new_homes src/new_homes.cpp must-consume=on
+flag new_homes -freflection
+exit new_homes fail
+finding new_homes view-escape stale-borrow src/new_homes.cpp:39:15 | borrow of items in a closure argument after a call of a closure that captures own
+finding new_homes view-escape stale-borrow src/new_homes.cpp:47:15 | borrow of items in a closure argument after a call of a closure that captures own
+finding new_homes view-escape stale-borrow src/new_homes.cpp:52:20 | borrow of items in a closure argument after a call of a closure that captures own
+finding new_homes view-escape stale-borrow src/new_homes.cpp:65:12 | borrow of items in view after the end of the scope of lists
+finding new_homes view-escape stale-borrow src/new_homes.cpp:74:12 | borrow of items in view after a call of foundation::core::FixedList::clear with lists
+finding new_homes view-escape stale-borrow src/new_homes.cpp:84:12 | borrow of items in view after a call of foundation::core::FixedList::clear with lists
+finding new_homes view-escape stale-borrow src/new_homes.cpp:94:12 | borrow of items in view after the end of the scope of slot
+finding new_homes view-escape stale-borrow src/new_homes.cpp:101:12 | borrow of items in view after the end of the scope of a temporary
+error new_homes src/new_homes.cpp:39 | this use reads a borrow of items in a closure argument after a call of a closure that captures own
+error new_homes src/new_homes.cpp:47 | this use reads a borrow of items in a closure argument after a call of a closure that captures own
+error new_homes src/new_homes.cpp:52 | this use reads a borrow of items in a closure argument after a call of a closure that captures own
+error new_homes src/new_homes.cpp:65 | this use reads a borrow of items in view after the end of the scope of lists
+error new_homes src/new_homes.cpp:74 | this use reads a borrow of items in view after a call of foundation::core::FixedList::clear with lists
+error new_homes src/new_homes.cpp:84 | this use reads a borrow of items in view after a call of foundation::core::FixedList::clear with lists
+error new_homes src/new_homes.cpp:94 | this use reads a borrow of items in view after the end of the scope of slot
+error new_homes src/new_homes.cpp:101 | this use reads a borrow of items in view after the end of the scope of a temporary

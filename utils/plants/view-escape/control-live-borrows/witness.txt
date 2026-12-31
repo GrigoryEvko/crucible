@@ -539,3 +539,9 @@ exit undeclared_copy pass
 compile late_instances src/late_instances.cpp
 flag late_instances -freflection
 exit late_instances pass
+
+# In the unit new_homes an owner moves into a new home, and the home lives while a View of the
+# owner is in use.
+compile new_homes src/new_homes.cpp must-consume=on
+flag new_homes -freflection
+exit new_homes pass

@@ -1,0 +1,104 @@
+// An owner moves into a new home, and a View from before the move reads while the home
+// keeps the owner.
+//
+// A closure holds the owner by value and the View beside it.  Its body only reads, it
+// writes no new owner, or it gives the owner to its caller, which keeps it.  A callee runs
+// such a closure and ends it only after the call.  A list keeps the owner over a second
+// append and over a move of the list.  An exchange puts the owner into an array that lives
+// on, and the array before it ends.  A temporary Record goes into a named one, and a call
+// reads a temporary Record beside the View.
+#include <foundation/core/Array.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Record.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+using Lists = fc::FixedList<Items, 2>;
+using Pair = fc::Record<Items, int>;
+
+template <class Body>
+unsigned long run_body(Body body) noexcept {
+    return body();
+}
+
+unsigned long count_of(Pair const& pair, View view) noexcept {
+    return pair.at(fc::index<0>()).size() + view.size();
+}
+
+unsigned long closure_keeps_its_owner() noexcept {
+    Items items{};
+    auto const run = [view = items.view(), own = std::move(items)]() noexcept { return own.size() + view.size(); };
+    return run();
+}
+
+unsigned long callee_runs_the_closure() noexcept {
+    Items items{};
+    return run_body([view = items.view(), own = std::move(items)]() noexcept { return own.size() + view.size(); });
+}
+
+unsigned long closure_ends_a_different_owner() noexcept {
+    Items items{};
+    Items other{};
+    return run_body([view = items.view(), own = std::move(items), spare = std::move(other)]() mutable noexcept {
+        spare = Items{};
+        return own.size() + view.size();
+    });
+}
+
+unsigned long closure_gives_its_owner_back() noexcept {
+    Items items{};
+    auto run = [view = items.view(), own = std::move(items)]() mutable noexcept {
+        static_cast<void>(view.size());
+        return std::move(own);
+    };
+    Items const back = run();
+    return back.size();
+}
+
+unsigned long list_keeps_the_owner() noexcept {
+    Items items{};
+    View const view = items.view();
+    Lists lists{};
+    static_cast<void>(lists.append(std::move(items)).expect("the list is empty"));
+    static_cast<void>(lists.append(Items{}).expect("the list has one element"));
+    return view.size();
+}
+
+unsigned long list_moves_with_the_owner() noexcept {
+    Items items{};
+    View const view = items.view();
+    Lists lists{};
+    static_cast<void>(lists.append(std::move(items)).expect("the list is empty"));
+    Lists const home{std::move(lists)};
+    return home.size() + view.size();
+}
+
+unsigned long exchange_ends_the_old_owner() noexcept {
+    Items items{};
+    View const view = items.view();
+    Items slot{};
+    { Items const old = std::exchange(slot, std::move(items)); }
+    return slot.size() + view.size();
+}
+
+unsigned long temporary_goes_into_a_name() noexcept {
+    Items items{};
+    View const view = items.view();
+    Pair const pair = Pair{std::move(items), 3};
+    return pair.at(fc::index<0>()).size() + view.size();
+}
+
+unsigned long call_reads_a_temporary() noexcept {
+    Items items{};
+    View const view = items.view();
+    return count_of(Pair{std::move(items), 3}, view);
+}
+
+}  // namespace planted

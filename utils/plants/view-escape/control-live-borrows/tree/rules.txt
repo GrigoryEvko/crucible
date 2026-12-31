@@ -20,6 +20,7 @@ admit foundation::lifetime_bound | the annotation that CRUCIBLE_LIFETIMEBOUND wr
 admit foundation::permissions | the root of a channel and the lease of its producer root
 admit fixy | the end of a channel and the wrapper of a getter
 admit std::move | a cast to an rvalue reference
+admit std::exchange | a move of an owner into a home that has one
 admit std::tuple | the tuple whose parts a door of std lends
 admit std::pair | the pair whose parts a door of std lends
 admit std::array | the array whose parts a door of std lends

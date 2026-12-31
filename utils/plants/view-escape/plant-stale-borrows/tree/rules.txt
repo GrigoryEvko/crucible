@@ -22,6 +22,7 @@ admit foundation::linear | the mark of the linear class
 admit foundation::lifetime_bound | the annotation that CRUCIBLE_LIFETIMEBOUND writes on a parameter
 admit fixy | the locks, the regions and the wrapper of a getter of the planted code
 admit std::move | a cast to an rvalue reference
+admit std::exchange | a move of an owner into a home that has one
 admit std::tuple | the tuple whose parts a door of std lends
 admit std::pair | the pair whose parts a door of std lends
 admit std::array | the array whose parts a door of std lends

@@ -150,6 +150,9 @@
 //     reference does not end the object itself, and a target is no such object.
 //
 // Temporaries
+//     An initializer builds the members of its object, and an initializer inside of it
+//     builds a member or a base part of the same object (built_part_).  So an owner that
+//     moves into a Record, whose elements stand in base parts, ends with that Record.
 //     A temporary ends with its full expression, unless a name keeps it alive.  So a
 //     name that keeps a View of make().view() reads ended storage, and a read of that
 //     View in the same expression is correct.  Two facts must hold for the end of a loan
@@ -211,7 +214,10 @@
 //     a use of the borrow after that end.  The effects of the body judge the end, as
 //     they judge a later use.  One closure that captures the object by a reference
 //     that is not const and holds a borrow of it is both arguments, because its body
-//     can end the object through the capture and then read the borrow.  A borrow class
+//     can end the object through the capture and then read the borrow.  A closure that
+//     holds an owner by value and a borrow of its storage is both arguments too
+//     (check_owned_capture).  The effect of a body has no order, so a body that reads the
+//     borrow first and then ends the owner gives a finding (fail closed).  A borrow class
 //     counts also when its argument can write, as a walk that a fold takes by an rvalue
 //     reference and as a View of the payload of a Box that is not const.  Two borrow
 //     classes that can both write the same types at one place name two parts of one run,
@@ -248,8 +254,13 @@
 //     A move of an owner keeps the storage behind it, so each loan whose route has
 //     a class in the bytes of the moved object goes to the new object.  A call
 //     whose result can hold the owner gives the loan to the object of the result.
-//     When a different argument can keep the owner too, such as the array of an
-//     exchange, the loan goes to no place, and only the body of the call ends it.
+//     When one different argument can keep the owner too, such as the array of an
+//     exchange, or the list of an append whose result gives a refused element back,
+//     the loan goes to the object of that argument.  So the end of that object ends the
+//     borrow, also when the result got the owner (fail closed).  When two or more
+//     arguments can keep it, the loan goes to no place, and only the body of the call
+//     ends it (fail open).  The units new_homes of the plant plant-stale-borrows and of
+//     the control control-live-borrows pin these forms.
 //     An owner can also leave its wrapper, as the array leaves in take() of a class
 //     that holds it.  Then the result cannot hold the wrapper, but it can hold each
 //     owner of the route whose own pointers name a target.  The loan goes to the
@@ -5284,6 +5295,9 @@ private:
                     end_loan(static_cast<int>(index), make_end(EndKind::scope, place));
                 }
             }
+            if (is_closure_type(TREE_TYPE(temporary))) {
+                state_.loans.erase(root_id(place));
+            }
         }
     }
 
@@ -7086,10 +7100,22 @@ private:
             case REQUIRES_EXPR:
                 return;
             case CONSTRUCTOR: {
+                // The object that the initializer builds: the slot of a temporary, or the
+                // member or base part that the initializer around this one gives.
+                int const built_part = std::exchange(built_part_, kNoPlace);
+                int const object = slot != NULL_TREE && DECL_P(slot) ? places_.root(slot) : built_part;
+                bool const is_closure_slot = slot != NULL_TREE && DECL_P(slot) && is_closure_type(TREE_TYPE(node));
+                if (is_closure_slot) {
+                    state_.loans.erase(static_cast<int>(DECL_UID(slot)));
+                }
                 unsigned position = 0;
                 tree field = NULL_TREE;
                 tree value = NULL_TREE;
                 FOR_EACH_CONSTRUCTOR_ELT(CONSTRUCTOR_ELTS(node), position, field, value) {
+                    bool const is_member = object != kNoPlace && field != NULL_TREE && TREE_CODE(field) == FIELD_DECL;
+                    int const member = is_member ? places_.field(object, field) : kNoPlace;
+                    tree const inner = strip_value(value);
+                    built_part_ = inner != NULL_TREE && TREE_CODE(inner) == CONSTRUCTOR ? member : kNoPlace;
                     // A capture by a reference reads nothing of its object (the moves).
                     bool const is_reference_capture = field != NULL_TREE && TREE_CODE(field) == FIELD_DECL
                                                    && is_capture_field(field)
@@ -7097,11 +7123,17 @@ private:
                     bool const outer = std::exchange(is_unread_object_, is_unread_object_ || is_reference_capture);
                     walk_expression(value);
                     is_unread_object_ = outer;
-                    bool const is_member =
-                        slot != NULL_TREE && DECL_P(slot) && field != NULL_TREE && TREE_CODE(field) == FIELD_DECL;
-                    int const member = is_member ? places_.field(places_.root(slot), field) : kNoPlace;
+                    built_part_ = kNoPlace;
                     end_trivial_move(value, member);
                     transfer_temporary(value, member);
+                    // A temporary closure holds the loans of a capture from here on, so the
+                    // move of the owner into a later capture takes them along.
+                    if (is_closure_slot && is_member) {
+                        std::vector<int> const lent = loans_of_member(field, value, TREE_TYPE(node));
+                        if (!lent.empty()) {
+                            add_indices(state_.loans[static_cast<int>(DECL_UID(slot))], lent);
+                        }
+                    }
                 }
                 return;
             }
@@ -7534,7 +7566,11 @@ private:
         // the argument itself, so a change of its old value ends none of them.
         for (const KeptObject& kept : std::exchange(kept_objects_, {})) {
             transfer_loans(kept.from, kept.to, kept.type, NULL_TREE, MoveKind::whole);
-            note_kept(kept.from, kept.to, kept.type);
+            // An owner of the caller that the result can hold does not leave its place for
+            // sure, so the effect of this body does not name it.
+            if (!kept.can_be_result) {
+                note_kept(kept.from, kept.to, kept.type);
+            }
         }
         read_captures(arguments, 0, callee);
         ++calls_;
@@ -7788,6 +7824,38 @@ private:
                     record_use(holder_of(closure, held), held, {add_end(end)});
                 }
             }
+        }
+        for (int object : closure.places) {
+            // A local and a temporary closure hold the loans of their captures.
+            auto const found = state_.loans.find(root_id(object));
+            if (found == state_.loans.end()) {
+                continue;
+            }
+            for (int held : std::vector<int>{found->second}) {
+                check_owned_capture(closure, object, held, own, callee);
+            }
+        }
+    }
+
+    // The closure CLOSURE at the place OBJECT holds the borrow HELD, and the owner of the
+    // borrow is a capture by value of the same closure.  Its body can end that capture and
+    // then read the borrow.  The effect of the body on the capture judges the use, and it
+    // has no order, so a body that reads first gives a finding too (fail closed).
+    void check_owned_capture(const Argument& closure, int object, int held, unsigned own, tree callee) {
+        int const place = loans_[held].place;
+        if (place == object || !places_.holds(object, place)) {
+            return;
+        }
+        int const capture = places_.ancestor(place, places_.depth(object) + 1);
+        if (places_.kind(capture) != StepKind::field || !is_capture_field(places_.decl(capture))) {
+            return;
+        }
+        End end = make_end(EndKind::call, capture);
+        end.callee = callee;
+        end.is_closure = true;
+        end.taking = taking_of_capture(own, DECL_UID(places_.decl(capture)));
+        if (ends_loan(loans_[held], capture, end, places_.type(capture))) {
+            record_use(holder_of(closure, held), held, {add_end(end)});
         }
     }
 
@@ -8592,6 +8660,13 @@ private:
             is_rvalue_end_ = false;
             note_taking(place, end.taking);
         }
+        // One different argument can keep the object, as the list of an append does whose
+        // result gives a refused element back.  The loans go to that argument.
+        int const keeper = is_kept_elsewhere ? keeping_place(arguments, index) : kNoPlace;
+        if (keeper != kNoPlace && places_.root_decl(keeper) != places_.root_decl(place)) {
+            kept_objects_.push_back(KeptObject{place, keeper, argument.held, true});
+            return;
+        }
         // A result or a built object that keeps the object takes it whole.
         transfer_loans(place, kept, argument.held, NULL_TREE, kept != kNoPlace ? MoveKind::whole : MoveKind::consume);
         if (kept != kNoPlace) {
@@ -9213,11 +9288,15 @@ private:
     tree access_base_decl_ = NULL_TREE;
     // The object that the call in hand initializes.
     tree result_slot_ = NULL_TREE;
+    // The member or base part that the initializer in hand builds inside of a different
+    // initializer, or kNoPlace.
+    int built_part_ = kNoPlace;
     // The objects that a different argument of the call in hand keeps.
     struct KeptObject {
         int from = kNoPlace;
         int to = kNoPlace;
         tree type = NULL_TREE;
+        bool can_be_result = false;  // the result of the call can hold the object too
     };
     std::vector<KeptObject> kept_objects_;
     // The temporaries with an end of the full expression in hand.
