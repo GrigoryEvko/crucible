@@ -28,6 +28,7 @@
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/PipeSignal.h>
 #include <foundation/os/ProcessPath.h>
+#include <foundation/os/SchedWords.h>
 #include <foundation/os/Syscall.h>
 
 #include <asm/stat.h>
@@ -1121,6 +1122,13 @@ bool has_failed_sync_(StatusReadKey key, os::OpenNumber directory) noexcept {
     return file_identity_(key, directory)
         .match([](FileIdentity identity) noexcept { return failed_directories.holds(identity); },
                [](os::Errno) noexcept { return true; });
+}
+
+core::Result<core::ElementCount, os::Errno> open_file_limit_(::fixy::GrantKey<sc::SyscallId::getrlimit> key) noexcept {
+    os::KernelLimit limit{};
+    CRUCIBLE_TRY(_, os::unit_of(os::raw_syscall(::fixy::granted_call(key), os::kLimitOfOpenFiles,
+                                                static_cast<void const*>(&limit))));
+    return core::ElementCount{core::saturating_narrow<std::size_t>(limit.soft)};
 }
 
 UnitResult write_full_test_(WriteKey key, os::OpenNumber number, void const* first, std::size_t count,

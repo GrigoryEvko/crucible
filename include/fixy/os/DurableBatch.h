@@ -45,8 +45,9 @@
 //   directory of fixy/os/Fs.h).
 //
 // Files that the kernel does not take
-//   The kernel can refuse the call that submits, for example with eagain when it has no memory.  Each file
-//   that it did not take then goes through the plain calls, one after the other.  So does each file in a
+//   The kernel can refuse the call that submits, for example with eagain when it has no memory.  It can also
+//   take a request and cancel it before it runs, when the user has no thread left for a worker.  Each file
+//   of such a request goes through the plain calls, one after the other.  So does each file in a
 //   child after a fork, which must not touch the queues of its parent (fixy/os/Io.h), and a file with no
 //   byte.  A caller sees no difference but the time.
 //
@@ -273,7 +274,9 @@ class DurableBatch final : ::foundation::NoObject<DurableBatch> {
             static_cast<void>(Door::unqueue(Key{}, ring));
     }
 
-    // Puts each end that the completion queue holds at its place, and gives their count.
+    // Puts each end that the completion queue holds at its place, and gives their count.  The kernel cancels
+    // a request when it can start no worker for it, as at the limit of the threads of the user.  Such a request
+    // never ran, so it has no end, as one that the kernel did not take.
     template <::fixy::io::RingShape Shape>
     [[nodiscard]] static std::uint32_t take_ends_(::fixy::io::IoUringRing<Shape>& ring,
                                                   Requests<Shape>& requests) noexcept {
@@ -281,7 +284,8 @@ class DurableBatch final : ::foundation::NoObject<DurableBatch> {
             ::foundation::core::Option<::fixy::io::detail::RingReport> report = Door::take_end(Key{}, ring);
             if (report.is_none()) return taken;
             ::fixy::io::detail::RingReport const ended = std::move(report).expect("the test for no report returned");
-            requests.put_end(ended.request, ::foundation::core::some(ended.moved));
+            if (failure_of_(ended.moved) != Errno::ecanceled)
+                requests.put_end(ended.request, ::foundation::core::some(ended.moved));
         }
     }
 

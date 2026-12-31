@@ -60,6 +60,9 @@ using WrittenGroup = ::fixy::Record<std::size_t, NewObjects, GroupImages, GroupE
 enum class AddedObject : std::uint8_t {
     // The group has the file of the object.
     opened,
+    // The group has the file of the object, and it is the last one that leaves the rest of the
+    // process enough descriptors.
+    opened_last,
     // The store has an entry at the name of the object.  The group does nothing with it.
     present,
     // The image of the object is past the bound of the group.
@@ -90,13 +93,23 @@ void take_stored(::fixy::FixedList<StoredObject, kGroupRegions>& objects, ::fixy
     return held == 0 || (held <= kGroupImageBytes && image_bytes <= kGroupImageBytes - held);
 }
 
+// The bound of the numbers of the descriptors of a group: the last quarter of the numbers
+// below the limit of the process stays free for its other threads while the group waits.
+template <class Ctx>
+[[nodiscard]] ::fixy::ElementCount descriptor_bound(Ctx const& ctx) noexcept {
+    return ::fixy::fs::open_file_limit(ctx).match(
+        [](::fixy::ElementCount limit) noexcept { return ::fixy::ElementCount{limit.raw() - limit.raw() / 4}; },
+        [](::foundation::os::Errno) noexcept { return ::fixy::ElementCount{::fixy::max_of<std::size_t>}; });
+}
+
 // Opens the file of the object of payload in its shard under objects_dir, and adds it to the
 // group with its image.  Complexity: linear in the image and in the files of the group.
 template <class Ctx>
 [[nodiscard]] ::fixy::Result<AddedObject, StoreError>
 add_object(Ctx const& ctx, ::foundation::effects::Alloc allocation, ::fixy::fs::ProcRootRef proc,
-           ::fixy::fs::DirectoryHandle const& objects_dir, Cipher::ContentAddressedRegionPayload payload,
-           GroupImages& images, GroupLeaves& leaves, GroupFiles& files) noexcept {
+           ::fixy::fs::DirectoryHandle const& objects_dir, ::fixy::ElementCount bound,
+           Cipher::ContentAddressedRegionPayload payload, GroupImages& images, GroupLeaves& leaves,
+           GroupFiles& files) noexcept {
     CRUCIBLE_LET_ELSE(held, payload.get(), ::fixy::err(StoreError::no_payload));
     const std::uint64_t hash = held->content_hash.raw();
     if (hash == 0) return ::fixy::err(StoreError::no_payload);
@@ -109,10 +122,11 @@ add_object(Ctx const& ctx, ::foundation::effects::Alloc allocation, ::fixy::fs::
     if (!has_room_for(images, image.size())) return AddedObject::no_room;
     CRUCIBLE_TRY(file,
                  ::fixy::fs::mint_durable_file_at<EntryCommit>(ctx, proc, shard_dir.ref()).map_err(store_error_of_));
+    const bool has_spare = ::fixy::fs::has_numbers_below(file, bound);
     static_cast<void>(files.append(std::move(file)).expect("a group has room for each of its files"));
     static_cast<void>(images.append(std::move(image)).expect("a group has room for each of its images"));
     static_cast<void>(leaves.append(leaf).expect("a group has room for each of its names"));
-    return AddedObject::opened;
+    return has_spare ? AddedObject::opened : AddedObject::opened_last;
 }
 
 // Makes the shard directory of each region of commits under objects_dir, with no sync.
@@ -140,16 +154,20 @@ template <class Ring, class Ctx>
     // The group has the regions before the first one whose object does not open, and the next
     // group starts with that one.  A group has two descriptors for each region, so a process
     // near its limit of open files gets smaller groups and no failure.
+    const ::fixy::ElementCount bound = descriptor_bound(ctx);
     GroupFiles files{};
     GroupImages images{};
     GroupLeaves leaves{};
     NewObjects is_new{};
     std::size_t count = 0;
+    bool is_last = false;
     for (Cipher::RegionCommit const& commit : commits) {
+        if (is_last) break;
         const ::fixy::Result<AddedObject, StoreError> added =
-            add_object(ctx, allocation, proc, objects_dir, commit.payload, images, leaves, files);
+            add_object(ctx, allocation, proc, objects_dir, bound, commit.payload, images, leaves, files);
         if (!added.is_ok_and([](AddedObject what) { return what != AddedObject::no_room; })) break;
-        if (added.is_ok_and([](AddedObject what) { return what == AddedObject::opened; })) is_new.set(index_of(count));
+        is_last = added.is_ok_and([](AddedObject what) { return what == AddedObject::opened_last; });
+        if (added.is_ok_and([](AddedObject what) { return what != AddedObject::present; })) is_new.set(index_of(count));
         ++count;
     }
 

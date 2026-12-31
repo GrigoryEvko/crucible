@@ -767,6 +767,10 @@ public:
     // HEAD gets its new value one time, after the last group.  One region, and a
     // host that gives no io_uring, take the calls of store() for each object.
     //
+    // A group holds two open files for each region while it waits.  It leaves the last
+    // quarter of the open files of the process to the other threads, so near that limit the
+    // groups are smaller.
+    //
     // A failure ends the call at the region that failed.  The regions before it
     // have their commits, and no later region has one.  An object of a later
     // region can be in the store with no commit, as after a store() alone.  A stop

@@ -883,6 +883,10 @@ void remember_failed_sync_(StatusReadKey key, ::foundation::os::OpenNumber direc
 // no system call.  Complexity: linear in the count of the directories of the set.
 [[nodiscard]] bool has_failed_sync_(StatusReadKey key, ::foundation::os::OpenNumber directory) noexcept;
 
+// The soft limit of the open files of the process (open_file_limit).
+[[nodiscard]] ::foundation::core::Result<::foundation::core::ElementCount, ::foundation::os::Errno>
+open_file_limit_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::getrlimit> key) noexcept;
+
 // Full transfers
 //   The loops of read_full_ and write_full_.  The step moves at most remaining
 //   bytes at offset, and gives the count that the kernel moved or the error of
@@ -2223,6 +2227,16 @@ template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     return ::fixy::os::detail::HandleDoor::number_of(dir).match(
         [key](::foundation::os::OpenNumber directory) noexcept { return detail::has_failed_sync_(key, directory); },
         [](::foundation::os::Errno) noexcept { return true; });
+}
+
+// The most open files of the process: its soft limit (getrlimit of RLIMIT_NOFILE).  Each
+// new descriptor gets the lowest free number, and an open with no free number below the
+// limit gives emfile.
+template <eff::IsCtx Ctx>
+    requires CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::getrlimit>
+[[nodiscard]] inline ::foundation::core::Result<::foundation::core::ElementCount, ::foundation::os::Errno>
+open_file_limit(Ctx const& ctx) noexcept {
+    return detail::open_file_limit_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::getrlimit>(ctx));
 }
 
 // Calls under a directory
@@ -4336,6 +4350,17 @@ public:
         return end_entry_(std::move(file), error);
     }
 
+    // True when the descriptors of file have numbers below bound (has_numbers_below).
+    template <class State, ReplaceCommit Commit>
+    [[nodiscard]] static bool has_numbers_below_(DurableFile<State, Commit> const& file,
+                                                 ::foundation::core::ElementCount bound) noexcept {
+        auto const is_below = [bound](::foundation::os::OpenNumber number) noexcept {
+            return ::foundation::core::saturating_narrow<std::size_t>(number.raw()) < bound.raw();
+        };
+        return ::fixy::os::detail::HandleDoor::number_of(file.file_.ref()).is_ok_and(is_below)
+            && ::fixy::os::detail::HandleDoor::number_of(file.directory_.ref()).is_ok_and(is_below);
+    }
+
     // The end of file with no commit.  It removes the exclusive name of a file
     // of the fallback, and the close of its descriptor frees a file with no
     // name.  It gives fault back, so a door ends the file and gives its fault
@@ -4686,6 +4711,15 @@ template <ReplaceCommit Commit, eff::IsCtx Ctx>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, DurableFault>
 sync_entry(Ctx const& ctx, DurableFile<durable_state::Named, Commit>&& file) noexcept {
     return detail::DurableFileDoor::sync_entry_(ctx, std::move(file));
+}
+
+// True when each descriptor of file has a number below bound.  A new descriptor gets the
+// lowest free number, so a writer of many files that ends at such a bound below
+// open_file_limit leaves the numbers above it to the rest of the process.
+template <DurableState State, ReplaceCommit Commit>
+[[nodiscard]] inline bool has_numbers_below(DurableFile<State, Commit> const& file,
+                                            ::foundation::core::ElementCount bound) noexcept {
+    return detail::DurableFileDoor::has_numbers_below_(file, bound);
 }
 
 // Ends file with no commit (the durable file).  A writer whose source failed
