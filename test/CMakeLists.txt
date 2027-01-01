@@ -4781,7 +4781,7 @@ crucible_neg_compile_test(neg_tracering_try_reserve_called
 #   * neg_tracering_try_append_raw_entry: the append door gets a raw entry.
 crucible_neg_compile_test(neg_tracering_try_record_raw_entry
   "invalid initialization of reference of type .const crucible::ValidatedOp&. from expression of type .const crucible::TraceRing::Entry."
-  "in passing argument 3 of .bool crucible::try_record\\(TraceRing::Producer&, MetaLog::Producer&, const ValidatedOp&")
+  "in passing argument 3 of .crucible::RecordAnswer crucible::try_record\\(TraceRing::Producer&, MetaLog::Producer&, const ValidatedOp&")
 crucible_neg_compile_test(neg_tracering_try_append_raw_entry
   "use of deleted function .static void crucible::TraceRing::try_append\\(Producer&, const Entry&"
   "the ring takes only an entry that passed the trust ladder")

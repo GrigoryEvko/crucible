@@ -208,12 +208,12 @@ private:
 //
 // The recording ring keeps one cache line per operation, which is far too
 // small for a tensor's sizes, strides, type and device. That data lives here
-// instead, and each ring slot carries the index of its block. An append that
-// finds this buffer full yields no index: the operation is still recorded well
-// enough to detect an iteration boundary, but the graph build does not skip
-// that operation and carry on. build_trace_from returns no graph the moment
-// it meets an operation that had tensors and no index, which discards the
-// whole iteration. A full buffer costs the iteration, not one node.
+// instead, and each ring slot carries the index of its block. A full buffer
+// takes no block, and the record path then keeps the operation out of the ring
+// too (try_record of crucible/ValidatedOp.h). An operation in the ring with
+// tensors and no index would cost its whole iteration, because
+// build_trace_from returns no graph the moment it meets one. The program waits
+// for room and records the operation again, or it goes on without it.
 struct CRUCIBLE_OWNER MetaLog {
     // The capacity of a log of the default budget: 2^20 records of 176
     // bytes, 176 MiB.
@@ -711,18 +711,20 @@ public:
                               .head_seen = log.start_.value()};
     }
 
-    // Appends a run of metadata records and returns the index of the first,
-    // or no index if the log is full or the run is empty.  The producer end
-    // proves the one writer of the counter and of the slots it is about to
-    // fill, which the thread-safety analysis cannot express, so it is
-    // suppressed here.  The publish loads nothing from the head.  O(1) for each record.
-    [[nodiscard]] CRUCIBLE_INLINE static MetaIndex try_append(Producer& producer, MetaRun metas)
+    // Appends a run of metadata records and gives the index of the first, or the index
+    // none for an empty run, which writes nothing.  A full log gives no value, writes
+    // nothing and counts nothing, because the caller can wait for room and give the run
+    // again.  A caller that gives the op of the run up says so (count_refused_op).  The
+    // producer end proves the one writer of the counter and of the slots it is about to
+    // fill, which the thread-safety analysis cannot express, so it is suppressed here.
+    // The publish loads nothing from the head.  O(1) for each record.
+    [[nodiscard]] CRUCIBLE_INLINE static ::fixy::Option<MetaIndex> try_put_records(Producer& producer, MetaRun metas)
         CRUCIBLE_NO_THREAD_SAFETY {
         MetaLog& log = *producer.owner_;
         producer_state& state = producer.state_;
         // The count of a run of at least one record holds its bounds in its type, so the
         // step of the run takes it with no check.
-        CRUCIBLE_LET_ELSE(records, metas.count(), MetaIndex::none());
+        CRUCIBLE_LET_ELSE(records, metas.count(), ::fixy::some(MetaIndex::none()));
         const uint64_t head = state.own_head.get();
         // A stop that says there is room is always right, because the real counter only ever
         // frees more.  Only a run past the stop needs the cross-core read, so the buffer asks
@@ -730,7 +732,7 @@ public:
         // of a segment goes on in the segment of the next turn.
         if (!log.records_.try_put(state.records_at, head, metas, [&log] noexcept { return log.tail_.get(); }))
             [[unlikely]]
-            return log.refuse_records_(records.raw());
+            return ::fixy::none;
         // A record spans three cache lines, so the buffer asks for each line of the next
         // slot.  Issuing them before the publishing store rather than after gives them
         // the whole of the caller's remaining work to complete in.  The prefetch itself has
@@ -743,7 +745,39 @@ public:
                                                    ::fixy::WideStep<MAX_CAPACITY>::of(records));
         // The index is the one from before the publish.  The one after it names the slot past
         // the run, and every reader would skip the run.
-        return MetaIndex{head};
+        return ::fixy::Option<MetaIndex>::some(MetaIndex{head});
+    }
+
+    // Appends a run as try_put_records does, for a caller that never gives a run again:
+    // a full log counts the op of the run as refused and gives the index none.
+    [[nodiscard]] CRUCIBLE_INLINE static MetaIndex try_append(Producer& producer, MetaRun metas)
+        CRUCIBLE_NO_THREAD_SAFETY {
+        return try_put_records(producer, metas)
+            .match([](MetaIndex start) noexcept { return start; },
+                   [&producer, &metas]() noexcept {
+                       count_refused_op(producer, metas.view().size());
+                       return MetaIndex::none();
+                   });
+    }
+
+    // Counts one op that the producer gives up, because the log has no room for its records,
+    // at least one, or for its tail.  Cold: only a full log or a full tail ring reaches it.
+    CRUCIBLE_COLD static void count_refused_op(Producer& producer, uint64_t records) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
+        producer.owner_->count_refusal_(records);
+    }
+    CRUCIBLE_COLD static void count_refused_tail(Producer& producer) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        producer.owner_->count_refused_tail_();
+    }
+
+    // True when the tail ring takes one more tail.  Only the producer fills the ring, so the
+    // answer stays true until its next put.  Only a tail past the stop of the place reads the
+    // counter of the consumer.  O(1).
+    [[nodiscard]] static bool has_tail_room(Producer const& producer) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        MetaLog const& log = *producer.owner_;
+        producer_state const& state = producer.state_;
+        return log.tails_.has_room(state.tails_at, state.own_tail_head.get() + 1,
+                                   [&log] noexcept { return log.tails_released_.get(); });
     }
 
     // The append of a pure caller, with the gate of TraceRing::try_append_pure:
@@ -1019,8 +1053,8 @@ private:
 
     [[nodiscard]] static constexpr tail_release_writer prove_tail_release_writer_() noexcept { return {}; }
 
-    // Only refuse_records_ and count_refused_tail_ make the proof of the counts of
-    // refusals, and only try_append and try_put_tail of the producer end call them.
+    // Only count_refusal_ and count_refused_tail_ make the proof of the counts of
+    // refusals, and only doors of the producer end call them.
     [[nodiscard]] static constexpr refusal_writer prove_refusal_writer_() noexcept { return {}; }
 
     // The run from start up to end, for mint_published_run, which checked it
@@ -1051,14 +1085,13 @@ private:
     // Counts one append of records records that the log refused at its
     // capacity.  Cold: only a full log reaches it.  The producer is the one
     // writer, so each count steps from its own value with a release store.
-    // records is at least one (the test of zero in try_append), so each step
-    // moves forward.  Gives the index of a refused run, which is none.
-    [[nodiscard]] CRUCIBLE_COLD MetaIndex refuse_records_(uint64_t records) noexcept {
+    // records is at least one (an empty run finds room in each log), so each step
+    // moves forward.
+    CRUCIBLE_COLD void count_refusal_(uint64_t records) noexcept {
         uint64_t const ops = refused_ops_.peek_relaxed(prove_refusal_writer_());
         refused_ops_.advance_sole_writer_by_proof_from(prove_refusal_writer_(), ops, ops + 1);
         uint64_t const refused = refused_records_.peek_relaxed(prove_refusal_writer_());
         refused_records_.advance_sole_writer_by_proof_from(prove_refusal_writer_(), refused, refused + records);
-        return MetaIndex::none();
     }
 
     // Counts one tail that the full tail ring refused.  Cold: only a full tail ring

@@ -141,8 +141,10 @@ void walk(uint64_t seed, uint64_t steps) noexcept {
             for (uint64_t puts = MostRun == 1 ? 1 + draw.next(32) : 1; puts-- > 0;) {
                 uint64_t const run = 1 + draw.next(MostRun);
                 bool const has_room = head + run - tail <= capacity;
-                bool const is_written = put_rows<Rows, MostRun>(rows, cursor, head, run, lap,
-                                                                [oldest = tail]() noexcept { return oldest; });
+                auto const read_oldest = [oldest = tail]() noexcept { return oldest; };
+                CRUCIBLE_TEST_ASSERT(kTest, rows.has_room(cursor, head + run, read_oldest) == has_room
+                                                && "the test of the room and the walk do not agree");
+                bool const is_written = put_rows<Rows, MostRun>(rows, cursor, head, run, lap, read_oldest);
                 CRUCIBLE_TEST_ASSERT(kTest, is_written == has_room && "the buffer sees another room");
                 if (is_written) head += run;
                 refusals += is_written ? 0 : 1;

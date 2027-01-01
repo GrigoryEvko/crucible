@@ -155,6 +155,19 @@ public:
         return Cursor{.entered_end = start / SegmentRows * SegmentRows, .to_slot = 0};
     }
 
+    // True when the buffer has room for a run that ends at the position end.  Only the writer takes
+    // room, and the releaser only frees more.  So the answer true stays true until the next write, and
+    // the write of that run cannot fail.  read_oldest is the one of try_put.  A run up to the stop of
+    // the cursor takes one compare.  O(1).
+    template <class ReadOldest>
+        requires ::foundation::linear::LentNothrowCallTo<uint64_t, ReadOldest const&>
+    [[nodiscard]] CRUCIBLE_INLINE bool has_room(Cursor const& cursor, uint64_t end,
+                                                ReadOldest const& read_oldest) const noexcept {
+        if (end <= cursor.stop) [[likely]]
+            return true;
+        return end - ::foundation::linear::call_lent(read_oldest) <= capacity_;
+    }
+
     // Writes the run at the position head, or gives false when the buffer has no room for it.
     // read_oldest gives the position of the oldest row that the buffer must keep.  An older
     // value only refuses more.  A run up to the stop of the cursor takes one compare and the

@@ -1450,7 +1450,24 @@ private:
                                                       TraceRing::Producer & ring, MetaLog::Producer & log) noexcept {
                                                       return try_record(ring, log, op, scope_hash, callsite_hash,
                                                                         depth);
-                                                  });
+                                                  })
+            .match([](::fixy::Unit) noexcept { return true; },
+                   [this, &fg, &op](FullBuffer full) noexcept {
+                       go_on_without_op_(fg, op, full);
+                       return false;
+                   });
+    }
+
+    // The recording goes on without an op that a full buffer refused: the buffer counts
+    // it, and the detect stage gets the gap (give_up_op of crucible/ValidatedOp.h).
+    [[gnu::cold]] CRUCIBLE_NOINLINE void go_on_without_op_(VigilFgCtx const& fg, ValidatedOp const& op,
+                                                           FullBuffer full) noexcept {
+        const RecordProof proof = producer_claim_.prove_sole_writer<RecordProducerRole>(fg);
+        ::fixy::concurrent::with_held_ends(ring_.producer_side(), proof, meta_log_.producer_side(), proof,
+                                           [&op, full](TraceRing::Producer& ring, MetaLog::Producer& log) noexcept {
+                                               give_up_op(ring, log, op, full);
+                                           });
+        ask_drain_at_gap_();
     }
 
     // Records one op with its tail: the entry, the records and the tail go
@@ -1463,13 +1480,17 @@ private:
                                                                           ScalarTail const& tail) noexcept {
         if (tail.empty()) return record_proven_(fg, op, scope_hash, callsite_hash, depth);
         const RecordProof proof = producer_claim_.prove_sole_writer<RecordProducerRole>(fg);
-        const bool is_recorded = ::fixy::concurrent::with_held_ends(
-            ring_.producer_side(), proof, meta_log_.producer_side(), proof,
-            [&op, &tail, scope_hash, callsite_hash, depth](TraceRing::Producer& ring, MetaLog::Producer& log) noexcept {
-                return try_record_tailed(ring, log, op, scope_hash, callsite_hash, depth, tail);
-            });
-        if (!is_recorded) ask_drain_at_gap_();
-        return is_recorded;
+        return ::fixy::concurrent::with_held_ends(ring_.producer_side(), proof, meta_log_.producer_side(), proof,
+                                                  [&op, &tail, scope_hash, callsite_hash,
+                                                   depth](TraceRing::Producer& ring, MetaLog::Producer& log) noexcept {
+                                                      return try_record_tailed(ring, log, op, scope_hash, callsite_hash,
+                                                                               depth, tail);
+                                                  })
+            .match([](::fixy::Unit) noexcept { return true; },
+                   [this, &fg, &op](FullBuffer full) noexcept {
+                       go_on_without_op_(fg, op, full);
+                       return false;
+                   });
     }
 
     // Asks the drain stage after a refused op, when no op of the ring brings the gap to
@@ -1560,15 +1581,16 @@ private:
     // Records one built op: one frame opens the two producer sides, the ring
     // reserves its head slot, the source builds the entry in that slot, the
     // log takes the records, and the slot commits with the index of the
-    // records.  A full ring drops the op before the build, as record_proven_
-    // drops it.  The lap body reaches no part of this Vigil, and it gets the
+    // records.  A full ring refuses the op before the build, and a full log
+    // drops the slot, so the op stands in each buffer or in none, as for
+    // try_record.  The lap body reaches no part of this Vigil, and it gets the
     // producer end of the log as an argument.
     template <uint32_t Capacity, class Build>
     [[gnu::hot]] CRUCIBLE_INLINE void
     record_built_(VigilFgCtx const& fg, RecordedOpSource<Capacity, Build> const& source, ScopeHash scope_hash,
                   CallsiteHash callsite_hash, OpDepth depth) noexcept {
         const RecordProof proof = producer_claim_.prove_sole_writer<RecordProducerRole>(fg);
-        static_cast<void>(::fixy::concurrent::with_held_ends(
+        const TraceRing::ReservedEnd end = ::fixy::concurrent::with_held_ends(
             ring_.producer_side(), proof, meta_log_.producer_side(), proof,
             [&source, scope_hash, callsite_hash, depth] [[gnu::always_inline]] (TraceRing::Producer & ring,
                                                                                 MetaLog::Producer & log) noexcept {
@@ -1577,14 +1599,26 @@ private:
                     [records = source.op_records(), scope_hash, callsite_hash, depth] [[gnu::always_inline]] (
                         ::foundation::core::LapRef<TraceRing::Entry> lap, MetaLog::Producer & lent_log) noexcept {
                         const ValidatedOp op = records.op_of(lap);
-                        return ::fixy::Option<TraceRing::SlotColumns>::some(
-                            TraceRing::SlotColumns{.meta_start = MetaLog::try_append(lent_log, op.records()),
-                                                   .scope_hash = scope_hash,
-                                                   .callsite_hash = callsite_hash,
-                                                   .depth = depth});
+                        CRUCIBLE_LET_ELSE(meta_start, MetaLog::try_put_records(lent_log, op.records()),
+                                          ::fixy::Option<TraceRing::SlotColumns>{});
+                        return ::fixy::some(TraceRing::SlotColumns{.meta_start = meta_start,
+                                                                   .scope_hash = scope_hash,
+                                                                   .callsite_hash = callsite_hash,
+                                                                   .depth = depth});
                     },
                     log);
-            }));
+            });
+        if (end != TraceRing::ReservedEnd::committed) [[unlikely]]
+            go_on_without_built_op_(
+                fg, source, end == TraceRing::ReservedEnd::full ? FullBuffer::trace_ring : FullBuffer::log_records);
+    }
+
+    // The cold end of record_built_: the entry starts again on the stack, and the op goes to
+    // go_on_without_op_.
+    template <uint32_t Capacity, class Build>
+    CRUCIBLE_COLD void go_on_without_built_op_(VigilFgCtx const& fg, RecordedOpSource<Capacity, Build> const& source,
+                                               FullBuffer full) noexcept {
+        source.with_local_op([this, &fg, full](ValidatedOp const& op) noexcept { go_on_without_op_(fg, op, full); });
     }
 
     // The cold path of a built op whose replay diverged: the entry starts

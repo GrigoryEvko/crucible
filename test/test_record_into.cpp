@@ -5,9 +5,9 @@
 // CAPACITY ops and stays full.  A full ring refuses the op, and the log must
 // then hold no record of it: a record with no op in the ring is a record that
 // no op names.  An op with no records takes no metadata index.  A full log
-// gives the op no metadata index, and the ring still takes the op.  An op with
-// a tail that a full trace ring or a full tail ring refuses leaves each count
-// as it was.  Each test holds a ring and a log of its own.  The reservation is
+// refuses the op too, so the ring holds no op whose records are lost.  An op with
+// a tail that a full buffer refuses leaves each buffer as it was.  Each test holds
+// a ring and a log of its own.  The reservation is
 // private to the doors of the ring, so no test holds one (the fixtures
 // neg_tracering_reservation_named and neg_tracering_try_reserve_called).
 
@@ -142,7 +142,17 @@ void test_op_names_the_records_it_appended() {
     }
 }
 
-void test_full_log_records_the_op_with_no_index() {
+// True when the stream has a gap in front of the next entry.
+[[nodiscard]] bool has_gap_at_the_head(LocalRing const& ring) {
+    return ring.with_owner([](TraceRing const& owner) noexcept {
+        return owner.has_gap_from(crucible::TracePosition{owner.total_produced()});
+    });
+}
+
+// A full log refuses the whole op, so the ring holds no op whose records are lost.  The refusal
+// alone changes nothing.  The same op goes in after the log gave room, and the stream has no
+// gap.  An op that the producer gives up counts, and it leaves a gap.
+void test_full_log_refuses_the_whole_op() {
     LocalRing ring{::foundation::effects::testing::test().alloc, make_test_ring_seed()};
     LocalLog log{::foundation::effects::testing::test().alloc};
 
@@ -159,11 +169,34 @@ void test_full_log_records_the_op_with_no_index() {
                                     == MetaLog::DEFAULT_CAPACITY);
 
     const OpMetas metas{};
-    CRUCIBLE_TEST_ASSERT(kTest, record(ring, log, entry_with_two_tensors(0x500), metas)
-                                    && "a full log made the ring refuse the op");
+    const auto try_op = [&ring, &log, &metas](uint64_t schema) {
+        return crucible::test::with_synthetic_op(
+            entry_with_two_tensors(schema), metas, 2, [&ring, &log](crucible::ValidatedOp const& op) {
+                return crucible::test::try_record_local(ring, log, op)
+                    .match([](::fixy::Unit) noexcept { return ::fixy::Option<crucible::FullBuffer>{}; },
+                           [](crucible::FullBuffer full) noexcept { return ::fixy::some(full); });
+            });
+    };
+    const auto refused_ops = [&log]() {
+        return log.with_owner([](MetaLog const& owner) noexcept { return owner.refused_ops(); });
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, try_op(0x500) == ::fixy::some(crucible::FullBuffer::log_records));
+    CRUCIBLE_TEST_ASSERT(kTest, ring_produced(ring) == 0 && "the ring took an op whose records the log refused");
+    CRUCIBLE_TEST_ASSERT(kTest, refused_ops() == 0 && !has_gap_at_the_head(ring));
+
+    log.with_consumer([](MetaLog::Consumer& end) noexcept { MetaLog::release_to(end, MetaIndex{kFillRecords}); });
+    CRUCIBLE_TEST_ASSERT(kTest, try_op(0x500).is_none() && "the log had room for the op");
     TraceRing::Entry drained{};
-    CRUCIBLE_TEST_ASSERT(kTest, !drain_meta_start(ring, drained).is_valid() && "an op of a full log named records");
+    CRUCIBLE_TEST_ASSERT(kTest, drain_meta_start(ring, drained) == MetaIndex{MetaLog::DEFAULT_CAPACITY});
     CRUCIBLE_TEST_ASSERT(kTest, drained.schema_hash == crucible::SchemaHash{0x500});
+
+    log.with_producer(
+        [records = crucible::mint_checked_meta_run(run.view().window(0, kFillRecords - 2).expect("a part of the run"))](
+            MetaLog::Producer& end) noexcept {
+            CRUCIBLE_TEST_ASSERT(kTest, MetaLog::try_append(end, records).is_valid());
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, !record(ring, log, entry_with_two_tensors(0x501), metas));
+    CRUCIBLE_TEST_ASSERT(kTest, ring_produced(ring) == 1 && refused_ops() == 1 && has_gap_at_the_head(ring));
 }
 
 // The counts of what the producer side of a rig took and refused.
@@ -226,22 +259,19 @@ void test_full_tail_ring_refuses_the_op() {
     CRUCIBLE_TEST_ASSERT(kTest, counts_of(rig) == full && "a refused op with a tail left a part of itself");
 }
 
-// A full log refuses the records of an op with a tail, and nothing else of the
-// op: the entry and the tail go in, and the log counts one refused op.
-void test_full_log_takes_the_tail_of_the_op() {
+// A full log refuses an op with a tail as a whole: no entry and no tail go in, and the log
+// counts one refused op.
+void test_full_log_refuses_an_op_with_a_tail() {
     crucible::test::TraceRig rig{};
     const ::fixy::HeapArray<crucible::TensorMeta> run = ::fixy::mint_heap_array(
         ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<crucible::TensorMeta>::constant<kFillRecords>(),
         crucible::TensorMeta{});
     for (uint32_t i = 0; i < MetaLog::DEFAULT_CAPACITY / kFillRecords; ++i)
         CRUCIBLE_TEST_ASSERT(kTest, rig.append_metas(run.view()).is_valid());
-    CRUCIBLE_TEST_ASSERT(kTest, record_tailed(rig, 0x800) && "a full log made the ring refuse an op with a tail");
-    CRUCIBLE_TEST_ASSERT(kTest, (counts_of(rig)
-                                 == ProducedCounts{.entries = 1,
-                                                   .records = MetaLog::DEFAULT_CAPACITY,
-                                                   .tails = crucible::TailRecord{uint64_t{1}},
-                                                   .refused_ops = 1,
-                                                   .refused_records = 2}));
+    CRUCIBLE_TEST_ASSERT(kTest, !record_tailed(rig, 0x800) && "a full log took an op with a tail");
+    CRUCIBLE_TEST_ASSERT(
+        kTest, (counts_of(rig)
+                == ProducedCounts{.records = MetaLog::DEFAULT_CAPACITY, .refused_ops = 1, .refused_records = 2}));
 }
 
 }  // namespace
@@ -250,9 +280,9 @@ int main() {
     test_full_ring_leaves_no_record_in_the_log();
     test_op_with_no_records_takes_no_index();
     test_op_names_the_records_it_appended();
-    test_full_log_records_the_op_with_no_index();
+    test_full_log_refuses_the_whole_op();
     test_full_ring_refuses_an_op_with_a_tail();
     test_full_tail_ring_refuses_the_op();
-    test_full_log_takes_the_tail_of_the_op();
+    test_full_log_refuses_an_op_with_a_tail();
     return 0;
 }

@@ -737,25 +737,35 @@ CRUCIBLE_INLINE decltype(auto) with_recorded_source(::fixy::ViewMut<TensorMeta, 
 }
 
 // Records one op through the producer ends of the ring and of its metadata
-// log, and returns false when the ring is full.  The op passed the trust
-// ladder and its door, so the ring and the log take an entry and records
-// whose counts agree.  The slot of the ring is reserved first.  A full ring
-// then refuses the op before the log takes a record, so the log holds no
-// record of an op that the ring does not hold.  A full log gives the op no
-// metadata index, and the ring still takes the op, so the detector sees it.
-// An op with no records gets no index from the log either.  The door
-// flattens, so the match and its arms inline, and the record makes no call
-// apart from the copy of the records.
-[[nodiscard, gnu::hot, gnu::flatten]] CRUCIBLE_INLINE bool
+// log.  The op passed the trust ladder and its door, so the ring and the log
+// take an entry and records whose counts agree.  The door flattens, so the
+// match and its arms inline, and the record makes no call apart from the copy
+// of the records.
+//
+// The op takes each place before its first write, so it stands in each buffer or
+// in none.  The reservation of the slot of the ring writes nothing, and the
+// append to the log writes only when it has room.  Nothing refuses the op after
+// it.  So the log holds no record of an op that the ring does not hold, and the
+// ring holds no op whose records the log refused.  An op with no records takes
+// no place of the log, and it gets the index none.
+//
+// A refusal counts nothing, and the caller can record the same op again when the
+// buffer has room.  A caller that goes on without the op calls give_up_op.
+[[nodiscard, gnu::hot, gnu::flatten]] CRUCIBLE_INLINE RecordAnswer
 try_record(TraceRing::Producer& ring, MetaLog::Producer& log, const ValidatedOp& op, ScopeHash scope_hash,
            CallsiteHash callsite_hash, OpDepth depth) noexcept CRUCIBLE_NO_THREAD_SAFETY {
     return TraceRing::try_reserve_(ring).match(
         [&](TraceRing::Reservation reserved) noexcept {
-            const MetaIndex meta_start = MetaLog::try_append(log, op.records());
-            TraceRing::commit_(ring, std::move(reserved), op.entry(), meta_start, scope_hash, callsite_hash, depth);
-            return true;
+            return MetaLog::try_put_records(log, op.records())
+                .match(
+                    [&](MetaIndex meta_start) noexcept {
+                        TraceRing::commit_(ring, std::move(reserved), op.entry(), meta_start, scope_hash, callsite_hash,
+                                           depth);
+                        return RecordAnswer{::fixy::Unit{}};
+                    },
+                    [] noexcept { return RecordAnswer{::fixy::err(FullBuffer::log_records)}; });
         },
-        [] noexcept { return false; });
+        [] noexcept { return RecordAnswer{::fixy::err(FullBuffer::trace_ring)}; });
 }
 
 // Records one op with its tail (crucible/ScalarTail.h): the entry goes into
@@ -764,33 +774,55 @@ try_record(TraceRing::Producer& ring, MetaLog::Producer& log, const ValidatedOp&
 // with the entry at the ring position that the tail holds, so a tail with no
 // entry, or an entry of a tail with no tail, would slip each later pairing.
 //
-// The order of the drops: the slot of the trace ring is reserved first, and a
-// full trace ring drops the op before any write.  The tail goes next, with the
-// position of the reserved slot, and a full tail ring drops the op before any
-// write too, so the slot of the trace ring stays free.  The trace ring notes the
-// gap of each op that one of the two rings drops.  From there on nothing
-// drops the op: the records go into the log (a full log gives the op no index,
-// as try_record does), and the entry commits.  The tail is published before
-// the entry, so a stage that sees the entry sees its tail.  Cold: only an op
-// whose entry overflows takes it.  The door flattens, as try_record does, so
-// each arm of a match reads the arguments in registers and not through a
-// closure in memory.
-[[nodiscard, gnu::cold, gnu::flatten]] CRUCIBLE_NOINLINE inline bool
+// The op takes its places as try_record does: the slot of the ring, then the room
+// of the tail, and then the records, whose append is the first write.  Only the
+// producer fills the tail ring, so its room stays until the put.  The tail is
+// published before the entry, so a stage that sees the entry sees its tail.
+// Cold: only an op whose entry overflows takes it.  The door flattens, as
+// try_record does, so each arm of a match reads the arguments in registers and
+// not through a closure in memory.
+[[nodiscard, gnu::cold, gnu::flatten]] CRUCIBLE_NOINLINE inline RecordAnswer
 try_record_tailed(TraceRing::Producer& ring, MetaLog::Producer& log, const ValidatedOp& op, ScopeHash scope_hash,
                   CallsiteHash callsite_hash, OpDepth depth, ScalarTail const& tail) noexcept
     CRUCIBLE_NO_THREAD_SAFETY {
     return TraceRing::try_reserve_(ring).match(
         [&](TraceRing::Reservation reserved) noexcept {
-            const uint64_t position = TraceRing::reserved_position_(reserved);
-            if (!MetaLog::try_put_tail(log, tail, TracePosition{position})) {
-                TraceRing::note_gap_(ring, position);
-                return false;
-            }
-            const MetaIndex meta_start = MetaLog::try_append(log, op.records());
-            TraceRing::commit_(ring, std::move(reserved), op.entry(), meta_start, scope_hash, callsite_hash, depth);
-            return true;
+            if (!MetaLog::has_tail_room(log)) return RecordAnswer{::fixy::err(FullBuffer::log_tails)};
+            return MetaLog::try_put_records(log, op.records())
+                .match(
+                    [&](MetaIndex meta_start) noexcept {
+                        const bool is_put =
+                            MetaLog::try_put_tail(log, tail, TracePosition{TraceRing::reserved_position_(reserved)});
+                        CRUCIBLE_FATAL_INVARIANT(is_put);
+                        TraceRing::commit_(ring, std::move(reserved), op.entry(), meta_start, scope_hash, callsite_hash,
+                                           depth);
+                        return RecordAnswer{::fixy::Unit{}};
+                    },
+                    [] noexcept { return RecordAnswer{::fixy::err(FullBuffer::log_records)}; });
         },
-        [] noexcept { return false; });
+        [] noexcept { return RecordAnswer{::fixy::err(FullBuffer::trace_ring)}; });
+}
+
+// The producer goes on without an op that a full buffer refused.  The buffer counts the
+// op, and the ring notes the gap in the stream, so no iteration reaches over it
+// (IterationDetector::note_gap).  Cold: only a full buffer reaches it.
+CRUCIBLE_COLD inline void give_up_op(TraceRing::Producer& ring, MetaLog::Producer& log, const ValidatedOp& op,
+                                     FullBuffer full) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+    switch (full) {
+        case FullBuffer::trace_ring:
+            TraceRing::give_up_op(ring);
+            return;
+        case FullBuffer::log_records:
+            MetaLog::count_refused_op(log, op.records().view().size());
+            TraceRing::note_gap(ring);
+            return;
+        case FullBuffer::log_tails:
+            MetaLog::count_refused_tail(log);
+            TraceRing::note_gap(ring);
+            return;
+        default:
+            ::fixy::unreachable();
+    }
 }
 
 // The refused forms.  A named ViewMut stays the writer of the records with

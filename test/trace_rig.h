@@ -77,12 +77,32 @@ decltype(auto) with_test_entry(TraceRing::Entry const& entry, Body&& body) noexc
         validate_entry(mint_ffi_entry(sealed)).expect("the entry of a test passes the trust ladder"));
 }
 
+// The end of a record of a test that gives no op again: true, or false when a buffer had no
+// room.  The recording then goes on without the op (give_up_op of crucible/ValidatedOp.h).
+[[nodiscard]] inline bool keep_or_give_up(TraceRing::Producer& ring, MetaLog::Producer& log, ValidatedOp const& op,
+                                          RecordAnswer const& answer) noexcept {
+    return answer.match([](::fixy::Unit) noexcept { return true; },
+                        [&ring, &log, &op](FullBuffer full) noexcept {
+                            give_up_op(ring, log, op, full);
+                            return false;
+                        });
+}
+
 // Records one op through the producer ends of a local ring and a local log
-// (try_record of crucible/ValidatedOp.h).  Returns false when the ring is full.
+// (try_record of crucible/ValidatedOp.h).  Returns false when a buffer is full.
 // The definition follows the class Local.
 [[nodiscard]] inline bool record_local(Local<TraceRing>& ring, Local<MetaLog>& log, ValidatedOp const& op,
                                        ScopeHash scope_hash = {}, CallsiteHash callsite_hash = {},
                                        OpDepth depth = {}) noexcept;
+
+// The same for a test that can give the op again: it gives the answer of the record, and a
+// refusal changes nothing.
+[[nodiscard]] inline RecordAnswer try_record_local(Local<TraceRing>& ring, Local<MetaLog>& log,
+                                                   ValidatedOp const& op) noexcept;
+
+// The body gets the producer ends of a local ring and of a local log in one frame.
+template <class Body>
+auto with_local_producers(Local<TraceRing>& ring, Local<MetaLog>& log, Body&& body) noexcept;
 
 // The proof of the producer of a rig.  Only the rig builds one, for the frame
 // of one write.  The destructor is user-provided, so no byte route builds one.
@@ -224,8 +244,8 @@ class LocalProducerProof final {
     LocalProducerProof() noexcept {}
     template <class>
     friend class Local;
-    friend bool record_local(Local<TraceRing>&, Local<MetaLog>&, ValidatedOp const&, ScopeHash, CallsiteHash,
-                             OpDepth) noexcept;
+    template <class Body>
+    friend auto with_local_producers(Local<TraceRing>&, Local<MetaLog>&, Body&&) noexcept;
 
 public:
     LocalProducerProof(LocalProducerProof const&) = delete("a proof of a side lives for the call that made it");
@@ -296,8 +316,8 @@ public:
     }
 
 private:
-    friend bool record_local(Local<TraceRing>&, Local<MetaLog>&, ValidatedOp const&, ScopeHash, CallsiteHash,
-                             OpDepth) noexcept;
+    template <class Body>
+    friend auto with_local_producers(Local<TraceRing>&, Local<MetaLog>&, Body&&) noexcept;
 
     ::fixy::concurrent::SpscHeldSplit<Owner, LocalSides> split_;
 };
@@ -305,14 +325,27 @@ private:
 using LocalRing = Local<TraceRing>;
 using LocalLog = Local<MetaLog>;
 
+template <class Body>
+auto with_local_producers(LocalRing& ring, LocalLog& log, Body&& body) noexcept {
+    LocalProducerProof const proof{};
+    return ::fixy::concurrent::with_held_ends(ring.split_.producer_side(), proof, log.split_.producer_side(), proof,
+                                              static_cast<Body&&>(body));
+}
+
 inline bool record_local(LocalRing& ring, LocalLog& log, ValidatedOp const& op, ScopeHash scope_hash,
                          CallsiteHash callsite_hash, OpDepth depth) noexcept {
-    LocalProducerProof const proof{};
-    return ::fixy::concurrent::with_held_ends(
-        ring.split_.producer_side(), proof, log.split_.producer_side(), proof,
+    return with_local_producers(
+        ring, log,
         [&op, scope_hash, callsite_hash, depth](TraceRing::Producer& ring_end, MetaLog::Producer& log_end) noexcept {
-            return try_record(ring_end, log_end, op, scope_hash, callsite_hash, depth);
+            return keep_or_give_up(ring_end, log_end, op,
+                                   try_record(ring_end, log_end, op, scope_hash, callsite_hash, depth));
         });
+}
+
+inline RecordAnswer try_record_local(LocalRing& ring, LocalLog& log, ValidatedOp const& op) noexcept {
+    return with_local_producers(ring, log, [&op](TraceRing::Producer& ring_end, MetaLog::Producer& log_end) noexcept {
+        return try_record(ring_end, log_end, op, ScopeHash{}, CallsiteHash{}, OpDepth{});
+    });
 }
 
 // A local ring with a door of the test for each door of a side: each door
@@ -609,7 +642,7 @@ public:
         return ::fixy::concurrent::with_held_ends(
             ring_.ring_.producer_side(), proof, log_.log_.producer_side(), proof,
             [&op, scope_hash, callsite_hash, depth](TraceRing::Producer& ring, MetaLog::Producer& log) noexcept {
-                return try_record(ring, log, op, scope_hash, callsite_hash, depth);
+                return keep_or_give_up(ring, log, op, try_record(ring, log, op, scope_hash, callsite_hash, depth));
             });
     }
 
@@ -622,7 +655,8 @@ public:
         return ::fixy::concurrent::with_held_ends(
             ring_.ring_.producer_side(), proof, log_.log_.producer_side(), proof,
             [&op, &tail, scope_hash, callsite_hash, depth](TraceRing::Producer& ring, MetaLog::Producer& log) noexcept {
-                return try_record_tailed(ring, log, op, scope_hash, callsite_hash, depth, tail);
+                return keep_or_give_up(ring, log, op,
+                                       try_record_tailed(ring, log, op, scope_hash, callsite_hash, depth, tail));
             });
     }
 

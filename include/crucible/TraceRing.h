@@ -186,6 +186,19 @@ struct Validated {
 // The op that the record door of the ring takes (crucible/ValidatedOp.h).
 class ValidatedOp;
 
+// A buffer of the recording with no room for an op: the slots of the trace ring, or the
+// records or the tails of the metadata log.
+enum class FullBuffer : uint8_t {
+    trace_ring,
+    log_records,
+    log_tails,
+};
+
+// The answer of a record of one op (try_record of crucible/ValidatedOp.h).  The op stands in each
+// buffer, or it stands in none and one buffer has no room.  So the caller can wait for that room and
+// record the same op again, or it gives the op up (give_up_op of the same header).
+using RecordAnswer = ::fixy::Result<::fixy::Unit, FullBuffer>;
+
 // The slots of the ring live on pages of their own reservation (Slots), which
 // a policy of the warden can advise.  The ring itself holds the counters and
 // the word of the parked consumer.
@@ -366,7 +379,7 @@ private:
     alignas(64)::fixy::AtomicMonotonic<uint64_t, tail_writer> tail_ =
         ::fixy::mint_atomic_monotonic<uint64_t, tail_writer>(0);
 
-    // The count of the entries that a full ring refused (try_reserve_).  The
+    // The count of the entries that a full ring refused (give_up_op).  The
     // producer is the one writer, on the cold path of a full ring, and a
     // report reads it (drops).  The count has one writer, so a drop stores
     // with no locked instruction.
@@ -525,7 +538,10 @@ public:
                 commit_(producer, std::move(reserved), e, meta_start, scope_hash, callsite_hash, depth);
                 return true;
             },
-            [] noexcept { return false; });
+            [&producer]() noexcept {
+                give_up_op(producer);
+                return false;
+            });
     }
     static void try_append(Producer&, const Entry&, MetaIndex = MetaIndex::none(), ScopeHash = {}, CallsiteHash = {},
                            OpDepth = {}) = delete("the ring takes only an entry that passed the trust ladder: give "
@@ -534,10 +550,30 @@ public:
     // Records one op through the producer ends of the ring and of its log:
     // the door try_record of crucible/ValidatedOp.h, which takes the
     // ValidatedOp.
-    friend bool try_record(Producer& ring, MetaLog::Producer& log, const ValidatedOp& op, ScopeHash scope_hash,
-                           CallsiteHash callsite_hash, OpDepth depth) noexcept;
-    friend bool try_record_tailed(Producer& ring, MetaLog::Producer& log, const ValidatedOp& op, ScopeHash scope_hash,
-                                  CallsiteHash callsite_hash, OpDepth depth, ScalarTail const& tail) noexcept;
+    friend RecordAnswer try_record(Producer& ring, MetaLog::Producer& log, const ValidatedOp& op, ScopeHash scope_hash,
+                                   CallsiteHash callsite_hash, OpDepth depth) noexcept;
+    friend RecordAnswer try_record_tailed(Producer& ring, MetaLog::Producer& log, const ValidatedOp& op,
+                                          ScopeHash scope_hash, CallsiteHash callsite_hash, OpDepth depth,
+                                          ScalarTail const& tail) noexcept;
+
+    // The producer gives up an op that the full ring refused, and the stream goes on without
+    // it: the ring counts the op (drops) and notes its gap (has_gap_from).  Cold: only a full
+    // ring reaches it.
+    CRUCIBLE_COLD static void give_up_op(Producer& producer) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        TraceRing& ring = *producer.owner_;
+        uint64_t const drops = ring.drops_.peek_relaxed(prove_drop_writer_());
+        ring.drops_.advance_sole_writer_by_proof_from(prove_drop_writer_(), drops, drops + 1);
+        note_gap(producer);
+    }
+
+    // Notes the gap of an op that the producer gives up, also for a buffer other than the
+    // ring (give_up_op of crucible/ValidatedOp.h).  The next entry takes the position of the op.
+    CRUCIBLE_COLD static void note_gap(Producer& producer) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        uint64_t const position = producer.state_.own_head.get();
+        producer.owner_->gap_ends_.with_element(
+            gap_block_of_(position),
+            [position](::fixy::Atomic<uint64_t>& gap_end) noexcept { gap_end.store_release(position + 1); });
+    }
 
     // The append of a pure caller.  The gate reads the row of the context of
     // the caller and its source.  A context that allocates, blocks, performs
@@ -587,7 +623,8 @@ public:
     // parallel values to keep the slot, or none to drop it.  A kept slot
     // commits: the door writes the parallel slots and publishes the head.  A
     // dropped slot leaves the head where it was, so the consumer never reads
-    // that slot, and the next append builds over it.
+    // that slot, and the next append builds over it.  A full ring and a dropped slot
+    // count nothing.  A caller that gives the op up says so (give_up_op, note_gap).
     //
     // No code of the build, of the body or of an argument reaches the ring,
     // because each one would reach the holder of the entries.  So no code
@@ -850,26 +887,6 @@ public:
     }
 
 private:
-    // Counts one entry that a full ring refused, and notes its gap.  Cold: only a
-    // full ring reaches it.  Only try_reserve_ of the producer end calls it, so the
-    // producer is the one writer, and the count steps from its own value with
-    // a release store.
-    CRUCIBLE_COLD static void count_drop_(Producer& producer, uint64_t position) noexcept CRUCIBLE_NO_THREAD_SAFETY {
-        TraceRing& ring = *producer.owner_;
-        uint64_t const drops = ring.drops_.peek_relaxed(prove_drop_writer_());
-        ring.drops_.advance_sole_writer_by_proof_from(prove_drop_writer_(), drops, drops + 1);
-        note_gap_(producer, position);
-    }
-
-    // Notes the gap of an op that the recording refused.  The next entry takes the
-    // position.  Only the producer calls it: count_drop_ for a full ring, and
-    // try_record_tailed for a full tail ring.
-    CRUCIBLE_COLD static void note_gap_(Producer& producer, uint64_t position) noexcept CRUCIBLE_NO_THREAD_SAFETY {
-        producer.owner_->gap_ends_.with_element(
-            gap_block_of_(position),
-            [position](::fixy::Atomic<uint64_t>& gap_end) noexcept { gap_end.store_release(position + 1); });
-    }
-
     // A free slot of the ring, which try_reserve_ found.  The token holds the
     // head at the reservation.  Only commit_ moves the head, so a token that
     // the producer drops leaves the ring as it was.  The token has no
@@ -905,7 +922,8 @@ private:
     }
 
     // Reserves the slot at the head, or gives no token when the ring is full.
-    // The ring does not change: the head moves in commit_.
+    // The ring does not change: the head moves in commit_.  A full ring counts
+    // nothing here, because the caller can wait for room and give the op again.
     [[nodiscard, gnu::hot]] CRUCIBLE_INLINE static ::fixy::Option<Reservation> try_reserve_(Producer& producer) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
         TraceRing& ring = *producer.owner_;
@@ -916,10 +934,8 @@ private:
         // once the private view says the ring is full.
         if (h - state.cached_tail.get() >= CAPACITY) [[unlikely]] {
             state.cached_tail.advance(ring.tail_.get());
-            if (h - state.cached_tail.get() >= CAPACITY) [[unlikely]] {
-                count_drop_(producer, h);
+            if (h - state.cached_tail.get() >= CAPACITY) [[unlikely]]
                 return ::fixy::none;
-            }
         }
         return ::fixy::Option<Reservation>::some(Reservation{h});
     }
@@ -976,7 +992,7 @@ private:
 
     [[nodiscard]] static constexpr tail_writer prove_tail_writer_() noexcept { return {}; }
 
-    // Only count_drop_ makes the proof of the count of drops.
+    // Only give_up_op makes the proof of the count of drops.
     [[nodiscard]] static constexpr drop_writer prove_drop_writer_() noexcept { return {}; }
 
     // The run of a frame on the erased identity (erase_brand of
