@@ -108,6 +108,8 @@ SUBCOMMANDS = {
     "bench": ("assay.loop.bench", "build and run benches on an isolated core: loop bench [TARGET]... [-- ARG...]"),
     "cells": ("assay.loop.cells", "measure each cell of a program of cells in a build: loop cells BUILD_DIR"),
     "beside": ("assay.loop.beside", "measure the memory of our allocator beside four others: loop beside"),
+    "cold-wakes": ("assay.loop.cold_wakes",
+                   "time the first takes of a thread after a long rest: loop cold-wakes BUILD_DIR [--beside BUILD_DIR]"),
     "speed": ("assay.loop.speed", "compare the benches of a build with the ones of main: loop speed BUILD_DIR"),
     "gaps": ("assay.loop.gaps", "print the known gaps, each with its lock, our value and the best one: loop gaps"),
     "fuzz": ("assay.loop.fuzz", "run an AFL++ campaign: loop fuzz BUILD_DIR OUT_DIR HARNESS CPU_LIST SECONDS"),

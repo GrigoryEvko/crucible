@@ -458,6 +458,17 @@ set_tests_properties(bench_alloc_memory_smoke PROPERTIES
 # threads, and 8 threads that go on with small work after a phase.  Nine cores:
 # the 8 threads and the purger of the process run on one core each.
 crucible_bench(bench_alloc_waits CORES 9)
+# The first takes of a thread that slept for 16 s, with 512 threads on seven
+# cores and the memory helper on the eighth one.  A run takes about a minute.  It
+# prints one line of JSON and no report of the harness.  The smoke run has eight
+# threads and rests of 20 ms.
+crucible_bench(bench_cold_wakes CORES 8)
+crucible_script_test(NAME bench_cold_wakes_smoke
+  COMMAND $<TARGET_FILE:bench_cold_wakes> --short)
+set_tests_properties(bench_cold_wakes_smoke PROPERTIES
+  TIMEOUT 120
+  PASS_REGULAR_EXPRESSION "\"suite\": \"cold-wakes\", \"threads\": 8,.*\"first-4000-takes\", \"samples\": 16,"
+  LABELS "bench")
 # The free of a block on another thread: an owner allocates a window of
 # blocks, and a second thread frees them, in turns, against mimalloc and
 # jemalloc.  Two cores: the owner and the freeing thread run on one core each.

@@ -6848,6 +6848,7 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
         loop.test_suite
         loop.test_levels
         loop.test_cells
+        loop.test_cold_wakes
         loop.test_speed
         loop.test_caps
         loop.test_reconfigure_key
