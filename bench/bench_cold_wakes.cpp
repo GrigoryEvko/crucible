@@ -152,8 +152,11 @@ public:
         }
     }
 
-    // Empties the bins, and then takes the blocks of each row, with the time from the first take on.
-    [[nodiscard]] ::fixy::FixedArray<std::uint64_t, kRows> take_after_rest() noexcept {
+    // Empties the bins, and then takes the blocks of each row, with the time from the first take on.  A thread calls this
+    // one time in a rest, so the compiler would take it for cold code, with no alignment.  The time of the same takes
+    // would then change with the code in front of it.
+    [[nodiscard, gnu::hot, gnu::noinline, gnu::aligned(64)]] ::fixy::FixedArray<std::uint64_t, kRows>
+    take_after_rest() noexcept {
         heap_.flush_bins();
         ::fixy::FixedArray<std::uint64_t, kRows> times{};
         std::size_t index = 0;
