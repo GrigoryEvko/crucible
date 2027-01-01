@@ -18,6 +18,27 @@
 //   ends when the allocator holds less than kHelperEndBytes.  More live memory keeps the helper.
 //   A start that the host refuses comes again after kHelperStartBytes more.
 //
+// Scarce memory
+//   While memory is free, the helper gives no page of a sleeping thread to the kernel, because the thread would
+//   pay for it when it wakes.  In a cgroup with a limit, the kernel ends a program as soon as the use hits the
+//   limit and no page can go, about one millisecond after that hit.  So the helper sleeps on the events of each
+//   level of the cgroup (foundation/os/EventFiles.h), and the first hit wakes it, also when another program
+//   takes the memory and each thread of this one sleeps.  It reads the pages of the level, and when they are
+//   scarce, the purger offers the free pages of the sleeping threads at once, as many as detail::LimitMeter
+//   says (the visits of foundation/alloc/HeapState.h).  While no limit is hit, the helper reads nothing.  It
+//   opens these files after its first generations, because no thread counts as sleeping before them.
+//   A host with no limit has no such event, and a trigger on /proc/pressure/memory comes after the end of a
+//   program there.  So a program on such a host offers no page of a sleeping thread.  The same holds on a
+//   kernel that refuses a table of descriptors for one thread, in a build with ThreadSanitizer, and in a
+//   program whose filter of system calls refuses the sleep on the files.  It also holds in a program that has
+//   a message queue or a file of a network file system open at the start of the watch (the copies of the
+//   program of foundation/os/EventFiles.h).
+//   While the pipeline of a Vigil runs, its publish stage is the purger of the host for its whole life.  The
+//   answer of the helper then finds no purger and offers nothing.  The stage offers the pages in its next step,
+//   which comes up to one decay time later, and the kernel can end a program before that.
+//   Some programs that take memory at full speed at the same moment can use up the offered pages before the
+//   next answer of the helper.  The kernel can then still end one of them, or this program.
+//
 // Another purger
 //   The helper claims the purger of the host only for the time of a step (one purger of
 //   fixy/os/ChunkPurger.h), so a pipeline that starts later gets it.  While that purger lives, the helper
@@ -47,6 +68,12 @@
 //   priority there.  So the take starts the next helper at once, and that helper joins the last one before
 //   its first period.  The last one takes no more step then.  So at most two threads of the helper live at one
 //   time, and at most one of them purges.
+//   One take can wait for the helper: the one of a thread that slept for two decay times or more, while memory
+//   runs out.  The helper then offers the free pages of its heap to the kernel in its place (the visits of
+//   foundation/alloc/HeapState.h).  When the thread wakes in the middle of that, its first slow path waits
+//   for the walk of one chunk, and a take of a page of that call waits for its end.  The helper has the
+//   scheduling policy of an ordinary thread.  So real-time threads that hold each CPU make the wait longer,
+//   and nothing bounds it.  A take from a bin and a release into a bin never wait.
 //
 // Last look
 //   A take can pass the limit while another thread has the turn.  The take then starts nothing.  So each
@@ -70,15 +97,18 @@
 // This header is in the layer X3_os of utils/rule-table.txt.  src/fixy/os/MemoryHelper.cpp holds the
 // bodies.
 
+#include <fixy/os/Cgroup.h>
 #include <fixy/os/Futex.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/alloc/HeldMemory.h>
+#include <foundation/core/Arithmetic.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/EventFiles.h>
 #include <foundation/os/PageSource.h>
 
 #include <cstddef>
@@ -159,6 +189,80 @@ private:
 
 namespace detail {
 
+// What the hits of the limit of one level mean, from the pages of the level at each hit (the pages of a level of
+// fixy/os/Cgroup.h).  It reads no clock and no file.
+//
+//   - A level that keeps much file cache hits its limit all the time, and the kernel takes the cache back.  Then nothing
+//     is short, and the level gets a pause, in which its hits wake nobody.  The first pause is the time in which a fast
+//     thread takes half of the cache.  The next hit after a pause that finds as much cache gives a pause of four times
+//     the length, up to kLongestPause.  When the cache shrinks, a program takes the memory, so the pause is short again.
+//     A program that takes all of the cache inside of a long pause meets the limit with no answer.
+//   - A level with little file cache is short at each hit.  The kernel then ends a program as soon as it finds no page to
+//     take.  So the program keeps a reserve of offered pages in the level.  The reserve is two times as large when less
+//     than half of it was left at the next hit, because the use then grows faster than the hits come.
+//   - The read of the pages takes up to a millisecond, because the kernel adds the counts of each CPU, and the kernel can
+//     end a program before that.  So the helper answers the first hit with kFirstAnswer, and then it reads.  Later it
+//     reads first, because the last reading found file cache, or it made a reserve.
+//   - A sleep with no hit ends the shortage and forgets the readings.  A sleep in a pause tells nothing.
+class LimitMeter final {
+public:
+    static constexpr std::uint64_t kAmpleCache = std::uint64_t{64} << 20;
+    static constexpr std::uint64_t kFirstAnswer = std::uint64_t{2} << 20;
+    // A thread that writes fresh pages takes the first reserve in about 130 ms.  In that time, the kernel tells about ten
+    // hits.
+    static constexpr std::uint64_t kFirstReserve = std::uint64_t{256} << 20;
+    // Ten minutes, so the readings of a level full of file cache cost less than the usual wakes of the helper.
+    static constexpr std::uint64_t kLongestPause = 600000000000;
+
+    // True when the helper has to offer pages before it reads the ones of the level.
+    [[nodiscard]] constexpr bool has_to_answer_first() const noexcept { return !has_reading_; }
+
+    // Takes a hit, and gives the bytes of offered pages that the kernel has to find in the level, or zero for a level
+    // that is not short.
+    [[nodiscard]] constexpr std::uint64_t note_hit(::fixy::cgroup::LevelPages pages) noexcept {
+        std::uint64_t const cache = pages.cache.raw();
+        if (cache < kAmpleCache) {
+            bool const is_too_small = reserve_ != 0 && pages.offered.raw() < reserve_ / 2;
+            if (is_too_small) reserve_ = ::foundation::core::saturating_add(reserve_, reserve_);
+            if (reserve_ == 0) reserve_ = kFirstReserve;
+            pause_ = 0;
+            pause_left_ = 0;
+        } else {
+            // One thread that writes fresh pages of 4 KiB takes two bytes in a nanosecond on an EPYC 9754.
+            std::uint64_t const time_to_half = cache / 4;
+            bool const shrinks = cache < last_cache_ - last_cache_ / 4;
+            std::uint64_t const longer = shrinks ? 0 : ::foundation::core::saturating_mul(pause_, std::uint64_t{4});
+            pause_ = ::foundation::core::min(::foundation::core::max(longer, time_to_half), kLongestPause);
+            pause_left_ = pause_;
+            reserve_ = 0;
+        }
+        last_cache_ = cache;
+        has_reading_ = true;
+        return reserve_;
+    }
+
+    // Lets some nanoseconds of a sleep pass.
+    constexpr void pass(std::uint64_t nanoseconds) noexcept {
+        pause_left_ = ::foundation::core::saturating_sub(pause_left_, nanoseconds);
+    }
+
+    // Takes the end of a sleep with no hit.
+    constexpr void note_quiet_sleep() noexcept {
+        if (pause_left_ == 0) *this = LimitMeter{};
+    }
+
+    // The nanoseconds up to the end of the pause, or zero when a hit wakes the helper.
+    [[nodiscard]] constexpr std::uint64_t pause_left() const noexcept { return pause_left_; }
+
+private:
+    std::uint64_t reserve_ = 0;
+    std::uint64_t last_cache_ = 0;
+    std::uint64_t pause_ = 0;
+    std::uint64_t pause_left_ = 0;
+    bool has_reading_ = false;
+    std::uint8_t padding_[7]{};
+};
+
 // The turn.  waited tells the owner that a thread sleeps on the word.
 enum class HelperTurn : std::uint32_t {
     free,
@@ -182,6 +286,9 @@ struct MemoryHelperCell {
     HelperTurnWord turn{};
     MemoryHelperThread thread{};
     ::fixy::futex::StateWord<MemoryHelper> setting{MemoryHelper::off};
+    // The way to wake a helper that sleeps on event files.  The helper writes it before its first such sleep and
+    // clears it before its end.  Only a thread that has the turn and finds the helper running uses it.
+    ::foundation::core::Atomic<::foundation::os::EventWaker> waker{};
     // The decay time in nanoseconds, or zero for kHostChunkDecay.
     ::foundation::core::Atomic<std::uint64_t> decay{std::uint64_t{0}};
     ::foundation::core::Atomic<std::uint64_t> starts{std::uint64_t{0}};
@@ -202,7 +309,8 @@ concept CtxSetsMemoryHelper = ::fixy::thread::CtxStartsThreads<Ctx> && ::fixy::f
 
 // Changes the setting of the process.  The call waits for the turn.  With off, it also waits for the end of a
 // step of the purge that runs, and for the exit of the thread.  It sleeps in that time, so also a real-time
-// thread lets the helper end.
+// thread lets the helper end.  When the host refuses each way to wake a helper that sleeps on files (the wake of
+// foundation/os/EventFiles.h), the call waits for the end of that sleep, at most two decay times.
 template <class Ctx>
     requires CtxSetsMemoryHelper<Ctx>
 void set_memory_helper(Ctx const& ctx, MemoryHelper setting) noexcept {

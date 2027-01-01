@@ -126,6 +126,15 @@ enum class FileSystemType : std::uint64_t {
     f2fs = 0xf2f52010,
     overlay = 0x794c7630,
     zfs = 0x2fc12fc1,
+    // The ones of the kernel itself: pipes, sockets, files with no entry such as an event
+    // counter, terminals, and the files of /proc, of /sys and of the cgroups.
+    pipes = 0x50495045,
+    sockets = 0x534f434b,
+    anonymous = 0x09041934,
+    terminals = 0x1cd1,
+    proc = 0x9fa0,
+    sysfs = 0x62656572,
+    cgroup2 = 0x63677270,
 };
 
 // The record of sysinfo: struct sysinfo of <linux/sysinfo.h>.  The memory and the

@@ -96,6 +96,7 @@
 #include <fixy/Insights.h>
 #include <fixy/Machine.h>
 #include <fixy/Mutation.h>
+#include <fixy/os/Cgroup.h>
 #include <fixy/os/ClockSource.h>
 #include <fixy/os/CpuPinned.h>
 #include <fixy/os/Fs.h>
@@ -537,6 +538,8 @@ inline constexpr StatedVocabulary kVocabularyNamespaces[] = {
     {^^::fixy::btf, "the records of the BPF Type Format and of its section .BTF.ext, the ids of its types, the type "
                     "records that a read owns, the field offsets of a CO-RE relocation and the difference of a "
                     "layout: words of a format of the kernel that carry no grade"},
+    {^^::fixy::cgroup, "the free memory of a host and of a cgroup: counts of bytes that one reading of the files "
+                       "of the kernel gave, and they carry no grade"},
     // The memory doors of a level are in the target namespace of their
     // header, whose name follows the target (foundation/os/MemoryLevel.h).
     {std::meta::parent_of(^^::foundation::os::MemoryLine),

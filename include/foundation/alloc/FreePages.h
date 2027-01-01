@@ -17,7 +17,9 @@
 //   page that no live block uses.  The chunk, its slabs and each address stay as
 //   they are, so the same calls give blocks at the same places with a step and
 //   with none.  The next take of a block on such a page reads zero bytes, and the
-//   kernel gives a frame at the first touch.
+//   kernel gives a frame at the first touch.  A visit of the purger offers the pages of a heap
+//   at rest in place of that (the visits of foundation/alloc/HeapState.h).  Then a page can also
+//   keep its frame and its old bytes, so no door gives out such a page as zero bytes.
 //
 // Page of a step
 //   A page goes back when three facts hold at the step:
@@ -74,7 +76,8 @@
 //
 // Proof
 //   Only the page step of src/foundation/alloc/PageStep.cpp makes a FreePages, from
-//   the bitmap, on the thread that holds the heap.  It has no copy and no move, so
+//   the bitmap, on the thread that holds the heap or in a visit of the purger (the
+//   visits of foundation/alloc/HeapState.h).  It has no copy and no move, so
 //   it lives in the frame of the step, and no take runs between the read of the
 //   bitmap and the decommit.  The chunk source takes it as the one proof of a
 //   decommit of parts of owned chunks (return_pages of

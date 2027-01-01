@@ -82,6 +82,22 @@ constexpr int kMakeBits = kOpenCreate | (kOpenTemporary & ~kOpenDirectory);
     return open_at(at.raw(), core::detail::c_text_first_(part), kReadOnly);
 }
 
+// The descriptor of the same open file as the one of number in the table of thread (files of
+// another table).  The kernel sets the close on exec of both descriptors.
+[[nodiscard]] core::Result<OpenNumber, Errno> copy_file_of_table(detail::TableOfThread thread,
+                                                                 std::uint32_t number) noexcept {
+    using Key = detail::ProcessPathDoorKey;
+    bool const is_first = thread == detail::TableOfThread::first;
+    std::uint64_t const named = is_first ? core::bit_cast<std::uint64_t>(raw_syscall(Key::make_<Syscall::getpid>()))
+                                         : core::widen<std::uint64_t>(static_cast<std::uint32_t>(thread));
+    CRUCIBLE_TRY(process,
+                 result_of(raw_syscall(Key::make_<Syscall::pidfd_open>(), named, is_first ? 0 : kProcessIsOneThread)));
+    core::Result<OpenNumber, Errno> const copied =
+        result_of(raw_syscall(Key::make_<Syscall::pidfd_getfd>(), process, number, 0)).and_then(number_of);
+    static_cast<void>(raw_syscall(Key::make_<Syscall::close>(), process));
+    return copied;
+}
+
 // The part ptpN of number beneath the dev root.
 [[nodiscard]] PathText<8> ptp_part_of(PtpDeviceNumber number) noexcept {
     // "ptp", at most three digits for a number of 255 or less, and the zero at
@@ -141,6 +157,20 @@ core::Result<OpenNumber, Errno> detail::open_absolute_how_(ProcessPathKey, Absol
                                   static_cast<void const*>(&how), sizeof how);
            })
         .and_then(number_of);
+}
+
+core::Result<OpenNumber, Errno> detail::open_file_of_table_(ProcessPathKey key, TableOfThread thread,
+                                                            std::uint32_t number) noexcept {
+    bool const is_first = thread == TableOfThread::first;
+    core::Result<OpenNumber, Errno> copied = copy_file_of_table(thread, number);
+    if (copied.is_ok()) return copied;
+    // "/proc/self/task/", ten digits, "/fd/" and ten digits are 40 bytes.
+    AbsolutePathText<48> path =
+        is_first ? AbsolutePathText<48>{"/proc/self"} : AbsolutePathText<48>{"/proc/self/task/"};
+    if (!is_first) CRUCIBLE_FATAL_INVARIANT(path.append_decimal(static_cast<std::uint32_t>(thread)).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(path.append(core::CText{"/fd/"}).is_ok() && path.append_decimal(number).is_ok());
+    return open_absolute_(key, path.c_text(),
+                          kOpenWriteOnly | kOpenAppend | kOpenCloseOnExec | kOpenNoControllingTerminal | kOpenNonBlock);
 }
 
 }  // namespace foundation::os

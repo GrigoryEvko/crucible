@@ -104,10 +104,13 @@
 //   The purger writes nothing into a heap, and it knows no heap.  So it leaves the
 //   repair of a child to the first slow path or claim of the child, and that repair
 //   tells the flip.  The epoch in the word has 30 bits, which wrap after 68 years at a
-//   decay of 2 s.  A heap that makes no slow path for a multiple of 2^30 flips passes
-//   over one look, and its next tick reads the epoch of the source.  So a wrap makes a
-//   give-back late, and it gives back no page that a thread uses: a purge takes a
-//   chunk with a swap of its entry and never reads this word.
+//   decay of 2 s, and earlier when many hits of a limit flip the source.  A heap that
+//   makes no slow path for a multiple of 2^30 flips passes over one look, and its next
+//   tick reads the epoch of the source.  So a wrap makes a give-back late.  It gives back
+//   no page that a thread uses: a purge takes a chunk with a swap of its entry and never
+//   reads this word.  The thread of such a heap would also pass the gate of a visit, so
+//   the purger visits no heap in a flip whose word that heap saw.  No test makes so many
+//   flips.
 //
 // The programs of test/model/test_model_look.cpp search the functions of the
 // look beside a flip, a fork, a claim and the end of a thread.
@@ -144,6 +147,9 @@ struct PurgeCensus final {
     // refused (the purge of foundation/alloc/Spans.h).
     ::foundation::core::ElementCount purged_spans{std::size_t{0}};
     ::foundation::core::ElementCount refused_spans{std::size_t{0}};
+    // The free pages of heaps at rest whose frames the kernel can take now (the visits of
+    // foundation/alloc/HeapState.h).
+    ::foundation::core::ElementCount offered_pages{std::size_t{0}};
 };
 
 // The sum of two censuses, such as of the steps of one generation.  The
@@ -157,6 +163,7 @@ struct PurgeCensus final {
         .deferred_chunks = ::foundation::core::ElementCount{total.deferred_chunks.raw() + more.deferred_chunks.raw()},
         .purged_spans = ::foundation::core::ElementCount{total.purged_spans.raw() + more.purged_spans.raw()},
         .refused_spans = ::foundation::core::ElementCount{total.refused_spans.raw() + more.refused_spans.raw()},
+        .offered_pages = ::foundation::core::ElementCount{total.offered_pages.raw() + more.offered_pages.raw()},
     };
 }
 
@@ -178,6 +185,58 @@ struct PurgeStep final {
     // the purger can expect a full box soon (foundation/alloc/RunBox.h).
     bool has_due_pages = false;
 };
+
+// The shortage of memory of the process, in pages of 4 KiB: what the memory helper found at its last look (scarce memory
+// of fixy/os/MemoryHelper.h), and what the purge of the host offered since then.  With no shortage, no heap at rest gets
+// a visit (the visits of foundation/alloc/HeapState.h): an offer would bring nothing, and the thread that uses the page
+// again would pay for it.  A process with no helper keeps an object with no shortage.  But a child of a fork in the
+// middle of a shortage has the one of its parent and no helper, so its own purger offers the missing pages one time.
+//
+// The pages that the heaps at rest gave before the look count as free only up to the count of the kernel, because the
+// kernel can have taken some of them (the offered pages of fixy/os/Cgroup.h).
+class MemoryShortage final {
+public:
+    constexpr MemoryShortage() noexcept = default;
+    MemoryShortage(MemoryShortage const&) = delete("the process has one shortage, which two threads reach in place");
+    MemoryShortage& operator=(MemoryShortage const&) = delete("the process has one shortage");
+
+    // The answer of a look: the pages that are missing when each offered page counts as used, and the offered pages
+    // that the kernel counts.  Only the memory helper calls it.
+    void note_look(std::uint64_t missing, std::uint64_t listed) noexcept {
+        listed_.store_release(listed);
+        offered_since_look_.store_release(0);
+        left_.store_release(missing);
+        missing_.store_release(missing);
+    }
+
+    // The purge offered so many pages.  Only the purger calls it.  A look at the same time can lose the count, and then
+    // the purge offers these pages of a second heap too.
+    void note_offered(std::uint64_t pages) noexcept { static_cast<void>(offered_since_look_.fetch_add_acq_rel(pages)); }
+
+    [[nodiscard]] bool is_over() const noexcept { return missing_.load_acquire() == 0; }
+
+    // The purge visited each heap at rest that it wanted, and so many pages are still missing.  Only the purger calls
+    // it.
+    void note_left(std::uint64_t pages) noexcept { left_.store_release(pages); }
+    // True when the last step of the purge found no page missing.
+    [[nodiscard]] bool is_covered() const noexcept { return left_.load_acquire() == 0; }
+
+    // The pages that are still to offer, when the heaps at rest gave so many.
+    [[nodiscard]] std::uint64_t pages_to_offer(std::uint64_t given) const noexcept {
+        std::uint64_t const later = offered_since_look_.load_acquire();
+        std::uint64_t const before =
+            ::foundation::core::min(::foundation::core::saturating_sub(given, later), listed_.load_acquire());
+        return ::foundation::core::saturating_sub(missing_.load_acquire(), before + later);
+    }
+
+private:
+    ::foundation::core::Atomic<std::uint64_t> missing_{std::uint64_t{0}};
+    ::foundation::core::Atomic<std::uint64_t> listed_{std::uint64_t{0}};
+    ::foundation::core::Atomic<std::uint64_t> offered_since_look_{std::uint64_t{0}};
+    ::foundation::core::Atomic<std::uint64_t> left_{std::uint64_t{0}};
+};
+
+CRUCIBLE_PROCESS_WIDE inline constinit MemoryShortage process_shortage{};
 
 // What the purger found in the boxes of the heaps (foundation/alloc/RunBox.h).
 enum class BoxService : std::uint8_t {

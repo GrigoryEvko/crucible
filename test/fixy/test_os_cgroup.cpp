@@ -54,6 +54,15 @@ void headroom_of_the_host_reads() {
     CRUCIBLE_FATAL_INVARIANT(headroom.is_ok() || headroom.err().value_or(os::Errno::eio) == os::Errno::eopnotsupp);
 }
 
+// The parse of memory.stat runs at run time.  Each program of the host can change the pages of a level, so the test
+// compares the answer for a level of the process with nothing.  A level that is not there tells none.
+void pages_of_a_level_read() {
+    cgroup::LevelPages const pages = cgroup::level_pages_of(pick("file 9\ninactive_file 8\nactive_file 4\n", ""));
+    CRUCIBLE_FATAL_INVARIANT(pages.cache.raw() == 9 && pages.offered.raw() == 3);
+    static_cast<void>(cgroup::read_level_pages(kStartup, "/"));
+    CRUCIBLE_FATAL_INVARIANT(cgroup::read_level_pages(kStartup, "/no-such-level-of-a-test").is_none());
+}
+
 // Two reads of the limit of the host agree.  A program with no conversation holds no CPU
 // allowance, also after such a read.
 void cpu_limit_of_the_host_reads() {
@@ -66,6 +75,7 @@ void cpu_limit_of_the_host_reads() {
 int main() {
     parse_of_each_file_runs_at_run_time();
     headroom_of_the_host_reads();
+    pages_of_a_level_read();
     cpu_limit_of_the_host_reads();
     return 0;
 }

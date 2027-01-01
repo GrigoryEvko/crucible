@@ -616,6 +616,17 @@ os::DecommitRangeSet ChunkSource::return_pages(FreePages const& pages) noexcept 
 
 os::DecommitRangeSet ChunkSource::return_pages(BoxBatch const& batch) noexcept {
     os::DecommitRanges ranges{};
+    add_ranges_(batch, ranges);
+    return window_.window_.decommit_all(ranges);
+}
+
+os::DecommitRangeSet ChunkSource::offer_pages(BoxBatch const& batch) noexcept {
+    os::DecommitRanges ranges{};
+    add_ranges_(batch, ranges);
+    return window_.window_.offer_all(ranges);
+}
+
+void ChunkSource::add_ranges_(BoxBatch const& batch, os::DecommitRanges& ranges) const noexcept {
     for (BoxedRun const& run : batch.runs()) {
         os::CommittedRange const range =
             committed_part_of_(run.chunk(), core::ByteCount{run.first().raw() << kPageShift},
@@ -623,7 +634,6 @@ os::DecommitRangeSet ChunkSource::return_pages(BoxBatch const& batch) noexcept {
                 .expect("a chunk of a heap lies in a committed extent");
         static_cast<void>(ranges.append(range).expect("a batch holds at most the ranges of one call"));
     }
-    return window_.window_.decommit_all(ranges);
 }
 
 core::Option<os::CommittedRange> ChunkSource::committed_part_of_(ChunkIndex chunk, core::ByteCount offset,

@@ -4417,11 +4417,13 @@ struct RawRecalledCount final {
     std::atomic<std::uint32_t> closed{0};
     std::uint64_t held = 0;
 };
+// The marks of a gate that let the owner in are the open one and the one of a gate that the owner took back.
 [[gnu::always_inline]] inline bool enter_raw(std::atomic<std::uint32_t>& inside,
                                              std::atomic<std::uint32_t> const& closed) noexcept {
+    constexpr std::uint32_t kFirstClosed = 2;
     inside.store(1, std::memory_order_release);
     std::atomic_signal_fence(std::memory_order_seq_cst);
-    return closed.load(std::memory_order_acquire) == 0;
+    return closed.load(std::memory_order_acquire) < kFirstClosed;
 }
 
 [[gnu::used]] RecalledWord* recall_slot_take_raw(RawRecalledBin& bin) noexcept {

@@ -572,22 +572,22 @@ core::Option<SpanBuilt> SpanSource::pop_free_(NodeStacks& stacks, SpanClass span
 core::Result<UnwrittenSpan, AllocError> SpanSource::take_fresh_(SpanRequest const& request, core::NonZeroCount units,
                                                                 core::Option<os::NumaNodeId> node) noexcept {
     core::Option<SpanStack> const stack = stack_of(span_class_of(units), node);
-    SpanRequest const placed{request.bytes, fresh_placement_of(request.placement, node)};
+    os::Placement const placement = fresh_placement_of(request.placement, node);
     core::ByteCount const mapped_bytes = mapped_bytes_of(stack, units.raw());
     // A request with no stack takes a kept span before it maps, so the kept spans stay few.
     if (stack.is_none() && has_kept_()) [[unlikely]] {
         for (FreeSpan const free : pop_kept_(request.bytes)) {
-            bind_range_(free.record, placed.placement);
+            bind_range_(free.record, placement);
             return reused_span_of_(free, request.bytes);
         }
     }
     // The bytes count before the map, because after it they would cost a saved register.  A span of
     // no class does not count (the held memory of foundation/alloc/HeldMemory.h).
     if (stack.is_some()) process_held_memory.note_mapped(mapped_bytes);
-    core::Result<SpanBuilt, AllocError> fresh = map_fresh_(placed.placement, mapped_bytes, stack);
+    core::Result<SpanBuilt, AllocError> fresh = map_fresh_(placement, mapped_bytes, stack);
     if (fresh.is_err()) [[unlikely]] {
         if (stack.is_some()) process_held_memory.note_returned(mapped_bytes);
-        return serve_refused_(placed, mapped_bytes, stack, kRefusalTurnWait);
+        return serve_refused_(SpanRequest{request.bytes, placement}, mapped_bytes, stack, kRefusalTurnWait);
     }
     return span_of_(std::move(fresh).expect("the test above found a record"), request.bytes, SpanOrigin::fresh);
 }

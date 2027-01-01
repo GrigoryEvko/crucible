@@ -4,6 +4,7 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/atoms/Syscall.h>
+#include <fixy/os/Cgroup.h>
 #include <fixy/os/ChunkPurger.h>
 #include <fixy/os/Futex.h>
 #include <fixy/os/GrantKey.h>
@@ -12,14 +13,19 @@
 #include <fixy/os/Signal.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/NoObject.h>
+#include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/HeldMemory.h>
 #include <foundation/alloc/Purge.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/Arithmetic.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/EventFiles.h>
 #include <foundation/os/PageSource.h>
+#include <foundation/os/ProcessBarrier.h>
 #include <foundation/reflect/TypeList.h>
 
 #include <cstddef>
@@ -259,9 +265,13 @@ void answer_takes() noexcept {
 // limit before the last look, and the helper then goes on.
 [[nodiscard]] bool try_end(core::ByteCount limit) noexcept {
     MemoryHelperThread& thread = memory_helper_cell.thread;
+    // Nobody looks at the memory after the end, so the purger of a pipeline makes no visit then.
+    alloc::process_shortage.note_look(0, 0);
     MemoryHelperTurn::run_with([&thread, limit](MemoryHelperTurnProof const& turn) noexcept {
         if (memory_helper_cell.setting.load_acquire() == MemoryHelper::on)
             alloc::process_held_memory.arm(turn, limit, &answer_takes);
+        // The kernel can give the number of this thread to a thread of the program after its end.
+        memory_helper_cell.waker.store_release(os::EventWaker{});
         thread.set_run(turn, MemoryHelperRun::ended);
         thread.wake_sleepers(futex_key());
     });
@@ -319,15 +329,16 @@ enum class GenerationEnd : std::uint8_t {
 // The steps of the purge until the flip.  Each step claims the purger for itself.
 template <class Ctx>
 [[nodiscard]] GenerationEnd purge_generation(Ctx const& ctx) noexcept {
-    bool has_returned = false;
+    alloc::PurgeCensus census{};
     while (memory_helper_cell.thread.run() == MemoryHelperRun::runs) {
         alloc::PurgeStep step{};
         bool const has_purger =
             with_host_chunk_purger(ctx, [&ctx, &step](HostChunkPurger& purger) noexcept { step = purger.step(ctx); });
         if (!has_purger) return GenerationEnd::returned_none;
-        has_returned = has_returned || step.census.purged_chunks.raw() + step.census.purged_spans.raw() != 0;
-        if (step.progress == alloc::PurgeProgress::flipped)
-            return has_returned ? GenerationEnd::returned_pages : GenerationEnd::returned_none;
+        census = alloc::add_census(census, step.census);
+        if (step.progress != alloc::PurgeProgress::flipped) continue;
+        std::size_t const pages = census.purged_chunks.raw() + census.purged_spans.raw() + census.offered_pages.raw();
+        return pages != 0 ? GenerationEnd::returned_pages : GenerationEnd::returned_none;
     }
     return GenerationEnd::stops;
 }
@@ -337,26 +348,189 @@ template <class Ctx>
     return stated == 0 ? kHostChunkDecay.raw() : stated;
 }
 
+// How a sleep of the helper ended.
+enum class PeriodEnd : std::uint8_t {
+    over,
+    // The use of a level of the cgroup hit its limit.
+    hit,
+    // The thread is to end.
+    stops,
+    // The host gives no clock, so the helper cannot sleep for a period.
+    no_clock,
+    // The kernel refuses the sleep on the limits.
+    refused,
+};
+
+// The sleep of the helper on the limits of the cgroup, which tells a shortage to the purger of the host, this helper or
+// another one (scarce memory of fixy/os/MemoryHelper.h).  It lives in the frame of the loop of the helper.
+class LimitWatch final {
+public:
+    // Watches each level of the cgroup.
+    template <class Ctx>
+    void start(Ctx const& ctx) noexcept {
+        auto const io = eff::extract_bare_from_ctx<eff::Effect::IO>(ctx);
+        if (files_.start(io, eff::extract_bare_from_ctx<eff::Effect::Block>(ctx)).is_err()) return;
+        levels_ = ::fixy::cgroup::watch_limits(ctx, files_);
+        // The kernel registers a process with many threads only after each CPU passed through its scheduler.  That can
+        // take some milliseconds, which the first visit after a hit does not have.
+        static_cast<void>(os::register_process_barrier().is_ok());
+        announce();
+    }
+
+    // Lets a thread that stops the helper end the sleep.  The turn orders the write with that thread: it finds the
+    // waker, or the next sleep finds the stop.
+    void announce() const noexcept {
+        MemoryHelperTurn::run_with([waker = files_.waker()](MemoryHelperTurnProof const& /*turn*/) noexcept {
+            memory_helper_cell.waker.store_release(waker);
+        });
+    }
+
+    // True when the helper can sleep on the limits.
+    [[nodiscard]] bool can_sleep() const noexcept { return files_.has_started() && !is_refused_; }
+
+    // Sleeps for the time, or up to a hit of a level with no pause.  A program can refuse the call later, with a filter.
+    // Then the shortage ends, and can_sleep is false from then on.
+    template <class Ctx>
+    [[nodiscard]] PeriodEnd sleep(Ctx const& ctx, std::uint64_t nanoseconds) noexcept {
+        for (std::uint64_t rest = nanoseconds; rest != 0;) {
+            if (memory_helper_cell.thread.run() != MemoryHelperRun::runs) return PeriodEnd::stops;
+            Part const part = has_hits_ ? next_part_(rest) : Part{.nanoseconds = rest, .places = levels_.places()};
+            os::EventSleep const slept =
+                files_.sleep(eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), part.nanoseconds, part.places);
+            if (slept.end == os::EventSleepEnd::event) {
+                hit_ = slept.place;
+                has_hits_ = true;
+                return PeriodEnd::hit;
+            }
+            if (slept.end == os::EventSleepEnd::refused) {
+                is_refused_ = true;
+                alloc::process_shortage.note_look(0, 0);
+                return PeriodEnd::refused;
+            }
+            if (slept.end == os::EventSleepEnd::woken) continue;
+            if (has_hits_) pass_(part.nanoseconds);
+            rest -= part.nanoseconds;
+        }
+        if (has_hits_) end_shortage_();
+        return PeriodEnd::over;
+    }
+
+    // Tells the shortage of the first answer to a hit, before the read of the pages.  False when the read comes first.
+    [[nodiscard]] bool tell_first_answer() const noexcept {
+        if (!meters_.at(hit_).has_to_answer_first()) return false;
+        alloc::process_shortage.note_look(LimitMeter::kFirstAnswer / kPageBytes, 0);
+        return true;
+    }
+
+    // Reads the pages of the level of the hit, and tells the shortage.  False when the level has enough of them.  A level
+    // that tells no pages counts as one with enough of them.
+    template <class Ctx>
+    [[nodiscard]] bool tell_shortage(Ctx const& ctx) noexcept {
+        ::fixy::cgroup::LevelPages const pages =
+            ::fixy::cgroup::read_level_pages(ctx, levels_.path_of(hit_))
+                .value_or(::fixy::cgroup::LevelPages{.cache = core::ByteCount{LimitMeter::kAmpleCache}});
+        LimitMeter meter = meters_.at(hit_);
+        std::uint64_t const reserve = meter.note_hit(pages);
+        meters_.set(hit_, meter);
+        alloc::process_shortage.note_look(reserve / kPageBytes, pages.offered.raw() / kPageBytes);
+        return reserve != 0;
+    }
+
+private:
+    static constexpr std::uint64_t kPageBytes = 4096;
+
+    // The part of a sleep up to the end of the next pause, and the levels with no pause.
+    struct Part final {
+        std::uint64_t nanoseconds = 0;
+        os::EventPlaces places{};
+    };
+    [[nodiscard]] Part next_part_(std::uint64_t rest) const noexcept {
+        Part part{.nanoseconds = rest};
+        for (os::EventPlace const place : meters_.indices()) {
+            if (!levels_.has_level_at(place)) continue;
+            std::uint64_t const pause = meters_.at(place).pause_left();
+            if (pause == 0) part.places.set(place);
+            if (pause != 0) part.nanoseconds = core::min(part.nanoseconds, pause);
+        }
+        return part;
+    }
+
+    void pass_(std::uint64_t nanoseconds) noexcept {
+        for (os::EventPlace const place : meters_.indices())
+            meters_.update(place, [nanoseconds](LimitMeter& meter) noexcept { meter.pass(nanoseconds); });
+    }
+
+    // A whole sleep went by with no hit of a level that has no pause.
+    void end_shortage_() noexcept {
+        has_hits_ = false;
+        for (os::EventPlace const place : meters_.indices()) {
+            meters_.update(place, [](LimitMeter& meter) noexcept { meter.note_quiet_sleep(); });
+            has_hits_ = has_hits_ || meters_.at(place).pause_left() != 0;
+        }
+        alloc::process_shortage.note_look(0, 0);
+    }
+
+    // False while each meter is a new one and no shortage stands.  Then a sleep reads no meter.
+    bool has_hits_ = false;
+    bool is_refused_ = false;
+    os::EventFiles files_{};
+    ::fixy::cgroup::WatchedLevels levels_{};
+    core::FixedArray<LimitMeter, os::kMostEventFiles> meters_{};
+    // The level of the last hit.
+    os::EventPlace hit_{core::StaticIndex<0>{}};
+};
+
+template <class Ctx>
+[[nodiscard]] PeriodEnd sleep_for_period(Ctx const& ctx, std::uint64_t period, LimitWatch& watch) noexcept {
+    if (watch.can_sleep()) {
+        PeriodEnd const slept = watch.sleep(ctx, period);
+        if (slept != PeriodEnd::refused) return slept;
+    }
+    core::Option<Deadline> deadline = Deadline::from_now(eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx), period);
+    if (deadline.is_none()) return PeriodEnd::no_clock;
+    return sleep_until(std::move(deadline).expect("the test above found a deadline")) ? PeriodEnd::over
+                                                                                      : PeriodEnd::stops;
+}
+
+// The answer to a hit: the first pages, the read of the level, and then generations until the purger offered each missing
+// page.  They are at most as many as the heap of a thread that fell asleep just before the hit needs to come to rest.
+template <class Ctx>
+[[nodiscard]] GenerationEnd answer_hit(Ctx const& ctx, LimitWatch& watch) noexcept {
+    GenerationEnd end = watch.tell_first_answer() ? purge_generation(ctx) : GenerationEnd::returned_none;
+    if (end == GenerationEnd::stops || !watch.tell_shortage(ctx)) return end;
+    for (std::uint32_t round = 0; round <= alloc::kFlipsToRest; ++round) {
+        GenerationEnd const next = purge_generation(ctx);
+        if (next == GenerationEnd::stops) return next;
+        if (next == GenerationEnd::returned_pages) end = next;
+        if (alloc::process_shortage.is_covered()) break;
+    }
+    return end;
+}
+
 template <class Ctx>
 void run_periods(Ctx const& ctx) noexcept {
-    auto const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
     std::uint64_t const decay = decay_of_helper();
     std::uint32_t idle_flips = 0;
+    // No heap is at rest before so many generations, so the helper could not answer a hit.
+    std::uint32_t flips_to_watch = alloc::kFlipsToRest;
+    LimitWatch watch{};
     for (;;) {
-        std::uint64_t const period = idle_flips < kIdleFlips ? decay : 2 * decay;
-        core::Option<Deadline> deadline = Deadline::from_now(nondet, period);
-        // With no clock, the helper cannot sleep for a period.
-        if (deadline.is_none()) {
+        PeriodEnd const slept = sleep_for_period(ctx, idle_flips < kIdleFlips ? decay : 2 * decay, watch);
+        if (slept == PeriodEnd::no_clock) {
             if (try_end(next_start_bytes())) return;
             continue;
         }
-        GenerationEnd const end = sleep_until(std::move(deadline).expect("the test above found a deadline"))
-                                    ? purge_generation(ctx)
-                                    : GenerationEnd::stops;
+        GenerationEnd end = GenerationEnd::stops;
+        if (slept == PeriodEnd::over) end = purge_generation(ctx);
+        if (slept == PeriodEnd::hit) end = answer_hit(ctx, watch);
         idle_flips = end == GenerationEnd::returned_none ? idle_flips + 1 : 0;
         bool const has_work = alloc::process_held_memory.held() >= kHelperEndBytes;
-        if (has_work && end != GenerationEnd::stops) continue;
+        if (has_work && end != GenerationEnd::stops) {
+            if (flips_to_watch != 0 && --flips_to_watch == 0) watch.start(ctx);
+            continue;
+        }
         if (try_end(kHelperStartBytes)) return;
+        watch.announce();
     }
 }
 
@@ -386,6 +560,9 @@ void set_memory_helper_(MemoryHelper setting, eff::cap::Nondet nondet) noexcept 
         if (seen != MemoryHelperRun::runs) return;
         thread.set_run(turn, MemoryHelperRun::stops);
         thread.wake_sleepers(futex_key());
+        // The helper takes the turn before it ends, so its files are open here.  With no /proc, it sees the stop at the
+        // end of its period.
+        static_cast<void>(os::detail::wake_event_sleeper_(cell.waker.load_acquire()).is_ok());
     });
     answer_takes();
     if (setting == MemoryHelper::on) return;

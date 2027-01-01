@@ -6,6 +6,7 @@
 //   register_process_barrier()  a ProcessBarrier, or the Errno of a kernel that refuses the
 //                               registration
 //   barrier.run()               the barrier
+//   barrier.try_run()           the barrier, or the Errno of a filter that came later
 //
 // Use
 //   It is the heavy side of a store-load order between two threads.  The light side is a
@@ -54,9 +55,12 @@ class ProcessBarrierDoor;
 class ProcessBarrier final {
 public:
     // Runs a barrier on each running thread of the process (the barrier).  The process is
-    // registered, so the kernel refuses no call, and a refusal ends the process.
+    // registered, so the kernel itself refuses no call.  A filter of the system calls that came
+    // after the registration can refuse it, and then no barrier ran.  The caller that can go on
+    // with no barrier takes try_run, and a refusal of run ends the process.
     // Complexity: one system call, and one interrupt of each CPU that runs a thread of the
     // process.
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, Errno> try_run() const noexcept;
     void run() const noexcept;
 
 private:

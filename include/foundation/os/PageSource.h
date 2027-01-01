@@ -62,6 +62,10 @@
 //   decommit_each(ranges, owners)
 //                          the same call for ranges of more than one
 //                          reservation
+//   offer(range)           MADV_FREE alone: the kernel takes a page of the
+//                          range when it needs memory (the offers)
+//   offer_all(ranges)      the offer of at most kMaxDecommitRanges ranges with
+//                          one process_madvise of the own process
 //   bind(range, placement) mbind with MPOL_PREFERRED for one node,
 //                          MPOL_INTERLEAVE for a set of nodes, or MPOL_LOCAL for
 //                          the node of each first touch (the balancing)
@@ -167,6 +171,19 @@
 //   The kernel moves no page of a bound range to a thread that went to another node.  A
 //   decommit, a commit and a child of fork() keep the policy.
 //
+// Offers
+//   An offered page keeps its frame until the kernel needs memory.  So an owner that uses the page
+//   again takes no page fault, and the kernel can take it with no write to a swap.  A page that the
+//   kernel took reads zero, and each other one keeps its old bytes.  Nobody knows which of the two
+//   a page holds, so an offered page is no promise of zero bytes.  The first write to a page ends its
+//   offer, and a read does not.  The resident bytes of the process and the charge of its cgroup fall
+//   when the kernel takes the page.  Before that, the page counts as LazyFree in smaps_rollup, as
+//   MemAvailable of the host, and as inactive_file of the cgroup.
+//   The kernel passes over two kinds of pages, which keep their frames, and its answer does not tell so.
+//   The first kind is a page that a parent and a child of a fork share.  The second kind is one of the
+//   last pages that another processor took: it keeps at most 31 of them in a batch of its own until its
+//   next page faults.
+//
 // Fallbacks
 //   A request that cannot fail stays a request that cannot fail.  Each call
 //   that can be refused has a result that names what the range got, and the
@@ -194,6 +211,11 @@
 //                 does not end the one call for the process.  A filter belongs
 //                 to a thread, and one such thread decides for each other one.
 //                 So ask_again_for_ranges lets the next list ask again
+//     offer       a refused MADV_FREE takes no other advice, so the range keeps
+//                 its frames and its bytes.  The kernel refuses it with einval
+//                 before Linux 4.5, and for a range that a lock holds, whose
+//                 owner wants its frames
+//     offer_all   as decommit_all, with an offer in place of each decommit
 //     bind        a refused mbind keeps the policy of the thread, and the
 //                 result is the unknown placement
 //     advise_huge a refused advice keeps the pages of the base size
@@ -810,6 +832,15 @@ public:
     // other ranges still go back.  A range of a different reservation ends the
     // process.  Complexity: one call, or at most two for each range.
     [[nodiscard]] DecommitRangeSet decommit_all(DecommitRanges const& ranges) noexcept;
+
+    // Offers the frames of the range to the kernel, or gives its refusal (the offers).  The range keeps its
+    // access.  While a test refuses the decommits of this reservation, each offer gives the refusal einval too.
+    [[nodiscard]] core::Result<core::Unit, DecommitRefusal> offer(CommittedRange const& range) noexcept;
+
+    // Offers the frames of each range to the kernel, and gives the set of the ranges that the kernel refused (the
+    // offers, the fallbacks).  A range of a different reservation ends the process.  Complexity: one call, or at
+    // most one for each range.
+    [[nodiscard]] DecommitRangeSet offer_all(DecommitRanges const& ranges) noexcept;
 
     // Makes each later decommit of this reservation give the refusal einval
     // with no call, until admit_decommits (the fallbacks).  Only a test calls

@@ -68,6 +68,203 @@ void run_plain_state(model::Run run) noexcept {
     run.require(count == owned + recalled, "a body did not see the last change of the state");
 }
 
+// An owner that needs the state waits for the end of a recall, and then it uses the state.  So
+// each use of it runs one time, and the wait ends.
+void run_waiting_owner(model::Run run) noexcept {
+    core::RecallGate<SearchedLight> gate{};
+    std::uint32_t count = 0;
+    std::uint32_t recalled = 0;
+    run.threads(
+        [&]() noexcept {
+            for (std::uint32_t use = 0; use < 2; ++use) {
+                while (!gate.own([&count]() noexcept { ++count; })) {
+                    while (gate.is_closed())
+                        CRUCIBLE_SPIN_PAUSE;
+                }
+            }
+        },
+        [&]() noexcept {
+            recalled += gate.recall(run_barrier<Missing::nothing>, [&count]() noexcept { ++count; }) ? 1U : 0U;
+        });
+    run.require(count == 2 + recalled, "an owner that waited lost a use of the state");
+}
+
+// An owner that takes the gate back before it waits.  Each use runs, and a recall whose gate went back runs
+// no body.  Two threads recall, so a second recall can come between the take back and the end of the first one.
+void run_owner_that_takes_back(model::Run run) noexcept {
+    core::RecallGate<SearchedLight> gate{};
+    std::uint32_t count = 0;
+    core::FixedArray<std::uint32_t, 2> recalled{};
+    auto const recall = [&gate, &count, &recalled](::fixy::Index<2> thread) noexcept {
+        if (gate.recall(run_barrier<Missing::nothing>, [&count]() noexcept { ++count; })) recalled.set(thread, 1);
+    };
+    run.threads(
+        [&]() noexcept {
+            while (!gate.own([&count]() noexcept { ++count; })) {
+                if (gate.take_back()) continue;
+                while (gate.is_closed())
+                    CRUCIBLE_SPIN_PAUSE;
+            }
+        },
+        [&]() noexcept { recall(::fixy::index<0>()); }, [&]() noexcept { recall(::fixy::index<1>()); });
+    run.require(count == 1 + recalled.at(::fixy::index<0>()) + recalled.at(::fixy::index<1>()),
+                "a gate that went back lost a change of the state");
+}
+
+// An owner that reads another word in place of the gate.  The second thread changes the word, and then it
+// recalls.  Its body leaves the state alone when the owner learned the change.  The owner tells what it
+// learned inside own alone.
+enum class Told : std::uint8_t {
+    both_rules,
+    // The second thread asks before it closes the gate, and not in the body.
+    old_answer,
+    // The second thread changes the word after its recall, so the owner can miss both.
+    word_after_the_recall,
+};
+template <Told Rules>
+void run_told_owner(model::Run run) noexcept {
+    core::RecallGate<SearchedLight> gate{};
+    core::Atomic<std::uint32_t> word{0};
+    core::Atomic<std::uint32_t> learned{0};
+    std::uint32_t count = 0;
+    std::uint32_t recalled = 0;
+    run.threads(
+        [&]() noexcept {
+            std::uint32_t known = 0;
+            for (std::uint32_t use = 0; use < 2; ++use) {
+                while (!gate.own_unless([&word, &known]() noexcept { return word.load_acquire() != known; },
+                                        [&count]() noexcept { ++count; })) {
+                    auto const learn = [&word, &learned, &known]() noexcept {
+                        known = word.load_acquire();
+                        learned.store_release(known);
+                    };
+                    while (!gate.own(learn)) {
+                        while (gate.is_closed())
+                            CRUCIBLE_SPIN_PAUSE;
+                    }
+                }
+            }
+        },
+        [&]() noexcept {
+            if constexpr (Rules != Told::word_after_the_recall) word.store_release(1);
+            bool const was_unknown = learned.load_acquire() == 0;
+            static_cast<void>(gate.recall(run_barrier<Missing::nothing>, [&]() noexcept {
+                bool const is_unknown = Rules == Told::old_answer ? was_unknown : learned.load_acquire() == 0;
+                if (!is_unknown) return;
+                ++count;
+                ++recalled;
+            }));
+            if constexpr (Rules == Told::word_after_the_recall) word.store_release(1);
+        });
+    run.require(count == 2 + recalled, "an owner that another word tells lost a use of the state");
+}
+
+// The whole protocol of a purger and an owner that rests (the visits of foundation/alloc/HeapState.h).  The purger
+// changes the word at each flip, and it recalls the gate when the last look of the owner is two flips old.  So it can
+// recall two times.  The owner uses the state, and with news it looks inside own.  It takes a closed gate back, and it
+// waits only for a body that runs.
+enum class LastUse : std::uint8_t {
+    // Each use of the state stands inside own_unless.
+    inside_the_gate,
+    // The owner uses the state one more time after own_unless, as a search for a spare envelope behind the gate does.
+    behind_the_gate,
+};
+template <std::uint32_t Flips, std::uint32_t Uses, LastUse Last>
+void run_resting_owner(model::Run run) noexcept {
+    core::RecallGate<SearchedLight> gate{};
+    core::Atomic<std::uint32_t> epoch{0};
+    core::Atomic<std::uint32_t> looked{0};
+    std::uint32_t count = 0;
+    std::uint32_t visited = 0;
+    run.threads(
+        [&]() noexcept {
+            std::uint32_t seen = 0;
+            auto const look = [&epoch, &looked, &seen]() noexcept {
+                seen = epoch.load_acquire();
+                looked.store_release(seen);
+            };
+            for (std::uint32_t use = 0; use < Uses; ++use) {
+                while (!gate.own_unless([&epoch, &seen]() noexcept { return epoch.load_acquire() != seen; },
+                                        [&count]() noexcept { ++count; })) {
+                    while (!gate.own(look)) {
+                        if (gate.take_back()) continue;
+                        while (gate.is_closed())
+                            CRUCIBLE_SPIN_PAUSE;
+                    }
+                }
+                if constexpr (Last == LastUse::behind_the_gate) ++count;
+            }
+        },
+        [&]() noexcept {
+            for (std::uint32_t flip = 1; flip <= Flips; ++flip) {
+                epoch.store_release(flip);
+                std::uint32_t const rest = looked.load_acquire();
+                if (flip - rest < 2) continue;
+                static_cast<void>(gate.recall(run_barrier<Missing::nothing>, [&]() noexcept {
+                    if (looked.load_acquire() != rest) return;
+                    ++count;
+                    ++visited;
+                }));
+            }
+        });
+    constexpr std::uint32_t kUses = Last == LastUse::inside_the_gate ? Uses : 2 * Uses;
+    run.require(count == kUses + visited, "an owner that rests lost a use of the state");
+}
+
+// The repair of a child of a fork.  The thread that forked makes a word live, and from then on a purger of the child
+// recalls the gate.  A recall of the parent can stand in the gate, and nobody ends it but that thread.
+enum class ParentRecall : std::uint8_t {
+    none,
+    closed_the_gate,
+    // The fork stopped the parent in the middle of its body, so the repair changes the state.
+    ran_a_body,
+};
+enum class Repair : std::uint8_t {
+    // The thread forgets a recall of the parent and repairs the state before it writes the live word.
+    before_the_word,
+    // It does both behind the live word, so it can end a recall of the child, and it meets one in the state.
+    behind_the_word,
+};
+template <ParentRecall Parent, Repair Form>
+void run_child_of_a_fork(model::Run run) noexcept {
+    using Gate = core::RecallGate<SearchedLight>;
+    Gate gate{};
+    core::Atomic<std::uint32_t> live{0};
+    std::uint32_t count = 0;
+    std::uint32_t visited = 0;
+    // The recall of the parent has no last step here, and its end comes after each thread of the program.
+    core::Option<Gate::Closed> parent = core::none;
+    if constexpr (Parent == ParentRecall::closed_the_gate) parent = gate.try_close();
+    auto const run_child = [&]() noexcept {
+        run.threads(
+            [&]() noexcept {
+                if constexpr (Form == Repair::behind_the_word) live.store_release(1);
+                // The repair of a body that ran in the parent changes the state.
+                if (gate.forget_recall_after_fork()) count = 0;
+                if constexpr (Form == Repair::before_the_word) live.store_release(1);
+                while (!gate.own([&count]() noexcept { ++count; })) {
+                    if (gate.take_back()) continue;
+                    while (gate.is_closed())
+                        CRUCIBLE_SPIN_PAUSE;
+                }
+            },
+            [&]() noexcept {
+                if (live.load_acquire() == 0) return;
+                static_cast<void>(gate.recall(run_barrier<Missing::nothing>, [&]() noexcept {
+                    ++count;
+                    ++visited;
+                }));
+            });
+        run.require(count == 1 + visited, "a repair of a child lost a use of the state");
+    };
+    if constexpr (Parent == ParentRecall::ran_a_body) {
+        // The child lives inside of the body, so it finds the mark of a body that runs.
+        run.require(gate.recall(run_barrier<Missing::nothing>, run_child), "the parent ran no body");
+    } else {
+        run_child();
+    }
+}
+
 // Two threads recall one gate beside its owner.
 void run_two_recalls(model::Run run) noexcept {
     core::RecallGate<SearchedLight> gate{};
@@ -176,11 +373,46 @@ constexpr model::Limits kLimits{.preemptions = 2};
 // and the exchange of a recall before the read of the other mark.  It also stands between
 // the exchange and the state, so a second recall sees what the first one did.
 constexpr ::fixy::TextView kQuestions{"own: store release: relaxed\n"
-                                      "has_closed_: read-modify-write acq_rel: acquire, release, relaxed\n"};
+                                      "has_closed_: cas acq_rel: acquire, release, relaxed\n"
+                                      "has_closed_: failed cas acquire: relaxed\n"
+                                      "run_and_open_: cas acq_rel: acquire, release, relaxed\n"
+                                      "run_and_open_: failed cas acquire: relaxed\n"};
 
 }  // namespace
 
 int main() {
+    if (model::is_part_run("owners")) {
+        expect_success("an owner that waits", run_waiting_owner);
+        expect_success("an owner that takes the gate back", run_owner_that_takes_back, kLimits);
+        expect_success("an owner that another word tells", run_told_owner<Told::both_rules>);
+        expect_failure("a question before the close", "a data race", run_told_owner<Told::old_answer>);
+        expect_failure("a word that changes after the recall", "a data race",
+                       run_told_owner<Told::word_after_the_recall>);
+        return 0;
+    }
+    if (model::is_part_run("rests")) {
+        expect_success("an owner that rests for two flips", run_resting_owner<2, 2, LastUse::inside_the_gate>);
+        // Three flips can bring two recalls.  One program has more uses, and the other one more switches, because both
+        // together make a search of eight seconds.
+        expect_success("two uses in three flips", run_resting_owner<3, 2, LastUse::inside_the_gate>, kLimits);
+        expect_success("one use in three flips", run_resting_owner<3, 1, LastUse::inside_the_gate>,
+                       model::Limits{.preemptions = 3});
+        expect_failure("a use behind the gate", "a data race", run_resting_owner<2, 1, LastUse::behind_the_gate>);
+        return 0;
+    }
+    if (model::is_part_run("forks")) {
+        expect_success("a child with no recall of its parent",
+                       run_child_of_a_fork<ParentRecall::none, Repair::before_the_word>);
+        expect_success("a child with a recall of its parent",
+                       run_child_of_a_fork<ParentRecall::closed_the_gate, Repair::before_the_word>);
+        expect_success("a child whose parent stopped in its body",
+                       run_child_of_a_fork<ParentRecall::ran_a_body, Repair::before_the_word>);
+        expect_failure("a repair that ends a recall of the child", "a data race",
+                       run_child_of_a_fork<ParentRecall::none, Repair::behind_the_word>);
+        expect_failure("a repair of the state beside a recall of the child", "a data race",
+                       run_child_of_a_fork<ParentRecall::ran_a_body, Repair::behind_the_word>);
+        return 0;
+    }
     expect_success("a plain state", run_plain_state<2>);
     expect_success("two recalls", run_two_recalls);
     expect_success("one barrier for two gates", run_one_barrier<>, kLimits);

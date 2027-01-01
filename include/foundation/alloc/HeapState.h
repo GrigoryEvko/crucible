@@ -269,6 +269,70 @@
 //   so each address that a take gives stays the same (DetSafe).  Each act that can
 //   change an address stays with the count of the tick.
 //
+// Visits
+//   A heap gives its free pages back in its own slow paths, so a thread that sleeps gives none
+//   back.  The purger of the process visits such a heap in its place.  A visit runs one slice of
+//   the page step that fills the boxes of the heap, and the purger makes the call for them after
+//   it (foundation/alloc/RunBox.h).  So a visit makes no call for its pages.  Its boxes stand in no
+//   chain, so the thread of another heap never waits for a visit or for its call.
+//   It moves no block and changes no bitmap, so each address that a take gives stays the same.
+//
+//   The purger visits heaps only while the memory of the process runs out, and only until the heaps at
+//   rest gave the pages that are missing (MemoryShortage of foundation/alloc/Purge.h).  While memory
+//   is free, or full with a use that does not grow, nobody uses a page that a sleeping thread gives, and
+//   the thread would pay for it when it wakes.  The heap with the longest rest comes first, because its
+//   thread wakes least likely soon.  So a small shortage costs only the threads that slept longest.
+//   The pages that a visit offered count as given until the thread looks at a slow path again.  After
+//   that, the thread can have written each of them, and the purger takes the pages of another heap.
+//   The call offers the pages to the kernel and takes no frame (the offers of
+//   foundation/os/PageSource.h).  A frame costs the thread a page fault of some microseconds, and one
+//   that wakes often needs hundreds of its pages at once.  An offered page keeps its frame until the
+//   kernel needs it, so its next write often takes no page fault.  That write still costs more than one
+//   to a page with no offer, because the processor marks the page again in the page table.  When the
+//   host or a cgroup needs memory, the kernel takes offered pages with no write to a swap.  The own slow
+//   paths of an awake thread still give the frames of its aged pages back.
+//   An offered page is a clean one in the page sets of foundation/alloc/Metadata.h, so no later step
+//   looks at it.  The first take of a block on it ends that, and the first write of the program to the
+//   page ends the offer.
+//   The visits are a part of each step of the purge of the host (foundation/alloc/Purge.h).
+//
+//   The visits can stop in the middle of a heap, when the missing pages are found or when the thread
+//   wakes.  The thread never goes on with their step, because its own slices take the frames: it would
+//   wait for a call over many pages, and then for the page faults on them.  So the visits have a cursor of
+//   their own, and a step that the thread began waits for the thread.
+//
+//   The gate of the heap keeps the two apart (foundation/core/RecallGate.h).  Each slow path is a use of
+//   the owner, which costs two stores.  A visit is a recall, and the purger pays for the barrier.  It
+//   comes only after flips that the thread did not see.  So a slow path that finds the word of the look as
+//   it was meets no visit, and it does not read the gate.  A take from a bin and a release into a bin pass
+//   no gate, because a visit reads no bin: the blocks of a bin are taken slots.  So the pages under the
+//   blocks of the bins stay, at most one for each block of a small class.
+//
+//   A heap is at rest when its thread looked at no slow path for kFlipsToRest flips.  So each free
+//   page of it was free for a whole period, and the first step offers all of them, also a page
+//   that no step saw before.  The purger visits the heap until kStepsAtRest whole steps ended, and the
+//   last one asks again for the pages that the kernel refused.  Then the heap costs the purger two loads
+//   up to the next slow path of the thread.  The heap of an ended thread is at rest too.  The end of a
+//   thread and flush_bins free the pages under the blocks of the bins, so each of them counts as a look,
+//   and the steps start again.
+//
+//   A purge of the host flips only after its visits.  A visit that did not run holds no flip, and a heap
+//   whose boxes all wait in the chain holds none, because its thread filled them and only a call empties
+//   them.  So neither stuck threads nor a slow chain stop the purge.
+//
+//   An owner that comes to a slow path while the purger waits for its barrier takes the gate back, and
+//   that visit does not run.  An owner that comes during the walk waits for its end.  A visit walks at most
+//   kVisitSlice.chunks chunks, which takes some microseconds, and longer when the purger loses its CPU
+//   there.  A take that needs a page of a call waits for a purger with no CPU in the same way
+//   (foundation/alloc/RunBox.h), and the two waits last equally long.  The owner cannot go on with
+//   another heap, because the addresses of its blocks would then depend on the moment of the visit.
+//
+//   A host that refuses the barrier of the process has no visit, and each heap keeps its pages up to
+//   the next slow path of its thread.  A filter that the process sets later can refuse it too, and the gate
+//   then opens with no visit.  A fork can stop a visit of the parent.  The repair of the child then
+//   forgets it: it empties the boxes of the heap that lives on, and the next step looks at each chunk.
+//   It ends before a purger of the child can read or visit the heap.
+//
 // Sentinel heap
 //   The cell of a thread before its claim names the sentinel front of
 //   foundation/alloc/HeapFront.h, which has no state behind it.  So
@@ -319,6 +383,7 @@
 // src/foundation/alloc/Refill.cpp, src/foundation/alloc/Flush.cpp and
 // src/foundation/alloc/PageStep.cpp hold the cold bodies.
 
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/alloc/ChunkMap.h>
@@ -340,6 +405,7 @@
 #include <foundation/core/LendCount.h>
 #include <foundation/core/NonZeroCount.h>
 #include <foundation/core/Quantity.h>
+#include <foundation/core/RecallGate.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -415,6 +481,30 @@ inline constexpr std::uint32_t kBusyHeapPaths = 4096;
 inline constexpr PageSliceBound kSplitPageSlice{
     .map_entries = kPageSlice.map_entries, .chunks = kPageSlice.chunks, .runs = 16, .pages = kPageSlice.pages};
 inline constexpr PageSliceBound kSingleRunSlice{.map_entries = 512, .chunks = 1, .runs = 1, .pages = kPagesPerChunk};
+
+// The most work of one visit (the visits).  The runs and the pages are the ones of each box.
+inline constexpr PageSliceBound kVisitSlice{
+    .map_entries = kPageSlice.map_entries, .chunks = 1, .runs = kMaxFreeRuns, .pages = kPagesPerChunk};
+// The flips with no slow path that make a heap one at rest, and the whole steps that the purger then
+// takes in it (the visits).
+inline constexpr std::uint32_t kFlipsToRest = 2;
+inline constexpr std::uint8_t kStepsAtRest = 2;
+// The most visits of one step of the purge.  Each one makes at most the calls for the boxes of one heap.
+inline constexpr std::uint32_t kVisitsOfStep = 4;
+
+// What a visit left (the visits).
+enum class VisitEnd : std::uint8_t {
+    // The kernel refused the barrier, so no heap gets a visit.
+    refused,
+    // The thread is in a slow path, or it is awake again.
+    not_run,
+    // The step went over each chunk, and no box waits.
+    step_ended,
+    // The step has a rest, or a box waits for the call behind this visit.
+    goes_on,
+    // Each open box waits in the chain of a purger that serves one, so no visit of this period brings the step on.
+    waits_for_chain,
+};
 
 // The pace of a heap, which chooses its slices (the page steps).
 enum class HeapPace : std::uint8_t {
@@ -576,6 +666,14 @@ private:
 };
 
 namespace detail {
+
+// The repair after a fork (the repair after a fork of
+// foundation/alloc/Root.h): the child hook of the root runs it at once after
+// a fork of the C library, and each slow path runs it before its gate, so a fork
+// with no hook repairs at the first slow path of the child.  It reads the
+// canary and returns when the canary is live, before the init, and after the
+// repair of this process.  src/foundation/alloc/Root.cpp holds the body.
+[[gnu::noinline]] void repair_after_fork_() noexcept;
 
 // The one writer of the fields of a new HeapState.  src/foundation/alloc/Root.cpp
 // defines it.
@@ -802,14 +900,16 @@ public:
     // Complexity: O(kOutboxSlots), one exchange for each open envelope.
     [[gnu::cold, gnu::noinline]] void flush_outbox() noexcept;
 
-    // The counts of the heap (the census).  Only the owner thread calls it.
+    // The counts of the heap (the census).  Only the owner thread calls it, and
+    // no visit of the purger runs beside it: a test with a purger takes the
+    // census of a heap that had a slow path since the last flip (the visits).
     // Complexity: linear in the chunks of the window that claims took, and in
     // the slabs of the heap.
     [[nodiscard, gnu::cold, gnu::noinline]] HeapCensus census() const noexcept;
 
     // Gives each block of each bin back to its slab, with the checks of a
     // flush, and leaves each bin empty and with no mark.  Complexity: linear
-    // in the blocks of the bins.
+    // in the blocks of the bins, and the rest of a visit that runs.
     [[gnu::cold, gnu::noinline]] void flush_bins() noexcept;
 
     // Opens one lend of the count of the open HeapScopes of the heap, for the
@@ -921,6 +1021,14 @@ public:
         return offsetof(HeapState, front_) == 0 && offsetof(HeapState, outbox_) % 64 == 0 && sizeof(OutboxSlot) == 32;
     }
 
+    // True when one cache line holds the words that each slow path reads, from the views of the records to the word of
+    // the last look, and when the words that no slow path reads start a line of their own.
+    [[nodiscard]] static consteval bool keeps_slow_path_line() noexcept {
+        constexpr std::size_t first = offsetof(HeapState, slab_records_);
+        constexpr std::size_t behind = offsetof(HeapState, seen_look_) + sizeof(SeenLook);
+        return first % 64 == 0 && behind == first + 64 && offsetof(HeapState, holder_) % 64 == 0;
+    }
+
     // True when a pointer to the front of a state and a pointer to the state turn
     // into each other by a cast, which is the fact that behind() reads.  The
     // language gives it to the first member of a class with a standard layout, and
@@ -941,22 +1049,57 @@ private:
     // for size, whose copy of the newer half takes two branches for each word.
     [[gnu::noinline]] void flush_bin_(SizeClass size_class, AddressWord word) noexcept;
 
-    // Looks at the present word of the root for a fork and for a flip (the page steps).
-    // Each slow path of a claimed heap calls it first, with look_word of
-    // foundation/alloc/Root.h, and then it counts itself.  Complexity: one load and one
-    // compare.
-    [[gnu::always_inline]] void look_(LookWord now) noexcept {
-        if (!has_seen(now, seen_look_)) [[unlikely]] {
-            run_look_();
+    // Runs the body of a slow path of this claimed heap inside of its gate, behind the look at the
+    // present word of the root for a fork and for a flip (the page steps, the visits).  A visit comes only
+    // after a flip that the thread did not see, so that word tells the owner of each visit.  A body starts no
+    // other slow path of the heap.  Complexity: two loads, two stores and one compare beside the body.  After
+    // a flip, the look, and the rest of a visit that runs.
+    template <class Body>
+    [[gnu::always_inline]] void run_slow_path_(Body&& body) noexcept {
+        while (!gate_.own_unless([this]() noexcept { return has_news_(); }, body)) [[unlikely]] {
+            look_at_news_();
         }
     }
 
-    // The look that finds a different word (Remote.cpp): the repair of a child of a fork, and
-    // the count of the slow paths since the last such look, which decides if the heap is busy.
-    // Then it sets the next event to the count of the next slow path, which is the one that
-    // looks.  So that event runs the slice that starts a step after a flip, and no slow path
-    // runs two slices.  Complexity: the repair.
-    [[gnu::cold, gnu::noinline]] void run_look_() noexcept;
+    // True when a fork or a flip came since the last look of the thread.  The heap keeps the address of the
+    // word of the root, so a slow path reads no line of the root for it.  Complexity: two loads and one
+    // compare.
+    [[nodiscard, gnu::always_inline]] bool has_news_() const noexcept {
+        auto const& word = *__builtin_bit_cast(::foundation::core::Atomic<LookWord> const*, look_address_);
+        return !has_seen(read_look(word), seen_look_);
+    }
+
+    // The look that finds a different word, inside of the gate (Remote.cpp): the repair of a
+    // child of a fork, and the count of the slow paths since the last such look, which decides
+    // if the heap is busy.  Then it sets the next event to the count of the next slow path,
+    // which is the one that looks.  So that event runs the slice that starts a step after a
+    // flip, and no slow path runs two slices.  Complexity: the repair, and the rest of a visit
+    // that runs.
+    [[gnu::cold, gnu::noinline]] void look_at_news_() noexcept;
+
+    // Runs body while no visit runs (the visits).  Complexity: two stores and one load beside the body, and
+    // the rest of a visit that runs.
+    template <class Body>
+    [[gnu::always_inline]] void pass_gate_(Body&& body) noexcept {
+        while (!gate_.own(body)) [[unlikely]] {
+            wait_for_visit_();
+        }
+    }
+
+    // The work of flush_bins for a caller that is inside of the gate (Flush.cpp).
+    [[gnu::cold, gnu::noinline]] void empty_bins_() noexcept;
+
+    // Takes the gate back from a visit that did not start its walk, or waits for the end of that walk
+    // (PageStep.cpp, the visits).
+    [[gnu::cold, gnu::noinline]] void wait_for_visit_() noexcept;
+
+    // Ends a visit of a purger of the parent in the child of a fork, for the heap that lives on
+    // (PageStep.cpp, the visits).  Complexity: the entries of the window after such a visit, and else O(1).
+    [[gnu::cold, gnu::noinline]] void forget_visit_after_fork_() noexcept;
+
+    // One visit of the purger, inside of the gate (PageStep.cpp, the visits).  The chain of the boxes is
+    // open.  Complexity: the bound of kVisitSlice.
+    [[nodiscard, gnu::cold, gnu::noinline]] VisitEnd visit_at_rest_(std::uint32_t epoch) noexcept;
 
     // Counts one slow path, and runs the event at its count: the tick at each
     // kHeapTickPeriod-th one, and the slices of a page step (the ticks, the page
@@ -965,11 +1108,16 @@ private:
     // between two events.
     // The class of the slow path, a refill or a flush of its bin, is active up to the
     // end of the period of its class: the period of the tick, or kIdleBinPeriod slow
-    // paths from kFirstIdleClass on.  A post names no class.
-    void count_slow_path_(::foundation::core::Option<SizeClass> active) noexcept {
-        note_active_(active);
+    // paths from kFirstIdleClass on.  A post has no class.
+    [[gnu::always_inline]] void count_slow_path_() noexcept {
         if (--front_.paths_left_ == 0) [[unlikely]] {
-            run_event_(active);
+            run_event_(::foundation::core::none);
+        }
+    }
+    [[gnu::always_inline]] void count_slow_path_(SizeClass active) noexcept {
+        active_classes_.set(active.key());
+        if (--front_.paths_left_ == 0) [[unlikely]] {
+            run_event_(::foundation::core::Option<SizeClass>::some(active));
         }
     }
 
@@ -1308,18 +1456,13 @@ private:
     // (few words in an envelope of foundation/alloc/Envelope.h).  A heap keeps the
     // count over an orphan stack, as it keeps its spares.
     ClaimedEnvelopes claimed_count_{std::uint32_t{0}};
-    // The thread that holds the heap, or no thread for the sentinel and for
-    // an orphan (the life of a heap).  Only the holder stores, and it stores
-    // only its own identity.
-    ::foundation::core::Atomic<::foundation::core::ThreadIdentity, ::foundation::core::ThreadClaim> holder_{};
-    // The link of the orphan stack of the node of the heap, which the stacks
-    // of the root write (foundation/alloc/Orphans.h).
-    ::foundation::core::Atomic<RecordLink<HeapState, HeapSlotTag>> orphan_link_{};
-    // The node of the heap: the slot of the NUMA node of its first claim, on
-    // whose orphan stack a detach puts it.
-    HeapNode node_{::foundation::core::StaticIndex<0>{}};
-    // The open HeapScopes of the heap (lend_to_scope).
-    ::foundation::core::LendCount<std::uint32_t> scope_lends_{};
+    // The address of the present word of the look, which the root keeps at one place for the life of the
+    // process.  Zero in the sentinel heap, which has no slow path of its own.
+    std::uint64_t look_address_ = 0;
+    // The gate between the slow paths of the thread and a visit, and the epoch of the source at the last
+    // look of the thread, which the purger reads (the visits).
+    ::foundation::core::RecallGate<> gate_{};
+    ::foundation::core::Atomic<std::uint32_t> look_epoch_{0};
     // The word of the look that the heap saw last (the page steps).  A claim of a fresh
     // slot sets it, and an orphan keeps it, so the next thread looks at once after a flip.
     SeenLook seen_look_{};
@@ -1360,8 +1503,37 @@ private:
     BoxMarks open_boxes_{};
     std::uint8_t boxes_padding_[2]{};
     // The lengths of large_chunks_ with a chunk: bit k is set when its slab heap k holds one (the
-    // large runs).  The word ends the last cache line.
+    // large runs).
     std::uint32_t free_lengths_ = 0;
+    // The last cache line holds the words that no slow path reads.  So the first slow path after a rest, which finds
+    // each line cold, reads no line for them.
+    // The thread that holds the heap, or no thread for the sentinel and for
+    // an orphan (the life of a heap).  Only the holder stores, and it stores
+    // only its own identity.
+    ::foundation::core::Atomic<::foundation::core::ThreadIdentity, ::foundation::core::ThreadClaim> holder_{};
+    // The link of the orphan stack of the node of the heap, which the stacks
+    // of the root write (foundation/alloc/Orphans.h).
+    ::foundation::core::Atomic<RecordLink<HeapState, HeapSlotTag>> orphan_link_{};
+    // The node of the heap: the slot of the NUMA node of its first claim, on
+    // whose orphan stack a detach puts it.
+    HeapNode node_{::foundation::core::StaticIndex<0>{}};
+    // The open HeapScopes of the heap (lend_to_scope).
+    ::foundation::core::LendCount<std::uint32_t> scope_lends_{};
+    // The words of the purger (the visits): the value of look_epoch_ in the last rest of the thread that it saw, the
+    // pages that it offered in that rest, the rest of its step there, the low byte of the epoch of the last step that
+    // it ended here, and the whole steps in the rest.  The owner reads none of them, so a thread that wakes does not
+    // go on with a step of the visits.  256 flips after a step, the byte is the same again, and then one generation
+    // passes over the heap.
+    std::uint32_t rest_epoch_ = 0;
+    std::uint32_t given_pages_ = 0;
+    PageCursor visit_cursor_{};
+    std::uint8_t visited_epoch_ = 0;
+    std::uint8_t rest_steps_ = 0;
+    // The heap that a claim built before this one, or none for the first one.  The claim writes it before the
+    // root names this heap, and it changes no more, so the purger walks from the last built heap to the first.
+    ChunkOwner built_before_{ChunkOwner::none};
+    // The bytes to the end of the last cache line.
+    std::uint8_t last_padding_[28]{};
 };
 
 // The place of the boxes from the first byte of a heap slot: behind the bin stacks (the boxes of a heap).
@@ -1421,14 +1593,6 @@ namespace detail {
 // (foundation/alloc/ReturnedBlocks.h), and the next release claims again.
 // src/foundation/alloc/Remote.cpp holds the body.
 [[gnu::cold, gnu::noinline]] void release_with_a_claim_(SizeClass size_class, AddressWord block) noexcept;
-
-// The repair after a fork (the repair after a fork of
-// foundation/alloc/Root.h): the child hook of the root runs it at once after
-// a fork of the C library, and the look of a slow path runs it, so a fork
-// with no hook repairs at the first slow path of the child.  It reads the
-// canary and returns when the canary is live, before the init, and after the
-// repair of this process.  src/foundation/alloc/Root.cpp holds the body.
-[[gnu::noinline]] void repair_after_fork_() noexcept;
 
 // Where a give to a heap goes (the repair after a fork of foundation/alloc/Root.h).
 enum class GiveRoute : std::uint8_t {

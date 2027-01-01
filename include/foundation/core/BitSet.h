@@ -581,7 +581,7 @@ class BitSet final {
     // words.  Each caller reads the position from a proven key or from
     // position_of_, which compares it with N, so the optimizer removes the
     // check of the Index.
-    [[nodiscard]] static constexpr WordIndex word_of_(std::size_t position) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr WordIndex word_of_(std::size_t position) noexcept {
         return WordIndex::check(position / word_bits_).expect("a position of a set lies below the count of the set");
     }
 

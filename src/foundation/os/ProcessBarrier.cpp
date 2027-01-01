@@ -64,13 +64,16 @@ core::Result<ProcessBarrier, Errno> register_process_barrier() noexcept {
     return detail::ProcessBarrierDoor::make_();
 }
 
+core::Result<core::Unit, Errno> ProcessBarrier::try_run() const noexcept {
+    return issue_membarrier(kMembarrierPrivateExpedited);
+}
+
 void ProcessBarrier::run() const noexcept {
-    issue_membarrier(kMembarrierPrivateExpedited)
-        .match([](core::Unit) noexcept {},
-               [](Errno) noexcept {
-                   core::fatal("foundation: the kernel refused the expedited barrier of a process that registered for "
-                               "it (membarrier)");
-               });
+    try_run().match([](core::Unit) noexcept {},
+                    [](Errno) noexcept {
+                        core::fatal("foundation: the kernel refused the expedited barrier of a process that registered "
+                                    "for it (membarrier)");
+                    });
 }
 
 }  // namespace foundation::os

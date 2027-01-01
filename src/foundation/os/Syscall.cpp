@@ -83,6 +83,7 @@ static_assert(kOpenExclusive == O_EXCL, "kOpenExclusive is not O_EXCL of <linux/
 static_assert(kOpenNoControllingTerminal == O_NOCTTY, "kOpenNoControllingTerminal is not O_NOCTTY of <linux/fcntl.h>");
 static_assert(kOpenTruncate == O_TRUNC, "kOpenTruncate is not O_TRUNC of <linux/fcntl.h>");
 static_assert(kOpenAppend == O_APPEND, "kOpenAppend is not O_APPEND of <linux/fcntl.h>");
+static_assert(kOpenNonBlock == O_NONBLOCK, "kOpenNonBlock is not O_NONBLOCK of <linux/fcntl.h>");
 static_assert(kOpenDataSync == O_DSYNC, "kOpenDataSync is not O_DSYNC of <linux/fcntl.h>");
 static_assert(kOpenFullSync == O_SYNC, "kOpenFullSync is not O_SYNC of <linux/fcntl.h>");
 static_assert(kOpenCloseOnExec == O_CLOEXEC, "kOpenCloseOnExec is not O_CLOEXEC of <linux/fcntl.h>");
@@ -183,6 +184,20 @@ static_assert(static_cast<std::uint64_t>(FileSystemType::f2fs) == F2FS_SUPER_MAG
               "FileSystemType::f2fs is not F2FS_SUPER_MAGIC of <linux/magic.h>");
 static_assert(static_cast<std::uint64_t>(FileSystemType::overlay) == OVERLAYFS_SUPER_MAGIC,
               "FileSystemType::overlay is not OVERLAYFS_SUPER_MAGIC of <linux/magic.h>");
+static_assert(static_cast<std::uint64_t>(FileSystemType::pipes) == PIPEFS_MAGIC,
+              "FileSystemType::pipes is not PIPEFS_MAGIC of <linux/magic.h>");
+static_assert(static_cast<std::uint64_t>(FileSystemType::sockets) == SOCKFS_MAGIC,
+              "FileSystemType::sockets is not SOCKFS_MAGIC of <linux/magic.h>");
+static_assert(static_cast<std::uint64_t>(FileSystemType::anonymous) == ANON_INODE_FS_MAGIC,
+              "FileSystemType::anonymous is not ANON_INODE_FS_MAGIC of <linux/magic.h>");
+static_assert(static_cast<std::uint64_t>(FileSystemType::terminals) == DEVPTS_SUPER_MAGIC,
+              "FileSystemType::terminals is not DEVPTS_SUPER_MAGIC of <linux/magic.h>");
+static_assert(static_cast<std::uint64_t>(FileSystemType::proc) == PROC_SUPER_MAGIC,
+              "FileSystemType::proc is not PROC_SUPER_MAGIC of <linux/magic.h>");
+static_assert(static_cast<std::uint64_t>(FileSystemType::sysfs) == SYSFS_MAGIC,
+              "FileSystemType::sysfs is not SYSFS_MAGIC of <linux/magic.h>");
+static_assert(static_cast<std::uint64_t>(FileSystemType::cgroup2) == CGROUP2_SUPER_MAGIC,
+              "FileSystemType::cgroup2 is not CGROUP2_SUPER_MAGIC of <linux/magic.h>");
 static_assert(static_cast<int>(LockOperation::exclusive_at_once) == (LOCK_EX | LOCK_NB),
               "LockOperation::exclusive_at_once is not LOCK_EX | LOCK_NB of <linux/fcntl.h>");
 static_assert(static_cast<int>(LockOperation::unlock) == LOCK_UN,
@@ -505,6 +520,8 @@ constexpr long kNoCall = -1;
             return __NR_getcpu;
         case Syscall::pidfd_open:
             return __NR_pidfd_open;
+        case Syscall::pidfd_getfd:
+            return __NR_pidfd_getfd;
         case Syscall::geteuid:
             return __NR_geteuid;
         case Syscall::memfd_create:
@@ -551,6 +568,12 @@ constexpr long kNoCall = -1;
             return __NR_getrusage;
         case Syscall::io_uring_enter:
             return __NR_io_uring_enter;
+        case Syscall::epoll_create1:
+            return __NR_epoll_create1;
+        case Syscall::epoll_ctl:
+            return __NR_epoll_ctl;
+        case Syscall::epoll_pwait:
+            return __NR_epoll_pwait;
         default:
             return kNoCall;
     }
@@ -573,13 +596,13 @@ static_assert(each_call_has_a_number(),
               "<asm/unistd.h>");
 
 // Each call that can block has a route of a build with ThreadSanitizer: read,
-// write and wait4 go through the C library, and futex, clock_nanosleep and
-// io_uring_enter go between the hooks.  The walk reads each enumerator, so a new blocking call
+// write and wait4 go through the C library, and futex, clock_nanosleep,
+// io_uring_enter and epoll_pwait go between the hooks.  The walk reads each enumerator, so a new blocking call
 // with no route stops the build of each preset, and not only of the TSan
 // preset.
 [[nodiscard]] consteval bool has_a_route(Syscall call) noexcept {
     return call == Syscall::read || call == Syscall::write || call == Syscall::futex || call == Syscall::clock_nanosleep
-        || call == Syscall::wait4 || call == Syscall::io_uring_enter;
+        || call == Syscall::wait4 || call == Syscall::io_uring_enter || call == Syscall::epoll_pwait;
 }
 
 [[nodiscard]] consteval bool each_blocking_call_has_a_route() noexcept {
@@ -674,13 +697,14 @@ long issue_watched_sleep(detail::SleepWords const& words) noexcept {
     return result;
 }
 
-// The one raw io_uring_enter, between the two marks of a call that waits.  The
-// kernel reads and writes the queues of the ring and the buffers of its
-// requests, and the sanitizer sees none of these accesses.
-long issue_watched_ring(std::uint64_t descriptor, std::uint64_t submits, std::uint64_t waits, std::uint64_t flags,
-                        std::uint64_t argument, std::uint64_t argument_bytes) noexcept {
+// The one raw io_uring_enter and the one raw epoll_pwait, between the two marks
+// of a call that waits.  The kernel reads and writes the queues of the ring, the
+// buffers of its requests and the records of the events, and the sanitizer sees
+// none of these accesses.
+long issue_watched_wait(long number, std::uint64_t first, std::uint64_t second, std::uint64_t third,
+                        std::uint64_t fourth, std::uint64_t fifth, std::uint64_t sixth) noexcept {
     detail::enter_waiting_call();
-    long const result = issue(__NR_io_uring_enter, descriptor, submits, waits, flags, argument, argument_bytes);
+    long const result = issue(number, first, second, third, fourth, fifth, sixth);
     detail::leave_waiting_call(result);
     return result;
 }
@@ -787,7 +811,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // renameat2 in 3.15, mlock2 in 4.4, copy_file_range in 4.5, io_uring_setup and
 // io_uring_enter in 5.1 and openat2 in 5.6.  ptrace came before 2.6.0, and the trace door of
 // fixy/os/Process.h reads each stop with PTRACE_GET_SYSCALL_INFO, which came in
-// 5.3.  pidfd_open came in 5.3.  mincore, gettid, geteuid, clock_gettime,
+// 5.3.  pidfd_open came in 5.3, and pidfd_getfd in 5.6.  mincore, gettid, geteuid, clock_gettime,
 // clock_nanosleep and mremap came before 2.6.0, and getcpu came in 2.6.19.
 // fallocate came in 2.6.23 and memfd_create in 3.17.  fcntl came before 2.6.0,
 // and the file door uses its F_ADD_SEALS, which came in 3.17.  statx came in
@@ -796,7 +820,8 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // close_range came in 5.9.  membarrier came in 4.3, and the membarrier door
 // uses MEMBARRIER_CMD_PRIVATE_EXPEDITED and its registration, which came in
 // 4.14.  sched_yield, sysinfo, wait4, fchown, fchmod, flock and getrusage came
-// before 2.6.0.
+// before 2.6.0.  epoll_ctl came before 2.6.0, epoll_pwait in 2.6.19 and
+// epoll_create1 in 2.6.27.
 // process_madvise came in 5.10, and the row advise_ranges of flag_floor gives
 // the release that takes the words of the page source door.  bpf came in 3.18,
 // and the release of each command and flag of the bpf door is a row of
@@ -823,6 +848,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
             added = KernelVersion{2, 6, 18};
             break;
         case Syscall::getcpu:
+        case Syscall::epoll_pwait:
             added = KernelVersion{2, 6, 19};
             break;
         case Syscall::fallocate:
@@ -831,6 +857,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
         case Syscall::pipe2:
         case Syscall::dup3:
         case Syscall::socketpair:
+        case Syscall::epoll_create1:
             added = KernelVersion{2, 6, 27};
             break;
         case Syscall::futex:
@@ -873,6 +900,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
             added = KernelVersion{5, 1, 0};
             break;
         case Syscall::openat2:
+        case Syscall::pidfd_getfd:
             added = KernelVersion{5, 6, 0};
             break;
         case Syscall::close_range:
@@ -934,6 +962,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
         case Syscall::fchmod:
         case Syscall::flock:
         case Syscall::getrusage:
+        case Syscall::epoll_ctl:
         default:
             break;
     }
@@ -1291,8 +1320,9 @@ long detail::PrimitiveDoor::issue_(Syscall call, Word first, Word second, Word t
     if (call == Syscall::clock_nanosleep) {
         return issue_watched_sleep(detail::SleepWords{first.bits(), second.bits(), third.bits(), fourth.bits()});
     }
-    if (call == Syscall::io_uring_enter) {
-        return issue_watched_ring(first.bits(), second.bits(), third.bits(), fourth.bits(), fifth.bits(), sixth.bits());
+    if (call == Syscall::io_uring_enter || call == Syscall::epoll_pwait) {
+        return issue_watched_wait(number_of(call), first.bits(), second.bits(), third.bits(), fourth.bits(),
+                                  fifth.bits(), sixth.bits());
     }
     if (call == Syscall::read) {
         return detail::read_intercepted(first.bits(), second.bits(), third.bits());

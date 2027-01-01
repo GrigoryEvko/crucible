@@ -35,6 +35,10 @@
 // range of each of some reservations goes back in one call too, and a range at the
 // place of another reservation ends the process.
 //
+// The offers: an offer of many ranges makes one call, and the kernel takes the
+// offered pages in a shortage.  A page that a write reached after the offer keeps its
+// bytes, and so does each page of a refused offer.
+//
 // The census of a test: a census that a test states names the huge units of
 // the test, and the door refuses a range of no whole units.
 //
@@ -73,6 +77,7 @@
 #include "../door_keys.h"
 #include "../filtered_call.h"
 #include "limited_child.h"
+#include "offered_pages.h"
 #include "smaps_record.h"
 
 namespace {
@@ -1051,6 +1056,104 @@ void test_decommit_all_goes_on_after_a_stop(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a stop of the one call and a refused range leave no later range behind\n");
 }
 
+// An offer of many ranges makes one call, and the kernel can take each page of them.  A write after the offer ends
+// it, so that page keeps its bytes in a shortage, as each page that no range holds.  A process that refuses the
+// call for many ranges takes one madvise for each range.
+void require_ranges_are_offered(::fixy::TestRunnerCtx const& test) {
+    std::size_t const page = host_page_bytes();
+    os::Reservation reservation = reserve_or_end(ByteCount{kTestRanges * 4 * page}, os::ReserveAlignment::page);
+    os::CommittedRange const whole = commit_whole(reservation);
+    write_each_page(reservation.bytes_of(whole), kWritten);
+    os::DecommitRanges ranges{};
+    for (std::size_t rank = 0; rank < kTestRanges; ++rank) {
+        static_cast<void>(ranges
+                              .append(reservation.part_of(whole, start_at(rank * 4 * page), ByteCount{2 * page})
+                                          .expect("the pages lie in the committed range"))
+                              .expect("the list has room for each range"));
+    }
+    CRUCIBLE_TEST_ASSERT(test, reservation.offer_all(ranges).is_empty());
+    constexpr std::uint8_t kLater = 0x2e;
+    ::fixy::View<std::uint8_t> const bytes = reservation.bytes_of(whole);
+    *bytes.get(page).expect("the second page of the first range") = kLater;
+    // The kernel can hold a page for a moment and pass over it, so the test asks for it again.
+    std::uintptr_t const first = reservation.address_of(reservation.whole());
+    auto const count_zeros = [&bytes, page]() noexcept {
+        std::size_t zeros = 0;
+        for (std::size_t index = 0; index < kTestRanges * 4; ++index)
+            zeros += *bytes.get(index * page).expect("a page of the reservation") == 0 ? 1U : 0U;
+        return zeros;
+    };
+    constexpr std::size_t kOffered = 2 * kTestRanges - 1;
+    for (std::uint32_t tries = 0; tries < 20 && count_zeros() != kOffered; ++tries)
+        ::crucible::test::take_offered_pages(first, bytes.size());
+    CRUCIBLE_TEST_ASSERT(test, count_zeros() == kOffered);
+    for (std::size_t index = 0; index < kTestRanges * 4; ++index) {
+        std::uint8_t const seen = *bytes.get(index * page).expect("a page of the reservation");
+        std::uint8_t const kept = index == 1 ? kLater : kWritten;
+        CRUCIBLE_TEST_ASSERT(test, seen == (index % 4 < 2 && index != 1 ? std::uint8_t{0} : kept));
+    }
+}
+
+void test_offer_all_takes_one_call(::fixy::TestRunnerCtx const& test) {
+    if (CRUCIBLE_TEST_UNDER_EMULATOR != 0) return;
+    require_ranges_are_offered(test);
+    os::Reservation reservation = reserve_or_end(ByteCount{host_page_bytes()}, os::ReserveAlignment::page);
+    CRUCIBLE_TEST_ASSERT(test, reservation.offer_all(os::DecommitRanges{}).is_empty());
+    if (has_many_ranges_call()) {
+        auto const body = [test]() noexcept {
+            if (!::crucible::test::end_process_at(one_range_call())) return false;
+            require_ranges_are_offered(test);
+            return true;
+        };
+        CRUCIBLE_LET_ELSE(report, report_of_filtered_child(test, body), );
+        ::crucible::test::require_clean_exit(test, report);
+    }
+    auto const alone = [test]() noexcept {
+        ::crucible::test::FilteredCall refused = kManyRangesCall;
+        refused.error = ::fixy::some(os::Errno::enosys);
+        if (!::crucible::test::filter_call(refused)) return false;
+        require_ranges_are_offered(test);
+        return true;
+    };
+    CRUCIBLE_LET_ELSE(report, report_of_filtered_child(test, alone), );
+    ::crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "one call offers many ranges, and a write ends the offer of its page\n");
+}
+
+// A kernel with no such advice refuses it with einval.  Then the set names each range, each page keeps its bytes in a
+// shortage, and no other advice gives a frame back in its place.
+void test_refused_offer_keeps_the_bytes(::fixy::TestRunnerCtx const& test) {
+    if (CRUCIBLE_TEST_UNDER_EMULATOR != 0) return;
+    auto const body = [test]() noexcept {
+        ::crucible::test::FilteredCall refused = kManyRangesCall;
+        refused.value = 2;
+        refused.error = ::fixy::some(os::Errno::einval);
+        if (!::crucible::test::filter_call(refused)) return false;
+        if (!::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::madvise,
+                                            .argument = ::crucible::test::CallArgument::third,
+                                            .value = os::kAdviseFree,
+                                            .error = ::fixy::some(os::Errno::einval)})) {
+            return false;
+        }
+        os::Reservation reservation = reserve_or_end(ByteCount{host_page_bytes()}, os::ReserveAlignment::page);
+        os::CommittedRange const committed = commit_whole(reservation);
+        write_each_page(reservation.bytes_of(committed), kWritten);
+        os::DecommitRanges ranges{};
+        static_cast<void>(ranges.append(committed).expect("an empty list has room"));
+        static_cast<void>(ranges.append(committed).expect("the list has room for two ranges"));
+        CRUCIBLE_TEST_ASSERT(test, reservation.offer_all(ranges).size() == 2);
+        CRUCIBLE_TEST_ASSERT(test, reservation.offer(committed).err().is_some_and([](auto const& refusal) noexcept {
+            return refusal.error == os::Errno::einval;
+        }));
+        ::crucible::test::take_offered_pages(reservation.address_of(reservation.whole()), committed.size().raw());
+        CRUCIBLE_TEST_ASSERT(test, holds_each_page(reservation.bytes_of(committed), kWritten));
+        return true;
+    };
+    CRUCIBLE_LET_ELSE(report, report_of_filtered_child(test, body), );
+    ::crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "a refused offer keeps each page and its bytes\n");
+}
+
 // A reservation of some pages, with each page written.
 [[nodiscard]] os::Reservation written_reservation() noexcept {
     os::Reservation written = reserve_or_end(ByteCount{8 * host_page_bytes()}, os::ReserveAlignment::page);
@@ -1743,6 +1846,8 @@ int main() {
     test_decommit_all_asks_again_after_a_lack_of_memory(test);
     test_decommit_all_asks_again_after_a_refused_range(test);
     test_decommit_all_goes_on_after_a_stop(test);
+    test_offer_all_takes_one_call(test);
+    test_refused_offer_keeps_the_bytes(test);
     test_decommit_each_takes_one_call(test);
     test_decommit_each_refuses_a_foreign_range(test);
     test_admits_commit(test);

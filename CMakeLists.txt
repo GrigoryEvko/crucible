@@ -481,6 +481,7 @@ add_library(foundation STATIC
   src/foundation/os/Directory.cpp
   src/foundation/os/Elf.cpp
   src/foundation/os/Errno.cpp
+  src/foundation/os/EventFiles.cpp
   src/foundation/os/File.cpp
   src/foundation/os/Fork.cpp
   src/foundation/os/GuardedRegion.cpp

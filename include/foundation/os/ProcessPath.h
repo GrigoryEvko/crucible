@@ -23,6 +23,9 @@
 //   detail::open_absolute_how_(key, path, how)
 //                                        the opens of a path of a caller,
 //                                        behind the key ProcessPathKey
+//   detail::open_file_of_table_(key, thread, number)
+//                                        a file of the table of another thread
+//                                        of the process, behind the same key
 //
 // Named files
 //   A named file is a host root and a fixed part beneath it: the own pagemap
@@ -38,8 +41,11 @@
 // Caller paths
 //   A path of a caller reaches the kernel only through a holder of
 //   ProcessPathKey: the root door of fixy/os/Fs.h (RootOpenDoor), the file
-//   reads of foundation/os/File.h (FileDoorKey of File.cpp) and the path
-//   listing of foundation/os/Directory.h (DirectoryDoorKey of Directory.cpp).
+//   reads of foundation/os/File.h (FileDoorKey of File.cpp), the path
+//   listing of foundation/os/Directory.h (DirectoryDoorKey of Directory.cpp),
+//   the event files of foundation/os/EventFiles.h (EventFilesKey of
+//   EventFiles.cpp) and the report sink, which opens only a stream of the
+//   process (ReportSinkKey of ReportSink.cpp).
 //   So no holder of the IO and Block tags opens a path around the rights of
 //   a root.  A new caller needs a change of the friends of the key, which is
 //   its review.  An open of a caller path makes no file.  The key is the
@@ -48,6 +54,16 @@
 //   such as the start-up hooks and the fatal path.  So they are floors of the
 //   namespace detail, as that read is: each door of foundation::os that takes
 //   a path takes the tags (the check file of foundation/os/File.h).
+//
+// Files of another table
+//   A thread can have a table of descriptors of its own (foundation/os/EventFiles.h).
+//   The kernel gives it a descriptor of the same open file as the one of the other
+//   table (pidfd_getfd), and it asks for no right, because both threads belong to one
+//   process.  So that way also serves a socket, and a process that changed its user.
+//   The filter of a container often refuses the call, and a kernel before 6.9 names no
+//   thread but the first one.  Then the door opens the magic link of the number under
+//   /proc.  That open gives enxio for a socket and eacces after a change of the user,
+//   and it needs /proc.  It makes a new open file, whose writes go to the end.
 //
 // Each call that a signal interrupts is issued again, and each other error
 // returns.  The named forms take the tags IO and Block of
@@ -106,10 +122,12 @@ using PtpDeviceNumber = core::Ranged<0, 255>;
 class RootOpenDoor;
 
 // The key of an open of a caller path (caller paths).  Only its friends make
-// one: the three reviewed doors of caller paths.
+// one: the five reviewed doors of caller paths.
 class ProcessPathKey final {
     friend class detail::FileDoorKey;
     friend class detail::DirectoryDoorKey;
+    friend class detail::EventFilesKey;
+    friend class detail::ReportSinkKey;
     friend class RootOpenDoor;
 
     constexpr ProcessPathKey() noexcept = default;
@@ -149,6 +167,18 @@ namespace detail {
 // no file.
 [[nodiscard]] core::Result<OpenNumber, Errno> open_absolute_how_(ProcessPathKey key, AbsoluteCText path,
                                                                  OpenHow how) noexcept;
+
+// The thread whose table of descriptors a call reads.  The number zero names the
+// first thread of the process, which has the table of the program.
+enum class TableOfThread : std::uint32_t {
+    first = 0,
+};
+
+// Gives the calling thread a descriptor of the file that number names in the table
+// of thread, for writes (files of another table).  The caller closes it.  The error is
+// the one of the open.  Complexity: at most five system calls.
+[[nodiscard]] core::Result<OpenNumber, Errno> open_file_of_table_(ProcessPathKey key, TableOfThread thread,
+                                                                  std::uint32_t number) noexcept;
 
 }  // namespace detail
 

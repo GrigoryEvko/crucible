@@ -1,0 +1,354 @@
+// Stops of the memory helper beside threads that work and sleep, and its answers at a true limit of a cgroup (scarce
+// memory of fixy/os/MemoryHelper.h).
+//
+//   - The process lives in a group inside of a group.  First the inner group alone has a limit, and then the outer one
+//     alone.  Each time the group hits its limit, and the helper finds the shortage.  So it watches both levels.
+//   - Then both groups have a limit.  Threads free most of their blocks and sleep, the helper offers pages, and each
+//     block that a thread takes or keeps has its bytes.  Another thread turns the helper off and on again, 40 times, and
+//     most of these stops come in the middle of an answer to a hit.  Each one ends the helper.
+//   - The process ends while the helper answers a hit.
+//   - The same stops with no limit.  A build with ThreadSanitizer runs only this case, because the helper gets no table
+//     of descriptors there and watches nothing.
+//   - After the last stop, the process has as many threads and open files as before the first start.
+// A build with a watch runs nothing on a host that gives the test no group, and the test then gives its skip code.
+
+#include <fixy/os/MemoryHelper.h>
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/Process.h>
+#include <fixy/os/ThreadTasks.h>
+#include <fixy/os/Time.h>
+#include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/Purge.h>
+#include <foundation/core/Report.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/Directory.h>
+#include <foundation/os/PageSource.h>
+#include <foundation/os/PathText.h>
+
+#include "../foundation/philox_stream.h"
+#include "../foundation/rest_work.h"
+#include "../skipped_test.h"
+#include "limited_group.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+namespace alloc = ::foundation::alloc;
+namespace core = ::foundation::core;
+namespace eff = ::foundation::effects;
+namespace fp = ::fixy::process;
+namespace os = ::foundation::os;
+namespace pages = ::fixy::pages;
+using ::crucible::test::Blocks;
+using ::crucible::test::heap_of_thread;
+using ::crucible::test::PhiloxStream;
+using ::crucible::test::Work;
+using pages::MemoryHelper;
+using test_limited_group::GroupLevel;
+using test_limited_group::LastWrite;
+
+#if defined(__SANITIZE_THREAD__)
+constexpr bool kHasWatch = false;
+#else
+constexpr bool kHasWatch = true;
+#endif
+
+constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
+constexpr ::fixy::BgLoadCtx kSetter{eff::testing::bg()};
+
+constexpr std::uint64_t kMicrosecond = 1000;
+constexpr std::uint64_t kMillisecond = 1000 * kMicrosecond;
+constexpr std::uint64_t kLongestSleep = 100 * kMillisecond;
+constexpr fp::WaitLimit kLongestCase{120000};
+
+constexpr std::uint32_t kSleepers = 8;
+constexpr std::uint32_t kStops = 40;
+// The room of a group, and the memory that one round of a taker writes, which is more than that.
+constexpr std::uint64_t kRoom = std::uint64_t{6} << 20;
+constexpr std::uint64_t kFreshBytes = std::uint64_t{24} << 20;
+// The most memory of a taker that stops at the shortage.  A group can hold pages of an earlier process when it gets its
+// limit, and its use then falls far below the limit.  So a round has to reach the limit from any use.
+constexpr std::uint64_t kBytesPastALimit = std::uint64_t{512} << 20;
+// The most rounds of a wait for something that the kernel or the helper does.  Each round sleeps for a millisecond.
+constexpr std::uint32_t kMostRounds = 20000;
+
+void sleep_for(std::uint64_t nanoseconds) noexcept {
+    static_cast<void>(::fixy::time::mint_bounded_sleep<kLongestSleep>(kSetter).sleep_for(nanoseconds));
+}
+
+// Waits for a state that another thread or the kernel makes.  False when it does not come.
+template <class Question>
+[[nodiscard]] bool wait_until(Question const& has_come) noexcept {
+    for (std::uint32_t round = 0; round < kMostRounds; ++round) {
+        if (has_come()) return true;
+        sleep_for(kMillisecond);
+    }
+    return has_come();
+}
+
+[[nodiscard]] bool is_memory_short() noexcept { return !alloc::process_shortage.is_over(); }
+
+[[nodiscard]] std::size_t count_entries(os::AbsoluteCText folder) noexcept {
+    std::size_t count = 0;
+    bool const is_listed = os::for_each_entry(kTest.cap().io, kTest.cap().block, kTest.cap().nondet, folder,
+                                              [&count](os::DirectoryEntry const&) noexcept {
+                                                  ++count;
+                                                  return os::Visit::proceed;
+                                              })
+                               .is_ok();
+    CRUCIBLE_TEST_ASSERT(kTest, is_listed);
+    return count;
+}
+
+// The threads and the open files of the process.
+struct Census final {
+    std::size_t threads = 0;
+    std::size_t files = 0;
+
+    [[nodiscard]] friend bool operator==(Census const&, Census const&) noexcept = default;
+};
+[[nodiscard]] Census count_process() noexcept {
+    return Census{.threads = count_entries("/proc/self/task"), .files = count_entries("/proc/self/fd")};
+}
+
+// Starts and joins one thread, and waits until the kernel counts it no more.  The first thread of a process can bring
+// another one of the sanitizer, which stays.  So a census after this call holds only the threads that stay.
+void end_the_first_thread() noexcept {
+    auto const [thread] = ::fixy::thread::run_joined(kSetter, ::fixy::thread::ThreadOptions{}, []() noexcept {
+                              return std::to_underlying(fp::current_thread(kTest));
+                          }).expect("the host starts a thread");
+    os::AbsolutePathText<48> folder{"/proc/self/task/"};
+    CRUCIBLE_TEST_ASSERT(kTest, folder.append_decimal(thread).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, wait_until([&folder]() noexcept {
+                             return os::for_each_entry(
+                                        kTest.cap().io, kTest.cap().block, kTest.cap().nondet, folder.c_text(),
+                                        [](os::DirectoryEntry const&) noexcept { return os::Visit::proceed; })
+                                 .is_err();
+                         }));
+}
+
+// The words of the threads of a case.
+struct Shared final {
+    core::Atomic<std::uint32_t> resting{0};
+    core::Atomic<std::uint32_t> is_ready{0};
+    core::Atomic<std::uint32_t> is_over{0};
+    core::Atomic<std::uint64_t> naps{0};
+    core::Atomic<std::uint64_t> stops_in_a_shortage{0};
+    // Only the thread that stops the helper writes the two times.
+    core::Atomic<std::uint64_t> longest_stop{0};
+    core::Atomic<std::uint64_t> time_of_stops{0};
+};
+
+// Fills a heap, frees most of it, sleeps, and takes the blocks again, up to the end of the case.  Work reads the number
+// of each block before it frees the block.
+void work_and_sleep(Shared& shared, std::uint64_t number) noexcept {
+    PhiloxStream draws{number + 1};
+    Blocks blocks{};
+    Work work{heap_of_thread()};
+    bool is_first = true;
+    while (shared.is_over.load_acquire() == 0) {
+        work.fill(blocks);
+        work.free_most(blocks);
+        if (is_first) static_cast<void>(shared.resting.fetch_add_acq_rel(1));
+        is_first = false;
+        sleep_for((1 + draws.next_word() % 40) * kMillisecond);
+        static_cast<void>(shared.naps.fetch_add_acq_rel(1));
+        work.refill(blocks);
+        work.free_each(blocks);
+    }
+}
+
+// Limits one group to its present use, takes memory until the kernel counts a hit of that group and the helper tells the
+// shortage, and ends the limit.  The other group has no limit, so the event is the one of this level.
+void meet_the_limit_of(GroupLevel level) noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, wait_until([]() noexcept { return !is_memory_short(); }));
+    std::uint64_t const before = test_limited_group::count_hits(level);
+    CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::limit_group(level, kRoom));
+    bool const has_answer = wait_until([level, before]() noexcept {
+        test_limited_group::touch_fresh_bytes(kBytesPastALimit, LastWrite::before_shortage);
+        return is_memory_short() && test_limited_group::count_hits(level) > before;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, has_answer && test_limited_group::open_group(level));
+}
+
+// Waits until each sleeper holds its blocks.
+void wait_for_the_sleepers(Shared const& shared) noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         wait_until([&shared]() noexcept { return shared.resting.load_acquire() == kSleepers; }));
+}
+
+// Meets the limit of each group alone, and then limits both and takes fresh memory all the time.
+void take_memory(Shared& shared) noexcept {
+    meet_the_limit_of(GroupLevel::inner);
+    meet_the_limit_of(GroupLevel::outer);
+    bool const is_limited = test_limited_group::limit_group(GroupLevel::inner, kRoom)
+                         && test_limited_group::limit_group(GroupLevel::outer, kRoom);
+    CRUCIBLE_TEST_ASSERT(kTest, is_limited);
+    shared.is_ready.store_release(1);
+    while (shared.is_over.load_acquire() == 0) {
+        test_limited_group::touch_fresh_bytes(kFreshBytes, LastWrite::of_all_bytes);
+        sleep_for(200 * kMicrosecond);
+    }
+}
+
+// Waits for a shortage and then for a random time, at most as long as an answer.  With no watch, only the random time
+// passes, up to two periods of the helper.  True when memory is short at the end.
+[[nodiscard]] bool wait_for_a_stop(PhiloxStream& draws) noexcept {
+    for (std::uint32_t waits = 0; kHasWatch && waits < 400 && !is_memory_short(); ++waits)
+        sleep_for(50 * kMicrosecond);
+    if constexpr (!kHasWatch) sleep_for(draws.next_word() % 2000 * kMicrosecond);
+    for (std::uint32_t pauses = draws.next_word() % 4000; pauses != 0; --pauses)
+        CRUCIBLE_SPIN_PAUSE;
+    return is_memory_short();
+}
+
+void stop_and_start(Shared& shared) noexcept {
+    PhiloxStream draws{99};
+    CRUCIBLE_TEST_ASSERT(kTest, wait_until([&shared]() noexcept { return shared.is_ready.load_acquire() != 0; }));
+    for (std::uint32_t stop = 0; stop < kStops; ++stop) {
+        if (wait_for_a_stop(draws)) static_cast<void>(shared.stops_in_a_shortage.fetch_add_acq_rel(1));
+        os::MonotonicStamp const start = os::monotonic_nanoseconds();
+        pages::set_memory_helper(kSetter, MemoryHelper::off);
+        std::uint64_t const nanoseconds =
+            os::nanoseconds_since(os::monotonic_nanoseconds(), start).value_or(os::Nanoseconds{std::uint64_t{0}}).raw();
+        static_cast<void>(shared.time_of_stops.fetch_add_acq_rel(nanoseconds));
+        shared.longest_stop.store_release(core::max(shared.longest_stop.load_acquire(), nanoseconds));
+        CRUCIBLE_TEST_ASSERT(kTest, !pages::has_memory_helper() && !is_memory_short());
+        pages::set_memory_helper(kSetter, MemoryHelper::on);
+    }
+    // The last helper works for some periods with no stop.
+    sleep_for(50 * kMillisecond);
+    shared.is_over.store_release(1);
+}
+
+void start_the_helper() noexcept {
+    pages::set_memory_helper_decay(kTest, os::Nanoseconds{kMillisecond});
+    pages::set_memory_helper(kSetter, MemoryHelper::on);
+}
+
+// The stops beside the sleepers.  Only a build with a watch has the groups and the thread that takes memory.
+void run_the_stops() noexcept {
+    end_the_first_thread();
+    Census const before = count_process();
+    start_the_helper();
+    Shared shared{};
+    auto const make_sleeper = [&shared](std::uint64_t number) noexcept {
+        return [&shared, number]() noexcept {
+            work_and_sleep(shared, number);
+            return std::uint32_t{0};
+        };
+    };
+    auto const joined = ::fixy::thread::run_joined(
+        kSetter, ::fixy::thread::ThreadOptions{}, make_sleeper(0), make_sleeper(1), make_sleeper(2), make_sleeper(3),
+        make_sleeper(4), make_sleeper(5), make_sleeper(6), make_sleeper(7),
+        [&shared]() noexcept {
+            wait_for_the_sleepers(shared);
+            if constexpr (kHasWatch) {
+                take_memory(shared);
+            } else {
+                shared.is_ready.store_release(1);
+            }
+            return std::uint32_t{0};
+        },
+        [&shared]() noexcept {
+            stop_and_start(shared);
+            return std::uint32_t{0};
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, joined.is_ok());
+    pages::set_memory_helper(kSetter, MemoryHelper::off);
+    core::report(core::Sink::Err, "{} naps, {} starts, {} of {} stops in a shortage\n", shared.naps.load_acquire(),
+                 pages::memory_helper_counts().starts, shared.stops_in_a_shortage.load_acquire(), kStops);
+    core::report(core::Sink::Err, "the longest stop took {} us, and all of them took {} us\n",
+                 shared.longest_stop.load_acquire() / kMicrosecond, shared.time_of_stops.load_acquire() / kMicrosecond);
+    // A setting starts a helper while the heaps of the sleepers hold more than the limit of a start, which is most of the
+    // time.
+    CRUCIBLE_TEST_ASSERT(kTest, pages::memory_helper_counts().starts >= kStops / 2);
+    // A stop outside of an answer proves nothing at a limit.
+    CRUCIBLE_TEST_ASSERT(kTest, !kHasWatch || shared.stops_in_a_shortage.load_acquire() >= kStops / 2);
+    // The kernel counts a joined thread for some microseconds more.
+    bool const is_as_before = wait_until([&before]() noexcept { return count_process() == before; });
+    Census const after = count_process();
+    core::report(core::Sink::Err, "{} threads and {} open files before, {} and {} after\n", before.threads,
+                 before.files, after.threads, after.files);
+    CRUCIBLE_TEST_ASSERT(kTest, is_as_before);
+}
+
+void stops_come_in_the_middle_of_an_answer() noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::enter_inner_group());
+    run_the_stops();
+}
+
+// Four threads end and leave heaps with live blocks and many free pages, 16 MiB in total, so a helper runs.  The first
+// thread then takes memory up to the shortage and ends the process at once.
+void process_ends_in_the_middle_of_an_answer() noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::enter_inner_group());
+    start_the_helper();
+    auto const make_leaver = []() noexcept {
+        return []() noexcept {
+            Blocks blocks{};
+            Work work{heap_of_thread()};
+            work.fill(blocks);
+            work.free_most(blocks);
+            return std::uint32_t{0};
+        };
+    };
+    auto const joined = ::fixy::thread::run_joined(kSetter, ::fixy::thread::ThreadOptions{}, make_leaver(),
+                                                   make_leaver(), make_leaver(), make_leaver());
+    CRUCIBLE_TEST_ASSERT(kTest, joined.is_ok() && pages::has_memory_helper());
+    CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::limit_group(GroupLevel::inner, kRoom));
+    CRUCIBLE_TEST_ASSERT(kTest, wait_until([]() noexcept {
+                             test_limited_group::touch_fresh_bytes(kBytesPastALimit, LastWrite::before_shortage);
+                             return is_memory_short();
+                         }));
+}
+
+// Runs a case in a child.  True when the case holds.
+template <class Body>
+[[nodiscard]] bool is_held(core::TextView name, Body body) noexcept {
+    fp::Child child = fp::spawn_child(kTest, std::move(body)).expect("the test starts a child");
+    fp::ChildReport const report =
+        fp::wait_within(std::move(child), kLongestCase).expect("the test waits for its child");
+    bool const has_passed = report.is_exit_with(0);
+    core::report(core::Sink::Err, "{}", report.output());
+    core::report(core::Sink::Out, "  {}: {}\n", name, has_passed ? core::TextView{"PASSED"} : core::TextView{"FAILED"});
+    return has_passed;
+}
+
+// Runs the cases that need the groups, each from groups with no limit.
+[[nodiscard]] bool hold_at_a_limit() noexcept {
+    bool has_passed =
+        is_held("stops_come_in_the_middle_of_an_answer", [] noexcept { stops_come_in_the_middle_of_an_answer(); });
+    for (std::uint32_t round = 0; round < 3 && has_passed; ++round) {
+        has_passed = test_limited_group::open_group(GroupLevel::inner)
+                  && test_limited_group::open_group(GroupLevel::outer)
+                  && is_held("process_ends_in_the_middle_of_an_answer",
+                             [] noexcept { process_ends_in_the_middle_of_an_answer(); });
+    }
+    return has_passed;
+}
+
+}  // namespace
+
+int main() {
+    bool has_passed = false;
+    if constexpr (kHasWatch) {
+        if (!test_limited_group::make_groups()) {
+            core::report(core::Sink::Out, "[skipped] the host gives the test no group with a limit\n");
+            return crucible::test::kSkippedExit;
+        }
+        has_passed = hold_at_a_limit();
+        // The groups go also after a case that failed.
+        test_limited_group::remove_groups();
+    } else {
+        has_passed = is_held("stops_with_no_watch", [] noexcept { run_the_stops(); });
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, has_passed);
+    ::fixy::check::pass(kTest, "test_os_memory_helper_limit: PASSED\n");
+    return 0;
+}

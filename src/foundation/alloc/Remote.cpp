@@ -147,16 +147,16 @@ struct RemoteDoor {
     // foundation/alloc/HeapState.h).  A boundary counts no slow path, so it runs the
     // slice of the look itself.  The thread can sleep after the boundary, so it also runs a
     // slice while a box has no answer: a box that came back goes to the purger again.  The
-    // sentinel heap has no source and no page.  Complexity: one load and two compares, and
-    // after a flip or beside an open box one slice.
+    // sentinel heap has no source and no page.  Complexity: one pass of the gate and two compares,
+    // and after a flip or beside an open box one slice.
     static void look_at_boundary(HeapState& heap) noexcept {
         if (is_sentinel(heap)) return;
-        bool const has_flip = !has_seen(alloc_root_.look_word(heap.claimed_()), heap.seen_look_);
-        if (!has_flip && !heap.has_open_box_()) [[likely]] {
-            return;
-        }
-        if (has_flip) heap.run_look_();
-        heap.run_page_slice_(heap.pace_);
+        bool const has_flip = heap.has_news_();
+        heap.run_slow_path_([&heap, has_flip]() noexcept {
+            if (has_flip || heap.has_open_box_()) [[unlikely]] {
+                heap.run_page_slice_(heap.pace_);
+            }
+        });
     }
 
     // Posts the open envelope of the slot of the heap to the inbox of its
@@ -378,18 +378,25 @@ void detail::release_with_a_claim_(SizeClass size_class, AddressWord block) noex
 }
 
 void HeapState::post_block_(SizeClass size_class, AddressWord block) noexcept {
-    // A child of a fork with no hook repairs before its first post, so the
-    // post knows the sealed heaps.
-    look_(alloc_root_.look_word(claimed_()));
-    count_slow_path_(core::none);
-    if (static_cast<std::uint64_t>(block) - static_cast<std::uint64_t>(front_.window_base_) >= front_.window_bytes_) {
-        die_outside_window(block, self());
-    }
-    ChunkOwner const owner = chunk_map().owner_of(block);
-    if (heap_of(owner).is_none()) die_no_owner(block, owner);
+    ChunkOwner owner = ChunkOwner::none;
+    core::Option<EnvelopeBuilt> spare = core::none;
+    // The search for a spare can sort the inbox and give blocks to the slabs, so it stands in the gate of the heap too
+    // (the visits of foundation/alloc/HeapState.h).
+    run_slow_path_([this, size_class, block, &owner, &spare]() noexcept {
+        // A child of a fork with no hook repairs before its first post, so the
+        // post knows the sealed heaps.
+        count_slow_path_();
+        if (static_cast<std::uint64_t>(block) - static_cast<std::uint64_t>(front_.window_base_)
+            >= front_.window_bytes_) {
+            die_outside_window(block, self());
+        }
+        owner = chunk_map().owner_of(block);
+        if (heap_of(owner).is_none()) die_no_owner(block, owner);
+        OutboxSlot& open = outbox_[outbox_slot_of(owner, size_class)];
+        if (!open.key.is_none()) detail::RemoteDoor::post_slot(*this, open);
+        spare = detail::RemoteDoor::take_spare(*this);
+    });
     OutboxSlot& slot = outbox_[outbox_slot_of(owner, size_class)];
-    if (!slot.key.is_none()) detail::RemoteDoor::post_slot(*this, slot);
-    core::Option<EnvelopeBuilt> spare = detail::RemoteDoor::take_spare(*this);
     if (spare.is_none()) [[unlikely]] {
         detail::RemoteDoor::push_block(owner, size_class, block);
         return;
@@ -432,17 +439,20 @@ void HeapState::tick_(core::Option<SizeClass> active) noexcept {
     note_active_(active);
 }
 
-void HeapState::run_look_() noexcept {
-    detail::repair_after_fork_();
-    // The word comes before the epoch that the slice reads, and the purger writes them
-    // the other way round.  So the slice sees each flip whose word the heap keeps.
-    seen_look_ = alloc_root_.live_look(claimed_());
-    HeapTick const count = front_.ticks();
-    std::uint32_t const now = core::wrapping_narrow<std::uint32_t>(count.word());
-    bool const is_busy = pace_ == HeapPace::unknown || core::wrapping_sub(now, look_tick_) >= kBusyHeapPaths;
-    pace_ = is_busy ? HeapPace::busy : HeapPace::slow;
-    look_tick_ = now;
-    set_next_event_(count.advanced(std::uint64_t{1}));
+void HeapState::look_at_news_() noexcept {
+    pass_gate_([this]() noexcept {
+        detail::repair_after_fork_();
+        // The word comes before the epoch that the slice reads, and the purger writes them
+        // the other way round.  So the slice sees each flip whose word the heap keeps.
+        seen_look_ = alloc_root_.live_look(claimed_());
+        look_epoch_.store_release(alloc_root_.purge_epoch(claimed_()));
+        HeapTick const count = front_.ticks();
+        std::uint32_t const now = core::wrapping_narrow<std::uint32_t>(count.word());
+        bool const is_busy = pace_ == HeapPace::unknown || core::wrapping_sub(now, look_tick_) >= kBusyHeapPaths;
+        pace_ = is_busy ? HeapPace::busy : HeapPace::slow;
+        look_tick_ = now;
+        set_next_event_(count.advanced(std::uint64_t{1}));
+    });
 }
 
 void HeapState::run_event_(core::Option<SizeClass> active) noexcept {

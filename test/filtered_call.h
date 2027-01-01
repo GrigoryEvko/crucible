@@ -76,6 +76,7 @@ namespace crucible::test {
 // A system call that a test filters.
 enum class FilteredSyscall : std::uint8_t {
     brk,
+    epoll_pwait,
     futex,
     get_mempolicy,
     getrusage,
@@ -83,9 +84,12 @@ enum class FilteredSyscall : std::uint8_t {
     io_uring_setup,
     madvise,
     mbind,
+    membarrier,
     mprotect,
     mremap,
     munmap,
+    openat,
+    pidfd_getfd,
     prctl,
     process_madvise,
     set_mempolicy,
@@ -204,6 +208,8 @@ namespace crucible::test {
     switch (call) {
         case FilteredSyscall::brk:
             return SYS_brk;
+        case FilteredSyscall::epoll_pwait:
+            return SYS_epoll_pwait;
         case FilteredSyscall::futex:
             return SYS_futex;
         case FilteredSyscall::get_mempolicy:
@@ -218,12 +224,18 @@ namespace crucible::test {
             return SYS_madvise;
         case FilteredSyscall::mbind:
             return SYS_mbind;
+        case FilteredSyscall::membarrier:
+            return SYS_membarrier;
         case FilteredSyscall::mprotect:
             return SYS_mprotect;
         case FilteredSyscall::mremap:
             return SYS_mremap;
         case FilteredSyscall::munmap:
             return SYS_munmap;
+        case FilteredSyscall::openat:
+            return SYS_openat;
+        case FilteredSyscall::pidfd_getfd:
+            return SYS_pidfd_getfd;
         case FilteredSyscall::prctl:
             return SYS_prctl;
         case FilteredSyscall::process_madvise:

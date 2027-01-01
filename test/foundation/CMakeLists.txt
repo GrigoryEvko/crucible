@@ -4753,6 +4753,16 @@ target_link_libraries(test_alloc_large_runs PRIVATE fixy)
 # epoch, from its next tick or from the end of a task on.
 foundation_test(test_alloc_page_return)
 target_link_libraries(test_alloc_page_return PRIVATE fixy)
+# The visits of the purger to the heaps whose thread sleeps (foundation/alloc/HeapState.h):
+# the free pages of a sleeping thread and of an ended one go back, a later take gets the
+# same addresses, a host with no barrier of the process keeps the pages, stuck threads and
+# waiting boxes hold no flip, and a child of a fork ends the visit of its parent.
+foundation_test(test_alloc_heaps_at_rest)
+target_link_libraries(test_alloc_heaps_at_rest PRIVATE fixy)
+# Work with drawn sizes, posts between two threads, ends of threads and forks beside a
+# purger that steps with no pause.  The tsan preset runs it with no suppression.
+foundation_test(test_alloc_rest_stress)
+target_link_libraries(test_alloc_rest_stress PRIVATE fixy)
 # The bins of a heap beside a model of the ticks and of the idle bins of large
 # blocks (foundation/alloc/HeapState.h): a Philox order of takes and releases of
 # all 64 classes, with no flip, with flips and with ends of tasks.
@@ -11045,6 +11055,13 @@ foundation_test(test_os_directory)
 # read_file, the value of a body and the unit, the error of the open with no
 # call of the body, and the close after the body, counted in /proc/self/fd.
 foundation_test(test_os_file_reads)
+
+# The sleep of a thread on event files: its own table of descriptors, the end
+# of a sleep at its time, at a wake of another thread and at an event of a child
+# cgroup, the ways of a report to the standard error of the process, a file of
+# the process that feels the close of a copy, and the errors of a watch.
+foundation_test(test_os_event_files test_os_event_files.cpp child_group.cpp program_files.cpp)
+target_link_libraries(test_os_event_files PRIVATE fixy)
 
 # The hypervisor door: the decode of crafted leaves of CPUID for a core with
 # no hypervisor, a KVM guest, KVM under the leaves of Hyper-V, VMware, an

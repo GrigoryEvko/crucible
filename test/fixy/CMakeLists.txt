@@ -9491,6 +9491,12 @@ fixy_test(test_os_chunk_purger)
 # start, a purger of the program, the setting, and its signals.
 fixy_test(test_os_memory_helper test_os_memory_helper.cpp
           $<TARGET_OBJECTS:fixy_test_thread_limit>)
+# The memory helper at the limits of two nested groups: a hit of each group, and
+# stops and an end of the process in the middle of an answer to a hit.  The skip
+# code tells of a host that gives the test no group.  The tsan preset needs none,
+# because the helper watches nothing there.
+fixy_test(test_os_memory_helper_limit test_os_memory_helper_limit.cpp limited_group.cpp)
+set_property(TEST test_os_memory_helper_limit PROPERTY SKIP_RETURN_CODE 77)
 # The slot of a page range: a fill, a read and an empty, and readers that
 # race one writer and see only the range and the label of one fill.
 fixy_test(test_os_page_range_slot)

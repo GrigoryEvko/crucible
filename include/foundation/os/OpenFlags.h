@@ -89,6 +89,11 @@ inline constexpr int kOpenCreate = 0100;
 // file that no other open of the same path made.
 inline constexpr int kOpenExclusive = 0200;
 
+// The descriptor of a process names one thread and the table of that thread, and not
+// the first thread of a process (PIDFD_THREAD).  The word is the one of O_EXCL.  A
+// kernel before 6.9 gives einval.
+inline constexpr int kProcessIsOneThread = 0200;
+
 // The open of a terminal does not make it the controlling terminal of the
 // process (O_NOCTTY).
 inline constexpr int kOpenNoControllingTerminal = 0400;
@@ -99,6 +104,10 @@ inline constexpr int kOpenTruncate = 01000;
 
 // Each write puts its bytes at the end of the file (O_APPEND).
 inline constexpr int kOpenAppend = 02000;
+
+// No open, read or write of the descriptor waits (O_NONBLOCK).  An open of a
+// FIFO for a write gives enxio when it has no reader.
+inline constexpr int kOpenNonBlock = 04000;
 
 // Each write returns when its data is on stable storage, with the metadata
 // that a read of the data needs (O_DSYNC).

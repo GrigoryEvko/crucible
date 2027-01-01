@@ -9,7 +9,8 @@
 // The empty chunks go back at a tick with a surplus of them, at the end of a thread
 // and at the claim of an orphan (the empty chunks of foundation/alloc/HeapState.h).
 // Two kinds of memory stay resident:
-//   - The pages of a thread that sleeps, because it runs no tick and no page step.
+//   - The blocks in the bins of a thread that sleeps, because it runs no tick.  The
+//     purger gives its free pages back (the visits of foundation/alloc/HeapState.h).
 //   - The blocks that other threads freed into an orphan, until a claim
 //     adopts it.  The purge drains no orphan.
 //
@@ -287,10 +288,20 @@ struct RefillDoor {
     template <class Refused>
     [[nodiscard, gnu::always_inline]] static AddressWord refill(HeapState& heap, SizeClass size_class,
                                                                 Refused const& refused) noexcept {
+        AddressWord block{};
         ClaimedHeap const claimed = heap.claimed_();
         // A child of a fork with no hook repairs before its first drain.
-        heap.look_(alloc_root_.look_word(claimed));
-        heap.count_slow_path_(core::Option<SizeClass>::some(size_class));
+        heap.run_slow_path_([&heap, &claimed, &size_class, &refused, &block]() noexcept {
+            block = refill_in_gate(heap, claimed, size_class, refused);
+        });
+        return block;
+    }
+
+    // The body of a refill, inside of the gate of the heap (the visits of foundation/alloc/HeapState.h).
+    template <class Refused>
+    [[nodiscard, gnu::always_inline]] static AddressWord
+    refill_in_gate(HeapState& heap, ClaimedHeap const& claimed, SizeClass size_class, Refused const& refused) noexcept {
+        heap.count_slow_path_(size_class);
         HeapFront::Bin& bin = heap.front_.bins_[size_class.row().raw()];
         // A bin holds at least two addresses, so the half is at least one.
         auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
@@ -569,7 +580,8 @@ private:
                                  heap.count_started_slab_(empty.slab(), kind);
                                  return empty;
                              },
-                             [&heap, &claimed, is_small]() noexcept -> core::Result<DetachedSlab, TakeRefusal> {
+                             [&heap, &claimed,
+                              is_small] [[gnu::always_inline]] () noexcept -> core::Result<DetachedSlab, TakeRefusal> {
                                  CRUCIBLE_TRY(fresh, is_small ? start_small_unit(heap, claimed)
                                                               : start_medium_chunk(heap, claimed));
                                  return SlabHeap::prove_detached(heap.slab_records_, fresh);
@@ -581,9 +593,10 @@ private:
     }
 
     // The next unit of the chunk of small slabs as a fresh slab, in a fresh
-    // chunk when the chunk of the heap has no unit left.
-    [[nodiscard]] static core::Result<SlabBuilt, TakeRefusal> start_small_unit(HeapState& heap,
-                                                                               ClaimedHeap const& claimed) noexcept {
+    // chunk when the chunk of the heap has no unit left.  Its one caller holds the
+    // body, so the start of a slab hands no Result over through memory.
+    [[nodiscard, gnu::always_inline]] static core::Result<SlabBuilt, TakeRefusal>
+    start_small_unit(HeapState& heap, ClaimedHeap const& claimed) noexcept {
         if (heap.front_.small_units_ == kUnitsPerChunk) {
             CRUCIBLE_TRY(fresh, claim_window_chunk_(claimed));
             heap.front_.small_chunk_ = fresh.chunk();

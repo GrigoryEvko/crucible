@@ -7,6 +7,13 @@
 //                       the two marks of the gate.  The state stands beside it
 //   gate.own(body)      the owner: runs body with the state.  False during a recall,
 //                       and body did not run
+//   gate.own_unless(has_news, body)
+//                       the same for an owner that another word tells of a recall.  It reads
+//                       that word in place of the gate.  False when the word has news, and
+//                       body did not run
+//   gate.take_back()    the owner: takes the gate back from a recall whose body does not run yet
+//   gate.is_closed()    true while the body of a recall runs or can still run, for an owner that
+//                       waits for its end
 //   gate.recall(barrier, body)
 //                       a second thread: runs body with the state while the owner is
 //                       out.  False when the owner is inside own, or when another
@@ -19,6 +26,9 @@
 //                       ClosedGate that ends with no recall opens its gate too
 //   gate.open_after_fork()
 //                       opens the gate in a child of fork()
+//   gate.forget_recall_after_fork()
+//                       ends a recall of the parent, for the owner that lives on in the child, before
+//                       a thread of the child recalls
 //
 // Why
 //   The owner pays two stores and one load for each use, with no locked instruction.  A
@@ -36,6 +46,10 @@
 //   So a recall waits for nobody.  An owner that lost its CPU inside makes it fail, and
 //   the caller tries again at a later time.  An owner that sleeps outside, or that
 //   ended, runs no code for it.
+//
+//   The barrier takes much longer than most bodies.  So an owner that finds the gate closed
+//   and cannot do without the state takes the gate back while the recall waits for its
+//   barrier, and the recall then runs no body.  Such an owner waits only for a body that runs.
 //
 // State
 //   The state can be plain.  The owner leaves with a release store, and the recall
@@ -95,6 +109,11 @@ concept GateBody =
 template <class Barrier>
 concept RecallBarrier = GateBody<Barrier const>;
 
+// A question about a word that tells of a recall (own_unless).
+template <class Question>
+concept GateQuestion = ::foundation::linear::LentNothrowCall<Question&>
+                    && std::same_as<::foundation::linear::lent_result_t<Question&>, bool>;
+
 // The place of the two marks in memory: side by side, or each on a cache line of its own,
 // for an owner whose lines a second thread writes all the time.
 enum class SlotSpread : std::uint8_t {
@@ -138,11 +157,9 @@ public:
     template <GateBody Body>
     [[nodiscard]] bool recall(Body&& body) && noexcept {
         if (gate_ == nullptr) return false;
-        bool const is_free = gate_->is_owner_out_();
-        if (is_free) ::foundation::linear::call_lent(body);
-        gate_->open_();
+        bool const has_run = gate_->run_and_open_(body);
         gate_ = nullptr;
-        return is_free;
+        return has_run;
     }
 
 private:
@@ -165,22 +182,53 @@ public:
     [[nodiscard]] CRUCIBLE_INLINE bool own(Body&& body) noexcept {
         inside_.value.store_release(1);
         Light::run();
-        bool const is_open = closed_.value.load_acquire() == 0;
+        bool const is_open = !keeps_owner_out_(closed_.value.load_acquire());
         if (is_open) [[likely]]
             ::foundation::linear::call_lent(body);
         inside_.value.store_release(0);
         return is_open;
     }
 
+    // The same for an owner that another word tells of a recall.  has_news reads that word behind
+    // the mark of the owner, in place of the gate.  With news, body does not run and the result
+    // is false.  The owner then learns the word inside own, and it tries again.
+    // Such an owner needs two rules of each thread that recalls:
+    //   1. It changes the word before it closes the gate.
+    //   2. The body of its recall first asks if the owner learned that change, and then it leaves
+    //      the state alone.  So the owner tells what it learned, in an atomic word that it
+    //      stores inside own.  An answer from before the close can be old: the owner can learn
+    //      the change after it, and it does not read the gate from then on.
+    // Complexity: two stores and the cost of has_news and of body.
+    template <GateQuestion Question, GateBody Body>
+    [[nodiscard]] CRUCIBLE_INLINE bool own_unless(Question&& has_news, Body&& body) noexcept {
+        inside_.value.store_release(1);
+        Light::run();
+        // Each way out ends the mark itself, so the usual one keeps no answer in a register.
+        if (::foundation::linear::call_lent(has_news)) [[unlikely]] {
+            inside_.value.store_release(0);
+            return false;
+        }
+        ::foundation::linear::call_lent(body);
+        inside_.value.store_release(0);
+        return true;
+    }
+
+    // Takes the gate back from a recall whose body does not run yet, so own runs next, and that
+    // recall runs no body.  The owner thus never waits for a barrier.  False when the body of a
+    // recall runs, and when the gate is open.  Only the owner calls it, outside of own.
+    // Complexity: one compare-and-swap.
+    [[nodiscard]] bool take_back() noexcept { return closed_.value.cas_acq_rel(kClosed, kTakenBack).is_ok(); }
+
+    // True while the body of a recall runs or can still run.  The answer can be old at once, so
+    // an owner that waits for the end of a body calls own again after it.  Complexity: one load.
+    [[nodiscard]] bool is_closed() const noexcept { return keeps_owner_out_(closed_.value.load_acquire()); }
+
     // Complexity: one exchange, one barrier and the cost of body.
     template <RecallBarrier Barrier, GateBody Body>
     [[nodiscard]] bool recall(Barrier const& barrier, Body&& body) noexcept {
         if (!has_closed_()) return false;
         ::foundation::linear::call_lent(barrier);
-        bool const is_free = is_owner_out_();
-        if (is_free) ::foundation::linear::call_lent(body);
-        open_();
-        return is_free;
+        return run_and_open_(body);
     }
 
     [[nodiscard]] Option<Closed> try_close() noexcept {
@@ -195,14 +243,39 @@ public:
         open_();
     }
 
+    // Ends a recall of the parent of a fork, and is true when its body can have run.  The owner
+    // calls it in the child, also inside of own, and it repairs the state after it.  No thread of the
+    // child recalls before the end of that repair, because the gate is open from this call on.
+    // Complexity: one exchange.
+    [[nodiscard]] bool forget_recall_after_fork() noexcept { return closed_.value.exchange_acq_rel(kOpen) == kRuns; }
+
 private:
     friend Closed;
 
-    [[nodiscard]] bool has_closed_() noexcept { return closed_.value.exchange_acq_rel(1) == 0; }
-    [[nodiscard]] bool is_owner_out_() const noexcept { return inside_.value.load_acquire() == 0; }
-    void open_() noexcept { closed_.value.store_release(0); }
+    // The mark of the recalls.  Each mark from kClosed on keeps the owner out, so the owner tests it with
+    // one compare.  Only the recall that closed the gate moves it to kOpen or to kRuns, and only the owner
+    // moves it to kTakenBack.  In that state the gate still belongs to the recall, so no other one can
+    // close it before the first one saw the change.
+    static constexpr std::uint32_t kOpen = 0;
+    static constexpr std::uint32_t kTakenBack = 1;
+    static constexpr std::uint32_t kClosed = 2;
+    static constexpr std::uint32_t kRuns = 3;
+    [[nodiscard]] static constexpr bool keeps_owner_out_(std::uint32_t mark) noexcept { return mark >= kClosed; }
 
-    // One while the owner is inside, and one while a recall runs.
+    [[nodiscard]] bool has_closed_() noexcept { return closed_.value.cas_acq_rel(kOpen, kClosed).is_ok(); }
+    [[nodiscard]] bool is_owner_out_() const noexcept { return inside_.value.load_acquire() == 0; }
+    void open_() noexcept { closed_.value.store_release(kOpen); }
+
+    // The last step of the recall that closed the gate, behind its barrier.
+    template <GateBody Body>
+    [[nodiscard]] bool run_and_open_(Body&& body) noexcept {
+        bool const has_run = is_owner_out_() && closed_.value.cas_acq_rel(kClosed, kRuns).is_ok();
+        if (has_run) ::foundation::linear::call_lent(body);
+        open_();
+        return has_run;
+    }
+
+    // One while the owner is inside, and the mark of the recalls.
     detail::SpreadCell<std::uint32_t, Spread> inside_{};
     detail::SpreadCell<std::uint32_t, Spread> closed_{};
 };

@@ -189,9 +189,12 @@ public:
     // the window whose first byte is base, as for owner_of: a heap holds the map
     // and the base of one record.  A HeapId is never the entry none or the entry
     // of a span, so the door needs no test of self, and a caller reads the id of
-    // its heap one time, out of its loop.  Complexity: O(1), the load of
-    // owner_of, one compare, one subtraction and one shift.
-    [[nodiscard]] static auto check(BiasedChunkMap map, AddressWord address, AddressWord base, HeapId self) noexcept;
+    // its heap one time, out of its loop.  Each caller has these few instructions in
+    // its own code, so a walk on cold caches reads no more line for them.
+    // Complexity: O(1), the load of owner_of, one compare, one subtraction and one
+    // shift.
+    [[nodiscard, gnu::always_inline]] static auto check(BiasedChunkMap map, AddressWord address, AddressWord base,
+                                                        HeapId self) noexcept;
 
     [[nodiscard]] constexpr ChunkIndex chunk() const noexcept { return ChunkIndex{chunk_}; }
 

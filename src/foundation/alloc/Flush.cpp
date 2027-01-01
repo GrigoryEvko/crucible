@@ -153,26 +153,27 @@ void HeapFront::flush_(SizeClass size_class, AddressWord word) noexcept {
 
 void HeapState::flush_bin_(SizeClass size_class, AddressWord word) noexcept {
     // A child of a fork with no hook repairs before its first drain.
-    look_(alloc_root_.look_word(claimed_()));
-    count_slow_path_(core::Option<SizeClass>::some(size_class));
-    // The envelopes of the inbox go to the lists of their classes, so the inbox
-    // stays short for the next refill (the waiting envelopes).
-    static_cast<void>(sort_linked_inbox_(core::none));
-    HeapFront::Bin& bin = front_.bins_[size_class.row().raw()];
-    auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_begin);
-    auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
-    auto const capacity = static_cast<std::size_t>(empty_end - full_begin);
-    std::size_t const given = capacity / 2;
-    std::size_t const kept = capacity - given;
-    give_back_words_(size_class, empty_end - given, core::ElementCount{given});
-    // The newer half moves up to end at empty_end.  The run moves up, so the
-    // copy starts at its last word.
-    for (std::size_t index = kept; index-- > 0;) {
-        full_begin[given + index] = full_begin[index];
-    }
-    AddressWord* const head = full_begin + given - 1;
-    *head = word;
-    bin.head = __builtin_bit_cast(std::uint64_t, head);
+    run_slow_path_([this, size_class, word]() noexcept {
+        count_slow_path_(size_class);
+        // The envelopes of the inbox go to the lists of their classes, so the inbox
+        // stays short for the next refill (the waiting envelopes).
+        static_cast<void>(sort_linked_inbox_(core::none));
+        HeapFront::Bin& bin = front_.bins_[size_class.row().raw()];
+        auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_begin);
+        auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
+        auto const capacity = static_cast<std::size_t>(empty_end - full_begin);
+        std::size_t const given = capacity / 2;
+        std::size_t const kept = capacity - given;
+        give_back_words_(size_class, empty_end - given, core::ElementCount{given});
+        // The newer half moves up to end at empty_end.  The run moves up, so the
+        // copy starts at its last word.
+        for (std::size_t index = kept; index-- > 0;) {
+            full_begin[given + index] = full_begin[index];
+        }
+        AddressWord* const head = full_begin + given - 1;
+        *head = word;
+        bin.head = __builtin_bit_cast(std::uint64_t, head);
+    });
 }
 
 void HeapState::run_idle_turn_(core::Option<SizeClass> active) noexcept {
@@ -224,18 +225,6 @@ void HeapState::shrink_idle_bins_() noexcept {
     }
 }
 
-void HeapState::flush_bins() noexcept {
-    if (is_sentinel(*this)) return;
-    give_back_all_waiting_();
-    for (SizeClassKey const key : core::IndexRange<kSizeClassCount>{}) {
-        SizeClass const size_class = SizeClass::of_key(key);
-        HeapFront::Bin& bin = front_.bins_[size_class.row().raw()];
-        core::ElementCount const count = front_.bin_blocks(size_class);
-        if (count.raw() != 0) give_back_words_(size_class, __builtin_bit_cast(AddressWord const*, bin.head), count);
-        bin.head = bin.empty_end;
-    }
-}
-
 namespace detail {
 
 // The three walks of the give-back of a run (the give-back of a run).  Each walk
@@ -243,6 +232,21 @@ namespace detail {
 // the stretches.  foundation/alloc/HeapState.h declares the door, and HeapState
 // befriends it.
 struct GiveBackDoor {
+    // Gives the waiting envelopes and each block of each bin back (flush_bins and the end of a thread).  Each of the
+    // two callers has this body in its own code, so a flush on cold caches reads the lines of one function.
+    // Complexity: linear in the blocks of the bins and of the envelopes.
+    [[gnu::always_inline]] static inline void empty_each_bin(HeapState& heap) noexcept {
+        heap.give_back_all_waiting_();
+        for (SizeClassKey const key : core::IndexRange<kSizeClassCount>{}) {
+            SizeClass const size_class = SizeClass::of_key(key);
+            HeapFront::Bin& bin = heap.front_.bins_[size_class.row().raw()];
+            core::ElementCount const count = heap.front_.bin_blocks(size_class);
+            if (count.raw() != 0)
+                heap.give_back_words_(size_class, __builtin_bit_cast(AddressWord const*, bin.head), count);
+            bin.head = bin.empty_end;
+        }
+    }
+
     // Gives the count blocks of the class from first back to their slabs of the
     // heap, through the walk that the first blocks choose (the choice of a walk).
     // The window starts at a whole count of chunks, so two addresses with the
@@ -313,6 +317,17 @@ void HeapState::give_back_words_(SizeClass size_class, AddressWord const* first,
         detail::GiveBackDoor::give_back_run(*this, size_class, first, count);
     }
 }
+
+void HeapState::flush_bins() noexcept {
+    if (is_sentinel(*this)) return;
+    pass_gate_([this]() noexcept {
+        // The blocks of the bins free pages, so the purger starts the steps of the rest again (the visits).
+        look_epoch_.store_release(alloc_root_.purge_epoch(claimed_()));
+        detail::GiveBackDoor::empty_each_bin(*this);
+    });
+}
+
+void HeapState::empty_bins_() noexcept { detail::GiveBackDoor::empty_each_bin(*this); }
 
 // The facts of a run that the loops of a walk keep in registers: the facts of
 // the class and copies of the facts of the heap.

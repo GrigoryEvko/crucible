@@ -83,6 +83,10 @@
 //   to idle.  So an idle or a cancelled box that still has runs belongs to its owner, which offers it
 //   again.  The turn read lasts for some instructions, and the owner waits for its end.
 //   Only the owner writes the runs, and only while the box is idle, cancelled or done.
+//   In a visit, the purger stands for the owner of a heap at rest (the visits of
+//   foundation/alloc/HeapState.h).  It fills an idle box and moves it from idle to busy, with no chain.  So
+//   a purger that serves no chain gives the pages of a heap at rest back too, and no other heap puts a
+//   box in front of it.
 //
 // Late answer
 //   The read of an answer writes the page sets of each slab with a run, which are lines that no take
@@ -267,6 +271,16 @@ public:
     // Ends an offer whose push failed, so no purger saw the box.
     void withdraw() noexcept { turn_.store_release(BoxTurn::idle); }
 
+    // Gives the box to a call that the caller makes next, with no chain, or is false for a box that a chain
+    // still holds.  Only the purger calls it, in a visit, while the owner is out of the gate of its heap (the
+    // visits of foundation/alloc/HeapState.h).  Complexity: O(1).
+    [[nodiscard]] bool try_hand_to_call(RepairCount now) noexcept {
+        // A box of the parent of a fork is in no chain of this process.
+        if (process_ != now) turn_.store_release(BoxTurn::idle);
+        process_ = now;
+        return turn_.cas_acq_rel(BoxTurn::idle, BoxTurn::busy).is_ok();
+    }
+
     // True while the purger can start the call or runs it, after an offer in the process of the
     // count.  Complexity: one acquire load.
     [[nodiscard]] bool waits_for_purger(RepairCount now) const noexcept {
@@ -328,6 +342,9 @@ public:
                 return is_full ? BoxStart::started : BoxStart::cancelled;
         }
     }
+    // True for a box of a call that did not end.  The one purger of the process makes each call, so for this
+    // thread such a box is one of its own visit.  Complexity: one acquire load.
+    [[nodiscard]] bool is_in_a_call() const noexcept { return turn_.load_acquire() == BoxTurn::busy; }
     // Leaves a box that the next call has no room for at its place in the chain.
     void put_back() noexcept { turn_.store_release(BoxTurn::full); }
     // Ends the read of a box that goes into the next call.

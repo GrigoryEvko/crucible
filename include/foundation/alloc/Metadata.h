@@ -122,8 +122,9 @@
 //   sets tell which pages it can give:
 //     aged    the page was free at the last step over its chunk, and no take
 //             gave a block of it out since then
-//     clean   the page has no frame: no take gave a block of it out since the
-//             kernel gave the chunk or took the page back
+//     clean   the page has no frame, or the kernel can take it (the visits of
+//             foundation/alloc/HeapState.h): no take gave a block of it out since
+//             the kernel gave the chunk, took the page back or got the offer of it
 //   A take that leaves a free slot in its slab removes each page of its blocks
 //   from both sets (touch_pages).  A take that fills its slab leaves the sets as
 //   they are, so a refill over many slabs asks for marks at most one time.  The
@@ -132,7 +133,8 @@
 //   set.  A wrong bit costs memory or one call and never a live byte, because a
 //   step gives only pages that the bitmap holds free.  So a page past the last
 //   slot of a slab costs one call more after each time that the slab was full.
-//   Clean is a fact about memory and no promise of zero bytes.  It has two readers: a
+//   Clean is a fact about memory and no promise of zero bytes: an offered page keeps its
+//   old bytes until the kernel takes it.  The set has two readers: a
 //   step passes over a clean page, and the start of a slab copies the bits of its units.
 //   An answer of the purger comes late (foundation/alloc/RunBox.h), and it can write a
 //   clean bit of a full slab whose page a live block uses.  So no door can give out a

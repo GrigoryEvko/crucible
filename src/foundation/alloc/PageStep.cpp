@@ -5,12 +5,14 @@
 // variable: each word is a field of a HeapState or of a record of the metadata
 // region.
 //
-// The step runs on the thread that holds the heap, so no take and no give-back of
-// the heap runs beside it.  Another thread that frees a block of the heap posts it
-// to the inbox, and the block stays a taken slot until the owner drains the inbox.
-// The purger writes no bitmap and no page set.  So a step can read the bitmap and
-// the sets of a slab one time, and write a set one time at its end.  The file also
-// holds the side of the owner of a box (foundation/alloc/RunBox.h).
+// The step runs on the thread that holds the heap, or on the purger while the gate of
+// the heap keeps that thread out (the visits of foundation/alloc/HeapState.h).  So no
+// take and no give-back of the heap runs beside it.  Another thread that frees a block
+// of the heap posts it to the inbox, and the block stays a taken slot until the owner
+// drains the inbox.  Outside of a visit, the purger writes no page set, and it never
+// writes a bitmap.  So a step can read the bitmap and the sets of a slab one time, and
+// write a set one time at its end.  The file also holds the side of the owner of a box
+// (foundation/alloc/RunBox.h).
 
 #include <foundation/alloc/HeapState.h>
 
@@ -219,9 +221,10 @@ struct PageStepDoor {
         CRUCIBLE_FATAL_INVARIANT(bound.pages >= kPagesPerChunk);
         read_late_answers(heap);
         ClaimedHeap const claimed = heap.claimed_();
-        if (way == PageReturn::by_purger && has_box_purger_(claimed)) return fill_boxes(heap, base, from, bound, host);
+        if (way == PageReturn::by_purger && has_box_purger_(claimed))
+            return fill_boxes<false>(heap, base, from, bound, host);
         FreePages found{};
-        PageCursor const rest = walk_chunks(heap, claimed, base, from, bound, host, found);
+        PageCursor const rest = walk_chunks<false>(heap, claimed, base, from, bound, host, found);
         if (found.has_next_) tell_due_pages_(claimed);
         give_back(heap, claimed, found);
         if (heap.has_open_box_()) {
@@ -230,6 +233,75 @@ struct PageStepDoor {
             note_slices(heap, 1);
         }
         return rest;
+    }
+
+    // One slice of the page step of a heap at rest, for its boxes (the visits of
+    // foundation/alloc/HeapState.h).  It runs on the thread of the purger, inside of the gate of the heap, and
+    // it hands each box to the call that the purger makes after it.  No call of the purger runs beside it, so
+    // each box has its answer or waits in the chain of a purger that serves one, and no step here waits.  A
+    // step starts when each answer of the step before it is there.  base is the first byte of the window of the
+    // heap.  Complexity: the bound of kVisitSlice.
+    [[nodiscard]] static VisitEnd visit(HeapState& heap, AddressWord base, std::uint32_t epoch) noexcept {
+        HeapBoxes& boxes = heap.run_boxes_();
+        RepairCount const now = present_repairs();
+        bool has_free_box = false;
+        for (BoxPlace const place : BoxPlaces{}) {
+            if (boxes.is_open_at(place) && !boxes.at(place).state().waits_for_purger(now)
+                && take_box_back(heap, place, now) == BoxReturn::unserved) {
+                // The owner took the box back and offered it to nobody.
+                hand_box_to_call(heap, place, now);
+            }
+            has_free_box = has_free_box || !boxes.is_open_at(place);
+        }
+        bool const has_rest = heap.visit_cursor_.has_rest();
+        bool const is_start = !has_rest && !heap.has_open_box_() && heap.page_epoch_ != epoch;
+        bool const can_walk = is_start || (has_rest && has_free_box);
+        if (is_start) heap.page_epoch_ = epoch;
+        if (can_walk) {
+            read_late_answers(heap);
+            heap.visit_cursor_ =
+                fill_boxes<true>(heap, base, heap.visit_cursor_, kVisitSlice, HostPage{os::host_page_bytes()});
+        }
+        bool const has_more = heap.visit_cursor_.has_rest() || heap.has_open_box_() || heap.page_epoch_ != epoch;
+        if (!has_more) return VisitEnd::step_ended;
+        bool const has_call = has_box_in_a_call(boxes);
+        return can_walk || has_call ? VisitEnd::goes_on : VisitEnd::waits_for_chain;
+    }
+
+    // True when a visit handed a box to the call that follows it.
+    [[nodiscard]] static bool has_box_in_a_call(HeapBoxes& boxes) noexcept {
+        bool has_call = false;
+        for (BoxPlace const place : BoxPlaces{})
+            has_call = has_call || (boxes.is_open_at(place) && boxes.at(place).state().is_in_a_call());
+        return has_call;
+    }
+
+    // Ends a visit of a purger that the process does not have, because a fork stopped it.  The visit can
+    // have written a part of the runs of a box and of the sets of a chunk.  So each box loses its runs,
+    // and the next step looks at each chunk again.  A set never loses a page that a block uses.
+    // The repair of the child calls it before its end, so it reads the count of the repairs with no wait for that end.
+    // Complexity: the entries of the window.
+    static void forget_visit(HeapState& heap, AddressWord base) noexcept {
+        HeapBoxes& boxes = heap.run_boxes_();
+        RepairCount const now{alloc_root_.repairs()};
+        for (BoxPlace const place : BoxPlaces{}) {
+            RunBoxWait wait{};
+            static_cast<void>(boxes.at(place).state().take_back(now, wait));
+            boxes.at(place).remove_each_run();
+            boxes.note_read_of(place);
+        }
+        note_boxes(heap);
+        heap.page_cursor_ = PageCursor{};
+        heap.visit_cursor_ = PageCursor{};
+        --heap.page_epoch_;
+        ClaimedHeap const claimed = heap.claimed_();
+        HeapId const self_id = heap_of(heap.self()).expect("a claimed heap has the entry of a heap");
+        for (std::uint32_t raw = 0; raw < claimed_window_chunks_(claimed).raw(); ++raw) {
+            if (is_guard_chunk(ChunkIndex{raw})) continue;
+            AddressWord const first_byte{static_cast<std::uint64_t>(base) + (std::uint64_t{raw} << kChunkShift)};
+            for (OwnedChunk const chunk : OwnedChunk::check(heap.chunk_map(), first_byte, base, self_id))
+                ChunkPages{heap, chunk}.note_free_frames();
+        }
     }
 
 private:
@@ -245,14 +317,21 @@ private:
     // the bound.  The chunks and the entries of the bound are for the whole slice.  The boxes go to the
     // purger after the walk, so each one tells if the step goes on after the slice.  When the purger ends
     // during the walk, the boxes stay with the heap, and each later slice makes the call for one of them.
+    // A visit has a body of its own, in this function and in the two walks below it.  So a thread that wakes with cold
+    // caches reads no line of code for a visit.
+    template <bool IsVisit>
     [[nodiscard]] static PageCursor fill_boxes(HeapState& heap, AddressWord base, PageCursor from,
                                                PageSliceBound const& bound, HostPage host) noexcept {
         ClaimedHeap const claimed = heap.claimed_();
         HeapBoxes& boxes = heap.run_boxes_();
-        if (!heap.has_open_box_()) {
+        // A visit that finds no run writes no word of the boxes, so a heap with nothing to give back keeps the
+        // page of its boxes with no frame.
+        auto const start_waits = [&heap, &boxes]() noexcept {
+            if (heap.has_open_box_()) return;
             boxes.forget_call();
             boxes.start_wait(path_of(heap));
-        }
+        };
+        if constexpr (!IsVisit) start_waits();
         PageSliceBound left = bound;
         PageCursor rest = from;
         bool has_next = false;
@@ -262,9 +341,10 @@ private:
             left.runs = core::min(bound.runs, kRunsOfBox);
             left.pages = bound.pages;
             FreePages found{};
-            rest = walk_chunks(heap, claimed, base, rest, left, host, found);
+            rest = walk_chunks<IsVisit>(heap, claimed, base, rest, left, host, found);
             has_next = has_next || found.has_next_;
             if (found.runs().is_empty()) break;
+            if constexpr (IsVisit) start_waits();
             boxes.at(place).fill(found);
             mark_runs(heap, place);
             note_open_runs(heap, place);
@@ -272,15 +352,28 @@ private:
             add_place(filled, place);
             if (!rest.has_rest()) break;
         }
-        if (has_next) tell_due_pages_(claimed);
-        // A walk that found no run is a slice too.
+        // The next step of a visit comes with the next flip in any case, so a visit tells the purger of no due page.
+        if (!IsVisit && has_next) tell_due_pages_(claimed);
+        if (IsVisit && filled.size() == 0) return rest;
+        // A walk of the thread that found no run is a slice too.
         note_slices(heap, core::max(core::wrapping_narrow<std::uint32_t>(filled.size()), std::uint32_t{1}));
         RepairCount const now = present_repairs();
         for (BoxPlace const place : filled) {
             boxes.at(place).note_step_rest(rest.has_rest() ? StepRest::more_chunks : StepRest::none);
-            static_cast<void>(try_offer_box(heap, place, now));
+            if constexpr (IsVisit) {
+                hand_box_to_call(heap, place, now);
+            } else {
+                static_cast<void>(try_offer_box(heap, place, now));
+            }
         }
         return rest;
+    }
+
+    // Gives a box of a visit to the call that the purger makes behind it.  A chain that still holds the box
+    // serves it.
+    static void hand_box_to_call(HeapState& heap, BoxPlace place, RepairCount now) noexcept {
+        BoxTurns& turns = heap.run_boxes_().at(place).state();
+        if (!turns.try_hand_to_call(now)) static_cast<void>(turns.offer(now));
     }
 
     // The places of the open boxes with a page of the span, and of each open one.
@@ -405,6 +498,7 @@ private:
     }
 
     // The walk of a slice, which puts the runs that are due into found.  bound loses what the walk used.
+    template <bool IsVisit>
     [[nodiscard]] static PageCursor walk_chunks(HeapState& heap, ClaimedHeap const& claimed, AddressWord base,
                                                 PageCursor from, PageSliceBound& bound, HostPage host,
                                                 FreePages& found) noexcept {
@@ -433,7 +527,7 @@ private:
                     if (record->can_hold_free_frames()) {
                         --bound.chunks;
                         if (page == 0) record->forget_free_frames();
-                        page = step_chunk(heap, claimed, chunk, page, bound, host, found);
+                        page = step_chunk<IsVisit>(heap, claimed, chunk, page, bound, host, found);
                         if (page < kPagesPerChunk) {
                             record->note_free_frames();
                             return PageCursor{index, page};
@@ -681,7 +775,8 @@ private:
             if (pages.is_medium()) medium_ = pages.start_medium(unit_at(from));
         }
 
-        [[nodiscard]] UnitPages read(UnitIndex unit) noexcept {
+        // The walk of the thread and the walk of a visit each have this body in their loop.
+        [[nodiscard, gnu::always_inline]] UnitPages read(UnitIndex unit) noexcept {
             if (!pages_.is_medium()) return pages_.read(unit);
             pages_.extend(medium_.free, unit);
             return UnitPages{.free = medium_.free.of_unit(unit),
@@ -747,7 +842,10 @@ private:
     // already.  The result is the page where the next walk goes on, or kPagesPerChunk.  When the
     // slice has no room for a run, the aged pages of the unit of that page and of each later one stay as
     // they were.  A due page before the cursor lies in a box, so it is in no run of this walk.  left is
-    // the rest of the bound of the slice.  Complexity: the census of the units.
+    // the rest of the bound of the slice.  In a visit, each free page is an aged one, because the heap is at rest
+    // (the visits of foundation/alloc/HeapState.h).  The walk of the thread has a body of its own, so it asks
+    // nothing about a visit.  Complexity: the census of the units.
+    template <bool IsVisit>
     [[nodiscard]] static std::uint32_t step_chunk(HeapState& heap, ClaimedHeap const& claimed, OwnedChunk chunk,
                                                   std::uint32_t from, PageSliceBound& left, HostPage host,
                                                   FreePages& found) noexcept {
@@ -793,8 +891,9 @@ private:
         for (std::uint32_t unit = from_unit; unit < kUnitsPerChunk; ++unit) {
             UnitPages const of_unit = census.read(unit_at(unit));
             // The kernel takes only whole pages of the host.
-            UnitPages const sets{
-                .free = host.whole(of_unit.free), .aged = host.whole(of_unit.aged), .clean = host.whole(of_unit.clean)};
+            UnitPages const sets{.free = host.whole(of_unit.free),
+                                 .aged = host.whole(IsVisit ? of_unit.free : of_unit.aged),
+                                 .clean = host.whole(of_unit.clean)};
             free[unit] = sets.free;
             // A page that is free for its first step is due at the next one.
             if ((sets.free & ~sets.aged & ~sets.clean) != 0) {
@@ -851,6 +950,25 @@ OwnedChunk HeapState::owned_chunk_(ChunkIndex chunk) const noexcept {
 }
 
 void HeapState::empty_boxes_() noexcept { detail::PageStepDoor::empty_boxes(*this); }
+
+VisitEnd HeapState::visit_at_rest_(std::uint32_t epoch) noexcept {
+    return detail::PageStepDoor::visit(*this, front_.window_base_, epoch);
+}
+
+void HeapState::wait_for_visit_() noexcept {
+    if (gate_.take_back()) return;
+    detail::RunBoxWait wait{};
+    while (gate_.is_closed()) {
+        // The step also makes the repair of a child of a fork, and the second call ends a seal that another
+        // thread of the child put on this heap.  Each of the two forgets a visit of the parent.
+        static_cast<void>(wait());
+        detail::keep_sealed_caller_();
+    }
+}
+
+void HeapState::forget_visit_after_fork_() noexcept {
+    if (gate_.forget_recall_after_fork()) detail::PageStepDoor::forget_visit(*this, front_.window_base_);
+}
 
 void HeapState::run_page_slice_(HeapPace pace) noexcept {
     std::uint32_t const epoch = alloc_root_.purge_epoch(claimed_());

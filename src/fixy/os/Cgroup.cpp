@@ -94,6 +94,9 @@ file_of_level_(core::TextView level, core::CText name, core::TextView controller
     return Room{core::Option<std::uint64_t>::some(bytes > current ? bytes - current : 0)};
 }
 
+// The text of a file memory.stat, up to the lines of its file cache and more.
+inline constexpr std::size_t kMemoryStatTextBytes = 1024;
+
 // Reads a file of the level into the text.  False when the level has no such file,
 // or when the read fails.
 [[nodiscard]] bool has_read_cpu_file_(core::TextView level, core::CText name, core::TextView controller,
@@ -139,6 +142,24 @@ bool is_cpu_limited_() noexcept {
     core::FixedText<kStatusTextBytes> status{};
     if (os::detail::read_file_floor_(kStatusPath, status).is_err()) return false;
     return is_less_than_cpus(least, count_allowed_cpus(status.view()));
+}
+
+WatchedLevels watch_limits_(core::IO io, core::Block block, os::EventFiles& files) noexcept {
+    core::FixedText<kMembershipTextBytes> membership{};
+    if (os::read_file(io, block, kMembershipPath, membership).is_err()) return WatchedLevels{};
+    CRUCIBLE_LET_ELSE(path, cgroup_path_of(membership.view()), WatchedLevels{});
+    return WatchedLevels::collect(path, [io, block, &files](core::TextView level) noexcept {
+        using Place = core::Option<os::EventPlace>;
+        CRUCIBLE_LET_ELSE(file, file_of_level_(level, core::CText{"memory.events.local"}).ok(), Place{});
+        return files.watch(io, block, file.c_text()).ok();
+    });
+}
+
+core::Option<LevelPages> read_level_pages_(core::IO io, core::Block block, core::TextView path) noexcept {
+    CRUCIBLE_LET_ELSE(file, file_of_level_(path, core::CText{"memory.stat"}).ok(), core::none);
+    core::FixedText<kMemoryStatTextBytes> text{};
+    if (os::read_file(io, block, file.c_text(), text).is_err()) return core::none;
+    return core::some(level_pages_of(text.view()));
 }
 
 // The walk goes from the level of the process to the root, one parent at a

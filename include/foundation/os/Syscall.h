@@ -63,8 +63,8 @@
 //       call, and its two hooks read no word.  So the sleep goes between the
 //       blocking marks of the futex hooks, inside the hooks of
 //       clock_nanosleep.
-//     - io_uring_enter stays raw, between the same blocking marks.  The
-//       sanitizer has no hook for it.
+//     - io_uring_enter and epoll_pwait stay raw, between the same blocking marks.
+//       The sanitizer has no hook that marks either one as a blocking call.
 //   The sanitizer keeps a shadow of each address that a thread reads or
 //   writes, and a raw unmap that it does not see leaves the shadow of the
 //   range for the next map of the same range.  Only its interceptors of mmap
@@ -193,6 +193,10 @@ enum class Syscall : std::uint8_t {
     // The probe of a process of the process door (fixy/os/Process.h): a
     // descriptor of the process, which the door closes at once.
     pidfd_open,
+    // A descriptor of the file of a number in another table of the process, which the
+    // door of the process paths takes for a thread with a table of its own
+    // (foundation/os/ProcessPath.h).
+    pidfd_getfd,
     // The effective user id of the process, which owns each file that the
     // process makes, for the sweep of the file door (fixy/os/Fs.h).
     geteuid,
@@ -260,12 +264,19 @@ enum class Syscall : std::uint8_t {
     // the end of a request, which the ring door of fixy/os/Io.h makes in one
     // call.
     io_uring_enter,
+    // A set of descriptors in the kernel, a change of the set, and the wait for an
+    // event of one of them or for a time, which the sleep on event files of
+    // foundation/os/EventFiles.h makes.  The wait registers no descriptor again, so it
+    // costs about as much as a wait on a futex.
+    epoll_create1,
+    epoll_ctl,
+    epoll_pwait,
 };
 
 // True when the call can wait for a long time: for another thread or process
 // with no bound, for example a read of an empty pipe, a write to a full one,
 // a futex wait or a wait4 for a child, for a device, as io_uring_enter does, or
-// to a deadline, as clock_nanosleep does.  In a build
+// to a deadline, as clock_nanosleep and epoll_pwait do.  In a build
 // with ThreadSanitizer, the primitive tells the sanitizer of such a call (the
 // sanitizers).  A clock_gettime does not wait.  An ioctl waits only for a
 // request that waits, and the doors of fixy/os/Fd.h and fixy/os/Socket.h send
@@ -274,7 +285,7 @@ enum class Syscall : std::uint8_t {
 // so none of them waits.
 [[nodiscard]] constexpr bool can_block(Syscall call) noexcept {
     return call == Syscall::read || call == Syscall::write || call == Syscall::futex || call == Syscall::clock_nanosleep
-        || call == Syscall::wait4 || call == Syscall::io_uring_enter;
+        || call == Syscall::wait4 || call == Syscall::io_uring_enter || call == Syscall::epoll_pwait;
 }
 
 // One argument word of a system call: an integer, or the address of memory
@@ -311,8 +322,8 @@ namespace detail {
 // and directory doors, the door of the paths of the process, the root set,
 // the report of the primitive, the report sink, the wake word, the vDSO door,
 // the door of the auxiliary vector, the barrier of the process, the mark of the
-// place of a move and the end of a range.  Each one is defined only in its own
-// door file.
+// place of a move, the end of a range and the sleep on event files.  Each one is
+// defined only in its own door file.
 class PageSourceKey;
 class ChildProcessKey;
 class GuardedRegionKey;
@@ -328,6 +339,7 @@ class AuxiliaryDoorKey;
 class ProcessBarrierKey;
 class PlaceMarkKey;
 class RangeEndKey;
+class EventFilesKey;
 
 }  // namespace detail
 
@@ -360,6 +372,7 @@ private:
     friend class detail::ProcessBarrierKey;
     friend class detail::PlaceMarkKey;
     friend class detail::RangeEndKey;
+    friend class detail::EventFilesKey;
 
     // A copy of bytes builds no key (foundation/ByteSeal.h).
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};

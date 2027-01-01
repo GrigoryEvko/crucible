@@ -455,6 +455,8 @@ private:
 //                            back in one call.  Each page stays mapped
 //                            with its access and reads zero, and its proof
 //                            holds that no live block uses one of them
+//   offer_pages              lets the kernel take such pages when it needs
+//                            memory, with the same proof
 //   purge_step               gives the frames of dirty chunks back with
 //                            MADV_DONTNEED.  Each page stays mapped with
 //                            its access and reads zero, and no borrow of a
@@ -553,6 +555,11 @@ public:
     // The same for the runs of some boxes.  The heap of each box owns its chunks until the call ends
     // (foundation/alloc/RunBox.h).
     [[nodiscard]] ::foundation::os::DecommitRangeSet return_pages(BoxBatch const& batch) noexcept;
+
+    // Offers the frames of the runs of some boxes to the kernel (the offers of foundation/os/PageSource.h).  Each
+    // page keeps its frame until the kernel needs memory, so it holds its old bytes or zeros, and nobody knows
+    // which.  Gives the set of the runs that the kernel refused.  Complexity: one call, or at most one for each run.
+    [[nodiscard]] ::foundation::os::DecommitRangeSet offer_pages(BoxBatch const& batch) noexcept;
 
     // Gives an owned chunk to another heap: writes the owner into the record
     // of the chunk and into its entry in the map (the writers of an entry).
@@ -766,6 +773,9 @@ private:
     // Gives the pages of the batch back in one call, and then ends the state purging of
     // each chunk (the purge).
     void purge_batch_(PurgeBatch const& batch, std::uint32_t epoch, PurgeCensus& census) noexcept;
+
+    // Puts the range of each run of the batch into the list, in the order of the runs (return_pages, offer_pages).
+    void add_ranges_(BoxBatch const& batch, ::foundation::os::DecommitRanges& ranges) const noexcept;
 
     // The range of the window that starts at the offset from the first byte of the
     // chunk and stays in its extent, or none when the extent holds no committed range

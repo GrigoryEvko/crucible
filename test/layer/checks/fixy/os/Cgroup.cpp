@@ -43,6 +43,48 @@ static_assert(memory_limit_of("max\n").is_ok_and([](core::Option<std::uint64_t> 
 }));
 static_assert(memory_limit_of("-1\n").is_err() && memory_limit_of("").is_err() && memory_limit_of("12k").is_err());
 
+[[nodiscard]] consteval bool number_is(core::TextView text, core::TextView name, std::uint64_t number) {
+    return number_of_line(text, name).is_some_and([number](std::uint64_t held) noexcept { return held == number; });
+}
+
+// A name counts only at the start of a line and with its separator.  A line with no number,
+// and one whose number passes 64 bits, give no value.
+static_assert(number_is("MemTotal:       206204856 kB\nMemFree: 1 kB\n", "MemTotal:", 206204856));
+static_assert(number_is("MemTotal: 9 kB\nMemAvailable:   7 kB\n", "MemAvailable:", 7));
+static_assert(number_is("inactive_file 5\nactive_file 12", "active_file ", 12));
+static_assert(number_is("file_mapped 3\nfile 4\n", "file ", 4));
+static_assert(number_of_line("SwapTotal: 8 kB\n", "Total:").is_none() && number_of_line("", "file ").is_none());
+static_assert(number_of_line("file \n", "file ").is_none() && number_of_line("file x4\n", "file ").is_none());
+static_assert(number_of_line("file 18446744073709551616\n", "file ").is_none());
+
+// The pages on the lists of the file memory are file cache up to the count of the file pages that are not shared, and
+// offered ones past that.  Locked file pages stand on no list, so the lists can also be shorter than the file cache.
+[[nodiscard]] consteval bool pages_are(core::TextView text, std::size_t cache, std::size_t offered) {
+    return level_pages_of(text) == LevelPages{.cache = core::ByteCount{cache}, .offered = core::ByteCount{offered}};
+}
+static_assert(pages_are("file 450\nshmem 50\ninactive_file 300\nactive_file 200\n", 400, 100));
+static_assert(pages_are("file 700\nshmem 50\ninactive_file 300\nactive_file 200\n", 500, 0));
+static_assert(pages_are("file 10\nshmem 50\ninactive_file 30\n", 0, 30) && pages_are("", 0, 0));
+
+// The walk watches each level from the one of the process up to the root, which is the own level of a process in a
+// cgroup namespace.  A level with no file of its events has no place.  The path of a place names the files of its level.
+inline constexpr os::EventPlace kOwnPlace = core::StaticIndex<0>{};
+inline constexpr os::EventPlace kRootPlace = core::StaticIndex<1>{};
+[[nodiscard]] consteval bool levels_are_right() {
+    WatchedLevels const levels = WatchedLevels::collect("/slice/app/part", [](core::TextView level) noexcept {
+        if (level == core::TextView{"/slice/app"}) return core::some(kOwnPlace);
+        if (level == core::TextView{"/"}) return core::some(kRootPlace);
+        return core::Option<os::EventPlace>{};
+    });
+    os::EventPlaces both{};
+    both.set(kOwnPlace);
+    both.set(kRootPlace);
+    return levels.size() == 2 && levels.places() == both && levels.has_level_at(kOwnPlace)
+        && levels.has_level_at(kRootPlace) && levels.path_of(kOwnPlace) == core::TextView{"/slice/app"}
+        && levels.path_of(kRootPlace) == core::TextView{"/"} && WatchedLevels{}.size() == 0;
+}
+static_assert(levels_are_right());
+
 [[nodiscard]] consteval bool cpu_limit_is(core::Option<CpuLimit> limit, std::uint64_t thousandths) {
     return limit.is_some_and([thousandths](CpuLimit held) noexcept { return held == CpuLimit{thousandths}; });
 }

@@ -487,16 +487,22 @@ struct RangesAnswer final {
     RefusalReach reach = RefusalReach::one_call;
 };
 
+// What the kernel does with the frames of the ranges of a list: it takes them now, or when it needs memory.
+enum class RangesUse : std::uint8_t {
+    decommit,
+    offer
+};
+
 // The answer for the ranges.  A process that has no such call gets the answer of zero
 // bytes, with no call.
-[[nodiscard]] RangesAnswer release_in_one_call(KernelRange const* ranges, std::size_t count) noexcept {
+[[nodiscard]] RangesAnswer release_in_one_call(KernelRange const* ranges, std::size_t count, RangesUse use) noexcept {
     detail::RangesCall const state = detail::ranges_call_.load_acquire();
     bool const can_ask = mint_flag_admitted<KernelFlag::advise_ranges>(running_kernel()).is_some()
                       && state != detail::RangesCall::refused;
     if (!can_ask) return RangesAnswer{};
     RangesAnswer const answer =
         result_of(raw_syscall(key_of<Syscall::process_madvise>(), kCallingThread, static_cast<void const*>(ranges),
-                              count, kAdviseDontNeedLocked, 0))
+                              count, use == RangesUse::offer ? kAdviseFree : kAdviseDontNeedLocked, 0))
             .match([](std::uint64_t bytes) noexcept { return RangesAnswer{.bytes = bytes}; },
                    [](Errno refused) noexcept { return RangesAnswer{.reach = reach_of_ranges_refusal(refused)}; });
     if (answer.bytes != 0 && state == detail::RangesCall::asked_again)
@@ -504,10 +510,10 @@ struct RangesAnswer final {
     return answer;
 }
 
-}  // namespace
-
-// One range takes a decommit, which costs less than a call with a list.
-DecommitRangeSet decommit_each(DecommitRanges const& ranges, DecommitOwners const& owners) noexcept {
+// The one body of decommit_each and of offer_all.  One range takes a call of its own, which costs less than a
+// call with a list.
+[[nodiscard]] DecommitRangeSet release_each(DecommitRanges const& ranges, DecommitOwners const& owners,
+                                            RangesUse use) noexcept {
     using detail::PageSourceDoor;
     KernelRange words[kMaxDecommitRanges]{};
     std::size_t count = 0;
@@ -524,7 +530,7 @@ DecommitRangeSet decommit_each(DecommitRanges const& ranges, DecommitOwners cons
         ++count;
     }
     bool const is_one_call = count > 1 && is_admitted;
-    RangesAnswer const answer = is_one_call ? release_in_one_call(words, count) : RangesAnswer{};
+    RangesAnswer const answer = is_one_call ? release_in_one_call(words, count, use) : RangesAnswer{};
     std::uint64_t bytes_left = answer.bytes;
     DecommitRangeSet refused{};
     std::size_t position = 0;
@@ -538,8 +544,9 @@ DecommitRangeSet decommit_each(DecommitRanges const& ranges, DecommitOwners cons
         // The call stopped in this range or before it.
         bytes_left = 0;
         bool is_returned = false;
-        auto give_back = [&range, &is_returned](Reservation& owner) noexcept {
-            is_returned = owner.decommit(range, PurgeKind::dont_need).is_ok();
+        auto give_back = [&range, &is_returned, use](Reservation& owner) noexcept {
+            is_returned = use == RangesUse::offer ? owner.offer(range).is_ok()
+                                                  : owner.decommit(range, PurgeKind::dont_need).is_ok();
         };
         owners(place.raw(), DecommitUse{give_back});
         if (!is_returned) {
@@ -550,6 +557,25 @@ DecommitRangeSet decommit_each(DecommitRanges const& ranges, DecommitOwners cons
         }
     }
     return refused;
+}
+
+}  // namespace
+
+DecommitRangeSet decommit_each(DecommitRanges const& ranges, DecommitOwners const& owners) noexcept {
+    return release_each(ranges, owners, RangesUse::decommit);
+}
+
+core::Result<core::Unit, DecommitRefusal> Reservation::offer(CommittedRange const& range) noexcept {
+    std::uint8_t* const first = first_of_(range);
+    if (decommit_admission_ == DecommitAdmission::refused_by_test) [[unlikely]]
+        return core::err(DecommitRefusal{Errno::einval});
+    return unit_of(raw_syscall(key_of<Syscall::madvise>(), first, range.size().raw(), kAdviseFree))
+        .map_err([](Errno refused) noexcept { return DecommitRefusal{refused}; });
+}
+
+DecommitRangeSet Reservation::offer_all(DecommitRanges const& ranges) noexcept {
+    auto owner = [this](std::size_t /*place*/, DecommitUse const& use) noexcept { use(*this); };
+    return release_each(ranges, DecommitOwners{owner}, RangesUse::offer);
 }
 
 Placement Reservation::bind(ReservedRange const& range, Placement placement) noexcept {

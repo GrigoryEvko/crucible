@@ -1,0 +1,1001 @@
+// The visits of the purger to the heaps whose thread sleeps (the visits of
+// foundation/alloc/HeapState.h), with the steps of the purger of the process and with no clock.
+// test_alloc_rest_stress.cpp runs work with drawn sizes beside a purger with no pause.
+//
+//   - While memory is free, no visit offers a page.  The visits start at the next flip after memory got scarce.
+//   - A small shortage takes pages of the thread that slept longest, and it leaves the other ones alone.
+//   - A thread that wakes in the middle of the visits of its heap does not go on with their step.
+//   - A thread frees most of its blocks and takes no slow path after that.  After some flips, the kernel can
+//     take each page but the ones of its live blocks and of the blocks in its bin.  Each page keeps its frame
+//     until then.  The thread takes its blocks again, at the same addresses as with no flip in between, and
+//     each live block keeps its bytes.
+//   - A zeroed take gives zeros on an offered page, whether the kernel took it or not.
+//   - A host that refuses an offer keeps each page, and no visit gives a frame back in its place.
+//   - A child of a fork and its parent write into the offered pages of their heaps, and each one reads its own
+//     bytes.
+//   - The page of a freed block that holds the link of a list of its owner takes no offer.
+//   - A chunk whose pages were offered goes back whole when its last block goes, with no shortage.
+//   - The heap of an ended thread offers its free pages too.
+//   - A thread that ends after its rest, or that empties its bins, starts the steps of the purger again.  So
+//     the kernel can take the pages of these blocks too.
+//   - A host that refuses the barrier of the process has no visit: each page keeps its frame, and
+//     the thread goes on as before.  A filter of the system calls that comes after the first visit does the
+//     same to the later ones.
+//   - Threads that stay in a slow path hold no flip, and the purger still visits the heap behind them.
+//   - Heaps at rest whose boxes wait in a chain that nobody serves hold no flip, also when there are more of
+//     them than one step visits.
+//   - A child of a fork whose heap was in a visit of its parent goes on with that heap.
+//   - Threads that wake, go on and end while the purger steps with no pause keep their bytes.  The
+//     tsan preset runs it with no suppression.
+
+#include <foundation/AlignedBytes.h>
+#include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/alloc/Outbox.h>
+#include <foundation/alloc/Purge.h>
+#include <foundation/alloc/Root.h>
+#include <foundation/alloc/RunBox.h>
+#include <foundation/heap/RawHeap.h>
+#include <foundation/heap/RootTesting.h>
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/Process.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/core/Report.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/Errno.h>
+
+#include "../filtered_call.h"
+#include "rest_work.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+namespace alloc = ::foundation::alloc;
+namespace core = ::foundation::core;
+namespace os = ::foundation::os;
+
+using ::crucible::test::Blocks;
+using ::crucible::test::count_frames;
+using ::crucible::test::count_frames_in_a_shortage;
+using ::crucible::test::flip;
+using ::crucible::test::heap_of_thread;
+using ::crucible::test::kBlocks;
+using ::crucible::test::kFlips;
+using ::crucible::test::kLiveBlocks;
+using ::crucible::test::make_memory_scarce;
+using ::crucible::test::most_kept_pages;
+using ::crucible::test::Offsets;
+using ::crucible::test::test_ctx;
+using ::crucible::test::visit_up_to_the_flip;
+using ::crucible::test::Work;
+using ::fixy::TestRunnerCtx;
+using ::fixy::check::pass;
+using ::foundation::heap::RawHeap;
+using ::foundation::heap::RootTesting;
+
+// The turns of a thread that sleeps and of the test, which one word tells.
+enum class Turn : std::uint32_t {
+    works,
+    sleeps,
+    wakes,
+    sleeps_again,
+    ends,
+};
+
+void wait_for(core::Atomic<Turn> const& turn, Turn wanted) noexcept {
+    while (turn.load_acquire() != wanted)
+        CRUCIBLE_SPIN_PAUSE;
+}
+void wait_for_count(core::Atomic<std::uint32_t> const& count, std::uint32_t wanted) noexcept {
+    while (count.load_acquire() < wanted)
+        CRUCIBLE_SPIN_PAUSE;
+}
+
+// A word that tells the order and the places of all blocks.
+[[nodiscard]] std::uint64_t fold_places(Blocks const& blocks) noexcept {
+    std::uint64_t word = 0;
+    for (core::Index<kBlocks> const index : core::IndexRange<kBlocks>{})
+        word = core::wrapping_mul(word, std::uint64_t{0x100000001B3}) ^ ::crucible::test::offset_of(blocks.at(index));
+    return word;
+}
+
+// The frames at the sleep of the thread and after the flips, and the pages that the visits offered.
+struct SleepFrames final {
+    std::size_t before = 0;
+    std::size_t after = 0;
+    std::size_t offered = 0;
+};
+
+// The memory of the host after the flips of a rest.
+enum class HostMemory : std::uint8_t {
+    // The host decides: an offered page keeps its old bytes on a host with free memory.
+    as_it_is,
+    // The kernel takes each one.
+    short_of_pages,
+};
+
+// A thread frees most of its blocks, sleeps for so many flips, and takes them again.  Prints the places of the
+// blocks, which the caller compares.
+[[nodiscard]] SleepFrames sleep_for_flips(TestRunnerCtx const& test, std::uint32_t flips, HostMemory memory) noexcept {
+    core::Atomic<Turn> turn{Turn::works};
+    Offsets offsets{};
+    SleepFrames frames{};
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const joined = ::fixy::thread::run_beside(
+        bg, ::fixy::thread::ThreadOptions{},
+        [&turn, &offsets]() noexcept {
+            Blocks blocks{};
+            Work work{heap_of_thread()};
+            work.fill(blocks);
+            work.free_most(blocks);
+            offsets.publish(blocks);
+            turn.store_release(Turn::sleeps);
+            wait_for(turn, Turn::wakes);
+            work.refill(blocks);
+            core::report(core::Sink::Out, "places {}\n", fold_places(blocks));
+            work.free_each(blocks);
+        },
+        [&test, &turn, &offsets, &frames, flips, memory]() noexcept {
+            wait_for(turn, Turn::sleeps);
+            frames.before = count_frames(offsets);
+            for (std::uint32_t count = 0; count < flips; ++count)
+                frames.offered += visit_up_to_the_flip(test);
+            frames.after = memory == HostMemory::as_it_is ? count_frames(offsets)
+                                                          : count_frames_in_a_shortage(offsets, most_kept_pages());
+            turn.store_release(Turn::wakes);
+        });
+    CRUCIBLE_TEST_ASSERT(test, joined.is_ok());
+    return frames;
+}
+
+// Runs the body in a child process, which can read its page map, and gives the output of the child.
+template <class Body>
+[[nodiscard]] ::fixy::process::ChildReport run_in_child(TestRunnerCtx const& test, Body const& body) noexcept {
+    auto const run = [&test, &body](::fixy::process::ForkedChild const& forked) noexcept {
+        ::fixy::process::permit_own_page_map(test, forked);
+        ::foundation::linear::call_lent(body);
+    };
+    ::fixy::process::ChildReport report =
+        ::fixy::process::wait(::fixy::process::spawn_child(test, run).expect("the test starts a child"))
+            .expect("the test waits for its child");
+    if (!report.is_exit_with(0)) core::report(core::Sink::Err, "{}\n", report.output());
+    CRUCIBLE_TEST_ASSERT(test, report.is_exit_with(0));
+    return report;
+}
+
+// The places of the blocks are the same in each case, so neither a visit nor the kernel changes an address.
+void sleeping_thread_offers_its_free_pages(TestRunnerCtx const& test) {
+    ::fixy::process::ChildReport const taken = run_in_child(test, []() noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        SleepFrames const frames = sleep_for_flips(inner, kFlips, HostMemory::short_of_pages);
+        CRUCIBLE_TEST_ASSERT(inner, frames.before == kBlocks / 4);
+        CRUCIBLE_TEST_ASSERT(inner, frames.after <= most_kept_pages() && frames.after >= kLiveBlocks);
+        // The purge counts these pages, so the memory helper knows that its period had work.
+        CRUCIBLE_TEST_ASSERT(inner, frames.offered >= frames.before - frames.after);
+    });
+    // A host with free memory takes no page here, but another program can press on the memory of this one.
+    ::fixy::process::ChildReport const as_it_is = run_in_child(test, []() noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        SleepFrames const frames = sleep_for_flips(inner, kFlips, HostMemory::as_it_is);
+        CRUCIBLE_TEST_ASSERT(inner, frames.before == kBlocks / 4);
+        CRUCIBLE_TEST_ASSERT(inner, frames.after <= frames.before && frames.after >= kLiveBlocks);
+        CRUCIBLE_TEST_ASSERT(inner, frames.offered >= frames.before - most_kept_pages());
+    });
+    // Without a flip, no page is an offered one, so a shortage takes none.
+    ::fixy::process::ChildReport const alone = run_in_child(test, []() noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        SleepFrames const frames = sleep_for_flips(inner, 0, HostMemory::short_of_pages);
+        CRUCIBLE_TEST_ASSERT(inner, frames.before == kBlocks / 4 && frames.after == frames.before);
+        CRUCIBLE_TEST_ASSERT(inner, frames.offered == 0);
+    });
+    CRUCIBLE_TEST_ASSERT(test, taken.output() == alone.output() && as_it_is.output() == alone.output());
+    pass(test, "  sleeping_thread_offers_its_free_pages: PASSED\n");
+}
+
+// While memory is free, no visit offers a page, so a shortage of the test takes none.  When memory gets scarce in the
+// middle of the same rest, the next flip offers the pages of each heap that slept all that time.
+void free_memory_brings_no_visit(TestRunnerCtx const& test) {
+    static_cast<void>(run_in_child(test, []() noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        SleepFrames const frames = sleep_for_flips(inner, kFlips, HostMemory::short_of_pages);
+        CRUCIBLE_TEST_ASSERT(inner, frames.before == kBlocks / 4 && frames.after == frames.before);
+        CRUCIBLE_TEST_ASSERT(inner, frames.offered == 0);
+    }));
+    static_cast<void>(run_in_child(test, []() noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        Offsets offsets{};
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const joined = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, [&offsets]() noexcept {
+            Blocks blocks{};
+            Work work{heap_of_thread()};
+            work.fill(blocks);
+            work.free_most(blocks);
+            offsets.publish(blocks);
+            return std::uint32_t{0};
+        });
+        CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
+        std::size_t offered = 0;
+        for (std::uint32_t count = 0; count < 2 * kFlips; ++count)
+            offered += visit_up_to_the_flip(inner);
+        CRUCIBLE_TEST_ASSERT(inner, offered == 0);
+        make_memory_scarce();
+        CRUCIBLE_TEST_ASSERT(inner, visit_up_to_the_flip(inner) >= kBlocks / 4 - most_kept_pages());
+    }));
+    pass(test, "  free_memory_brings_no_visit: PASSED\n");
+}
+
+// Two threads sleep, and the first one sleeps longer.  A shortage of one page takes pages of that one alone, at most
+// those of one chunk, and then the visits end, also with more flips and after the next look.  They start again when the
+// kernel took these pages.
+void small_shortage_takes_only_the_longest_rest(TestRunnerCtx const& test) {
+    static_cast<void>(run_in_child(test, []() noexcept {
+        core::Atomic<std::uint32_t> asleep{0};
+        core::Atomic<std::uint32_t> is_over{0};
+        core::Atomic<std::uint32_t> can_start{0};
+        Offsets longest{};
+        Offsets later{};
+        auto const make_sleeper = [&asleep, &is_over, &can_start](Offsets& places, std::uint32_t number) noexcept {
+            return [&asleep, &is_over, &can_start, &places, number]() noexcept {
+                while (can_start.load_acquire() < number)
+                    CRUCIBLE_SPIN_PAUSE;
+                Blocks blocks{};
+                Work work{heap_of_thread()};
+                work.fill(blocks);
+                work.free_most(blocks);
+                places.publish(blocks);
+                asleep.store_release(number + 1);
+                while (is_over.load_acquire() == 0)
+                    CRUCIBLE_SPIN_PAUSE;
+                return std::uint32_t{0};
+            };
+        };
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const joined = ::fixy::thread::run_joined(
+            bg, ::fixy::thread::ThreadOptions{}, make_sleeper(longest, 0), make_sleeper(later, 1),
+            [&asleep, &is_over, &can_start, &longest, &later]() noexcept {
+                TestRunnerCtx const inner = test_ctx();
+                while (asleep.load_acquire() < 1)
+                    CRUCIBLE_SPIN_PAUSE;
+                flip(inner);
+                can_start.store_release(1);
+                while (asleep.load_acquire() < 2)
+                    CRUCIBLE_SPIN_PAUSE;
+                for (std::uint32_t count = 0; count < alloc::kFlipsToRest; ++count)
+                    flip(inner);
+                make_memory_scarce(1);
+                std::size_t const offered = visit_up_to_the_flip(inner);
+                CRUCIBLE_TEST_ASSERT(inner, offered >= 1 && offered <= alloc::kPagesPerChunk);
+                CRUCIBLE_TEST_ASSERT(inner, visit_up_to_the_flip(inner) == 0);
+                // The next look finds the same shortage, and the heap still gives its pages.
+                make_memory_scarce(1);
+                CRUCIBLE_TEST_ASSERT(inner, visit_up_to_the_flip(inner) == 0);
+                CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(longest, kBlocks / 4 - 1) < kBlocks / 4);
+                CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(later, kBlocks / 4) == kBlocks / 4);
+                // The kernel took the pages, so its count is zero, and the purger has to offer other ones.
+                make_memory_scarce(1, 0);
+                CRUCIBLE_TEST_ASSERT(inner, visit_up_to_the_flip(inner) >= 1);
+                is_over.store_release(1);
+                return std::uint32_t{0};
+            });
+        CRUCIBLE_TEST_ASSERT(test_ctx(), joined.is_ok());
+    }));
+    pass(test, "  small_shortage_takes_only_the_longest_rest: PASSED\n");
+}
+
+// Takes blocks of 64 bytes and gives them back, some times.  Each round runs many slow paths of the heap, and no block
+// lies on a page of the blocks of the test.
+void run_slow_paths(alloc::HeapState& heap) noexcept {
+    alloc::SizeClass const small =
+        alloc::class_of_rounded_bytes(core::ByteCount{std::size_t{64}}).expect("64 bytes have a class");
+    Blocks blocks{};
+    for (std::uint32_t round = 0; round < 8; ++round) {
+        for (core::Index<kBlocks> const index : core::IndexRange<kBlocks>{})
+            blocks.set(index, RawHeap::allocate(::foundation::effects::testing::test(), heap, small));
+        for (core::Index<kBlocks> const index : core::IndexRange<kBlocks>{})
+            RawHeap::release(::foundation::effects::testing::test(), heap, small, blocks.at(index));
+    }
+}
+
+// A shortage of one page stops the visits in the middle of a heap.  Then the thread wakes and runs many slow paths with
+// no flip.  It leaves the step of the visits alone, so it gives no page back itself, and a shortage takes the offered
+// pages and no other one.
+void waking_thread_leaves_the_step_of_the_visits(TestRunnerCtx const& test) {
+    static_cast<void>(run_in_child(test, []() noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        core::Atomic<Turn> turn{Turn::works};
+        Offsets offsets{};
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const joined = ::fixy::thread::run_beside(
+            bg, ::fixy::thread::ThreadOptions{},
+            [&turn, &offsets]() noexcept {
+                Blocks blocks{};
+                alloc::HeapState& heap = heap_of_thread();
+                Work work{heap};
+                work.fill(blocks);
+                work.free_most(blocks);
+                offsets.publish(blocks);
+                turn.store_release(Turn::sleeps);
+                wait_for(turn, Turn::wakes);
+                run_slow_paths(heap);
+                turn.store_release(Turn::sleeps);
+                wait_for(turn, Turn::ends);
+            },
+            [&inner, &turn, &offsets]() noexcept {
+                wait_for(turn, Turn::sleeps);
+                for (std::uint32_t count = 0; count < alloc::kFlipsToRest; ++count)
+                    flip(inner);
+                make_memory_scarce(1);
+                std::size_t const offered = visit_up_to_the_flip(inner);
+                CRUCIBLE_TEST_ASSERT(inner, offered >= 1 && offered <= alloc::kPagesPerChunk);
+                turn.store_release(Turn::wakes);
+                wait_for(turn, Turn::sleeps);
+                std::size_t const others = kBlocks / 4 - offered;
+                CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(offsets, others) >= others);
+                turn.store_release(Turn::ends);
+            });
+        CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
+    }));
+    pass(test, "  waking_thread_leaves_the_step_of_the_visits: PASSED\n");
+}
+
+// The slots that a zeroed take of a test takes from the heap of its thread.  In a build with AddressSanitizer or
+// ThreadSanitizer, the allocator of the sanitizer gives the blocks of an owner, so the heap gives none.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+constexpr std::size_t kSlotsOfZeroedTake = 0;
+#else
+constexpr std::size_t kSlotsOfZeroedTake = 1;
+#endif
+
+// A zeroed take after the offers: a page holds its old bytes, or zeros when the kernel took it, and each byte of the
+// block reads zero in both cases.  Only a build with no sanitizer takes these blocks on offered pages.
+void run_zeroed_takes(HostMemory memory) noexcept {
+    TestRunnerCtx const inner = test_ctx();
+    core::Atomic<Turn> turn{Turn::works};
+    Offsets offsets{};
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const joined = ::fixy::thread::run_beside(
+        bg, ::fixy::thread::ThreadOptions{},
+        [&turn, &offsets]() noexcept {
+            Blocks blocks{};
+            alloc::HeapState& heap = heap_of_thread();
+            Work work{heap};
+            work.fill(blocks);
+            work.free_most(blocks);
+            offsets.publish(blocks);
+            turn.store_release(Turn::sleeps);
+            wait_for(turn, Turn::wakes);
+            {
+                std::size_t const taken_before = heap.census().taken_slots().raw();
+                std::size_t const most_binned = alloc::bin_capacity(::crucible::test::class_of_test());
+                // The blocks live together, so each take gets a different one.
+                core::FixedList<::foundation::AlignedBytes<64>, kBlocks / 2> zeroed{};
+                while (zeroed.size() < kBlocks / 2) {
+                    ::foundation::AlignedBytes<64> block = ::foundation::mint_aligned_bytes_zeroed(
+                        ::foundation::effects::testing::test().alloc, alloc::BlockBytes<64>::constant<1024>());
+                    for (std::uint8_t const byte : block.view())
+                        CRUCIBLE_TEST_ASSERT(test_ctx(), byte == 0);
+                    static_cast<void>(zeroed.append(std::move(block)).expect("the list has room for each block"));
+                }
+                CRUCIBLE_TEST_ASSERT(test_ctx(), heap.census().taken_slots().raw() + most_binned
+                                                     >= taken_before + kSlotsOfZeroedTake * zeroed.size());
+            }
+            work.refill(blocks);
+            work.free_each(blocks);
+        },
+        [&inner, &turn, &offsets, memory]() noexcept {
+            wait_for(turn, Turn::sleeps);
+            for (std::uint32_t count = 0; count < kFlips; ++count)
+                flip(inner);
+            if (memory == HostMemory::short_of_pages)
+                CRUCIBLE_TEST_ASSERT(inner,
+                                     count_frames_in_a_shortage(offsets, most_kept_pages()) <= most_kept_pages());
+            turn.store_release(Turn::wakes);
+        });
+    CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
+}
+
+void zeroed_takes_on_offered_pages_read_zero(TestRunnerCtx const& test) {
+    static_cast<void>(run_in_child(test, []() noexcept { run_zeroed_takes(HostMemory::as_it_is); }));
+    static_cast<void>(run_in_child(test, []() noexcept { run_zeroed_takes(HostMemory::short_of_pages); }));
+    pass(test, "  zeroed_takes_on_offered_pages_read_zero: PASSED\n");
+}
+
+// A kernel before Linux 4.5 has no such offer.  Then the pages keep their frames, and no visit gives one back.
+void refused_offer_leaves_each_page(TestRunnerCtx const& test) {
+    static_cast<void>(run_in_child(test, []() noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        bool const is_filtered =
+            ::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::process_madvise,
+                                           .mask = 0,
+                                           .error = core::some(os::Errno{os::Errno::einval})})
+            && ::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::madvise,
+                                              .argument = ::crucible::test::CallArgument::third,
+                                              .value = os::kAdviseFree,
+                                              .error = core::some(os::Errno{os::Errno::einval})});
+        if (!is_filtered) {
+            core::report(core::Sink::Err, "[skipped] the host refuses a filter of the system calls of a thread\n");
+            return;
+        }
+        SleepFrames const frames = sleep_for_flips(inner, kFlips, HostMemory::short_of_pages);
+        CRUCIBLE_TEST_ASSERT(inner, frames.before == kBlocks / 4 && frames.after == frames.before);
+        CRUCIBLE_TEST_ASSERT(inner, frames.offered == 0);
+    }));
+    pass(test, "  refused_offer_leaves_each_page: PASSED\n");
+}
+
+// A fork while pages are offered ones.  The child writes into each block of its heap, and the parent does the same
+// after it.  Both read their own bytes.
+void run_fork_beside_offers(HostMemory memory) noexcept {
+    TestRunnerCtx const inner = test_ctx();
+    Work work{heap_of_thread()};
+    Blocks blocks{};
+    work.fill(blocks);
+    work.free_most(blocks);
+    Offsets offsets{};
+    offsets.publish(blocks);
+    // The calling thread is the purger here, and it takes no slow path of its heap in the flips.
+    for (std::uint32_t count = 0; count < kFlips; ++count)
+        flip(inner);
+    if (memory == HostMemory::short_of_pages)
+        CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(offsets, most_kept_pages()) <= most_kept_pages());
+    static_cast<void>(run_in_child(inner, [&work, &blocks]() noexcept {
+        work.refill(blocks);
+        work.free_each(blocks);
+    }));
+    work.refill(blocks);
+    work.free_each(blocks);
+}
+
+void fork_beside_offers_keeps_the_bytes(TestRunnerCtx const& test) {
+    static_cast<void>(run_in_child(test, []() noexcept { run_fork_beside_offers(HostMemory::as_it_is); }));
+    static_cast<void>(run_in_child(test, []() noexcept { run_fork_beside_offers(HostMemory::short_of_pages); }));
+    pass(test, "  fork_beside_offers_keeps_the_bytes: PASSED\n");
+}
+
+// The end of a thread runs one slice, and the visits give the rest.  The live blocks belong to nobody then.
+void heap_of_an_ended_thread_gives_its_free_pages_back(TestRunnerCtx const& test) {
+    static_cast<void>(run_in_child(test, []() noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        Offsets offsets{};
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const joined = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, [&offsets]() noexcept {
+            Blocks blocks{};
+            Work work{heap_of_thread()};
+            work.fill(blocks);
+            work.free_most(blocks);
+            offsets.publish(blocks);
+            return std::uint32_t{0};
+        });
+        CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
+        for (std::uint32_t count = 0; count < kFlips; ++count)
+            flip(inner);
+        // The end of the thread emptied its bins.
+        CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(offsets, kLiveBlocks) == kLiveBlocks);
+    }));
+    pass(test, "  heap_of_an_ended_thread_gives_its_free_pages_back: PASSED\n");
+}
+
+// The allocator writes one word into a freed block: the link of a block that came home with no envelope
+// (foundation/alloc/ReturnedBlocks.h).  The slot of that block counts as taken until its owner reads the link, so no
+// visit offers its page.  A page that the kernel took would give the link zero, which ends the list, and the owner would
+// lose each later block of it.  The owner frees the blocks of each second page, so the visits look at each slab, and the
+// other thread frees the blocks between them.
+void links_of_returned_blocks_stay_in_a_shortage(TestRunnerCtx const& test) {
+    static constexpr auto is_on_own_page = [](std::uint64_t offset) noexcept {
+        return ((offset >> alloc::kPageShift) & 1) != 0;
+    };
+    static_cast<void>(run_in_child(test, []() noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        core::Atomic<Turn> turn{Turn::works};
+        Offsets offsets{};
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const joined = ::fixy::thread::run_beside(
+            bg, ::fixy::thread::ThreadOptions{},
+            [&turn, &offsets]() noexcept {
+                Blocks blocks{};
+                alloc::HeapState& heap = heap_of_thread();
+                Work work{heap};
+                work.fill(blocks);
+                offsets.publish(blocks);
+                work.free_where(blocks, [&offsets](core::Index<kBlocks> index) noexcept {
+                    return !Work::is_live(index) && is_on_own_page(offsets.at(index));
+                });
+                turn.store_release(Turn::sleeps);
+                wait_for(turn, Turn::wakes);
+                heap.flush_bins();
+                alloc::HeapCensus const census = heap.census();
+                CRUCIBLE_TEST_ASSERT(test_ctx(), census.taken_slots().raw() == kLiveBlocks);
+                CRUCIBLE_TEST_ASSERT(test_ctx(), census.slabs_with_wrong_bitmap().raw() == 0);
+                work.refill(blocks);
+                work.free_each(blocks);
+            },
+            [&inner, &turn, &offsets]() noexcept {
+                wait_for(turn, Turn::sleeps);
+                static_cast<void>(heap_of_thread());
+                auto const base = static_cast<std::uint64_t>(alloc::alloc_root_.window(alloc::kHostWindow).base());
+                // With a full table, each block goes home with no envelope.
+                std::uint32_t const claimed =
+                    RootTesting::set_claimed_envelopes(::foundation::effects::testing::test(), alloc::kEnvelopeCount);
+                for (core::Index<kBlocks> const index : core::IndexRange<kBlocks>{}) {
+                    if (Work::is_live(index) || is_on_own_page(offsets.at(index))) continue;
+                    RawHeap::release_any(::foundation::effects::testing::test(), alloc::current_heap(),
+                                         ::crucible::test::class_of_test(),
+                                         alloc::AddressWord{base + offsets.at(index)});
+                }
+                static_cast<void>(RootTesting::set_claimed_envelopes(::foundation::effects::testing::test(), claimed));
+                for (std::uint32_t count = 0; count < kFlips; ++count)
+                    flip(inner);
+                // Half of the pages hold links, and the kernel can take the other half.
+                constexpr std::size_t kLinkedPages = kBlocks / 8;
+                std::size_t const most = kLinkedPages + most_kept_pages();
+                std::size_t const frames = count_frames_in_a_shortage(offsets, most);
+                CRUCIBLE_TEST_ASSERT(inner, frames >= kLinkedPages && frames <= most);
+                turn.store_release(Turn::wakes);
+            });
+        CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
+    }));
+    pass(test, "  links_of_returned_blocks_stay_in_a_shortage: PASSED\n");
+}
+
+// An offer is no return, so it takes no place of one.  The thread wakes, frees its last blocks and ends, and its chunks
+// go to the purger empty.  Then each frame goes back with no shortage, also the one of a page that only an offer
+// reached.
+void chunk_with_offered_pages_goes_back_whole(TestRunnerCtx const& test) {
+    static_cast<void>(run_in_child(test, []() noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        core::Atomic<Turn> turn{Turn::works};
+        Offsets offsets{};
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const joined = ::fixy::thread::run_beside(
+            bg, ::fixy::thread::ThreadOptions{},
+            [&turn, &offsets]() noexcept {
+                Blocks blocks{};
+                Work work{heap_of_thread()};
+                work.fill(blocks);
+                work.free_most(blocks);
+                offsets.publish(blocks);
+                turn.store_release(Turn::sleeps);
+                wait_for(turn, Turn::wakes);
+                work.free_where(blocks, [](core::Index<kBlocks> index) noexcept { return Work::is_live(index); });
+            },
+            [&inner, &turn]() noexcept {
+                wait_for(turn, Turn::sleeps);
+                for (std::uint32_t count = 0; count < kFlips; ++count)
+                    flip(inner);
+                turn.store_release(Turn::wakes);
+            });
+        CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
+        for (std::uint32_t count = 0; count < kFlips; ++count)
+            flip(inner);
+        CRUCIBLE_TEST_ASSERT(inner, count_frames(offsets) == 0);
+    }));
+    pass(test, "  chunk_with_offered_pages_goes_back_whole: PASSED\n");
+}
+
+// How the blocks of the bins go home after the steps of a rest.
+enum class AfterRest : std::uint8_t {
+    the_thread_ends,
+    the_thread_empties_its_bins,
+};
+
+template <AfterRest Way>
+void run_bins_after_a_rest() noexcept {
+    TestRunnerCtx const inner = test_ctx();
+    core::Atomic<Turn> turn{Turn::works};
+    Offsets offsets{};
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const joined = ::fixy::thread::run_beside(
+        bg, ::fixy::thread::ThreadOptions{},
+        [&turn, &offsets]() noexcept {
+            Blocks blocks{};
+            alloc::HeapState& heap = heap_of_thread();
+            Work work{heap};
+            work.fill(blocks);
+            work.free_most(blocks);
+            offsets.publish(blocks);
+            turn.store_release(Turn::sleeps);
+            wait_for(turn, Turn::wakes);
+            if constexpr (Way == AfterRest::the_thread_empties_its_bins) {
+                heap.flush_bins();
+                turn.store_release(Turn::sleeps_again);
+                wait_for(turn, Turn::ends);
+            }
+        },
+        [&inner, &turn, &offsets]() noexcept {
+            wait_for(turn, Turn::sleeps);
+            // The blocks of the bin keep their pages out of these offers.  No shortage comes here: it would start to
+            // write those pages to the swap, and the kernel passes over a page in such a write at the next offer.
+            std::size_t offered = 0;
+            for (std::uint32_t count = 0; count < kFlips; ++count)
+                offered += visit_up_to_the_flip(inner);
+            CRUCIBLE_TEST_ASSERT(inner, offered >= kBlocks / 4 - most_kept_pages());
+            turn.store_release(Turn::wakes);
+            if constexpr (Way == AfterRest::the_thread_empties_its_bins) {
+                wait_for(turn, Turn::sleeps_again);
+                for (std::uint32_t count = 0; count < kFlips; ++count)
+                    flip(inner);
+                CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(offsets, kLiveBlocks) == kLiveBlocks);
+                turn.store_release(Turn::ends);
+            }
+        });
+    CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
+    if constexpr (Way == AfterRest::the_thread_ends) {
+        for (std::uint32_t count = 0; count < kFlips; ++count)
+            flip(inner);
+        CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(offsets, kLiveBlocks) == kLiveBlocks);
+    }
+}
+
+void bins_that_go_home_after_a_rest_give_their_pages_back(TestRunnerCtx const& test) {
+    static_cast<void>(run_in_child(test, &run_bins_after_a_rest<AfterRest::the_thread_ends>));
+    static_cast<void>(run_in_child(test, &run_bins_after_a_rest<AfterRest::the_thread_empties_its_bins>));
+    pass(test, "  bins_that_go_home_after_a_rest_give_their_pages_back: PASSED\n");
+}
+
+// Refuses the barrier of the process for the calling thread, or tells that the host takes no filter.
+[[nodiscard]] bool refuse_the_barrier(os::Errno error) noexcept {
+    bool const is_filtered = ::crucible::test::filter_call(
+        {.call = ::crucible::test::FilteredSyscall::membarrier, .mask = 0, .error = core::some(os::Errno{error})});
+    if (!is_filtered)
+        core::report(core::Sink::Err, "[skipped] the host refuses a filter of the system calls of a thread\n");
+    return is_filtered;
+}
+
+void refused_barrier_leaves_each_page(TestRunnerCtx const& test) {
+    static_cast<void>(run_in_child(test, []() noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        if (!refuse_the_barrier(os::Errno::enosys)) return;
+        SleepFrames const frames = sleep_for_flips(inner, kFlips, HostMemory::short_of_pages);
+        CRUCIBLE_TEST_ASSERT(inner, frames.before == kBlocks / 4 && frames.after == frames.before);
+        CRUCIBLE_TEST_ASSERT(inner, frames.offered == 0);
+    }));
+    pass(test, "  refused_barrier_leaves_each_page: PASSED\n");
+}
+
+// The first rest has its visits, so the process registered for the barrier.  The filter comes after them.
+void late_filter_ends_the_visits(TestRunnerCtx const& test) {
+    static_cast<void>(run_in_child(test, []() noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        core::Atomic<Turn> turn{Turn::works};
+        Offsets offsets{};
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const joined = ::fixy::thread::run_beside(
+            bg, ::fixy::thread::ThreadOptions{},
+            [&turn, &offsets]() noexcept {
+                Blocks blocks{};
+                Work work{heap_of_thread()};
+                work.fill(blocks);
+                work.free_most(blocks);
+                offsets.publish(blocks);
+                turn.store_release(Turn::sleeps);
+                wait_for(turn, Turn::wakes);
+                work.refill(blocks);
+                work.free_most(blocks);
+                offsets.publish(blocks);
+                turn.store_release(Turn::sleeps_again);
+                wait_for(turn, Turn::ends);
+                work.refill(blocks);
+                work.free_each(blocks);
+            },
+            [&inner, &turn, &offsets]() noexcept {
+                wait_for(turn, Turn::sleeps);
+                for (std::uint32_t count = 0; count < kFlips; ++count)
+                    flip(inner);
+                CRUCIBLE_TEST_ASSERT(inner,
+                                     count_frames_in_a_shortage(offsets, most_kept_pages()) <= most_kept_pages());
+                bool const is_filtered = refuse_the_barrier(os::Errno::eperm);
+                turn.store_release(Turn::wakes);
+                wait_for(turn, Turn::sleeps_again);
+                std::size_t offered = 0;
+                for (std::uint32_t count = 0; count < kFlips; ++count)
+                    offered += visit_up_to_the_flip(inner);
+                std::size_t const frames = count_frames_in_a_shortage(offsets, most_kept_pages());
+                CRUCIBLE_TEST_ASSERT(inner, !is_filtered || (offered == 0 && frames == kBlocks / 4));
+                turn.store_release(Turn::ends);
+            });
+        CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
+    }));
+    pass(test, "  late_filter_ends_the_visits: PASSED\n");
+}
+
+// The words between the threads of the next two cases and the test.
+struct Company final {
+    core::Atomic<std::uint32_t> ready{0};
+    core::Atomic<std::uint32_t> closing{0};
+    core::Atomic<std::uint32_t> closed{0};
+    core::Atomic<std::uint32_t> is_over{0};
+};
+
+// A thread whose gate stays closed for the purger, as in a slow path that lost its CPU.
+void stay_in_a_slow_path(Company& company) noexcept {
+    // The heap at rest is claimed before this one, so the purger meets it behind the heaps of these threads.
+    wait_for_count(company.ready, 1);
+    alloc::HeapState& heap = heap_of_thread();
+    RawHeap::release(
+        ::foundation::effects::testing::test(), heap, ::crucible::test::class_of_test(),
+        RawHeap::allocate(::foundation::effects::testing::test(), heap, ::crucible::test::class_of_test()));
+    static_cast<void>(company.ready.fetch_add_acq_rel(1));
+    wait_for_count(company.closing, 1);
+    RawHeap::with_closed_gate(::foundation::effects::testing::test(), heap, [&company]() noexcept {
+        static_cast<void>(company.closed.fetch_add_acq_rel(1));
+        wait_for_count(company.is_over, 1);
+    });
+}
+
+void threads_in_a_slow_path_hold_no_flip(TestRunnerCtx const& test) {
+    // Enough threads to use each visit of a step.
+    constexpr std::uint32_t kStuckThreads = 4;
+    static_assert(kStuckThreads >= alloc::kVisitsOfStep);
+    static_cast<void>(run_in_child(test, []() noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        Company company{};
+        Offsets offsets{};
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        // Each thread takes a body of its own.
+        auto const make_thread = [&company]() noexcept {
+            return [&company]() noexcept {
+                stay_in_a_slow_path(company);
+                return std::uint32_t{0};
+            };
+        };
+        auto const joined = ::fixy::thread::run_joined(
+            bg, ::fixy::thread::ThreadOptions{},
+            [&company, &offsets]() noexcept {
+                Blocks blocks{};
+                Work work{heap_of_thread()};
+                work.fill(blocks);
+                work.free_most(blocks);
+                offsets.publish(blocks);
+                static_cast<void>(company.ready.fetch_add_acq_rel(1));
+                wait_for_count(company.is_over, 1);
+                return std::uint32_t{0};
+            },
+            make_thread(), make_thread(), make_thread(), make_thread(),
+            [&company, &offsets]() noexcept {
+                TestRunnerCtx const own = test_ctx();
+                wait_for_count(company.ready, kStuckThreads + 1);
+                for (std::uint32_t count = 0; count < alloc::kFlipsToRest; ++count)
+                    flip(own);
+                company.closing.store_release(1);
+                wait_for_count(company.closed, kStuckThreads);
+                for (std::uint32_t count = 0; count < kFlips; ++count)
+                    flip(own);
+                CRUCIBLE_TEST_ASSERT(own, count_frames_in_a_shortage(offsets, most_kept_pages()) <= most_kept_pages());
+                company.is_over.store_release(1);
+                return std::uint32_t{0};
+            });
+        CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
+    }));
+    pass(test, "  threads_in_a_slow_path_hold_no_flip: PASSED\n");
+}
+
+// True when a box of the heap waits for a purger that serves the chain.
+[[nodiscard]] bool has_waiting_box(alloc::HeapState& heap) noexcept {
+    return RawHeap::with_run_boxes(::foundation::effects::testing::test(), heap, [](alloc::HeapBoxes& boxes) noexcept {
+        alloc::RepairCount const now{alloc::alloc_root_.repairs()};
+        bool is_waiting = false;
+        for (alloc::BoxPlace const place : core::IndexRange<alloc::kBoxesOfHeap>{})
+            is_waiting = is_waiting || (boxes.is_open_at(place) && boxes.at(place).state().waits_for_purger(now));
+        return is_waiting;
+    });
+}
+
+// Brings a box of the calling thread into the open chain.  A heap with few slow paths fills its boxes at the ends of
+// its tasks, and the free chunks of four large blocks give it pages.
+void offer_a_box(TestRunnerCtx const& inner, alloc::HeapState& heap) noexcept {
+    constexpr alloc::SizeClass kWholeChunk = alloc::SizeClass::constant<alloc::kSizeClassCount>();
+    auto const flip_and_end_a_task = [&inner]() noexcept {
+        flip(inner);
+        static_cast<void>(alloc::flush_thread_outbox(::foundation::effects::testing::test().alloc));
+    };
+    flip_and_end_a_task();
+    flip_and_end_a_task();
+    core::FixedArray<alloc::AddressWord, 4> blocks{};
+    for (core::Index<4> const index : core::IndexRange<4>{})
+        blocks.set(index, RawHeap::allocate(::foundation::effects::testing::test(), heap, kWholeChunk));
+    for (alloc::AddressWord const block : blocks)
+        RawHeap::release(::foundation::effects::testing::test(), heap, kWholeChunk, block);
+    heap.flush_bins();
+    flip_and_end_a_task();
+    flip_and_end_a_task();
+    CRUCIBLE_TEST_ASSERT(inner, has_waiting_box(heap));
+}
+
+// The threads take turns, because one purger at a time steps.  Then all of them sleep.
+void boxes_in_the_chain_hold_no_flip(TestRunnerCtx const& test) {
+    // More heaps than the visits of one step.
+    constexpr std::uint32_t kOffers = 5;
+    static_assert(kOffers > alloc::kVisitsOfStep);
+    static_cast<void>(run_in_child(test, []() noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        Company company{};
+        // The first service opens the chain, and no other one comes.
+        static_cast<void>(heap_of_thread());
+        static_cast<void>(RootTesting::serve_boxes(::foundation::effects::testing::test()));
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const make_thread = [&company](std::uint32_t number) noexcept {
+            return [&company, number]() noexcept {
+                wait_for_count(company.ready, number);
+                offer_a_box(test_ctx(), heap_of_thread());
+                static_cast<void>(company.ready.fetch_add_acq_rel(1));
+                wait_for_count(company.is_over, 1);
+                return std::uint32_t{0};
+            };
+        };
+        auto const joined =
+            ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, make_thread(0), make_thread(1),
+                                       make_thread(2), make_thread(3), make_thread(4), [&company]() noexcept {
+                                           wait_for_count(company.ready, kOffers);
+                                           for (std::uint32_t count = 0; count < 2 * kFlips; ++count)
+                                               flip(test_ctx());
+                                           company.is_over.store_release(1);
+                                           return std::uint32_t{0};
+                                       });
+        CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
+    }));
+    pass(test, "  boxes_in_the_chain_hold_no_flip: PASSED\n");
+}
+
+// The calling thread plays a purger that a fork stops in the middle of its visit.
+void child_ends_the_visit_of_its_parent(TestRunnerCtx const& test) {
+    static_cast<void>(run_in_child(test, []() noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        alloc::HeapState& heap = heap_of_thread();
+        Work work{heap};
+        Blocks blocks{};
+        work.fill(blocks);
+        // A visit comes only to a heap that did not see the last flips.
+        for (std::uint32_t count = 0; count < alloc::kFlipsToRest; ++count)
+            flip(inner);
+        RawHeap::with_closed_gate(::foundation::effects::testing::test(), heap, [&inner, &work, &blocks]() noexcept {
+            static_cast<void>(run_in_child(inner, [&work, &blocks]() noexcept {
+                TestRunnerCtx const child = test_ctx();
+                work.free_most(blocks);
+                std::size_t offered = 0;
+                for (std::uint32_t count = 0; count < kFlips; ++count)
+                    offered += visit_up_to_the_flip(child);
+                // The parent holds the frames of most of these pages too, and the kernel takes none of those.  So the
+                // count of the offers tells that the visits of the child run.
+                CRUCIBLE_TEST_ASSERT(child, offered >= kBlocks / 4 - most_kept_pages());
+                work.refill(blocks);
+                work.free_each(blocks);
+            }));
+        });
+        // The gate of the parent is open again.
+        work.free_most(blocks);
+        work.refill(blocks);
+        work.free_each(blocks);
+    }));
+    pass(test, "  child_ends_the_visit_of_its_parent: PASSED\n");
+}
+
+// A child of a fork with no hook, whose own purger steps with no pause while the thread that forked makes the repair.
+// The fork stopped the visit of the parent in its body, so the repair empties the boxes and marks the chunks.  The purger
+// of the child can visit the same heap only behind that work.  The gate of the calling thread and the wiped canary stand
+// for the fork.  Many chunks make the repair long, so the purger meets it.
+void repair_of_a_child_ends_before_a_visit_of_its_purger(TestRunnerCtx const& test) {
+    static_cast<void>(run_in_child(test, []() noexcept {
+        constexpr std::uint32_t kRounds = 20;
+        constexpr std::size_t kChunks = 2000;
+        constexpr alloc::SizeClass kWholeChunk = alloc::SizeClass::constant<alloc::kSizeClassCount>();
+        TestRunnerCtx const inner = test_ctx();
+        core::Atomic<std::uint32_t> started{0};
+        core::Atomic<std::uint32_t> ended{0};
+        core::Atomic<std::uint32_t> stopped{0};
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const joined = ::fixy::thread::run_beside(
+            bg, ::fixy::thread::ThreadOptions{},
+            [&started, &ended, &stopped]() noexcept {
+                TestRunnerCtx const own = test_ctx();
+                for (std::uint32_t round = 1; round <= kRounds; ++round) {
+                    wait_for_count(started, round);
+                    while (ended.load_acquire() < round)
+                        static_cast<void>(::fixy::pages::with_host_chunk_purger(
+                            own, [&own](auto& purger) noexcept { static_cast<void>(purger.step(own)); }));
+                    stopped.store_release(round);
+                }
+            },
+            [&inner, &started, &ended, &stopped]() noexcept {
+                alloc::HeapState& heap = heap_of_thread();
+                for (std::size_t count = 0; count < kChunks; ++count)
+                    static_cast<void>(RawHeap::allocate(::foundation::effects::testing::test(), heap, kWholeChunk));
+                Work work{heap};
+                Blocks blocks{};
+                work.fill(blocks);
+                Offsets offsets{};
+                offsets.publish(blocks);
+                work.free_most(blocks);
+                for (std::uint32_t round = 1; round <= kRounds; ++round) {
+                    for (std::uint32_t count = 0; count < alloc::kFlipsToRest; ++count)
+                        flip(inner);
+                    RawHeap::with_closed_gate(::foundation::effects::testing::test(), heap, [&]() noexcept {
+                        RootTesting::wipe_canary(::foundation::effects::testing::test());
+                        started.store_release(round);
+                        work.refill(blocks);
+                        // Each block is live now, so the kernel finds no offered page of them.
+                        ::crucible::test::take_offered_pages_of(offsets);
+                        work.free_most(blocks);
+                        ended.store_release(round);
+                        wait_for_count(stopped, round);
+                    });
+                }
+                work.refill(blocks);
+                work.free_each(blocks);
+            });
+        CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
+    }));
+    pass(test, "  repair_of_a_child_ends_before_a_visit_of_its_purger: PASSED\n");
+}
+
+// Three threads work and rest in turns beside a purger that steps with no pause.  A rest ends after some
+// flips, so a thread wakes at each point of a visit, and one thread ends at each of these points.
+void threads_beside_the_visits_keep_their_bytes(TestRunnerCtx const& test) {
+    constexpr std::uint32_t kRounds = 24;
+    constexpr std::uint32_t kThreads = 3;
+    core::Atomic<std::uint32_t> flips{0};
+    core::Atomic<std::uint32_t> ended{0};
+    auto const make_thread = [&flips, &ended](std::uint32_t flips_of_rest) noexcept {
+        return [&flips, &ended, flips_of_rest]() noexcept {
+            Blocks blocks{};
+            Work work{heap_of_thread()};
+            for (std::uint32_t round = 0; round < kRounds; ++round) {
+                work.fill(blocks);
+                work.free_most(blocks);
+                std::uint32_t const start = flips.load_acquire();
+                while (core::wrapping_sub(flips.load_acquire(), start) < flips_of_rest)
+                    CRUCIBLE_SPIN_PAUSE;
+                work.refill(blocks);
+                work.free_each(blocks);
+            }
+            static_cast<void>(ended.fetch_add_acq_rel(1));
+            return std::uint32_t{0};
+        };
+    };
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const joined = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, make_thread(2), make_thread(3),
+                                                   make_thread(5), [&flips, &ended]() noexcept {
+                                                       TestRunnerCtx const inner = test_ctx();
+                                                       while (ended.load_acquire() != kThreads) {
+                                                           flip(inner);
+                                                           static_cast<void>(flips.fetch_add_acq_rel(1));
+                                                       }
+                                                       return std::uint32_t{0};
+                                                   });
+    CRUCIBLE_TEST_ASSERT(test, joined.is_ok());
+    pass(test, "  threads_beside_the_visits_keep_their_bytes: PASSED\n");
+}
+
+}  // namespace
+
+int main() {
+    TestRunnerCtx const test = test_ctx();
+    free_memory_brings_no_visit(test);
+    small_shortage_takes_only_the_longest_rest(test);
+    waking_thread_leaves_the_step_of_the_visits(test);
+    // The purger of each later child visits heaps at rest, also on a host with free memory.
+    make_memory_scarce();
+    sleeping_thread_offers_its_free_pages(test);
+    zeroed_takes_on_offered_pages_read_zero(test);
+    refused_offer_leaves_each_page(test);
+    fork_beside_offers_keeps_the_bytes(test);
+    links_of_returned_blocks_stay_in_a_shortage(test);
+    chunk_with_offered_pages_goes_back_whole(test);
+    heap_of_an_ended_thread_gives_its_free_pages_back(test);
+    bins_that_go_home_after_a_rest_give_their_pages_back(test);
+    refused_barrier_leaves_each_page(test);
+    late_filter_ends_the_visits(test);
+    threads_in_a_slow_path_hold_no_flip(test);
+    boxes_in_the_chain_hold_no_flip(test);
+    child_ends_the_visit_of_its_parent(test);
+    repair_of_a_child_ends_before_a_visit_of_its_purger(test);
+    threads_beside_the_visits_keep_their_bytes(test);
+    pass(test, "test_alloc_heaps_at_rest: PASSED\n");
+    return 0;
+}

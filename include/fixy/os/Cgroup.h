@@ -1,12 +1,14 @@
 #pragma once
 
-// The memory headroom of the cgroup of the process (cgroup v2), and the limit
-// of its CPU time.
+// The memory headroom of the cgroup of the process (cgroup v2), the pages of a
+// level that the kernel can take, and the limit of the CPU time of the process.
 //
 //   read_memory_headroom(ctx)   the least room below memory.max over the
 //                               cgroup of the process and each of its
 //                               ancestors, or no value when no level has a
 //                               limit
+//   watch_limits(ctx, files)    watches the hits of the limits of each level
+//   read_level_pages(ctx, path) the file cache of a level and its offered pages
 //   is_cpu_limited(ctx)         true when the CPU limit of the process is less
 //                               than the CPUs of its mask
 //
@@ -21,6 +23,24 @@
 //   of huge pages books a span only inside the headroom, with a margin, so a
 //   booking does not end the process.  The headroom is a fact of the time of
 //   the read: another process of the cgroup can take the room after it.
+//
+// Hits of a limit
+//   The kernel counts each time that the use of a level would pass its memory.max, or passes its
+//   memory.high, in the file memory.events.local of the level.  A sleep on that file ends then
+//   (foundation/os/EventFiles.h), at most 100 times in a second.  The count comes before the kernel looks
+//   for pages to take.  When it finds none at memory.max, it ends a program, about one millisecond later.
+//   The file memory.events also counts the hits of the levels below, so a neighbor at its own limit would
+//   end the sleep too.  A level with no memory controller has no such file.
+//
+// Pages of a level
+//   The kernel takes the file cache of a level and its offered pages before it ends a
+//   process.  A page that a program offered stands on the lists of the file memory,
+//   although it is no file cache (the offers of foundation/os/PageSource.h).  The file
+//   memory.stat gives the lists and the file cache, so the rest of the lists are offered
+//   pages.  A write ends an offer, but the kernel moves the page back only when it looks at
+//   it in a shortage.  So the lists can hold too many offered pages.  A process that counts
+//   its own offers does not know which ones the kernel took.  So the smaller one of the two
+//   counts is right in both cases.
 //
 // CPU limit
 //   A level can limit the CPU time of its processes.  Its file cpu.max holds a
@@ -46,7 +66,8 @@
 //   path of the level.  A controller of cgroup v1 has a line and a folder of
 //   its own.  The parse of each file is a constexpr function of a text, so a
 //   check file runs it at compile time: cgroup_path_of, cpu_controller_path_of,
-//   parent_cgroup_of, memory_limit_of, cpu_limit_of and count_allowed_cpus.
+//   parent_cgroup_of, memory_limit_of, number_of_line, cpu_limit_of and
+//   count_allowed_cpus.
 //
 // Gate
 //   The read takes IO and Block, as the read of each small file of /proc
@@ -58,6 +79,7 @@
 
 #include <foundation/Linear.h>
 #include <foundation/core/Arithmetic.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/IoTag.h>
 #include <foundation/core/Parse.h>
@@ -66,6 +88,7 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/EventFiles.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -156,6 +179,97 @@ memory_limit_of(core::TextView text) noexcept {
         [](std::uint64_t bytes) noexcept { return Limit{core::Option<std::uint64_t>::some(bytes)}; },
         [](core::ParseError) noexcept { return Limit{core::err(os::Errno::einval)}; });
 }
+
+// The number of the line of text that starts with name, such as 8 for the name
+// "MemTotal:" and the line "MemTotal:       8 kB".  The name holds its separator, so
+// "file " does not find the line "file_mapped 4096".  No value when no line has the
+// name, or when no number that fits 64 bits comes after it.  Complexity: linear in
+// the text.
+[[nodiscard]] constexpr core::Option<std::uint64_t> number_of_line(core::TextView text, core::TextView name) noexcept {
+    bool is_at_line_start = true;
+    std::size_t position = 0;
+    for (char const character : text) {
+        bool const is_found =
+            is_at_line_start && text.window(position, name.size()).is_some_and([name](core::TextView start) noexcept {
+                return start == name;
+            });
+        if (is_found) {
+            core::TextView const rest = text.suffix_after(position + name.size());
+            std::size_t blanks = 0;
+            std::size_t digits = 0;
+            for (char const next : rest) {
+                bool const is_digit = next >= '0' && next <= '9';
+                if (!is_digit && (digits != 0 || next != ' ')) break;
+                ++(is_digit ? digits : blanks);
+            }
+            CRUCIBLE_LET_ELSE(word, rest.window(blanks, digits), core::none);
+            return core::parse<std::uint64_t>(word).ok();
+        }
+        is_at_line_start = character == '\n';
+        ++position;
+    }
+    return core::none;
+}
+
+// The pages of a level that the kernel takes before it ends a process (the pages of a level).
+struct LevelPages final {
+    core::ByteCount cache{std::size_t{0}};
+    core::ByteCount offered{std::size_t{0}};
+
+    [[nodiscard]] friend constexpr bool operator==(LevelPages, LevelPages) noexcept = default;
+};
+
+// The pages in the text of a file memory.stat, in bytes.  The shared memory is in the count of the
+// file cache, but it stands on other lists.  Locked file pages stand on no list.  So the file cache
+// counts only up to the lists.  A line that is not there counts as zero.  Complexity: linear in the
+// text.
+[[nodiscard]] constexpr LevelPages level_pages_of(core::TextView text) noexcept {
+    auto const number = [text](core::TextView name) noexcept { return number_of_line(text, name).value_or(0); };
+    std::uint64_t const listed = core::saturating_add(number("inactive_file "), number("active_file "));
+    std::uint64_t const cache = core::min(listed, core::saturating_sub(number("file "), number("shmem ")));
+    return LevelPages{.cache = core::ByteCount{cache}, .offered = core::ByteCount{listed - cache}};
+}
+
+// The levels of the cgroup of a process whose limits a thread watches, by the place of their event files.
+// Each level above the one of the process has a prefix of its path.
+class WatchedLevels final {
+public:
+    constexpr WatchedLevels() noexcept = default;
+
+    // The levels of a process whose own level has the path.  watch_level(path) watches the events of one
+    // level and gives the place of its file, or no value.  Each step shortens the path, so the walk ends.
+    // Complexity: one call for each level.
+    template <class WatchLevel>
+    [[nodiscard]] static constexpr WatchedLevels collect(core::TextView path, WatchLevel const& watch_level) noexcept {
+        WatchedLevels levels{};
+        if (levels.path_.append(path).is_err()) return WatchedLevels{};
+        for (core::TextView level = path;;) {
+            for (os::EventPlace const place : ::foundation::linear::call_lent(watch_level, level)) {
+                levels.path_bytes_.set(place, core::wrapping_narrow<std::uint32_t>(level.size()));
+                levels.places_.set(place);
+            }
+            CRUCIBLE_LET_ELSE(parent, parent_cgroup_of(level), levels);
+            level = parent;
+        }
+    }
+
+    // True when an event file of a level has the place.
+    [[nodiscard]] constexpr bool has_level_at(os::EventPlace place) const noexcept { return places_.test(place); }
+    // The places of the event files of all levels.
+    [[nodiscard]] constexpr os::EventPlaces places() const noexcept { return places_; }
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return places_.size(); }
+
+    // The path of the level whose event file has the place.
+    [[nodiscard]] constexpr core::TextView path_of(os::EventPlace place) const& noexcept {
+        return path_.view().prefix_up_to(path_bytes_.at(place));
+    }
+    void path_of(os::EventPlace place) const&& = delete("the view would point into an ended object");
+
+private:
+    core::FixedText<kLevelPathBytes> path_{};
+    core::FixedArray<std::uint32_t, os::kMostEventFiles> path_bytes_{};
+    os::EventPlaces places_{};
+};
 
 // The CPU time that a level gives its processes, in thousandths of a CPU (CPU
 // limit).
@@ -329,6 +443,9 @@ namespace detail {
 [[nodiscard]] core::Result<core::Option<core::ByteCount>, os::Errno> read_memory_headroom_(core::IO io,
                                                                                            core::Block block) noexcept;
 
+[[nodiscard]] WatchedLevels watch_limits_(core::IO io, core::Block block, os::EventFiles& files) noexcept;
+[[nodiscard]] core::Option<LevelPages> read_level_pages_(core::IO io, core::Block block, core::TextView path) noexcept;
+
 }  // namespace detail
 
 // The memory headroom of the cgroup of the process (headroom).  A read that
@@ -340,6 +457,26 @@ template <typename Ctx>
 [[nodiscard]] core::Result<core::Option<core::ByteCount>, os::Errno> read_memory_headroom(Ctx const& ctx) noexcept {
     return detail::read_memory_headroom_(eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
                                          eff::extract_bare_from_ctx<eff::Effect::Block>(ctx));
+}
+
+// Watches the hits of the limits of the cgroup of the process through files, and gives the levels (hits of
+// a limit).  The levels past kMostEventFiles stay out, and so does each level with no file of its events.
+// The levels are the ones at the time of the call, so a process that moves to another cgroup watches again.
+// Complexity: one open and one read for each level of the path, and one read for the process.
+template <typename Ctx>
+    requires CtxReadsCgroup<Ctx>
+[[nodiscard]] WatchedLevels watch_limits(Ctx const& ctx, os::EventFiles& files) noexcept {
+    return detail::watch_limits_(eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
+                                 eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), files);
+}
+
+// The pages of the level at path that the kernel can take, or no value when no file tells them (the pages of
+// a level).  The kernel adds the counts of each CPU for the read.  Complexity: one read of a small file.
+template <typename Ctx>
+    requires CtxReadsCgroup<Ctx>
+[[nodiscard]] core::Option<LevelPages> read_level_pages(Ctx const& ctx, core::TextView path) noexcept {
+    return detail::read_level_pages_(eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
+                                     eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), path);
 }
 
 // True when the CPU limit of the process is less than the CPUs of its mask (CPU limit).

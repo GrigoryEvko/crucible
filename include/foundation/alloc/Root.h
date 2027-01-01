@@ -188,10 +188,12 @@
 //   goes later.  This memory stays:
 //     - Each free span of huge pages that a broker booked (the huge stacks of
 //       foundation/alloc/Spans.h).
-//     - The free pages and the bins of a thread that sleeps, also in foreign
-//       code.  It runs no tick and no page step.
-//     - The free pages of a thread that computes with no slow path and no task
-//       boundary.
+//     - The blocks in the bins of a thread that sleeps, also in foreign code.  It
+//       runs no tick and no page step, and the purger gives its free pages back in
+//       its place (the visits of foundation/alloc/HeapState.h).  A thread that
+//       computes with no slow path and no task boundary counts as one that sleeps.
+//     - The free pages of such threads on a host that refuses the barrier of the
+//       process.
 //     - The blocks that other threads freed into an orphan, until a claim
 //       adopts it.
 //     - Each page of the envelope table that a claim wrote.  An empty envelope
@@ -491,11 +493,6 @@ public:
         return host_source_.get(heap)->purge_epoch();
     }
 
-    // The present word of the look, for each slow path of a claimed heap (the look of
-    // foundation/alloc/Purge.h).  The proof of the claim shows that the root is ready, so
-    // the read makes no test of it.  Complexity: two loads.
-    [[nodiscard]] LookWord look_word(ClaimedHeap const& /*heap*/) const noexcept { return read_look(canary_()); }
-
     // The live word of the look, for a heap whose process made its repair already.
     [[nodiscard]] SeenLook live_look(ClaimedHeap const& /*heap*/) const noexcept { return live_look_(); }
 
@@ -579,6 +576,9 @@ private:
     bool box_goes_on_ = false;
     // Each heap raises it, and the step of the purger reads it after a flip.
     DueEpoch due_epoch_{};
+    // The last heap that a claim built, which names the one before it.  A claim writes it after the last write
+    // of the build, so a purger that reads a name sees the heap (the visits of foundation/alloc/HeapState.h).
+    ::foundation::core::Atomic<ChunkOwner> last_built_{ChunkOwner::none};
 };
 
 // The root of the process (the root).

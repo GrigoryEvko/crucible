@@ -15,13 +15,15 @@ namespace eff = ::foundation::effects;
 using ::fixy::os::RightSet;
 using ::foundation::os::FileSystemType;
 
-// Each file system with an enumerator is local, but not hugetlbfs, which holds
-// no store and which no probe ran on.
+// Each file system of a disk or of memory with an enumerator is local, but not
+// hugetlbfs, which holds no store and which no probe ran on.  The ones of the
+// kernel itself hold no store.
 static_assert(is_local_file_system(FileSystemType::tmpfs) && is_local_file_system(FileSystemType::xfs)
               && is_local_file_system(FileSystemType::ext4) && is_local_file_system(FileSystemType::btrfs)
               && is_local_file_system(FileSystemType::f2fs) && is_local_file_system(FileSystemType::overlay)
               && is_local_file_system(FileSystemType::zfs));
-static_assert(!is_local_file_system(FileSystemType::hugetlbfs));
+static_assert(!is_local_file_system(FileSystemType::hugetlbfs) && !is_local_file_system(FileSystemType::proc)
+              && !is_local_file_system(FileSystemType::sysfs) && !is_local_file_system(FileSystemType::cgroup2));
 
 // The words of NFS, SMB, CIFS, Lustre, Ceph, 9p and FUSE, and a word that no
 // file system has.

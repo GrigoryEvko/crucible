@@ -36,7 +36,12 @@
 //   whole, and for a fresh span before the map.  So a start in a take of a fresh span takes the
 //   address space of its thread before the span takes its own.
 //   The function takes no block of the allocator, and it waits for no other thread.  This is a rule
-//   of each take: a take never waits with no bound for a thread that gives memory back.
+//   of each take: a take never waits with no bound for a thread that gives memory back.  It has two
+//   exceptions, whose time only the CPU of that thread bounds.  Both concern the pages of the own heap of
+//   the take alone:
+//     - A take of a page that lies in a call of the purger (the wait of foundation/alloc/RunBox.h)
+//     - The first slow path of a thread that slept, while the purger walks one chunk of its heap (the
+//       visits of foundation/alloc/HeapState.h)
 //
 // Turn
 //   One thread at a time has the turn of the helper, and only that thread changes the start.  The type

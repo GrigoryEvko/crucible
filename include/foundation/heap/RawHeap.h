@@ -92,6 +92,14 @@ class RawHeapDoor final : ::foundation::NoObject<RawHeapDoor> {
         return heap.count_boxed_units_with_no_mark_();
     }
     [[nodiscard]] static bool has_open_box_(HeapState const& heap) noexcept { return heap.has_open_box_(); }
+
+    // Runs body while the gate of the heap is closed, as in the middle of a visit of the purger.
+    template <class Body>
+    static void with_closed_gate_(HeapState& heap, Body const& body) noexcept {
+        // The thread of the heap calls it or waits for it, so no barrier is necessary.
+        bool const has_run = heap.gate_.recall([]() noexcept {}, body);
+        CRUCIBLE_FATAL_INVARIANT(has_run);
+    }
     [[nodiscard]] static bool has_filled_box_(HeapState const& heap) noexcept { return heap.has_filled_box_(); }
     [[nodiscard]] static BoxMarks box_marks_of_(HeapState const& heap, AddressWord block,
                                                 SizeClass size_class) noexcept {
@@ -201,6 +209,17 @@ public:
                                Visit const& visit) noexcept {
         static_cast<void>(test);
         return ::foundation::linear::call_lent(visit, ::foundation::alloc::detail::RawHeapDoor::run_boxes_(heap));
+    }
+
+    // Runs body while the gate of the heap is closed, as in the middle of a visit of the purger (the visits of
+    // foundation/alloc/HeapState.h).  The purger flipped since the last slow path of the heap, because a slow
+    // path reads the gate only then.  body makes no slow path of the heap in this process.  Complexity: that
+    // of body.
+    template <class Body>
+    static void with_closed_gate(::foundation::effects::Test const& test, ::foundation::alloc::HeapState& heap,
+                                 Body const& body) noexcept {
+        static_cast<void>(test);
+        ::foundation::alloc::detail::RawHeapDoor::with_closed_gate_(heap, body);
     }
 
     // Takes the pages of the span out of the boxes of the heap, as a take of a block on them does.  The heap
