@@ -16,6 +16,7 @@
 #include <crucible/CKernel.h>
 #include <crucible/CommitMarkers.h>
 #include <crucible/HostPurgeTurn.h>
+#include <crucible/LogKeeper.h>
 #include <crucible/LogPlaces.h>
 #include <crucible/SchemaTable.h>
 #include <crucible/ValidatedOp.h>
@@ -117,7 +118,11 @@ struct GraphPublishTag {};
 //   - The publish stage parks on publish_park_ of BackgroundThread.  The build
 //     stage notifies the word after each push, after its close, and after it
 //     stored the floors of a work (crucible/CopiedFloors.h).  The post of an
-//     owner job notifies it after the post.
+//     owner job notifies it after the post.  While the build stage makes a large
+//     region, no message comes, and the parks end at the looks at the metadata
+//     log (crucible/LogKeeper.h).  The build stage notifies the word at the start
+//     of such a region too.  The drain stage notifies it when a producer needs
+//     segments of the log (BackgroundThread::log_tells_).
 //   - A stop wakes the drain stage (BackgroundThread::signal_stop), and the
 //     close of each stage wakes the stage after it.
 // A producer stage that finds its output channel full parks by StagePolicy
@@ -237,15 +242,13 @@ inline constexpr uint64_t kOpAgeLimitNanos = 1000000;
 
 // The ops for which a drain that takes ops parks.  When a record misses the park,
 // the ops up to the next record that ends it wait too.  This count of ops that all
-// hold the most tensors fills at most one segment of the metadata log.  That is
-// half of the smallest log, and it is less than the lead of the provisioner of the
-// log, so the log keeps room for the ops of a missed park.  A larger count saves
-// no wake at a pace of 2 microseconds an op or more, because the age limit ends the
-// wait first, and a fast program gets its regions later, because the stages start
-// later.
+// hold the most tensors fills at most half of the smallest metadata log, so the log
+// keeps room for the ops of a missed park.  Ops of a usual size fill less than one
+// segment of it.  A larger count saves no wake at a pace of 2 microseconds an op or
+// more, because the age limit ends the wait first, and a fast program gets its
+// regions later, because the stages start later.
 inline constexpr uint32_t kWaitOps = 512;
-static_assert(uint64_t{kWaitOps} * kMaxOpRecords <= MetaLog::SEGMENT_RECORDS
-                  && MetaLog::SEGMENT_RECORDS <= MetaLog::MIN_CAPACITY / 2,
+static_assert(uint64_t{kWaitOps} * kMaxOpRecords <= MetaLog::MIN_CAPACITY / 2,
               "the ops of one wait of the drain fill at most half of the smallest metadata log");
 
 // The ops of a pop that is not a small one, and the rest after a small one.  A drain with a CPU
@@ -257,6 +260,27 @@ static_assert(uint64_t{kWaitOps} * kMaxOpRecords <= MetaLog::SEGMENT_RECORDS
 // rest some microseconds late, and at 10 ns an op that time gives some thousand ops.
 inline constexpr size_t kFewOps = 64;
 inline constexpr ::fixy::Quantity<::fixy::unit::Nanosecond, uint64_t> kDrainRest{uint64_t{30000}};
+
+// The records and the ops of a region, added, for which the build stage tells the publish stage
+// that no message comes (has_large_build_ of BackgroundThread): half of the records that the
+// metadata log holds ready.  A build takes about 0.25 us for each record and for each op.  The
+// fastest programs of PyTorch give a record in about 150 ns.  So during a smaller build, a
+// program takes fewer records than the ready segments have, and the build costs no wake.
+inline constexpr uint64_t kLargeBuildSize = MetaLog::RECORD_READY / 2 * MetaLog::SEGMENT_RECORDS;
+
+// The records after which the drain stage asks if the metadata log wants pages (MetaLog::wants_pages)
+// and tells the publish stage then (log_tells_ of BackgroundThread): a quarter of the ready segments.
+inline constexpr uint64_t kToldRecords = MetaLog::RECORD_READY / 4 * MetaLog::SEGMENT_RECORDS;
+
+// The position in the metadata log of the last op of a batch that has records, or none.  The drain
+// stage follows the producer by it.  The count of the log itself stands on a line that the producer
+// writes at each op, so a read of it at each batch would take that line from the producer.
+// Complexity: O(k) for the k last ops with no record.
+[[nodiscard]] inline ::fixy::Option<MetaIndex> last_records_of(TraceRing::OpColumns const& ops) noexcept {
+    for (MetaIndex const& start : ops.view().column(::fixy::index<1>()).reverse())
+        if (start.is_valid()) return ::fixy::some(start);
+    return ::fixy::none;
+}
 
 // The wait of the drain stage after a pop.
 //   ops come    kWaitOps ops, or kOpAgeLimitNanos.  A slow program then pays one
@@ -304,9 +328,8 @@ private:
 
 // The time of one step of a packing on the publish stage.  Between two steps the
 // stage serves the jobs of the owner, so no job waits for the whole packing of a
-// large region.  The stage makes no page of the metadata log there: the pages of the
-// whole lead of the log take some tens of milliseconds, and the region would come
-// later by that time.
+// large region.  It also gives pages to at most one segment of the metadata log there, so
+// a program that records in the time of a packing finds ready segments.
 inline constexpr ::fixy::time::SpinBudget kPackingStep{1000000};
 
 // The region whose packing the publish stage has in hand, with the point and the
@@ -1045,12 +1068,15 @@ void BackgroundThread::release_meta_log(PublishStage const& stage, MetaIndex met
     meta_log_->with_end(stage, [meta_floor](MetaLog::Consumer& log) noexcept { MetaLog::release_to(log, meta_floor); });
 }
 
-void BackgroundThread::provision_meta_log(PublishStage const& stage) {
-    // The stop of a destroy waits for at most one part of a populate.  A stop
-    // leaves the rest to no one, because the log ends with the pipeline.
-    meta_log_->with_end(stage, [&stop = stop_requested](MetaLog::Consumer& log) noexcept {
-        while (!stop.peek() && MetaLog::provision_step(log)) {}
+detail::LogWork BackgroundThread::step_meta_log(PublishStage const& stage, detail::LogWork work,
+                                                ::fixy::ElementCount lead, ProvisionerLoad load) {
+    using detail::LogWork;
+    if (work == LogWork::none) return work;
+    bool const has_more = meta_log_->with_end(stage, [work, lead, load](MetaLog::Consumer& log) noexcept {
+        return work == LogWork::provision ? MetaLog::provision_step(log, lead, load) : MetaLog::give_back_step(log);
     });
+    // A step of a busy stage stops at a smaller count, so it does not tell that the fill has its end.
+    return has_more || load == ProvisionerLoad::busy ? work : LogWork::none;
 }
 
 void BackgroundThread::release_tails(PublishStage const& stage, TailRecord tail_floor) {
@@ -1314,6 +1340,11 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
     // no ask.  asks_taken is the count of the asks that the stage answered.
     bool is_idle = false;
     uint64_t asks_taken = 0;
+    // The quarter of the ready segments at which the stage last asked the log if it wants pages
+    // (log_tells_).
+    const MetaLogConsumerView log = owner.meta_log_->owner_view();
+    uint64_t asked_quarter = log->total_produced().raw() / detail::bg_pipeline::kToldRecords;
+    const bool has_own_core = owner.has_core_for_each_stage_.load_acquire();
     const detail::bg_pipeline::DrainWait wait{owner.drain_budget_.is_none()};
     // A cause that no record carries: a stop, or an ask that the stage did not
     // answer.
@@ -1379,12 +1410,32 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
 
         TraceRing::OpColumns ops = pop();
         if (ops.size() < BATCH_SIZE) asks_taken = asks_now;
+        bool const was_idle = is_idle;
         is_idle = ops.size() == 0 && !was_asked;
         bool const took_few = !is_idle && ops.size() < detail::bg_pipeline::kFewOps;
+
+        // A producer that took a quarter of the ready segments of the metadata log soon needs the
+        // next ones, so the publish stage gives them pages (log_tells_).  A log whose segments come
+        // back in time has enough of them, and then the stage tells nothing.  A publish stage that can
+        // share its CPU makes no page beside a large build, so it hears nothing up to the end of the
+        // build.  A log at rest has few ready segments, and its producer needs them at its first ops.
+        uint64_t const quarter = detail::bg_pipeline::last_records_of(ops).match(
+            [](MetaIndex start) noexcept { return start.raw() / detail::bg_pipeline::kToldRecords; },
+            [asked_quarter]() noexcept { return asked_quarter; });
+        bool const goes_on =
+            quarter != asked_quarter && log->wants_pages() && (has_own_core || !owner.has_large_build_.load_acquire());
+        bool const ends_rest = was_idle && !is_idle && log->ready_segments() < MetaLog::RECORD_READY / 2;
+        asked_quarter = quarter;
 
         // An ask gets a batch, also one with no op: the detect stage takes the
         // exit of a forward at the end of a batch.
         if (!is_idle) push(out, std::move(ops));
+
+        // The tell comes before the rest, so a producer whose batches are small tells too.
+        if (goes_on || ends_rest) {
+            static_cast<void>(owner.log_tells_.fetch_add_acq_rel(1));
+            owner.publish_park_.notify();
+        }
         if (can_rest && took_few && rest()) continue;
 
         // The spin of the budget, then the parks, until the ring holds the
@@ -1652,6 +1703,16 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
             return StageStep::Next;
         }
 
+        // A large region takes milliseconds, and no message leaves the stage up to its
+        // end.  The store comes before the notify, so the publish stage reads it in the
+        // check of its park.
+        const bool is_large =
+            hand.work->ops.record_span() + hand.work->ops.size() >= detail::bg_pipeline::kLargeBuildSize;
+        if (is_large) {
+            owner.has_large_build_.store_release(true);
+            owner.publish_park_.notify();
+        }
+
         // The columns and the tails of the ops, for which each chunk of the work ends.
         auto [gathered, gathered_work] = ::fixy::with_mut(std::move(hand.work), [alloc](BgBuildWork& cut) noexcept {
             return detail::bg_pipeline::GatheredHand{.columns = cut.ops.gather(alloc)};
@@ -1702,6 +1763,8 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
                         });
             });
 
+        if (is_large) owner.has_large_build_.store_release(false);
+
         // A built work counts in works_built, and a refused work counts in
         // the counter of its kind of refusal (works_refused).  A refused work
         // sends no region.  The floors of the next message release its records.
@@ -1740,9 +1803,20 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     BackgroundThread& owner = in.owner();
     const OwnerMailboxScope mailbox{owner, PublishStage{}};
     using detail::bg_pipeline::StageStep;
+    // A stage that can share its CPU takes the time of its pages from the stage beside it.  So it makes
+    // no page of the metadata log beside a large build and beside work of its own, and the program then
+    // makes the pages that it reaches.  The start of the pipeline fixes that.
+    const bool has_own_core = owner.has_core_for_each_stage_.load_acquire();
     detail::bg_pipeline::StageIdle idle{owner.can_stages_spin_.load_acquire(), detail::bg_pipeline::SPIN_BUDGET};
-    // The turns of the purge of the host (crucible/HostPurgeTurn.h).
+    // The turns of the purge of the host (crucible/HostPurgeTurn.h), and the
+    // decisions on the memory of the metadata log (crucible/LogKeeper.h).
     detail::HostPurgeTurn purge{ctx};
+    using detail::LogWork;
+    detail::LogKeeper keeper{};
+    // What the stage saw of the log at its last park, and the tells of the drain stage that a
+    // step of the provisioner follows (log_tells_).
+    detail::LogSight sight{};
+    uint64_t tells_seen = owner.log_tells_.load_acquire();
 
     // The packing in hand: one while the step of the loop is Pack, and else none.  The
     // markers that come in that time stand behind its region, so their ops wait for the
@@ -1816,7 +1890,6 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         // when the count reaches the target of the flushes (BackgroundThread::flush).
         // So a flush over many batches pays one wake.
         owner.notify_settled_flushes_(ctx);
-        owner.provision_meta_log(PublishStage{});
     };
 
     // Packs and publishes the parts of a build, or keeps them.
@@ -1869,9 +1942,10 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
             });
     };
 
-    const auto publish_message = [&owner, &idle, &dropped, &pack_parts, &publish_repeated,
+    const auto publish_message = [&owner, &idle, &keeper, &dropped, &pack_parts, &publish_repeated,
                                   &count_ops](::fixy::Box<BgGraphPublish> item) noexcept {
         idle.reset();
+        keeper.note_message();
 
         // The stage takes the message out of its Box, so it holds the message
         // alone.
@@ -1902,10 +1976,16 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     };
     const auto park = [](::fixy::concurrent::RingEmpty) noexcept { return StageStep::Park; };
     const auto end = [](::fixy::concurrent::StreamEnded) noexcept { return StageStep::End; };
-    // The first run of the provisioner makes the segments after the segment
-    // of the start of the metadata log resident here, off the thread that
-    // created the log (MetaLog::FIRST_SEGMENTS).
-    owner.provision_meta_log(PublishStage{});
+    // The work on the memory of the metadata log.  The first run comes at the start of the
+    // stage, and at the first start of the thread no record stands in the log.  A turn after an
+    // empty receive has no other work, so its step can fill the whole lead: the one of the last
+    // look in a large build, and else the one of the last tell.  The first time that no work is
+    // left is the end of the first fill (flush).
+    LogWork log_work = LogWork::provision;
+    ::fixy::ElementCount look_lead{0};
+    ::fixy::ElementCount told_lead{0};
+    bool is_outrun = false;
+    const MetaLogConsumerView log = owner.meta_log_->owner_view();
     // A receive in the check of a park can take an item or the end of the
     // channel, and a turn with a packing in hand can take a region or the end.
     // The stage keeps it here, and the next turn with no packing handles it first.
@@ -1913,29 +1993,51 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     detail::bg_pipeline::PublishHand<Received> hand{};
     // The check of a park, after the stage stores parked and runs the heavy
     // side of the fence (fixy/concurrent/ParkWord.h): an item or the end of
-    // the input, floors that it did not release to, or a posted owner job.  The
-    // build stage notifies the word after each push, after its close, and after
-    // it stored the floors of a work.  A post notifies it after the post.  So
+    // the input, floors that it did not release to, a posted owner job, or a tell
+    // of the drain stage or a large build that began after the sight that chose
+    // the time of the park.  The build stage notifies the word after each push,
+    // after its close, after it stored the floors of a work and at the start of a
+    // large build, the drain stage after each tell, and a post after the post.  So
     // the stage cannot park while a cause of work waits, and each
     // later cause wakes it.  The stage ends only at the end of its input, so
     // the check does not read the stop: a stop reaches this stage as the close
     // of the build stage.  The check gets the consumer end of the input and not
     // the input, which also names the owner, and the owner holds borrows
     // (ParkPart of fixy/concurrent/ParkWord.h).
-    auto const has_work = [&ctx, &stashed = hand.stashed, &floors = std::as_const(owner.copied_floors_),
-                           &released = std::as_const(released),
+    auto const has_work = [&ctx, has_own_core, &stashed = hand.stashed, &floors = std::as_const(owner.copied_floors_),
+                           &released = std::as_const(released), &sight = std::as_const(sight),
+                           &has_large_build = std::as_const(owner.has_large_build_),
+                           &tells_seen = std::as_const(tells_seen), &log_tells = std::as_const(owner.log_tells_),
                            &mailbox = std::as_const(owner.owner_mailbox_)](decltype(in.inner_)& consumer) noexcept {
         Received received = consumer.try_receive(ctx);
         const bool is_item_or_end = !received.template is<::fixy::concurrent::RingEmpty>();
         // The step Park comes only from an empty channel, after the turn that took the stash.
         if (is_item_or_end) stashed.fill(std::move(received));
         const bool has_floors = floors.records() != released.records || floors.tails() != released.tails;
-        return is_item_or_end || has_floors || has_owner_job_(PublishStage{}, mailbox);
+        const bool wants_pages = log_tells.load_acquire() != tells_seen
+                              || (has_own_core && !sight.has_large_build && has_large_build.load_acquire());
+        return is_item_or_end || has_floors || wants_pages || has_owner_job_(PublishStage{}, mailbox);
     };
     StageStep step = StageStep::Next;
     while (step != StageStep::End) {
         owner.serve_owner_mailbox_(PublishStage{});
         release_copied_records();
+        if (log_work != LogWork::none) {
+            const bool is_beside = owner.has_large_build_.load_acquire();
+            const bool makes_pages = has_own_core && !is_outrun;
+            if (step != StageStep::Park) {
+                if (makes_pages)
+                    log_work =
+                        owner.step_meta_log(PublishStage{}, log_work, ::fixy::ElementCount{0}, ProvisionerLoad::busy);
+            } else if (!is_beside) {
+                log_work = owner.step_meta_log(PublishStage{}, log_work, told_lead, ProvisionerLoad::idle);
+            } else {
+                log_work = makes_pages
+                             ? owner.step_meta_log(PublishStage{}, log_work, look_lead, ProvisionerLoad::beside_build)
+                             : LogWork::none;
+            }
+        }
+        if (log_work == LogWork::none) owner.end_first_fill_(ctx);
         if (step == StageStep::Pack) {
             // A region or the end of the input that comes now stays in the stash.
             const bool goes_on = detail::take_packing_turn(ctx, in, waiting, hand.stashed, pack_on, count_ops);
@@ -1950,7 +2052,31 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         detail::bg_pipeline::post_open_envelopes(ctx);
         // The purge takes its turn after a message, and not between two steps of a packing.
         if (step == StageStep::Next) static_cast<void>(purge.take(ctx));
-        if (step == StageStep::Park && !idle.spins(ctx)) {
+        // A message ends a rest of the log and the lead of a look.
+        if (step == StageStep::Next || step == StageStep::Pack) {
+            if (log_work == LogWork::give_back) log_work = LogWork::provision;
+            look_lead = ::fixy::ElementCount{0};
+        }
+        // The drain stage tells also while this stage has work, packs a region or spins, and the
+        // notify of such a tell finds no park.  So each turn of the loop reads the count, and a new
+        // tell is a step of the provisioner.  A tell after this read keeps the stage from its park
+        // (has_work).  A message alone is no step, because each step reads the head of the log, a
+        // line that the producer writes at each op.
+        if (const uint64_t tells = owner.log_tells_.load_acquire(); tells != tells_seen) {
+            tells_seen = tells;
+            log_work = LogWork::provision;
+            const MetaIndex head = log->total_produced();
+            const ::fixy::ElementCount held{head.raw() - log->total_released().raw()};
+            for (::foundation::os::Nanoseconds const now : purge.time_of_turn()) {
+                const ::fixy::ElementCount lead = keeper.note_tell(now, head, held);
+                // In a build, the log also holds records of the build after it, so the decisions of the
+                // last tell before it stay.
+                if (owner.has_large_build_.load_acquire()) continue;
+                is_outrun = detail::outruns_the_stages(held, lead);
+                told_lead = is_outrun ? ::fixy::ElementCount{0} : lead;
+            }
+        }
+        if (step == StageStep::Park && log_work == LogWork::none && !idle.spins(ctx)) {
             // A carried generation takes its next step at once, after one more
             // look at the input.  A park whose deadline passed already would
             // make a call of the kernel and wait for nothing.
@@ -1966,7 +2092,29 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
             // deadline, and the next message wakes the stage.  The stage parks
             // with the end of its input in hand, so the park stays outside an
             // arm, which holds no linear value.
-            ::fixy::Option<::fixy::futex::Deadline> deadline = purge.deadline_after(ctx, wait);
+            //
+            // Each park is also a turn of the metadata log.  An idle stage takes one
+            // at least one time in each decay time.  Only a look of a large build reads the
+            // head of the log, whose line the producer writes at each op.
+            sight = {.has_large_build = has_own_core && owner.has_large_build_.load_acquire()};
+            if (sight.has_large_build) {
+                sight.head = log->total_produced();
+                sight.ready = ::fixy::ElementCount{::fixy::strict_mul(log->ready_segments(), MetaLog::SEGMENT_RECORDS)};
+                (void)owner.log_looks_.bump();
+            }
+            detail::LogTurn turn{};
+            for (::foundation::os::Nanoseconds const now : purge.time_of_turn())
+                turn = keeper.take(now, sight);
+            log_work = turn.work;
+            look_lead = turn.lead;
+            // The first tell after a rest finds a low pace, so the lead of the time before ends here.
+            if (log_work == LogWork::give_back) {
+                told_lead = ::fixy::ElementCount{0};
+                is_outrun = false;
+            }
+            if (turn.wait.raw() == 0) continue;
+            ::fixy::Option<::fixy::futex::Deadline> deadline =
+                purge.deadline_after(ctx, ::foundation::os::Nanoseconds{::fixy::min(wait.raw(), turn.wait.raw())});
             if (deadline.is_some()) {
                 static_cast<void>(owner.publish_park_.park_unless_until(
                     ctx, std::move(deadline).expect("the test above found a deadline"), has_work, in.inner_));
@@ -2189,6 +2337,7 @@ void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
         // answer of the spin goes out before the stage threads start, so each
         // stage reads it.
         can_stages_spin_.store_release(decltype(pipeline)::has_reserved_core_for_each_stage(ctx, producer_cpus_));
+        has_core_for_each_stage_.store_release(decltype(pipeline)::has_core_for_each_stage(ctx, producer_cpus_));
 
         // The run tells the start when each stage thread runs, or the error
         // number of the first one that did not start (start_report_).  Each

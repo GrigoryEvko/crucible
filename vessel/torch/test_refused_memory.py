@@ -2,18 +2,16 @@
 """A host that refuses memory gives a Python error at the open of a session, and the program goes on.
 
 The open of a session asks the host for address space in this order: 5 MiB of pages for the ring of its Vigil, some GiB
-for the window of the allocator of the base at its first block, 176 MiB and the tails for the metadata log, and about
-1 GiB for the scratch of the build stage.  Each child of the test loads the libraries first.  Then it lowers its limit
-of the address space (RLIMIT_AS), as a batch system does, to a room above the bytes that it maps.  The test makes sure
-of these facts:
+for the window of the allocator of the base at its first block, 374 MiB for the records and the tails of the metadata
+log, and about 1 GiB for the scratch of the build stage.  Each child of the test loads the libraries first.  Then it
+lowers its limit of the address space (RLIMIT_AS), as a batch system does, to a room above the bytes that it maps.  The
+test makes sure of these facts:
 
-    refused     a room with no place for the ring, for the window or for the scratch: each open raises
+    refused     a room with no place for the ring, for the window, for the log or for the scratch: each open raises
                 CrucibleNoMemoryError, which is a MemoryError
     goes on     the ops of the program run with no session, and they give their values
     later       with the limit of before, a later session opens, and its pipeline processes the ops
     enough      a room with a place for each of them opens a session
-    log         a room with no place for the metadata log ends the process with the text of the log.  The log gives no
-                refusal, so this fact changes with the change that gives it one
 
 The test test_vigil_refused_memory of the C++ tests refuses each part of a Vigil in turn.
 
@@ -25,24 +23,20 @@ Exit 0 when each check passes, 1 otherwise.
 
 from __future__ import annotations
 
-import signal
-import subprocess
 import sys
 
 from child_runner import run_children, problems_of_child, words_of_code
 
 # The rooms of the address space in MiB.  The first one is less than the pages of the slots of one ring.  The second one
-# holds the ring and no window.  The third one holds the window and the log, and no scratch.
-REFUSED_ROOMS = (4, 256, 4000)
-ENOUGH_ROOM = 4600
-ROOM_WITH_NO_LOG = 3500
+# holds the ring and no window.  The third one holds the window and no log.  The process keeps the window after that
+# open, so the fourth room counts above it, and it holds the log and no scratch.
+REFUSED_ROOMS = (4, 256, 3500, 800)
+ENOUGH_ROOM = 5000
 
 # The lines of the children, in the order of the facts.
 REFUSED_MARKERS = ("each open raised CrucibleNoMemoryError", "the ops give their values with no session",
                    "a later session processed its ops")
 ENOUGH_MARKERS = ("the open gave a session",)
-LOG_MARKER = "the limit stands"
-LOG_TEXT = "the host reserves the address space of the records of the metadata log"
 
 PRELUDE = """
 import pathlib
@@ -94,31 +88,12 @@ with CrucibleNative():
     print({ENOUGH_MARKERS[0]!r}, flush=True)
 """
 
-NO_LOG = PRELUDE + f"""
-leave_room({ROOM_WITH_NO_LOG})
-print({LOG_MARKER!r}, flush=True)
-with CrucibleNative():
-    pass
-"""
-
-
-def problems_of_the_log(child: subprocess.CompletedProcess[str] | None) -> list[str]:
-    """Give the problems of the child whose metadata log the host refuses: an end with no abort, or with another text."""
-    if child is None:
-        return ["log: the child did not end in time"]
-    if LOG_MARKER not in child.stdout:
-        return [f"log: the child does not reach its open: {child.stderr[-2000:]!r}"]
-    if child.returncode != -signal.SIGABRT or LOG_TEXT not in child.stderr:
-        return [f"log: the child ends with {child.returncode}, and the test expects the abort of the metadata log: "
-                f"{child.stderr[-2000:]!r}"]
-    return []
-
 
 def main() -> int:
     """Run each child, print each problem, and give the exit code of the test."""
-    refused, enough, no_log = run_children(words_of_code(code) for code in (REFUSED, ENOUGH, NO_LOG))
+    refused, enough = run_children(words_of_code(code) for code in (REFUSED, ENOUGH))
     problems = (problems_of_child("refused", refused, REFUSED_MARKERS)
-                + problems_of_child("enough", enough, ENOUGH_MARKERS) + problems_of_the_log(no_log))
+                + problems_of_child("enough", enough, ENOUGH_MARKERS))
     for line in problems:
         print(f"  FAIL: {line}")
     if problems:

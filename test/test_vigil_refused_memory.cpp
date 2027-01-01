@@ -6,8 +6,7 @@
 //
 //   - A table names each request of a create in its order, with the outcome of its refusal.  A create with one request
 //     more or less than the table fails the test, so a new take gets a row here.
-//   - The refused address space of the metadata log ends the process.  Each other refusal gives an error, and the next create
-//     works.
+//   - Each refusal gives an error, and the next create works.
 //   - The first create of a process loads the host facts, which takes more than one request for each CPU.  Requests across
 //     that load get a refusal, and each one gives an error.
 //   - A create that opens a store gives an error for each refused request of the open, and never a Vigil with no store.
@@ -47,16 +46,12 @@ enum class Created : std::uint8_t {
     a_vigil,
     no_thread,
     no_memory,
-    // The process ended.
-    nothing,
 };
 
 // One request of a create, and what the create gives when the host refuses it.
 struct Request {
     ::fixy::TextView part;
-    Created outcome = Created::nothing;
-    // The text of the end of the process, for the outcome nothing.
-    ::fixy::TextView text{};
+    Created outcome = Created::no_memory;
 };
 
 // The requests of a create in their order, after the pages of the ring.  The cache of released spans gives those pages to
@@ -64,13 +59,9 @@ struct Request {
 // and no other case counts them.
 constexpr ::fixy::FixedArray<Request, 11> kRequests{
     Request{.part = "the box of the ring", .outcome = Created::no_memory},
+    Request{.part = "the records of the metadata log", .outcome = Created::no_memory},
+    Request{.part = "the tails of the metadata log", .outcome = Created::no_memory},
     Request{.part = "the box of the metadata log", .outcome = Created::no_memory},
-    Request{.part = "the records of the metadata log",
-            .outcome = Created::nothing,
-            .text = "the host reserves the address space of the records of the metadata log"},
-    Request{.part = "the tails of the metadata log",
-            .outcome = Created::nothing,
-            .text = "the host reserves the address space of the tail ring of the metadata log"},
     Request{.part = "the scratch of the build stage", .outcome = Created::no_memory},
     Request{.part = "the box of the Vigil", .outcome = Created::no_memory},
     Request{.part = "the table of the held regions", .outcome = Created::no_memory},
@@ -276,11 +267,10 @@ void refused_host_facts_give_no_memory() {
     return ::fixy::narrow<std::uint32_t>(position.raw()).expect("the table has few requests") + 1U;
 }
 
-// Refuses each request of the table in turn that gives an error, with a good create after each one.
+// Refuses each request of the table in turn, with a good create after each one.
 void refuse_each_request() {
     for (::fixy::Index<kRequests.size()> const position : kRequests.indices()) {
         Request const& request = kRequests.at(position);
-        if (request.outcome == Created::nothing) continue;
         Created const created = create_one(number_of(position));
         if (created != request.outcome) {
             ::foundation::core::fatal("the refusal of {} gives {}, and the table says {}", request.part,
@@ -299,12 +289,6 @@ void each_refused_request_has_its_outcome() {
                                   requests_of_the_create, kRequests.size());
     }
     refuse_each_request();
-    for (::fixy::Index<kRequests.size()> const position : kRequests.indices()) {
-        Request const& request = kRequests.at(position);
-        if (request.outcome != Created::nothing) continue;
-        ::fixy::check::expect_dies(
-            kTest, [refused = number_of(position)] noexcept { static_cast<void>(create_one(refused)); }, request.text);
-    }
     ::fixy::check::pass(kTest, "  each_refused_request_has_its_outcome: PASSED for {} requests\n", kRequests.size());
 }
 

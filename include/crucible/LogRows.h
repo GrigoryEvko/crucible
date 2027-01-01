@@ -1,0 +1,427 @@
+#pragma once
+
+// The rows of one buffer of the metadata log (crucible/MetaLog.h): a ring of positions whose
+// memory follows its use.
+//
+// The positions of the rows count up and never wrap.  A run of SegmentRows positions is a
+// turn, and each live turn stands in a segment of the memory (SegmentTurns of
+// foundation/alloc/SegmentTurns.h).  The writer takes the lowest free segment with pages, so
+// a log whose reader keeps up uses the same few segments again and again.  A segment that no
+// turn needs gives its pages back.
+//
+// The memory is one reservation of address space (ReservedRing of
+// foundation/alloc/ReservedRing.h) of two times the capacity.  The live turns take at most the
+// segments of the capacity, and kSpareSegments more can have pages for the next ones.  In a
+// buffer with a provisioner, the segments past these are the late ones, which a writer takes when
+// no other segment is ready.  In each other buffer they have no page.
+//
+// Threads
+//   The writer calls try_put and prefetch, and holds the Cursor.  The releaser calls
+//   leave_turns, provide_step and give_back_step, and it is one thread.  A reader reads the
+//   rows that the writer published and the releaser did not release.  The owner of the buffer
+//   publishes the two counters, so it holds the order of the threads:
+//     - It publishes the head after try_put.
+//     - It calls leave_turns before it publishes the release.
+//
+// Residency and the hot path
+//   A row is written with no call of the kernel.  When no free segment has pages, the writer
+//   takes one without, and each first write of a page there takes a fault: a stay in the
+//   kernel of about 3 microseconds.  A call for many pages at one time would cost less in all,
+//   but it would stop the writer for some hundred microseconds.  The rule of the hot path
+//   forbids a wait that can block.  The buffer takes this exception for determinism.  A buffer
+//   that refuses a row when its pages are late would make two runs of one program record and
+//   compile different iterations.  This one refuses a row only at its capacity, which follows
+//   from the budget alone.  cold_takes() counts such segments, so a report shows the cost.
+
+#include <fixy/Core.h>
+#include <fixy/os/ThpMode.h>
+#include <foundation/Linear.h>
+#include <foundation/Platform.h>
+#include <foundation/alloc/ReservedRing.h>
+#include <foundation/alloc/SegmentTurns.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/Errno.h>
+#include <foundation/os/PageSource.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace crucible {
+
+// The pages that a log asks for.
+//   small   pages of the size of the host, with no advice for huge ones
+//   huge    the advice for huge pages on the segments that only the provisioner fills
+enum class LogPages : uint8_t {
+    small,
+    huge,
+};
+
+// The pages of a log for the setting of the host, or for a host that gives none.  The thread of
+// the provisioner also gives the records back to the producer.  A fault that waits some hundred
+// milliseconds for a compaction would stop both, the log would fill up, and it would refuse
+// records.  So a log takes huge pages only where no fault with the advice waits.
+[[nodiscard]] constexpr LogPages
+log_pages_of(::fixy::Result<::fixy::pages::ThpDefrag, ::foundation::os::Errno> const& defrag) noexcept {
+    return defrag.match(
+        [](::fixy::pages::ThpDefrag setting) noexcept {
+            return ::fixy::pages::waits_for_compaction_with_advice(setting) ? LogPages::small : LogPages::huge;
+        },
+        [](::foundation::os::Errno) noexcept { return LogPages::small; });
+}
+
+}  // namespace crucible
+
+namespace crucible::detail {
+
+// MostRun is the largest run of one write, and MostRows the largest capacity of the type.
+template <class T, uint64_t SegmentRows, uint64_t MostRun, uint64_t MostRows>
+class LogRows final {
+    static_assert(MostRows % SegmentRows == 0 && MostRun <= MostRows);
+
+public:
+    // The parts of one step of the provisioner, each with a call of the kernel of its own.  The
+    // build stage faults in the memory of its first region at the same time, and the two threads
+    // slow each other while the kernel gives small pages.  With parts, the first region builds in
+    // less time than with one call for a whole segment.  Each call costs also for pages that stand,
+    // so the parts are few.
+    static constexpr uint64_t kPartsOfStep = 4;
+
+    // The last rows of a turn in which the writer prepares its step into the next one, and the slots
+    // there that it asks for: the rows of one usual op (stop_in_turn_).
+    static constexpr uint64_t kApproachRows = ::fixy::min(uint64_t{64}, SegmentRows / 4);
+    static constexpr uint64_t kApproachSlots = 4;
+
+    using Run = ::foundation::alloc::RingRun<T, MostRun>;
+    // The ring has room for two times the live turns, so as many segments are the most.
+    using Turns = ::foundation::alloc::SegmentTurns<2 * (MostRows / SegmentRows)>;
+    using Segment = typename Turns::Segment;
+
+    // The place of the writer: the position past the last turn that it entered, and the
+    // distance from a position of that turn to its slot in the ring, modulo 2^64.  A run that
+    // ends at stop or before it lies in that turn, and the buffer has room for it.  So the
+    // usual write tests one position for the two facts.
+    struct Cursor {
+        uint64_t entered_end = 0;
+        uint64_t to_slot = 0;
+        uint64_t stop = 0;
+    };
+
+    using Ring = ::foundation::alloc::ReservedRing<T, LogRows, MostRun>;
+
+    // The address space of one buffer, which no buffer holds yet.
+    class MappedRows final {
+    private:
+        friend class LogRows;
+
+        MappedRows(uint64_t capacity, ::fixy::Option<::foundation::alloc::RingSegments> small, Ring ring) noexcept
+            : capacity_{capacity}, small_{small}, ring_{std::move(ring)} {}
+
+        uint64_t capacity_;
+        ::fixy::Option<::foundation::alloc::RingSegments> small_;
+        Ring ring_;
+    };
+
+    // Reserves the address space of a buffer of capacity rows, a power of two from MostRun up to
+    // MostRows, with two turns or more.  No page has a frame.  It gives the error number of a host that
+    // refuses.
+    //
+    // With a count of small segments, the buffer has a provisioner:
+    //   - With LogPages::huge, the segments past the small ones that the provisioner fills can take
+    //     huge pages (ReservedRing).  The small ones hold the rows of a program at rest, so its huge
+    //     pages go back.
+    //   - The other half of the address space holds the late segments, which take small pages.  A
+    //     writer that finds no ready segment writes there (SegmentTurns), so its faults are short.
+    [[nodiscard]] static ::fixy::Result<MappedRows, ::foundation::os::Errno>
+    try_map(::foundation::effects::Alloc allocation, uint64_t capacity,
+            ::fixy::Option<::foundation::alloc::RingSegments> small = ::fixy::none,
+            LogPages pages = LogPages::small) noexcept {
+        return ::foundation::alloc::mint_reserved_ring<T, LogRows, MostRun>(
+                   allocation, records_of_(2 * capacity), records_of_(SegmentRows),
+                   pages == LogPages::huge ? huge_segments_(capacity, small) : ::fixy::none)
+            .map([capacity, small](Ring ring) noexcept { return MappedRows{capacity, small, std::move(ring)}; });
+    }
+
+    LogRows(::foundation::effects::Alloc allocation, MappedRows mapped) noexcept
+        : capacity_{mapped.capacity_},
+          ring_{std::move(mapped.ring_)},
+          turns_{allocation,
+                 ::foundation::core::mint_power_of_two<::foundation::alloc::LiveTurnsTag>(capacity_ / SegmentRows)
+                     .expect("the count of the live turns is a power of two"),
+                 mapped.small_.is_some() ? late_segments_(capacity_) : 0} {}
+
+    [[nodiscard]] uint64_t capacity() const noexcept { return capacity_; }
+    [[nodiscard]] uint64_t cold_takes() const noexcept { return cold_takes_.load_acquire(); }
+    [[nodiscard]] std::size_t ready_segments() const noexcept { return turns_.ready_count(); }
+
+    // The cursor of a writer that starts at the position start.
+    [[nodiscard]] static Cursor cursor_at(uint64_t start) noexcept {
+        return Cursor{.entered_end = start / SegmentRows * SegmentRows, .to_slot = 0};
+    }
+
+    // Writes the run at the position head, or gives false when the buffer has no room for it.
+    // read_oldest gives the position of the oldest row that the buffer must keep.  An older
+    // value only refuses more.  A run up to the stop of the cursor takes one compare and the
+    // copy, and it reads no counter of the releaser.
+    template <uint64_t Most, class ReadOldest>
+        requires(Most <= MostRun) && ::foundation::linear::LentNothrowCallTo<uint64_t, ReadOldest const&>
+    [[nodiscard]] CRUCIBLE_INLINE bool try_put(Cursor& cursor, uint64_t head,
+                                               ::foundation::alloc::RingRun<T, Most> const& run,
+                                               ReadOldest const& read_oldest) noexcept {
+        uint64_t const end = head + run.view().size();
+        if (end > cursor.stop) [[unlikely]] {
+            uint64_t const oldest = ::foundation::linear::call_lent(read_oldest);
+            if (end - oldest > capacity_) return false;
+            bool const is_across = end > cursor.entered_end;
+            if (is_across) {
+                // A run of one row does not cross a border: it starts at one.
+                if constexpr (MostRun == 1) {
+                    enter_next_turn(*this, cursor);
+                } else {
+                    put_across_(cursor, head, run.view());
+                }
+            }
+            cursor.stop = ::fixy::min(stop_in_turn_(cursor, end), oldest + capacity_);
+            if (is_across && MostRun != 1) return true;
+        }
+        // The run lies in the turn of the cursor, so its slots lie in one segment of the ring.
+        ring_.put_run_inside(head + cursor.to_slot, run);
+        return true;
+    }
+
+    // The step of the writer into the next turn.  A segment without pages counts as a cold
+    // take.  It runs one time for each turn, so the owner of the buffer gives a function
+    // enter_next_turn with this call as its body, in a source file.
+    void enter(Cursor& cursor) noexcept {
+        typename Turns::Entered const entered = turns_.enter(cursor.entered_end / SegmentRows);
+        if (!entered.has_pages) static_cast<void>(cold_takes_.fetch_add_acq_rel(1));
+        cursor.to_slot = uint64_t{entered.segment.raw()} * SegmentRows - cursor.entered_end;
+        cursor.entered_end += SegmentRows;
+    }
+
+    // Asks the cache for the slot of the next write.  For the position past the turn of the
+    // cursor it asks for a slot of the next segment in the memory, which can be another one than
+    // the next turn takes.  That costs one hint for nothing in each turn, and a test here would
+    // cost each write more.
+    CRUCIBLE_INLINE void prefetch(Cursor const& cursor, uint64_t position) const noexcept {
+        ring_.template prefetch_slot<::fixy::PrefetchAccess::read>(position + cursor.to_slot);
+    }
+
+    // The row at a live position.
+    [[nodiscard]] T const& at(uint64_t position) const noexcept { return ring_.at(slot_of_(position)); }
+
+    // Calls visit with each part of the count live rows from start on, in order.  A part goes on
+    // while the next turn stands in the next segment of the memory.  A writer takes the lowest
+    // free segment, so a long run is often one part.  A copy of one long part can store past the
+    // caches, and a copy of a segment does not.
+    template <class Visit>
+        requires ::foundation::linear::LentNothrowCallTo<void, Visit&, ::fixy::View<T const>>
+    void visit_parts(uint64_t start, uint64_t count, Visit&& visit) const noexcept {
+        static_cast<void>(walk_parts(start, count, [&visit](::fixy::View<T const> part) noexcept {
+            ::foundation::linear::call_lent(visit, part);
+            return true;
+        }));
+    }
+
+    // The same walk, which ends at the first part for which visit gives false.  True when visit gave
+    // true for each part.
+    template <class Visit>
+        requires ::foundation::linear::LentNothrowCallTo<bool, Visit&, ::fixy::View<T const>>
+    [[nodiscard]] bool walk_parts(uint64_t start, uint64_t count, Visit&& visit) const noexcept {
+        uint64_t const end = start + count;
+        while (start < end) {
+            uint64_t const slot = slot_of_(start);
+            uint64_t next = ::fixy::min(end, (start / SegmentRows + 1) * SegmentRows);
+            while (next < end && slot_of_(next) == slot + (next - start))
+                next = ::fixy::min(end, next + SegmentRows);
+            // Each slot of the part is a slot of a segment, so the part does not pass the end of the ring.
+            auto const window = ring_.window_parts(slot, next - start);
+            if (!::foundation::linear::call_lent(visit, window.at(::fixy::index<0>()))) return false;
+            start = next;
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool holds(T const& row) const noexcept { return ring_.holds(row); }
+
+    // The end of each turn whose last row lies before released, from the release tail on.  The
+    // releaser publishes released only after the call.
+    void leave_turns(uint64_t tail, uint64_t released) noexcept {
+        for (uint64_t turn = tail / SegmentRows; (turn + 1) * SegmentRows <= released; ++turn)
+            turns_.leave(turn);
+    }
+
+    // The end of each turn from the one of tail up to the one of the cursor, for a buffer whose
+    // writer and releaser are one thread.  The writer wrote each row before head, so the turn of
+    // head can lack pages.  The next write enters a turn again.
+    void leave_each_turn(Cursor& cursor, uint64_t tail, uint64_t head) noexcept {
+        leave_turns(tail, head);
+        if (cursor.entered_end > head) turns_.leave_unfilled(head / SegmentRows);
+        cursor = Cursor{};
+    }
+
+    // One step toward lead free segments with pages: makes the pages of one segment resident.
+    // False when no work is left, or when the kernel made no page.  A refusal with an Errno adds
+    // one to refusals.  A kernel below 5.14 has no such call and adds nothing.
+    // The step takes the pages in parts (kPartsOfStep).  The segments from the position first on
+    // come before the lower ones.
+    template <class Count>
+    [[nodiscard]] bool provide_step(std::size_t lead, Count& refusals,
+                                    ::foundation::alloc::RingSegments first) noexcept {
+        auto const fill = [this, &refusals](Segment segment) noexcept {
+            if (!make_pages_(segment, refusals)) return false;
+            note_pages_(segment);
+            return true;
+        };
+        return turns_.provide_one(lead, fill, first.raw());
+    }
+
+    // True when the kernel gave small pages to the last segment that could take a huge one, or when
+    // no segment can.  A step then takes about 0.4 ms for a segment, and a writer with no pause
+    // fills a segment in about 0.1 ms.  Only the thread of the steps calls it.
+    [[nodiscard]] bool has_small_pages() const noexcept {
+        return keeper_.got == GotPages::small || !ring_.takes_huge_pages();
+    }
+
+    // One step toward keep free segments with pages: gives the pages of the highest ready segment
+    // back, or of each segment of its unit of 2 MiB.  False when no work is left, or when the kernel
+    // refused.
+    //
+    // The unit of a huge page goes back in one call with each segment in it, and it can take a huge
+    // page again.  The first and the last of these segments can also have pages in the unit beside
+    // it.  They are cold after the call, so no later step names them, and their other pages go back in
+    // the same step.  When a segment of the unit holds live rows, only the highest ready one goes back,
+    // and each cold one, which can hold a part of the huge page.
+    [[nodiscard]] bool give_back_step(std::size_t keep) noexcept {
+        if (turns_.ready_count() <= keep) return false;
+        for (Segment const highest : turns_.highest_ready()) {
+            auto const give = [this](Segment segment) noexcept {
+                return ring_.decommit_segment(segment.raw()).is_ok();
+            };
+            for (::foundation::alloc::HugeUnit const unit : ring_.unit_of(highest.raw())) {
+                bool const leaves_enough = turns_.ready_count() >= keep + (unit.end - unit.first);
+                auto const give_unit = [this, &unit, &give]() noexcept {
+                    if (ring_.decommit_unit(unit).is_err()) return false;
+                    for (uint64_t const outer : ::fixy::FixedArray<uint64_t, 2>{unit.first, unit.end - 1})
+                        static_cast<void>(give(Segment::check(outer).expect("a segment of the unit")));
+                    return true;
+                };
+                if (leaves_enough && turns_.give_back_range(unit.first, unit.end, give_unit)) return true;
+                turns_.give_back_cold(unit.first, unit.end, give);
+            }
+            return turns_.give_back(highest, give);
+        }
+        return false;
+    }
+
+private:
+    [[nodiscard]] static constexpr uint64_t provided_segments_(uint64_t capacity) noexcept {
+        return Turns::provided_for(capacity / SegmentRows);
+    }
+    [[nodiscard]] static constexpr uint64_t late_segments_(uint64_t capacity) noexcept {
+        return 2 * (capacity / SegmentRows) - provided_segments_(capacity);
+    }
+    [[nodiscard]] static ::fixy::Option<::foundation::alloc::HugeSegments>
+    huge_segments_(uint64_t capacity, ::fixy::Option<::foundation::alloc::RingSegments> small) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(capacity >= 2 * SegmentRows);
+        for (::foundation::alloc::RingSegments const first : small)
+            return ::fixy::some(::foundation::alloc::HugeSegments{
+                .first = first, .end = ::foundation::alloc::RingSegments{provided_segments_(capacity)}});
+        return ::fixy::none;
+    }
+
+    // The next stop of a writer with a run that ends at end, for a buffer with room.  The first stop
+    // of a turn comes before its last kApproachRows rows.  There the writer does the part of its next
+    // step that needs no free segment: it asks the cache for the lines of the step and for the first
+    // slots of the next segment.  Other threads wrote these lines last, so one op with the whole step
+    // would wait for each of them.  The hint changes no row and no segment.  Complexity: O(1), two
+    // times in each turn.
+    [[nodiscard]] CRUCIBLE_NOINLINE uint64_t stop_in_turn_(Cursor const& cursor, uint64_t end) noexcept {
+        uint64_t const approach = cursor.entered_end - kApproachRows;
+        if (end <= approach) return approach;
+        // A full buffer makes each run stop here, and one approach in a turn is enough.
+        if (approached_end_ != cursor.entered_end) {
+            approached_end_ = cursor.entered_end;
+            for (Segment const next : turns_.prepare_enter(cursor.entered_end / SegmentRows))
+                for (uint64_t row = 0; row < ::fixy::min(kApproachSlots, SegmentRows); ++row)
+                    ring_.template prefetch_slot<::fixy::PrefetchAccess::write>(uint64_t{next.raw()} * SegmentRows
+                                                                                + row);
+        }
+        return cursor.entered_end;
+    }
+
+    // Makes the pages of a segment that the calling thread took, in parts.  True when each page
+    // stands.  A refusal with an Errno adds one to refusals.
+    template <class Count>
+    [[nodiscard]] bool make_pages_(Segment segment, Count& refusals) noexcept {
+        for (uint64_t part = 0; part < kPartsOfStep; ++part) {
+            bool const has_pages = ring_.populate_segment_part(segment.raw(), part, kPartsOfStep)
+                                       .match(
+                                           [](::foundation::os::PopulateKind kind) noexcept {
+                                               return kind != ::foundation::os::PopulateKind::deferred;
+                                           },
+                                           [&refusals](::foundation::os::Errno /*refusal*/) noexcept {
+                                               static_cast<void>(refusals.bump());
+                                               return false;
+                                           });
+            if (!has_pages) return false;
+        }
+        return true;
+    }
+
+    // Keeps the answer of the kernel about the pages of a segment that got its first ones.  A segment
+    // that had pages before tells nothing: the kernel can keep the table of small pages of its unit.
+    void note_pages_(Segment segment) noexcept {
+        if (segment.raw() < keeper_.fresh) return;
+        keeper_.fresh = segment.raw() + 1;
+        for (bool const is_huge : ring_.has_huge_page(segment.raw()))
+            keeper_.got = is_huge ? GotPages::huge : GotPages::small;
+    }
+
+    [[nodiscard]] static ::foundation::alloc::RingRecords records_of_(uint64_t count) noexcept {
+        return ::foundation::core::mint_power_of_two<::foundation::alloc::RingRecordsTag>(count).expect(
+            "a count of rows of the metadata log is a power of two");
+    }
+
+    [[nodiscard]] uint64_t slot_of_(uint64_t position) const noexcept {
+        return uint64_t{turns_.segment_of(position / SegmentRows).raw()} * SegmentRows + position % SegmentRows;
+    }
+
+    // Writes a run that passes the end of the turn of the cursor, after the test of the room.
+    // Out of line, because it runs one time for each turn.
+    CRUCIBLE_NOINLINE void put_across_(Cursor& cursor, uint64_t head, ::fixy::View<T const> rows) noexcept {
+        uint64_t written = 0;
+        while (written < rows.size()) {
+            uint64_t const position = head + written;
+            if (position >= cursor.entered_end) enter_next_turn(*this, cursor);
+            uint64_t const part = ::fixy::min(rows.size() - written, cursor.entered_end - position);
+            ring_.put_run_inside(position + cursor.to_slot,
+                                 Run::check(rows.window(written, part).expect("a part lies in its run"))
+                                     .expect("a part of a run is no longer than the run"));
+            written += part;
+        }
+    }
+
+    uint64_t const capacity_;
+    Ring ring_;
+    Turns turns_;
+    ::fixy::Atomic<uint64_t> cold_takes_{0};
+    // The end of the last turn whose approach the writer made (stop_in_turn_).  Only the writer uses
+    // it.
+    uint64_t approached_end_ = 0;
+
+    // The state of the thread that runs the steps toward pages and back: whether the kernel gave
+    // small pages, and the first segment that had no pages yet, with each one after it.  It stands
+    // on a line of its own, because the writer reads the other fields.
+    enum class GotPages : uint64_t {
+        huge,
+        small,
+    };
+    struct Keeper {
+        GotPages got = GotPages::huge;
+        uint64_t fresh = 0;
+    };
+    alignas(64) Keeper keeper_{};
+};
+
+}  // namespace crucible::detail

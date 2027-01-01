@@ -5,6 +5,7 @@
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/ParallelismRule.h>
+#include <fixy/os/Pages.h>
 
 #include <utility>
 
@@ -28,7 +29,11 @@ constexpr auto refuse_pages = [](::foundation::os::Errno /*refused*/) noexcept {
         return TraceRing{std::move(mapped), TraceRing::make_park_seed(startup)};
     };
     CRUCIBLE_TRY(ring, ::fixy::try_mint_box_built<TraceRing>(alloc, std::move(build_ring)).map_err(refuse_memory));
-    auto build_log = [alloc, log_budget]() noexcept { return MetaLog{alloc, ::fixy::WideStart::zero(), log_budget}; };
+    LogPages const pages = log_pages_of(::fixy::pages::read_thp_defrag(startup));
+    CRUCIBLE_TRY(rows, MetaLog::try_map(alloc, log_budget, pages).map_err(refuse_pages));
+    auto build_log = [alloc, mapped = std::move(rows)]() mutable noexcept {
+        return MetaLog{alloc, std::move(mapped), ::fixy::WideStart::zero()};
+    };
     CRUCIBLE_TRY(log, ::fixy::try_mint_box_built<MetaLog>(alloc, std::move(build_log)).map_err(refuse_memory));
     CRUCIBLE_TRY(scratch, BackgroundThread::try_back_scratch().map_err(refuse_pages));
     return Parts{.ring = std::move(ring), .log = std::move(log), .scratch = std::move(scratch)};

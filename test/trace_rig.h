@@ -33,6 +33,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/ParkWord.h>
 #include <fixy/concurrent/SpscEnds.h>
+#include <fixy/os/Pages.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstdint>
@@ -50,6 +51,11 @@ namespace crucible::test {
     meta.device_type = DeviceType::CUDA;
     meta.device_idx = 0;
     return meta;
+}
+
+// The pages that a Vigil gives its log on this host (log_pages_of).
+[[nodiscard]] inline LogPages log_pages_of_host() noexcept {
+    return log_pages_of(::fixy::pages::read_thp_defrag(::fixy::TestRunnerCtx{::foundation::effects::testing::test()}));
 }
 
 class TraceRig;
@@ -159,11 +165,13 @@ class RigLog final {
 public:
     // The log starts at the index start, so a test puts its first record near
     // the end of the buffer, or near the wrap of 32 bits.  A test that fills
-    // the log can give it a small budget (MetaLog::capacity_of).
-    explicit RigLog(MetaIndex start = MetaIndex{0}, ::fixy::ByteCount budget = MetaLog::DEFAULT_BUDGET) noexcept
+    // the log can give it a small budget (MetaLog::capacity_of).  The log takes
+    // the pages of a Vigil on this host, or the ones that a test states.
+    explicit RigLog(MetaIndex start = MetaIndex{0}, ::fixy::ByteCount budget = MetaLog::DEFAULT_BUDGET,
+                    LogPages pages = log_pages_of_host()) noexcept
         : log_{::fixy::concurrent::mint_held_spsc_split<MetaLog, RigLogSides>(
               ::foundation::effects::testing::test().alloc, ::foundation::effects::testing::test().alloc,
-              ::fixy::WideStart::check_below_limit(start.raw()), budget)} {}
+              ::fixy::WideStart::check_below_limit(start.raw()), budget, pages)} {}
 
     RigLog(RigLog const&) = delete("a BackgroundThread holds the side of a log, so the log does not copy");
     RigLog(RigLog&&) = delete("a BackgroundThread holds the side of a log, so the log does not move");
@@ -189,6 +197,9 @@ public:
     }
     [[nodiscard]] ::fixy::Stale<uint32_t> size() const noexcept {
         return log_.with_owner([](MetaLog const& log) noexcept { return log.size(); });
+    }
+    [[nodiscard]] std::size_t ready_segments() const noexcept {
+        return log_.with_owner([](MetaLog const& log) noexcept { return log.ready_segments(); });
     }
 
     // The log as const, for a test that reads its records or builds a trace
@@ -443,22 +454,31 @@ private:
 // of the owner, as for OpenRing.
 class OpenLog final {
 public:
-    // The log starts at the index start, and holds the records of the budget.
-    explicit OpenLog(MetaIndex start = MetaIndex{0}, ::fixy::ByteCount budget = MetaLog::DEFAULT_BUDGET) noexcept
+    // The log starts at the index start, and holds the records of the budget.  Its pages are the ones
+    // of a rig (RigLog).
+    explicit OpenLog(MetaIndex start = MetaIndex{0}, ::fixy::ByteCount budget = MetaLog::DEFAULT_BUDGET,
+                     LogPages pages = log_pages_of_host()) noexcept
         : local_{::foundation::effects::testing::test().alloc, ::fixy::WideStart::check_below_limit(start.raw()),
-                 budget} {}
+                 budget, pages} {}
 
     // The provisioner of the log, on the side of the consumer.
     void provision() noexcept {
         local_.with_consumer([](MetaLog::Consumer& end) noexcept { MetaLog::provision(end); });
     }
-    // One step of the provisioner: true when the step found work.
-    [[nodiscard]] bool provision_step() noexcept {
-        return local_.with_consumer([](MetaLog::Consumer& end) noexcept { return MetaLog::provision_step(end); });
+    // One step of the provisioner toward a lead of records: true when the step found work.
+    [[nodiscard]] bool provision_step(::fixy::ElementCount lead = ::fixy::ElementCount{0},
+                                      ProvisionerLoad load = ProvisionerLoad::idle) noexcept {
+        return local_.with_consumer(
+            [lead, load](MetaLog::Consumer& end) noexcept { return MetaLog::provision_step(end, lead, load); });
     }
-    // The trim of the log, on the side of the producer.
-    [[nodiscard]] uint64_t trim() noexcept {
-        return local_.with_producer([](MetaLog::Producer& end) noexcept { return MetaLog::trim(end); });
+    // True when the kernel gave small pages to the last segments, on the side of the consumer.
+    [[nodiscard]] bool has_small_pages() noexcept {
+        return local_.with_consumer([](MetaLog::Consumer& end) noexcept { return MetaLog::has_small_pages(end); });
+    }
+    // One step of a log at rest, on the side of the consumer: true when the pages of a
+    // segment went back.
+    [[nodiscard]] bool give_back_step() noexcept {
+        return local_.with_consumer([](MetaLog::Consumer& end) noexcept { return MetaLog::give_back_step(end); });
     }
     [[nodiscard]] uint64_t refused_ops() const noexcept {
         return local_.with_owner([](MetaLog const& log) noexcept { return log.refused_ops(); });
@@ -471,6 +491,9 @@ public:
     }
     [[nodiscard]] uint64_t late_segments() const noexcept {
         return local_.with_owner([](MetaLog const& log) noexcept { return log.late_segments(); });
+    }
+    [[nodiscard]] std::size_t ready_segments() const noexcept {
+        return local_.with_owner([](MetaLog const& log) noexcept { return log.ready_segments(); });
     }
     [[nodiscard]] uint64_t capacity() const noexcept {
         return local_.with_owner([](MetaLog const& log) noexcept { return log.capacity(); });
@@ -571,9 +594,9 @@ private:
 // A ring and a log.
 class TraceRig final {
 public:
-    explicit TraceRig(MetaIndex log_start = MetaIndex{0},
-                      ::fixy::ByteCount log_budget = MetaLog::DEFAULT_BUDGET) noexcept
-        : log_{log_start, log_budget} {}
+    explicit TraceRig(MetaIndex log_start = MetaIndex{0}, ::fixy::ByteCount log_budget = MetaLog::DEFAULT_BUDGET,
+                      LogPages log_pages = log_pages_of_host()) noexcept
+        : log_{log_start, log_budget, log_pages} {}
 
     TraceRig(TraceRig const&) = delete("a rig holds the one ring and the one log of its test");
     TraceRig(TraceRig&&) = delete("a BackgroundThread holds the sides of a rig, so the rig does not move");

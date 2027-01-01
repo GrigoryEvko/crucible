@@ -21,12 +21,13 @@ HostPurgeTurn::HostPurgeTurn(MakeRegionCtx const& ctx) noexcept
     : clock_{::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx)} {}
 
 ::foundation::os::Nanoseconds HostPurgeTurn::take(MakeRegionCtx const& ctx) noexcept {
+    // The metadata log reads the time of the turn, so the clock comes first, also with no purger.
+    last_ = clock_.read(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx)).ok();
+    if (first_.is_none()) first_ = last_;
     if (purger_.is_none()) purger_ = ::fixy::pages::mint_host_chunk_purger(ctx, ::fixy::pages::kHostChunkDecay);
     if (purger_.is_none()) return ::fixy::pages::kHostChunkDecay;
-    ::fixy::Option<::fixy::pages::MonotonicReading> now =
-        clock_.read(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx)).ok();
-    if (now.is_none()) return ::fixy::pages::kHostChunkDecay;
-    ::fixy::pages::MonotonicReading const reading = std::move(now).expect("the test above found a reading");
+    CRUCIBLE_LET_ELSE(reading, (::fixy::Option<::fixy::pages::MonotonicReading>{last_}),
+                      ::fixy::pages::kHostChunkDecay);
     return purger_.with_mut(
         [&ctx, &reading](auto purger) noexcept -> ::foundation::os::Nanoseconds {
             static_cast<void>(purger->purge(ctx, reading));
@@ -41,6 +42,13 @@ HostPurgeTurn::deadline_after(MakeRegionCtx const& ctx, ::foundation::os::Nanose
                clock_, ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
                wait.raw())
         .ok();
+}
+
+::fixy::Option<::foundation::os::Nanoseconds> HostPurgeTurn::time_of_turn() const noexcept {
+    for (::fixy::pages::MonotonicReading const& first : first_)
+        for (::fixy::pages::MonotonicReading const& last : last_)
+            return last.elapsed_since(first);
+    return ::fixy::none;
 }
 
 }  // namespace crucible::detail

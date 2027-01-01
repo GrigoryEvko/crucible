@@ -4,10 +4,14 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/Errno.h>
 
+#include "filtered_call.h"
+#include "foundation/limited_child.h"
 #include "trace_rig.h"
 
 #include <cstdint>
@@ -27,6 +31,50 @@ static void test_empty_state() {
     CRUCIBLE_TEST_ASSERT(kTest, log.size().peek() == 0);
     CRUCIBLE_TEST_ASSERT(kTest, !log.try_append(mint_checked_meta_run(::fixy::View<const TensorMeta>{})).is_valid());
     ::fixy::check::pass(kTest, "  test_empty:                     PASSED\n");
+}
+
+// The buffers of a host that takes no policy of their memory.  The ring takes an op, and the log takes
+// one lap of records and holds each one.  Its first segments have pages, and the producer takes the
+// others without.
+static void require_records_with_no_policy() {
+    crucible::test::OpenLog log{MetaIndex{0}, ::fixy::ByteCount{0}};
+    crucible::test::OpenRing ring{};
+    CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == MetaLog::START_READY);
+    TraceRing::Entry entry{};
+    entry.schema_hash = SchemaHash{0x5000};
+    entry.shape_hash = ShapeHash{0x9000};
+    CRUCIBLE_TEST_ASSERT(kTest, ring.try_append(entry) && ring.total_produced() == 1);
+
+    const auto record_at = [](uint64_t position) noexcept {
+        return crucible::test::synthetic_meta(SyntheticAddress{(position + 1) * 64});
+    };
+    for (uint64_t position = 0; position < log.capacity(); ++position) {
+        const ::fixy::FixedArray<TensorMeta, 1> record{record_at(position)};
+        CRUCIBLE_TEST_ASSERT(kTest, log.try_append(mint_meta_run(record.view())) == MetaIndex{position});
+    }
+    for (uint64_t position = 0; position < log.capacity(); position += 61)
+        CRUCIBLE_TEST_ASSERT(kTest, log.copy_record(MetaIndex{position}) == record_at(position));
+}
+
+// A host can refuse the policy call, such as a container with a filter of its system calls.
+static void test_a_refused_policy_changes_no_record() {
+    constexpr uint8_t kNoFilter = 7;
+    namespace fp = ::fixy::process;
+    const auto run_with_no_policy_call = []() noexcept {
+        const bool is_filtered = crucible::test::filter_call({.call = crucible::test::FilteredSyscall::mbind,
+                                                              .mask = 0,
+                                                              .error = ::fixy::some(::foundation::os::Errno::eperm)});
+        if (!is_filtered) fp::exit_now(kTest, kNoFilter);
+        require_records_with_no_policy();
+    };
+    fp::Child child = fp::spawn_child(kTest, run_with_no_policy_call).expect("the test starts a child");
+    fp::ChildReport const report = fp::wait(std::move(child)).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        ::fixy::report(::fixy::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
+        return;
+    }
+    crucible::test::require_clean_exit(kTest, report);
+    ::fixy::check::pass(kTest, "  test_a_refused_policy:          PASSED\n");
 }
 
 static void test_single_append_returns_index_zero() {
@@ -206,9 +254,10 @@ static void test_counters_pass_two_to_the_32() {
     ::fixy::check::pass(kTest, "  test_counters_pass_2_to_the_32: PASSED\n");
 }
 
-// walk_run lends the records of a run in their order: in one part, or in two parts when the
-// run passes the end of the buffer.  A run with no record makes no call, and the walk ends at
-// the first part whose call gives false.
+// walk_run lends the records of a run in their order.  The run passes the end of a turn, and the
+// next turn stands in the next segment, so the run is one part.  A run with no record makes no
+// call, and the walk ends at the first part whose call gives false.  A run of two parts is in
+// test_meta_log_provision.cpp.
 static void test_walk_run_lends_the_records_in_their_order() {
     const uint32_t near_end = MetaLog::DEFAULT_CAPACITY - 3;
     crucible::test::OpenLog log{MetaIndex{near_end}};
@@ -236,7 +285,7 @@ static void test_walk_run_lends_the_records_in_their_order() {
         CRUCIBLE_TEST_ASSERT(kTest, is_whole && position == end);
         return parts;
     };
-    CRUCIBLE_TEST_ASSERT(kTest, count_parts(0, 5) == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, count_parts(0, 5) == 1);
     CRUCIBLE_TEST_ASSERT(kTest, count_parts(0, 3) == 1);
     CRUCIBLE_TEST_ASSERT(kTest, count_parts(3, 5) == 1);
     CRUCIBLE_TEST_ASSERT(kTest, count_parts(2, 2) == 0);
@@ -347,6 +396,29 @@ static void test_checked_meta_run_refuses_more_than_the_largest_run(::fixy::Test
         test, [all] noexcept { (void)mint_checked_meta_run(all); },
         ::fixy::TextView{"one append of the log takes at most kMostMetaRunRecords records"});
     ::fixy::check::pass(test, "  test_checked_meta_run_refuses: PASSED\n");
+}
+
+// A full log whose reader releases a part of one turn takes as many records as
+// the part has, one at a time, and refuses the next one.  The room ends inside
+// a turn that the writer entered, so the end of that turn is no room.
+static void test_room_can_end_inside_a_turn(::fixy::TestRunnerCtx const& test) {
+    constexpr ::fixy::FixedArray<uint64_t, 2> kReleases{100, 250};
+    const ::fixy::HeapArray<TensorMeta> records = ::fixy::mint_heap_array(
+        ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<TensorMeta>::constant<kMostMetaRunRecords>(),
+        crucible::test::synthetic_meta(SyntheticAddress{0xA000}));
+    const ::fixy::View<const TensorMeta> all = records.view();
+    const MetaRun one = mint_checked_meta_run(all.window(0, 1).expect("the array holds a record"));
+    crucible::test::OpenLog log{crucible::MetaIndex{0}, ::fixy::ByteCount{0}};
+    CRUCIBLE_TEST_ASSERT(test, log.capacity() == kMostMetaRunRecords);
+    CRUCIBLE_TEST_ASSERT(test, log.try_append(mint_checked_meta_run(all)).is_valid());
+    uint64_t oldest = 0;
+    for (uint64_t const released : kReleases) {
+        log.release_to(crucible::MetaIndex{released});
+        for (; oldest < released; ++oldest)
+            CRUCIBLE_TEST_ASSERT(test, log.try_append(one) == crucible::MetaIndex{kMostMetaRunRecords + oldest});
+        CRUCIBLE_TEST_ASSERT(test, !log.try_append(one).is_valid() && "the log took a record with no room for it");
+    }
+    ::fixy::check::pass(test, "  test_room_can_end_inside_a_turn: PASSED\n");
 }
 
 // advance_meta_index gives a position past a run only from a position of the
@@ -657,6 +729,30 @@ static void test_tail_ring_appends_copies_and_releases() {
     ::fixy::check::pass(kTest, "  test_tail_ring:                 PASSED\n");
 }
 
+// A reset frees the segment of each tail turn.  The tails fill each page of them, so the
+// segments are ready, and a log at rest gives the pages of each one back.  A segment that the
+// reset loses gives nothing back.  The constructor makes some segments of the records ready, and a
+// log at rest first gives them back, in as many steps as a log with no tail.
+static void test_reset_frees_the_segments_of_the_tails() {
+    constexpr uint64_t kTurns = 3;
+    const auto count_give_back_steps = [](crucible::test::OpenLog& resting) noexcept {
+        uint64_t steps = 0;
+        while (resting.give_back_step())
+            ++steps;
+        return steps;
+    };
+    crucible::test::OpenLog bare{};
+    crucible::test::OpenLog log{};
+    for (uint64_t index = 0; index < kTurns * MetaLog::TAIL_SEGMENT; ++index)
+        CRUCIBLE_TEST_ASSERT(kTest, log.try_append_tail(tail_of(1, 0, index)));
+    log.release_tails_to(TailRecord{MetaLog::TAIL_SEGMENT / 2});
+    const uint64_t bare_steps = count_give_back_steps(bare);
+    CRUCIBLE_TEST_ASSERT(kTest, count_give_back_steps(log) == bare_steps && "a live tail lost its segment");
+    log.reset();
+    CRUCIBLE_TEST_ASSERT(kTest, count_give_back_steps(log) == kTurns && "a reset lost a segment of the tails");
+    ::fixy::check::pass(kTest, "  test_reset_frees_the_tails:     PASSED\n");
+}
+
 // A copy of a tail past the head, or of a released tail, ends the process in
 // each build.
 static void test_copy_tail_refuses_an_index_outside_the_ring(::fixy::TestRunnerCtx const& test) {
@@ -679,8 +775,10 @@ int main() {
     test_advance_meta_index_refuses_no_position(test);
     test_checked_meta_run_refuses_more_than_the_largest_run(test);
     test_largest_run_wraps(test);
+    test_room_can_end_inside_a_turn(test);
     test_release_to_moves_the_tail_forward_only(test);
     test_empty_state();
+    test_a_refused_policy_changes_no_record();
     test_published_run_holds_only_live_records();
     test_single_append_returns_index_zero();
     test_batch_append_and_monotonic();
@@ -693,6 +791,7 @@ int main() {
     test_try_append_pure();
     test_try_append_pure_concurrent();
     test_tail_ring_appends_copies_and_releases();
+    test_reset_frees_the_segments_of_the_tails();
     ::fixy::check::pass(test, "test_meta_log: all groups passed\n");
     return 0;
 }

@@ -81,6 +81,23 @@ uint64_t record_ops(RigRing& ring, uint64_t first, uint64_t count) {
 // the ring of the case.
 constexpr auto kAlloc = ::foundation::effects::testing::test().alloc;
 
+// The first flush after an op waits for the first fill of the metadata log.  With small pages the log
+// then holds its whole lead.  A flush before the first op waits for nothing, so it does not change that.
+void test_the_first_flush_waits_for_the_first_fill() {
+    RigRing ring{};
+    RigLog log{MetaIndex{0}, crucible::MetaLog::DEFAULT_BUDGET, crucible::LogPages::small};
+    CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == crucible::MetaLog::START_READY);
+    crucible::with_background_thread(
+        kAlloc, ring.side(), log.side(), {}, [&ring, &log](BackgroundThread const& bt, auto stopped) noexcept {
+            auto running = std::move(stopped).start(startup());
+            CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+            static_cast<void>(record_ops(ring, 0, 1));
+            CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+            CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == crucible::MetaLog::MOST_READY);
+            static_cast<void>(std::move(running).stop());
+        });
+}
+
 // A flush of a pipeline that runs waits for each op, and gives Unit.
 void test_flush_of_a_running_pipeline(RigLog& shared_log) {
     RigRing ring{};
@@ -205,6 +222,7 @@ void test_flush_of_a_second_thread_on_a_used_ring(RigLog& shared_log) {
 }  // namespace
 
 int main() {
+    test_the_first_flush_waits_for_the_first_fill();
     RigLog shared_log{};
     test_flush_of_a_running_pipeline(shared_log);
     test_a_flush_over_many_batches_pays_one_notify(shared_log);

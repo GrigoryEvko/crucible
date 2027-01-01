@@ -1,6 +1,7 @@
 // The compile-time checks of crucible/MetaLog.h.
 
 #include <crucible/MetaLog.h>
+#include <crucible/ValidatedOp.h>
 
 #include <cstdint>
 
@@ -14,22 +15,38 @@ static_assert(uint32_t{::fixy::max_of<uint16_t>} + uint32_t{::fixy::max_of<uint1
 static_assert(kMostMetaRunRecords <= MetaLog::MIN_CAPACITY);
 static_assert(MetaLog::DEFAULT_CAPACITY == kMetaLogCapacity);
 
+// A log asks for huge pages only on a host whose kernel compacts for no fault with the advice.  The
+// preset of the kernel, madvise, is no such setting, and neither is a setting that cannot be read.
+[[nodiscard]] consteval bool takes_huge_pages_only_where_no_fault_waits() noexcept {
+    using enum ::fixy::pages::ThpDefrag;
+    using Setting = ::fixy::Result<::fixy::pages::ThpDefrag, ::foundation::os::Errno>;
+    return log_pages_of(Setting{defer}) == LogPages::huge && log_pages_of(Setting{never}) == LogPages::huge
+        && log_pages_of(Setting{madvise}) == LogPages::small && log_pages_of(Setting{always}) == LogPages::small
+        && log_pages_of(Setting{defer_and_madvise}) == LogPages::small
+        && log_pages_of(Setting{::fixy::err(::foundation::os::Errno::enoent)}) == LogPages::small;
+}
+static_assert(takes_huge_pages_only_where_no_fault_waits());
+
 // The capacity of a budget: the largest power of two of records whose bytes
 // fit the budget, from MIN_CAPACITY up to MAX_CAPACITY.  A segment is a whole
-// count of pages of 4 KiB, so a populate of one segment covers no byte of
-// the next.
+// count of pages of 4 KiB, so the pages of one segment hold no byte of the
+// next.
 static_assert(MetaLog::capacity_of(MetaLog::DEFAULT_BUDGET) == MetaLog::DEFAULT_CAPACITY);
 static_assert(MetaLog::capacity_of(::fixy::ByteCount{MetaLog::DEFAULT_BUDGET.raw() - 1})
               == MetaLog::DEFAULT_CAPACITY / 2);
 static_assert(MetaLog::capacity_of(::fixy::ByteCount{0}) == MetaLog::MIN_CAPACITY);
 static_assert(MetaLog::capacity_of(::fixy::ByteCount{uint64_t{1} << 62}) == MetaLog::MAX_CAPACITY);
-static_assert(MetaLog::MIN_CAPACITY == 2 * MetaLog::SEGMENT_RECORDS);
-static_assert(MetaLog::MIN_CAPACITY >= MetaLog::SPARE_SEGMENTS * MetaLog::SEGMENT_RECORDS);
-// A trim keeps SPARE_SEGMENTS past the segment of the head, and the
-// provisioner populates at most PROVISION_LEAD past it, so no populate
-// reaches a segment that a trim takes (MetaLog::trim).
-static_assert(MetaLog::SPARE_SEGMENTS >= MetaLog::PROVISION_LEAD);
 static_assert(MetaLog::SEGMENT_RECORDS * sizeof(TensorMeta) % 4096 == 0);
+// The records of one op fit one segment, so they cross at most one border.
+static_assert(kMaxOpRecords <= MetaLog::SEGMENT_RECORDS);
+// The smallest log has a segment for each step of its start and of a producer
+// that appends.
+static_assert(MetaLog::MIN_CAPACITY >= MetaLog::START_READY * MetaLog::SEGMENT_RECORDS);
+static_assert(MetaLog::REST_READY <= MetaLog::RECORD_READY && MetaLog::RECORD_READY <= MetaLog::START_READY
+              && MetaLog::START_READY <= MetaLog::MOST_READY);
+static_assert(MetaLog::RECORD_READY % 4 == 0, "the drain stage tells after a quarter of the ready segments");
+// The small segments hold the ready ones of a rest and the one of the producer.
+static_assert(MetaLog::SMALL_SEGMENTS.raw() > MetaLog::REST_READY);
 
 // The door of a fixed extent takes each extent up to the largest run, and the
 // checked door takes only the dynamic extent.

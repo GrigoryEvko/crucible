@@ -149,13 +149,13 @@ enum {
     // thread or no mapping left for the process, so crucible_create makes no
     // Vigil.  No thread of the refused Vigil runs, and a later create can work.
     CRUCIBLE_HANDLE_NO_THREAD = 8,
-    // The host refused the memory of the ring, of the Vigil, of one of its tables, of
-    // the scratch of its build stage, of the store of a configured root or of the probe
-    // of the host in the first create, such as at a limit of the address space or with
-    // no mapping left, so crucible_create makes no Vigil.  A later create can work.
-    // The pages of the refused ring, 5 MiB, stay in a cache of the process for the next
-    // create.  Other refused memory ends the process: the address space of the metadata
-    // log, and each take of a stage thread after its start (mint_boxed_vigil of
+    // The host refused the memory of the ring, of the metadata log, of the Vigil, of one
+    // of its tables, of the scratch of its build stage, of the store of a configured root
+    // or of the probe of the host in the first create, such as at a limit of the address
+    // space or with no mapping left, so crucible_create makes no Vigil.  A later create
+    // can work.  The pages of the refused ring, 5 MiB, stay in a cache of the process for
+    // the next create.  Other refused memory ends the process: a small table of the
+    // metadata log, and each take of a stage thread after its start (mint_boxed_vigil of
     // crucible/Vigil.h).
     // For crucible_op_addresses, the host refused the pool of the active region.  The
     // Vigil then goes on with its replay, and a later call asks the host again.
@@ -734,9 +734,10 @@ enum {
 //     trace ring does not hold.  The foreground counts them, and the read is an
 //     acquire load
 //   - metalog_late_segments and metalog_populate_refusals: the background
-//     makes the segments of the log resident ahead of the head.  It counts
-//     each segment that the foreground reached first, and each populate that
-//     the kernel refused.  Each read is an acquire load.
+//     holds free segments of the log with pages for the foreground.  The first
+//     field counts each segment that the foreground took without pages, and the
+//     second each populate that the kernel refused.  Each read is an acquire
+//     load.
 //   - lost_forwards: the whole forwards that gave no region because the program
 //     ran many short ones while the background was behind.  The background
 //     counts them, and the read is an acquire load.  The field stays at its

@@ -152,6 +152,10 @@ template <std::meta::info... Classes>
                                          refl::SpecializationRead::Instantiating>(type);
 }
 
+// The work of the publish stage on the memory of the metadata log
+// (crucible/LogKeeper.h).
+enum class LogWork : uint8_t;
+
 }  // namespace detail
 
 // The classes below hold the state and the messages of the pipeline.  Each one
@@ -1289,6 +1293,14 @@ private:
     // stage thread reads it.
     ::fixy::Atomic<bool> can_stages_spin_{false};
 
+    // True when the pipeline can have a core for each stage, beside the producer,
+    // that other processes can use too (has_core_for_each_stage of
+    // fixy/concurrent/Pipeline.h).  When it is false, the publish stage makes no page
+    // of the metadata log beside a large build, because it would take the time of the
+    // build stage (crucible/LogKeeper.h).  The pipeline thread writes it before it
+    // starts the stage threads, and each stage thread reads it.
+    ::fixy::Atomic<bool> has_core_for_each_stage_{false};
+
     // The budget of the spin of the drain stage that a test fixed
     // (Stopped::fix_drain_budget), or none: the drain then takes the budget
     // of the record path (drain_budget_of of src/BackgroundThread.cpp).  The
@@ -2088,13 +2100,14 @@ private:
 
     // The word on which the publish stage parks with no deadline
     // (fixy/concurrent/ParkWord.h).  The build stage notifies it after each
-    // push into the channel of the publish stage and after its close, and the
-    // post of an owner job notifies it after the post.  The word takes the
+    // push into the channel of the publish stage and after its close, the drain
+    // stage after it told of a producer that needs pages (log_tells_), and the
+    // post of an owner job after the post.  The word takes the
     // key of the word of the trace ring, which the creator of the ring
     // minted in a context that may use the futex.  So the word is
     // built before any thread of the pipeline starts, it does not change for
     // the life of this object, and a pipeline that starts again parks on the
-    // same word.  Neither notifier records an op, so the word takes a fence on
+    // same word.  No notifier records an op, so the word takes a fence on
     // both sides and not the fence of the ring (the order of the two sides of
     // fixy/concurrent/ParkWord.h).  An idle stage then wakes with one call of
     // the kernel, and no CPU of a compute thread gets an interrupt.
@@ -2124,6 +2137,26 @@ private:
     // The records and the tails of the log that the build stage copied.  The first floors
     // release nothing.
     CopiedFloors<BuildStage, MetaIndex, TailRecord> copied_floors_{MetaIndex{0}, TailRecord{0}};
+
+    // True while the build stage makes a large region.  No message reaches the
+    // publish stage then, and the program can record all the time.  So the
+    // publish stage looks at the metadata log by itself up to the end of the
+    // build (crucible/LogKeeper.h).  The build stage is the one writer.  It
+    // notifies publish_park_ after it sets the flag, and the message of the
+    // region ends the last look.
+    ::fixy::Atomic<bool> has_large_build_{false};
+
+    // The count of the times that the drain stage told the publish stage of a producer that needs
+    // segments of the metadata log.  A burst after a pause reaches the publish stage as a message
+    // only after some hundred microseconds, because each stage between them sleeps.  A producer
+    // with no pause fills some segments in that time.  So the drain stage tells the publish stage
+    // itself, and it notifies publish_park_ after it.  It tells at the first ops after a rest, and
+    // after each quarter of the ready segments when the log wants pages (MetaLog::wants_pages).  The
+    // drain stage is the one writer.
+    ::fixy::Atomic<uint64_t> log_tells_{0};
+
+    // The count of the looks of a large build (has_large_build_).  The publish stage is the one writer.
+    ::fixy::AtomicMonotonic<uint64_t> log_looks_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
 
     // Takes the stop signal down for the next run (Stopped).  It reads the
     // owner of the pipeline thread, which a start and a stop write.  So no
@@ -2162,6 +2195,14 @@ public:
     // the publication of each region included.  The release and acquire on
     // total_processed make each write of the pipeline before the count
     // visible to the caller.
+    //
+    // The first flush also waits for the first fill of the metadata log
+    // (has_first_fill_), when the ring took an op since the construction.  On a
+    // host with small pages the publish stage makes a segment in more time than a
+    // burst of the producer needs for it, so the lead must stand before the burst
+    // after the flush.  That takes about 11 ms there, and no time with huge pages.
+    // The fill ends one time in the life of the object, so no later flush waits
+    // for it, also after a rest.
     //
     // A pipeline that stops before it reaches the count leaves the rest of the
     // ops in the ring, and the flush then gives pipeline_stopped with no wait.
@@ -2202,19 +2243,24 @@ public:
         CRUCIBLE_FATAL_INVARIANT(!holds_stage_on_this_thread_());
         const uint64_t target_produced =
             ring_->with_owner([](TraceRing const& ring) noexcept { return ring.total_produced(); });
-        if (has_pipeline_in_parent() && count_processed_ring_ops() < target_produced) [[unlikely]] {
+        // The copies in a child do not change, so the child waits for none of them, also not for the
+        // first fill.
+        if (has_pipeline_in_parent()) [[unlikely]] {
+            if (count_processed_ring_ops() >= target_produced) return ::fixy::Unit{};
             return ::fixy::err(FlushRefusal::forked_child);
         }
         // The test captures the cells that it reads and not this object, which
         // holds borrows (StoresNoBorrowOutside of
         // foundation/core/CaptureStore.h).
         const auto is_settled = [&asked = flush_target_, &processed = total_processed, &run = pipeline_run_,
-                                 base = ring_base_, target_produced]() noexcept {
+                                 &has_fill = has_first_fill_, base = ring_base_, target_produced]() noexcept {
             if (asked.load_acquire() > target_produced) {
                 static_cast<void>(asked.fetch_min_acq_rel(target_produced));
             }
             ::fixy::fence_seq_cst();
-            return base + processed.load_acquire() >= target_produced || run.load_acquire() != PipelineRun::running;
+            const bool is_filled = target_produced == base || has_fill.load_acquire();
+            return (is_filled && base + processed.load_acquire() >= target_produced)
+                || run.load_acquire() != PipelineRun::running;
         };
         // The drain stage can wait for more ops or rest, so the flush asks it for
         // the ops that the ring holds, and it ends the rest.
@@ -2276,6 +2322,18 @@ public:
     [[nodiscard]] uint32_t build_sleeps(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
         return build_park_.count_sleeps();
     }
+
+    // The looks of the publish stage at the metadata log while the build stage
+    // made a large region (crucible/LogKeeper.h), for a test.  The count depends
+    // on the schedule of the threads, so the read takes the bare tag of Nondet.
+    [[nodiscard]] uint64_t log_looks(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
+        return log_looks_.get();
+    }
+
+    // True when the stages of the run can have a core each (has_core_for_each_stage_), so
+    // the publish stage looks at the metadata log beside a large build.  For a test, after
+    // the start.
+    [[nodiscard]] bool has_core_for_each_stage() const noexcept { return has_core_for_each_stage_.load_acquire(); }
 
     // The reset.  When compiled replay diverges, the producer requests a
     // restart at the point of the divergence, before it puts the next op
@@ -2778,14 +2836,16 @@ public:
     // of the records.
     void release_tails(PublishStage const& stage, TailRecord tail_floor) CRUCIBLE_NO_THREAD_SAFETY;
 
-    // The provisioner of the metadata log (MetaLog::provision): it makes the
-    // segments ahead of the head resident.  The publish stage calls it at its
-    // start and at each commit marker after the notify, so a flush does not
-    // wait on the kernel.  It runs the provisioner in steps of one part of a
-    // segment, and it reads stop_requested between two steps, so a stop waits
-    // for at most one part.  The proof shows that the caller is the publish
-    // stage, the thread of the consumer end.
-    void provision_meta_log(PublishStage const& stage) CRUCIBLE_NO_THREAD_SAFETY;
+    // One step of the work on the memory of the metadata log (crucible/LogKeeper.h), of
+    // at most one segment, and the work that is left.  The lead is the count of the records
+    // that the free segments with pages must take.  The publish stage takes a message
+    // between two steps, so a message and a stop wait for at most one segment.  While the
+    // stage has other work, the step wants fewer segments (MetaLog::provision_step), and the work
+    // stays.  The proof shows that the caller is the publish stage, the thread of the
+    // consumer end.
+    [[nodiscard]] detail::LogWork step_meta_log(PublishStage const& stage, detail::LogWork work,
+                                                ::fixy::ElementCount lead, ProvisionerLoad load)
+        CRUCIBLE_NO_THREAD_SAFETY;
 
     // Makes the RegionNode of the region and its MemoryPlan from the figures of
     // the packing, publishes the region and gives its memory to the region
@@ -3723,6 +3783,11 @@ private:
                       "thread of the child runs the job");
     }
 
+    // True after the first fill of the metadata log: a step of the provisioner found the lead of the
+    // log, no free segment, or a refusal of the kernel.  The publish stage is the one writer, and
+    // each flush reads it.
+    ::fixy::Atomic<bool> has_first_fill_{false};
+
     // What the pipeline thread tells the start: the thread of each stage runs, or
     // the error number of the one that the host refused (fixy/os/StartReport.h).
     ::fixy::thread::StartReport start_report_{};
@@ -3750,14 +3815,26 @@ private:
     // Notifies the flushes after a count of the publish stage, when the count
     // reaches the target of the flushes (the flush): the publish stage then
     // raises the target, counts the notify and notifies the event count.  With
-    // no flush that waits, the call is one fence and one load.
+    // no flush that waits, the call is one fence and one load.  Before the end of
+    // the first fill of the log no flush is settled, and the end of the fill
+    // calls this again.
     template <class Ctx>
     void notify_settled_flushes_(Ctx const& ctx) noexcept {
+        if (!has_first_fill_.load_acquire()) return;
         ::fixy::fence_seq_cst();
         if (count_processed_ring_ops() < flush_target_.load_acquire()) return;
         flush_target_.store_release(kNoFlushTarget);
         static_cast<void>(flush_notifies_.bump());
         processed_events_.notify_all(ctx);
+    }
+
+    // Ends the first fill of the metadata log, for the flushes that wait for it.  The publish
+    // stage calls it when a step of the provisioner finds no work.
+    template <class Ctx>
+    void end_first_fill_(Ctx const& ctx) noexcept {
+        if (has_first_fill_.load_acquire()) return;
+        has_first_fill_.store_release(true);
+        notify_settled_flushes_(ctx);
     }
 
 public:

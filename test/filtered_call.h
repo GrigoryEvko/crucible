@@ -85,6 +85,7 @@ enum class FilteredSyscall : std::uint8_t {
     madvise,
     mbind,
     membarrier,
+    move_pages,
     mprotect,
     mremap,
     munmap,
@@ -226,6 +227,8 @@ namespace crucible::test {
             return SYS_mbind;
         case FilteredSyscall::membarrier:
             return SYS_membarrier;
+        case FilteredSyscall::move_pages:
+            return SYS_move_pages;
         case FilteredSyscall::mprotect:
             return SYS_mprotect;
         case FilteredSyscall::mremap:

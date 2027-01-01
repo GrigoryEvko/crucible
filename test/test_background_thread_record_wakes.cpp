@@ -265,9 +265,9 @@ void test_an_ask_gets_more_than_one_batch() {
                                      });
 }
 
-// The ops that wait for a full batch hold at most one segment of the metadata
-// log, also when each op holds the most tensors that an op can hold.  So the
-// wait passes neither the smallest log nor the lead of the provisioner.
+// The ops that wait for a full batch hold at most half of the smallest metadata
+// log, also when each op holds the most tensors that an op can hold.  So no wait
+// fills a log.
 void test_a_full_batch_of_large_ops_fits_the_log() {
     constexpr uint32_t kRecords = crucible::kMaxOpRecords;
     TraceRig rig{};
@@ -291,7 +291,7 @@ void test_a_full_batch_of_large_ops_fits_the_log() {
         uint32_t waiting = 0;
         while (rig.ring_consumer_wakes() == wakes)
             record_large_op(++waiting);
-        CRUCIBLE_TEST_ASSERT(kTest, uint64_t{waiting} * kRecords <= MetaLog::SEGMENT_RECORDS);
+        CRUCIBLE_TEST_ASSERT(kTest, uint64_t{waiting} * kRecords <= MetaLog::MIN_CAPACITY / 2);
         CRUCIBLE_TEST_ASSERT(kTest, waiting > 1);
     });
 }

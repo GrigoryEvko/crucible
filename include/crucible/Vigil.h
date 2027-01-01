@@ -3160,14 +3160,14 @@ template <::foundation::effects::IsCtx Ctx>
 //
 // The mint gives a refusal of these takes:
 //   - the pages and the box of the ring
-//   - the box of the metadata log
+//   - the address space and the box of the metadata log
 //   - the address space and the first pages of the scratch of the build stage
 //   - the takes of the load of the host facts, in the first create of a process
 //   - the box of the Vigil and each table of it
 //   - the open of the store and its box, when the configuration names a root
 //   - each thread of the background pipeline, with its frame and its stack
 // A refusal of one of these takes ends the process:
-//   - the address space of the metadata log
+//   - the small table of the turns of each buffer of the metadata log
 //   - the takes of the stage threads after their start, with the growth of the scratch
 //
 // The box of the ring is the first take of the mint.  The first take of a process

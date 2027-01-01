@@ -20,6 +20,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/Process.h>
+#include <foundation/Platform.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/effects/Effect.h>
 
@@ -142,6 +143,24 @@ void test_a_flush_in_a_child_gives_forked_child() {
     ::fixy::check::pass(kTest, "  test_a_flush_in_a_child_gives_forked_child: PASSED\n");
 }
 
+// The fork comes in the first fill of the metadata log, which takes about 10 ms with small pages.  The
+// pipeline processed the op before it.  No thread of the child ends that fill, so its flush waits for
+// the count of the ops alone.
+void test_a_flush_in_a_child_waits_for_no_fill() {
+    TraceRig rig{MetaIndex{0}, crucible::MetaLog::DEFAULT_BUDGET, crucible::LogPages::small};
+    crucible::with_background_thread(kTest.cap().alloc, rig.ring_side(), rig.log_side(), {},
+                                     [&rig](BackgroundThread const& bt, auto stopped) noexcept {
+                                         auto running = std::move(stopped).start(startup());
+                                         record_one_op(rig);
+                                         while (bt.total_processed.load_acquire() != 1)
+                                             CRUCIBLE_SPIN_PAUSE;
+                                         require_in_a_child(
+                                             [&bt] noexcept { CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok()); });
+                                         static_cast<void>(std::move(running).stop());
+                                     });
+    ::fixy::check::pass(kTest, "  test_a_flush_in_a_child_waits_for_no_fill: PASSED\n");
+}
+
 // After a stop in the parent, no thread owns the state of the publish stage, also in the child.  So the
 // flush tells the stop, and a job runs on its caller.
 void test_a_child_of_a_stopped_pipeline() {
@@ -222,6 +241,7 @@ int main() {
     test_a_pipeline_of_the_child_runs();
     test_a_start_in_the_child_of_the_builder();
     test_a_flush_in_a_child_gives_forked_child();
+    test_a_flush_in_a_child_waits_for_no_fill();
     test_a_child_of_a_stopped_pipeline();
     test_a_job_in_a_child_ends_the_process();
     test_a_vigil_in_a_child();

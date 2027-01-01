@@ -12,7 +12,7 @@
 // consumer of the programs of a call and of a stop has the steps of its loop:
 // DrainTraceRingFn reads the calls, pops, and parks for a full batch or for one
 // item.  The publish stage parks for a message or an owner job, with no position
-// (run_stage).
+// (run_stage), and for a tell of the drain stage (run_tells).
 //
 // The fence is the fenced kind of fixy/concurrent/AsymmetricFence.h.  The
 // expedited kind runs a barrier of the kernel, which the checker does not have.
@@ -381,6 +381,50 @@ void run_stage(model::Run run) noexcept {
         });
 }
 
+// How the publish stage takes a tell of the drain stage (log_tells_ of BackgroundThread), and its wrong form.
+enum class Tells : std::uint8_t {
+    read_in_each_turn,  // a new count is a step of the provisioner before the next park
+    read_at_the_park,  // the count before the park counts as taken, and no step follows it
+};
+
+// The drain stage tells two times that the producer needs pages, with its head before each tell.  The publish
+// stage takes a step of the provisioner after a tell and after a park, and it parks with no deadline.  The last
+// step must follow the last tell, so it sees the last head.
+template <Tells Form = Tells::read_in_each_turn>
+void run_tells(model::Run run) noexcept {
+    Stage stage{};
+    core::Atomic<std::uint32_t>& told = stage.pushed;
+    std::uint32_t provided = 0;
+    run.threads(
+        [&]() noexcept {
+            for (std::uint32_t head = 1; head <= 2; ++head) {
+                stage.posted.store_release(head);
+                static_cast<void>(told.fetch_add_acq_rel(1));
+                stage.parker.notify(stage.word);
+            }
+        },
+        [&]() noexcept {
+            std::uint32_t seen = 0;
+            bool has_step = false;
+            auto const has_tell = [&]() noexcept { return told.load_acquire() != seen; };
+            while (provided != 2) {
+                if (has_step) provided = stage.posted.load_acquire();
+                has_step = false;
+                std::uint32_t const tells = told.load_acquire();
+                bool const is_new = tells != seen;
+                seen = tells;
+                if (Form == Tells::read_in_each_turn && is_new) {
+                    has_step = true;
+                    continue;
+                }
+                if (provided == 2) break;
+                static_cast<void>(stage.parker.park_unless(context(), stage.word, has_tell));
+                has_step = true;
+            }
+        });
+    run.require(provided == 2, "the last step of the provisioner did not see the last head");
+}
+
 // One of the programs of two threads.  The check of the orders runs each of them.
 void run_each_program(model::Run run, Deadline deadline, BriefDeadline brief) noexcept {
     switch (run.pick(4)) {
@@ -492,6 +536,9 @@ int main() {
     expect_success("a stage with two notifiers", run_stage<>);
     expect_failure("a push with no fence", "no thread can take a step", run_stage<false, true>);
     expect_failure("a post with no fence", "no thread can take a step", run_stage<true, false>);
+    expect_success("two tells of the drain", run_tells<>);
+    expect_failure("a tell that counts as taken before the park", "no thread can take a step",
+                   run_tells<Tells::read_at_the_park>);
 
     expect_success("a stop and one item", with_bound(run_stop<1>, core::some(brief)));
     expect_success("a stop and two items", with_bound(run_stop<2>, core::some(brief)), {.preemptions = 1});

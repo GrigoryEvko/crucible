@@ -116,6 +116,13 @@ template <std::size_t Stages>
                            producer);
             ++failures;
         }
+        // Other processes can use the seven CPUs beside the producer, and each stage can have one.
+        if (!cc::allows_core_for_each_stage<4>(cc::CpuClaims{}, topology, kDeclared, AffinityMask::range(0, 7),
+                                               AffinityMask::single(producer))) {
+            ::fixy::report(::fixy::Sink::Err, "the shared host allows no core for each stage beside CPU {}\n",
+                           producer);
+            ++failures;
+        }
     }
     return failures == 0 ? 0 : 1;
 }
@@ -159,6 +166,7 @@ template <std::size_t Stages>
 // A mask of six CPUs: the four stages claim the CPUs beside the producer, in the
 // order of the clusters.  The mask is narrower than the host, and other processes
 // can share it, so the run does not let its stages spin.
+// The run can have a core for each stage there, and with four CPUs it cannot.
 [[nodiscard]] int a_mask_of_six_cpus_has_room_for_each_stage() noexcept {
     Topology const topology = planted_topology();
     cc::CpuClaims claims{};
@@ -169,6 +177,14 @@ template <std::size_t Stages>
                                FixedArray<cc::StageCpu, 4>{pinned_to(1), pinned_to(2), pinned_to(3), pinned_to(4)});
     failures += cc::reserves_core_for_each_stage<4>(cc::CpuClaims{}, topology, kDeclared, AffinityMask::range(0, 5),
                                                     AffinityMask::single(0))
+                  ? 1
+                  : 0;
+    failures += cc::allows_core_for_each_stage<4>(cc::CpuClaims{}, topology, kDeclared, AffinityMask::range(0, 5),
+                                                  AffinityMask::single(0))
+                  ? 0
+                  : 1;
+    failures += cc::allows_core_for_each_stage<4>(cc::CpuClaims{}, topology, kDeclared, AffinityMask::range(0, 3),
+                                                  AffinityMask::single(0))
                   ? 1
                   : 0;
     return failures == 0 ? 0 : 1;

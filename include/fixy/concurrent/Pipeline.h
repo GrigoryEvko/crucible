@@ -840,6 +840,23 @@ template <std::size_t Count>
         >= Count;
 }
 
+// True when the affinity of a run, with no CPU of avoided and no claimed CPU, holds
+// a trusted core for each of Count stages, reserved or not.  Other processes can use
+// these cores, so a stage does not spin on this answer.  It tells that the stages
+// of the run need not take the time of each other.  Complexity: linear in the CPUs
+// of the mask, times the siblings of a CPU.
+template <std::size_t Count>
+[[nodiscard]] bool allows_core_for_each_stage(CpuClaims const& claims, ::fixy::topology::Topology const& host,
+                                              ::fixy::topology::HostTrust const& trust,
+                                              ::foundation::algebra::lattices::AffinityMask const& affinity,
+                                              ::foundation::algebra::lattices::AffinityMask const& avoided) noexcept {
+    using ::foundation::algebra::lattices::AffinityLattice;
+    return ::fixy::topology::one_cpu_of_each_trusted_core(host, trust, stage_mask_avoiding(affinity, avoided),
+                                                          AffinityLattice::join(avoided, claims.claimed()))
+               .popcount()
+        >= Count;
+}
+
 // Gives the calling thread the masks of the pin of its stage.  A pin with no value
 // does nothing, and a refused mask is tolerated.  The first
 // mask moves the thread to the CPUs where it begins, and the second one only adds
@@ -1026,6 +1043,22 @@ public:
             [&affinity, &avoided](::fixy::topology::Topology const& host) noexcept {
                 return reserves_core_for_each_stage<arity>(*process_cpu_claims(), host, ParallelismRule::host_trust(),
                                                            affinity, avoided);
+            },
+            []() noexcept { return false; });
+    }
+
+    // The same question for a core that other processes can use too
+    // (allows_core_for_each_stage).  Before the load of the host facts the
+    // answer is false.
+    template <class Ctx>
+        requires CtxStartsStageThreads<Ctx>
+    [[nodiscard]] static bool
+    has_core_for_each_stage(Ctx const& ctx, ::foundation::algebra::lattices::AffinityMask const& avoided) noexcept {
+        ::foundation::algebra::lattices::AffinityMask const affinity = caller_affinity_(ctx);
+        return ParallelismRule::with_host_topology(
+            [&affinity, &avoided](::fixy::topology::Topology const& host) noexcept {
+                return allows_core_for_each_stage<arity>(*process_cpu_claims(), host, ParallelismRule::host_trust(),
+                                                         affinity, avoided);
             },
             []() noexcept { return false; });
     }
@@ -1258,6 +1291,7 @@ public:
     using runner_type::aggregate_working_set_known;
     using runner_type::arity;
     using runner_type::dispatch_kind;
+    using runner_type::has_core_for_each_stage;
     using runner_type::has_reserved_core_for_each_stage;
     using typename runner_type::thread_names_type;
     using runner_type::inline_safe;
@@ -1350,6 +1384,7 @@ public:
     using runner_type::aggregate_working_set_known;
     using runner_type::arity;
     using runner_type::dispatch_kind;
+    using runner_type::has_core_for_each_stage;
     using runner_type::has_reserved_core_for_each_stage;
     using typename runner_type::thread_names_type;
     using runner_type::inline_safe;

@@ -361,9 +361,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
                               "-march=x86-64-v4;-fconstexpr-ops-limit=67108864")
 endif()
 crucible_test(test_meta_log)
-# The provisioner and the trim of the metadata log, in a unit of their own, so
-# the two compiles of the log tests run side by side.
+# The memory of the metadata log, in a unit of its own, so the two compiles of
+# the log tests run side by side.  A provisioner that never runs fails the test
+# at the time limit.
 crucible_test(test_meta_log_provision)
+set_tests_properties(test_meta_log_provision PROPERTIES TIMEOUT 120)
+# The rows of the buffers of the metadata log on random walks with a fixed
+# seed, and beside a second thread.
+crucible_test(test_log_rows)
 crucible_test(test_cntp_backpressure)
 crucible_test(test_cntp_connection_pool)
 crucible_test(test_cntp_congestion_control)
