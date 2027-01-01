@@ -4,8 +4,8 @@
 //   - The process lives in a group inside of a group.  First the inner group alone has a limit, and then the outer one
 //     alone.  Each time the group hits its limit, and the helper finds the shortage.  So it watches both levels.
 //   - Then both groups have a limit.  Threads free most of their blocks and sleep, the helper offers pages, and each
-//     block that a thread takes or keeps has its bytes.  Another thread turns the helper off and on again, 40 times, and
-//     most of these stops come in the middle of an answer to a hit.  Each one ends the helper.
+//     block that a thread takes or keeps has its bytes.  Another thread turns the helper off and on again, 40 times or
+//     more, until 20 of these stops came in the middle of an answer to a hit.  Each stop ends the helper.
 //   - The helper of a program that states no setting offers the pages of threads that slept before its start.
 //   - The process ends while the helper answers a hit.
 //   - The same stops with no limit.  A build with ThreadSanitizer runs only this case, because the helper gets no table
@@ -70,7 +70,13 @@ constexpr std::uint64_t kLongestSleep = 100 * kMillisecond;
 constexpr fp::WaitLimit kLongestCase{120000};
 
 constexpr std::uint32_t kSleepers = 8;
-constexpr std::uint32_t kStops = 40;
+// The stops of a case: at least so many, and then more until enough of them came in a shortage.  The kernel can hold the
+// taker for up to two seconds when its group is far over the limit, and no stop meets a shortage in that time.  So a
+// fixed count of stops promises nothing.  On a full CPU, a stop takes up to 0.6 s, so the most stops end in the time of a
+// case.
+constexpr std::uint32_t kLeastStops = 40;
+constexpr std::uint32_t kStopsInAShortage = 20;
+constexpr std::uint32_t kMostStops = 120;
 // The room of a group, and the memory that one round of a taker writes, which is more than that.
 constexpr std::uint64_t kRoom = std::uint64_t{6} << 20;
 constexpr std::uint64_t kFreshBytes = std::uint64_t{24} << 20;
@@ -141,6 +147,7 @@ struct Shared final {
     core::Atomic<std::uint32_t> is_ready{0};
     core::Atomic<std::uint32_t> is_over{0};
     core::Atomic<std::uint64_t> naps{0};
+    core::Atomic<std::uint64_t> stops{0};
     core::Atomic<std::uint64_t> stops_in_a_shortage{0};
     // Only the thread that stops the helper writes the two times.
     core::Atomic<std::uint64_t> longest_stop{0};
@@ -210,10 +217,21 @@ void take_memory(Shared& shared) noexcept {
     return is_memory_short();
 }
 
+// True when enough stops came in a shortage.  With no watch, no stop can.
+[[nodiscard]] bool has_met_the_shortages(Shared const& shared) noexcept {
+    return !kHasWatch || shared.stops_in_a_shortage.load_acquire() >= kStopsInAShortage;
+}
+
+[[nodiscard]] bool needs_a_stop(Shared const& shared) noexcept {
+    std::uint64_t const stops = shared.stops.load_acquire();
+    return stops < kLeastStops || (stops < kMostStops && !has_met_the_shortages(shared));
+}
+
 void stop_and_start(Shared& shared) noexcept {
     PhiloxStream draws{99};
     CRUCIBLE_TEST_ASSERT(kTest, wait_until([&shared]() noexcept { return shared.is_ready.load_acquire() != 0; }));
-    for (std::uint32_t stop = 0; stop < kStops; ++stop) {
+    while (needs_a_stop(shared)) {
+        static_cast<void>(shared.stops.fetch_add_acq_rel(1));
         if (wait_for_a_stop(draws)) static_cast<void>(shared.stops_in_a_shortage.fetch_add_acq_rel(1));
         os::MonotonicStamp const start = os::monotonic_nanoseconds();
         pages::set_memory_helper(kSetter, MemoryHelper::off);
@@ -265,14 +283,15 @@ void run_the_stops() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, joined.is_ok());
     pages::set_memory_helper(kSetter, MemoryHelper::off);
     core::report(core::Sink::Err, "{} naps, {} starts, {} of {} stops in a shortage\n", shared.naps.load_acquire(),
-                 pages::memory_helper_counts().starts, shared.stops_in_a_shortage.load_acquire(), kStops);
+                 pages::memory_helper_counts().starts, shared.stops_in_a_shortage.load_acquire(),
+                 shared.stops.load_acquire());
     core::report(core::Sink::Err, "the longest stop took {} us, and all of them took {} us\n",
                  shared.longest_stop.load_acquire() / kMicrosecond, shared.time_of_stops.load_acquire() / kMicrosecond);
     // A setting starts a helper while the heaps of the sleepers hold more than the limit of a start, which is most of the
     // time.
-    CRUCIBLE_TEST_ASSERT(kTest, pages::memory_helper_counts().starts >= kStops / 2);
+    CRUCIBLE_TEST_ASSERT(kTest, pages::memory_helper_counts().starts >= shared.stops.load_acquire() / 2);
     // A stop outside of an answer proves nothing at a limit.
-    CRUCIBLE_TEST_ASSERT(kTest, !kHasWatch || shared.stops_in_a_shortage.load_acquire() >= kStops / 2);
+    CRUCIBLE_TEST_ASSERT(kTest, has_met_the_shortages(shared));
     // The kernel counts a joined thread for some microseconds more.
     bool const is_as_before = wait_until([&before]() noexcept { return count_process() == before; });
     Census const after = count_process();
