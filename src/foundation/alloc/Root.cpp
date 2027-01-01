@@ -1021,8 +1021,9 @@ struct RootDoor {
                                                       BoxCall call) noexcept {
         if (served.size() == 0) return core::ElementCount{std::size_t{0}};
         ChunkSource& source = *root.host_source_.get();
-        os::DecommitRangeSet const refused =
-            call == BoxCall::offer ? source.offer_pages(batch) : source.return_pages(batch);
+        // The pages of an offer are the ones of the ranges that the kernel got, because no frame tells of them.
+        OfferAnswer const offer = call == BoxCall::offer ? source.offer_pages(batch) : OfferAnswer{};
+        os::DecommitRangeSet const refused = call == BoxCall::offer ? offer.refused : source.return_pages(batch);
         std::size_t rank = 0;
         std::size_t returned = 0;
         for (BoxName const name : served) {
@@ -1041,7 +1042,7 @@ struct RootDoor {
             box.set_refused(of_box);
             box.state().end_call();
         }
-        return core::ElementCount{returned};
+        return call == BoxCall::offer ? offer.pages : core::ElementCount{returned};
     }
 
     // Leaves each box of the rest and of the chain to its owner, and closes the chain.

@@ -623,10 +623,17 @@ os::DecommitRangeSet ChunkSource::return_pages(BoxBatch const& batch) noexcept {
     return window_.window_.decommit_all(ranges);
 }
 
-os::DecommitRangeSet ChunkSource::offer_pages(BoxBatch const& batch) noexcept {
+OfferAnswer ChunkSource::offer_pages(BoxBatch const& batch) noexcept {
     os::DecommitRanges ranges{};
     add_ranges_(batch, ranges);
-    return window_.window_.offer_all(ranges);
+    os::DecommitRangeSet const refused = window_.window_.offer_all(ranges);
+    std::size_t bytes = 0;
+    std::size_t rank = 0;
+    for (os::CommittedRange const& range : ranges) {
+        if (!refused.test(core::Index<os::kMaxDecommitRanges>::mask(rank))) bytes += range.size().raw();
+        ++rank;
+    }
+    return OfferAnswer{.refused = refused, .pages = core::ElementCount{bytes >> kPageShift}};
 }
 
 void ChunkSource::add_ranges_(BoxBatch const& batch, os::DecommitRanges& ranges) const noexcept {

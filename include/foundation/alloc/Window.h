@@ -342,6 +342,13 @@ inline constexpr std::size_t kPurgeBatch = kChunkPurgeBytesPerStep.raw() / kChun
 // The most entries of the chunk map that one step of a purge reads: the chunks of 16 GiB.
 inline constexpr std::uint32_t kPurgeScanPerStep = std::uint32_t{1} << 13;
 
+// The answer to the offer of a batch (offer_pages): the runs that the kernel refused, by their places in the batch, and
+// the pages in the ranges of the call that it did not refuse.
+struct OfferAnswer final {
+    ::foundation::os::DecommitRangeSet refused{};
+    ::foundation::core::ElementCount pages{std::size_t{0}};
+};
+
 // The largest count of the characters of the text of a WindowDiagnostic.
 inline constexpr std::size_t kWindowDiagnosticBytes = 384;
 
@@ -558,8 +565,8 @@ public:
 
     // Offers the frames of the runs of some boxes to the kernel (the offers of foundation/os/PageSource.h).  Each
     // page keeps its frame until the kernel needs memory, so it holds its old bytes or zeros, and nobody knows
-    // which.  Gives the set of the runs that the kernel refused.  Complexity: one call, or at most one for each run.
-    [[nodiscard]] ::foundation::os::DecommitRangeSet offer_pages(BoxBatch const& batch) noexcept;
+    // which.  Complexity: one call, or at most one for each run.
+    [[nodiscard]] OfferAnswer offer_pages(BoxBatch const& batch) noexcept;
 
     // Gives an owned chunk to another heap: writes the owner into the record
     // of the chunk and into its entry in the map (the writers of an entry).
