@@ -54,4 +54,19 @@ int loop_ends_the_owner() noexcept {
     return sum;
 }
 
+struct Both {
+    Items first{};
+    Items second{};
+};
+
+void put_first(Both both, Items& to) noexcept { to = std::move(both.first); }
+
+unsigned long second_member_stays_and_ends() noexcept {
+    Both both{};
+    Items home{};
+    View const view = both.second.view();
+    put_first(std::move(both), home);
+    return view.size();
+}
+
 }  // namespace planted

@@ -5692,6 +5692,37 @@ private:
             && can_hold_owner(TREE_TYPE(result), ended_parts(owner.type));
     }
 
+    // The classes with an end of which a part stays in the object at WHOLE, a parameter by value,
+    // after the moves of each path.  A part behind a pointer is no part of the object.  A second
+    // name of one part, as its member and its index, does not count again.  Complexity: the parts
+    // of the class, plus the square of the moved ones.
+    TypeSet left_parts(int whole, tree type) const {
+        std::map<unsigned, std::uint64_t> counts = count_ended_parts(type);
+        std::vector<int> gone;
+        for (int const taken : state_.taken_out) {
+            bool const is_known = std::any_of(gone.begin(), gone.end(), [&](int known) {
+                return places_.holds(known, taken) || places_.holds(taken, known);
+            });
+            if (taken == whole || !places_.holds(whole, taken) || places_.has_dereference(taken) || is_known) {
+                continue;
+            }
+            gone.push_back(taken);
+            for (const auto& [part, count] : count_ended_parts(places_.type(taken))) {
+                auto const stays = counts.find(part);
+                if (stays != counts.end()) {
+                    stays->second -= std::min(stays->second, count);
+                }
+            }
+        }
+        TypeSet left;
+        for (const auto& [part, count] : counts) {
+            if (count != 0) {
+                left.push_back(part);
+            }
+        }
+        return left;
+    }
+
     // The body ends here: each owner of the caller that a local still holds, and
     // each parameter by value that the path did not move away, ends with it.
     void leave() {
@@ -5709,16 +5740,7 @@ private:
             if (!is_indirect_type(TREE_TYPE(parameter)) && has_end(TREE_TYPE(parameter))
                 && state_.moved.count(static_cast<int>(DECL_UID(parameter))) == 0) {
                 int const whole = places_.root(parameter);
-                TypeSet gone;
-                for (int const taken : state_.taken_out) {
-                    if (taken != whole && places_.holds(whole, taken)) {
-                        add_types(gone, ended_parts(places_.type(taken)));
-                    }
-                }
-                const TypeSet& parts = ended_parts(TREE_TYPE(parameter));
-                TypeSet left;
-                std::set_difference(parts.begin(), parts.end(), gone.begin(), gone.end(), std::back_inserter(left));
-                note_ended(whole, left);
+                note_ended(whole, left_parts(whole, TREE_TYPE(parameter)));
             }
         }
     }

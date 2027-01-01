@@ -1064,6 +1064,21 @@ void add_parts(tree type, TypeSet& set, Visits& visits) {
     visit_fields(type, [&](tree field) { add_parts(TREE_TYPE(field), set, visits); });
 }
 
+// Adds TIMES to the count of TYPE and of each part of it by value that has an end.  Complexity: linear
+// in the parts that hold an end.
+void add_part_counts(tree type, std::uint64_t times, std::map<unsigned, std::uint64_t>& counts) {
+    constexpr std::uint64_t kArrayLength = 1000;
+    if (ended_parts(type).empty()) {
+        return;
+    }
+    times *= TREE_CODE(type) == ARRAY_TYPE ? kArrayLength : 1;
+    type = element_class(type);
+    if (is_owner_class(type)) {
+        counts[TYPE_UID(type)] += times;
+    }
+    visit_fields(type, [&](tree field) { add_part_counts(TREE_TYPE(field), times, counts); });
+}
+
 // Adds each class with an end that an object of TYPE holds in a member of a union
 // to SET.
 void add_cells(tree type, TypeSet& set, Visits& visits, bool is_in_union) {
@@ -1328,6 +1343,12 @@ const TypeSet& ended_parts(tree type) {
         add_parts(type, set, visits);
         return set;
     });
+}
+
+std::map<unsigned, std::uint64_t> count_ended_parts(tree type) {
+    std::map<unsigned, std::uint64_t> counts;
+    add_part_counts(type, 1, counts);
+    return counts;
 }
 
 const TypeSet& ended_cells(tree type) {

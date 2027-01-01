@@ -1774,13 +1774,16 @@ error owner_swaps src/owner_swaps.cpp:116 | this use reads a borrow of first in 
 error owner_swaps src/owner_swaps.cpp:127 | this use reads a borrow of first in view after an assignment of second
 
 # In the unit kept_owners the owner goes into a Box (33) or into one of two arguments (44), and each
-# home ends.  The body of a loop ends the owner of the View that the loop reads (50).
+# home ends.  The body of a loop ends the owner of the View that the loop reads (50).  A callee takes
+# two owners of one class by a value and keeps the first one, so the second one ends there (69).
 compile kept_owners src/kept_owners.cpp must-consume=on
 flag kept_owners -freflection
 exit kept_owners fail
 finding kept_owners view-escape stale-borrow src/kept_owners.cpp:33:12 | borrow of items in view after the end of the scope of box
 finding kept_owners view-escape stale-borrow src/kept_owners.cpp:44:12 | borrow of items in view after the end of the scope of one
 finding kept_owners view-escape stale-borrow src/kept_owners.cpp:50:38 | borrow of items in the cursor of a loop after an assignment of items
+finding kept_owners view-escape stale-borrow src/kept_owners.cpp:69:12 | borrow of both.second in view after a call of planted::put_first with a temporary
 error kept_owners src/kept_owners.cpp:33 | this use reads a borrow of items in view after the end of the scope of box
 error kept_owners src/kept_owners.cpp:44 | this use reads a borrow of items in view after the end of the scope of one
 error kept_owners src/kept_owners.cpp:50 | this use reads a borrow of items in the cursor of a loop after an assignment of items
+error kept_owners src/kept_owners.cpp:69 | this use reads a borrow of both.second in view after a call of planted::put_first with a temporary

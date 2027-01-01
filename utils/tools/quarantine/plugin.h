@@ -2494,6 +2494,9 @@ TypeSet class_ids(tree type);
 bool can_name_one_object(const TypeSet& named, const TypeSet& lent);
 // The class TYPE and each part of it by value that has an end.
 const TypeSet& ended_parts(tree type);
+// The number of the parts of each class that ended_parts() gives for TYPE, by the TYPE_UID.  An array
+// counts as very many elements.
+std::map<unsigned, std::uint64_t> count_ended_parts(tree type);
 // Each class with an end that an object of TYPE holds in a member of a union.
 const TypeSet& ended_cells(tree type);
 // The types in the own bytes of an object of TYPE: TYPE, each class of a member by
