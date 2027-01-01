@@ -362,11 +362,25 @@ static_assert(count_slots_of<core::Box<Inner>, Words<64, int>>().raw() == 64);
 static_assert(most_memory_of<Shelf>().heap.raw() == 9 * 896);
 static_assert(most_memory_of<Room>() == most_memory_of<Shelf>());
 static_assert(most_memory_of<Wrapped>() == most_memory_of<Shelf>());
-static_assert(bound_part<Shelf>().contents.raw() == 9);
+static_assert(bound_part<Shelf, EmptyHand, EmptyHand>().contents.raw() == 9);
+static_assert(bound_part<Shelf, EmptyHand, EmptyHand>().memory == most_memory_of<Shelf>());
 static_assert(bound_part<Shelf, Hand, Constant>().contents.raw() == 9 + 3 + 1);
 static_assert(bound_part<Shelf, Hand, Constant>().memory
               == MemoryBound{.heap = core::ByteCount{std::size_t{13 * 896}},
                              .own_pages = whole_pages(core::ByteCount{std::size_t{800}})});
+// A part needs no hand when its contents hold no memory, or when its places count the contents in hand.
+namespace demand_check {
+template <class Content, HandCount InHand>
+struct Shelved final {
+    using value_type = Content;
+    static constexpr NoLoss no_loss = NoLoss::starter_keeps_content;
+    [[nodiscard]] static consteval PlaceFacts place_facts() noexcept {
+        return PlaceFacts{.places = core::ElementCount{std::size_t{8}}, .in_hand = InHand};
+    }
+};
+}  // namespace demand_check
+static_assert(bound_part<Shelved<int, HandCount::beside_places>>().contents.raw() == 8);
+static_assert(bound_part<Shelved<core::Box<Inner>, HandCount::in_places>>().memory == heap_of(8 * 896));
 // A part with many threads on a side gets the hand of each one.
 namespace demand_check {
 struct Merge final {
@@ -416,12 +430,12 @@ struct RowedHand final {
 };
 inline constexpr std::size_t kRowedBox = block_bytes(core::ByteCount{sizeof(Rowed)}).raw();
 }  // namespace demand_check
-static_assert(bound_part<RowedShelf, RowedHand, SharedLimit<RowLimit>>().contents.raw() == 9);
-static_assert(bound_part<RowedShelf, RowedHand, SharedLimit<RowLimit>>().memory
+static_assert(bound_part<RowedShelf, EmptyHand, RowedHand, SharedLimit<RowLimit>>().contents.raw() == 9);
+static_assert(bound_part<RowedShelf, EmptyHand, RowedHand, SharedLimit<RowLimit>>().memory
               == MemoryBound{.heap = core::ByteCount{9 * kRowedBox + 8 * 1000 + 16 * 9}});
-static_assert(bound_part<RowedShelf, RowedHand, SharedLimit<RowCount>>().memory
-              == bound_part<RowedShelf, RowedHand, SharedLimit<RowLimit>>().memory);
-static_assert(bound_part<RowedShelf, SharedLimit<SmallerCount>>().memory
+static_assert(bound_part<RowedShelf, EmptyHand, RowedHand, SharedLimit<RowCount>>().memory
+              == bound_part<RowedShelf, EmptyHand, RowedHand, SharedLimit<RowLimit>>().memory);
+static_assert(bound_part<RowedShelf, EmptyHand, EmptyHand, SharedLimit<SmallerCount>>().memory
               == MemoryBound{.heap = core::ByteCount{8 * kRowedBox + 8 * 10 + 16 * 8}});
 // The walk of one content alone still takes the most rows of each.
 static_assert(most_memory_of<Rowed>().heap == block_bytes(core::ByteCount{std::size_t{8 * 1000}}));

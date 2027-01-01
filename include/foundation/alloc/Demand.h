@@ -12,6 +12,7 @@
 //                              the bound of a part whose sides have the classes Hands in
 //                              hand
 //   EachOf<Hand, Count>        the hands of Count threads of one side, for bound_part
+//   EmptyHand                  the hand of a side that never has a content in hand, for bound_part
 //   SharedLimit<Limit>         the limit on the rows of all contents of a part, for bound_part
 //
 // Number or refusal
@@ -66,6 +67,11 @@
 //   bound.  An object, a Box of it, and the word and the cell of the Box are each one slot.  A
 //   hand that holds a run of contents with a count of the run time stops the build.
 //   bound_part does not add the other blocks of a hand.
+//
+//   A content that holds a block takes its memory along when a side has it in hand.  So for such a
+//   part, bound_part asks for the hand of each side, and EmptyHand states that a side has none.  A
+//   number with no word about the hands would be too small, and nobody would see it.  A part whose
+//   places count the contents in hand needs no hand (HandCount of foundation/alloc/PlaceFacts.h).
 //
 // Shared limit
 //   The contents of a part can hold rows of a count of the run time, and a limit beside the
@@ -129,6 +135,10 @@ namespace foundation::alloc {
 // The hands of Count threads that each have a Hand (bound_part).
 template <class Hand, std::size_t Count>
 struct EachOf final {};
+
+// The hand of a side that never has a content in hand, such as one that gives each content on inside of
+// one call (bound_part).
+struct EmptyHand final {};
 
 // The limit that the contents of a part share (bound_part).
 template <class Limit>
@@ -822,13 +832,24 @@ template <class Part, class Content, std::size_t Count, std::size_t Rows>
     return add_(part, answer_of_(contents, ^^Object), ^^Part);
 }
 
+// True when a content holds a block of its own, or one that the walk cannot bound.
+template <class Content>
+[[nodiscard]] consteval bool holds_memory_() {
+    if constexpr (names_shared_limit_<ObjectOf<Content>>()) {
+        return true;
+    } else {
+        constexpr MemoryAnswer answer = memory_answer_v<Content>;
+        return !answer.has_number() || answer.amount != MemoryBound{};
+    }
+}
+
 }  // namespace detail
 
-// The bound of a part whose sides have the classes Hands in hand (part).  With no hand, it is the
-// bound of the part alone.  A side with many threads gives EachOf of its hand and of the count of
-// its threads.  Contents that share a limit need that limit among the hands (shared limit).  A
-// borrow of a part holds no content, and a derived class states no places, so the caller names the
-// part itself.
+// The bound of a part whose sides have the classes Hands in hand (part).  With contents that hold no
+// memory, a part needs no hand, and the bound is the one of the part alone.  A side with many threads
+// gives EachOf of its hand and of the count of its threads.  Contents that share a limit need that
+// limit among the hands (shared limit).  A borrow of a part holds no content, and a derived class
+// states no places, so the caller names the part itself.
 template <StatesPlaces Part, class... Hands>
 [[nodiscard]] consteval PartBound bound_part() noexcept {
     static_assert(detail::own_statements_v<Part>.has_places,
@@ -841,6 +862,12 @@ template <StatesPlaces Part, class... Hands>
                       || (detail::HandSlots<Content, Hands>::tells_threads || ...),
                   "bound_part: many threads start or end the contents of this part, and each one has a hand.  Give "
                   "EachOf<Hand, Count> with the count of the threads for that side");
+    static_assert(facts.in_hand == HandCount::in_places
+                      || (std::size_t{0} + ... + std::size_t{!detail::is_shared_limit_v<Hands>}) >= 2
+                      || !detail::holds_memory_<Content>(),
+                  "bound_part: the contents of this part hold memory, and a side takes it along when it has one in "
+                  "hand.  Name the class of what each side has in hand, one for each side, and EmptyHand for a side "
+                  "that never has one");
     constexpr std::size_t in_hand = [] consteval {
         std::size_t slots = 0;
         ((slots = core::strict_add(slots, detail::HandSlots<Content, Hands>::count)), ...);

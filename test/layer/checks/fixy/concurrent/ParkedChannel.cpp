@@ -7,6 +7,8 @@
 #include <foundation/Brand.h>
 #include <foundation/alloc/Demand.h>
 #include <foundation/alloc/PlaceFacts.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
 #include <foundation/permissions/Permission.h>
 
 #include <type_traits>
@@ -73,6 +75,13 @@ static_assert(waits_with_the_facts_of_<ParkedChannel<Boxes>>(Boxes::place_facts(
 // The channel holds its Boxes as words in cells, and the fold counts each of them one time.
 static_assert(::foundation::alloc::most_memory_of<ParkedChannel<Boxes>>().heap.raw()
               == 4 * ::foundation::alloc::most_memory_of<::foundation::core::Box<int>>().heap.raw());
+// A receive gives the Box out of the channel, so the bound adds the Box in the hand of each side.
+struct BoxHand final {
+    ::foundation::core::Option<::foundation::core::Box<int>> held;
+};
+static_assert(::foundation::alloc::bound_part<ParkedChannel<Boxes>, BoxHand, BoxHand>().contents.raw() == 4 + 2);
+static_assert(::foundation::alloc::bound_part<ParkedChannel<Boxes>, BoxHand, BoxHand>().memory.heap.raw()
+              == 6 * ::foundation::alloc::most_memory_of<::foundation::core::Box<int>>().heap.raw());
 
 }  // namespace detail::parked_channel_checks
 

@@ -36,7 +36,8 @@ struct Shelf final {
 }  // namespace
 
 int main() {
+    using ::foundation::alloc::EmptyHand;
     constexpr ::foundation::alloc::PartBound bound =
-        ::foundation::alloc::bound_part<Shelf, ::foundation::alloc::SharedLimit<OtherLimit>>();
+        ::foundation::alloc::bound_part<Shelf, EmptyHand, EmptyHand, ::foundation::alloc::SharedLimit<OtherLimit>>();
     return bound.contents.raw() == 0 ? 0 : 1;
 }

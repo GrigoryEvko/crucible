@@ -7,7 +7,8 @@
 //   EndOrder             the order in which the contents of a part end
 //   FullAnswer           what a start does when no place is empty
 //   NoLoss               why a start with no empty place loses nothing
-//   MemoryBound          the most bytes of blocks of the heap, and of own pages
+//   HandCount            where a content counts while a side has it in hand
+//   MemoryBound         the most bytes of blocks of the heap, and of own pages
 //   PlaceFacts           the facts of a part
 //   StatesPlaces<Part>   a part that states its facts, with a bound of its places
 //   PartBound            the most contents of a part, and the most memory of it
@@ -82,6 +83,15 @@ enum class NoLoss : std::uint8_t {
     starter_keeps_content = 0,
 };
 
+// Where a content counts while a side has it in hand, before its start or after its end.
+enum class HandCount : std::uint8_t {
+    // The places do not count it, such as a message that a receive took out of a channel.  So a bound of
+    // the part needs the count of each side (bound_part of foundation/alloc/Demand.h).
+    beside_places = 0,
+    // The places count it, such as the chunk that a side of a loop of chunks fills or reads.
+    in_places = 1,
+};
+
 // The most bytes of the blocks of a value: the blocks of the heap, and the own pages.
 struct MemoryBound final {
     core::ByteCount heap{std::size_t{0}};
@@ -124,6 +134,9 @@ struct PlaceFacts final {
     // most ended places that the ending side did not give back.
     core::ElementCount held_by_starter{std::size_t{0}};
     core::ElementCount held_by_ender{std::size_t{0}};
+    HandCount in_hand = HandCount::beside_places;
+
+    [[nodiscard]] constexpr bool operator==(PlaceFacts const&) const noexcept = default;
 };
 
 // The bound of a part: its most contents, and the memory of the part with all of them

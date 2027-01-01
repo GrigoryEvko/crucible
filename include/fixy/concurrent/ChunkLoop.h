@@ -588,6 +588,7 @@ public:
             .when_full = ::foundation::alloc::FullAnswer::waits,
             .held_by_starter = ElementCount{std::size_t{1}},
             .held_by_ender = ElementCount{std::size_t{1}},
+            .in_hand = ::foundation::alloc::HandCount::in_places,
         };
     }
 
