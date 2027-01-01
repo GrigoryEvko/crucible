@@ -1802,6 +1802,8 @@ error kept_owners src/kept_owners.cpp:69 | this use reads a borrow of both.secon
 compile order_escapes src/order_escapes.cpp must-consume=on
 flag order_escapes -freflection
 exit order_escapes fail
+finding order_escapes quarantine std-entity src/order_escapes.cpp:50:22 | std::forward
+finding order_escapes lifetime-twin unmarked-store src/order_escapes.cpp:61:36 | planted::stores_behind_a_reference() parameter 1 into parameter 3
 finding order_escapes view-escape stale-borrow src/order_escapes.cpp:109:30 | borrow of items in view after a call of planted::copies_a_reference with items
 finding order_escapes view-escape stale-borrow src/order_escapes.cpp:115:27 | borrow of items in snap after a call of planted::copies_a_member with items
 finding order_escapes view-escape stale-borrow src/order_escapes.cpp:121:30 | borrow of items in view after a call of planted::passes_a_reference with items
@@ -1829,6 +1831,7 @@ error order_escapes src/order_escapes.cpp:165 | this use reads a borrow of items
 compile member_names src/member_names.cpp must-consume=on
 flag member_names -freflection
 exit member_names fail
+finding member_names proof-routes union src/member_names.cpp:17:7 | union: Cell
 finding member_names view-escape stale-borrow src/member_names.cpp:35:13 | borrow of one in name after an assignment of one
 finding member_names view-escape stale-borrow src/member_names.cpp:45:13 | borrow of one in name after an assignment of one
 finding member_names view-escape stale-borrow src/member_names.cpp:55:25 | borrow of one in second after an assignment of one
