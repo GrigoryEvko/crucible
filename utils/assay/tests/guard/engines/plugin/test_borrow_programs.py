@@ -116,6 +116,11 @@ struct Wrap final {
     Owner owner{};
     std::uint32_t mark = 0;
 };
+template <class Owner>
+struct Duo final {
+    Owner first{};
+    Owner second{};
+};
 template <class Body>
 struct Job final {
     Body body;
@@ -220,6 +225,8 @@ template <class Owner>
     one = make<Owner>();
     two = make<Owner>();
 }
+template <class Owner>
+[[maybe_unused]] void put_first(Duo<Owner> both, Owner& home) noexcept { home = std::move(both.first); }
 [[maybe_unused]] void turn_members(Two& two) noexcept {
     View const kept = two.first;
     two.first = two.second;
@@ -529,8 +536,15 @@ class Writer:
 
     def change_both(self, name: str, other: str) -> None:
         """Let a callee or a loop move two owners, and end one of them."""
-        door = self.source.choice(("loop", "swap_times", "swap_and_end", "swap_and_take", "put_over_and_end"))
+        door = self.source.choice(
+            ("loop", "swap_times", "swap_and_end", "swap_and_take", "put_over_and_end", "put_first")
+        )
         times = self.source.randint(0, 3)
+        if door == "put_first":
+            words = f"Duo<O>{{std::move({name}), std::move({other})}}"
+            self.lines.append(f"{{ O home{{}}; put_first({words}, home); {name} = std::move(home); }}")
+            self.model.end(other)
+            return
         if door == "loop":
             self.lines.append(f"for (std::uint32_t turn = 0; turn < {times}U; ++turn) {{ fc::swap({name}, {other}); }}")
         else:
