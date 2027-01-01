@@ -95,6 +95,8 @@ constexpr std::uint64_t kHelperSlice = 100000;
 constexpr std::uint64_t kHostSlice = 0;
 // The sleep of an answer to a hit while another thread is inside of a step of the purge, in nanoseconds.
 constexpr std::uint64_t kSleepBesideAStep = 10000;
+// The sleep of the helper between its start and the one of the watch of the limits: 10 ms.
+constexpr std::uint64_t kSleepBeforeTheWatch = 10000000;
 
 // The CPU of a starter that the kernel does not tell.  No mask holds it.
 constexpr std::uint32_t kNoCpu = ~std::uint32_t{0};
@@ -637,9 +639,6 @@ public:
         if (files_.start(io, eff::extract_bare_from_ctx<eff::Effect::Block>(ctx)).is_err()) return;
         levels_ = ::fixy::cgroup::watch_limits(ctx, files_);
         has_limit_ = ::fixy::cgroup::has_memory_limit(ctx, levels_);
-        // The kernel registers a process with many threads only after each CPU passed through its scheduler.  That can
-        // take some milliseconds, which the first visit after a hit does not have.
-        static_cast<void>(os::register_process_barrier().is_ok());
         announce();
     }
 
@@ -824,11 +823,24 @@ void run_periods(Ctx const& ctx) noexcept {
     // A helper without the hook of the first thread can be the last thread of its process.  It then runs the exit functions
     // of the program, which need the descriptors of the program, so it takes no table of its own (the first thread).
     bool can_start_watch = memory_helper_cell.watch.load_acquire() == FirstThreadWatch::hook;
+    bool has_barrier = false;
     LimitWatch watch{};
     RestMeter rest{};
+    // The one read of the held bytes in a turn, because a take writes them.
+    auto const has_work = []() noexcept {
+        return is_wanted() && alloc::process_held_memory.held() >= end_bytes()
+            && memory_helper_cell.thread.run() == MemoryHelperRun::runs;
+    };
     // With one core, the helper ends before its first period, and it lets no take start a next one (the cores).
     if (is_automatic()) static_cast<void>(settle_cores());
     if (!is_wanted() && try_end(kHelperStartBytes)) return;
+    // The start of the watch comes after a short sleep, so a short program does not pay for it.
+    bool const has_slept =
+        sleep_for_period(ctx, core::min(kSleepBeforeTheWatch, decay.raw()), watch) == PeriodEnd::over;
+    if (has_slept && can_start_watch && has_work()) {
+        can_start_watch = false;
+        watch.start(ctx);
+    }
     for (;;) {
         os::Nanoseconds const sleep{pace.decays() * decay.raw()};
         PeriodEnd const slept = sleep_for_period(ctx, sleep.raw(), watch);
@@ -850,12 +862,14 @@ void run_periods(Ctx const& ctx) noexcept {
             offer_ready_pages(ctx, watch, rest);
         }
         look_at_first_thread(ctx);
-        // The one read of the held bytes in a turn, because a take writes them.
-        bool const has_work = is_wanted() && alloc::process_held_memory.held() >= end_bytes();
-        if (has_work && memory_helper_cell.thread.run() == MemoryHelperRun::runs) {
-            // The start of the watch comes after the first sleep, so the take that started the helper does not wait for
-            // it, and a short program does not pay for it.
+        if (has_work()) {
+            // The allocator can hold less at the first look and more now.
             if (core::exchange(can_start_watch, false)) watch.start(ctx);
+            // The kernel registers a process with many threads only after each CPU passed through its scheduler.  The
+            // sleep for it takes some milliseconds, which a visit after a hit does not have.  Nothing ends that sleep
+            // early, also not the end of the process, so a program that ends in its first period does not meet it.
+            if (slept == PeriodEnd::over && watch.can_sleep() && !core::exchange(has_barrier, true))
+                static_cast<void>(os::register_process_barrier().is_ok());
             // A turn of MemoryHelper::on asks the heaps at its flip, so they hear of each period.
             if (slept == PeriodEnd::over && is_automatic() && watch.needs_news_of_periods()) tell_period(ctx);
             continue;

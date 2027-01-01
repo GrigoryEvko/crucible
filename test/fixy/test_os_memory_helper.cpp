@@ -7,6 +7,8 @@
 //   - Takes that pass the limit at the end of a helper: their memory goes back with no later take.
 //   - With the setting off, no take starts it, and a change to off ends one that runs, also in a sleep of an
 //     hour.  A change to on starts it at once when the allocator holds more than the limit.
+//   - The setting off and the end of the process come while the helper registers the barrier of the process, which no
+//     signal ends early.  Both wait for that sleep and end well.
 //   - A start that the host refuses comes again after 10 MiB more, and each take still gets its span.  A
 //     refusal after the end of a helper leaves that helper to the join of off.
 //   - A thread with the policy SCHED_IDLE or SCHED_BATCH gives the helper its own.
@@ -394,6 +396,21 @@ void read_proc_of_started_helper(ThreadFile const& file, Spans& held, ProcText& 
     set_helper(MemoryHelper::on, 50 * kMillisecond);
     take_spans(held, kSpansPastTheLimit);
     wait_for_proc_of_helper(file, found);
+}
+
+// Returns while the helper registers the barrier of the process, a sleep of the kernel that no signal ends, or after many
+// looks.  The helper registers it one time in a process, after its first period.
+void meet_the_registration_of_the_barrier(Spans& held) noexcept {
+    set_helper(MemoryHelper::on, kMillisecond / 10);
+    take_spans(held, kSpansPastTheLimit);
+    bool has_met = false;
+    for (std::uint32_t looks = 0; looks < 2000 && !has_met; ++looks) {
+        ProcText state{};
+        read_proc_of_helper(kStat, state);
+        has_met = core::find(state.view(), core::TextView{"(crucible-memory) D "}).is_some();
+    }
+    core::report(core::Sink::Err, "the end comes {} the registration\n",
+                 has_met ? core::TextView{"inside of"} : core::TextView{"after"});
 }
 
 // The bits of the signals 4, 5, 7, 8, 11 and 31 are zero in the mask of the helper.  The kernel never blocks 9
@@ -881,6 +898,21 @@ int main() {
     run_case("no_take_is_lost_at_the_end", [] noexcept { no_take_is_lost_at_the_end(); });
     run_case("setting_off_starts_none", [] noexcept { setting_off_starts_none(); });
     run_case("setting_off_wakes_the_helper", [] noexcept { setting_off_wakes_the_helper(); });
+    run_case("setting_off_waits_for_the_registration", [] noexcept {
+        Spans held{};
+        meet_the_registration_of_the_barrier(held);
+        pages::set_memory_helper(kSetter, MemoryHelper::off);
+        CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper());
+    });
+#if !defined(__SANITIZE_THREAD__)
+    // The end of the child is the one of its process, with the helper in the middle of its work.
+    require_clean_child([] noexcept {
+        Spans held{};
+        meet_the_registration_of_the_barrier(held);
+        fp::exit_now(kTest, 0);
+    });
+    core::report(core::Sink::Out, "  process_ends_in_the_registration: PASSED\n");
+#endif
     run_case("helper_blocks_each_signal_but_a_fault", [] noexcept { helper_blocks_each_signal_but_a_fault(); });
     run_case("helper_opens_the_signals_of_a_fault", [] noexcept { helper_opens_the_signals_of_a_fault(); });
     run_case("helper_has_the_other_cpus_of_the_process", [] noexcept { helper_has_the_other_cpus_of_the_process(); });

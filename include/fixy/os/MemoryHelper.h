@@ -94,8 +94,11 @@
 //   On an EPYC 9754, the first page comes 0.9 ms after the wake of the helper when no thread is busy, and 1.2 ms
 //   after it beside 200 busy threads.  The first 60,000 pages take 39 ms and 233 ms.  An answer interrupts the busy
 //   threads: the p99 of 40 takes went from 10.8 to 12.4 us there, and the p50 stayed at 2.9 us.
-//   The helper opens these files after its first sleep, one decay time after its start, so a hit before that
-//   finds no answer.  A take does not wait for it, and a shorter program does not pay for it.
+//   The helper opens these files 10 ms after its start, which takes about 0.35 ms of its CPU time.  A hit before
+//   that finds no answer.  A take does not wait for it, and a shorter program does not pay for it.
+//   The kernel registers the barrier of the visits in a sleep of 16 to 310 ms, which nothing ends early, also not
+//   the end of the process.  So the helper registers it only after its first period.  A hit before that gives the
+//   free spans and the free chunks at once, and the first visit then waits for the registration.
 //   A host with no limit has no such event, and a trigger on /proc/pressure/memory comes after the end of a
 //   program there.  So a program on such a host offers no page of a sleeping thread.  The same holds on a
 //   kernel that refuses a table of descriptors for one thread, in a build with ThreadSanitizer, and in a

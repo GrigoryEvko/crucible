@@ -8,7 +8,7 @@
 //     more, until 20 of these stops came in the middle of an answer to a hit.  Each stop ends the helper.  A build with
 //     AddressSanitizer needs half of both counts.
 //   - The helper of a program that states no setting offers the pages of threads that slept before its start.  It does so
-//     also while another purger of the host lives and waits out its period.
+//     also while another purger of the host lives and waits out its period, and in its own first period.
 //   - In a program with no limit, such a helper tells the heaps of no period, so no thread pays for the news, and it
 //     offers no page.  A limit that comes later still gets its answer at the first hit.  With a limit from the start, the
 //     heaps hear of periods, and some pages of sleeping threads stand offered before any hit, also while another purger of
@@ -336,8 +336,9 @@ enum class HelperStart : std::uint8_t {
 // prepare runs, a map of the process starts the helper, and body takes the HelperStart.  At the end, each thread finds the
 // bytes of each live block.
 template <class Prepare, class Body>
-void run_beside_automatic_helper(Prepare const& prepare, Body const& body) noexcept {
-    pages::set_memory_helper_decay(kTest, os::Nanoseconds{kMillisecond});
+void run_beside_automatic_helper(Prepare const& prepare, Body const& body,
+                                 os::Nanoseconds decay = os::Nanoseconds{kMillisecond}) noexcept {
+    pages::set_memory_helper_decay(kTest, decay);
     Shared shared{};
     auto const make_sleeper = [&shared]() noexcept {
         return [&shared]() noexcept {
@@ -397,11 +398,19 @@ void automatic_helper_offers_the_pages_of_sleepers() noexcept {
                                 [](HelperStart start) noexcept { find_the_offers_at_a_limit(start); });
 }
 
+constexpr os::Nanoseconds kHour{std::uint64_t{3600000000000}};
+
+// The first period of the helper takes an hour, so only a watch that opens long before its end finds the hit.
+void hit_in_the_first_period_gets_its_answer() noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::enter_inner_group());
+    run_beside_automatic_helper([]() noexcept {}, [](HelperStart start) noexcept { find_the_offers_at_a_limit(start); },
+                                kHour);
+}
+
 // Another purger of the host lives, as the one of a pipeline does, and it waits out a period of an hour.  So only steps of
 // the helper between two steps of that purger can offer the pages.
 void answer_comes_beside_another_purger() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::enter_inner_group());
-    constexpr os::Nanoseconds kHour{std::uint64_t{3600000000000}};
     auto const meet_the_limit = [](HelperStart start) noexcept {
         ::fixy::Box<pages::HostChunkPurger> purger =
             pages::mint_host_chunk_purger(kTest, kHour).expect("the helper holds the purger only for a step");
@@ -586,6 +595,8 @@ template <class Body>
                               [] noexcept { stops_come_in_the_middle_of_an_answer(); })
         && is_held_in_own_groups("automatic_helper_offers_the_pages_of_sleepers",
                                  [] noexcept { automatic_helper_offers_the_pages_of_sleepers(); })
+        && is_held_in_own_groups("hit_in_the_first_period_gets_its_answer",
+                                 [] noexcept { hit_in_the_first_period_gets_its_answer(); })
         && is_held_in_own_groups("answer_comes_beside_another_purger",
                                  [] noexcept { answer_comes_beside_another_purger(); })
         && is_held_in_own_groups("limit_that_comes_later_gets_its_answer",
