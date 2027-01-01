@@ -6,7 +6,7 @@
 // handle word, which a C caller gives, would prove nothing, and the private
 // constructor refuses it.
 
-#include "../../vessel/torch/vigil_handles.h"
+#include "../../vessel/torch/vigil_slots.h"
 
 int main() {
     const crucible::vessel::HeldVigil forged{crucible::vessel::VigilHandle{1}};

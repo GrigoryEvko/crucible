@@ -3,7 +3,7 @@
 // A HeldVigil names one claim of one thread on the slot of a Vigil.  A copy
 // could go to another thread, which holds no claim, so the proof has no copy.
 
-#include "../../vessel/torch/vigil_handles.h"
+#include "../../vessel/torch/vigil_slots.h"
 
 namespace {
 [[maybe_unused, nodiscard]] crucible::vessel::HeldVigil copy_of(crucible::vessel::HeldVigil const& proof) {
