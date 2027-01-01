@@ -2650,6 +2650,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::pages::ThpModeOfText,
      "the validator of the text of the THP mode: it has a static check only, no object of it exists, and it is "
      "never a value"},
+    {^^::fixy::pages::ThpDefragOfText,
+     "the validator of the text of the compaction setting of the THP: it has a static check only, no object of it "
+     "exists, and it is never a value"},
     {^^::fixy::pages::HostChunkPurgerTag,
      "the tag of the singleton claim of the purger of the host: it holds no value and makes no claim"},
     {^^::fixy::pages::HostChunkPurger,

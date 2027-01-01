@@ -39,7 +39,8 @@
 //   /sys/kernel/mm/transparent_hugepage/enabled, such as "always [madvise]
 //   never".  read_thp_mode reads the file as a text from outside the process
 //   (a Tagged External text), and parse_thp_mode admits it into ThpMode.  The
-//   read is one read of a small file, so its gate is IO and Block.
+//   read is one read of a small file, so its gate is IO and Block.  read_thp_defrag
+//   reads the file defrag beside it in the same way, into ThpDefrag.
 //
 // Slot of a page range
 //   A PageRangeSlot<Label> holds one page range and a label of one byte, and
@@ -542,6 +543,22 @@ template <typename Ctx>
                                              eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), kThpModePath, text));
     static_cast<void>(read);
     return parse_thp_mode(::fixy::mint_tagged<::fixy::tags::source::External>(std::move(text)));
+}
+
+// The file of what a fault does when the kernel has no free huge page (ThpDefrag).
+inline constexpr ::foundation::os::AbsoluteCText kThpDefragPath{"/sys/kernel/mm/transparent_hugepage/defrag"};
+
+// Reads that setting of the system, as read_thp_mode reads the mode.  Complexity: one read
+// of a small file.
+template <typename Ctx>
+    requires CtxReadsThpMode<Ctx>
+[[nodiscard]] ::foundation::core::Result<ThpDefrag, ::foundation::os::Errno> read_thp_defrag(Ctx const& ctx) noexcept {
+    ::foundation::core::FixedText<kThpModeTextBytes> text{};
+    CRUCIBLE_TRY(read, ::foundation::os::read_file(eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
+                                                   eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), kThpDefragPath,
+                                                   text));
+    static_cast<void>(read);
+    return parse_thp_defrag(::fixy::mint_tagged<::fixy::tags::source::External>(std::move(text)));
 }
 
 }  // namespace fixy::pages

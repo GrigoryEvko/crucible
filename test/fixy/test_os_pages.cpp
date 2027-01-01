@@ -387,17 +387,41 @@ void thp_mode_parses_the_word_in_brackets() {
     CRUCIBLE_FATAL_INVARIANT(names_no_mode(mode_of("")));
 }
 
+// The defrag setting of a text, with the same rule.
+[[nodiscard]] core::Result<pages::ThpDefrag, os::Errno> defrag_of(core::TextView text) noexcept {
+    core::FixedText<pages::kThpModeTextBytes> held{};
+    held.append(text).expect("a test text fits the text of the setting");
+    return pages::parse_thp_defrag(::fixy::mint_tagged<::fixy::tags::source::External>(std::move(held)));
+}
+
+void thp_defrag_parses_the_word_in_brackets() {
+    using enum pages::ThpDefrag;
+    CRUCIBLE_FATAL_INVARIANT(defrag_of("always defer defer+madvise [madvise] never\n").ok().value_or(never) == madvise);
+    CRUCIBLE_FATAL_INVARIANT(defrag_of("always [defer] defer+madvise madvise never\n").ok().value_or(never) == defer);
+    CRUCIBLE_FATAL_INVARIANT(defrag_of("always defer [defer+madvise] madvise never\n").ok().value_or(never)
+                             == defer_and_madvise);
+    CRUCIBLE_FATAL_INVARIANT(defrag_of("[always] defer defer+madvise madvise never\n").ok().value_or(never) == always);
+    CRUCIBLE_FATAL_INVARIANT(defrag_of("always defer defer+madvise madvise [never]").ok().value_or(always) == never);
+    constexpr core::FixedArray<core::TextView, 4> kNoSetting{"always defer madvise never", "[defer+]", "always [defer",
+                                                             ""};
+    for (core::TextView const text : kNoSetting)
+        CRUCIBLE_FATAL_INVARIANT(defrag_of(text).err().value_or(os::Errno::eio) == os::Errno::einval);
+}
+
 // The THP mode of the host is one of the three, or the host has no THP and
-// the read gives enoent.
+// the read gives enoent.  The same holds for the defrag setting.
 void thp_mode_reads_the_mode_of_the_host() {
     core::Result<pages::ThpMode, os::Errno> const mode = pages::read_thp_mode(kStartup);
     CRUCIBLE_FATAL_INVARIANT(mode.is_ok() || mode.err().value_or(os::Errno::eio) == os::Errno::enoent);
+    core::Result<pages::ThpDefrag, os::Errno> const defrag = pages::read_thp_defrag(kStartup);
+    CRUCIBLE_FATAL_INVARIANT(defrag.is_ok() || defrag.err().value_or(os::Errno::eio) == os::Errno::enoent);
 }
 
 }  // namespace
 
 int main() {
     thp_mode_parses_the_word_in_brackets();
+    thp_defrag_parses_the_word_in_brackets();
     thp_mode_reads_the_mode_of_the_host();
     lock_and_unlock_reach_the_kernel();
     huge_page_advice_covers_the_whole_huge_pages();

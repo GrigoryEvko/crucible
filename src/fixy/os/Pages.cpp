@@ -116,13 +116,13 @@ core::Result<ThpSetting, os::Errno> prctl_sys(::fixy::GrantKey<sc::SyscallId::pr
 
 namespace fixy::pages {
 
-// The first bracket pair of the text holds the mode: the kernel writes each
-// mode and puts the active one in brackets.
-::foundation::core::Result<ThpMode, ::foundation::os::Errno>
-ThpModeOfText::check(::foundation::core::FixedText<kThpModeTextBytes>&& text) noexcept {
+namespace {
+
+// The word in the first bracket pair of a text, or none for a text with no pair: the
+// kernel writes each value of a setting and puts the active one in brackets.
+[[nodiscard]] ::foundation::core::Option<::foundation::core::TextView>
+word_in_brackets(::foundation::core::TextView view) noexcept {
     namespace core = ::foundation::core;
-    constexpr core::Result<ThpMode, ::foundation::os::Errno> kNoMode{core::err(::foundation::os::Errno::einval)};
-    core::TextView const view = text.view();
     std::size_t const absent = view.size();
     std::size_t open = absent;
     std::size_t close = absent;
@@ -135,12 +135,34 @@ ThpModeOfText::check(::foundation::core::FixedText<kThpModeTextBytes>&& text) no
         }
         ++position;
     }
-    if (close == absent) return kNoMode;
-    CRUCIBLE_LET_ELSE(word, view.window(open + 1, close - open - 1), kNoMode);
+    if (close == absent) return core::none;
+    return view.window(open + 1, close - open - 1);
+}
+
+}  // namespace
+
+::foundation::core::Result<ThpMode, ::foundation::os::Errno>
+ThpModeOfText::check(::foundation::core::FixedText<kThpModeTextBytes>&& text) noexcept {
+    namespace core = ::foundation::core;
+    constexpr core::Result<ThpMode, ::foundation::os::Errno> kNoMode{core::err(::foundation::os::Errno::einval)};
+    CRUCIBLE_LET_ELSE(word, word_in_brackets(text.view()), kNoMode);
     if (word == core::TextView{"always"}) return ThpMode::always;
     if (word == core::TextView{"madvise"}) return ThpMode::madvise;
     if (word == core::TextView{"never"}) return ThpMode::never;
     return kNoMode;
+}
+
+::foundation::core::Result<ThpDefrag, ::foundation::os::Errno>
+ThpDefragOfText::check(::foundation::core::FixedText<kThpModeTextBytes>&& text) noexcept {
+    namespace core = ::foundation::core;
+    constexpr core::Result<ThpDefrag, ::foundation::os::Errno> kNoValue{core::err(::foundation::os::Errno::einval)};
+    CRUCIBLE_LET_ELSE(word, word_in_brackets(text.view()), kNoValue);
+    if (word == core::TextView{"always"}) return ThpDefrag::always;
+    if (word == core::TextView{"defer"}) return ThpDefrag::defer;
+    if (word == core::TextView{"defer+madvise"}) return ThpDefrag::defer_and_madvise;
+    if (word == core::TextView{"madvise"}) return ThpDefrag::madvise;
+    if (word == core::TextView{"never"}) return ThpDefrag::never;
+    return kNoValue;
 }
 
 }  // namespace fixy::pages
