@@ -63,9 +63,10 @@
 //   gives back the frames of the pages past the retained limit that the arena
 //   touched.  Those pages keep their access, so the next epoch makes no call
 //   to touch them again.  An epoch whose high-water mark stays at or below the
-//   limit makes no call at its end.  The limit is default_retained_bytes_limit
-//   until set_retained_limit sets a different one.  A decommit that the
-//   kernel refuses leaves the frames, and refused_decommits() counts it.
+//   limit makes no call at its end, apart from the one of a row (Rows below).
+//   The limit is default_retained_bytes_limit until set_retained_limit sets a
+//   different one.  A decommit that the kernel refuses leaves the frames, and
+//   refused_decommits() counts it.
 //
 //   A run past the budget gives EpochFull, with the bytes of the run and the
 //   bytes that the epoch gave out.  The refused run takes no byte, so the body
@@ -77,6 +78,15 @@
 //   that goes on after a refusal takes the memory first (try_back_epoch_arena), and
 //   it mints the arena of the EpochBacking.  So each arena has its memory, and no
 //   arena stands for a refusal.  The commit of a later step still ends the process.
+//
+// Rows
+//   An arena whose large epochs are rare would keep the frames of the largest one up to the
+//   retained limit, and nobody would use them.  So the arena counts its epochs in rows of
+//   kEpochRow.  The end of a row gives back the frame of each page past kEpochRowFloor that no
+//   epoch of the row touched, with the same call as the limit.  An arena with a large epoch in
+//   each row takes no page fault for it again.  An arena of small epochs makes no call.
+//   Nothing ends a row of an arena that opens no more epochs.  So a program that stops in the
+//   middle of a row keeps the pages that it held then.
 //
 // Plans
 //   An epoch gives an object only through a slot of its plan.  with_epoch of
@@ -175,6 +185,11 @@ namespace foundation::alloc {
 
 // The largest budget of the epochs of a tag: 1 TiB of address space.
 inline constexpr std::size_t kMaxEpochBudgetBytes = std::size_t{1} << 40;
+
+// The epochs of one row of an arena, and the bytes that the end of a row never gives back
+// (Rows above).  The page faults of these bytes would cost more than their frames.
+inline constexpr std::uint32_t kEpochRow = 8;
+inline constexpr core::ByteCount kEpochRowFloor{std::size_t{256} << 10};
 
 // A member tag whose epochs have a budget: the tag states epoch_budget(), a
 // static consteval function with no throw that gives a ByteCount.  The mint
@@ -620,9 +635,14 @@ private:
     [[nodiscard, gnu::cold, gnu::noinline]] std::uint8_t* bump_slow_(std::size_t aligned, std::size_t bytes) noexcept;
 
     // Each byte that the epoch gave out dies.  The touched pages past the
-    // retained limit give back their frames, and the bump starts again at
-    // the first byte.
+    // retained limit, and at the end of a row the ones that no epoch of it
+    // touched, give back their frames.  The bump starts again at the first byte.
     void end_epoch_() noexcept;
+
+    // Counts an epoch that touched so many bytes in its row.  The result bounds the bytes that
+    // keep their frames: at the end of a row, the most bytes that an epoch of the row touched
+    // and at least kEpochRowFloor, and else the whole reservation.
+    [[nodiscard]] std::size_t count_epoch_(std::size_t touched) noexcept;
 
     // The bytes that can hold a frame: each page that an epoch touched, up to
     // the retained limit after the epoch ends.
@@ -640,6 +660,9 @@ private:
     std::size_t resident_ = 0;
     std::size_t retained_limit_ = default_retained_bytes_limit;
     std::uint64_t refused_decommits_ = 0;
+    // The most bytes that an epoch of the open row touched, and the count of its epochs.
+    std::size_t row_most_ = 0;
+    std::uint64_t row_epochs_ = 0;
     os::Reservation reservation_;
     os::CommittedRange committed_range_;
 };

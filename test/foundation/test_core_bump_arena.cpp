@@ -698,6 +698,41 @@ void test_set_limit_gives_back_the_pages_above_it() {
     CRUCIBLE_FATAL_INVARIANT(zero.arena.retained_bytes() == 0);
 }
 
+// The bytes that can hold a frame after count epochs of so many bytes each.
+[[nodiscard]] std::size_t retained_after(Scratch& scratch, std::size_t bytes, std::uint32_t count) noexcept {
+    for (std::uint32_t turn = 0; turn < count; ++turn)
+        scratch.arena.with_epoch([bytes](ScratchEpoch& epoch) noexcept { static_cast<void>(take(epoch, bytes)); });
+    return scratch.arena.retained_bytes();
+}
+
+// The end of a row gives back each page that no epoch of the row touched, and the row with a large
+// epoch keeps the pages of that epoch.  The floor of a row stays.
+void test_row_gives_back_the_pages_that_it_did_not_touch() {
+    constexpr std::uint32_t row = ::foundation::alloc::kEpochRow;
+    constexpr std::size_t floor = ::foundation::alloc::kEpochRowFloor.raw();
+    constexpr std::size_t large = 8 * floor;
+    Scratch scratch{Bytes{4096}};
+    CRUCIBLE_FATAL_INVARIANT(retained_after(scratch, 4096, row) == 4096);
+    CRUCIBLE_FATAL_INVARIANT(retained_after(scratch, large, 1) == large);
+    CRUCIBLE_FATAL_INVARIANT(retained_after(scratch, 4096, row - 1) == large);
+    CRUCIBLE_FATAL_INVARIANT(retained_after(scratch, 4096, row - 1) == large);
+    CRUCIBLE_FATAL_INVARIANT(retained_after(scratch, 4096, 1) == floor);
+
+    // A large epoch in each row keeps its pages.
+    for (std::uint32_t turn = 0; turn < 3; ++turn) {
+        CRUCIBLE_FATAL_INVARIANT(retained_after(scratch, large, 1) == large);
+        CRUCIBLE_FATAL_INVARIANT(retained_after(scratch, 4096, row - 1) == large);
+    }
+    // A row of middle epochs keeps the pages of the largest one.
+    CRUCIBLE_FATAL_INVARIANT(retained_after(scratch, 2 * floor, 1) == large);
+    CRUCIBLE_FATAL_INVARIANT(retained_after(scratch, 3 * floor, 1) == large);
+    CRUCIBLE_FATAL_INVARIANT(retained_after(scratch, 2 * floor, row - 2) == 3 * floor);
+    // The limit holds also in the middle of a row.
+    scratch.arena.set_retained_limit(Bytes{4096});
+    CRUCIBLE_FATAL_INVARIANT(retained_after(scratch, large, 1) == 4096);
+    CRUCIBLE_FATAL_INVARIANT(scratch.arena.refused_decommits() == 0);
+}
+
 // A long run of epochs with a mix of sizes commits its steps in its first
 // period, and no later epoch commits a step or keeps more pages.  The sizes
 // repeat with a period of 3000 turns, because 7919 and 3000 have no common
@@ -1059,6 +1094,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_end_above_the_limit_gives_back_the_tail();
     test_commits_double_from_the_first_step();
     test_set_limit_gives_back_the_pages_above_it();
+    test_row_gives_back_the_pages_that_it_did_not_touch();
     test_long_run_keeps_its_steps();
     test_plan_takes_the_first_bytes_of_each_epoch();
     test_epoch_arena_of_a_backing(test);

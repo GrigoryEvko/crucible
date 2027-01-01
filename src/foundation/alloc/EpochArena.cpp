@@ -116,11 +116,22 @@ std::uint8_t* EpochCore::bump_slow_(std::size_t aligned, std::size_t bytes) noex
     return storage;
 }
 
+std::size_t EpochCore::count_epoch_(std::size_t touched) noexcept {
+    row_most_ = core::max(row_most_, touched);
+    ++row_epochs_;
+    if (row_epochs_ < kEpochRow) return reserved_;
+    std::size_t const most = core::max(row_most_, round_up_(kEpochRowFloor.raw(), page_));
+    row_most_ = 0;
+    row_epochs_ = 0;
+    return most;
+}
+
 void EpochCore::end_epoch_() noexcept {
     std::size_t const touched = round_up_(offset_, page_);
-    std::size_t const kept = core::min(round_up_(retained_limit_, page_), committed_);
+    std::size_t const limit = core::min(round_up_(retained_limit_, page_), committed_);
+    std::size_t const kept = core::min(count_epoch_(touched), limit);
     // The pages from kept to the end of the touched pages, of this epoch or
-    // of an earlier one with a larger limit, give back their frames.
+    // of an earlier one, give back their frames.
     std::size_t const resident = core::max(touched, resident_);
     os::poison_bytes(base_, offset_);
     resident_ = resident;
