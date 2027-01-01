@@ -252,14 +252,21 @@ def differences(earlier: Measurement, later: Measurement) -> list[Difference]:
     return [Difference(earlier.rows[key], row) for key, row in sorted(later.rows.items()) if key in earlier.rows]
 
 
+def shown_unit(row: database.BenchRow) -> str:
+    """Return the unit of a row for a person.  Bytes come in MiB."""
+    return "MiB" if row.unit == "bytes" else row.unit
+
+
+def numbers(row: database.BenchRow) -> str:
+    """Return the numbers of a row in the unit of shown_unit(): the median, and the range of its runs when it has one."""
+    scale = float(MIB) if row.unit == "bytes" else 1.0
+    median, least, most = (f"{value / scale:.1f}" for value in (row.median, row.least, row.most))
+    return median if least == most else f"{median} ({least} to {most})"
+
+
 def shown(row: database.BenchRow) -> str:
-    """Return the numbers of a row for a person: the median, and the range of its runs.  Bytes come in MiB."""
-    if row.unit == "bytes":
-        scale, unit = float(MIB), "MiB"
-    else:
-        scale, unit = 1.0, row.unit
-    median, least, most = (value / scale for value in (row.median, row.least, row.most))
-    return f"{median:.1f} ({least:.1f} to {most:.1f}) {unit}"
+    """Return the numbers and the unit of a row for a person."""
+    return f"{numbers(row)} {shown_unit(row)}"
 
 
 def describe(measurement: Measurement) -> str:

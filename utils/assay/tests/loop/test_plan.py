@@ -150,7 +150,7 @@ def problem_cases(expect: testing.Expect) -> None:
     registry = planted_registry()
     presets = tiers.Tiers((preset_tier("default", GATE),), (), ())
     commands = {name: True for name in (*plan.ENTRY_COMMANDS, *plan.TOOL_COMMANDS, *plan.ITEM_COMMANDS)}
-    commands.update({"gauge": True, "bench": True, "fuzz": True, "pgo": True, "step": False})
+    commands.update({"gauge": True, "bench": True, "beside": True, "fuzz": True, "pgo": True, "step": False})
     found = {(item.kind, item.entity) for item in plan.step_problems(registry, presets, commands)}
     expect(
         f"a step that names a preset that the file does not give is a stale row: {sorted(found)}",

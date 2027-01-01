@@ -1,8 +1,10 @@
 #pragma once
 
-// The parts of bench_alloc_cells that its two source files share: the context and the
-// block of a cell, the readings of the process, and the draws of a mix.
+// The parts that the source files of bench_alloc_cells and bench_alloc_memory share: the
+// context and the block of a cell, the node of the process, its readings, and the draws
+// of a mix.
 //
+//   stay_on_one_node()   keeps the process on the node where it starts
 //   read_process()   the resident memory, the address space, the mappings and the
 //                    page faults of the process
 //   Draws            the random words of a pattern
@@ -17,9 +19,13 @@
 #include <crucible/warden/CpuTopology.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/os/CpuList.h>
 #include <fixy/os/FileLines.h>
+#include <fixy/os/NumaPlacement.h>
+#include <fixy/os/Sched.h>
 #include <foundation/AlignedBytes.h>
 #include <foundation/core/Philox.h>
+#include <foundation/os/PageSource.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -42,6 +48,43 @@ using Block = ::foundation::AlignedBytes<kNatural>;
 
 [[nodiscard]] inline ::fixy::BlockBytes<kNatural> block_bytes(std::size_t bytes) noexcept {
     return ::fixy::BlockBytes<kNatural>::check(bytes).expect("each size of the table is the size of a block");
+}
+
+// ── Node of a cell ─────────────────────────────────────────────────────
+
+// The CPUs of a node that the process can run on, or the empty set when the host
+// names none.
+[[nodiscard]] inline ::fixy::AffinityMask read_cpus_of(::fixy::NumaNodeId node) noexcept {
+    os::AbsolutePathText<64> path{"/sys/devices/system/node/node"};
+    path.append_decimal(std::uint64_t{node.raw()}).expect("the number of a node fits its path");
+    path.append(::fixy::TextView{"/cpulist"}).expect("the path of a node fits its text");
+    ::fixy::FixedText<4096> text{};
+    if (os::read_file(kCtx.cap().io, kCtx.cap().block, path.c_text(), text).is_err()) return ::fixy::AffinityMask{};
+    std::size_t const end = ::fixy::find(text.view(), '\n').value_or(text.size());
+    ::fixy::AffinityMask const cpus = bench::cpus_of_bench_host(
+        ::fixy::topology::parse_cpu_list(crucible::warden::detail::text_prefix(text.view(), end)));
+    ::fixy::AffinityMask const allowed =
+        bench::cpus_of_bench_host(crucible::warden::allowed_cpus(::fixy::InitLoadCtx{eff::testing::init()}));
+    return ::fixy::AffinityLattice::meet(allowed, cpus);
+}
+
+// Keeps the calling thread, and each thread and process that it starts, on the node
+// of the calling CPU.  Gives false when the host does not name that node or its CPUs.
+[[nodiscard]] inline bool stay_on_one_node() noexcept {
+    ::fixy::Option<::fixy::NumaNodeId> found = os::current_node().ok();
+    if (found.is_none()) return false;
+    ::fixy::NumaNodeId const node = std::move(found).expect("the test above found a node");
+    ::fixy::AffinityMask const cpus = read_cpus_of(node);
+    if (cpus.popcount() == 0) return false;
+    ::fixy::sched::apply_affinity_to_mask(::fixy::InitLoadCtx{eff::testing::init()}, bench::detail::affinity_read_key,
+                                          bench::detail::affinity_set_key, cpus)
+        .expect("a thread can run on fewer of the CPUs of its process")
+        .keep();
+    ::fixy::numa::set_thread_memory_policy(
+        kCtx, ::fixy::numa::ThreadMemoryPolicy{.kind = ::fixy::numa::ThreadPolicyKind::preferred,
+                                               .nodes = ::fixy::numa_node_set_of(node)})
+        .expect("a thread can prefer the node of its CPUs");
+    return true;
 }
 
 // ── Readings of the process ────────────────────────────────────────────

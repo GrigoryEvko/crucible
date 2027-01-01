@@ -149,13 +149,10 @@
 #include <fixy/Ctx.h>
 #include <fixy/os/Args.h>
 #include <fixy/os/ChunkPurger.h>
-#include <fixy/os/CpuList.h>
 #include <fixy/os/Fs.h>
-#include <fixy/os/NumaPlacement.h>
 #include <fixy/os/Pages.h>
 #include <fixy/os/PerfEvent.h>
 #include <fixy/os/Process.h>
-#include <fixy/os/Sched.h>
 #include <foundation/AlignedBytes.h>
 #include <foundation/os/PageSource.h>
 
@@ -175,43 +172,6 @@ namespace {
 constexpr int kSkipped = 77;
 // The exit code of arguments that name no work.
 constexpr int kUsage = 2;
-
-// ── Node of a cell ─────────────────────────────────────────────────────
-
-// The CPUs of a node that the process can run on, or the empty set when the host
-// names none.
-[[nodiscard]] ::fixy::AffinityMask read_cpus_of(::fixy::NumaNodeId node) noexcept {
-    os::AbsolutePathText<64> path{"/sys/devices/system/node/node"};
-    path.append_decimal(std::uint64_t{node.raw()}).expect("the number of a node fits its path");
-    path.append(::fixy::TextView{"/cpulist"}).expect("the path of a node fits its text");
-    ::fixy::FixedText<4096> text{};
-    if (os::read_file(kCtx.cap().io, kCtx.cap().block, path.c_text(), text).is_err()) return ::fixy::AffinityMask{};
-    std::size_t const end = ::fixy::find(text.view(), '\n').value_or(text.size());
-    ::fixy::AffinityMask const cpus = bench::cpus_of_bench_host(
-        ::fixy::topology::parse_cpu_list(crucible::warden::detail::text_prefix(text.view(), end)));
-    ::fixy::AffinityMask const allowed =
-        bench::cpus_of_bench_host(crucible::warden::allowed_cpus(::fixy::InitLoadCtx{eff::testing::init()}));
-    return ::fixy::AffinityLattice::meet(allowed, cpus);
-}
-
-// Keeps the process on the node of the calling CPU (the node).  Gives false when
-// the host does not name that node or its CPUs.
-[[nodiscard]] bool stay_on_one_node() noexcept {
-    ::fixy::Option<::fixy::NumaNodeId> found = os::current_node().ok();
-    if (found.is_none()) return false;
-    ::fixy::NumaNodeId const node = std::move(found).expect("the test above found a node");
-    ::fixy::AffinityMask const cpus = read_cpus_of(node);
-    if (cpus.popcount() == 0) return false;
-    ::fixy::sched::apply_affinity_to_mask(::fixy::InitLoadCtx{eff::testing::init()}, bench::detail::affinity_read_key,
-                                          bench::detail::affinity_set_key, cpus)
-        .expect("a thread can run on fewer of the CPUs of its process")
-        .keep();
-    ::fixy::numa::set_thread_memory_policy(
-        kCtx, ::fixy::numa::ThreadMemoryPolicy{.kind = ::fixy::numa::ThreadPolicyKind::preferred,
-                                               .nodes = ::fixy::numa_node_set_of(node)})
-        .expect("a thread can prefer the node of its CPUs");
-    return true;
-}
 
 // ── Instructions ───────────────────────────────────────────────────────
 

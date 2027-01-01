@@ -28,7 +28,7 @@ def row(median: float, spread: float = 0.0, name: str = "cell", kind: str = "pea
 
 def measurement(commit: str, moment: str, *rows: database.BenchRow, host: str = "near") -> bench_rows.Measurement:
     """Return a measurement of a commit."""
-    facts = {"host": host, "cpu_model": "planted", "cores": 8, "kernel": "1.0"}
+    facts: dict[str, str | int] = {"host": host, "cpu_model": "planted", "cores": 8, "kernel": "1.0"}
     run = database.BenchRun(SUITE, moment, commit, "", CONDITION)
     return bench_rows.Measurement(run, facts, {(item.name, item.kind): item for item in rows})
 
@@ -73,13 +73,13 @@ def difference_cases(expect: testing.Expect) -> None:
         expect(title, bench_rows.Difference(earlier, later).is_level == is_level)
     mib = bench_rows.MIB
     first = measurement("a" * 40, "t1", row(100 * mib), row(7, name="left"), row(5, kind="held"))
-    second = measurement("b" * 40, "t2", row(150 * mib), row(7, name="added"), row(5, kind="held"))
+    second = measurement("b" * 40, "t2", row(150 * mib, mib), row(7, name="added"), row(5, kind="held"))
     lines = bench_rows.compare_lines(first, second, is_every=False)
     text = "\n".join(lines)
     expect(
         f"the lines give the change in MiB, the count of the level rows, and the rows of one side alone: {lines}",
         "+50.0%" in text
-        and "100.0 (100.0 to 100.0) MiB  ->  150.0 (150.0 to 150.0) MiB" in text
+        and "100.0 MiB  ->  150.0 (149.0 to 151.0) MiB" in text
         and "1 rows differ, and 1 are level" in text
         and "only earlier: left peak" in text
         and "only later: added peak" in text
@@ -121,7 +121,7 @@ def keep_cases(expect: testing.Expect) -> None:
         expect(f"the reader gives each measurement of the suite: {len(found)}", len(found) == 4)
         held = bench_rows.commit_times(root, "HEAD", [item.run.commit_id for item in found])
         expect("only the commits of the revision have a time", set(held) == {first, second})
-        newest = [item for item in found if item.run.time == "t2"][0]
+        newest = next(item for item in found if item.run.time == "t2")
         expect(
             f"a measurement comes back with its run, its host and its rows: {newest}",
             newest.run == database.BenchRun(SUITE, "t2", second, "jemalloc 5", CONDITION)

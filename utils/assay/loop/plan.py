@@ -297,6 +297,13 @@ STEPS = (
         each=Kind.BENCH,
     ),
     Step(
+        "beside",
+        tiers.Tier.NIGHTLY,
+        ("loop", "beside"),
+        "measures the memory of a program with the allocator of the base beside four others, and keeps the rows",
+        preset=bench.DEFAULT_PRESET,
+    ),
+    Step(
         "fuzz",
         tiers.Tier.NIGHTLY,
         ("loop", "fuzz"),

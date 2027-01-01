@@ -432,6 +432,28 @@ crucible_script_test(NAME bench_alloc_cells_smoke
 set_tests_properties(bench_alloc_cells_smoke PROPERTIES
   TIMEOUT 120
   LABELS "bench")
+# The memory of a program with the base beside mimalloc, jemalloc, snmalloc and the
+# C library: what it holds more than its live blocks, and how fast free memory goes
+# back.  No value is a time, so it takes no reserved core.  `loop beside` runs its cells.
+crucible_bench(bench_alloc_memory)
+foreach(_reference mimalloc jemalloc snmalloc)
+  if(TARGET ${_reference}_reference)
+    string(TOUPPER "${_reference}" _reference_upper)
+    target_link_libraries(bench_alloc_memory PRIVATE ${_reference}_reference)
+    target_compile_definitions(bench_alloc_memory PRIVATE CRUCIBLE_BENCH_${_reference_upper}=1)
+  endif()
+endforeach()
+add_custom_command(TARGET bench_alloc_memory POST_BUILD
+  COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DBINARY=$<TARGET_FILE:bench_alloc_memory>"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/check_no_interposition.cmake"
+  VERBATIM)
+# The smoke run is a cell that sleeps for no reading.  It starts each process of a
+# cell, and it fails when the kernel gives less memory than the live blocks hold.
+crucible_script_test(NAME bench_alloc_memory_smoke
+  COMMAND $<TARGET_FILE:bench_alloc_memory> --cell churn/medium/512MiB/8t/ours-helper --counts)
+set_tests_properties(bench_alloc_memory_smoke PROPERTIES
+  TIMEOUT 120
+  LABELS "bench")
 # The longest waits of a take and of a free: a pair of a large block, 8 busy
 # threads, and 8 threads that go on with small work after a phase.  Nine cores:
 # the 8 threads and the purger of the process run on one core each.
