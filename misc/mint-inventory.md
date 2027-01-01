@@ -52,7 +52,7 @@ that the axis does not apply to the row.
 | `ReplayEngine::mint_active_view` | `include/crucible/ReplayEngine.h` | Y | Y | Y | · | member | · | HS14: 4 |
 | `SchemaTableOf::mint_mutable_view` | `include/crucible/SchemaTable.h` | Y | · | Y | · | member | · | HS14: 9 |
 | `SchemaTableOf::mint_sealed_view` | `include/crucible/SchemaTable.h` | Y | · | Y | · | member | · | HS14: 2 |
-| `VigilRecorder::mint_producer_context` | `include/crucible/VigilRecorder.h` | Y | - | Y | · | member | · | HS14: 3 |
+| `VigilRecorder::mint_producer_context` | `include/crucible/VigilRecorder.h` | Y | - | Y | · | member | · | HS14: 4 |
 | `mint_boxed_vigil` | `include/crucible/Vigil.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_checked_meta_run` | `include/crucible/MetaLog.h` | Y | Y | Y | Y | token | · | HS14: 5 |
 | `mint_dag_node` | `include/crucible/MerkleDag.h` | Y | - | Y | Y | token | · | HS14: 12 |

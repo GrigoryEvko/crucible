@@ -98,13 +98,14 @@ void Vigil::take_region_of_model_(VigilFgCtx const& fg, IterationDetector::Model
     // it first.  Only a region of the caller can hold the ops of the first forward.
     if (active && (wanted || replay_.giver() == ReplayState::RegionGiver::pipeline || is_region_of_a_model_(active))) {
         keep_region_(replay_.context().active_lease());
-        replay_.deactivate();
+        replay_.deactivate(prove_mode_writer_(fg));
     }
     if (!wanted) return;
     waited_regions_.set(place_of_model_(model), ContentHash{});
     for (RegionCache::Slot const slot : region_cache_.find(wanted)) {
         region_cache_.lend(held_regions_, slot, taken_);
-        if (!replay_.activate(held_regions_, taken_, ReplayState::RegionGiver::pipeline)) return;
+        if (!replay_.activate(prove_mode_writer_(fg), held_regions_, taken_, ReplayState::RegionGiver::pipeline))
+            return;
         register_inputs_from_region_(
             fg, *held_regions_.region_of(replay_.context().active_lease()).expect("an active context holds a region"),
             0, EarlierOps::none);
@@ -122,7 +123,7 @@ ContentHash Vigil::find_region_of_model(VigilFgCtx const& /*fg*/, IterationDetec
     return is_kept ? wanted : ContentHash{};
 }
 
-void Vigil::forget_model(VigilFgCtx const& /*fg*/, IterationDetector::ModelNumber model) noexcept {
+void Vigil::forget_model(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept {
     if (is_between_forwards_ && pending_region_.has_region()) consume_pending_region_();
     const ContentHash own = regions_of_models_.exchange(place_of_model_(model), ContentHash{});
     waited_regions_.set(place_of_model_(model), ContentHash{});
@@ -133,7 +134,7 @@ void Vigil::forget_model(VigilFgCtx const& /*fg*/, IterationDetector::ModelNumbe
     // The next model would start on the region of this one, and diverge.
     if (!is_between_forwards_ || !own || own != hash_in_context_() || is_region_of_a_model_(own)) return;
     keep_region_(replay_.context().active_lease());
-    replay_.deactivate();
+    replay_.deactivate(prove_mode_writer_(fg));
 }
 
 void Vigil::mark_forward_entry(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept {
@@ -190,9 +191,9 @@ void Vigil::mark_forward_exit(VigilFgCtx const& fg, IterationDetector::ModelNumb
             end_region_of_running_model_();
             region_cache_.insert(held_regions_, replay_.context().active_lease());
             if (has_other_reads)
-                replay_.stop_on_divergence();
+                replay_.stop_on_divergence(prove_mode_writer_(fg));
             else
-                replay_.deactivate();
+                replay_.deactivate(prove_mode_writer_(fg));
             bg_.shared().request_mark(ring_total_produced());
         }
     }

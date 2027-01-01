@@ -2,19 +2,22 @@
 
 // The Vigil runtime's mode, and the cell that one thread writes.
 //
-// The runtime hub reads and publishes the mode through the cell, and it
-// names no session over the cell.  So the cell has a header of its own,
-// and the hub does not include the session machinery.  The legal
-// transitions as a relation, the protocol that an observer drives and
-// the factory of its handle are in fixy/session/VigilMode.h, which
-// includes this header.
+// The runtime hub names the mode and no session over it.  So the mode and
+// the cell have a header of their own, and the hub does not include the
+// session machinery.  The legal transitions as a relation, the protocol that
+// an observer drives and the factory of its handle are in
+// fixy/session/VigilMode.h, which includes this header.
 //
 // ── One writer ──────────────────────────────────────────────────────
 //
+// The cell is for an owner that lends the writer of the mode to a session.
+// An owner that never lends it, such as crucible::Vigil, holds the mode in
+// the cell of an owner of foundation/core/Atomic.h, which has no check at run
+// time.
+//
 // The cell has one writer at each time.  Each write takes the proof of that
-// writer, a ModeWriter.  The owner of the cell, the foreground thread of
-// the Vigil, holds the writer and publishes each mode that the replay
-// context takes.  While a session over the cell is open, the owner lends
+// writer, a ModeWriter.  The owner of the cell holds the writer and publishes
+// each mode.  While a session over the cell is open, the owner lends
 // the writer to the session bridge in a ModeLease of
 // fixy/session/VigilMode.h, and the close of the session gives the lease
 // back with the writer in it.  A moved-from writer authorizes no write, so

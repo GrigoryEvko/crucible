@@ -104,6 +104,15 @@ struct VigilLogSides final {
     using consumer_proof = BackgroundThread::PublishStage;
 };
 
+// The role of the writer of the mode of a Vigil (Vigil::ReplayState).
+struct ModeWriterRole final {};
+
+// The proof that its holder is the thread that publishes the mode of a Vigil.
+// The producer claim of the Vigils makes it from the foreground context, as it
+// makes the proof of the record path.  The two proofs are two types, so a
+// proof of the record path opens no write of the mode.
+using ModeProof = ::foundation::SoleWriterProof<::foundation::effects::host::ProducerClaim<Vigil>, ModeWriterRole>;
+
 // The part of a publication that belongs to the iteration and not to its region
 // (BackgroundThread::PublishedRegion).
 struct PublicationTerms final {
@@ -163,25 +172,24 @@ enum class VigilRefusal : uint8_t {
 // base class VigilRecorder, which a recording kernel reads with no other part of a Vigil.
 class Vigil : public VigilRecorder {
 public:
-    // The mode types live in a smaller header, so an observer names them
+    // The mode type lives in a smaller header, so an observer names it
     // without this header's whole dependency closure.
     //
     // A monotonic wrapper would be wrong for the mode: the lifecycle is
     // deliberately cyclic, running RECORDING to COMPILED and back to
-    // RECORDING after a divergence.  ModeCell keeps the atomic private and
-    // exposes only the two transitions the runtime actually performs.
+    // RECORDING after a divergence.  ReplayState keeps the atomic private and
+    // performs only these two transitions.
     //
-    // The cell is private, and only the foreground publishes a mode, in the
-    // call that activates or deactivates the replay context (ReplayState).
-    // A session over the cell would drive those transitions, so Vigil hands
-    // out no session handle.  An observer reads mode().
+    // Only the foreground publishes a mode, in the call that activates or
+    // deactivates the replay context, and each write takes the proof of the
+    // producer claim (ModeProof).  A session over the mode would drive those
+    // transitions, so Vigil hands out no session handle.  An observer reads
+    // mode().
     //
     // The pending region uses a latest-wins publication slot rather than a
     // publish-once cell for the same reason: divergence recovery publishes
     // several regions over one process lifetime.
     using Mode = ::fixy::session::vigil_mode::Mode;
-    using ModeCell = ::fixy::session::vigil_mode::ModeCell;
-    using ModeWriter = ::fixy::session::vigil_mode::ModeWriter;
 
     // The root of the store of a Vigil: the borrow of the root set that holds
     // it, and the key of the root in that set, with each right of a
@@ -643,10 +651,10 @@ public:
     // each region after this point under the new word.  The word changes
     // between two ops of the stream, so the point is the count of the ops in
     // the ring.
-    CRUCIBLE_INLINE void observe_eager_numerics(VigilFgCtx const&, EagerNumerics live) {
+    CRUCIBLE_INLINE void observe_eager_numerics(VigilFgCtx const& fg, EagerNumerics live) {
         if (live == eager_) [[likely]]
             return;
-        change_eager_numerics_(live);
+        change_eager_numerics_(fg, live);
     }
 
     // Registers the name of one schema from the thread that holds the
@@ -1458,6 +1466,12 @@ private:
     // without a diagnostic: both threads claim the same slot and the later
     // write erases the earlier one.
     [[nodiscard]] CRUCIBLE_INLINE VigilFgCtx assert_producer_thread_() noexcept { return mint_producer_context(); }
+
+    // The proof of the writer of the mode, which the claim makes from the
+    // context of the caller.  It costs no instruction.
+    [[nodiscard]] CRUCIBLE_INLINE ModeProof prove_mode_writer_(VigilFgCtx const& fg) const noexcept {
+        return producer_claim_.prove_sole_writer<ModeWriterRole>(fg);
+    }
 
     // The refusals of the recording since the start of the Vigil, over each cause.
     // The producer thread writes each count, and only a full ring or a full log
@@ -2400,7 +2414,7 @@ private:
             // Diverging twice in a row falls through to the reset below.
         }
 
-        replay_.deactivate();
+        replay_.deactivate(prove_mode_writer_(fg));
         // The reset applies at the point of the divergence: each op in the
         // ring was recorded before it, and the next op comes after it.  A
         // restart refutes the period of the region that diverged, and it
@@ -2468,7 +2482,7 @@ private:
     // The cache keeps them for a return to the old word, and the doors of a
     // replay refuse them under the new word.  The pipeline drops each
     // region cut before the point, so none reaches the slot after it.
-    [[gnu::cold]] CRUCIBLE_NOINLINE void change_eager_numerics_(EagerNumerics live) {
+    [[gnu::cold]] CRUCIBLE_NOINLINE void change_eager_numerics_(VigilFgCtx const& fg, EagerNumerics live) {
         eager_ = live;
         // A paused region ends as a replayed one does.
         replay_.resume();
@@ -2481,7 +2495,7 @@ private:
         // The cache takes its lease of a replayed region before the guard of
         // the replay ends its own lease.
         if (replay_.context().is_compiled()) region_cache_.insert(held_regions_, replay_.context().active_lease());
-        replay_.change_numerics(numerics);
+        replay_.change_numerics(prove_mode_writer_(fg), numerics);
         bg_.shared().request_numerics(ring_total_produced(), numerics);
     }
 
@@ -2746,7 +2760,8 @@ private:
         const uint32_t threshold = (region.num_ops() < ALIGNMENT_K) ? region.num_ops() : ALIGNMENT_K;
 
         if (uint32_t{alignment_pos_.value()} >= threshold) {
-            if (!replay_.activate(held_regions_, pending_activation_, ReplayState::RegionGiver::pipeline)) {
+            if (!replay_.activate(prove_mode_writer_(fg), held_regions_, pending_activation_,
+                                  ReplayState::RegionGiver::pipeline)) {
                 // A region with no memory plan, with other numerics than the
                 // run, or with a table that the host refuses does not replay.
                 // The lease of the alignment ends here, so the next op
@@ -2940,7 +2955,7 @@ private:
         // When the host refuses the pool of the alternative region, the
         // context records after the call, and the caller takes the path of a
         // divergence with no alternative region.
-        if (!replay_.switch_region(held_regions_, region_cache_, slot, div_pos)) return false;
+        if (!replay_.switch_region(prove_mode_writer_(fg), held_regions_, region_cache_, slot, div_pos)) return false;
         // The active region of the readers (with_active_region) is the region
         // of taken_, so taken_ takes a lease of the region that the context
         // now replays.  Else a reader, such as the prepare of a region replay,
@@ -3124,7 +3139,9 @@ private:
     // recording.
     //
     // The mode cell has its own cache line: an observer on another thread
-    // reads it while the foreground writes the counters of the context.
+    // reads it while the foreground writes the counters of the context.  Each
+    // door that can publish a mode takes the proof of the producer claim
+    // (ModeProof), so a write with no foreground context does not compile.
     //
     // A region replays only under the numerics that its content hash folds
     // (RegionNode::numerics).  The kernels of a region come from its
@@ -3161,7 +3178,7 @@ private:
                    "statement");
 
         [[nodiscard]] const CrucibleContext& context() const noexcept { return ctx_; }
-        [[nodiscard]] Mode mode() const noexcept { return mode_.load(); }
+        [[nodiscard]] Mode mode() const noexcept { return mode_.load_acquire(); }
 
         // Replays the region of source from its first op, and the guard of the
         // context takes a lease of it.  The context records when the region
@@ -3169,20 +3186,17 @@ private:
         // run, or when the host refuses the table of the slots of its plan
         // (CrucibleContext::activate).  The table gives the region for the
         // check of the numerics.  Returns true when the context replays.
-        [[nodiscard]] bool activate(HeldRegions const& held, Holder const& source, RegionGiver giver) {
-            const bool is_of_run =
-                held.with_region(source, [numerics = numerics_.value()](
-                                             RegionNode const& region) noexcept { return region.numerics == numerics; })
-                    .expect("a region that the context replays has a lease");
-            if (!is_of_run || ctx_.activate(source).is_err()) {
+        [[nodiscard]] CRUCIBLE_INLINE bool activate(ModeProof const& proof, HeldRegions const& held,
+                                                    Holder const& source, RegionGiver giver) {
+            if (!start_context_(held, source)) {
                 // A region of other numerics or with no plan leaves a
                 // compiled context on its old region, which stops here.  A
                 // refused pool left the context recording already.
-                deactivate();
+                deactivate(proof);
                 return false;
             }
             giver_ = giver;
-            mode_.publish_compiled(mode_writer_);
+            mode_.store_release(proof, Mode::COMPILED);
             return true;
         }
 
@@ -3191,9 +3205,9 @@ private:
 
         // Records from the next op, and the guard of the context ends its
         // lease.
-        void deactivate() {
-            if (ctx_.is_compiled() || ctx_.is_paused()) ctx_.deactivate();
-            publish_recording_();
+        CRUCIBLE_INLINE void deactivate(ModeProof const& proof) {
+            stop_context_();
+            publish_recording_(proof);
         }
 
         // Stops the replay between two forwards, and goes on with it
@@ -3211,8 +3225,8 @@ private:
         // whose pool the host refuses gives false too, and then the context
         // records (CrucibleContext::switch_region), so the mode becomes the
         // recording mode.
-        [[nodiscard]] bool switch_region(HeldRegions const& held, RegionCache const& cache, RegionCache::Slot slot,
-                                         uint32_t div_pos) {
+        [[nodiscard]] bool switch_region(ModeProof const& proof, HeldRegions const& held, RegionCache const& cache,
+                                         RegionCache::Slot slot, uint32_t div_pos) {
             const bool is_of_run = cache
                                        .with_region(held, slot,
                                                     [numerics = numerics_.value()](RegionNode const& region) noexcept {
@@ -3221,7 +3235,7 @@ private:
                                        .expect("a region that the context replays has a lease");
             if (!is_of_run) return false;
             const bool is_switched = ctx_.switch_region(cache, slot, div_pos).is_ok();
-            if (!is_switched) publish_recording_();
+            if (!is_switched) publish_recording_(proof);
             return is_switched;
         }
 
@@ -3229,15 +3243,15 @@ private:
         // under the old numerics stops, the context counts a divergence, it
         // records from the next op, and the guard of the context ends its
         // lease.
-        void change_numerics(FoldableNumericsHash numerics) {
+        void change_numerics(ModeProof const& proof, FoldableNumericsHash numerics) {
             numerics_ = numerics;
-            stop_on_divergence();
+            stop_on_divergence(proof);
         }
 
         // Stops the replay at a divergence that no guard of an op saw, and
         // counts it (CrucibleContext::deactivate_on_divergence).
-        void stop_on_divergence() {
-            if (ctx_.deactivate_on_divergence()) publish_recording_();
+        CRUCIBLE_INLINE void stop_on_divergence(ModeProof const& proof) {
+            if (stop_context_on_divergence_()) publish_recording_(proof);
         }
 
         // Lends the compiled scope of the context to body while the context
@@ -3267,6 +3281,28 @@ private:
         }
 
     private:
+        // The three bodies that start and stop the context and publish no mode.
+        // The door that calls one publishes the mode after it.  Each body has
+        // its own function, so a caller that runs at each forward spends no
+        // register on it, and the door inlines with the proof, so no caller
+        // makes an address of the proof.
+
+        // True when the context replays the region of source.
+        [[nodiscard]] CRUCIBLE_NOINLINE bool start_context_(HeldRegions const& held, Holder const& source) {
+            const bool is_of_run =
+                held.with_region(source, [numerics = numerics_.value()](
+                                             RegionNode const& region) noexcept { return region.numerics == numerics; })
+                    .expect("a region that the context replays has a lease");
+            return is_of_run && ctx_.activate(source).is_ok();
+        }
+
+        CRUCIBLE_NOINLINE void stop_context_() {
+            if (ctx_.is_compiled() || ctx_.is_paused()) ctx_.deactivate();
+        }
+
+        // True when the context replayed a region.
+        [[nodiscard]] CRUCIBLE_NOINLINE bool stop_context_on_divergence_() { return ctx_.deactivate_on_divergence(); }
+
         // Publishes the recording mode when the context records and the cell
         // still holds the compiled mode.  It is the one place that publishes
         // the recording mode, and each door above that can stop the replay
@@ -3275,19 +3311,17 @@ private:
         // recording (ActivationRefusal::storage_refused).  So the test reads
         // the context after the call, and not the answer of the door.  A
         // context that still replays keeps the compiled mode.
-        void publish_recording_() {
-            if (ctx_.is_compiled() || mode_.load() != Mode::COMPILED) return;
-            mode_.publish_recording_after_divergence(mode_writer_);
+        CRUCIBLE_INLINE void publish_recording_(ModeProof const& proof) {
+            if (ctx_.is_compiled() || mode_.load_owned(proof) != Mode::COMPILED) return;
+            mode_.store_release(proof, Mode::RECORDING);
         }
 
         CrucibleContext ctx_;
         FoldableNumericsHash numerics_ = kDefaultNumerics;
         RegionGiver giver_ = RegionGiver::pipeline;
-        // The one writer of the mode cell.  The producer thread holds it, so
-        // only the producer thread publishes a mode.  It stands before the
-        // cell, which keeps its id.
-        ModeWriter mode_writer_ = ::fixy::session::vigil_mode::mint_mode_writer();
-        alignas(64) ModeCell mode_{mode_writer_};
+        // The mode that an observer reads.  Only the producer thread writes it,
+        // with the proof of its claim.
+        alignas(64)::fixy::Atomic<Mode, ModeProof> mode_{Mode::RECORDING};
     };
     ReplayState replay_;
     RegionCache region_cache_;

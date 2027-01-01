@@ -5804,6 +5804,19 @@ crucible_neg_compile_test(neg_vigil_body_reaches_the_replay_context
   "crucible::CrucibleContext crucible::Vigil::ReplayState::ctx_. is private within this context"
   "neg_vigil_body_reaches_the_replay_context\\.cpp:17:")
 
+# A door of the replay state that can publish a mode takes the proof of the
+# writer of the mode (ModeProof of crucible/Vigil.h).
+#   * neg_vigil_mode_write_without_the_context: a stop with no foreground
+#     context has no proof.
+#   * neg_vigil_mode_write_with_the_record_proof: the proof of the record path
+#     has a different role.
+crucible_neg_compile_test(neg_vigil_mode_write_without_the_context
+  "no matching function for call to .crucible::Vigil::ReplayState::deactivate\\(\\)."
+  "candidate expects 1 argument, 0 provided")
+crucible_neg_compile_test(neg_vigil_mode_write_with_the_record_proof
+  "neg_vigil_mode_write_with_the_record_proof\\.cpp:17:[0-9]+: error: cannot convert .foundation::SoleWriterProof<foundation::effects::host::ProducerClaim<crucible::Vigil>, crucible::RecordProducerRole>"
+  "initializing argument 1 of .void crucible::Vigil::ReplayState::deactivate\\(const crucible::ModeProof&\\).")
+
 # The bytes of an external slot are in the pool only for the time of a body, and
 # the scope owns their blocks for that time, so no read reads ended memory.
 #   * neg_crucible_context_external_blocks_named: the door takes the blocks by
