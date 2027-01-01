@@ -83,9 +83,17 @@
 //     3. A door on another thread refuses a body that it cannot read, and a
 //        field that holds an execution context.  The door gives each body the
 //        context of its own thread.
-//     4. A door that escapes refuses each borrow: a borrow field, and an owned
-//        value that holds a borrow (holds_borrow_ of foundation/core/Choice.h).
-//        It also refuses an owned value that holds a scope brand, such as a
+//     4. A door that escapes refuses each borrow of an object that ends: a borrow
+//        field, and an owned value that holds a borrow (holds_borrow_ of
+//        foundation/core/Choice.h) and is not SendableOwned.  So a body can hold
+//        the Ref that ref_of_static gives for a const object of the process, or
+//        for one that two threads can write, such as an Atomic.  A long life does
+//        not prove that no thread writes, so the Ref of a plain object that code
+//        can write is refused.  A cell that can hold a borrow of an object that
+//        ends is refused too, so the body leaves no borrow of its own frame in the
+//        process through such a Ref.  A reference field names no life, so it is
+//        refused for an object of the process too.
+//        The door also refuses an owned value that holds a scope brand, such as a
 //        BrandedIndex (holds_scope_brand_ of foundation/core/ScopeMint.h).  The
 //        brand tells a fact of one call, and the body runs after that call.
 //     5. An OwnValue field is Sendable.  It is Shareable too when the door
@@ -549,7 +557,9 @@ private:
                 return;
             case Refusal::Borrow:
                 append_("The door runs the body past the end of the frame of the call, so a borrow dangles.  Move "
-                        "the value into the body, or use a door that joins in the frame");
+                        "the value into the body, or use a door that joins in the frame.  For an object of the "
+                        "process, capture the Ref of ref_of_static by value.  It passes when the object is const, "
+                        "or when two threads can write it (SendableOwned of foundation/Transfer.h)");
                 return;
             case Refusal::ScopeBrand:
                 append_("The type names the brand of a call, and the door runs the body past the end of that call.  "
@@ -797,6 +807,16 @@ namespace detail {
     return is_unique_borrow ? Refusal::NotSendable : Refusal::NotSynchronized;
 }
 
+// True when the field holds no borrow of an object that ends (rule 4).  A loan of the
+// process is no such borrow, and SendableOwned also asks that no thread writes its object
+// while the body reads it.  Most bodies hold no borrow, and then the property is not asked.
+[[nodiscard]] consteval bool outlives_each_frame(CaptureFact const& fact) {
+    namespace transfer = ::foundation::transfer;
+    if (fact.kind != CaptureKind::OwnValue) return false;
+    return !::foundation::core::detail::holds_borrow_(fact.target)
+        || transfer::holds(fact.target, transfer::Property::SendOwned);
+}
+
 // The refusal of one field and the part that refuses (the rules).
 struct FieldRefusal {
     Refusal reason = Refusal::None;
@@ -813,10 +833,7 @@ struct FieldRefusal {
     }
     // Rules 3 and 4.
     if (fact.is_context) return FieldRefusal{Refusal::CapturedContext};
-    if (policy.crossing == Crossing::Escapes
-        && (fact.kind != CaptureKind::OwnValue || ::foundation::core::detail::holds_borrow_(fact.target))) {
-        return FieldRefusal{Refusal::Borrow};
-    }
+    if (policy.crossing == Crossing::Escapes && !outlives_each_frame(fact)) return FieldRefusal{Refusal::Borrow};
     if (policy.crossing == Crossing::Escapes && ::foundation::core::detail::holds_scope_brand_(fact.target)) {
         return FieldRefusal{Refusal::ScopeBrand};
     }

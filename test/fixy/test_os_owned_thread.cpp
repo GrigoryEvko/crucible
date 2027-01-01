@@ -21,6 +21,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>
 
@@ -199,6 +200,29 @@ void test_body_holds_an_option() {
         }));
     std::move(thread).join();
     CRUCIBLE_FATAL_INVARIANT(consumed_value.load_acquire() == 7);
+}
+
+// A number that the process holds, and that no code writes.
+constexpr std::uint32_t process_number = 11;
+
+// A body holds two loans of the process: the Ref of a const number and the Ref of a cell.
+// The frame that took the loans ends before the thread reads through them, and both
+// objects are alive then.
+void test_body_holds_loans_of_the_process() {
+    reset_cells();
+    OwnedThread thread = []() noexcept {
+        auto const number = ::foundation::core::ref_of_static<^^process_number>();
+        auto const cell = ::foundation::core::ref_of_static<^^consumed_value>();
+        return start_or_end(::fixy::thread::mint_owned_thread(StarterCtx{eff::testing::bg()}, ThreadOptions{},
+                                                              [number, cell]() noexcept {
+                                                                  while (!may_read.load_acquire())
+                                                                      CRUCIBLE_SPIN_PAUSE;
+                                                                  cell->store_release(*number);
+                                                              }));
+    }();
+    may_read.store_release(true);
+    std::move(thread).join();
+    CRUCIBLE_FATAL_INVARIANT(consumed_value.load_acquire() == process_number);
 }
 
 // The frame keeps a copy of the name, so the thread takes its name after
@@ -650,6 +674,7 @@ int main() {
     test_move_takes_the_source_first();
     test_option_holds_the_owner();
     test_body_holds_an_option();
+    test_body_holds_loans_of_the_process();
     test_name_outlives_the_options();
     test_refused_start_runs_no_body();
     test_refused_start_gives_back_a_linear_body();

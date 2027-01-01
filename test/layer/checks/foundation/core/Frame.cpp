@@ -173,8 +173,8 @@ static_assert(keeps_a_guard_beside_its_pool());
 //                               refuses a borrow that names no call, such as a View.
 //   Sendable, SendableBeside    The door joins the thread before the call ends, so
 //                               the thread can hold a value of the call.
-//   SendableOwned               It refuses each borrow.  The door that asks it
-//                               names the type of the value.
+//   SendableOwned               It refuses each borrow of an object that ends.
+//                               The door that asks it names the type of the value.
 //
 // A door that keeps a value and hides its type holds the rule too.  Write its gate
 // into this list and into the function below.

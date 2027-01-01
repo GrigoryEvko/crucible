@@ -234,6 +234,43 @@ static_assert(check_closure(^^ReadsLimit, raw_escape_policy, "raw").reason() == 
 static_assert(check_closure(^^HoldsView, owned_thread_policy, "owned thread").reason() == Refusal::Borrow);
 static_assert(check_closure(^^HoldsScalarName, owned_thread_policy, "owned thread").reason() == Refusal::Borrow);
 
+// Rule 4 for a loan of the process: a body that escapes holds the Ref of a const object
+// and the Ref of a cell.  The Ref of a word that code can write is refused, because a long
+// life does not prove that no thread writes it.  A cell that can hold a borrow of an object
+// that ends is refused too, and so is a Ref with a brand that names no life.  A door that
+// asks no transfer fact asks the same question.
+inline constexpr int process_number = 7;
+inline constinit int process_word = 0;
+inline constinit Atomic<int> process_cell{};
+template <class Loan>
+struct HoldsLoan {
+    Loan loan;
+    void operator()() const noexcept {}
+};
+struct NoLife {};
+template <class Loan>
+consteval Refusal refusal_of_loan(DoorPolicy policy) {
+    return check_closure(^^HoldsLoan<Loan>, policy, "owned thread").reason();
+}
+using ::foundation::core::Ref;
+using ::foundation::core::ref_of_static;
+using ::foundation::core::StaticStorageBrand;
+using NumberLoan = decltype(ref_of_static<^^process_number>());
+using WordLoan = decltype(ref_of_static<^^process_word>());
+using CellLoan = decltype(ref_of_static<^^process_cell>());
+using BorrowCellLoan = Ref<Atomic<::foundation::core::Option<Ref<int const, NoLife>>>, StaticStorageBrand>;
+static_assert(refusal_of_loan<NumberLoan>(owned_thread_policy) == Refusal::None);
+static_assert(refusal_of_loan<NumberLoan const>(owned_thread_policy) == Refusal::None);
+static_assert(refusal_of_loan<CellLoan>(owned_thread_policy) == Refusal::None);
+static_assert(refusal_of_loan<::foundation::core::Box<CellLoan>>(owned_thread_policy) == Refusal::None);
+static_assert(refusal_of_loan<WordLoan>(owned_thread_policy) == Refusal::Borrow);
+static_assert(refusal_of_loan<BorrowCellLoan>(owned_thread_policy) == Refusal::Borrow);
+static_assert(refusal_of_loan<Ref<int const, NoLife>>(owned_thread_policy) == Refusal::Borrow);
+static_assert(refusal_of_loan<Ref<Atomic<int>, NoLife>>(owned_thread_policy) == Refusal::Borrow);
+static_assert(refusal_of_loan<Atomic<int>&>(owned_thread_policy) == Refusal::Borrow);
+static_assert(refusal_of_loan<NumberLoan>(raw_escape_policy) == Refusal::None
+              && refusal_of_loan<WordLoan>(raw_escape_policy) == Refusal::Borrow);
+
 // Rule 11: at a door that refuses the stores of a body, no field can keep a
 // borrow of the frame of the body.  A cell of a Ref is Synchronized, so the
 // transfer rules admit it, and a raw door asks no transfer rule at all.  A cell

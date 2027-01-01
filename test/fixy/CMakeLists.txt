@@ -12452,6 +12452,9 @@ fixy_neg_compile_test(neg_owned_thread_from_the_foreground
 fixy_neg_compile_test(neg_owned_thread_holds_an_index_of_a_call
   "static assertion failed: mint_owned_thread: the body captures .position. \\(field __position, type const foundation::core::BrandedIndex<"
   "The type names the brand of a call, and the door runs the body past the end of that call")
+fixy_neg_compile_test(neg_owned_thread_holds_a_loan_of_a_written_object
+  "static assertion failed: mint_owned_thread: the body captures .loan. \\(field __loan, type const foundation::core::Ref<int, foundation::core::StaticStorageBrand>\\)"
+  "It passes when the object is const, or when two threads can write it \\(SendableOwned of foundation/Transfer.h\\)")
 fixy_neg_compile_test(neg_owned_thread_holds_an_end_of_a_channel
   "static assertion failed: mint_owned_thread: the body captures .handle. \\(field __handle, type fixy::concurrent::ParkedProducerHandle<"
   "static assertion failed: mint_owned_thread: the body captures .wire. \\(field __wire, type fixy::concurrent::ParkedChannel<"
