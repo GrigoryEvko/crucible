@@ -170,6 +170,18 @@ static_assert(::foundation::core::StoresNoBorrowOutside<decltype(PinStage{}.body
 static_assert(!::foundation::core::StoresNoBorrowOutside<decltype(PinStageKeepingAView{}.body_of_this())>);
 static_assert(::foundation::core::StoresNoBorrowOutside<HandleSite>);
 
+// A Seat puts the next handle in the storage of the old one, so it asks that a handle borrows no part of a
+// handle (BorrowsNoPart of foundation/core/Choice.h).  The file of the site has static storage, so that walk
+// reads it as no borrow too.  A handle over a resource that names a part of itself is refused.
+struct WireOfItsOwnCount {
+    int sent = 0;
+    ::fixy::Option<::fixy::Ref<int const>> named{};
+};
+using SelfNamingHead = SessionHandle<Send<int, End>, WireOfItsOwnCount, void, check::Enforced>;
+static_assert(::foundation::core::BorrowsNoPart<HandleSite, HandleSite>);
+static_assert(::foundation::core::BorrowsNoPart<PinHead, PinHead>);
+static_assert(!::foundation::core::BorrowsNoPart<SelfNamingHead, SelfNamingHead>);
+
 }  // namespace detail::pin_body_self_test
 
 namespace detail::read_body_self_test {
