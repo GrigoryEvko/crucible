@@ -2,7 +2,7 @@
 //
 // A HeldVigil proves that the calling thread holds the live Vigil of a
 // handle, so only the claim door of a slot of the table of handles makes one
-// (mint_held_vigil of vessel/torch/vigil_handles.h).  A construction from a
+// (VigilSlot::try_hold of vessel/torch/vigil_handles.h).  A construction from a
 // handle word, which a C caller gives, would prove nothing, and the private
 // constructor refuses it.
 

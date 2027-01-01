@@ -52,11 +52,12 @@
 //
 // ── Usage rule (review-enforced) ───────────────────────────────────
 //
-// Every C-ABI thunk in vessel_api.cpp that takes a handle begins with
-// `vigil_handles.mint_held_vigil(h)` of vigil_handles.h.  A thunk that takes
+// Every C-ABI thunk in vessel_api.cpp that reads the Vigil of a handle gives its
+// body to `vigil_handles.with_held_vigil(h, body)` of vigil_handles.h, or to the
+// foreign form of that door.  A thunk that takes
 // an array gives the pointer and the count to `as_meta_typed` or
 // `as_array_typed` before it reads or writes an element, and it gives its
-// refusal when the door gives no value.  Grepping for `mint_held_vigil`,
+// refusal when the door gives no value.  Grepping for `held_vigil`,
 // `as_meta_typed` or `as_array_typed` finds every ABI-crossing site in O(1).
 
 #include "aten_op_table.h"

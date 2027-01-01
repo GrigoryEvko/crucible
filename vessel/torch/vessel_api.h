@@ -19,9 +19,10 @@
 // every value crossing this boundary is immediately re-typed via the
 // helpers in vessel_api_typed.h and vigil_handles.h:
 //
-//   * CrucibleHandle          → HeldVigil, the proof that the calling thread
-//                               holds the live Vigil of the handle, via
-//                               `vigil_handles.mint_held_vigil(h)`.
+//   * CrucibleHandle          → Vigil&, for one call of a body, when the
+//                               calling thread holds the live Vigil of the
+//                               handle, via
+//                               `vigil_handles.with_held_vigil(h, body)`.
 //   * const CrucibleMeta*     → Tagged<const CrucibleMeta*, ABIBoundary>
 //                               via `as_meta_typed(metas, n)`, and each
 //                               record → TensorMeta via

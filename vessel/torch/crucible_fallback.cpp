@@ -1133,7 +1133,7 @@ void crucibleFallback(const c10::OperatorHandle& op, c10::DispatchKeySet dispatc
     // The context of the TLS state holds the handle of the Vigil of the
     // thread, as crucible_dispatch_set_tls_context stored it.  The table of
     // the handles gives the Vigil only to the thread that holds the handle
-    // (find_recording_vigil of vigil_handles.h).  A context of no handle, a handle
+    // (with_recorder of vigil_slots.h).  A context of no handle, a handle
     // of an ended Vigil, and a handle that another thread holds give no
     // Vigil, and the op runs eagerly.
     //
@@ -1178,12 +1178,8 @@ void crucibleFallback(const c10::OperatorHandle& op, c10::DispatchKeySet dispatc
     // thread the engine still owns outside a backward pass.
     //
     // The table refuses a thread that does not hold the handle, with no read
-    // of the Vigil.  That refusal is this branch.
-    CRUCIBLE_LET_ELSE(held,
-                      crucible::vessel::vigil_handles.find_recording_vigil(crucible::vessel::handle_of_tls(state)),
-                      op.redispatchBoxed(dispatch_keys & kAfterCrucibleKeyset, stack));
-    crucible::Vigil& vigil = *held;
-
+    // of the Vigil.  That refusal is this branch, the second body below.
+    //
     // The thread holds the handle, so it holds the producer role of the
     // Vigil, and the door of the nest confirms its claim.  The nest gives the
     // record stack of the Vigil and the dispatch to it.
@@ -1200,13 +1196,19 @@ void crucibleFallback(const c10::OperatorHandle& op, c10::DispatchKeySet dispatc
     // returns.  An unwind of a PyTorch error closes the frame too.  The arm
     // runs the operator, which can raise, and it captures the stack of
     // PyTorch and the Vigil, so the frame is a foreign frame.
-    vigil.with_foreign_op_nest([&] [[gnu::always_inline]] (crucible::VigilOpNest const& nest) {
-        nest.record_stack().with_foreign_frame<MAX_INLINE_METAS>(
-            [&](auto slots) {
-                record_boxed_op(op, dispatch_keys, *stack, state, nest, ::fixy::erase_brand(std::move(slots)));
-            },
-            [&] { record_boxed_op_on_stack(op, dispatch_keys, *stack, state, nest); });
-    });
+    crucible::vessel::with_recorder(
+        crucible::vessel::ThreadOfOp{.recording = crucible::vessel::ThreadRecording::on,
+                                     .handle = crucible::vessel::handle_of_tls(state)},
+        [&] [[gnu::always_inline]] (crucible::VigilRecorder & recorder) {
+            recorder.with_foreign_op_nest([&] [[gnu::always_inline]] (crucible::VigilOpNest const& nest) {
+                nest.record_stack().with_foreign_frame<MAX_INLINE_METAS>(
+                    [&](auto slots) {
+                        record_boxed_op(op, dispatch_keys, *stack, state, nest, ::fixy::erase_brand(std::move(slots)));
+                    },
+                    [&] { record_boxed_op_on_stack(op, dispatch_keys, *stack, state, nest); });
+            });
+        },
+        [&] { op.redispatchBoxed(dispatch_keys & kAfterCrucibleKeyset, stack); });
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
@@ -1374,14 +1376,8 @@ void register_recorded_name(crucible::VigilRecorder& recorder, crucible::Interna
     recorder.vigil()->register_schema_name(name);
 }
 
-::fixy::Option<::fixy::Ref<crucible::VigilRecorder>> claim_recorder(VigilHandle handle) noexcept {
-    return vigil_handles.find_recording_vigil(handle).match(
-        [](::fixy::Ref<crucible::Vigil> vigil) noexcept {
-            crucible::VigilRecorder& recorder = *vigil;
-            return ::fixy::Option<::fixy::Ref<crucible::VigilRecorder>>::some(
-                ::fixy::erase_brand(::fixy::to(recorder)));
-        },
-        [] noexcept { return ::fixy::Option<::fixy::Ref<crucible::VigilRecorder>>{::fixy::none}; });
+::fixy::Option<::fixy::Ref<crucible::VigilRecorder>> RecorderDoor::claim_(VigilHandle handle) noexcept {
+    return vigil_handles.claim_recorder_(handle);
 }
 
 }  // namespace crucible::vessel
@@ -3680,14 +3676,9 @@ template <class Body>
 [[nodiscard]] static uint32_t call_on_vigil(CrucibleHandle handle, Body&& body) noexcept {
     return crucible::vessel::mint_gil_held().match(
         [handle, &body](crucible::vessel::GilHeld /*gil*/) noexcept {
-            return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
-                .match(
-                    [&body](crucible::vessel::HeldVigil held) noexcept -> uint32_t {
-                        return body(*crucible::vessel::vigil_handles.vigil_of(held));
-                    },
-                    [](crucible::vessel::HandleRefusal refused) noexcept {
-                        return crucible::vessel::handle_code_of(refused);
-                    });
+            // A body of a replay can hold tensors of PyTorch.
+            return crucible::vessel::vigil_handles.with_foreign_held_vigil(crucible::vessel::VigilHandle{handle}, body,
+                                                                           crucible::vessel::answer_refusal);
         },
         [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
 }
@@ -4885,37 +4876,28 @@ void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept {
 template <class Body>
 [[nodiscard]] static ReplayStatus enter_replay(CrucibleHandle handle, Body&& body) noexcept {
     ReplayStatus status{};
-    status.handle_status = crucible::vessel::mint_gil_held().match(
-        [handle, &status, &body](crucible::vessel::GilHeld /*gil*/) noexcept {
-            return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
-                .match(
-                    [&status, &body](crucible::vessel::HeldVigil held) noexcept -> uint32_t {
-                        crucible::Vigil& vigil = *crucible::vessel::vigil_handles.vigil_of(held);
-                        return run_foreign_call([&status, &body, &vigil]() -> uint32_t {
-                            if (is_grad_mode_enabled()) {
-                                status.outcome = CRUCIBLE_REPLAY_GRAD_MODE;
-                                return uint32_t{CRUCIBLE_HANDLE_LIVE};
-                            }
-                            const crucible::VigilFgCtx fg = vigil.mint_producer_context();
-                            // A replay leaves no op for the record.  So a
-                            // forward inside an iteration, such as the one of a
-                            // teacher in a training loop, runs its ops: else the
-                            // region of the iteration would lack them.  The
-                            // prepare reads the slots of a region that ended, and
-                            // the cursor is at zero then.
-                            if (!vigil.is_between_forwards() || vigil.replay_cursor(fg) != 0) {
-                                status.outcome = CRUCIBLE_REPLAY_PHASE;
-                                return uint32_t{CRUCIBLE_HANDLE_LIVE};
-                            }
-                            status.outcome = body(vigil, fg);
-                            return uint32_t{CRUCIBLE_HANDLE_LIVE};
-                        });
-                    },
-                    [](crucible::vessel::HandleRefusal refused) noexcept {
-                        return crucible::vessel::handle_code_of(refused);
-                    });
-        },
-        [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
+    status.handle_status = call_on_vigil(handle, [&status, &body](crucible::Vigil& vigil) noexcept -> uint32_t {
+        return run_foreign_call([&status, &body, &vigil]() -> uint32_t {
+            if (is_grad_mode_enabled()) {
+                status.outcome = CRUCIBLE_REPLAY_GRAD_MODE;
+                return uint32_t{CRUCIBLE_HANDLE_LIVE};
+            }
+            const crucible::VigilFgCtx fg = vigil.mint_producer_context();
+            // A replay leaves no op for the record.  So a forward inside an
+            // iteration, such as the one of a teacher in a training loop, runs
+            // its ops: else the region of the iteration would lack them.  The
+            // prepare reads the slots of a region that ended, and the cursor is
+            // at zero then.
+            if (!vigil.is_between_forwards() || vigil.replay_cursor(fg) != 0) {
+                status.outcome = CRUCIBLE_REPLAY_PHASE;
+                return uint32_t{CRUCIBLE_HANDLE_LIVE};
+            }
+            // The body can run code of Python, which can end the session, and no nest is open.
+            // So nothing reads the Vigil after it (the lend of a Vigil in vigil_handles.h).
+            status.outcome = body(vigil, fg);
+            return uint32_t{CRUCIBLE_HANDLE_LIVE};
+        });
+    });
     return status;
 }
 
@@ -5106,16 +5088,15 @@ struct ThreadModes {
 // iteration that the recording leaves out closes it up to the next mark
 // (Vigil::can_hold_ops).
 [[nodiscard]] static uint32_t mark_iteration(CrucibleHandle handle) noexcept {
-    return vigil_handles.mint_held_vigil(VigilHandle{handle})
-        .match(
-            [](HeldVigil held) noexcept -> uint32_t {
-                crucible::Vigil& vigil = *vigil_handles.vigil_of(held);
-                replay::set_record_gate(replay::RecordGate::open);
-                vigil.mark_iteration_entry(vigil.mint_producer_context());
-                if (!vigil.can_hold_ops()) replay::set_record_gate(replay::RecordGate::closed);
-                return CRUCIBLE_HANDLE_LIVE;
-            },
-            [](HandleRefusal refused) noexcept { return handle_code_of(refused); });
+    return vigil_handles.with_held_vigil(
+        VigilHandle{handle},
+        [](crucible::Vigil& vigil) noexcept -> uint32_t {
+            replay::set_record_gate(replay::RecordGate::open);
+            vigil.mark_iteration_entry(vigil.mint_producer_context());
+            if (!vigil.can_hold_ops()) replay::set_record_gate(replay::RecordGate::closed);
+            return CRUCIBLE_HANDLE_LIVE;
+        },
+        answer_refusal);
 }
 
 // The count of the entries of the two schema tables.  Each table holds at
@@ -5365,14 +5346,14 @@ CRUCIBLE_API uint32_t crucible_dispatch_set_tls_context(uint64_t handle) noexcep
         state.set_context(nullptr);
         return CRUCIBLE_HANDLE_LIVE;
     }
-    return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
-        .match(
-            [&state, handle](crucible::vessel::HeldVigil held) noexcept -> uint32_t {
-                static_cast<void>(held);
-                state.set_context(std::bit_cast<void*>(handle));
-                return CRUCIBLE_HANDLE_LIVE;
-            },
-            [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
+    // The state of PyTorch holds addresses, so the door is the foreign one.
+    return crucible::vessel::vigil_handles.with_foreign_held_vigil(
+        crucible::vessel::VigilHandle{handle},
+        [&state, handle](crucible::Vigil& /*vigil*/) noexcept -> uint32_t {
+            state.set_context(std::bit_cast<void*>(handle));
+            return CRUCIBLE_HANDLE_LIVE;
+        },
+        crucible::vessel::answer_refusal);
 }
 
 CRUCIBLE_API uint8_t crucible_dispatch_get_tls_mode() noexcept {
@@ -5416,22 +5397,22 @@ CRUCIBLE_API uint32_t crucible_dispatch_schema_entries(uint64_t handle, Crucible
     if (out_count == nullptr) return CRUCIBLE_HANDLE_REFUSED;
     CRUCIBLE_LET_ELSE(checked_out, crucible::vessel::as_array_typed(out, capacity), CRUCIBLE_HANDLE_REFUSED);
     CrucibleSchemaEntry* const first = checked_out.value();
-    return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
-        .match(
-            [first, capacity, out_count](crucible::vessel::HeldVigil held) noexcept -> uint32_t {
-                static_cast<void>(held);
-                const uint32_t count = crucible::vessel::entries::schema_entry_count();
-                *out_count = count;
-                if (count > capacity) return CRUCIBLE_HANDLE_REFUSED;
-                uint32_t written = 0;
-                crucible::vessel::entries::for_each_schema_entry(
-                    [first, &written](crucible::SchemaHash hash, crucible::InternedSchemaName const& name) noexcept {
-                        first[written] = crucible::vessel::entries::schema_entry_of(hash, name);
-                        ++written;
-                    });
-                return CRUCIBLE_HANDLE_LIVE;
-            },
-            [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
+    // An entry of the caller holds the address of a name, so the door is the foreign one.
+    return crucible::vessel::vigil_handles.with_foreign_held_vigil(
+        crucible::vessel::VigilHandle{handle},
+        [first, capacity, out_count](crucible::Vigil& /*vigil*/) noexcept -> uint32_t {
+            const uint32_t count = crucible::vessel::entries::schema_entry_count();
+            *out_count = count;
+            if (count > capacity) return CRUCIBLE_HANDLE_REFUSED;
+            uint32_t written = 0;
+            crucible::vessel::entries::for_each_schema_entry(
+                [first, &written](crucible::SchemaHash hash, crucible::InternedSchemaName const& name) noexcept {
+                    first[written] = crucible::vessel::entries::schema_entry_of(hash, name);
+                    ++written;
+                });
+            return CRUCIBLE_HANDLE_LIVE;
+        },
+        crucible::vessel::answer_refusal);
 }
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

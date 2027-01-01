@@ -13,6 +13,8 @@
 //   thread     another thread gets wrong_thread while this thread holds the
 //              slot, and it holds the slot after a release
 //   busy       an open nest of the Vigil refuses the end and the release
+//   lend       a body that the table lends the Vigil to ends it with no open
+//              nest.  The word is then stale, and no door reads the ended Vigil
 //   brand      a create on a second thread while this thread holds a live
 //              Vigil gives wrong_thread, and the Vigil of the create ends
 //   op claim   the first op of a free slot claims it, and another thread then
@@ -43,8 +45,8 @@
 namespace {
 
 using crucible::Vigil;
+using crucible::VigilRecorder;
 using crucible::vessel::HandleRefusal;
-using crucible::vessel::HeldVigil;
 using crucible::vessel::VigilHandle;
 using ::fixy::TestRunnerCtx;
 using ::fixy::check::pass;
@@ -63,6 +65,12 @@ using Table = crucible::vessel::VigilHandleTable<2>;
 static_assert(crucible::vessel::handle_of(crucible::vessel::VigilSlotIndex::check(1).expect("slot 1"),
                                           crucible::vessel::FreeVigilGeneration{}.started())
               == word_of(1, 1));
+
+// The result of the record of an op names no part of a Vigil, at each depth of a pointer.
+static_assert(crucible::vessel::names_vigil(^^crucible::Vigil&) && crucible::vessel::names_vigil(^^crucible::Vigil*)
+              && crucible::vessel::names_vigil(^^crucible::Vigil const* const*)
+              && crucible::vessel::names_vigil(^^::fixy::Option<::fixy::Ref<crucible::VigilRecorder>>)
+              && !crucible::vessel::names_vigil(^^unsigned long**));
 
 // A new Vigil on the heap.
 [[nodiscard]] ::fixy::Box<Vigil> make_vigil() noexcept {
@@ -83,12 +91,17 @@ static_assert(crucible::vessel::handle_of(crucible::vessel::VigilSlotIndex::chec
                [](HandleRefusal refused) noexcept { return refused == HandleRefusal::full; });
 }
 
-// The refusal of a hold of the handle, or no value when the table gives the
-// proof.
+// The refusal of a lend of the Vigil of the handle, or no value when the table
+// lends it.
 [[nodiscard]] ::fixy::Option<HandleRefusal> refusal_of_hold(Table& table, VigilHandle handle) noexcept {
-    const ::fixy::Result<HeldVigil, HandleRefusal> held = table.mint_held_vigil(handle);
-    return held.match([](HeldVigil const&) noexcept { return ::fixy::Option<HandleRefusal>{::fixy::none}; },
-                      [](HandleRefusal refused) noexcept { return ::fixy::Option<HandleRefusal>::some(refused); });
+    return table.with_held_vigil(
+        handle, [](Vigil&) noexcept { return ::fixy::Option<HandleRefusal>{::fixy::none}; },
+        [](HandleRefusal refused) noexcept { return ::fixy::Option<HandleRefusal>::some(refused); });
+}
+
+// True when an op of the calling thread gets the recorder of the Vigil of the handle.
+[[nodiscard]] bool is_recording(Table& table, VigilHandle handle) noexcept {
+    return table.with_recorder(handle, [](VigilRecorder&) noexcept { return true; }, [] noexcept { return false; });
 }
 
 // True when a hold of the handle gives the refusal.
@@ -103,30 +116,21 @@ static_assert(crucible::vessel::handle_of(crucible::vessel::VigilSlotIndex::chec
     return refusal_of_hold(table, handle).is_none();
 }
 
-// The compiled bit of the Vigil of the handle, read through the proof of the
-// calling thread, or no value when the thread gets no proof.
+// The compiled bit of the Vigil of the handle, or no value when the table does
+// not lend the Vigil to the calling thread.
 [[nodiscard]] ::fixy::Option<bool> compiled_of(Table& table, VigilHandle handle) noexcept {
-    const ::fixy::Result<HeldVigil, HandleRefusal> held = table.mint_held_vigil(handle);
-    return held.match(
-        [&table](HeldVigil const& proof) noexcept {
-            return ::fixy::Option<bool>::some(table.vigil_of(proof)->is_compiled());
-        },
+    return table.with_held_vigil(
+        handle, [](Vigil& vigil) noexcept { return ::fixy::Option<bool>::some(vigil.is_compiled()); },
         [](HandleRefusal) noexcept { return ::fixy::Option<bool>{::fixy::none}; });
 }
 
 // The refusal of the end of the Vigil of the handle, or no value when the
 // Vigil ended.
 [[nodiscard]] ::fixy::Option<HandleRefusal> refusal_of_end(Table& table, VigilHandle handle) noexcept {
-    ::fixy::Result<HeldVigil, HandleRefusal> held = table.mint_held_vigil(handle);
-    return std::move(held).match(
-        [&table](HeldVigil proof) noexcept {
-            return table.withdraw(std::move(proof))
-                .match(
-                    [](::fixy::Box<Vigil> ended) noexcept {
-                        static_cast<void>(ended);
-                        return ::fixy::Option<HandleRefusal>{::fixy::none};
-                    },
-                    [](HandleRefusal refused) noexcept { return ::fixy::Option<HandleRefusal>::some(refused); });
+    return table.withdraw(handle).match(
+        [](::fixy::Box<Vigil> ended) noexcept {
+            static_cast<void>(ended);
+            return ::fixy::Option<HandleRefusal>{::fixy::none};
         },
         [](HandleRefusal refused) noexcept { return ::fixy::Option<HandleRefusal>::some(refused); });
 }
@@ -139,13 +143,8 @@ void end_vigil(Table& table, VigilHandle handle) noexcept {
 // The refusal of a release of the handle, or no value when the thread gave
 // the handle up.
 [[nodiscard]] ::fixy::Option<HandleRefusal> refusal_of_release(Table& table, VigilHandle handle) noexcept {
-    ::fixy::Result<HeldVigil, HandleRefusal> held = table.mint_held_vigil(handle);
-    return std::move(held).match(
-        [&table](HeldVigil proof) noexcept {
-            return table.release(std::move(proof))
-                .match([](::fixy::Unit) noexcept { return ::fixy::Option<HandleRefusal>{::fixy::none}; },
-                       [](HandleRefusal refused) noexcept { return ::fixy::Option<HandleRefusal>::some(refused); });
-        },
+    return table.release(handle).match(
+        [](::fixy::Unit) noexcept { return ::fixy::Option<HandleRefusal>{::fixy::none}; },
         [](HandleRefusal refused) noexcept { return ::fixy::Option<HandleRefusal>::some(refused); });
 }
 
@@ -191,11 +190,11 @@ void test_stale_and_forged_words(TestRunnerCtx const& test) {
     };
     for (const VigilHandle word : forged) {
         CRUCIBLE_FATAL_INVARIANT(is_refused_as(table, word, HandleRefusal::stale));
-        CRUCIBLE_FATAL_INVARIANT(table.find_recording_vigil(word).is_none());
+        CRUCIBLE_FATAL_INVARIANT(!is_recording(table, word));
         CRUCIBLE_FATAL_INVARIANT(refusal_of_end(table, word).is_some());
     }
     CRUCIBLE_FATAL_INVARIANT(is_held(table, live));
-    CRUCIBLE_FATAL_INVARIANT(table.find_recording_vigil(live).is_some());
+    CRUCIBLE_FATAL_INVARIANT(is_recording(table, live));
     end_vigil(table, live);
     pass(test, "  test_stale_and_forged_words: PASSED\n");
 }
@@ -216,12 +215,12 @@ void test_generation(TestRunnerCtx const& test) {
     // no Vigil, and only the word of a live Vigil names one.
     CRUCIBLE_FATAL_INVARIANT(is_refused_as(table, word_of(0, 2), HandleRefusal::stale));
     CRUCIBLE_FATAL_INVARIANT(is_refused_as(table, word_of(0, 3), HandleRefusal::stale));
-    CRUCIBLE_FATAL_INVARIANT(table.find_recording_vigil(word_of(0, 2)).is_none());
+    CRUCIBLE_FATAL_INVARIANT(!is_recording(table, word_of(0, 2)));
     const VigilHandle new_word = admit(table);
     CRUCIBLE_FATAL_INVARIANT(new_word == word_of(0, 3));
     CRUCIBLE_FATAL_INVARIANT(is_refused_as(table, old_word, HandleRefusal::stale));
     CRUCIBLE_FATAL_INVARIANT(is_refused_as(table, word_of(0, 2), HandleRefusal::stale));
-    CRUCIBLE_FATAL_INVARIANT(table.find_recording_vigil(old_word).is_none());
+    CRUCIBLE_FATAL_INVARIANT(!is_recording(table, old_word));
     CRUCIBLE_FATAL_INVARIANT(is_held(table, new_word));
     end_vigil(table, new_word);
     pass(test, "  test_generation: PASSED\n");
@@ -251,7 +250,7 @@ void test_retired_slots(TestRunnerCtx const& test) {
     };
     for (const VigilHandle word : words_of_retired_slot) {
         CRUCIBLE_FATAL_INVARIANT(is_refused_as(table, word, HandleRefusal::stale));
-        CRUCIBLE_FATAL_INVARIANT(table.find_recording_vigil(word).is_none());
+        CRUCIBLE_FATAL_INVARIANT(!is_recording(table, word));
     }
 
     // The next Vigil takes the second slot, and the table is then full: the
@@ -279,13 +278,13 @@ void test_wrong_thread_and_release(TestRunnerCtx const& test) {
     Table table{};
     const VigilHandle handle = admit(table);
     const bool is_refused_beside = on_other_thread([&table, handle] noexcept {
-        return is_refused_as(table, handle, HandleRefusal::wrong_thread) && table.find_recording_vigil(handle).is_none()
+        return is_refused_as(table, handle, HandleRefusal::wrong_thread) && !is_recording(table, handle)
             && refusal_of_end(table, handle).is_some() && refusal_of_release(table, handle).is_some();
     });
     CRUCIBLE_FATAL_INVARIANT(is_refused_beside);
     CRUCIBLE_FATAL_INVARIANT(is_held(table, handle));
     // Only the op of the other thread counts: no op of the holder and no refused entry.
-    CRUCIBLE_FATAL_INVARIANT(table.find_recording_vigil(handle).is_some() && table.foreign_ops(handle) == 1);
+    CRUCIBLE_FATAL_INVARIANT(is_recording(table, handle) && table.foreign_ops(handle) == 1);
 
     CRUCIBLE_FATAL_INVARIANT(refusal_of_release(table, handle).is_none());
     const bool is_taken_beside = on_other_thread([&table, handle] noexcept {
@@ -322,20 +321,48 @@ void test_a_late_foreign_op_counts_for_no_later_vigil(TestRunnerCtx const& test)
 void test_busy(TestRunnerCtx const& test) {
     Table table{};
     const VigilHandle handle = admit(table);
-    {
-        Vigil& vigil = *table.find_recording_vigil(handle).expect("this thread holds the Vigil");
-        const auto is_busy = [](::fixy::Option<HandleRefusal> refused) noexcept {
-            return refused.match([](HandleRefusal reason) noexcept { return reason == HandleRefusal::busy; },
-                                 [] noexcept { return false; });
-        };
-        vigil.with_op_nest([&](crucible::VigilOpNest const&) noexcept {
-            CRUCIBLE_FATAL_INVARIANT(is_busy(refusal_of_end(table, handle)));
-            CRUCIBLE_FATAL_INVARIANT(is_busy(refusal_of_release(table, handle)));
-            CRUCIBLE_FATAL_INVARIANT(is_held(table, handle));
-        });
-    }
+    const auto is_busy = [](::fixy::Option<HandleRefusal> refused) noexcept {
+        return refused.match([](HandleRefusal reason) noexcept { return reason == HandleRefusal::busy; },
+                             [] noexcept { return false; });
+    };
+    const bool has_recorder = table.with_recorder(
+        handle,
+        [&table, handle, is_busy](VigilRecorder& recorder) noexcept {
+            recorder.with_op_nest([&table, handle, is_busy](crucible::VigilOpNest const&) noexcept {
+                CRUCIBLE_FATAL_INVARIANT(is_busy(refusal_of_end(table, handle)));
+                CRUCIBLE_FATAL_INVARIANT(is_busy(refusal_of_release(table, handle)));
+                CRUCIBLE_FATAL_INVARIANT(is_held(table, handle));
+            });
+            return true;
+        },
+        [] noexcept { return false; });
+    CRUCIBLE_FATAL_INVARIANT(has_recorder);
     end_vigil(table, handle);
     pass(test, "  test_busy: PASSED\n");
+}
+
+// A body ends the Vigil that the table lends to it, as code of Python does when it ends its
+// session inside of a replay.  The body reads the Vigil before the end and not after it, and
+// neither door reads it after the body.  AddressSanitizer sees a read of the ended Vigil.
+void test_end_inside_of_a_lend(TestRunnerCtx const& test) {
+    Table table{};
+    const VigilHandle first = admit(table);
+    const bool is_ended_by_entry = table.with_held_vigil(
+        first,
+        [&table, first](Vigil& vigil) noexcept {
+            return !vigil.is_compiled() && refusal_of_end(table, first).is_none();
+        },
+        [](HandleRefusal) noexcept { return false; });
+    CRUCIBLE_FATAL_INVARIANT(is_ended_by_entry && is_refused_as(table, first, HandleRefusal::stale));
+
+    const VigilHandle second = admit(table);
+    CRUCIBLE_FATAL_INVARIANT(second == word_of(0, 3));
+    const bool is_ended_by_op = table.with_recorder(
+        second, [&table, second](VigilRecorder&) noexcept { return refusal_of_end(table, second).is_none(); },
+        [] noexcept { return false; });
+    CRUCIBLE_FATAL_INVARIANT(is_ended_by_op && is_refused_as(table, second, HandleRefusal::stale));
+    CRUCIBLE_FATAL_INVARIANT(table.has_free_slot());
+    pass(test, "  test_end_inside_of_a_lend: PASSED\n");
 }
 
 void test_brand_of_another_thread(TestRunnerCtx const& test) {
@@ -366,10 +393,9 @@ void test_op_claims_a_free_slot(TestRunnerCtx const& test) {
     Table table{};
     const VigilHandle handle = admit(table);
     CRUCIBLE_FATAL_INVARIANT(refusal_of_release(table, handle).is_none());
-    CRUCIBLE_FATAL_INVARIANT(table.find_recording_vigil(handle).is_some());
+    CRUCIBLE_FATAL_INVARIANT(is_recording(table, handle));
     const bool is_refused_beside = on_other_thread([&table, handle] noexcept {
-        return table.find_recording_vigil(handle).is_none()
-            && is_refused_as(table, handle, HandleRefusal::wrong_thread);
+        return !is_recording(table, handle) && is_refused_as(table, handle, HandleRefusal::wrong_thread);
     });
     CRUCIBLE_FATAL_INVARIANT(is_refused_beside);
     end_vigil(table, handle);
@@ -379,17 +405,25 @@ void test_op_claims_a_free_slot(TestRunnerCtx const& test) {
 // True when the table gives the calling thread a recorder for the handle, with no
 // claim of the slot.
 [[nodiscard]] bool has_held_recorder(Table const& table, VigilHandle handle) noexcept {
-    return table.held_recorder(handle).is_some();
+    return table.has_held_recorder(handle);
 }
 
-// True when the recorder that the table gives is the recorder of the Vigil that
-// the claim door gives for the same handle.
+// True when a nest is open on the Vigil that a C entry gets for the handle.
+[[nodiscard]] bool has_open_nest(Table& table, VigilHandle handle) noexcept {
+    return table.with_held_vigil(
+        handle, [](Vigil& vigil) noexcept { return crucible::vessel::is_busy(vigil); },
+        [](HandleRefusal) noexcept { return false; });
+}
+
+// True when the recorder that an op gets is the recorder of the Vigil that a C
+// entry gets for the same handle: a nest of the recorder is open on that Vigil.
 [[nodiscard]] bool is_recorder_of_own_vigil(Table& table, VigilHandle handle) noexcept {
-    const ::fixy::Option<::fixy::Ref<crucible::VigilRecorder>> held = table.held_recorder(handle);
-    return held.match(
-        [&table, handle](::fixy::Ref<crucible::VigilRecorder> recorder) noexcept {
-            return ::fixy::same_object(recorder->vigil(),
-                                       table.find_recording_vigil(handle).expect("this thread holds the Vigil"));
+    if (!has_held_recorder(table, handle) || has_open_nest(table, handle)) return false;
+    return table.with_recorder(
+        handle,
+        [&table, handle](VigilRecorder& recorder) noexcept {
+            return recorder.with_op_nest(
+                [&table, handle](crucible::VigilOpNest const&) noexcept { return has_open_nest(table, handle); });
         },
         [] noexcept { return false; });
 }
@@ -453,10 +487,9 @@ constexpr std::uint32_t kReadsBeforeEnd = 16;
                                           VigilHandle handle) noexcept {
     RaceCounts counts{};
     for (;;) {
-        const ::fixy::Result<HeldVigil, HandleRefusal> held = table.mint_held_vigil(handle);
-        const bool is_stale = held.match(
-            [&table, &counts](HeldVigil const& proof) noexcept {
-                const Vigil& vigil = *table.vigil_of(proof);
+        const bool is_stale = table.with_held_vigil(
+            handle,
+            [&counts](Vigil const& vigil) noexcept {
                 if (!vigil.is_compiled() && vigil.diverged_count() == 0) ++counts.reads;
                 return false;
             },
@@ -526,6 +559,7 @@ int main() {
     test_wrong_thread_and_release(test);
     test_a_late_foreign_op_counts_for_no_later_vigil(test);
     test_busy(test);
+    test_end_inside_of_a_lend(test);
     test_brand_of_another_thread(test);
     test_op_claims_a_free_slot(test);
     test_held_recorder(test);

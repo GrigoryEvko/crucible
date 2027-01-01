@@ -1622,15 +1622,16 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[tls-state-pytorch]: the TLS state of PyTorch 
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-// The recorder of the Vigil of the calling thread while PyTorch records, or no
-// value.  The fast path is one load of the context, the load of the table, and
-// two loads and two compares of the slot.
-[[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::Ref<crucible::VigilRecorder>> recording_vigil() noexcept {
+// The calling thread for an op: whether PyTorch records on it, and its handle.
+// with_recorder of vigil_slots.h gives the recorder of its Vigil to a kernel.  The
+// fast path of the two is one load of the context, the load of the table, and two
+// loads and two compares of the slot.
+[[nodiscard]] CRUCIBLE_HOT ThreadOfOp thread_of_op() noexcept {
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[gate-reads-recording]: the gate reads the recording state that PyTorch keeps for each thread")
     auto& state = c10::CrucibleState::get_tls_state();
     if (state.mode() == c10::CrucibleMode::INACTIVE) [[likely]]
-        return ::fixy::none;
-    return find_recorder(handle_of_tls(state));
+        return ThreadOfOp{};
+    return ThreadOfOp{.recording = ThreadRecording::on, .handle = handle_of_tls(state)};
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
 
@@ -2074,14 +2075,10 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
             [](c10::DispatchKeySet dispatch_keys, Args... args) -> Ret { return call(dispatch_keys, args...); });
     }
 
-    // The match takes the Option by value, so the arm gets the Ref by value and
-    // borrows no Option.  The arm gate of a borrow match would walk the
-    // PyTorch values of the arm, and a gate cannot read a class of CPython.
     static Ret call(c10::DispatchKeySet dispatch_keys, Args... args) {
-        return recording_vigil().match(
-            [&](::fixy::Ref<crucible::VigilRecorder> recorder) -> Ret {
-                return call_recording(*recorder, dispatch_keys, args...);
-            },
+        return with_recorder(
+            thread_of_op(),
+            [&](crucible::VigilRecorder& recorder) -> Ret { return call_recording(recorder, dispatch_keys, args...); },
             [&]() -> Ret { return Op::redispatch(dispatch_keys & kAfterCrucibleKeyset, args...); });
     }
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

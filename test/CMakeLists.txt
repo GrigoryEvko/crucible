@@ -6171,6 +6171,33 @@ crucible_neg_compile_test(neg_vessel_held_vigil_copy
     "use of deleted function .crucible::vessel::VigilSlot::Held::Held\\(const crucible::vessel::VigilSlot::Held&\\)."
     "a proof of a slot names one claim of one thread")
 
+# ─── The lend of a Vigil ───────────────────────────────────────────
+#
+# The table lends a Vigil or its recorder to a body for one call
+# (with_held_vigil and with_recorder), because a withdraw ends the Vigil.  A body
+# gives no borrow of it back, and a body of a C entry keeps none outside of the
+# call.  The lookup behind with_recorder is private.
+crucible_neg_compile_test(neg_vessel_lent_vigil_given_back
+    "no matching function for call to .crucible::vessel::VigilHandleTable<2>::with_held_vigil\\("
+    "required for the satisfaction of .BoxWordCallable<Body&, crucible::Vigil>.")
+crucible_neg_compile_test(neg_vessel_lent_vigil_kept_outside
+    "no matching function for call to .crucible::vessel::VigilHandleTable<2>::with_held_vigil\\("
+    "required for the satisfaction of .StoresNoBorrowOutside<Body>.")
+crucible_neg_compile_test(neg_vessel_foreign_lent_vigil_in_a_class
+    "no matching function for call to .crucible::vessel::VigilHandleTable<2>::with_foreign_held_vigil\\("
+    "required for the satisfaction of .BoxWordCallable<Body&, crucible::Vigil>.")
+crucible_neg_compile_test(neg_vessel_lent_recorder_given_back
+    "no matching function for call to .crucible::vessel::VigilHandleTable<2>::with_recorder\\("
+    "required for the satisfaction of .TakesRecorder<Body, Otherwise>."
+    "names_vigil")
+crucible_neg_compile_test(neg_vessel_lent_recorder_gives_its_vigil
+    "no matching function for call to .with_recorder\\(crucible::vessel::ThreadOfOp&, "
+    "required for the satisfaction of .TakesRecorder<Body, Otherwise>."
+    "names_vigil")
+crucible_neg_compile_test(neg_vessel_recorder_lookup_from_outside
+    "crucible::vessel::RecorderDoor::find_\\(crucible::vessel::ThreadOfOp\\). is private within this context"
+    "neg_vessel_recorder_lookup_from_outside.cpp:9")
+
 # ─── Vessel ABI typed-meta direction fence ────────────────────────
 #
 # The matching neg-compile witness for as_meta_typed / metas_from_typed,

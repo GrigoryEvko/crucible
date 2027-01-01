@@ -55,6 +55,30 @@
 //   reads a copy of the cell through the unchecked borrow of the cell, which
 //   opens no word.
 //
+// The lend of a Vigil
+//   No public door gives a Ref of a Vigil or of its recorder, because nothing
+//   would tie the Ref to the slot, and a withdraw ends the Vigil.  A door lends
+//   the object to a body for one call:
+//     with_held_vigil(handle, body, refused)
+//                        a C entry
+//     with_foreign_held_vigil(handle, body, refused)
+//                        a C entry whose body holds the records of its caller or
+//                        tensors
+//     with_recorder(thread, body, otherwise)
+//                        the record of one op
+//   withdraw and release take the handle, so no caller keeps the proof of a hold.
+//   The gates of with_held_vigil refuse a body that gives a borrow of the Vigil
+//   back or stores one.  with_foreign_held_vigil refuses only the first of the two.
+//   with_recorder refuses only a result whose type names a part of the Vigil
+//   (vigil_slots.h says why).
+//
+//   No type sees a body that reaches withdraw with the same handle.  Code of
+//   Python does that when it ends its session inside of an op or of a replay.
+//   The record of an op holds an open nest, so withdraw gives busy there.  The
+//   replay of a forward opens no nest, so the Vigil ends inside of it.  Thus a body
+//   that runs code of Python with no open nest reads the Vigil only before that
+//   code.
+//
 // The threads
 //   The thread that holds a slot is the one thread that reads its Vigil
 //   through the table.  The create claims the slot for the thread of the
@@ -101,8 +125,8 @@
 //   makes each library NODELETE, so the table lives until the process ends.
 //   A build with -fno-gnu-unique, or a linker that drops the binding, gives
 //   two tables, and a handle of one library is then stale in the other.
-//   test_vigil_handle_table.py reads the address of the symbol in each
-//   library and holds that rule.
+//   test_session_lifecycle.py counts the definitions of the symbol in the two
+//   libraries and holds that rule.
 
 #include "vessel_api.h"
 #include "vigil_slots.h"
@@ -115,6 +139,7 @@
 #include <foundation/Quarantine.h>
 
 #include <bit>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -278,7 +303,7 @@ inline void VigilSlot::release(Held&& held) noexcept {
     static_cast<void>(holder_.release());
 }
 
-inline ::fixy::Ref<Vigil> VigilSlot::vigil_of(Held const& held) const noexcept {
+inline ::fixy::Ref<Vigil> VigilSlot::vigil_of_(Held const& held) const noexcept {
     static_cast<void>(held);
     return vigil_();
 }
@@ -291,9 +316,9 @@ inline VigilSlotGeneration VigilSlot::generation_of_cell_() const noexcept {
     return VigilSlotGeneration::of_own_word(generation_.load_acquire());
 }
 
-// The Ref leaves the call to each op of a recording, so the slot takes it
-// through the unchecked borrow of the cell, which opens no word.  The
-// protocol of the slot keeps the cell in the slot while a Ref of it lives.
+// The cell stays in the slot, so the slot takes the Ref through the unchecked
+// borrow of the cell, which opens no word.  The protocol of the slot keeps the
+// cell in the slot while a Ref of it lives.
 CRUCIBLE_INLINE ::fixy::Ref<Vigil> VigilSlot::vigil_() const noexcept {
     // The caller holds a live slot, so the bits are the bits of the cell
     // that publish wrote, and only withdraw on this thread takes them back
@@ -303,11 +328,6 @@ CRUCIBLE_INLINE ::fixy::Ref<Vigil> VigilSlot::vigil_() const noexcept {
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return ::fixy::erase_brand(cell.borrow_unchecked(
         ::fixy::box_word_key<VigilSlot>{}, ::fixy::BoxCellUncheckedBorrowKeyGrant<VigilSlotBorrowGrant>::make_()));
-}
-
-CRUCIBLE_INLINE ::fixy::Option<::fixy::Ref<Vigil>> VigilSlot::held_vigil(VigilHandle handle) const noexcept {
-    if (handle.raw() == 0U || live_.load_acquire() != handle.raw() || !holder_.is_held_by_caller()) return ::fixy::none;
-    return ::fixy::Option<::fixy::Ref<Vigil>>::some(vigil_());
 }
 
 // True when an op of the Vigil runs on the calling thread: a nest or a frame
@@ -358,8 +378,7 @@ auto VigilHandleTable<SlotCount>::admit(::fixy::Box<Vigil>&& vigil) noexcept
 
 template <std::size_t SlotCount>
     requires(SlotCount > 0 && SlotCount <= kVigilSlots)
-auto VigilHandleTable<SlotCount>::mint_held_vigil(VigilHandle handle) noexcept
-    -> ::fixy::Result<HeldVigil, HandleRefusal> {
+auto VigilHandleTable<SlotCount>::hold_(VigilHandle handle) noexcept -> ::fixy::Result<HeldVigil, HandleRefusal> {
     return SlotIndex::check(handle.raw() & kSlotIndexMask)
         .match(
             [this, handle](SlotIndex at) noexcept {
@@ -370,15 +389,46 @@ auto VigilHandleTable<SlotCount>::mint_held_vigil(VigilHandle handle) noexcept
 
 template <std::size_t SlotCount>
     requires(SlotCount > 0 && SlotCount <= kVigilSlots)
-auto VigilHandleTable<SlotCount>::vigil_of(HeldVigil const& held) const noexcept -> ::fixy::Ref<Vigil> {
-    return slots_.at(slot_of_(held)).vigil_of(held);
+auto VigilHandleTable<SlotCount>::vigil_of_(HeldVigil const& held) const noexcept -> ::fixy::Ref<Vigil> {
+    return slots_.at(slot_of_(held)).vigil_of_(held);
 }
 
 template <std::size_t SlotCount>
     requires(SlotCount > 0 && SlotCount <= kVigilSlots)
-auto VigilHandleTable<SlotCount>::withdraw(HeldVigil&& held) noexcept
+template <class Body, class Refused>
+auto VigilHandleTable<SlotCount>::lend_(VigilHandle handle, Body& body, Refused& refused) noexcept
+    -> ::foundation::linear::lent_result_t<Body&, Vigil&> {
+    return hold_(handle).match(
+        [this, &body](HeldVigil held) noexcept { return ::foundation::linear::call_lent(body, *vigil_of_(held)); },
+        [&refused](HandleRefusal reason) noexcept -> ::foundation::linear::lent_result_t<Body&, Vigil&> {
+            return ::foundation::linear::call_lent(refused, reason);
+        });
+}
+
+template <std::size_t SlotCount>
+    requires(SlotCount > 0 && SlotCount <= kVigilSlots)
+template <class Body, class Refused>
+    requires TakesVigil<Body> && AnswersRefusal<Refused, Body>
+auto VigilHandleTable<SlotCount>::with_held_vigil(VigilHandle handle, Body&& body, Refused&& refused) noexcept
+    -> ::foundation::linear::lent_result_t<Body&, Vigil&> {
+    return lend_(handle, body, refused);
+}
+
+template <std::size_t SlotCount>
+    requires(SlotCount > 0 && SlotCount <= kVigilSlots)
+template <class Body, class Refused>
+    requires TakesForeignVigil<Body> && AnswersRefusal<Refused, Body>
+auto VigilHandleTable<SlotCount>::with_foreign_held_vigil(VigilHandle handle, Body&& body, Refused&& refused) noexcept
+    -> ::foundation::linear::lent_result_t<Body&, Vigil&> {
+    return lend_(handle, body, refused);
+}
+
+template <std::size_t SlotCount>
+    requires(SlotCount > 0 && SlotCount <= kVigilSlots)
+auto VigilHandleTable<SlotCount>::withdraw(VigilHandle handle) noexcept
     -> ::fixy::Result<::fixy::Box<Vigil>, HandleRefusal> {
-    Vigil& vigil = *vigil_of(held);
+    CRUCIBLE_TRY(held, hold_(handle));
+    Vigil& vigil = *vigil_of_(held);
     if (is_busy(vigil)) return ::fixy::err(HandleRefusal::busy);
     vigil.release_producer_claim();
     VigilSlot::Owner owner = slots_.with_element(
@@ -388,8 +438,9 @@ auto VigilHandleTable<SlotCount>::withdraw(HeldVigil&& held) noexcept
 
 template <std::size_t SlotCount>
     requires(SlotCount > 0 && SlotCount <= kVigilSlots)
-auto VigilHandleTable<SlotCount>::release(HeldVigil&& held) noexcept -> ::fixy::Result<::fixy::Unit, HandleRefusal> {
-    Vigil& vigil = *vigil_of(held);
+auto VigilHandleTable<SlotCount>::release(VigilHandle handle) noexcept -> ::fixy::Result<::fixy::Unit, HandleRefusal> {
+    CRUCIBLE_TRY(held, hold_(handle));
+    Vigil& vigil = *vigil_of_(held);
     if (is_busy(vigil)) return ::fixy::err(HandleRefusal::busy);
     vigil.release_producer_claim();
     slots_.with_element(slot_of_(held), [&held](VigilSlot& slot) noexcept { slot.release(std::move(held)); });
@@ -398,34 +449,27 @@ auto VigilHandleTable<SlotCount>::release(HeldVigil&& held) noexcept -> ::fixy::
 
 template <std::size_t SlotCount>
     requires(SlotCount > 0 && SlotCount <= kVigilSlots)
-CRUCIBLE_INLINE ::fixy::Option<::fixy::Ref<Vigil>>
-VigilHandleTable<SlotCount>::find_recording_vigil(VigilHandle handle) noexcept {
-    // The result holds a Ref, so the match reads a named Option.
-    const ::fixy::Option<SlotIndex> slot = SlotIndex::check(handle.raw() & kSlotIndexMask);
-    return slot.match(
-        [this, handle](SlotIndex at) noexcept {
-            ::fixy::Option<::fixy::Ref<Vigil>> held = slots_.at(at).held_vigil(handle);
-            if (held.is_some()) [[likely]]
-                return held;
-            return claim_recording_vigil_(handle);
-        },
-        [] noexcept { return ::fixy::Option<::fixy::Ref<Vigil>>{::fixy::none}; });
+auto VigilHandleTable<SlotCount>::claim_recorder_(VigilHandle handle) noexcept
+    -> ::fixy::Option<::fixy::Ref<VigilRecorder>> {
+    // Only a live Vigil refuses with wrong_thread, and then the op is the op of a foreign thread.
+    const bool is_foreign =
+        hold_(handle).match([](HeldVigil) noexcept { return false; },
+                            [](HandleRefusal refused) noexcept { return refused == HandleRefusal::wrong_thread; });
+    if (is_foreign)
+        for (SlotIndex const at : SlotIndex::check(handle.raw() & kSlotIndexMask))
+            foreign_ops_.with_element(at, [handle](ForeignOpCount& ops) noexcept { ops.add(handle); });
+    return held_recorder_(handle);
 }
 
 template <std::size_t SlotCount>
     requires(SlotCount > 0 && SlotCount <= kVigilSlots)
-auto VigilHandleTable<SlotCount>::claim_recording_vigil_(VigilHandle handle) noexcept
-    -> ::fixy::Option<::fixy::Ref<Vigil>> {
-    const ::fixy::Result<HeldVigil, HandleRefusal> held = mint_held_vigil(handle);
-    return held.match(
-        [this](HeldVigil const& proof) noexcept { return ::fixy::Option<::fixy::Ref<Vigil>>::some(vigil_of(proof)); },
-        [this, handle](HandleRefusal refused) noexcept {
-            // The op of a foreign thread.  Only a live Vigil refuses with wrong_thread.
-            if (refused == HandleRefusal::wrong_thread)
-                for (SlotIndex const at : SlotIndex::check(handle.raw() & kSlotIndexMask))
-                    foreign_ops_.with_element(at, [handle](ForeignOpCount& ops) noexcept { ops.add(handle); });
-            return ::fixy::Option<::fixy::Ref<Vigil>>{::fixy::none};
-        });
+template <class Body, class Otherwise>
+    requires TakesRecorder<Body, Otherwise>
+decltype(auto) VigilHandleTable<SlotCount>::with_recorder(VigilHandle handle, Body&& body, Otherwise&& otherwise) {
+    ::fixy::Option<::fixy::Ref<VigilRecorder>> held = held_recorder_(handle);
+    if (held.is_none()) held = claim_recorder_(handle);
+    CRUCIBLE_LET_ELSE(recorder, std::move(held), static_cast<Otherwise&&>(otherwise)());
+    return static_cast<Body&&>(body)(*recorder);
 }
 
 template <std::size_t SlotCount>
@@ -450,5 +494,8 @@ constexpr VigilHandleTable<SlotCount>::SlotIndex VigilHandleTable<SlotCount>::sl
     return SlotIndex::check(held.handle().raw() & kSlotIndexMask)
         .expect("a proof names a slot of the table that made it");
 }
+
+// The answer of a C entry for a refusal of a lend: the CRUCIBLE_HANDLE_* status of it.
+inline constexpr auto answer_refusal = [](HandleRefusal refused) static noexcept { return handle_code_of(refused); };
 
 }  // namespace crucible::vessel

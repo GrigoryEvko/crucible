@@ -2,9 +2,9 @@
 //
 // Every C-ABI thunk crosses the FFI boundary through the typed doors of
 // vigil_handles.h and vessel_api_typed.h:
-//   * `vigil_handles.mint_held_vigil(h)` checks the handle against the table
-//     of live handles, and gives the proof that the calling thread holds the
-//     Vigil, or a refusal that the thunk gives as its status.
+//   * `vigil_handles.with_held_vigil(h, body)` checks the handle against the
+//     table of live handles, and lends the Vigil to the body when the calling
+//     thread holds it, or gives a refusal that the thunk gives as its status.
 //   * `vessel::as_meta_typed(metas)` materializes a
 //     `Tagged<const CrucibleMeta*, source::ABIBoundary>` from the
 //     CrucibleMeta array, and `vessel::decode_ffi_records` makes a
@@ -13,7 +13,7 @@
 //
 // Review-enforced rule: no code reads a CrucibleMeta record as a TensorMeta,
 // and each thunk that takes a handle reaches its Vigil only through the table
-// of handles — grep for `mint_held_vigil` / `as_meta_typed` to find every
+// of handles — grep for `held_vigil` / `as_meta_typed` to find every
 // ABI-crossing site in O(1).
 
 #include "entry_slots.h"
@@ -192,20 +192,6 @@ refused_dispatch_result(crucible::vessel::HandleRefusal refused) noexcept {
     CrucibleDispatchResult result = refused_dispatch_result();
     result.handle_status = static_cast<uint8_t>(crucible::vessel::handle_code_of(refused));
     return result;
-}
-
-// The status of an entry that runs body on the Vigil of a handle: the status
-// that body gives on the live Vigil that the calling thread holds, or the
-// status of the refusal of the table.  body takes the Vigil, and it gives a
-// CRUCIBLE_HANDLE_* status.
-template <class Body>
-[[nodiscard]] static uint32_t on_held_vigil(CrucibleHandle handle, Body&& body) noexcept {
-    return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
-        .match(
-            [&body](crucible::vessel::HeldVigil held) noexcept -> uint32_t {
-                return body(*crucible::vessel::vigil_handles.vigil_of(held));
-            },
-            [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
 }
 
 // The status of a refusal of an address door of the Vigil.  A Vigil that
@@ -464,18 +450,11 @@ create_vigil(::fixy::InitLoadCtx const& init, crucible::EagerNumerics eager, Con
 // ends a Vigil has no use of the policy, so its own policy stays.
 [[nodiscard]] static uint32_t destroy_vigil(CrucibleHandle h) noexcept {
     const uint32_t status =
-        crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{h})
-            .match(
-                [](crucible::vessel::HeldVigil held) noexcept {
-                    return crucible::vessel::vigil_handles.withdraw(std::move(held))
-                        .match([](::fixy::Box<crucible::Vigil>) noexcept -> uint32_t { return CRUCIBLE_HANDLE_LIVE; },
-                               [](crucible::vessel::HandleRefusal refused) noexcept {
-                                   return crucible::vessel::handle_code_of(refused);
-                               });
-                },
-                [](crucible::vessel::HandleRefusal refused) noexcept {
-                    return crucible::vessel::handle_code_of(refused);
-                });
+        crucible::vessel::vigil_handles.withdraw(crucible::vessel::VigilHandle{h})
+            .match([](::fixy::Box<crucible::Vigil>) noexcept -> uint32_t { return CRUCIBLE_HANDLE_LIVE; },
+                   [](crucible::vessel::HandleRefusal refused) noexcept {
+                       return crucible::vessel::handle_code_of(refused);
+                   });
     if (status == CRUCIBLE_HANDLE_LIVE) ::fixy::thread::leave_local_memory_policy(policy_user_of(h));
     return status;
 }
@@ -485,18 +464,11 @@ create_vigil(::fixy::InitLoadCtx const& init, crucible::EagerNumerics eager, Con
 // The next thread that claims the Vigil gets no policy, because an op makes no
 // system call.
 [[nodiscard]] static uint32_t release_vigil_claim(CrucibleHandle h) noexcept {
-    return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{h})
+    return crucible::vessel::vigil_handles.release(crucible::vessel::VigilHandle{h})
         .match(
-            [h](crucible::vessel::HeldVigil held) noexcept {
-                return crucible::vessel::vigil_handles.release(std::move(held))
-                    .match(
-                        [h](::fixy::Unit) noexcept -> uint32_t {
-                            ::fixy::thread::leave_local_memory_policy(policy_user_of(h));
-                            return CRUCIBLE_HANDLE_LIVE;
-                        },
-                        [](crucible::vessel::HandleRefusal refused) noexcept {
-                            return crucible::vessel::handle_code_of(refused);
-                        });
+            [h](::fixy::Unit) noexcept -> uint32_t {
+                ::fixy::thread::leave_local_memory_policy(policy_user_of(h));
+                return CRUCIBLE_HANDLE_LIVE;
             },
             [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
 }
@@ -512,13 +484,18 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[answer]: a C entry takes and gives the raw po
 // holds.  An out that is null or not aligned for Value gives REFUSED, and no
 // entry writes out with another status than LIVE.
 template <class Value, class Read>
+    requires crucible::vessel::TakesVigil<Read>
 [[nodiscard]] static uint32_t answer(CrucibleHandle handle, Value* out, Read&& read) noexcept {
     CRUCIBLE_LET_ELSE(checked, crucible::vessel::as_array_typed(out, 1), CRUCIBLE_HANDLE_REFUSED);
     Value* const target = checked.value();
-    return on_held_vigil(handle, [target, &read](crucible::Vigil& vigil) noexcept -> uint32_t {
-        *target = read(vigil);
-        return CRUCIBLE_HANDLE_LIVE;
-    });
+    // The gates of a lend stand on read, and only this body writes the record of the C caller.
+    return crucible::vessel::vigil_handles.with_foreign_held_vigil(
+        crucible::vessel::VigilHandle{handle},
+        [target, &read](crucible::Vigil& vigil) noexcept -> uint32_t {
+            *target = read(vigil);
+            return CRUCIBLE_HANDLE_LIVE;
+        },
+        crucible::vessel::answer_refusal);
 }
 
 // The address of a slot of the replay as the C caller sees it: the first byte
@@ -681,16 +658,16 @@ CRUCIBLE_COLD static void give_refused_op(crucible::Vigil& vigil) noexcept {
 // trace never misses an op with no sign.
 template <class Body>
 [[nodiscard]] static CrucibleDispatchResult on_dispatch_vigil(CrucibleHandle handle, Body&& body) noexcept {
-    return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
-        .match(
-            [&body](crucible::vessel::HeldVigil held) noexcept -> CrucibleDispatchResult {
-                crucible::Vigil& vigil = *crucible::vessel::vigil_handles.vigil_of(held);
-                const CrucibleDispatchResult result = body(vigil);
-                if (result.action == CRUCIBLE_ACTION_REFUSED) [[unlikely]]
-                    give_refused_op(vigil);
-                return result;
-            },
-            [](crucible::vessel::HandleRefusal refused) noexcept { return refused_dispatch_result(refused); });
+    // The body holds the records of the C caller, so the door is the foreign one.
+    return crucible::vessel::vigil_handles.with_foreign_held_vigil(
+        crucible::vessel::VigilHandle{handle},
+        [&body](crucible::Vigil& vigil) noexcept -> CrucibleDispatchResult {
+            const CrucibleDispatchResult result = body(vigil);
+            if (result.action == CRUCIBLE_ACTION_REFUSED) [[unlikely]]
+                give_refused_op(vigil);
+            return result;
+        },
+        [](crucible::vessel::HandleRefusal refused) noexcept { return refused_dispatch_result(refused); });
 }
 
 // The trust ladder of the two entries of a dispatch.  Every field of the
@@ -1107,9 +1084,12 @@ uint32_t crucible_read_memory_policy(CrucibleHandle h, uint32_t* out) noexcept {
 
 // The eager word on the Vigil of the handle (observe_eager_word).
 uint32_t crucible_observe_eager_numerics(CrucibleHandle h, uint32_t eager_numerics) noexcept {
-    return on_held_vigil(h, [eager_numerics](crucible::Vigil& vigil) noexcept -> uint32_t {
-        return observe_eager_word(vigil, eager_numerics);
-    });
+    return crucible::vessel::vigil_handles.with_held_vigil(
+        crucible::vessel::VigilHandle{h},
+        [eager_numerics](crucible::Vigil& vigil) noexcept -> uint32_t {
+            return observe_eager_word(vigil, eager_numerics);
+        },
+        crucible::vessel::answer_refusal);
 }
 
 // The read of position 0 of the outputs gives the mode of the replay: a Vigil
@@ -1130,19 +1110,23 @@ uint32_t crucible_op_addresses(CrucibleHandle h, CrucibleOpAddresses* io) noexce
                       CRUCIBLE_HANDLE_REFUSED);
     void** const inputs = checked_inputs.value();
     void** const outputs = checked_outputs.value();
-    return on_held_vigil(h, [&block, inputs, outputs](crucible::Vigil& vigil) noexcept -> uint32_t {
-        const uint32_t mode =
-            vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::OutputPosition{0})
-                .match([](::fixy::Option<::fixy::RunAddress>) noexcept { return uint32_t{CRUCIBLE_HANDLE_LIVE}; },
-                       [](crucible::AddressRefusal refusal) noexcept {
-                           return refusal == crucible::AddressRefusal::NoPosition ? uint32_t{CRUCIBLE_HANDLE_LIVE}
-                                                                                  : status_of_refusal(refusal);
-                       });
-        if (mode != CRUCIBLE_HANDLE_LIVE) return mode;
-        block.num_inputs = write_side_addresses<crucible::SlotSide::input>(vigil, inputs, block.input_capacity);
-        block.num_outputs = write_side_addresses<crucible::SlotSide::output>(vigil, outputs, block.output_capacity);
-        return CRUCIBLE_HANDLE_LIVE;
-    });
+    // The body writes the addresses of the pool into the arrays of the caller, which is the work of this entry.
+    return crucible::vessel::vigil_handles.with_foreign_held_vigil(
+        crucible::vessel::VigilHandle{h},
+        [&block, inputs, outputs](crucible::Vigil& vigil) noexcept -> uint32_t {
+            const uint32_t mode =
+                vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::OutputPosition{0})
+                    .match([](::fixy::Option<::fixy::RunAddress>) noexcept { return uint32_t{CRUCIBLE_HANDLE_LIVE}; },
+                           [](crucible::AddressRefusal refusal) noexcept {
+                               return refusal == crucible::AddressRefusal::NoPosition ? uint32_t{CRUCIBLE_HANDLE_LIVE}
+                                                                                      : status_of_refusal(refusal);
+                           });
+            if (mode != CRUCIBLE_HANDLE_LIVE) return mode;
+            block.num_inputs = write_side_addresses<crucible::SlotSide::input>(vigil, inputs, block.input_capacity);
+            block.num_outputs = write_side_addresses<crucible::SlotSide::output>(vigil, outputs, block.output_capacity);
+            return CRUCIBLE_HANDLE_LIVE;
+        },
+        crucible::vessel::answer_refusal);
 }
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

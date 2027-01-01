@@ -2,25 +2,33 @@
 
 // The slots of the table of the handles of the Vigils, and the lookup of one op.
 //
-// Each recording kernel asks the table for the recorder of its thread
-// (find_recorder), so this header holds the classes and that lookup, and it
+// Each recording kernel gets the recorder of its thread from the table
+// (with_recorder), so this header holds the classes and that door, and it
 // includes no part of a Vigil other than its recorder
 // (crucible/VigilRecorder.h).  vigil_handles.h states the protocol of a slot, and
-// it holds the body of each cold door: the create, the claim, the release and the
+// it holds the body of each cold door: the create, the lend, the release and the
 // end of a Vigil.  A unit that calls a cold door includes vigil_handles.h.
 
 #include "vessel_api.h"
 
 #include <crucible/VigilRecorder.h>
 #include <fixy/Core.h>
+#include <foundation/Linear.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/Ref.h>
 #include <foundation/effects/ThreadClaim.h>
+#include <foundation/reflect/TypeComponents.h>
 
 #include <bit>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <meta>
+#include <type_traits>
+#include <utility>
 
 namespace crucible::vessel {
 
@@ -54,6 +62,54 @@ using VigilSlotIndex = ::fixy::Index<kVigilSlots>;
 using VigilSlotGeneration = ::fixy::SlotGeneration<std::uint32_t>;
 using FreeVigilGeneration = ::fixy::FreeGeneration<std::uint32_t>;
 using LiveVigilGeneration = ::fixy::LiveGeneration<std::uint32_t>;
+
+// True for a type that names a part of a Vigil: the Vigil or its recorder, a reference
+// or an address of one at each depth, and a class with such a type argument, such as an
+// Option of a Ref.  The walk reads only type arguments and no member, so it reads each
+// class of PyTorch.  Thus it does not see a plain class with a member that borrows the
+// Vigil.  Linear in the type arguments.
+[[nodiscard]] consteval bool names_vigil(std::meta::info type) {
+    namespace refl = ::foundation::reflect;
+    std::meta::info const bare = refl::bare_type(type);
+    if (std::meta::is_pointer_type(bare)) return names_vigil(std::meta::remove_pointer(bare));
+    if (bare == ^^Vigil || bare == ^^VigilRecorder) return true;
+    if (!std::meta::has_template_arguments(bare)) return false;
+    for (refl::TypeNode const& argument : refl::argument_components_of(refl::TypeNode{bare, true})) {
+        if (!argument.is_value_argument && names_vigil(argument.type)) return true;
+    }
+    return false;
+}
+
+// A body that the table lends a Vigil to (the lend of a Vigil in vigil_handles.h).  It is
+// noexcept, it gives a value that holds no borrow of the Vigil, and it stores none outside
+// of the call.  The Vigil itself can keep a borrow, such as the one of its host facts, so the
+// gate does not see a body that stores a borrow of its own locals in the Vigil.
+template <class Body>
+concept TakesVigil = ::foundation::core::BoxWordCallable<Body&, Vigil> && ::foundation::core::FrameGates<Body>
+                  && (!std::is_void_v<::foundation::linear::lent_result_t<Body&, Vigil&>>);
+
+// A body of foreign code that the table lends a Vigil to: it writes addresses into the
+// records of a C caller, or it holds tensors of PyTorch.  The frame gates of TakesVigil cannot
+// tell such a capture from a place for a borrow.  So this concept asks for the result of
+// TakesVigil alone, and it does not see a store of a borrow through a capture.
+template <class Body>
+concept TakesForeignVigil = ::foundation::core::BoxWordCallable<Body&, Vigil>
+                         && (!std::is_void_v<::foundation::linear::lent_result_t<Body&, Vigil&>>);
+
+// A body that gives the answer of a door for a refusal of the table, in the type of the other
+// body.
+template <class Refused, class Body>
+concept AnswersRefusal = ::foundation::linear::LentNothrowCallTo<::foundation::linear::lent_result_t<Body&, Vigil&>,
+                                                                 Refused&, HandleRefusal>;
+
+// The two bodies of the record of one op: one takes the recorder, and the other one runs
+// when the thread records nothing.  Each can run an operator of PyTorch and raise its error.
+// They give one type, which names no part of a Vigil.  The type can be a class of PyTorch,
+// so the concept reads no member of it (names_vigil).
+template <class Body, class Otherwise>
+concept TakesRecorder = std::is_invocable_v<Body&&, VigilRecorder&> && std::is_invocable_v<Otherwise&&>
+                     && std::same_as<std::invoke_result_t<Body&&, VigilRecorder&>, std::invoke_result_t<Otherwise&&>>
+                     && (!names_vigil(^^std::invoke_result_t<Body&&, VigilRecorder&>));
 
 template <std::size_t SlotCount>
     requires(SlotCount > 0 && SlotCount <= kVigilSlots)
@@ -158,14 +214,27 @@ public:
     // the next claim of a thread takes it.
     void release(Held&& held) noexcept;
 
-    // The Vigil of the slot of the proof.
-    [[nodiscard]] ::fixy::Ref<Vigil> vigil_of(Held const& held) const noexcept;
+    // True when the slot holds no Vigil and did not retire, so a create can
+    // take it.  The answer can be old when the call returns.  A retired slot
+    // stays retired, so that part of the answer does not change again.
+    [[nodiscard]] bool is_free() const noexcept;
+
+private:
+    template <std::size_t SlotCount>
+        requires(SlotCount > 0 && SlotCount <= kVigilSlots)
+    friend class VigilHandleTable;
+
+    // The Vigil of the slot of the proof.  Nothing ties the Ref to the slot, so
+    // only the table reads it, for one call of a body (the lend of a Vigil in
+    // vigil_handles.h).
+    [[nodiscard]] ::fixy::Ref<Vigil> vigil_of_(Held const& held) const noexcept;
 
     // The recorder of the Vigil of the handle when the calling thread holds the
     // slot, or no value.  It claims nothing: the cold path of a caller claims
-    // through try_hold.  Two loads and three compares, as in try_hold.
+    // through try_hold.  Two loads and three compares, as in try_hold.  Nothing
+    // ties the Ref to the slot, as the one of vigil_of_.
     [[nodiscard]] CRUCIBLE_INLINE ::fixy::Option<::fixy::Ref<VigilRecorder>>
-    held_recorder(VigilHandle handle) const noexcept {
+    held_recorder_(VigilHandle handle) const noexcept {
         if (handle.raw() == 0U || live_.load_acquire() != handle.raw() || !holder_.is_held_by_caller())
             return ::fixy::none;
         // publish stored the address before it stored the handle into live, and
@@ -176,20 +245,6 @@ public:
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         return ::fixy::Option<::fixy::Ref<VigilRecorder>>::some(::fixy::erase_brand(::fixy::to(recorder)));
     }
-
-    // The Vigil of the handle by the same rule and with the same cost, for a
-    // caller that needs more than the recorder.
-    [[nodiscard]] ::fixy::Option<::fixy::Ref<Vigil>> held_vigil(VigilHandle handle) const noexcept;
-
-    // True when the slot holds no Vigil and did not retire, so a create can
-    // take it.  The answer can be old when the call returns.  A retired slot
-    // stays retired, so that part of the answer does not change again.
-    [[nodiscard]] bool is_free() const noexcept;
-
-private:
-    template <std::size_t SlotCount>
-        requires(SlotCount > 0 && SlotCount <= kVigilSlots)
-    friend class VigilHandleTable;
 
     // Gives the slot the free generation first, for a table that no thread
     // uses yet (the constructor of VigilHandleTable).
@@ -221,7 +276,7 @@ private:
     const unsigned int pad_after_generation_ = 0;
     // The bits of the cell of the BoxWord of the Vigil of the slot, or 0.
     ::fixy::Atomic<std::uint64_t> owner_{std::uint64_t{0}};
-    // The address of the recorder of that Vigil as bits, or 0 (held_recorder).
+    // The address of the recorder of that Vigil as bits, or 0 (held_recorder_).
     // The word keeps no type, for the reason of the owner (vigil_handles.h).
     ::fixy::Atomic<std::uint64_t> recorder_{std::uint64_t{0}};
     // The rest of the cache line, named and const for the same two reasons.
@@ -302,42 +357,51 @@ public:
     // here.  Linear in the slots.
     [[nodiscard]] ::fixy::Result<VigilHandle, HandleRefusal> admit(::fixy::Box<Vigil>&& vigil) noexcept;
 
-    // The mint of the proof that the calling thread holds the Vigil of the
-    // handle: the claim door of its slot (VigilSlot::try_hold).  stale for a
-    // handle that names no slot of the table.
-    [[nodiscard]] ::fixy::Result<HeldVigil, HandleRefusal> mint_held_vigil(VigilHandle handle) noexcept;
+    // Lends the Vigil of the handle to body for one call, and gives its result (the
+    // lend of a Vigil in vigil_handles.h).  The calling thread holds the slot, or
+    // the call claims it, and it keeps the slot after the call (VigilSlot::try_hold).
+    // Else body does not run, and the door gives the result of refused: refused gets
+    // stale for a handle that names no live Vigil, and wrong_thread when another
+    // thread holds the Vigil.
+    template <class Body, class Refused>
+        requires TakesVigil<Body> && AnswersRefusal<Refused, Body>
+    [[nodiscard]] auto with_held_vigil(VigilHandle handle, Body&& body, Refused&& refused) noexcept
+        -> ::foundation::linear::lent_result_t<Body&, Vigil&>;
 
-    // The Vigil of the proof.
-    [[nodiscard]] ::fixy::Ref<Vigil> vigil_of(HeldVigil const& held) const noexcept;
+    // The same door for a body of foreign code (TakesForeignVigil).  The result holds no
+    // borrow of the Vigil here too.  The one fact that the door does not check is a store
+    // of a borrow through a capture of the body, so each body that passes the gates of
+    // with_held_vigil goes there.
+    template <class Body, class Refused>
+        requires TakesForeignVigil<Body> && AnswersRefusal<Refused, Body>
+    [[nodiscard]] auto with_foreign_held_vigil(VigilHandle handle, Body&& body, Refused&& refused) noexcept
+        -> ::foundation::linear::lent_result_t<Body&, Vigil&>;
 
-    // Ends the hold of the calling thread on the Vigil of the proof, and gives
+    // Ends the hold of the calling thread on the Vigil of the handle, and gives
     // the Box of the Vigil, whose end ends the Vigil.  busy while an op of the
-    // Vigil runs on this thread, and the slot then stays as it was.
-    [[nodiscard]] ::fixy::Result<::fixy::Box<Vigil>, HandleRefusal> withdraw(HeldVigil&& held) noexcept;
+    // Vigil runs on this thread, and the slot then stays as it was.  The refusals
+    // of with_held_vigil too.
+    [[nodiscard]] ::fixy::Result<::fixy::Box<Vigil>, HandleRefusal> withdraw(VigilHandle handle) noexcept;
 
-    // Frees the slot of the proof, and gives up the producer role of its
+    // Frees the slot of the handle, and gives up the producer role of its
     // Vigil, so the next call on any thread claims the two.  busy while an op
-    // of the Vigil runs on this thread, and the slot then stays as it was.
-    [[nodiscard]] ::fixy::Result<::fixy::Unit, HandleRefusal> release(HeldVigil&& held) noexcept;
+    // of the Vigil runs on this thread, and the slot then stays as it was.  The
+    // refusals of with_held_vigil too.
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, HandleRefusal> release(VigilHandle handle) noexcept;
 
-    // The recorder of the Vigil of the handle when the calling thread holds the
-    // slot of the handle, or no value.  It claims nothing (VigilSlot::held_recorder).
-    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Option<::fixy::Ref<VigilRecorder>>
-    held_recorder(VigilHandle handle) const noexcept {
-        // The result holds a Ref, so the match reads a named Option.
-        const ::fixy::Option<SlotIndex> slot = SlotIndex::check(handle.raw() & kSlotIndexMask);
-        return slot.match([this, handle](SlotIndex at) noexcept { return slots_.at(at).held_recorder(handle); },
-                          [] noexcept { return ::fixy::Option<::fixy::Ref<VigilRecorder>>{::fixy::none}; });
-    }
+    // Lends the recorder of the Vigil of the handle to body, or calls otherwise:
+    // the handle names no live Vigil, or another thread holds it.  The first call on
+    // a free slot claims it.  with_recorder below is this door for the table of the
+    // process.
+    template <class Body, class Otherwise>
+        requires TakesRecorder<Body, Otherwise>
+    decltype(auto) with_recorder(VigilHandle handle, Body&& body, Otherwise&& otherwise);
 
-    // The Vigil of the handle for the record of one op, or no value: the handle
-    // names no live Vigil, or another thread holds it.  The fast path reads the
-    // slot of the handle, and the first op on a free slot claims it on the cold
-    // path.  No value never ends the process, so the op then runs eagerly and
-    // the Vigil records nothing.
-    [[nodiscard]] ::fixy::Option<::fixy::Ref<Vigil>> find_recording_vigil(VigilHandle handle) noexcept;
+    // True when the calling thread holds the slot of the handle, so the record of an
+    // op gets the recorder with no claim.
+    [[nodiscard]] bool has_held_recorder(VigilHandle handle) const noexcept { return held_recorder_(handle).is_some(); }
 
-    // The ops that find_recording_vigil gave to no recording, because a thread other than the
+    // The ops that with_recorder gave to no recording, because a thread other than the
     // holder of the live Vigil of the handle ran them.  The recording does not hold these ops,
     // so its trace is short by them.  0 for a handle that names no slot.
     [[nodiscard]] std::uint64_t foreign_ops(VigilHandle handle) const noexcept {
@@ -347,6 +411,36 @@ public:
     }
 
 private:
+    friend class RecorderDoor;
+
+    // The claim door of the slot of the handle (VigilSlot::try_hold).  stale for a
+    // handle that names no slot of the table.
+    [[nodiscard]] ::fixy::Result<HeldVigil, HandleRefusal> hold_(VigilHandle handle) noexcept;
+
+    // The body of with_held_vigil and of with_foreign_held_vigil, which ask for the gates.
+    template <class Body, class Refused>
+    [[nodiscard]] auto lend_(VigilHandle handle, Body& body, Refused& refused) noexcept
+        -> ::foundation::linear::lent_result_t<Body&, Vigil&>;
+
+    // The Vigil of the proof, for one call of a body (VigilSlot::vigil_of_).
+    [[nodiscard]] ::fixy::Ref<Vigil> vigil_of_(HeldVigil const& held) const noexcept;
+
+    // The recorder of the Vigil of the handle when the calling thread holds the
+    // slot of the handle, or no value.  It claims nothing (VigilSlot::held_recorder_).
+    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Option<::fixy::Ref<VigilRecorder>>
+    held_recorder_(VigilHandle handle) const noexcept {
+        // The result holds a Ref, so the match reads a named Option.
+        const ::fixy::Option<SlotIndex> slot = SlotIndex::check(handle.raw() & kSlotIndexMask);
+        return slot.match([this, handle](SlotIndex at) noexcept { return slots_.at(at).held_recorder_(handle); },
+                          [] noexcept { return ::fixy::Option<::fixy::Ref<VigilRecorder>>{::fixy::none}; });
+    }
+
+    // The recorder of the Vigil of the handle for the record of one op, by the claim of a
+    // free slot, or no value: the handle names no live Vigil, or another thread holds it.
+    // No value never ends the process, so the op then runs eagerly and the Vigil records
+    // nothing.
+    CRUCIBLE_COLD ::fixy::Option<::fixy::Ref<VigilRecorder>> claim_recorder_(VigilHandle handle) noexcept;
+
     // Gives the first reservation of a free slot to body by move, with the
     // index of its slot, and gives the result of body.  No value when each
     // slot holds a Vigil, another thread holds it, or it retired.  The walk
@@ -356,14 +450,11 @@ private:
     [[nodiscard]] ::fixy::Option<::fixy::Result<VigilHandle, HandleRefusal>> first_reserved_(Body const& body) noexcept;
 
     // The index of the slot of a proof.  Each caller gives a proof that a door
-    // of this table made (mint_held_vigil or first_reserved_), so its index is
+    // of this table made (hold_ or first_reserved_), so its index is
     // below SlotCount.  The table of the process has kVigilSlots slots, so
     // there the mask proves the index too, and the optimizer removes the
     // check.
     [[nodiscard]] static constexpr SlotIndex slot_of_(HeldVigil const& held) noexcept;
-
-    // The cold path of find_recording_vigil: the claim of a free slot.
-    CRUCIBLE_COLD ::fixy::Option<::fixy::Ref<Vigil>> claim_recording_vigil_(VigilHandle handle) noexcept;
 
     ::fixy::FixedArray<VigilSlot, SlotCount> slots_{};
     ::fixy::FixedArray<ForeignOpCount, SlotCount> foreign_ops_{};
@@ -372,19 +463,64 @@ private:
 // The table of the process (the table of the process in vigil_handles.h).
 CRUCIBLE_PROCESS_WIDE inline constinit VigilHandleTable<kVigilSlots> vigil_handles{};
 
-// The cold path of find_recorder: find_recording_vigil of the table of the
-// process, which claims a free slot.  crucible_fallback.cpp holds the body, so a
-// kernel compiles no claim.
-[[nodiscard, gnu::visibility("hidden")]] CRUCIBLE_COLD ::fixy::Option<::fixy::Ref<VigilRecorder>>
-claim_recorder(VigilHandle handle) noexcept;
+// The thread of an op, as with_recorder takes it: whether PyTorch records on it, and the
+// handle of its Vigil.  The handle of a thread that records nothing says nothing.  An
+// Option of a handle has no value in one word of the handle, so each op would test for it.
+enum class ThreadRecording : std::uint8_t {
+    off,
+    on,
+};
+struct ThreadOfOp final {
+    ThreadRecording recording = ThreadRecording::off;
+    VigilHandle handle{0};
+};
 
-// The recorder of the Vigil of the handle for the record of one op, by the rule
-// of find_recording_vigil.
-[[nodiscard]] CRUCIBLE_INLINE ::fixy::Option<::fixy::Ref<VigilRecorder>> find_recorder(VigilHandle handle) noexcept {
-    ::fixy::Option<::fixy::Ref<VigilRecorder>> held = vigil_handles.held_recorder(handle);
-    if (held.is_some()) [[likely]]
-        return held;
-    return claim_recorder(handle);
+template <class Body, class Otherwise>
+    requires TakesRecorder<Body, Otherwise>
+decltype(auto) with_recorder(ThreadOfOp thread, Body&& body, Otherwise&& otherwise);
+
+// The lookup of the recorder of one op in the table of the process.  Its members
+// are private, and its one friend is with_recorder, so the Ref that they give does
+// not leave that call.  No object of the class exists.
+class RecorderDoor final : ::foundation::NoObject<RecorderDoor> {
+    // The recorder for the record of one op, or no value: a thread that records nothing, a
+    // handle that names no live Vigil, and a Vigil that another thread holds.
+    [[nodiscard]] CRUCIBLE_INLINE static ::fixy::Option<::fixy::Ref<VigilRecorder>> find_(ThreadOfOp thread) noexcept {
+        if (thread.recording == ThreadRecording::off) [[likely]]
+            return ::fixy::none;
+        ::fixy::Option<::fixy::Ref<VigilRecorder>> held = vigil_handles.held_recorder_(thread.handle);
+        if (held.is_some()) [[likely]]
+            return held;
+        return claim_(thread.handle);
+    }
+
+    // The cold path, which claims a free slot.  crucible_fallback.cpp holds the body, so
+    // a kernel compiles no claim.
+    [[nodiscard, gnu::visibility("hidden")]] CRUCIBLE_COLD static ::fixy::Option<::fixy::Ref<VigilRecorder>>
+    claim_(VigilHandle handle) noexcept;
+
+    template <class Body, class Otherwise>
+        requires TakesRecorder<Body, Otherwise>
+    friend decltype(auto) with_recorder(ThreadOfOp thread, Body&& body, Otherwise&& otherwise);
+};
+
+// Lends the recorder of the Vigil of the thread to body for the record of one op, or
+// calls otherwise when no Vigil records the op: the thread records nothing, its handle
+// names no live Vigil, or another thread holds that Vigil.  The first op on a free slot
+// claims it.  Gives the result of the one that ran, which names no part of a Vigil.
+//
+// A kernel gives its arguments of PyTorch to body by reference, and no gate of the
+// base can read a class of CPython.  So the door does not see a body that stores the
+// address of the recorder in an object outside of the call.  It does not see a body that
+// gives back a plain class with a member that borrows the recorder or its Vigil.
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[op-result-pytorch]: the record of an op gives the result of an operator of PyTorch")
+template <class Body, class Otherwise>
+    requires TakesRecorder<Body, Otherwise>
+CRUCIBLE_INLINE decltype(auto) with_recorder(ThreadOfOp thread, Body&& body, Otherwise&& otherwise) {
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    // One return for each of the two bodies: a conditional in one return costs each op a second test.
+    CRUCIBLE_LET_ELSE(recorder, RecorderDoor::find_(thread), static_cast<Otherwise&&>(otherwise)());
+    return static_cast<Body&&>(body)(*recorder);
 }
 
 }  // namespace crucible::vessel

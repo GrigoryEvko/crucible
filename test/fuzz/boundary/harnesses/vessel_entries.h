@@ -20,8 +20,8 @@
 //              refusal leaves the tables as they were, and each other code
 //              agrees with the lookup of the tables and with the reserved
 //              hashes of the generated table
-//   handle     the table of handles (vigil_handles.h) gives the proof of the
-//              Vigil for exactly the live word of its slot, and stale for each
+//   handle     the table of handles (vigil_handles.h) lends the Vigil and its
+//              recorder for exactly the live word of its slot, and gives stale for each
 //              other word: a word of the input, a word with another
 //              generation, a word with a bit between the index and the
 //              generation, a word of another slot, and the word 0
@@ -402,7 +402,24 @@ struct HandleState {
     }
 }
 
-// A hold and an op of one word: the proof and the Vigil for exactly the live
+// True when the table lends the Vigil of the handle to a C entry.  Each refusal is stale.
+[[nodiscard]] inline bool lends_vigil(vessel::VigilHandle handle) noexcept {
+    return handle_state().table.with_held_vigil(
+        handle, [](Vigil&) noexcept { return true; },
+        [](vessel::HandleRefusal refused) noexcept {
+            CRUCIBLE_FUZZ_CLAIM(kName, refused == vessel::HandleRefusal::stale);
+            CRUCIBLE_FUZZ_CLAIM(kName, vessel::handle_code_of(refused) == CRUCIBLE_HANDLE_STALE);
+            return false;
+        });
+}
+
+// True when the table lends the recorder of the Vigil of the handle to an op.
+[[nodiscard]] inline bool lends_recorder(vessel::VigilHandle handle) noexcept {
+    return handle_state().table.with_recorder(
+        handle, [](VigilRecorder&) noexcept { return true; }, [] noexcept { return false; });
+}
+
+// A hold and an op of one word: the Vigil and its recorder for exactly the live
 // word, and stale for each other word.
 inline void check_handle_word(InputCursor& cursor) noexcept {
     HandleState& state = handle_state();
@@ -411,16 +428,8 @@ inline void check_handle_word(InputCursor& cursor) noexcept {
                           .expect("an index below the count of the forms names a form");
     const vessel::VigilHandle handle{word_of_form(form, state.live_word, input)};
     const bool is_live_word = handle.raw() == state.live_word;
-    const ::fixy::Result<vessel::HeldVigil, vessel::HandleRefusal> held = state.table.mint_held_vigil(handle);
-    const bool is_held =
-        held.match([](vessel::HeldVigil const&) noexcept { return true; },
-                   [](vessel::HandleRefusal refused) noexcept {
-                       CRUCIBLE_FUZZ_CLAIM(kName, refused == vessel::HandleRefusal::stale);
-                       CRUCIBLE_FUZZ_CLAIM(kName, vessel::handle_code_of(refused) == CRUCIBLE_HANDLE_STALE);
-                       return false;
-                   });
-    CRUCIBLE_FUZZ_CLAIM(kName, is_held == is_live_word);
-    CRUCIBLE_FUZZ_CLAIM(kName, state.table.find_recording_vigil(handle).is_some() == is_live_word);
+    CRUCIBLE_FUZZ_CLAIM(kName, lends_vigil(handle) == is_live_word);
+    CRUCIBLE_FUZZ_CLAIM(kName, lends_recorder(handle) == is_live_word);
     CRUCIBLE_FUZZ_CLAIM(kName, !state.table.has_free_slot());
 }
 
@@ -429,10 +438,10 @@ inline void check_handle_word(InputCursor& cursor) noexcept {
 inline void cycle_slot() noexcept {
     HandleState& state = handle_state();
     const vessel::VigilHandle old_word{state.live_word};
-    vessel::HeldVigil proof = state.table.mint_held_vigil(old_word).expect("the harness holds its Vigil");
-    ::fixy::Box<Vigil> vigil = state.table.withdraw(std::move(proof)).expect("no op of the Vigil runs");
+    ::fixy::Box<Vigil> vigil =
+        state.table.withdraw(old_word).expect("the harness holds its Vigil, and no op of it runs");
     CRUCIBLE_FUZZ_CLAIM(kName, state.table.has_free_slot());
-    CRUCIBLE_FUZZ_CLAIM(kName, state.table.find_recording_vigil(old_word).is_none());
+    CRUCIBLE_FUZZ_CLAIM(kName, !lends_recorder(old_word));
     const vessel::VigilHandle new_word = state.table.admit(std::move(vigil)).expect("the slot is free");
     const vessel::LiveVigilGeneration old_generation =
         vessel::LiveVigilGeneration::check(old_word.raw() >> vessel::kGenerationShift)
@@ -443,7 +452,7 @@ inline void cycle_slot() noexcept {
             == vessel::handle_of(vessel::VigilSlotIndex::check(0).expect("slot 0"),
                                  old_generation.freed().expect("the slot of the harness did not retire").started()));
     CRUCIBLE_FUZZ_CLAIM(kName, new_word.raw() == old_word.raw() + (std::uint64_t{2} << vessel::kGenerationShift));
-    CRUCIBLE_FUZZ_CLAIM(kName, state.table.mint_held_vigil(old_word).is_err());
+    CRUCIBLE_FUZZ_CLAIM(kName, !lends_vigil(old_word));
     state.live_word = new_word.raw();
 }
 
@@ -456,32 +465,32 @@ inline void cycle_slot() noexcept {
 inline void check_busy() noexcept {
     HandleState& state = handle_state();
     const vessel::VigilHandle live{state.live_word};
-    Vigil& vigil = *state.table.find_recording_vigil(live).expect("the harness holds its Vigil");
     const auto is_busy = [](vessel::HandleRefusal refused) noexcept { return is_busy_refusal(refused); };
-    vigil.with_op_nest([&](VigilOpNest const&) noexcept {
-        vessel::HeldVigil end_proof = state.table.mint_held_vigil(live).expect("the harness holds its Vigil");
-        CRUCIBLE_FUZZ_CLAIM(kName, state.table.withdraw(std::move(end_proof))
-                                       .match(
-                                           [](::fixy::Box<Vigil> ended) noexcept {
-                                               static_cast<void>(ended);
-                                               return false;
-                                           },
-                                           is_busy));
-        vessel::HeldVigil release_proof = state.table.mint_held_vigil(live).expect("the harness holds its Vigil");
-        CRUCIBLE_FUZZ_CLAIM(
-            kName,
-            state.table.release(std::move(release_proof)).match([](::fixy::Unit) noexcept { return false; }, is_busy));
-    });
-    CRUCIBLE_FUZZ_CLAIM(kName, state.table.find_recording_vigil(live).is_some());
+    const bool has_recorder = state.table.with_recorder(
+        live,
+        [&state, live, is_busy](VigilRecorder& recorder) noexcept {
+            recorder.with_op_nest([&state, live, is_busy](VigilOpNest const&) noexcept {
+                CRUCIBLE_FUZZ_CLAIM(kName, state.table.withdraw(live).match(
+                                               [](::fixy::Box<Vigil> ended) noexcept {
+                                                   static_cast<void>(ended);
+                                                   return false;
+                                               },
+                                               is_busy));
+                CRUCIBLE_FUZZ_CLAIM(
+                    kName, state.table.release(live).match([](::fixy::Unit) noexcept { return false; }, is_busy));
+            });
+            return true;
+        },
+        [] noexcept { return false; });
+    CRUCIBLE_FUZZ_CLAIM(kName, has_recorder && lends_recorder(live));
 }
 
 // A release frees the slot, and the next hold claims the slot again.
 inline void check_release() noexcept {
     HandleState& state = handle_state();
     const vessel::VigilHandle live{state.live_word};
-    vessel::HeldVigil proof = state.table.mint_held_vigil(live).expect("the harness holds its Vigil");
-    CRUCIBLE_FUZZ_CLAIM(kName, state.table.release(std::move(proof)).is_ok());
-    CRUCIBLE_FUZZ_CLAIM(kName, state.table.mint_held_vigil(live).is_ok());
+    CRUCIBLE_FUZZ_CLAIM(kName, state.table.release(live).is_ok());
+    CRUCIBLE_FUZZ_CLAIM(kName, lends_vigil(live));
 }
 
 // Writes one command of each kind into seed.
