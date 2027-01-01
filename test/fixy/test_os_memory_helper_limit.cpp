@@ -15,6 +15,7 @@
 //   - The same stops with no limit.  A build with ThreadSanitizer runs only this case, because the helper gets no table
 //     of descriptors there and watches nothing.
 //   - After the last stop, the process has as many threads and open files as before the first start.
+//   - The start of the test ends the groups that an ended test left.
 // A build with a watch runs nothing on a host that gives the test no group or no view of its own of the cgroups, and the
 // test then gives its skip code.
 
@@ -564,7 +565,7 @@ int main() {
                                     : core::TextView{"group with a limit"});
             return crucible::test::kSkippedExit;
         }
-        has_passed = hold_at_a_limit();
+        has_passed = test_limited_group::can_remove_groups_of_ended_child() && hold_at_a_limit();
     } else {
         has_passed = is_held("stops_with_no_watch", [] noexcept { run_the_stops(); });
     }

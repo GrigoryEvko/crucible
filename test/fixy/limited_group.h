@@ -15,6 +15,11 @@ namespace test_limited_group {
 [[nodiscard]] bool make_groups() noexcept;
 // Ends the groups, which hold no process.
 void remove_groups() noexcept;
+// Ends the empty groups of each test whose process is gone.  A test that a signal ends leaves its groups, and the kernel
+// looks at each of them when it takes memory back.
+void remove_groups_of_ended_tests() noexcept;
+// Lets a child make its groups and end, and ends the groups of ended tests.  True when the groups of the child are gone.
+[[nodiscard]] bool can_remove_groups_of_ended_child() noexcept;
 
 // Moves the calling process into the inner group.
 [[nodiscard]] bool enter_inner_group() noexcept;

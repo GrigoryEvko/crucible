@@ -2,8 +2,14 @@
 
 #include "limited_group.h"
 
+#include <fixy/Ctx.h>
 #include <foundation/Quarantine.h>
 #include <foundation/alloc/Purge.h>
+#include <foundation/core/Algorithms.h>
+#include <foundation/core/Parse.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/Directory.h>
+#include <foundation/os/PathText.h>
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[makes-limited-group]: the test limits a cgroup of its own, and no door of the base makes one")
 #include <fcntl.h>
@@ -24,17 +30,51 @@ namespace test_limited_group {
 
 namespace {
 
+namespace core = ::foundation::core;
+namespace os = ::foundation::os;
+
+constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
+
 // The process that made the groups, whose child finds them by its number.
-pid_t maker = 0;
+std::uint32_t maker = 0;
 // True in a process whose view of the cgroups starts at the inner group.
 bool has_own_view = false;
 
-std::string path_of(GroupLevel level) {
+// The start of the name of each outer group, before the number of its process.
+constexpr core::TextView kOuterName = "crucible-limit-of-";
+using GroupPath = os::AbsolutePathText<160>;
+
+// The group of the service manager of the user, which holds each outer group.
+GroupPath path_of_service() noexcept {
+    std::uint32_t const user = ::getuid();
+    GroupPath path{"/sys/fs/cgroup/user.slice/user-"};
+    bool const fits = path.append_decimal(user).is_ok() && path.append(core::TextView{".slice/user@"}).is_ok()
+                   && path.append_decimal(user).is_ok() && path.append(core::TextView{".service/"}).is_ok();
+    CRUCIBLE_FATAL_INVARIANT(fits);
+    return path;
+}
+
+// The path of a group of one test.
+std::string path_of(GroupLevel level, std::uint32_t test = maker) {
     if (has_own_view) return level == GroupLevel::inner ? "/sys/fs/cgroup/part" : "/no-such-group";
-    std::string const user = std::to_string(::getuid());
-    std::string const outer = "/sys/fs/cgroup/user.slice/user-" + user + ".slice/user@" + user
-                            + ".service/crucible-limit-of-" + std::to_string(maker);
-    return level == GroupLevel::outer ? outer : outer + "/inner";
+    GroupPath path = path_of_service();
+    bool const fits = path.append(kOuterName).is_ok() && path.append_decimal(test).is_ok()
+                   && (level == GroupLevel::outer || path.append(core::TextView{"/inner"}).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(fits);
+    std::string text;
+    for (char const letter : path.c_text().view())
+        text += letter;
+    return text;
+}
+
+bool is_there(std::string const& path) { return ::access(path.c_str(), F_OK) == 0; }
+
+// Ends the groups of one test.  The kernel keeps a group that holds a process.
+void remove_groups_of(std::uint32_t test) {
+    // The group that a child with a view of its own made.
+    static_cast<void>(::rmdir((path_of(GroupLevel::inner, test) + "/part").c_str()));
+    static_cast<void>(::rmdir(path_of(GroupLevel::inner, test).c_str()));
+    static_cast<void>(::rmdir(path_of(GroupLevel::outer, test).c_str()));
 }
 
 bool write_text(std::string const& path, std::string const& text) {
@@ -61,32 +101,53 @@ std::uint64_t read_number(std::string const& path, std::string const& name) {
     return at == std::string::npos ? 0 : std::strtoull(text.c_str() + at + name.size(), nullptr, 10);
 }
 
-// True when the step holds in a child of the process.
-bool holds_in_child(bool (&step)() noexcept) {
+// Does the step in a child of the process.  Gives the number of the child, which has ended, or zero when the step did
+// not hold there.
+std::uint32_t holds_in_child(bool (&step)() noexcept) {
     pid_t const child = ::fork();
     if (child == 0) ::_exit(step() ? 0 : 1);
     int status = 0;
-    return child > 0 && ::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    bool const holds =
+        child > 0 && ::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    return holds ? fixy::bit_cast<std::uint32_t>(child) : 0;
 }
 
 }  // namespace
 
 bool make_groups() noexcept {
-    maker = ::getpid();
+    maker = fixy::bit_cast<std::uint32_t>(::getpid());
     std::string const outer = path_of(GroupLevel::outer);
     if (::mkdir(outer.c_str(), 0755) != 0) return false;
     // The kernel lets no process of a login session enter the group, because its own group belongs to root.
     bool const is_made = write_text(outer + "/cgroup.subtree_control", "+memory")
-                      && ::mkdir(path_of(GroupLevel::inner).c_str(), 0755) == 0 && holds_in_child(enter_inner_group);
+                      && ::mkdir(path_of(GroupLevel::inner).c_str(), 0755) == 0
+                      && holds_in_child(enter_inner_group) != 0;
     if (!is_made) remove_groups();
     return is_made;
 }
 
-void remove_groups() noexcept {
-    // The group that a child with a view of its own made.
-    static_cast<void>(::rmdir((path_of(GroupLevel::inner) + "/part").c_str()));
-    static_cast<void>(::rmdir(path_of(GroupLevel::inner).c_str()));
-    static_cast<void>(::rmdir(path_of(GroupLevel::outer).c_str()));
+void remove_groups() noexcept { remove_groups_of(maker); }
+
+void remove_groups_of_ended_tests() noexcept {
+    GroupPath const service = path_of_service();
+    static_cast<void>(os::for_each_entry(
+        kTest.cap().io, kTest.cap().block, kTest.cap().nondet, service.c_text(),
+        [](os::DirectoryEntry const& entry) noexcept {
+            core::TextView const name = entry.name().view();
+            if (!core::starts_with(name, kOuterName)) return os::Visit::proceed;
+            std::uint32_t const test = core::parse<std::uint32_t>(name.suffix_after(kOuterName.size())).value_or(0);
+            bool const has_ended = test != 0 && !is_there("/proc/" + std::to_string(test));
+            if (has_ended) remove_groups_of(test);
+            return os::Visit::proceed;
+        }));
+}
+
+bool can_remove_groups_of_ended_child() noexcept {
+    // The child leaves its groups, as a test that a signal ends.
+    std::uint32_t const child = holds_in_child(make_groups);
+    bool const has_groups = child != 0 && is_there(path_of(GroupLevel::outer, child));
+    remove_groups_of_ended_tests();
+    return has_groups && !is_there(path_of(GroupLevel::outer, child));
 }
 
 bool enter_inner_group() noexcept {
@@ -113,7 +174,7 @@ bool enter_own_view() noexcept {
     return is_made && enter_inner_group() && write_text("/sys/fs/cgroup/cgroup.subtree_control", "+memory");
 }
 
-bool can_child_enter_own_view() noexcept { return holds_in_child(enter_own_view); }
+bool can_child_enter_own_view() noexcept { return holds_in_child(enter_own_view) != 0; }
 
 bool limit_group(GroupLevel level, std::uint64_t bytes_more) noexcept {
     std::uint64_t const used = std::strtoull(read_text(path_of(level) + "/memory.current").c_str(), nullptr, 10);
@@ -123,7 +184,7 @@ bool limit_group(GroupLevel level, std::uint64_t bytes_more) noexcept {
 bool take_swap_from_group(GroupLevel level) noexcept {
     std::string const file = path_of(level) + "/memory.swap.max";
     // A kernel with no swap has no such file.
-    return ::access(file.c_str(), F_OK) != 0 || write_text(file, "0");
+    return !is_there(file) || write_text(file, "0");
 }
 
 bool open_group(GroupLevel level) noexcept { return write_text(path_of(level) + "/memory.high", "max"); }
