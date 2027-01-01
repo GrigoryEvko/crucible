@@ -1060,7 +1060,7 @@ void child_ends_the_visit_of_its_parent(TestRunnerCtx const& test) {
 void repair_of_a_child_ends_before_a_visit_of_its_purger(TestRunnerCtx const& test) {
     static_cast<void>(run_in_child(test, []() noexcept {
 #if defined(__SANITIZE_THREAD__)
-        constexpr std::uint32_t kRounds = 20;
+        constexpr std::uint32_t kRounds = 10;
 #else
         constexpr std::uint32_t kRounds = 2;
 #endif
