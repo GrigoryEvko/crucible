@@ -81,9 +81,9 @@ using Block = ::foundation::AlignedBytes<kNatural>;
         .expect("a thread can run on fewer of the CPUs of its process")
         .keep();
     ::fixy::numa::set_thread_memory_policy(
-        kCtx, ::fixy::numa::ThreadMemoryPolicy{.kind = ::fixy::numa::ThreadPolicyKind::preferred,
+        kCtx, ::fixy::numa::ThreadMemoryPolicy{.kind = ::fixy::numa::ThreadPolicyKind::preferred_many,
                                                .nodes = ::fixy::numa_node_set_of(node)})
-        .expect("a thread can prefer the node of its CPUs");
+        .expect("Linux 5.15 or a subsequent version lets a thread keep to the node of its CPUs");
     return true;
 }
 

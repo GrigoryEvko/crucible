@@ -47,6 +47,8 @@ constexpr int kNoFlags = 0;
             return ::foundation::os::kMemoryPolicyInterleave;
         case NumaPolicy::preferred:
             return ::foundation::os::kMemoryPolicyPreferred;
+        case NumaPolicy::preferred_many:
+            return ::foundation::os::kMemoryPolicyPreferredMany;
         default:
             return -1;
     }
@@ -111,6 +113,8 @@ nodes_of_mask_words(unsigned long const (&words)[numa_mask_words]) noexcept {
             return ::foundation::os::kMemoryPolicyInterleave;
         case numa::ThreadPolicyKind::preferred:
             return ::foundation::os::kMemoryPolicyPreferred;
+        case numa::ThreadPolicyKind::preferred_many:
+            return ::foundation::os::kMemoryPolicyPreferredMany;
         case numa::ThreadPolicyKind::local:
             return ::foundation::os::kMemoryPolicyLocal;
         default:

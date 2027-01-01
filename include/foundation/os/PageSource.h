@@ -66,7 +66,7 @@
 //                          range when it needs memory (the offers)
 //   offer_all(ranges)      the offer of at most kMaxDecommitRanges ranges with
 //                          one process_madvise of the own process
-//   bind(range, placement) mbind with MPOL_PREFERRED for one node,
+//   bind(range, placement) mbind with MPOL_PREFERRED_MANY for one node,
 //                          MPOL_INTERLEAVE for a set of nodes, or MPOL_LOCAL for
 //                          the node of each first touch (the balancing)
 //   advise_huge(range)     MADV_HUGEPAGE
@@ -219,8 +219,9 @@
 //                 before Linux 4.5, and for a range that a lock holds, whose
 //                 owner wants its frames
 //     offer_all   as decommit_all, with an offer in place of each decommit
-//     bind        a refused mbind keeps the policy of the thread, and the
-//                 result is the unknown placement
+//     bind        a kernel before 5.15 refuses MPOL_PREFERRED_MANY, and the door
+//                 then asks with MPOL_PREFERRED.  Each other refusal keeps the
+//                 policy of the thread, and the result is the unknown placement
 //     advise_huge a refused advice keeps the pages of the base size
 //     collapse    a refused collapse keeps the pages of the base size
 //     populate    a kernel below 5.14 refuses MADV_POPULATE_WRITE with
@@ -473,8 +474,8 @@ enum class PlacementKind : std::uint8_t {
     // No policy of the door: the pages take the policy of the thread that
     // touches them first.
     unknown,
-    // The pages come from one node, and from another node when that node is
-    // low on free memory (MPOL_PREFERRED).
+    // The pages come from one node, and from another node only when that node
+    // gives none (MPOL_PREFERRED_MANY of foundation/os/MemoryPolicyWords.h).
     node,
     // The pages come from the nodes of a set in turn (MPOL_INTERLEAVE).
     interleaved,

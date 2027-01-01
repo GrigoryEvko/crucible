@@ -109,8 +109,13 @@ enum class NumaPolicy : std::uint8_t {
     // on another node when that node is low on free memory (MPOL_INTERLEAVE).
     interleave,
     // Each page on the one node of the mask, or on another node when that
-    // node is low on free memory (MPOL_PREFERRED).
+    // node is low on free memory, or while the kernel frees memory of that
+    // node (MPOL_PREFERRED).
     preferred,
+    // Each page on a node of the mask, or on another node only when no node
+    // of the mask gives one (MPOL_PREFERRED_MANY).  A kernel before 5.15
+    // refuses it with einval.
+    preferred_many,
 };
 
 template <NumaPolicy Policy, typename Tag, typename Prot, typename Brand = ::foundation::brand::DefaultBrand>
@@ -652,8 +657,13 @@ enum class ThreadPolicyKind : std::uint8_t {
     // The pages on the nodes of the mask in turn (MPOL_INTERLEAVE).
     interleave,
     // Each page on the one node of the mask, or on another node when that
-    // node is low on free memory (MPOL_PREFERRED).
+    // node is low on free memory, or while the kernel frees memory of that
+    // node (MPOL_PREFERRED).
     preferred,
+    // Each page on a node of the mask, or on another node only when no node
+    // of the mask gives one (MPOL_PREFERRED_MANY).  A kernel before 5.15
+    // refuses it with einval.
+    preferred_many,
     // The pages as first_touch, and the kernel does not scan the memory of
     // the process in this thread (MPOL_LOCAL).  The policy has no nodes.
     // fixy/os/LocalMemoryPolicy.h gives it for a part of the life of a thread.
@@ -685,6 +695,8 @@ struct ThreadMemoryPolicy final {
             return Option<ThreadPolicyKind>::some(ThreadPolicyKind::interleave);
         case ::foundation::os::kMemoryPolicyPreferred:
             return Option<ThreadPolicyKind>::some(ThreadPolicyKind::preferred);
+        case ::foundation::os::kMemoryPolicyPreferredMany:
+            return Option<ThreadPolicyKind>::some(ThreadPolicyKind::preferred_many);
         case ::foundation::os::kMemoryPolicyLocal:
             return Option<ThreadPolicyKind>::some(ThreadPolicyKind::local);
         default:
@@ -700,7 +712,8 @@ struct ThreadMemoryPolicy final {
 }
 
 // True when policy is a policy that set_mempolicy takes: first_touch or local with
-// no nodes, preferred with one node, and bind or interleave with at least one.
+// no nodes, preferred with one node, and bind, interleave or preferred_many with at
+// least one.
 [[nodiscard]] constexpr bool is_settable_thread_policy(ThreadMemoryPolicy const& policy) noexcept {
     switch (policy.kind) {
         case ThreadPolicyKind::first_touch:
@@ -710,6 +723,7 @@ struct ThreadMemoryPolicy final {
             return policy.nodes.size() == 1;
         case ThreadPolicyKind::bind:
         case ThreadPolicyKind::interleave:
+        case ThreadPolicyKind::preferred_many:
             return !policy.nodes.is_empty();
         default:
             return false;
@@ -741,8 +755,13 @@ enum class RangePolicyKind : std::uint8_t {
     // The pages on the nodes of the mask in turn (MPOL_INTERLEAVE).
     interleave,
     // Each page on the one node of the mask, or on another node when that
-    // node is low on free memory (MPOL_PREFERRED).
+    // node is low on free memory, or while the kernel frees memory of that
+    // node (MPOL_PREFERRED).
     preferred,
+    // Each page on a node of the mask, or on another node only when no node
+    // of the mask gives one (MPOL_PREFERRED_MANY).  The page source of the
+    // base sets it (Placement::on_node of foundation/os/PageSource.h).
+    preferred_many,
     // Each page on the node of the CPU that first touches it, whatever policy
     // the thread has (MPOL_LOCAL).  The policy has no nodes.  The page source
     // of the base sets it (Placement::first_touch of foundation/os/PageSource.h).
@@ -773,6 +792,8 @@ struct RangeMemoryPolicy final {
             return Option<RangePolicyKind>::some(RangePolicyKind::interleave);
         case ::foundation::os::kMemoryPolicyPreferred:
             return Option<RangePolicyKind>::some(RangePolicyKind::preferred);
+        case ::foundation::os::kMemoryPolicyPreferredMany:
+            return Option<RangePolicyKind>::some(RangePolicyKind::preferred_many);
         case ::foundation::os::kMemoryPolicyLocal:
             return Option<RangePolicyKind>::some(RangePolicyKind::first_touch);
         default:

@@ -111,6 +111,9 @@ static_assert(thread_policy_kind_of(3).is_some_and([](ThreadPolicyKind kind) {
 static_assert(thread_policy_kind_of(4).is_some_and([](ThreadPolicyKind kind) {
     return kind == ThreadPolicyKind::local;
 }));
+static_assert(thread_policy_kind_of(5).is_some_and([](ThreadPolicyKind kind) {
+    return kind == ThreadPolicyKind::preferred_many;
+}));
 static_assert(thread_policy_kind_of(6).is_none(), "MPOL_WEIGHTED_INTERLEAVE is a policy that the door does not name.");
 static_assert(thread_policy_kind_of(3 | (1 << 15)).is_none(), "a word with a mode flag is no plain policy.");
 static_assert(thread_policy_of(ThreadPolicyKind::preferred, nodes()).kind == ThreadPolicyKind::local,
@@ -127,6 +130,10 @@ static_assert(!is_settable_thread_policy(ThreadMemoryPolicy{.kind = ThreadPolicy
 static_assert(is_settable_thread_policy(ThreadMemoryPolicy{.kind = ThreadPolicyKind::preferred, .nodes = nodes(1)}));
 static_assert(!is_settable_thread_policy(ThreadMemoryPolicy{.kind = ThreadPolicyKind::preferred,
                                                             .nodes = nodes(0, 1)}));
+static_assert(is_settable_thread_policy(ThreadMemoryPolicy{.kind = ThreadPolicyKind::preferred_many,
+                                                           .nodes = nodes(0, 1)}));
+static_assert(!is_settable_thread_policy(ThreadMemoryPolicy{.kind = ThreadPolicyKind::preferred_many,
+                                                            .nodes = nodes()}));
 static_assert(!(ThreadMemoryPolicy{.kind = ThreadPolicyKind::bind, .nodes = nodes(0)}
                 == ThreadMemoryPolicy{.kind = ThreadPolicyKind::interleave, .nodes = nodes(0)}));
 
@@ -147,6 +154,9 @@ static_assert(range_policy_kind_of(3).is_some_and([](RangePolicyKind kind) {
 }));
 static_assert(range_policy_kind_of(4).is_some_and([](RangePolicyKind kind) {
     return kind == RangePolicyKind::first_touch;
+}));
+static_assert(range_policy_kind_of(5).is_some_and([](RangePolicyKind kind) {
+    return kind == RangePolicyKind::preferred_many;
 }));
 static_assert(range_policy_kind_of(6).is_none(), "MPOL_WEIGHTED_INTERLEAVE is a policy that the door does not name.");
 static_assert(range_policy_kind_of(2 | (1 << 15)).is_none(), "a word with a mode flag is no plain policy.");

@@ -390,7 +390,7 @@ The heap of the base gives the time already, and its peak is the highest one in 
 
 Three facts of the heap need a measurement before the switch becomes the default:
 
-- **Node.** A large block prefers the node of the thread that takes it (`MPOL_PREFERRED`, C). PyTorch lets the threads of a loop touch the pages first. On the virtual machine, a loop over both nodes ran as fast with all pages on one node (M). A host with two sockets is not measured, and there the policy of the first touch can be better.
+- **Node.** A large block prefers the node of the thread that takes it (`MPOL_PREFERRED_MANY`, C). PyTorch lets the threads of a loop touch the pages first. On the virtual machine, a loop over both nodes ran as fast with all pages on one node (M). A host with two sockets is not measured, and there the policy of the first touch can be better.
 - **Start of a block.** Blocks whose starts have equal low bits push each other out of the first cache of some processors. An elementwise op reads two or three blocks side by side. So the starts of large blocks have to differ, as the places of the spans do.
 - **Threads.** Each thread that takes a tensor gets a heap of its own. The threads of the loops of PyTorch can be many.
 

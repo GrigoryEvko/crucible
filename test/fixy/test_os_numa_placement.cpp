@@ -514,8 +514,11 @@ template <class Proof>
 
 // A preferred policy over one allowed node sends each page to that node, or
 // numa_foreign of the node counts the page that went to another node.  No page
-// is off the allowed nodes.
-[[nodiscard]] int a_preferred_region_is_on_its_node() {
+// is off the allowed nodes.  kind is the kind that the kernel gives for the
+// policy Policy, which is preferred or preferred_many.  A kernel before 5.15
+// refuses preferred_many with einval, and the case skips.
+template <fixy::NumaPolicy Policy>
+[[nodiscard]] int a_preferred_region_is_on_its_node(fixy::numa::RangePolicyKind kind) {
     BgCtx ctx{eff::testing::bg()};
     fixy::NumaNodeSet const allowed = allowed_nodes(ctx);
     if (allowed.is_empty()) return 1;
@@ -527,7 +530,7 @@ template <class Proof>
         return last;
     });
     fixy::NumaNodeSet const one_node = fixy::numa_node_set_of(node);
-    auto placed = fixy::numa::mint_numa_policy<fixy::NumaPolicy::preferred>(ctx, map_two_pages(ctx), one_node);
+    auto placed = fixy::numa::mint_numa_policy<Policy>(ctx, map_two_pages(ctx), one_node);
     if (placed.is_err()) {
         Errno const error = end_placed(std::move(placed));
         if (is_machine_refusal(error)) return kSkip;
@@ -535,7 +538,7 @@ template <class Proof>
                      foundation::os::error_number(error));
         return 1;
     }
-    fixy::numa::RangeMemoryPolicy const asked{.kind = fixy::numa::RangePolicyKind::preferred, .nodes = one_node};
+    fixy::numa::RangeMemoryPolicy const asked{.kind = kind, .nodes = one_node};
     TouchedRegion const touched =
         touch_region(ctx, std::move(placed).expect("the policy was set"), one_node, asked, fixy::TextView{"preferred"});
     if (!touched.holds_policy) return 1;
@@ -598,12 +601,11 @@ template <class Proof>
 }
 
 // The thread policy reads back as the door set it.  The case reads the policy
-// of the thread, sets an interleave over the allowed nodes, reads it, sets the
-// first policy back and reads that.  A policy of a launcher that the door does
-// not name skips the case.
-[[nodiscard]] int the_thread_policy_reads_back_as_set() {
+// of the thread, sets a policy of the kind over the allowed nodes, reads it,
+// sets the first policy back and reads that.  A policy of a launcher that the
+// door does not name skips the case.
+[[nodiscard]] int the_thread_policy_reads_back_as_set(fixy::numa::ThreadPolicyKind kind) {
     using fixy::numa::ThreadMemoryPolicy;
-    using fixy::numa::ThreadPolicyKind;
     BgCtx ctx{eff::testing::bg()};
     auto first_read = fixy::numa::read_thread_memory_policy(ctx);
     if (first_read.is_err()) {
@@ -619,23 +621,23 @@ template <class Proof>
         return 1;
     }
     ThreadMemoryPolicy const first = std::move(first_read).expect("the read gave the policy");
-    ThreadMemoryPolicy const interleave{.kind = ThreadPolicyKind::interleave, .nodes = allowed_nodes(ctx)};
-    auto const set = fixy::numa::set_thread_memory_policy(ctx, interleave);
+    ThreadMemoryPolicy const wanted{.kind = kind, .nodes = allowed_nodes(ctx)};
+    auto const set = fixy::numa::set_thread_memory_policy(ctx, wanted);
     if (set.is_err()) {
         if (is_machine_refusal(error_of(set))) return kSkip;
-        fixy::report(fixy::Sink::Err, "the set of an interleave of the thread failed (errno {})\n",
-                     foundation::os::error_number_of(set));
+        fixy::report(fixy::Sink::Err, "the set of the kind {} of the thread failed (errno {})\n",
+                     static_cast<std::uint8_t>(kind), foundation::os::error_number_of(set));
         return 1;
     }
-    bool const is_interleave = fixy::numa::read_thread_memory_policy(ctx).match(
-        [&interleave](ThreadMemoryPolicy read) noexcept { return read == interleave; },
-        [](Errno) noexcept { return false; });
+    bool const is_wanted = fixy::numa::read_thread_memory_policy(ctx).match(
+        [&wanted](ThreadMemoryPolicy read) noexcept { return read == wanted; }, [](Errno) noexcept { return false; });
     bool const is_back = fixy::numa::set_thread_memory_policy(ctx, first).is_ok();
     bool const is_first = fixy::numa::read_thread_memory_policy(ctx).match(
         [&first](ThreadMemoryPolicy read) noexcept { return read == first; }, [](Errno) noexcept { return false; });
-    if (!is_interleave || !is_back || !is_first) {
-        fixy::report(fixy::Sink::Err, "the thread policy did not read back as set (interleave {}, back {}, first {})\n",
-                     is_interleave, is_back, is_first);
+    if (!is_wanted || !is_back || !is_first) {
+        fixy::report(fixy::Sink::Err,
+                     "the thread policy of the kind {} did not read back as set (wanted {}, back {}, first {})\n",
+                     static_cast<std::uint8_t>(kind), is_wanted, is_back, is_first);
         return 1;
     }
     return 0;
@@ -733,8 +735,11 @@ int main() {
                        + the_policy_mint_refuses_a_bad_mask() + the_allowed_nodes_are_not_empty()
                        + the_thread_policy_door_refuses_a_bad_policy() + the_verdict_accepts_only_a_counted_fallback();
     if (refusals != 0) return 1;
-    int const thread_policy = the_thread_policy_reads_back_as_set();
+    using fixy::numa::ThreadPolicyKind;
+    int const thread_policy = the_thread_policy_reads_back_as_set(ThreadPolicyKind::interleave);
     if (thread_policy != 0 && thread_policy != kSkip) return 1;
+    int const thread_many = the_thread_policy_reads_back_as_set(ThreadPolicyKind::preferred_many);
+    if (thread_many != 0 && thread_many != kSkip) return 1;
     int const new_range = a_new_range_follows_its_thread();
     if (new_range != 0 && new_range != kSkip) return 1;
     if (new_range == 0) {
@@ -743,8 +748,12 @@ int main() {
     }
     int const interleaved = an_interleaved_region_spreads_over_its_nodes();
     if (interleaved != 0 && interleaved != kSkip) return 1;
-    int const preferred = a_preferred_region_is_on_its_node();
+    using fixy::NumaPolicy;
+    using fixy::numa::RangePolicyKind;
+    int const preferred = a_preferred_region_is_on_its_node<NumaPolicy::preferred>(RangePolicyKind::preferred);
     if (preferred != 0 && preferred != kSkip) return 1;
+    int const many = a_preferred_region_is_on_its_node<NumaPolicy::preferred_many>(RangePolicyKind::preferred_many);
+    if (many != 0 && many != kSkip) return 1;
 
     int const bound = a_bound_region_is_on_its_node();
     if (bound == kSkip) return 0;

@@ -581,28 +581,36 @@ DecommitRangeSet Reservation::offer_all(DecommitRanges const& ranges) noexcept {
 Placement Reservation::bind(ReservedRange const& range, Placement placement) noexcept {
     std::uint8_t* const first = first_of_(range);
     if (placement.kind() == PlacementKind::unknown) return Placement::unknown();
-    // Only an interleaved placement holds a set, and MPOL_LOCAL asks for the empty one.
-    NumaNodeSet nodes = placement.nodes();
-    int policy = kMemoryPolicyPreferred;
-    if (placement.kind() == PlacementKind::node) {
-        nodes.set(placement.node());
-    } else {
-        policy = placement.kind() == PlacementKind::first_touch ? kMemoryPolicyLocal : kMemoryPolicyInterleave;
-    }
     // mbind reads maxnode - 1 bits of the mask, so a mask of kMaskWords words
     // takes their bits + 1.  No flag: the policy applies to each page at its
     // first touch, and no page of a new range has a frame to move.
     constexpr std::size_t kMaskWords = (kMaxNumaNodes + 63) / 64;
     std::uint64_t mask[kMaskWords]{};
-    nodes.with_keys([&mask](auto const& keys) noexcept {
-        for (NumaNodeId const node : keys) {
-            mask[node.raw() / 64] |= std::uint64_t{1} << (node.raw() % 64);
-        }
-    });
-    core::Result<core::Unit, Errno> const bound =
-        unit_of(raw_syscall(key_of<Syscall::mbind>(), first, range.bytes_, policy, static_cast<void const*>(mask),
-                            std::uint64_t{kMaskWords * 64} + 1, 0));
-    return bound.is_ok() ? placement : Placement::unknown();
+    int policy = kMemoryPolicyPreferredMany;
+    if (placement.kind() == PlacementKind::node) {
+        mask[placement.node().raw() / 64] = std::uint64_t{1} << (placement.node().raw() % 64);
+    } else if (placement.kind() == PlacementKind::first_touch) {
+        // MPOL_LOCAL asks for the empty set.
+        policy = kMemoryPolicyLocal;
+    } else {
+        policy = kMemoryPolicyInterleave;
+        NumaNodeSet const nodes = placement.nodes();
+        nodes.with_keys([&mask](auto const& keys) noexcept {
+            for (NumaNodeId const node : keys) {
+                mask[node.raw() / 64] |= std::uint64_t{1} << (node.raw() % 64);
+            }
+        });
+    }
+    auto const ask = [first, &range, &mask](int word) noexcept -> core::Result<core::Unit, Errno> {
+        return unit_of(raw_syscall(key_of<Syscall::mbind>(), first, range.bytes_, word, static_cast<void const*>(mask),
+                                   std::uint64_t{kMaskWords * 64} + 1, 0));
+    };
+    core::Result<core::Unit, Errno> bound = ask(policy);
+    if (bound.is_ok()) return placement;
+    // A kernel before 5.15 does not know the word MPOL_PREFERRED_MANY.
+    bool const is_unknown_word =
+        policy == kMemoryPolicyPreferredMany && std::move(bound).err().value_or(Errno::eio) == Errno::einval;
+    return is_unknown_word && ask(kMemoryPolicyPreferred).is_ok() ? placement : Placement::unknown();
 }
 
 HugePageAdvice Reservation::advise_no_huge(ReservedRange const& range) noexcept {

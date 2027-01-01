@@ -184,6 +184,9 @@ enum class KernelFlag : std::uint8_t {
     // MPOL_PREFERRED and MPOL_INTERLEAVE of the bind of the page source door
     // of foundation/os/PageSource.h.
     memory_policy_preferred,
+    // MPOL_PREFERRED_MANY of the bind of the page source door and of the
+    // memory policy door.
+    memory_policy_preferred_many,
     // FUTEX_PRIVATE_FLAG of each futex call.
     futex_private,
     // FUTEX_WAIT_BITSET of the wait of the futex door.
@@ -492,6 +495,14 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
                              .word = "MPOL_PREFERRED, MPOL_INTERLEAVE",
                              .fallback = "The bind of the page source keeps the policy of the thread and gives the "
                                          "unknown placement."};
+        case KernelFlag::memory_policy_preferred_many:
+            return FlagFloor{.release = {5, 15, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "MPOL_PREFERRED_MANY",
+                             .fallback =
+                                 "The bind of the page source asks again with MPOL_PREFERRED. The memory policy "
+                                 "door gives the error of the kernel, and the caller asks for the kind "
+                                 "preferred."};
         case KernelFlag::futex_private:
             return FlagFloor{.release = {2, 6, 22}, .need = FlagNeed::each_call, .word = "FUTEX_PRIVATE_FLAG"};
         case KernelFlag::futex_wait_bitset:

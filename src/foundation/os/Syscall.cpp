@@ -235,6 +235,8 @@ static_assert(kMemoryPolicyPreferred == MPOL_PREFERRED,
 static_assert(kMemoryPolicyInterleave == MPOL_INTERLEAVE,
               "kMemoryPolicyInterleave is not MPOL_INTERLEAVE of <linux/mempolicy.h>");
 static_assert(kMemoryPolicyLocal == MPOL_LOCAL, "kMemoryPolicyLocal is not MPOL_LOCAL of <linux/mempolicy.h>");
+static_assert(kMemoryPolicyPreferredMany == MPOL_PREFERRED_MANY,
+              "kMemoryPolicyPreferredMany is not MPOL_PREFERRED_MANY of <linux/mempolicy.h>");
 static_assert(kMemoryPolicyStrict == MPOL_MF_STRICT,
               "kMemoryPolicyStrict is not MPOL_MF_STRICT of <linux/mempolicy.h>");
 static_assert(kMemoryPolicyMove == MPOL_MF_MOVE, "kMemoryPolicyMove is not MPOL_MF_MOVE of <linux/mempolicy.h>");

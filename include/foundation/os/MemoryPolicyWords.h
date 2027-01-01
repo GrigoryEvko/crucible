@@ -31,6 +31,17 @@ inline constexpr int kMemoryPolicyInterleave = 3;
 // it, whatever policy the thread has (MPOL_LOCAL).  It takes no mask.
 inline constexpr int kMemoryPolicyLocal = 4;
 
+// The policy that takes each page of a range from a node of the mask, and from
+// another node only when no node of the mask gives one (MPOL_PREFERRED_MANY).
+// Linux 7.2 passes over a node while the kernel thread that frees its memory
+// (kswapd) is awake, and it takes the page from a node whose thread sleeps.
+// With MPOL_PREFERRED, MPOL_LOCAL and no policy, a page thus comes from a far
+// node while the near one has much free memory.  With this policy, the first
+// walk of the kernel knows the nodes of the mask alone, so it finds no node that
+// sleeps and takes the page from the mask all the same.  A kernel before 5.15
+// refuses the word with einval.
+inline constexpr int kMemoryPolicyPreferredMany = 5;
+
 // The flag of mbind that fails the call when a page of the range is not on a
 // node of the policy after the call (MPOL_MF_STRICT).
 inline constexpr unsigned kMemoryPolicyStrict = 1U << 0;

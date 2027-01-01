@@ -60,6 +60,7 @@
 #include <fixy/concurrent/HugePageBroker.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/NumaCounters.h>
+#include <fixy/os/NumaPlacement.h>
 #include <fixy/os/Pages.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/SpanCensus.h>
@@ -69,6 +70,8 @@
 #include <foundation/os/Auxiliary.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/File.h>
+#include <foundation/os/KernelFloor.h>
+#include <foundation/os/MemoryPolicyWords.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -640,10 +643,73 @@ void test_first_page_verdict(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "the first page off node 1 passes only with a counted fallback\n");
 }
 
+// The exit code of a child on a host that refuses a filter of its system calls.
+constexpr std::uint8_t kNoFilter = 4;
+
+// The kind of the policy that the kernel holds for a new range after its bind to
+// node 0, or none when the kernel refuses the bind or the read.
+[[nodiscard]] ::fixy::Option<::fixy::numa::RangePolicyKind>
+kind_after_bind_to_one_node(::fixy::TestRunnerCtx const& test) {
+    os::NumaNodeId const node = os::NumaNodeId::constant<0>();
+    os::Reservation reservation = reserve_or_end(ByteCount{kMebibyte}, os::ReserveAlignment::page);
+    os::Placement const wanted = os::Placement::on_node(node);
+    if (reservation.bind(reservation.whole(), wanted) != wanted) return ::fixy::none;
+    os::CommittedRange const committed = commit_whole(reservation);
+    return ::fixy::numa::read_range_memory_policy(test, reservation.bytes_of(committed))
+        .match(
+            [&test, node](::fixy::numa::RangeMemoryPolicy policy) noexcept {
+                CRUCIBLE_TEST_ASSERT(test, policy.nodes == ::fixy::numa_node_set_of(node));
+                return ::fixy::some(policy.kind);
+            },
+            [](::fixy::numa::RangePolicyRefusal) noexcept {
+                return ::fixy::Option<::fixy::numa::RangePolicyKind>{::fixy::none};
+            });
+}
+
+// The filter of a child that refuses the first word of a bind to one node with the error.
+[[nodiscard]] bool refuse_preferred_many(os::Errno error) noexcept {
+    return ::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::mbind,
+                                          .argument = ::crucible::test::CallArgument::third,
+                                          .value = std::uint32_t{os::kMemoryPolicyPreferredMany},
+                                          .error = ::fixy::some(error)});
+}
+
+// A range that binds to one node holds the policy preferred_many, which takes a page of
+// another node only when its node gives none.  A kernel before 5.15 answers einval for that
+// word, and the range then holds the policy preferred.  Each other error ends the bind with no
+// second call, so the placement is unknown.
+void test_bind_of_one_node_keeps_to_it(::fixy::TestRunnerCtx const& test) {
+    using ::fixy::numa::RangePolicyKind;
+    ::fixy::Option<RangePolicyKind> const kind = kind_after_bind_to_one_node(test);
+    if (kind.is_none()) {
+        ::fixy::check::pass(test, "  [skipped] the kernel refuses a bind or its read\n");
+        return;
+    }
+    bool const has_word =
+        os::judge_flag(os::KernelFlag::memory_policy_preferred_many, os::running_kernel()) == os::FlagVerdict::admitted;
+    CRUCIBLE_TEST_ASSERT(test,
+                         kind == ::fixy::some(has_word ? RangePolicyKind::preferred_many : RangePolicyKind::preferred));
+    for (os::Errno const error : ::fixy::FixedArray<os::Errno, 2>{os::Errno::einval, os::Errno::eperm}) {
+        fp::Child child = fp::spawn_child(test, [test, error] noexcept {
+                              if (!refuse_preferred_many(error)) fp::exit_now(test, kNoFilter);
+                              ::fixy::Option<RangePolicyKind> const found = kind_after_bind_to_one_node(test);
+                              CRUCIBLE_TEST_ASSERT(test, error == os::Errno::einval
+                                                             ? found == ::fixy::some(RangePolicyKind::preferred)
+                                                             : found.is_none());
+                          }).expect("the test starts a child");
+        fp::ChildReport const report = fp::wait(std::move(child)).expect("the test waits for its child");
+        if (report.is_exit_with(kNoFilter)) {
+            ::fixy::report(::fixy::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
+            return;
+        }
+        ::crucible::test::require_clean_exit(test, report);
+    }
+    ::fixy::check::pass(test, "a bind to one node keeps to it, and an earlier kernel gets its own word\n");
+}
+
 // On a host with two nodes, a bind to node 1 before the first touch sends each
-// page to node 1.  The bind of one node is MPOL_PREFERRED, so the kernel gives
-// a page to another node when node 1 has fewer free pages than its low
-// watermark, and it counts that page in numa_foreign of node 1.  The free
+// page to node 1.  The kernel gives a page to another node when node 1 gives
+// none, and it counts that page in numa_foreign of node 1.  The free
 // pages of a node are a fact of the whole host, so the first page is on node 1,
 // or numa_foreign of node 1 grew over the write (judge_first_page).  A host
 // with one node refuses the bind, and the test skips.
@@ -735,9 +801,6 @@ void test_grow_refusals(::fixy::TestRunnerCtx const& test) {
     *reservation.bytes_of(half).get(page).expect("a byte of the first half lies in its View") = 0x2e;
     ::fixy::check::pass(test, "a grow refuses a smaller count and a reservation of two kinds of access\n");
 }
-
-// The exit code of a child on a host that refuses a filter of its system calls.
-constexpr std::uint8_t kNoFilter = 4;
 
 // The body of a child whose kernel refuses the move of a grow.  The reservation keeps its
 // bytes, the door gives a place of its own back, and it ends no map of another thread.
@@ -1833,6 +1896,7 @@ int main() {
     test_refused_collapse_gives_base_pages(test);
     test_bind_falls_back(test);
     test_first_page_verdict(test);
+    test_bind_of_one_node_keeps_to_it(test);
     test_bind_places_the_pages(test);
     test_current_node(test);
     test_grow_keeps_each_byte(test);
