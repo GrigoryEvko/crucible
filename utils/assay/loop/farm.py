@@ -1222,14 +1222,16 @@ def host_load() -> tuple[float, float, int, int]:
 
 
 def scratch_folder(tree: str) -> str:
-    """Return the folder of the temporary files of the compiles of a tree.
+    """Return the folder of the temporary files of the compiles of a tree, in the TMPDIR of the far process or in /tmp.
 
     A compiler that a signal ends keeps its temporary files, so the far process removes the folder at its start and at
-    its end.
+    its end.  A far process that a signal ends leaves the folder for the next one of the tree.  The tree of a test has
+    no next one, and the launcher of the test removes its TMPDIR.
     """
     import hashlib
 
-    return f"/tmp/crucible-farm-{hashlib.sha256(tree.encode()).hexdigest()[:16]}"
+    base = os.environ.get("TMPDIR") or "/tmp"
+    return os.path.join(base, f"crucible-farm-{hashlib.sha256(tree.encode()).hexdigest()[:16]}")
 
 
 class FarTests:

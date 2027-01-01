@@ -46,7 +46,8 @@ def planted_far(
 ) -> Iterator[tuple[subprocess.Popen[bytes], Path, Path]]:
     """Run a far process with a planted tree for the block, and give it with the tree and the lock file.
 
-    The process has a private slot pool, so its marker stops no lease of this host.
+    The process has a private slot pool, so its marker stops no lease of this host.  Its TMPDIR is beside its tree, so
+    the folder of its compiles goes with the tree, also when a case ends the process with a signal.
     """
     with tempfile.TemporaryDirectory(prefix="farm-far-") as work_text:
         work = Path(work_text).resolve()
@@ -69,6 +70,7 @@ def planted_far(
             env={
                 **os.environ,
                 "PYTHONPATH": str(paths.REPO_ROOT / "utils"),
+                "TMPDIR": str(work),
                 heavy.POOL_VARIABLE: str(work / POOL),
             },
         )
@@ -135,6 +137,7 @@ def scratch_cases(expect: testing.Expect) -> None:
         is_running = send_compile(process, tree)
         folder = Path((tree / "build" / "folder").read_text(encoding="utf-8").strip())
         is_used = (folder / "left.s").is_file()
+        expect(f"the folder is in the TMPDIR of the far process: {folder}", folder.parent == tree.parent)
         assert process.stdin is not None
         process.stdin.close()
         process.wait(WAIT_S)

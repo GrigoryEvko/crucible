@@ -124,7 +124,7 @@ def sweep(label: str, root: Path | None = None) -> int:
 
     base = Path(tempfile.gettempdir()) if root is None else root
     try:
-        names = sorted(os.listdir(base))
+        names = sorted(name for name in os.listdir(base) if name.startswith(f"{label}-"))
     except OSError:
         return 0
     removed = 0
