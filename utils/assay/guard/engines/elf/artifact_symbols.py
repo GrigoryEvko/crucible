@@ -373,6 +373,7 @@ Not applicable
 Complexity: linear in the symbols and the relocations of the libraries and of the providers, with one run of c++filt.
 """
 
+import functools
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -482,6 +483,8 @@ ADMITTED_KINDS = (THROW, VTABLE)
 ALLOWLIST = frozenset(
     {"__cxa_guard_acquire", "__cxa_guard_release", "__cxa_guard_abort", "__cxa_atexit", "__gxx_personality_v0"}
 )
+# The most answers of a compiler about its files that the process keeps.
+KEPT_FILES = 256
 # The shared library of libstdc++ of the compiler.
 LIBSTDCXX_FILE = "libstdc++.so"
 # The files of the runtime (the providers), in the sequence of the link that the driver of g++ makes.  True marks a
@@ -1030,8 +1033,11 @@ def read_artifact(path: Path) -> Artifact:
     )
 
 
+@functools.lru_cache(maxsize=KEPT_FILES)
 def found_file(compiler: str, name: str) -> Path | None:
     """Return the file that "COMPILER -print-file-name=NAME" names, or None when the compiler finds no such file.
+
+    The process keeps the answer, because a compiler does not move during a run of the rule.
 
     Raises:
         runner.BuildError: If the compiler does not run
