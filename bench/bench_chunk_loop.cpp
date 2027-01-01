@@ -130,21 +130,17 @@ template <Work How, class Reader, class Writer>
                           bench::CoreHold const hold{row.writer_cpu};
                           bench::Run run{name};
                           Word contents = 0;
-                          auto const pass_a_content = [&]() noexcept {
-                              own.template write_content<How>(ctx, contents, bytes / sizeof(Word));
-                              ++contents;
-                              if (row.op == Op::stream) return;
-                              while (control.contents_read.load_acquire() != contents)
-                                  CRUCIBLE_SPIN_PAUSE;
-                          };
-                          bench::Report report = run.core(row.writer_cpu)
-                                                     .batch(1)
-                                                     .samples(20000)
-                                                     .warmup(20)
-                                                     .max_wall_ms(400)
-                                                     .measure(pass_a_content);
-                          std::move(own).end(ctx);
-                          return report;
+                          auto [report, writer_after] = bench::measure_with(
+                              run.core(row.writer_cpu).batch(1).samples(20000).warmup(20).max_wall_ms(400),
+                              std::move(own), [&row, &control, &ctx, &contents, bytes](Writer& held) noexcept {
+                                  held.template write_content<How>(ctx, contents, bytes / sizeof(Word));
+                                  ++contents;
+                                  if (row.op == Op::stream) return;
+                                  while (control.contents_read.load_acquire() != contents)
+                                      CRUCIBLE_SPIN_PAUSE;
+                              });
+                          std::move(writer_after).end(ctx);
+                          return std::move(report);
                       })
                       .expect("the thread door starts the reader of a row");
     return std::move(values.at(::foundation::core::index<1>()));
