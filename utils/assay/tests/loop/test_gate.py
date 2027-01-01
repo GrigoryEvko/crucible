@@ -130,13 +130,61 @@ COUNTED_REGISTRY = (
     "rule mint engine=plugin scope=include/ ledger=admit kinds=mint doc=XXI | a mint | shape the mint\n"
     "rule padded-list engine=plugin scope=include/ ledger=count kinds=padded-member doc=XV.7 | a list | add a member\n"
 )
-# The planted cmake on PATH for a configure: `cmake --preset NAME -B BUILD [--fresh]` writes its words to
-# configures.txt of the build, and removes stale.txt of the build, as a configure that heals the cache.
-CONFIGURE_CMAKE = """import pathlib
+# The start of each planted program: the operations of pathlib.Path that the programs use, and holders(), which gives the
+# file of a name in each directory of a directory.  A group of cases starts some hundred of these programs, and the
+# import of pathlib takes as long as the rest of such a start.
+PLANTED_START = """import os
 import sys
 
-words = sys.argv[1:]
-build = pathlib.Path(words[words.index("-B") + 1])
+
+class Path(str):
+    def __new__(cls, *parts):
+        return super().__new__(cls, os.path.join(*parts))
+
+    def __truediv__(self, name):
+        return Path(self, name)
+
+    @property
+    def name(self):
+        return os.path.basename(self)
+
+    @property
+    def parent(self):
+        return Path(os.path.dirname(self) or ".")
+
+    def is_file(self):
+        return os.path.isfile(self)
+
+    def exists(self):
+        return os.path.exists(self)
+
+    def read_text(self):
+        with open(self, encoding="utf-8") as handle:
+            return handle.read()
+
+    def write_text(self, text):
+        with open(self, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def mkdir(self, parents=False, exist_ok=False):
+        if parents:
+            os.makedirs(self, exist_ok=exist_ok)
+        elif not exist_ok or not os.path.isdir(self):
+            os.mkdir(self)
+
+    def unlink(self, missing_ok=False):
+        if not missing_ok or self.exists():
+            os.unlink(self)
+
+    def holders(self, name):
+        return [Path(entry, name) for entry in os.scandir(self) if os.path.exists(os.path.join(entry, name))]
+
+
+"""
+# The planted cmake on PATH for a configure: `cmake --preset NAME -B BUILD [--fresh]` writes its words to
+# configures.txt of the build, and removes stale.txt of the build, as a configure that heals the cache.
+CONFIGURE_CMAKE = """words = sys.argv[1:]
+build = Path(words[words.index("-B") + 1])
 with open(build / "configures.txt", "a", encoding="utf-8") as handle:
     handle.write(" ".join(words) + "\\n")
 (build / "stale.txt").unlink(missing_ok=True)
@@ -178,10 +226,7 @@ with open(build / "configures.txt", "a", encoding="utf-8") as handle:
 # The mode killed-once ends the first run of `test BUILD` with the exit 137 of a kill for lack of memory, and writes
 # killed.txt.  Each later run is clean.  With SUITE-cells.txt in the build, `test BUILD` writes its text as the record of
 # the suite, as the test alloc_cells_record does.
-LOOP_MASTER = """import os
-import pathlib
-import sys
-import time
+LOOP_MASTER = """import time
 
 BOUND_S = 600.0
 
@@ -197,18 +242,18 @@ words = sys.argv[1:]
 if words[:2] == ["syntax", "--changed"]:
     sys.exit(0)
 if words[0] == "heal":
-    if (pathlib.Path(words[1]) / "stale.txt").is_file():
+    if (Path(words[1]) / "stale.txt").is_file():
         print(f"the cache of {words[1]} names a stale compiler")
     sys.exit(0)
 if words[0] == "derive":
-    build = pathlib.Path(words[words.index("--build-dir") + 1])
+    build = Path(words[words.index("--build-dir") + 1])
     with open(build / "calls.txt", "a") as handle:
         handle.write(" ".join(words[:3]) + "\\n")
     mode = (build / "mode.txt").read_text().strip()
     if mode == "unwritten":
         sys.exit(3)
     if mode == "overlap":
-        peers = [path.parent for path in build.parent.glob("*/mode.txt") if path.parent != build]
+        peers = [path.parent for path in build.parent.holders("mode.txt") if path.parent != build]
         began = time.monotonic()
         is_seen = all(is_written(peer / "cmake.txt") for peer in peers)
         (build / "waited.txt").write_text(f"{time.monotonic() - began:.1f}")
@@ -218,10 +263,10 @@ if words[0] == "derive":
         sys.exit(3)
     inventory = build / "inventory.txt"
     if inventory.is_file():
-        pathlib.Path("misc").mkdir(exist_ok=True)
-        pathlib.Path("misc/mint-inventory.md").write_text(inventory.read_text())
+        Path("misc").mkdir(exist_ok=True)
+        Path("misc/mint-inventory.md").write_text(inventory.read_text())
     sys.exit(0)
-build = pathlib.Path(words[1])
+build = Path(words[1])
 with open(build / "calls.txt", "a") as handle:
     handle.write(words[0] + "\\n")
 began = time.monotonic()
@@ -239,7 +284,7 @@ if mode == "killed-once" and not (build / "killed.txt").is_file():
     sys.exit(137)
 if mode == "meet":
     (build / "met.txt").write_text("1")
-    peers = [path.parent for path in build.parent.glob("*/mode.txt") if path.read_text().strip() == "meet"]
+    peers = [path.parent for path in build.parent.holders("mode.txt") if path.read_text().strip() == "meet"]
     deadline = time.monotonic() + BOUND_S
     while not all((peer / "met.txt").is_file() for peer in peers) and time.monotonic() < deadline:
         time.sleep(0.02)
@@ -306,10 +351,10 @@ if mode == "plugin":
 if mode == "both":
     statuses["test_flaky"] = statuses["test_broken"] = "fail"
 if mode == "moves":
-    ledger = pathlib.Path("utils/ledgers/home.txt").read_text()
+    ledger = Path("utils/ledgers/home.txt").read_text()
     statuses["test_ledger"] = "fail" if "include/old.h" in ledger else "run"
 if mode in ("budget", "budget-plugin"):
-    ledger = pathlib.Path("utils/ledgers/object-size.txt").read_text()
+    ledger = Path("utils/ledgers/object-size.txt").read_text()
     statuses["guard_object_size"] = "fail" if "| 3.1 |" in ledger else "run"
 if mode == "budget-plugin":
     statuses["guard_plugin"] = "fail"
@@ -318,7 +363,7 @@ for suite in ("alloc", "door"):
         (build / f"{suite}-cells.json").write_text((build / f"{suite}-cells.txt").read_text())
 inventory = build / "inventory.txt"
 if inventory.is_file():
-    held = pathlib.Path("misc/mint-inventory.md").read_text()
+    held = Path("misc/mint-inventory.md").read_text()
     statuses["test_built"] = "run" if held == inventory.read_text() else "fail"
 with open(build / "checked.txt", "a") as handle:
     handle.write(f"test {(build / 'guard-counts').exists()}\\n")
@@ -358,19 +403,14 @@ UTILS_MARK = "@UTILS@"
 # each build directory, which names the folder of a counts file of `write --counts-out` (the kept counts).
 NAMES_MARK = "@NAMES@"
 BUILD_NAMES = {item.build: item.configuration_name for item in gate.CONFIGURATIONS}
-GUARD_MASTER = """import os
-import pathlib
-import subprocess
-import sys
-
-words = sys.argv[1:]
+GUARD_MASTER = """words = sys.argv[1:]
 if words[0] == "check":
-    build = pathlib.Path(words[4])
+    build = Path(words[4])
     with open(build / "checks.txt", "a", encoding="utf-8") as handle:
         handle.write(f"{words[2]} {os.environ.get('CRUCIBLE_CHANGE_BASE', '-')}\\n")
     mode = (build / "mode.txt").read_text().strip() if (build / "mode.txt").is_file() else ""
     if "--counts-out" in words:
-        folder = pathlib.Path(words[words.index("--counts-out") + 1])
+        folder = Path(words[words.index("--counts-out") + 1])
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"{words[2]}.json").write_text("{}")
     if "--target" in words:
@@ -402,25 +442,27 @@ if words[0] == "check":
         print("static-tls: the build has not made each library of all.  The rule does not apply")
         sys.exit(77)
     if mode == "parse-falls":
+        import subprocess
+
         shown = ["git", "show", "HEAD:utils/ledgers/door-unit.txt"]
         if "| 1 |" in subprocess.run(shown, capture_output=True, text=True, check=False).stdout:
             sys.exit(1)
 if words[0] == "write" and words[2] in ("alloc-memory", "alloc-work", "door-work"):
-    planted = pathlib.Path(words[words.index("--build-dir") + 1]) / f"{words[2]}.txt"
+    planted = Path(words[words.index("--build-dir") + 1]) / f"{words[2]}.txt"
     text = planted.read_text() if planted.is_file() else ""
     if text == "fails":
         sys.exit(1)
     if text:
-        pathlib.Path("utils/ledgers", planted.name).write_text(text)
+        Path("utils/ledgers", planted.name).write_text(text)
     sys.exit(0)
 if words[0] == "write":
-    builds = [pathlib.Path(words[index + 1]) for index, word in enumerate(words) if word == "--build-dir"]
+    builds = [Path(words[index + 1]) for index, word in enumerate(words) if word == "--build-dir"]
     stored = [words[index + 1] for index, word in enumerate(words) if word == "--counts"]
     for build in builds if words[2] == "door-unit" else []:
         with open(build / "checked.txt", "a", encoding="utf-8") as handle:
             handle.write(f"write {'--checked-counts' in words} {(build / 'guard-counts').exists()}\\n")
     if "--written-since" in words:
-        base_ledger = pathlib.Path(words[words.index("--written-since") + 1])
+        base_ledger = Path(words[words.index("--written-since") + 1])
         for build in builds:
             with open(build / "written.txt", "a", encoding="utf-8") as handle:
                 handle.write(f"{words[2]} {base_ledger.is_file()}\\n")
@@ -434,14 +476,14 @@ if words[0] == "write":
     if "kept-name" in modes:
         print("guard write: note: a planted name stays")
     if "--counts-out" in words:
-        out = pathlib.Path(words[words.index("--counts-out") + 1])
+        out = Path(words[words.index("--counts-out") + 1])
         for build in builds:
             folder = out / @NAMES@[build.name]
             folder.mkdir(parents=True, exist_ok=True)
             (folder / f"{words[2]}.json").write_text(f"{words[2]} {build.name}\\n")
     if "--admit" in words:
         reason = words[words.index("--reason") + 1]
-        ledger = pathlib.Path("utils/ledgers") / f"{words[2]}.txt"
+        ledger = Path("utils/ledgers") / f"{words[2]}.txt"
         rows = {
             "door-unit": [f"src/new.cpp | header-door | 1 | new.h | {reason}"],
             "owners": [
@@ -454,12 +496,12 @@ if words[0] == "write":
         if words[words.index("--row") + 1] == "CMakeFiles/a.dir/missing.cpp.o":
             print("guard write: --row CMakeFiles/a.dir/missing.cpp.o names no row", file=sys.stderr)
             sys.exit(1)
-        ledger = pathlib.Path("utils/ledgers/step-cost.txt")
+        ledger = Path("utils/ledgers/step-cost.txt")
         lowered = f"| 111.001 | - | {words[words.index('--reason') + 1]}"
         ledger.write_text(ledger.read_text().replace("| 123.912 | - | a kept cost", lowered))
     elif "--row" in words:
         named = [words[index + 1] for index, word in enumerate(words) if word == "--row"]
-        ledger = pathlib.Path("utils/ledgers") / f"{words[2]}.txt"
+        ledger = Path("utils/ledgers") / f"{words[2]}.txt"
         lines = []
         for line in ledger.read_text().splitlines():
             cells = line.split(" | ")
@@ -474,11 +516,11 @@ if words[0] == "write":
             sys.exit(1)
         if raised == "nothing":
             sys.exit(0)
-        ledger = pathlib.Path("utils/ledgers/object-size.txt")
+        ledger = Path("utils/ledgers/object-size.txt")
         raised = f"| 3.3 | - | {words[words.index('--reason') + 1]}"
         ledger.write_text(ledger.read_text().replace("| 3.1 | - | a kept header", raised))
     elif words[2] == "door-unit":
-        ledger = pathlib.Path("utils/ledgers/door-unit.txt")
+        ledger = Path("utils/ledgers/door-unit.txt")
         ledger.write_text(ledger.read_text().replace("| 2 |", "| 1 |"))
     for build in builds:
         with open(build / "writes.txt", "a", encoding="utf-8") as handle:
@@ -497,11 +539,8 @@ VESSEL_HEADER = "include/record.h"
 # A build of the target layer_alone of a build with the mode headers gives an error and exits 1.
 # A build of the target crucible_dispatch compiles the planted vessel: each name of VESSEL_CALLS of the tree must be a
 # function of VESSEL_HEADER, else the build gives an error and exits 1.
-CMAKE = """import pathlib
-import sys
-
-words = sys.argv[1:]
-build = pathlib.Path(words[words.index("--build") + 1])
+CMAKE = """words = sys.argv[1:]
+build = Path(words[words.index("--build") + 1])
 with open(build / "cmake.txt", "a", encoding="utf-8") as handle:
     handle.write(" ".join(words[words.index("--build") + 2 :]) + "\\n")
 mode = build / "mode.txt"
@@ -511,7 +550,7 @@ if words[-1] == str(build) and mode.is_file() and mode.read_text().strip() == "b
 if "layer_alone" in words and mode.is_file() and mode.read_text().strip() == "headers":
     print("include/crucible/Vigil.h: error: the constexpr evaluation operation count exceeds the limit")
     sys.exit(1)
-calls, header = pathlib.Path("@CALLS@"), pathlib.Path("@HEADER@")
+calls, header = Path("@CALLS@"), Path("@HEADER@")
 if "crucible_dispatch" in words and calls.is_file():
     declared = header.read_text() if header.is_file() else ""
     for name in calls.read_text().split():
@@ -526,34 +565,31 @@ if "crucible_dispatch" in words and calls.is_file():
 # the listing with that label, and writes the label to ran.txt of the build.  Each name in red.txt of the build is red
 # too.  The report gives the text of NAME.out of the build as the output of the test NAME.  The value of
 # --test-output-size-failed goes to output-size.txt of the build.
-CTEST = """import json
-import pathlib
-import sys
-from xml.sax.saxutils import escape
-
-words = sys.argv[1:]
-tests = pathlib.Path(words[words.index("--test-dir") + 1])
+CTEST = """words = sys.argv[1:]
+tests = Path(words[words.index("--test-dir") + 1])
 if "--show-only=json-v1" in words:
     print((tests / "tests.json").read_text())
     sys.exit(0)
 if "--label-regex" in words:
+    import json
+
     label = words[words.index("--label-regex") + 1].strip("^$")
     listed = json.loads((tests / "tests.json").read_text())["tests"]
     labelled = [test for test in listed if {"name": "LABELS", "value": [label]} in test["properties"]]
     names = [test["name"] for test in labelled]
     (tests / "ran.txt").write_text(label)
 else:
-    names = pathlib.Path(words[words.index("--tests-from-file") + 1]).read_text().split()
+    names = Path(words[words.index("--tests-from-file") + 1]).read_text().split()
     jobs = words[words.index("-j") + 1] if "-j" in words else "-"
     with open(tests / "alone-runs.txt", "a") as handle:
         handle.write(" ".join([jobs, *names]) + "\\n")
-report = pathlib.Path(words[words.index("--output-junit") + 1])
+report = Path(words[words.index("--output-junit") + 1])
 red = {"test_broken"}
 red |= set((tests / "red.txt").read_text().split()) if (tests / "red.txt").is_file() else set()
-reads = pathlib.Path("utils/ledgers/home.txt")
+reads = Path("utils/ledgers/home.txt")
 red |= {"test_ledger"} if reads.is_file() and "include/old.h" in reads.read_text() else set()
-inventory = pathlib.Path(words[words.index("--test-dir") + 1], "inventory.txt")
-held = pathlib.Path("misc/mint-inventory.md")
+inventory = Path(words[words.index("--test-dir") + 1], "inventory.txt")
+held = Path("misc/mint-inventory.md")
 red |= {"test_built"} if inventory.is_file() and held.read_text() != inventory.read_text() else set()
 if "--test-output-size-failed" in words:
     (tests / "output-size.txt").write_text(words[words.index("--test-output-size-failed") + 1])
@@ -561,7 +597,9 @@ if "--test-output-size-failed" in words:
 
 def case(name):
     output = tests / f"{name}.out"
-    text = f"<system-out>{escape(output.read_text())}</system-out>" if output.is_file() else ""
+    shown = output.read_text() if output.is_file() else ""
+    escaped = shown.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    text = f"<system-out>{escaped}</system-out>" if output.is_file() else ""
     return f'<testcase name="{name}" status="{"fail" if name in red else "run"}">{text}</testcase>'
 
 
@@ -572,8 +610,8 @@ PLANTED = {
     "notes.txt": "notes at head\n",
     "utils/registry.txt": REGISTRY,
     DOOR_PATH: DOOR_LEDGER,
-    "utils/bin/loop": LOOP_MASTER,
-    "utils/bin/guard": GUARD_MASTER,
+    "utils/bin/loop": PLANTED_START + LOOP_MASTER,
+    "utils/bin/guard": PLANTED_START + GUARD_MASTER,
     BUILD_RULE_MODULE: "VALUE = 1\n",
 }
 # The available memory of the heavy step of a run.  With much memory, the step gets the jobs of the gate.  With a small
@@ -878,11 +916,8 @@ def tree_cases(expect: testing.Expect) -> None:
 
 # The planted ninja of the repair: `-t query build.ninja` refuses a graph with a build of the rule gone, which no rule
 # line names, as the ninja of a damaged lane does, and accepts each other graph.
-PLANTED_NINJA = """import pathlib
-import sys
-
-words = sys.argv[1:]
-graph = pathlib.Path(words[words.index("-C") + 1], "build.ninja").read_text()
+PLANTED_NINJA = """words = sys.argv[1:]
+graph = Path(words[words.index("-C") + 1], "build.ninja").read_text()
 if ": gone " in graph:
     print("ninja: error: build.ninja:1: unknown build rule 'gone'", file=sys.stderr)
     sys.exit(1)
@@ -926,7 +961,7 @@ def repair_cases(expect: testing.Expect) -> None:
             and (whole.joinpath(*gate.REPLY_DIRECTORY) / "index-1.json").is_file()
             and f"{release.name}:" not in printed,
         )
-        ninja = testing.planted_program(tree, "ninja", PLANTED_NINJA)
+        ninja = testing.planted_program(tree, "ninja", PLANTED_START + PLANTED_NINJA)
         tsan, ubsan = gate.BY_NAME["tsan"], gate.BY_NAME["ubsan-strict"]
         broken, loaded = tree / tsan.build, tree / ubsan.build
         for build, graph in ((broken, "build x.o: gone x.cpp\n"), (loaded, "rule cc\nbuild x.o: cc x.cpp\n")):
@@ -1143,7 +1178,7 @@ def parse_heal_cases(expect: testing.Expect) -> None:
         unconfigured.mkdir(parents=True)
         bin_directory = work / "bin"
         bin_directory.mkdir()
-        testing.planted_program(bin_directory, "cmake", CONFIGURE_CMAKE)
+        testing.planted_program(bin_directory, "cmake", PLANTED_START + CONFIGURE_CMAKE)
 
         def run() -> gate.Verdict:
             with testing.environment_variable("PATH", f"{bin_directory}{os.pathsep}{os.environ.get('PATH', '')}"):
@@ -1281,8 +1316,8 @@ def plant_build(work: Path, tree: Path, name: str, mode: str, variables: Mapping
     ninja_reader.plant_graph(build, "")
     (build / "mode.txt").write_text(f"{mode}\n", encoding="utf-8")
     (build / "tests.json").write_text(listing(tree, build), encoding="utf-8")
-    ctest = testing.planted_program(work, "ctest", CTEST)
-    cmake = testing.planted_program(work, "cmake", CMAKE)
+    ctest = testing.planted_program(work, "ctest", PLANTED_START + CTEST)
+    cmake = testing.planted_program(work, "cmake", PLANTED_START + CMAKE)
     cmake_reader.cache_file(build).write_text("", encoding="utf-8")
     cache = {
         "CMAKE_CTEST_COMMAND": ctest,
