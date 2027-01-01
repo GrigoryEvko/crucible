@@ -486,7 +486,7 @@ struct WideReplay {
                                                      "the ops of two iterations fit the heap"),
               [num_ops, storages](std::size_t place) noexcept {
                   const uint32_t turn = place < num_ops ? 0 : 1;
-                  const uint32_t op = static_cast<uint32_t>(place) - turn * num_ops;
+                  const uint32_t op = ::fixy::narrow<uint32_t>(place % num_ops).expect("an op is below num_ops");
                   const uint32_t external =
                       static_cast<uint32_t>(kParameterIteration) + (storages == WideStorages::Change ? turn : 0);
                   return make_wide_op(4 + turn, op, IterationNumber{external});
