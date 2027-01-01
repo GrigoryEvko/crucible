@@ -336,11 +336,26 @@ public:
         return asked_epoch();
     }
 
+    // True when the two counts that the heaps read share one cache line, and when neither the epoch nor the word of the
+    // step is in it.
+    [[nodiscard]] static consteval bool keeps_counts_of_heaps_apart() noexcept {
+        constexpr std::size_t line = offsetof(RestWords, told_epoch_) / 64;
+        return offsetof(RestWords, asked_epoch_) / 64 == line && offsetof(RestWords, epoch_) / 64 != line
+            && offsetof(RestWords, step_) / 64 != line && alignof(RestWords) == 64;
+    }
+
 private:
-    ::foundation::core::Atomic<std::uint32_t> epoch_{0};
-    ::foundation::core::Atomic<std::uint32_t> told_epoch_{0};
+    // The counts that the slow paths of each heap read.  The purger writes the epoch at each flip of the sources and the
+    // word of the step two times in each step.  In one line with them, each such write would cost the next slow path of
+    // each core a cache miss.
+    alignas(64)::foundation::core::Atomic<std::uint32_t> told_epoch_{0};
     ::foundation::core::Atomic<std::uint32_t> asked_epoch_{0};
+    std::uint8_t padding_of_counts_[56]{};
+    // A release and a take of a chunk read the epoch and not the word of the step.
+    ::foundation::core::Atomic<std::uint32_t> epoch_{0};
+    std::uint8_t padding_of_epoch_[60]{};
     ::foundation::core::Atomic<std::uint64_t> step_{0};
+    std::uint8_t last_padding_[56]{};
 };
 
 // The live word of the look that a heap saw last: the count of the flips modulo 2^30 (the

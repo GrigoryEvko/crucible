@@ -22,6 +22,10 @@ static_assert(!std::is_move_assignable_v<Window>);
 static_assert(!std::is_copy_constructible_v<ChunkSource> && !std::is_move_constructible_v<ChunkSource>);
 static_assert(std::is_constructible_v<ChunkSource, Window&&> && !std::is_constructible_v<ChunkSource, Window const&>);
 
+// The heaps read the counts of the news and of the asked flips from one cache line, which a step of the purge writes only
+// for news.
+static_assert(RestWords::keeps_counts_of_heaps_apart());
+
 // The source holds one state word for each extent of a window of 1 TiB, and
 // the number of an extent is an index below that count.
 static_assert(kMostExtents == 1024);
