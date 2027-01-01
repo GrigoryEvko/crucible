@@ -44,6 +44,7 @@ Answers
       * the plugin refuses a right program that is no guessed one
       * the plugin accepts a stale program
     The text of each failure holds the seed, the number and the lines of the program.
+    The report counts the programs of each step (STEPS), also of a step that no program uses.
 
 The compile flags come from the compile of FLAGS_SOURCE in the build DIR.  A build with no AddressSanitizer or with no
 plugin gives SKIPPED.  The ctest test plugin_borrow_programs runs DEFAULT_FILES seeds, and the step borrow-programs of
@@ -59,6 +60,8 @@ import re
 import shlex
 import subprocess
 import tempfile
+from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -76,6 +79,60 @@ REGION_PROGRAMS = 30
 # The maximum of the list of each program, and the share of the steps that run a row of its doors.
 LIST_MAXIMUM = 2
 LIST_SHARE = 0.15
+# The name of each step, for the report of the steps.
+STEPS = (
+    "View",
+    "View of a member that the walk guesses",
+    "new owner",
+    "clear of the list",
+    "exchange",
+    "assignment",
+    "swap",
+    "end in a call",
+    "end in an aggregate",
+    "end in a Record",
+    "back from a call",
+    "back from an aggregate",
+    "back beside a holder",
+    "back beside a holder that changes",
+    "back from an inner list",
+    "end in an inner list",
+    "back from a closure",
+    "end in a binding of a Record",
+    "end in a binding of an aggregate",
+    "back from a binding",
+    "end in a named Box",
+    "end in one of two homes",
+    "back from one of two homes",
+    "step that changes a holder",
+    "move into a holder",
+    "closure with the owner and a View",
+    "call with the owner and a View",
+    "object of a Box",
+    "loop over a View",
+    "append to the list",
+    "append to the full list",
+    "take from the list",
+    "end of a holder",
+    "move out of a holder",
+    "late read by a name of the callee",
+    "two owners: loop",
+    "two owners: swap_times",
+    "two owners: swap_and_end",
+    "two owners: swap_and_take",
+    "two owners: put_over_and_end",
+    "two owners: put_first",
+    "two owners: swap_when",
+    "two owners: try_out",
+    "two owners: part",
+    "region: view",
+    "region: rename",
+    "region: back",
+    "region: beside",
+    "region: write",
+    "region: read",
+    "region: end",
+)
 DEFAULT_FILES = 2
 JOBS = 8
 RUN_LIMIT_S = 60
@@ -511,6 +568,7 @@ class Program:
     is_stale: bool
     has_regions: bool = False
     is_guessed: bool = False
+    steps: frozenset[str] = frozenset()
 
     def text(self) -> str:
         """Return the function of the program."""
@@ -536,6 +594,7 @@ class Writer:
         self.is_guessed = is_guessed
         self.model = Model()
         self.lines: list[str] = []
+        self.used: set[str] = set()
         for name in ("one", "two"):
             self.model.make(name)
             self.lines.append(f"{name} = make<O>();")
@@ -570,6 +629,7 @@ class Writer:
             )
         )
         is_guess = self.is_guessed and self.source.random() < 0.4
+        self.use("View of a member that the walk guesses" if is_guess else "View")
         if is_guess:
             form = self.guessed_view(owner, other, view)
         self.lines.append(f"{{ {form} }}" if form.endswith(";") else f"{view} = {form};")
@@ -630,78 +690,134 @@ class Writer:
         if source.random() < LIST_SHARE:
             self.run_list()
             return
-        steps = [self.new_owner, self.clear]
+        steps: list[tuple[str, Callable[[], None]]] = [
+            ("new owner", self.new_owner),
+            ("clear of the list", self.clear),
+        ]
         if len(full) == 2:
             steps += [
-                lambda: self.exchange(name, other),
-                lambda: self.assign(name, other),
-                lambda: self.swap(name, other),
+                ("exchange", lambda: self.exchange(name, other)),
+                ("assignment", lambda: self.assign(name, other)),
+                ("swap", lambda: self.swap(name, other)),
             ]
         if full:
             steps += [
-                lambda: self.end(name, f"take(std::move({name}));"),
-                lambda: self.end(name, f"{{ Wrap<O> wrap{{std::move({name}), 1U}}; static_cast<void>(wrap); }}"),
-                lambda: self.end(name, f"static_cast<void>(fc::Record<O, std::uint32_t>{{std::move({name}), 3U}});"),
-                lambda: self.keep(f"{name} = give_back(std::move({name}));"),
-                lambda: self.keep(f"{{ Wrap<O> wrap{{std::move({name}), 1U}}; {name} = std::move(wrap.owner); }}"),
-                lambda: self.keep(f"{name} = pass(scratch, std::move({name}));"),
-                lambda: self.keep(f"{{ Wrap<O> inner{{}}; {name} = run_step(inner, std::move({name})); }}"),
-                lambda: self.keep(
-                    f"{{ ::fixy::FixedList<O, 2> inner{{}}; "
-                    f'static_cast<void>(inner.append(std::move({name})).expect("room")); '
-                    f'{name} = inner.take_last().expect("one"); }}'
+                ("end in a call", lambda: self.end(name, f"take(std::move({name}));")),
+                (
+                    "end in an aggregate",
+                    lambda: self.end(name, f"{{ Wrap<O> wrap{{std::move({name}), 1U}}; static_cast<void>(wrap); }}"),
                 ),
-                lambda: self.end(
-                    name,
-                    f"{{ ::fixy::FixedList<O, 2> inner{{}}; "
-                    f'static_cast<void>(inner.append(std::move({name})).expect("room")); }}',
+                (
+                    "end in a Record",
+                    lambda: self.end(
+                        name, f"static_cast<void>(fc::Record<O, std::uint32_t>{{std::move({name}), 3U}});"
+                    ),
                 ),
-                lambda: self.keep(
-                    f"{{ auto body = [own = std::move({name})]() mutable noexcept {{ return std::move(own); }}; "
-                    f"{name} = body(); }}"
+                ("back from a call", lambda: self.keep(f"{name} = give_back(std::move({name}));")),
+                (
+                    "back from an aggregate",
+                    lambda: self.keep(f"{{ Wrap<O> wrap{{std::move({name}), 1U}}; {name} = std::move(wrap.owner); }}"),
                 ),
-                lambda: self.end(
-                    name,
-                    f"{{ auto const [own, mark] = fc::Record<O, std::uint32_t>{{std::move({name}), 3U}}; "
-                    "static_cast<void>(own); static_cast<void>(mark); }",
+                ("back beside a holder", lambda: self.keep(f"{name} = pass(scratch, std::move({name}));")),
+                (
+                    "back beside a holder that changes",
+                    lambda: self.keep(f"{{ Wrap<O> inner{{}}; {name} = run_step(inner, std::move({name})); }}"),
                 ),
-                lambda: self.end(
-                    name,
-                    f"{{ auto [own, mark] = Wrap<O>{{std::move({name}), 3U}}; static_cast<void>(mark); "
-                    "take(std::move(own)); }",
+                (
+                    "back from an inner list",
+                    lambda: self.keep(
+                        f"{{ ::fixy::FixedList<O, 2> inner{{}}; "
+                        f'static_cast<void>(inner.append(std::move({name})).expect("room")); '
+                        f'{name} = inner.take_last().expect("one"); }}'
+                    ),
                 ),
-                lambda: self.keep(
-                    f"{{ auto [own, mark] = fc::Record<O, std::uint32_t>{{std::move({name}), 3U}}; "
-                    f"static_cast<void>(mark); {name} = std::move(own); }}"
+                (
+                    "end in an inner list",
+                    lambda: self.end(
+                        name,
+                        f"{{ ::fixy::FixedList<O, 2> inner{{}}; "
+                        f'static_cast<void>(inner.append(std::move({name})).expect("room")); }}',
+                    ),
                 ),
-                lambda: self.end(
-                    name,
-                    f"{{ auto const box = fc::mint_box<O>(eff::testing::test().alloc, std::move({name})); "
-                    "static_cast<void>(box); }",
+                (
+                    "back from a closure",
+                    lambda: self.keep(
+                        f"{{ auto body = [own = std::move({name})]() mutable noexcept {{ return std::move(own); }}; "
+                        f"{name} = body(); }}"
+                    ),
                 ),
-                lambda: self.end(
-                    name,
-                    f"{{ O first{{}}; O second{{}}; put_in_one(first, second, std::move({name}), "
-                    f"{source.choice(('true', 'false'))}); }}",
+                (
+                    "end in a binding of a Record",
+                    lambda: self.end(
+                        name,
+                        f"{{ auto const [own, mark] = fc::Record<O, std::uint32_t>{{std::move({name}), 3U}}; "
+                        "static_cast<void>(own); static_cast<void>(mark); }",
+                    ),
                 ),
-                lambda: self.keep(
-                    f"{{ O first{{}}; O second{{}}; put_in_one(first, second, std::move({name}), true); "
-                    f"{name} = std::move(first); }}"
+                (
+                    "end in a binding of an aggregate",
+                    lambda: self.end(
+                        name,
+                        f"{{ auto [own, mark] = Wrap<O>{{std::move({name}), 3U}}; static_cast<void>(mark); "
+                        "take(std::move(own)); }",
+                    ),
                 ),
-                lambda: self.run_step(name),
-                lambda: self.stash(name),
-                lambda: self.closure(name, view),
-                lambda: self.give_both(name, view),
-                lambda: self.look_behind_box(name),
+                (
+                    "back from a binding",
+                    lambda: self.keep(
+                        f"{{ auto [own, mark] = fc::Record<O, std::uint32_t>{{std::move({name}), 3U}}; "
+                        f"static_cast<void>(mark); {name} = std::move(own); }}"
+                    ),
+                ),
+                (
+                    "end in a named Box",
+                    lambda: self.end(
+                        name,
+                        f"{{ auto const box = fc::mint_box<O>(eff::testing::test().alloc, std::move({name})); "
+                        "static_cast<void>(box); }",
+                    ),
+                ),
+                (
+                    "end in one of two homes",
+                    lambda: self.end(
+                        name,
+                        f"{{ O first{{}}; O second{{}}; put_in_one(first, second, std::move({name}), "
+                        f"{source.choice(('true', 'false'))}); }}",
+                    ),
+                ),
+                (
+                    "back from one of two homes",
+                    lambda: self.keep(
+                        f"{{ O first{{}}; O second{{}}; put_in_one(first, second, std::move({name}), true); "
+                        f"{name} = std::move(first); }}"
+                    ),
+                ),
+                ("step that changes a holder", lambda: self.run_step(name)),
+                ("move into a holder", lambda: self.stash(name)),
+                ("closure with the owner and a View", lambda: self.closure(name, view)),
+                ("call with the owner and a View", lambda: self.give_both(name, view)),
+                ("object of a Box", lambda: self.look_behind_box(name)),
             ]
             if model.views.get(view) is not None:
-                steps.append(lambda: self.loop(name, view))
-            steps.append(lambda: self.append(name))
+                steps.append(("loop over a View", lambda: self.loop(name, view)))
+            append = "append to the full list" if len(model.listed) == LIST_MAXIMUM else "append to the list"
+            steps.append((append, lambda: self.append(name)))
         if model.listed:
-            steps.append(lambda: self.take_last(source.choice(("one", "two"))))
+            steps.append(("take from the list", lambda: self.take_last(source.choice(("one", "two")))))
         if model.names.get("scratch") is not None:
-            steps += [self.end_scratch, lambda: self.unstash(source.choice(("one", "two")))]
-        source.choice(steps)()
+            steps += [
+                ("end of a holder", self.end_scratch),
+                ("move out of a holder", lambda: self.unstash(source.choice(("one", "two")))),
+            ]
+        name_of_step, add = source.choice(steps)
+        self.use(name_of_step)
+        add()
+
+    def use(self, name: str) -> None:
+        """Note that the program has the step `name`, which must stand in STEPS, so the report shows a step with no program."""
+        if name not in STEPS:
+            raise KeyError(f"STEPS has no row for the step {name!r}. Add the name there.")
+        self.used.add(name)
 
     def new_owner(self) -> None:
         """Assign a new owner over an old one."""
@@ -747,6 +863,7 @@ class Writer:
                 "part",
             )
         )
+        self.use(f"two owners: {door}")
         times = self.source.randint(0, 3)
         if door in ("swap_when", "try_out"):
             is_on = self.source.random() < 0.5
@@ -833,6 +950,7 @@ class Writer:
                 f"sink += late_destructor({view}, {name});",
             )
         )
+        self.use("late read by a name of the callee")
         self.lines += [form, f"{view} = View{{}};"]
         self.model.make(name)
         self.model.read(view)
@@ -902,8 +1020,10 @@ class Writer:
     def append(self, name: str) -> None:
         """Move the owner into the list.  A full list ends the owner that it refuses."""
         if len(self.model.listed) == LIST_MAXIMUM:
+            self.use("append to the full list")
             self.end(name, f"static_cast<void>(list.append(std::move({name})));")
             return
+        self.use("append to the list")
         self.lines.append(f'static_cast<void>(list.append(std::move({name})).expect("room"));')
         block = self.model.names[name]
         self.model.names[name] = None
@@ -925,6 +1045,7 @@ class Writer:
 
     def take_last(self, name: str) -> None:
         """Move the last element of the list to a name."""
+        self.use("take from the list")
         self.lines.append(f'{name} = list.take_last().expect("one");')
         block = self.model.listed.pop()
         self.model.end(name)
@@ -1008,19 +1129,23 @@ def write_program(name: str, source: random.Random, is_guessed: bool = False) ->
     for view in ("early", "late"):
         writer.lines.append(f"sink += sum_of({view});")
         writer.model.read(view)
-    return Program(name, tuple(writer.lines), writer.model.is_stale, is_guessed=is_guessed)
+    return Program(
+        name, tuple(writer.lines), writer.model.is_stale, is_guessed=is_guessed, steps=frozenset(writer.used)
+    )
 
 
 def write_region_program(name: str, source: random.Random) -> Program:
     """Return a random program with two regions, whose answer the model tells."""
     model = Model(blocks=2, names={"one": 1, "two": 2}, views={"early": None, "late": None})
     lines: list[str] = []
+    used: set[str] = set()
     is_refused = False
     for turn in range(source.randint(3, 9)):
         owner = source.choice([name for name, block in model.names.items() if block is not None])
         view = source.choice(["early", "late"])
         after = f"after_{turn}"
         step = source.choice(["view", "view", "rename", "back", "beside", "beside", "write", "read", "end"])
+        used.add(f"region: {step}")
         if step == "view":
             lines.append(f"{view} = ::fixy::mint_borrowed({owner});")
             model.views[view] = model.names[owner]
@@ -1050,7 +1175,7 @@ def write_region_program(name: str, source: random.Random) -> Program:
         lines.append(f"static_cast<void>(size_of({view}));")
         model.read(view)
     lines.extend(f"end(std::move({name}));" for name, block in model.names.items() if block is not None)
-    return Program(name, tuple(lines), model.is_stale or is_refused, has_regions=True)
+    return Program(name, tuple(lines), model.is_stale or is_refused, has_regions=True, steps=frozenset(used))
 
 
 def write_region_file(seed: int) -> tuple[str, list[Program]]:
@@ -1245,6 +1370,20 @@ def stale_runs(tools: Tools, source: Path, count: int) -> set[int] | str:
     return stale
 
 
+def count_steps(seeds: range) -> list[str]:
+    """Return a line for each step: the programs that use it and the stale ones of them, from the rarest step on.
+
+    A table of answers says little about a step that few programs use, so the report shows it.  Complexity: linear in the
+    programs, which the function writes again.
+    """
+    programs = [one for seed in seeds for one in (*write_file(seed)[1], *write_region_file(seed)[1])]
+    used = Counter(step for one in programs for step in one.steps)
+    stale = Counter(step for one in programs if one.is_stale for step in one.steps)
+    return [
+        f"{used[step]:8} programs, {stale[step]:8} stale: {step}" for step in sorted(STEPS, key=lambda step: used[step])
+    ]
+
+
 def judge_file(tools: Tools, seed: int) -> tuple[list[str], int]:
     """Return the failures of one file, and the number of its stale programs."""
     folder = tools.place / f"seed-{seed}"
@@ -1322,6 +1461,7 @@ def main(argv: list[str]) -> int:
     for text in failures:
         check_report.write_line(f"{VOICE}: {text}", is_error=True)
     stale = sum(count for _, count in judged)
+    check_report.write_line(f"{VOICE}: the steps of the programs\n" + "\n".join(count_steps(seeds)))
     check_report.write_line(
         f"{VOICE}: {options.files * (PROGRAMS + GUESSED_PROGRAMS)} programs of {options.files} seeds, "
         f"{stale} of them stale, "
