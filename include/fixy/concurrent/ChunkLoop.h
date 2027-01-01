@@ -55,16 +55,16 @@
 //
 // Choice between chunks and whole blocks
 //   Chunks give a content to its reader sooner, and they bound the memory.  One case is faster with
-//   whole blocks: a stream of contents in one L3 group, larger than the second cache, whose two
-//   sides do almost no work for each word.  The reader then follows the writer so closely that it
-//   takes the lines out of the cache of that core.  A shape whose chunk holds a whole content gives
-//   two whole blocks.
+//   whole blocks: a stream of contents in one L3 group, larger than the second cache and smaller
+//   than the L3 cache, whose two sides do almost no work for each word.  The reader then follows the
+//   writer so closely that it takes the lines out of the cache of that core.  With whole blocks they
+//   lie in the L3 cache.  A shape whose chunk holds a whole content gives two whole blocks.
 //
 //   The numbers are medians of bench/bench_chunk_loop.cpp on an EPYC 9754, for one content of a
-//   stream in one L3 group, in two whole blocks and in 32 chunks of 64 KiB:
-//     - both sides only add, 256 KiB: 53 us and 21 to 22 us
-//     - both sides only add, 3 MiB: 184 us and 212 to 219 us
-//     - both sides only add, 24 MiB: 1.50 ms and 1.70 to 1.74 ms
+//   stream in one L3 group, in whole blocks and in 32 chunks of 64 KiB:
+//     - both sides only add, 256 KiB: 51 us and 14 us
+//     - both sides only add, 3 MiB: 78 us and 108 to 116 us
+//     - both sides only add, 24 MiB: 1.27 ms and 0.85 to 0.92 ms
 //     - one multiply for each word at both sides, 256 KiB to 24 MiB: level within 1 %
 //
 // End of a side
@@ -240,21 +240,32 @@ private:
     [[nodiscard]] ContentSink(ChunkWriter<Loop>& writer, Ctx const& ctx, box_type&& chunk) noexcept
         : writer_{writer}, ctx_{ctx}, chunk_{std::move(chunk)} {}
 
-    // Passes a full chunk and gives the next one, or none when the reader closed.  It takes and
-    // gives the chunk by value and gets no address of the sink.  So the two words of the sink stay
-    // in the registers of the loop that puts the items.
-    [[nodiscard]] CRUCIBLE_COLD static ::foundation::core::Option<box_type>
-    pass_and_take_(ChunkWriter<Loop>& writer, Ctx const& ctx, box_type chunk) noexcept {
-        writer.pass_(ctx, ChunkHeader{.items = static_cast<std::uint32_t>(Loop::chunk_items)}, std::move(chunk));
-        return writer.template take_empty_<Policy>(ctx, PartPlace::later);
+    // The chunk of the sink as one word, for the call at the end of a chunk (the word of a Box of
+    // foundation/core/Ref.h).
+    using chunk_key_ = ::foundation::core::box_word_key<ContentSink>;
+    using chunk_word_ = ::foundation::core::BoxCell<typename Loop::chunk_type, ContentSink>;
+
+    // Passes a full chunk and gives the next one, or the empty word when the reader closed.  The
+    // chunk goes in and out in a register, and the call gets no address of the sink.  So the loop
+    // that puts the items makes one call at the end of a chunk and ends no Box after it.  The words
+    // of the sink and the state of the caller then stay in registers.
+    [[nodiscard]] CRUCIBLE_COLD static chunk_word_ pass_and_take_(ChunkWriter<Loop>& writer, Ctx const& ctx,
+                                                                  chunk_word_ full) noexcept {
+        chunk_key_ const key{};
+        writer.pass_(ctx, ChunkHeader{.items = static_cast<std::uint32_t>(Loop::chunk_items)},
+                     ::foundation::core::claim_box(std::move(full).open(key), key));
+        return writer.template take_empty_<Policy>(ctx, PartPlace::later)
+            .match([&key](box_type next) noexcept { return std::move(next).release_to_word(key).seal(key); },
+                   []() noexcept { return chunk_word_{}; });
     }
 
     // Makes room for an item in a new chunk.  False when the reader closed.
     [[nodiscard, gnu::always_inline]] bool make_room_() noexcept {
         if (!chunk_.holds_object()) return false;
-        ::foundation::core::Option<box_type> next = pass_and_take_(writer_, ctx_, std::move(chunk_));
-        if (next.is_none()) return false;
-        chunk_ = std::move(next).expect("the test above found a chunk");
+        chunk_key_ const key{};
+        chunk_word_ next = pass_and_take_(writer_, ctx_, std::move(chunk_).release_to_word(key).seal(key));
+        if (next.is_empty()) return false;
+        chunk_ = ::foundation::core::claim_box(std::move(next).open(key), key);
         filled_ = 0;
         return true;
     }
@@ -271,9 +282,8 @@ public:
     ~ContentSink() = default;
 
     // Puts the item after the last one of the content.  False when the reader closed: no later put
-    // finds a reader, so the body can return.  Each put tests the room, so a body that puts many
-    // items one by one takes longer than one put_each: 372 us and 212 us for the stream of 3 MiB
-    // of the header.  Complexity: one store, and one publish for each chunk.
+    // finds a reader, so the body can return.  Each put tests the room, and one put_each tests it
+    // one time for each chunk.  Complexity: one store, and one publish for each chunk.
     [[nodiscard, gnu::always_inline]] bool put(item_type const& item) & noexcept {
         if (filled_ == Loop::chunk_items) [[unlikely]] {
             if (!make_room_()) return false;
@@ -526,6 +536,7 @@ class[[= ::foundation::transfer::synchronized{}]] ChunkLoop
 public:
     using item_type = T;
     // The content of a place is a chunk.
+    using chunk_type = typename ring_type_::chunk_type;
     using box_type = typename ring_type_::box_type;
     using value_type = box_type;
     using brand_type = Brand;
@@ -533,7 +544,7 @@ public:
     using row_payload = T;
     static constexpr std::size_t channel_capacity = ring_type_::channel_capacity;
     static constexpr std::size_t chunk_items = ring_type_::chunk_items;
-    static constexpr std::size_t chunk_bytes = sizeof(typename ring_type_::chunk_type);
+    static constexpr std::size_t chunk_bytes = sizeof(chunk_type);
 
     // The facts of the loop as a part that holds contents (foundation/alloc/PlaceFacts.h).  The
     // places count each chunk of the loop, also an empty one and one in the hand of a side.
