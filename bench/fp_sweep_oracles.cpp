@@ -7,6 +7,11 @@
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[core-math-mpfr]: CORE-MATH and MPFR are C libraries, the oracles of the sweep of fixy/fp")
 
+// The state of the random functions of GMP.  mini-gmp.h has no such type, and
+// MPFR asks the includer of mpfr.h for this form of it (doc/mini-gmp of the
+// source of MPFR).  The doors call no random function.
+using gmp_randstate_t = long[1];
+
 #include <mpfr.h>
 
 extern "C" {
@@ -50,9 +55,9 @@ double error_in_ulp(Function function, ::fixy::Side<side::Input, double> input,
                     ::fixy::Side<side::Result, double> result) noexcept {
     // The precision of the exact value: 200 bits hold the result of a double
     // input far past the error that the sweep measures.
-    mpfr_t argument;
-    mpfr_t exact;
-    mpfr_t difference;
+    mpfr_t argument{};
+    mpfr_t exact{};
+    mpfr_t difference{};
     mpfr_init2(argument, 53);
     mpfr_init2(exact, 200);
     mpfr_init2(difference, 200);
@@ -112,8 +117,8 @@ double rounded_by_mpfr(Function function, ::fixy::Side<side::Input, double> inpu
     mpfr_exp_t const old_most = mpfr_get_emax();
     mpfr_set_emin(-1073);
     mpfr_set_emax(1024);
-    mpfr_t argument;
-    mpfr_t result;
+    mpfr_t argument{};
+    mpfr_t result{};
     mpfr_init2(argument, 53);
     mpfr_init2(result, 53);
     mpfr_set_d(argument, input.value(), MPFR_RNDN);
@@ -128,9 +133,9 @@ double rounded_by_mpfr(Function function, ::fixy::Side<side::Input, double> inpu
 }
 
 double error_of_pair(Function function, ::fixy::Side<side::Input, double> input, Pair pair) noexcept {
-    mpfr_t argument;
-    mpfr_t exact;
-    mpfr_t sum;
+    mpfr_t argument{};
+    mpfr_t exact{};
+    mpfr_t sum{};
     mpfr_init2(argument, 53);
     mpfr_init2(exact, 300);
     mpfr_init2(sum, 300);
@@ -150,9 +155,9 @@ double error_of_pair(Function function, ::fixy::Side<side::Input, double> input,
 double error_of_triple(Function function, ::fixy::Side<side::Input, double> input, Triple triple) noexcept {
     // 400 bits hold the sum of three doubles exactly, and f(x) far past the
     // error 2^-137 that the sweep measures.
-    mpfr_t argument;
-    mpfr_t exact;
-    mpfr_t sum;
+    mpfr_t argument{};
+    mpfr_t exact{};
+    mpfr_t sum{};
     mpfr_init2(argument, 53);
     mpfr_init2(exact, 400);
     mpfr_init2(sum, 400);
@@ -182,7 +187,7 @@ public:
     [[nodiscard]] mpfr_ptr get() noexcept { return value_; }
 
 private:
-    mpfr_t value_;
+    mpfr_t value_{};
 };
 
 // value 2^scale modulo 1, rounded to nearest in units of 2^-64, for value >= 0.

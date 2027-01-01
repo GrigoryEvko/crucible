@@ -862,10 +862,17 @@ if(_fp_sweep_ready)
 
   add_executable(bench_fp_sweep fp_sweep.cpp fp_sweep_oracles.cpp fp_sweep_fma.cpp fp_sweep_fma_baseline.cpp)
   target_link_libraries(bench_fp_sweep PRIVATE fixy core_math_reference mpfr_reference gmp_reference)
-  # The headers of MPFR and GMP are in the build directory, so their include
-  # directory is a system directory of the oracle unit alone.
+  # The oracle unit alone reads the headers of the two libraries, from their
+  # pins outside the tree.  The quarantine plugin judges each file of the build
+  # directory as a file of the tree, so the unit reads no header that the two
+  # builds install there.  MPFR installs its mpfr.h with no change.  The gmp.h of
+  # GMP comes only from its configure script.  With MPFR_USE_MINI_GMP, mpfr.h
+  # takes the types of GMP from mini-gmp.h of the GMP pin.  The two headers give
+  # mp_limb_t the same type, and the unit calls no function of GMP.  The static
+  # library of MPFR stays built against the full GMP.
   set_source_files_properties(fp_sweep_oracles.cpp PROPERTIES
-    COMPILE_OPTIONS "-isystem;${_mpfr_prefix}/include;-isystem;${_gmp_prefix}/include")
+    COMPILE_DEFINITIONS MPFR_USE_MINI_GMP
+    COMPILE_OPTIONS "-isystem;${_mpfr_directory}/src;-isystem;${_gmp_directory}/mini-gmp")
   target_compile_options(bench_fp_sweep PRIVATE -O3 -march=native)
   foreach(_sweep_kind float double)
     foreach(_sweep_function exp log erf)
