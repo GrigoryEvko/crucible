@@ -33,6 +33,13 @@
 //   shows the shortest path of a pop.
 //     merge full lane, 256 pops
 //
+// Rows of a free lane
+//   The same with the sides changed: the main thread pushes each item alone, and one batch receive
+//   then empties the lane.  Each push finds room, so the row shows the shortest path of a push.
+//     merge free lane, 256 pushes
+//     parked free lane, 256 pushes   the parked shape of fixy/concurrent/ParkedMergeChannel.h, with
+//                                    256 single pops
+//
 // What the rows hold
 //   The consumer of one lane rests in a stream before it reads the head of its lane again
 //   (the rest of fixy/concurrent/MergeRing.h).  The rows of a stream show what the rest
@@ -46,6 +53,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/MergeChannel.h>
+#include <fixy/concurrent/ParkedMergeChannel.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/effects/Effect.h>
@@ -321,8 +329,62 @@ template <std::uint32_t Lanes>
     return report;
 }
 
+// The single pushes of one thread into a lane with room.  One batch receive then empties the lane.
+[[nodiscard]] bench::Report run_free_pushes(bench::Spread const& spread, bench::Run run) {
+    bench::Run const timed = time_stream(spread, std::move(run)).batch(kStreamOps / kBatchItems);
+    bench::Report report{};
+    eff::cap::Nondet const merge = eff::testing::test().nondet;
+    auto body = [&timed, &report, merge](auto&, auto consumer, auto producers) noexcept {
+        auto producer = producers.take_last().expect("the main thread has the one producer");
+        report = timed.measure([source = ::fixy::to(consumer), target = ::fixy::to(producer), merge]() noexcept {
+            std::size_t pushed = 0;
+            for (Item item = 0; item < kBatchItems; ++item)
+                pushed += std::size_t{target->try_push(item)};
+            bench::do_not_optimize(pushed);
+            Item sum = 0;
+            static_cast<void>(source->try_receive_batch(
+                merge, [&sum](::fixy::View<Item const> items) noexcept { sum += *items.begin(); }));
+            bench::do_not_optimize(sum);
+        });
+        static_cast<void>(std::move(producer).close());
+        static_cast<void>(std::move(consumer).close());
+        std::move(producers).expect_empty("the main thread took the one producer");
+    };
+    static_cast<void>(cc::mint_merge<Merge>(eff::testing::test().alloc, Merge::producer_count::constant<1>(), body));
+    return report;
+}
+
+// The same pushes into the parked shape, whose ends notify a count.  It has no batch receive, so the main
+// thread pops each item alone.
+[[nodiscard]] bench::Report run_parked_pushes(bench::Spread const& spread, bench::Run run) {
+    using Parked = cc::ParkedMergeOf<Item, cc::LaneCells{4096}, cc::LaneCount{1}>;
+    using EndCtx =
+        eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block, eff::Effect::Nondet>>;
+    bench::Run const timed = time_stream(spread, std::move(run)).batch(kStreamOps / kBatchItems);
+    bench::Report report{};
+    EndCtx const ctx{eff::testing::bg()};
+    auto body = [&timed, &report, &ctx](auto&, auto consumer, auto producers) noexcept {
+        auto producer = producers.take_last().expect("the main thread has the one producer");
+        report = timed.measure([&ctx, source = ::fixy::to(consumer), target = ::fixy::to(producer)]() noexcept {
+            std::size_t pushed = 0;
+            for (Item item = 0; item < kBatchItems; ++item)
+                pushed += std::size_t{target->try_push(ctx, item)};
+            bench::do_not_optimize(pushed);
+            Item sum = 0;
+            for (std::size_t left = kBatchItems; left != 0; --left)
+                sum += source->try_pop(ctx).value_or(1);
+            bench::do_not_optimize(sum);
+        });
+        static_cast<void>(std::move(producer).close(ctx));
+        static_cast<void>(std::move(consumer).close(ctx));
+        std::move(producers).expect_empty("the main thread took the one producer");
+    };
+    static_cast<void>(cc::mint_merge<Parked>(eff::testing::test().alloc, Parked::producer_count::constant<1>(), body));
+    return report;
+}
+
 // The reports of the rows.
-using RowReports = ::fixy::FixedList<bench::Report, 9>;
+using RowReports = ::fixy::FixedList<bench::Report, 11>;
 
 void keep_row(RowReports& reports, bench::Report report) noexcept {
     report.print_text();
@@ -350,6 +412,8 @@ int run_bench() {
     keep_row(reports, run_empty_pops<1>(spread, bench::Run{"merge empty pop, 1 lane"}));
     keep_row(reports, run_empty_pops<4>(spread, bench::Run{"merge empty pop, 4 lanes"}));
     keep_row(reports, run_full_pops(spread, bench::Run{"merge full lane, 256 pops"}));
+    keep_row(reports, run_free_pushes(spread, bench::Run{"merge free lane, 256 pushes"}));
+    keep_row(reports, run_parked_pushes(spread, bench::Run{"parked free lane, 256 pushes"}));
     bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

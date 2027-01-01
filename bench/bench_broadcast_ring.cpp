@@ -1,6 +1,6 @@
 // One producer whose items go to each of 1 to 15 consumers: the broadcast ring of
 // fixy/concurrent/BroadcastRing.h, and beside it one wire channel of fixy/concurrent/
-// PermissionedChannel.h for each consumer.
+// PermissionedChannel.h for each consumer.  Two rows measure the ends of the broadcast channel.
 //
 // Ops
 //   push    the main thread gives one item to each consumer: one push into the broadcast
@@ -14,6 +14,14 @@
 //   2. The latency: the consumers go on, and the main thread runs its op under Run::measure,
 //      one op in each sample.  The report holds the wait for the slowest consumer.
 //
+// Rows of the channel
+//   The two ends of a broadcast channel of fixy/concurrent/BroadcastChannel.h stand on the main
+//   thread, with no other thread.  One op moves 256 items.  The measured end moves each item alone,
+//   and the other end moves them as one batch.  Each push finds room and each receive finds an item,
+//   so the rows show the shortest path of each end.
+//     channel, 256 pushes
+//     channel, 256 receives
+//
 // Slot k of the spread holds thread k, and slot 0 is the main thread.  On a host with eight
 // cores in an L3 group, the first seven consumers share the group of the main thread, and the
 // others do not.  The bench states 16 cores:
@@ -21,6 +29,7 @@
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/concurrent/BroadcastChannel.h>
 #include <fixy/concurrent/BroadcastRing.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <fixy/os/ThreadTasks.h>
@@ -266,7 +275,55 @@ template <std::size_t Left, class Before>
     }
 }
 
-using RowReports = ::fixy::FixedList<bench::Report, 20>;
+// The ends of the broadcast channel with one consumer, both on the main thread.  One op moves
+// kRoundItems items, each one alone on the measured side and as one batch on the other side.
+enum class MeasuredEnd : std::uint8_t {
+    producer,
+    consumer,
+};
+constexpr std::size_t kRoundItems = 256;
+using Channel = cc::BroadcastOf<Item, cc::LaneCells{kCapacity}, cc::LaneCount{1}>;
+
+template <MeasuredEnd Measured>
+[[nodiscard]] bench::Report run_ends(bench::Spread const& spread, bench::Run run) noexcept {
+    bench::Run const timed = std::move(run)
+                                 .core(spread.of_slot(bench::kMeasuringSlot).expect("a spread has a slot"))
+                                 .batch(16)
+                                 .samples(5000)
+                                 .warmup(200)
+                                 .max_wall_ms(1000);
+    bench::Report report{};
+    auto body = [&timed, &report](auto&, auto producer, auto consumers) noexcept {
+        auto consumer = consumers.take_last().expect("the channel has one consumer");
+        ::fixy::FixedArray<Item, kRoundItems> const items{};
+        report = timed.measure([&items, target = ::fixy::to(producer), source = ::fixy::to(consumer)]() noexcept {
+            Item sum = 0;
+            if constexpr (Measured == MeasuredEnd::producer) {
+                std::size_t pushed = 0;
+                for (Item item = 0; item < kRoundItems; ++item)
+                    pushed += std::size_t{target->try_push(item)};
+                bench::do_not_optimize(pushed);
+                static_cast<void>(source->try_receive_batch([&sum](Items got) noexcept { sum += *got.begin(); }));
+            } else {
+                Items rest = items.view();
+                std::size_t const pushed = target->try_push_batch(rest);
+                bench::do_not_optimize(pushed);
+                for (std::size_t left = kRoundItems; left != 0; --left)
+                    source->try_receive().match([&sum](Item item) noexcept { sum += item + 1; },
+                                                [](cc::RingEmpty) noexcept {}, [](cc::StreamEnded) noexcept {});
+            }
+            bench::do_not_optimize(sum);
+        });
+        static_cast<void>(std::move(consumer).close());
+        static_cast<void>(std::move(producer).close());
+        std::move(consumers).expect_empty("the main thread took the one consumer");
+    };
+    static_cast<void>(
+        cc::mint_broadcast<Channel>(eff::testing::test().alloc, Channel::consumer_count::constant<1>(), body));
+    return report;
+}
+
+using RowReports = ::fixy::FixedList<bench::Report, 22>;
 
 template <std::size_t Consumers>
 void report_consumers(RowReports& reports, bench::Spread const& spread) noexcept {
@@ -301,6 +358,12 @@ int main() {
     if (spread.source() != bench::SpreadSource::Claim)
         bench::print("  No claimed core.  Other work can use the CPUs of the slots, so each row is noisy\n");
     RowReports reports{};
+    auto const keep = [&reports](bench::Report report) noexcept {
+        report.print_text();
+        bench::add_report(reports, std::move(report));
+    };
+    keep(run_ends<MeasuredEnd::producer>(spread, bench::Run{"channel, 256 pushes"}));
+    keep(run_ends<MeasuredEnd::consumer>(spread, bench::Run{"channel, 256 receives"}));
     report_consumers<1>(reports, spread);
     report_consumers<2>(reports, spread);
     report_consumers<4>(reports, spread);
