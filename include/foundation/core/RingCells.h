@@ -278,16 +278,23 @@ public:
     void store_run_to_end(Index<Capacity> first, View<T const> items) noexcept {
         std::size_t const count = items.size();
         CRUCIBLE_FATAL_INVARIANT(count <= room_to_end_(first));
-        if constexpr (detail::SignalElement<T>) return;
-        T const* const source = first_of_(detail::BaseLayerRead{}, items);
-        if constexpr (short_run_ != 0) {
-            if (count <= short_run_) {
-                ::foundation::os::copy_short<short_run_, ::foundation::os::RunRelation::apart>(&cells_[first.raw()],
-                                                                                               source, count);
-                return;
+        if constexpr (has_short_run_) {
+            T const* const source = first_of_(detail::BaseLayerRead{}, items);
+            if constexpr (short_run_ != 0) {
+                if (count <= short_run_) {
+                    ::foundation::os::copy_short<short_run_, ::foundation::os::RunRelation::apart>(&cells_[first.raw()],
+                                                                                                   source, count);
+                    return;
+                }
             }
+            ::foundation::os::copy_run<::foundation::os::RunRelation::apart>(&cells_[first.raw()], source, count);
+        } else if constexpr (!detail::SignalElement<T>) {
+            // A value with the tag of a sum goes in cell by cell, because copy_run writes bytes.
+            T* const at = &cells_[first.raw()];
+            std::size_t position = 0;
+            for (T const& item : items)
+                detail::store_cell_(at + position++, item);
         }
-        __builtin_memcpy(&cells_[first.raw()], source, count * sizeof(T));
     }
 
     // Reads the cells from first on into out, and wraps at the end of the

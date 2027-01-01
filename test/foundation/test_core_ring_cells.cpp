@@ -215,6 +215,7 @@ void test_a_run_of_signals_passes() {
     ::foundation::core::RingCells<StartSignal, kCells> cells{};
     ::foundation::core::FixedArray<StartSignal, 5> const signals{};
     cells.store_run(CellIndex::mask(6), signals.view());
+    cells.store_run_to_end(CellIndex::mask(3), signals.view());
     auto const [is_read, out] = ::foundation::core::build_fixed_array<StartSignal, 5>([&cells](auto run) noexcept {
         cells.load_run(CellIndex::mask(6), run);
         return true;
