@@ -5748,18 +5748,22 @@ private:
 
     // ── The ends ──
 
+    // The index of END, which is new or the one of an equal end.  One event asks for each loan of an object, so
+    // the search reads only the ends of the same kind at the same location and place.
     int add_end(End end) {
-        for (std::size_t index = 0; index < ends_.size(); ++index) {
+        std::vector<int>& same_event = ends_of_event_[std::make_tuple(end.kind, end.location, end.place)];
+        for (int const index : same_event) {
             const End& known = ends_[index];
-            if (known.kind == end.kind && known.location == end.location && known.place == end.place
-                && known.callee == end.callee && known.is_own_bytes == end.is_own_bytes
+            if (known.callee == end.callee && known.is_own_bytes == end.is_own_bytes
                 && known.is_body_only == end.is_body_only && known.alias == end.alias && known.types == end.types
                 && known.elements == end.elements && !(known.taking < end.taking) && !(end.taking < known.taking)) {
-                return static_cast<int>(index);
+                return index;
             }
         }
+        int const index = static_cast<int>(ends_.size());
+        same_event.push_back(index);
         ends_.push_back(std::move(end));
-        return static_cast<int>(ends_.size()) - 1;
+        return index;
     }
 
     End make_end(EndKind kind, int place) const {
@@ -11013,6 +11017,8 @@ private:
     std::vector<Loan> loans_;
     std::map<decltype(std::declval<Loan>().key(UNKNOWN_LOCATION)), int> loan_index_;
     std::vector<End> ends_;
+    // The indices of the ends of each event in ends_, by the kind, the location and the place (add_end).
+    std::map<std::tuple<EndKind, location_t, int>, std::vector<int>> ends_of_event_;
     FlowState state_;
     std::vector<JumpTarget> jumps_;
     std::vector<tree> scopes_;
