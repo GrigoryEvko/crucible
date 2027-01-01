@@ -22,6 +22,12 @@
 //   of its region, and it keeps no name of the log: no type behind the build stage holds a position
 //   or a view of the log.  A reset and a stop skip a work and read none of its records.
 //
+// Why the build tells its floors before its end
+//   The copy of the records is a small part of a build.  An iteration that takes most of the log
+//   would keep its room until the next message, and the program would wait for the whole build.  So a
+//   work also carries the floor behind it, which the next message brings again, and the build stores
+//   that floor right after the copy (crucible/CopyNotice.h).  No later line of the build reads the log.
+//
 // Order of the two threads
 //   The build stage reads the records, and then it stores the floor with a release.  The publish
 //   stage loads the floor with an acquire, and then it stores the tail of the log with a release.
@@ -48,8 +54,9 @@ public:
     CopiedFloors(CopiedFloors const&) = delete("the two stages of one pipeline name one pair of floors");
     CopiedFloors& operator=(CopiedFloors const&) = delete("the two stages of one pipeline name one pair of floors");
 
-    // Complexity: O(1), two stores.
-    CRUCIBLE_INLINE void store(Writer const& /*writer*/, Records records, Tails tails) noexcept {
+    // The proof of the writer gives the right to store, and not a mutable reference.  So the build
+    // of a work can hold a const reference and no way to end the owner.  Complexity: O(1), two stores.
+    CRUCIBLE_INLINE void store(Writer const& /*writer*/, Records records, Tails tails) const noexcept {
         records_.store_release(records);
         tails_.store_release(tails);
     }
@@ -59,8 +66,8 @@ public:
     [[nodiscard]] CRUCIBLE_INLINE Tails tails() const noexcept { return tails_.load_acquire(); }
 
 private:
-    alignas(64)::fixy::Atomic<Records> records_;
-    ::fixy::Atomic<Tails> tails_;
+    alignas(64) mutable ::fixy::Atomic<Records> records_;
+    mutable ::fixy::Atomic<Tails> tails_;
 };
 
 }  // namespace crucible

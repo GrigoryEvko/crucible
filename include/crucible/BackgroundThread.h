@@ -16,6 +16,7 @@
 
 #include <crucible/BackgroundPipelineState.h>
 #include <crucible/CopiedFloors.h>
+#include <crucible/CopyNotice.h>
 #include <crucible/IterationDetector.h>
 #include <crucible/MarkQueue.h>
 #include <crucible/MetaLog.h>
@@ -1000,6 +1001,11 @@ struct BgBuildWork {
     // The first tail of the log that the detect stage did not read
     // (DetectState::tail_cursor).  No work holds a tail in the log.
     TailRecord tail_floor{};
+    // The floor behind an iteration: the oldest record that a later work can hold.  The next
+    // message carries it again as its meta_floor, or a later one.  The build stage stores it
+    // when it is through with the records of the iteration (CopyNotice).  Meaningless on a
+    // commit-only marker.
+    MetaIndex floor_behind = MetaIndex{0};
     // The held ops of the iteration with their tails, in the chunks that the detect
     // stage filled.  The build stage makes the columns of the trace build from them
     // (PendingOps::gather).  An iteration has at most
@@ -1009,7 +1015,7 @@ struct BgBuildWork {
     IterationDetector::ForwardOwner forward{};
     // A commit marker goes on in the block of its work, so a work has the size of
     // a message to the publish stage.
-    ::fixy::FixedArray<uint8_t, 28> pad{};
+    ::fixy::FixedArray<uint8_t, 20> pad{};
 };
 
 // Lifetime: a Box owns each message.  The producing stage owns the Box until
@@ -3452,8 +3458,8 @@ private:
 public:
     static constexpr uint32_t MAX_SLOTS = 65536;
 
-    // The reason that a build makes no region.  The build releases nothing,
-    // and the floor of a later commit marker passes the records of the work.
+    // The reason that a build makes no region.  The build stage gives the records
+    // of the work back after each refusal (CopyNotice).
     enum class BuildRefusal : uint8_t {
         // An op has tensors and no metadata index.  The foreground records
         // such an op when the metadata log is full.
@@ -3612,12 +3618,16 @@ public:
     // arrays and their slots go into the parts of the region, which own their
     // memory.  The content hash of the region folds numerics, the numerics of
     // the stream at the cut of the ops (BgBuildWork::numerics).
-    [[nodiscard]] static TraceBuild build_trace_from(TraceBuildState& state, MetaLogConsumerView meta_log,
-                                                     ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
-                                                     TraceGraphSlot graph_slot, TraceOpView ops,
-                                                     ::fixy::View<const ScalarTail> tails,
-                                                     FoldableNumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY {
-        return build_trace_(state, meta_log, a, scratch, std::move(graph_slot), ops, tails, numerics);
+    //
+    // The build tells the notice right after it copied the records of the ops, and it reads
+    // the log no more.  A build that refuses the ops before the copy tells nothing.
+    using CopyNotice = ::crucible::CopyNotice<BuildStage, MetaIndex, TailRecord>;
+    [[nodiscard]] static TraceBuild
+    build_trace_from(TraceBuildState& state, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a,
+                     TraceScratch::Epoch& scratch, TraceGraphSlot graph_slot, TraceOpView ops,
+                     ::fixy::View<const ScalarTail> tails, FoldableNumericsHash numerics,
+                     CopyNotice copied = CopyNotice{}) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        return build_trace_(state, meta_log, a, scratch, std::move(graph_slot), ops, tails, numerics, copied);
     }
 
 private:
@@ -3626,8 +3636,8 @@ private:
     [[nodiscard]] static TraceBuild build_trace_(TraceBuildState& state, MetaLogConsumerView meta_log,
                                                  ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
                                                  TraceGraphSlot graph_slot, TraceOpView ops,
-                                                 ::fixy::View<const ScalarTail> tails,
-                                                 FoldableNumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
+                                                 ::fixy::View<const ScalarTail> tails, FoldableNumericsHash numerics,
+                                                 CopyNotice copied) noexcept CRUCIBLE_NO_THREAD_SAFETY;
 
     // The body of build_trace_.  Each column is a fixy::BrandedView of
     // one branded scope over the rows of the ops (fixy::with_rows), so one
@@ -3643,7 +3653,7 @@ private:
                          TraceScratch::Epoch& scratch, TraceGraphSlot graph_slot, TraceColumn trace_data,
                          MetaColumn meta_data, ScopeColumn scope_data, CallsiteColumn callsite_data,
                          DepthColumn depth_data, TailColumn tail_data, ::fixy::View<const ScalarTail> tails,
-                         FoldableNumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
+                         FoldableNumericsHash numerics, CopyNotice copied) noexcept CRUCIBLE_NO_THREAD_SAFETY;
 
     // The totals of the scan of one build, which give the count of each run
     // of its region, and the numerics that the content hash folds.
@@ -3679,7 +3689,8 @@ private:
     // the plan that the scan made, fills the runs from the columns of the
     // ops, writes the edges of the build into local_edges, and gives the seal
     // of the seven runs.  The fill reads the log through the consumer view of
-    // the build, so the seal borrows no parameter.
+    // the build, so the seal borrows no parameter.  It copies the records first, and then
+    // it tells the notice.
     template <class Fresh, class TraceColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn,
               class TailColumn, class Plan>
     CRUCIBLE_UNSAFE_BUFFER_USAGE [[nodiscard]] static BuiltRegion::Seal<Fresh>
@@ -3687,7 +3698,8 @@ private:
                       ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch, TraceColumn trace_data,
                       ScopeColumn scope_data, CallsiteColumn callsite_data, DepthColumn depth_data,
                       TailColumn tail_data, ::fixy::View<const ScalarTail> tails, RegionTotals totals, Plan const& plan,
-                      ::fixy::View<Edge> local_edges, RegionFill& fill) noexcept CRUCIBLE_NO_THREAD_SAFETY;
+                      ::fixy::View<Edge> local_edges, RegionFill& fill, CopyNotice copied) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY;
 
 public:
     // Why a memory plan refuses the slots of a region.  The region then has

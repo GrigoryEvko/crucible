@@ -78,9 +78,10 @@ struct Work {
     [[nodiscard]] BackgroundThread::TraceBuild
     build(BackgroundThread::TraceBuildState& state, crucible::MetaLogConsumerView log,
           crucible::FoldableNumericsHash numerics, ::foundation::effects::Alloc alloc,
-          crucible::TraceScratch::Epoch& scratch, crucible::TraceGraphSlot graph_slot) const {
+          crucible::TraceScratch::Epoch& scratch, crucible::TraceGraphSlot graph_slot,
+          BackgroundThread::CopyNotice copied = {}) const {
         return BackgroundThread::build_trace_from(state, log, alloc, scratch, std::move(graph_slot), ops.view(), {},
-                                                  numerics);
+                                                  numerics, copied);
     }
 
     // The region of the work, which the handle of a thread that runs no
@@ -441,22 +442,42 @@ void test_unpublished_meta_refuses_the_build() {
     ::fixy::check::pass(kTest, "  unpublished_meta_refuses_the_build:        PASSED\n");
 }
 
+// The floors that a test reads after a build, and the word of the stage that gives the
+// records back.
+struct ToldFloors final {
+    BackgroundThread::CopyNotice::Floors const floors{MetaIndex{0}, crucible::TailRecord{0}};
+    ::fixy::concurrent::ParkWord const releaser{crucible::test::make_test_ring_seed()};
+
+    // The notice of a work whose last record stands before the position.
+    [[nodiscard]] BackgroundThread::CopyNotice notice_behind(MetaIndex position) const noexcept {
+        return BackgroundThread::CopyNotice{::fixy::erase_brand(::fixy::to(floors)),
+                                            ::fixy::erase_brand(::fixy::to(releaser)), position,
+                                            crucible::TailRecord{0}};
+    }
+};
+
 // A raw entry with more scalars than the five slots of an entry skips the
 // trust ladder.  Its op takes the slots that the entry holds, so the counts of
 // the ops do not sum to the raw total of the scan, and the build refuses the
 // region.  The build ended the process at the check of the count before.  The
 // same work with five scalars builds, and its op holds the five.
+//
+// The refusal comes right after the copy of the records, where the rest of the build
+// begins.  The floors stand behind the refused work, so the build told that it is through
+// with the records before the refusal, and not at its end.
 template <class Stopped>
 static void check_scalars_past_the_slots_refuse_the_build(crucible::test::RigLog& metalog, Stopped& stopped) noexcept {
     using namespace meta_rig;
     const auto test = ::foundation::effects::testing::test();
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
-    // The ops hold no tensor, so the build reads no record of this log.
     const crucible::MetaLogConsumerView log = metalog.view();
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
-    TraceRing::Entry seven_scalars = Work::scalar_entry(0, 1, 2);
-    seven_scalars.num_scalar_args = 7;
+    ToldFloors const told{};
     Work past_the_slots;
+    (void)past_the_slots.push_op_with_meta(metalog, 0);
+    const MetaIndex copied_end{past_the_slots.push_op_with_meta(metalog, 1)};
+    TraceRing::Entry seven_scalars = Work::scalar_entry(2, 1, 2);
+    seven_scalars.num_scalar_args = 7;
     past_the_slots.push_row(seven_scalars, MetaIndex::none(), crucible::OpDepth{});
     TraceRing::Entry five_scalars = Work::scalar_entry(0, 1, 2);
     five_scalars.num_scalar_args = 5;
@@ -464,14 +485,14 @@ static void check_scalars_past_the_slots_refuse_the_build(crucible::test::RigLog
     at_the_slots.push_row(five_scalars, MetaIndex::none(), crucible::OpDepth{});
 
     ::fixy::Option<BuiltRegion> built{};
-    const auto build = [&past_the_slots, &at_the_slots, log, numerics, &test, &scratch,
-                        &built](BuildState& state) noexcept {
+    const auto build = [&past_the_slots, &at_the_slots, log, numerics, &test, &scratch, &built,
+                        copied = told.notice_behind(copied_end)](BuildState& state) noexcept {
         scratch.arena.with_epoch<TwoGraphs>([&past_the_slots, &at_the_slots, &state, log, numerics, alloc = test.alloc,
-                                             &built](crucible::TraceScratch::Epoch& epoch,
-                                                     crucible::TraceGraphSlot refused_slot,
-                                                     crucible::TraceGraphSlot built_slot) noexcept {
+                                             &built, copied](crucible::TraceScratch::Epoch& epoch,
+                                                             crucible::TraceGraphSlot refused_slot,
+                                                             crucible::TraceGraphSlot built_slot) noexcept {
             const BackgroundThread::TraceBuild refused =
-                past_the_slots.build(state, log, numerics, alloc, epoch, std::move(refused_slot));
+                past_the_slots.build(state, log, numerics, alloc, epoch, std::move(refused_slot), copied);
             CRUCIBLE_TEST_ASSERT(kTest, refused.err().expect("an entry with seven scalars refuses the build")
                                             == BackgroundThread::BuildRefusal::RunCountMismatch);
             built = ::fixy::Option<BuiltRegion>::some(
@@ -481,6 +502,7 @@ static void check_scalars_past_the_slots_refuse_the_build(crucible::test::RigLog
         });
     };
     stopped.with_trace_build_state(build);
+    CRUCIBLE_TEST_ASSERT(kTest, told.floors.records() == copied_end);
     BuiltRegion const region = std::move(built).expect("the epoch built the region");
     const crucible::TraceEntry& op = *region.ops().get(0).expect("the region holds its one op");
     CRUCIBLE_TEST_ASSERT(kTest, op.num_scalar_args() == 5 && op.scalar_args().size() == 5);

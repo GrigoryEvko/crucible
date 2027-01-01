@@ -1025,17 +1025,21 @@ BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& s
             ops_past == 0 ? detector.last_forward() : IterationDetector::ForwardOwner{};
         // The floor of the marker in front: the oldest held op is the first op of the work.
         MetaIndex const floor = this->meta_floor(stage);
-        built = ::fixy::some(::fixy::mint_box_built<BgBuildWork>(alloc, [&stage_ops = pending_ops, alloc, completed_len,
-                                                                         reset_point, numerics, forward, ops_before,
-                                                                         floor, tail_floor = tail_cursor]() noexcept {
-            return BgBuildWork{.commit_count = ops_before,
-                               .reset_point = reset_point,
-                               .numerics = numerics,
-                               .meta_floor = floor,
-                               .tail_floor = tail_floor,
-                               .ops = stage_ops.take_oldest(alloc, completed_len),
-                               .forward = forward};
-        }));
+        // The floor behind the work: the first op after it, or the cursor when no op is left.
+        MetaIndex const floor_behind =
+            pending_ops.size() == completed_len ? meta_cursor : pending_ops.record_start(completed_len);
+        built = ::fixy::some(::fixy::mint_box_built<BgBuildWork>(
+            alloc, [&stage_ops = pending_ops, alloc, completed_len, reset_point, numerics, forward, ops_before, floor,
+                    floor_behind, tail_floor = tail_cursor]() noexcept {
+                return BgBuildWork{.commit_count = ops_before,
+                                   .reset_point = reset_point,
+                                   .numerics = numerics,
+                                   .meta_floor = floor,
+                                   .tail_floor = tail_floor,
+                                   .floor_behind = floor_behind,
+                                   .ops = stage_ops.take_oldest(alloc, completed_len),
+                                   .forward = forward};
+            }));
     }
     return built;
 }
@@ -1678,6 +1682,13 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // the build.  So the marker and the floors have a notify of their own.
         publish_park.notify();
 
+        // The floors behind this work (crucible/CopyNotice.h).  The stage tells them on each way
+        // out of this turn, when it is through with the records.  A build tells them right
+        // after its copy, so the log gets the room back while the build goes on.
+        const CopyNotice copied{::fixy::erase_brand(::fixy::to(std::as_const(owner.copied_floors_))),
+                                ::fixy::erase_brand(::fixy::to(publish_park)), hand.work->floor_behind,
+                                hand.work->tail_floor};
+
         // The rows of the work go back when its chunks ended (RowsInFlight), and the
         // detect stage can wait for them.
         const uint64_t work_rows = hand.work->ops.size();
@@ -1693,6 +1704,7 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // stale work costs its time only.
         const MetaLogConsumerView meta_log = owner.meta_log_->owner_view();
         if (equals_base_(build, meta_log, alloc, *hand.work)) {
+            copied.tell(stage);
             hand.made = ::fixy::some(
                 ::fixy::mint_box<BgGraphPublish>(alloc, BgGraphPublish{.payload = RepeatedRegion{},
                                                                        .reset_point = hand.work->reset_point,
@@ -1717,10 +1729,9 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // A work cut before the requested reset holds ops recorded before
         // it, so its region would be stale, and the build stage skips it.
         // The publish stage checks the region again, because a request can
-        // come while the build stage is mid-graph.  The floors of the next
-        // message pass the records of a skipped work, so it releases nothing
-        // of its own.
+        // come while the build stage is mid-graph.
         if (hand.work->reset_point != owner.requested_reset()) {
+            copied.tell(stage);
             hand.work = ::fixy::with_mut(std::move(hand.work), [](BgBuildWork& cut) noexcept { cut.ops.clear(); });
             give_rows_back(owner.rows_in_flight_);
             return StageStep::Next;
@@ -1761,17 +1772,17 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // ops of the work name, and refuses the work when the log does not
         // hold that run.  The record path published each such record before
         // its op, and the publish stage releases a record only after the
-        // build of its work.
+        // copy of its work, which the build tells with the notice.
         bool is_refused = false;
         BuildRefusal refused = BuildRefusal::MetaLogOverflow;
         TraceBuildState& build_state = build.trace;
         build.scratch.arena.with_epoch<TraceGraphPlan>(
             [&build_state, meta_log, alloc, &columns = std::as_const(gathered.columns),
-             &work = std::as_const(hand.work), &publish = hand.made, &is_refused, &refused,
-             region_rows](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
+             &work = std::as_const(hand.work), &publish = hand.made, &is_refused, &refused, region_rows,
+             copied](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
                 BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, std::move(graph_slot),
                                                columns.ops.view(), columns.tails.view().column(::fixy::index<0>()),
-                                               work->numerics)
+                                               work->numerics, copied)
                     .match(
                         [&](BuiltTrace trace) noexcept {
                             publish = ::fixy::some(::fixy::mint_box<BgGraphPublish>(
@@ -1790,8 +1801,10 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
 
         // A built work counts in works_built, and a refused work counts in
         // the counter of its kind of refusal (works_refused).  A refused work
-        // sends no region.  The floors of the next message release its records.
+        // sends no region.  A refusal can come before the copy, so the stage tells the floors
+        // here.
         if (is_refused) {
+            copied.tell(stage);
             owner.count_refused_(refused);
         } else {
             (void)owner.works_built_.bump();

@@ -12,8 +12,10 @@
 //
 // The records of the run fill the log two times, so the second lap writes into
 // each slot of the first lap.  The callback of the first region holds the
-// publish stage until the producer meets a full log.  After that, the producer
-// writes the second lap only into the slots that each release frees, at once.
+// publish stage until the producer meets a full log.  The producer waits for that
+// callback while more records are still to come than the log holds, so it always meets a
+// full log.  After that, it writes the second lap only into the slots that each release
+// frees, at once.
 //
 // Each record holds the number of its op and its place in the op, and the
 // callsite hash of the entry of each op holds the number of the op.  The
@@ -254,6 +256,13 @@ void append_op(crucible::test::TraceRig& rig, Program const& program, OpNumber o
 [[nodiscard]] uint64_t record_run(crucible::test::TraceRig& rig, CopyCheck& check) noexcept {
     uint64_t full_waits = 0;
     for (uint32_t raw = 0; raw < kOps; ++raw) {
+        // The ops from here on have one op more than the log holds.  The callback of the first
+        // region now holds the publish stage, so nothing gives the log room, and an append
+        // finds it full.
+        if (raw == kOps - kOpsPerLap - 1) {
+            while (check.is_first_region.load_acquire())
+                CRUCIBLE_SPIN_PAUSE;
+        }
         const OpNumber op{raw};
         const OpRecords records = records_of(check.program, op);
         MetaIndex start = rig.append_metas(records.view());

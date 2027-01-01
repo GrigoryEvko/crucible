@@ -145,18 +145,19 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_(TraceBuildState& sta
                                                             ::foundation::effects::Alloc a,
                                                             TraceScratch::Epoch& scratch, TraceGraphSlot graph_slot,
                                                             TraceOpView ops, ::fixy::View<const ScalarTail> tails,
-                                                            FoldableNumericsHash numerics) noexcept {
+                                                            FoldableNumericsHash numerics, CopyNotice copied) noexcept {
     // The six columns take the brand of one scope over the rows of the ops.
     // The owner of the view gave each column the count of the ops, so a row
     // of the scope reads each column with no check.  The slot of the graph
     // goes to the body as an argument, so the body captures no writer of it.
     return ::fixy::with_rows(
         ops,
-        [&state, meta_log, a, &scratch, tails, numerics](auto rows, TraceGraphSlot slot) noexcept -> TraceBuild {
+        [&state, meta_log, a, &scratch, tails, numerics, copied](auto rows,
+                                                                 TraceGraphSlot slot) noexcept -> TraceBuild {
             return build_trace_columns_(state, meta_log, a, scratch, std::move(slot), rows.column(::fixy::index<0>()),
                                         rows.column(::fixy::index<1>()), rows.column(::fixy::index<2>()),
                                         rows.column(::fixy::index<3>()), rows.column(::fixy::index<4>()),
-                                        rows.column(::fixy::index<5>()), tails, numerics);
+                                        rows.column(::fixy::index<5>()), tails, numerics, copied);
         },
         std::move(graph_slot));
 }
@@ -167,7 +168,7 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     TraceBuildState& state, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
     TraceGraphSlot graph_slot, TraceColumn trace_data, MetaColumn meta_data, ScopeColumn scope_data,
     CallsiteColumn callsite_data, DepthColumn depth_data, TailColumn tail_data, ::fixy::View<const ScalarTail> tails,
-    FoldableNumericsHash numerics) noexcept {
+    FoldableNumericsHash numerics, CopyNotice copied) noexcept {
     // An op index has 32 bits, so a trace of more than 0xFFFFFFFF ops ends
     // the process here.  The count is a fact of the trace, not of the scope.
     const uint32_t count = ::fixy::narrow<uint32_t>(trace_data.size()).expect("the ops of a trace fit an op index");
@@ -336,9 +337,9 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     RegionFill fill{};
     BuiltRegion::Parcel parcel = ::foundation::core::mint_arena_parcel(
         std::move(region_arena), [&state, meta_log, a, &scratch, trace_data, scope_data, callsite_data, depth_data,
-                                  tail_data, tails, totals, &plan, local_edges, &fill](auto& frame) noexcept {
+                                  tail_data, tails, totals, &plan, local_edges, &fill, copied](auto& frame) noexcept {
             return fill_region_runs_(frame, state, meta_log, a, scratch, trace_data, scope_data, callsite_data,
-                                     depth_data, tail_data, tails, totals, plan, local_edges, fill);
+                                     depth_data, tail_data, tails, totals, plan, local_edges, fill, copied);
         });
 
     // A refused fill sealed the runs that it made, and the parcel ends here
@@ -370,7 +371,7 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
     DagFrame<Fresh>& frame, TraceBuildState& state, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a,
     TraceScratch::Epoch& scratch, TraceColumn trace_data, ScopeColumn scope_data, CallsiteColumn callsite_data,
     DepthColumn depth_data, TailColumn tail_data, ::fixy::View<const ScalarTail> tails, RegionTotals totals,
-    Plan const& plan, ::fixy::View<Edge> local_edges, RegionFill& fill) noexcept {
+    Plan const& plan, ::fixy::View<Edge> local_edges, RegionFill& fill, CopyNotice copied) noexcept {
     const uint32_t count = totals.count;
     const uint32_t total_metas = totals.meta_records.count();
     const uint32_t total_scalars = totals.total_scalars;
@@ -395,6 +396,9 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
         [meta_log, records = totals.meta_records](::fixy::ArenaWriteLease<TensorMeta>& lease) noexcept {
             meta_log->copy_run(records, lease);
         });
+    // This is the last read of the log.  The rest of the fill takes many times longer than the
+    // copy, and the program can wait for the room of these records.
+    copied.tell(BuildStage{});
 
     // The other runs of the ops: the scalars, and the sources and the slot ids
     // of the inputs and then the outputs of each op.
