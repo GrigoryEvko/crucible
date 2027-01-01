@@ -653,7 +653,8 @@ class Runner:
                 return Outcome(job, State.BLOCKED, f"the build of the preset {step.preset!r} is not configured")
             words.append(str(build))
         log = Path(f"{prefix}.log")
-        status = self.logged(words, log, deadline)
+        # run() holds the exclusive lock of the heavy steps around each such step.
+        status = self.logged(words, log, deadline, variables={heavy.STEP_VARIABLE: heavy.HOST_STEP_VALUE})
         if status != 0:
             return self.ended(job, status, words, log)
         return Outcome(job, State.PASSED, step.text)

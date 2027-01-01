@@ -649,6 +649,43 @@ def window_cases(expect: testing.Expect) -> None:
         expect("a block that fails frees the window", raised and is_free(heavy.lock_path(root)))
 
 
+def watch_cases(expect: testing.Expect) -> None:
+    """Hold the watch for a session of the gate, and the mark of a step that holds the whole host."""
+    with tempfile.TemporaryDirectory(prefix="heavy-watch-") as root_text:
+        root = Path(root_text)
+        stop = threading.Event()
+        with heavy.gate_watch(root, stop) as came:
+            is_quiet = not stop.wait(3 * heavy.GATE_WATCH_S) and not came.is_set()
+            with heavy.gate_session(root):
+                is_seen = stop.wait(10.0) and came.is_set()
+        expect("the watch sets its events when a session of the gate starts, and not before", is_quiet and is_seen)
+
+        # A different process that looks for a session holds the same lock for a moment.
+        answers = [True, False, False, True, True]
+        stop = threading.Event()
+        seen: list[int] = []
+
+        def planted(_handle: IO[str]) -> bool:
+            """Give the next planted answer, and note how many the watch took when it set the event."""
+            seen.append(len(seen))
+            return answers[len(seen) - 1] if len(seen) <= len(answers) else True
+
+        with mock.patch.object(heavy, "is_gate_running", planted), heavy.gate_watch(root, stop):
+            stop.wait(10.0)
+        expect(f"one short look of a different process is no session: {len(seen)} looks", len(seen) == len(answers))
+
+        with testing.environment_variable(heavy.STEP_VARIABLE, heavy.HOST_STEP_VALUE):
+            alone = heavy.is_host_step(root)
+            with heavy.heavy_lock(root):
+                held = heavy.is_host_step(root)
+        with testing.environment_variable(heavy.STEP_VARIABLE, heavy.STEP_VALUE), heavy.heavy_lock(root):
+            leased = heavy.is_host_step(root)
+        expect(
+            f"a step has the whole host with its mark and the held lock alone: {alone} {held} {leased}",
+            not alone and held and not leased,
+        )
+
+
 def exit_cases(expect: testing.Expect) -> None:
     """Hold the exit of a command and the usage errors of the command line."""
     command = proc.Command(["true"], timeout_s=1.0)
@@ -2037,6 +2074,7 @@ def main(argv: list[str]) -> int:
             nfs_cases,
             gate_cases,
             window_cases,
+            watch_cases,
             churn_cases,
             exit_cases,
             stop_cases,

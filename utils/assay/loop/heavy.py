@@ -282,6 +282,11 @@ Command of a step
     for itself, and `loop land` refuses to run with that variable
     (assay.loop.land, the lock of a heavy step).
 
+    A command that needs the whole host reads the value of STEP_VARIABLE.  A
+    step of `loop nightly` runs under heavy_lock() of its entry and gets
+    HOST_STEP_VALUE, so the host is already its own (is_host_step()).  A
+    command in a lease gets STEP_VALUE and shares the host.
+
 Stop of a command
     The command runs in a process group of its own (assay.core.proc).  A
     signal to `loop heavy`, such as the SIGTERM of timeout(1), does not
@@ -518,9 +523,15 @@ BUILD_LOCKS_VARIABLE = "CRUCIBLE_BUILD_LOCKS"
 # on each host (the second host).
 BUILD_NAME = re.compile(r"build(-[\w.-]+)?")
 BUILDING_WORDS = frozenset({"--build", "ninja", "test"})
-# The variable that the command of a step gets, and its value (the command of a step).
+# The variable that the command of a step gets, and its value: STEP_VALUE for a step that shares the host in a lease, and
+# HOST_STEP_VALUE for a step whose parent holds the whole host with heavy_lock() (the command of a step).
 STEP_VARIABLE = "CRUCIBLE_HEAVY_STEP"
 STEP_VALUE = "1"
+HOST_STEP_VALUE = "host"
+# The seconds between two looks for a session of the gate, and between the two looks that tell a session from a short
+# look of a different process, which holds the same lock for a moment (gate_watch()).
+GATE_WATCH_S = 0.25
+GATE_CONFIRM_S = 0.05
 # The variable that makes `cmake --build` give ninja -j, which the command of a step does not get (the command of a
 # step).
 BUILD_PARALLEL_VARIABLE = "CMAKE_BUILD_PARALLEL_LEVEL"
@@ -1844,6 +1855,57 @@ def quiet_window(
             yield
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def is_host_step(root: Path) -> bool:
+    """Tell if this process runs in a step whose parent holds the exclusive lock of the heavy steps (the command of a
+    step).
+
+    The variable alone proves nothing, because a process can outlive its step.  So the lock must be held too.
+    """
+    if os.environ.get(STEP_VARIABLE) != HOST_STEP_VALUE:
+        return False
+    try:
+        with open(lock_path(root), "r+", encoding="ascii") as handle:
+            return is_locked(handle, fcntl.LOCK_SH)
+    except FileNotFoundError:
+        return False
+
+
+@contextlib.contextmanager
+def gate_watch(root: Path, stop: threading.Event) -> Iterator[threading.Event]:
+    """Look for a session of the gate during the block, and set `stop` when one starts, so its caller gives way.
+
+    A session that starts in a quiet window waits for the end of the window, because the window holds the exclusive lock.
+    A landing goes first, so the work in the window ends on `stop`.
+
+    Args:
+        root: A tree of the repository
+        stop: The event that ends the work of the caller
+
+    Yields:
+        An event that is set when a session of the gate started
+    """
+    came, ended = threading.Event(), threading.Event()
+    path = gate_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    def look() -> None:
+        """Look each GATE_WATCH_S seconds until a session starts or the block ends."""
+        with open(path, "a", encoding="ascii") as handle:
+            while not ended.wait(GATE_WATCH_S):
+                if is_gate_running(handle) and not ended.wait(GATE_CONFIRM_S) and is_gate_running(handle):
+                    came.set()
+                    stop.set()
+                    return
+
+    watcher = threading.Thread(target=look, name="gate-watch", daemon=True)
+    watcher.start()
+    try:
+        yield came
+    finally:
+        ended.set()
+        watcher.join()
 
 
 def step_leased(

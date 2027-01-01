@@ -465,6 +465,24 @@ def report_cases(expect: testing.Expect) -> None:
     )
 
 
+def host_step_cases(expect: testing.Expect) -> None:
+    """Hold that the command of a step knows that the entry holds the whole host for it."""
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(paths.REPO_ROOT / 'utils')!r})\n"
+        "from assay.loop import heavy\n"
+        "sys.exit(0 if heavy.is_host_step(Path(__file__).resolve().parents[2]) else 3)\n"
+    )
+    files = {"utils/bin/loop": script.encode()}
+    with git.scratch_repository(files) as root, tempfile.TemporaryDirectory(prefix="entry-") as logs:
+        git.commit_all(root, "The first commit")
+        runner = entry.Runner(root, NIGHTLY, 1, Path(logs), tiers.Tiers((), (), ()))
+        step = plan.Step("probe", NIGHTLY, ("loop", "probe"), "a probe")
+        outcome = runner.run(0, entry.Job(entry.JobKind.STEP, "probe", step=step), time.monotonic() + 60.0)
+    expect(f"the command of a step has the whole host: {outcome.summary}", outcome.state is entry.State.PASSED)
+
+
 def usage_cases(expect: testing.Expect) -> None:
     """Hold the usage errors of the command, and --plan on this tree (Usage).
 
@@ -513,6 +531,7 @@ def main(argv: list[str]) -> int:
             run_cases,
             tests_lock_cases,
             report_cases,
+            host_step_cases,
             usage_cases,
             heavy_step_cases,
         ),
