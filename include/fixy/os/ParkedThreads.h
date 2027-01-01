@@ -44,7 +44,9 @@
 //
 // State of a thread at the start of a body
 //   The floating-point control is the one of the caller at the call, and no exception flag is
-//   set.  A thread whose body left another control in the register ends after the body.
+//   set.  A thread whose body left another control in the register ends after the body.  When
+//   the control of the caller is not the one of the thread, the body runs in a frame of the
+//   register.  The end of the frame gives the thread its control back, so the thread stays.
 //   The memory policy has no answer of an earlier body (fixy/os/LocalMemoryPolicy.h).
 //   The heap, the thread slot, the record of the session watch and the thread cells of
 //   foundation/ThreadLocalRef.h are those of a new thread.  The thread ends them after each
@@ -324,8 +326,8 @@ public:
         // one load and one exchange, and one join for an ended thread.
         void join_and_give_back() && noexcept;
 
-        // Gives the seat back with no join.  Only a thread that ends itself uses it, because it
-        // joins by the name alone (LastRetired).
+        // Gives the seat back with no join.  A thread that ends itself uses it, because it joins
+        // by the name alone (LastRetired), and so does the end of the owner behind its join.
         void give_back() && noexcept;
 
     private:

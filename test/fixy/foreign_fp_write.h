@@ -29,6 +29,13 @@ inline constexpr std::uint32_t kFlushBit = std::uint32_t{1} << 24;
 inline constexpr ForeignWrite kSetFlush{.set = kFlushBit};
 inline constexpr ForeignWrite kClearFlush{.cleared = kFlushBit};
 
+// The rounding toward zero, as fesetround(FE_TOWARDZERO) sets it.
+#if defined(__x86_64__)
+inline constexpr ForeignWrite kSetRoundToZero{.set = std::uint32_t{3} << 13};
+#else
+inline constexpr ForeignWrite kSetRoundToZero{.set = std::uint32_t{3} << 22};
+#endif
+
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[foreign-fp-write]: a write of the FP control register from outside the base, as foreign code makes")
 
 // Writes the register of the calling thread, with no scope of the base.

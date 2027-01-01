@@ -269,11 +269,16 @@ template <std::size_t Kibibytes>
     bench::do_not_optimize(bytes);
 }
 
+// How much more the one count is than the other one, which can be less than zero.
+[[nodiscard]] std::int64_t growth_of(std::uint64_t before, std::uint64_t now) noexcept {
+    return ::fixy::narrow<std::int64_t>(now).expect("a count of a process is small")
+         - ::fixy::narrow<std::int64_t>(before).expect("a count of a process is small");
+}
+
 void print_held(::fixy::TextView when, Held const& before) noexcept {
     Held const now = read_held();
-    bench::print("  {}: {} KiB and {} mappings more than before\n", when,
-                 static_cast<std::int64_t>(now.kibibytes) - static_cast<std::int64_t>(before.kibibytes),
-                 static_cast<std::int64_t>(now.mappings) - static_cast<std::int64_t>(before.mappings));
+    bench::print("  {}: {} KiB and {} mappings more than before\n", when, growth_of(before.kibibytes, now.kibibytes),
+                 growth_of(before.mappings, now.mappings));
 }
 
 // The memory of the process behind a call of 8 bodies that each touch some KiB of their stack.
