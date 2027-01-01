@@ -119,7 +119,7 @@ TABLE = PRELUDE + """
 dispatch = _DispatchLib()
 vessel = _VesselLib()
 session = dispatch.open_session(0)
-print(f"the vessel library reads a handle of the dispatch library: {vessel.status(session.handle).pad1 == 0}",
+print(f"the vessel library reads a handle of the dispatch library: {vessel.status(session.handle).is_compiled == 0}",
       flush=True)
 handle = session.handle
 dispatch.close_session(session)
@@ -211,10 +211,11 @@ class Stop(Exception):
 PARTS = frozenset({"attach", "bind", "track_modules", "open_session", "_check", "check_handle_status", "close_session",
                    "_wrap_tensor_backward", "_teardown", "_release_python_state", "_close_session", "_mark_step",
                    "_disarm_backward_serialisation", "_restore_tensor_backward", "_restore_forwards", "_remove_hooks",
-                   "_drop_session_forward", "_live_forwards", "__enter__", "__exit__", "detach"})
+                   "_drop_session_forward", "_live_forwards", "__enter__", "__exit__", "detach", "_end_recording",
+                   "flush", "tell"})
 # The steps that each start and each end of a session runs.  An error must come in each one.
 STEPS = frozenset({"open_session", "__enter__", "_wrap_tensor_backward", "detach", "_teardown", "_release_python_state",
-                   "_restore_tensor_backward", "_close_session", "close_session"})
+                   "_restore_tensor_backward", "_end_recording", "_close_session", "close_session"})
 BACKWARD = torch.Tensor.backward
 KEY = torch._C.DispatchKey.Crucible
 left = [0]

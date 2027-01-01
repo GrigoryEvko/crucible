@@ -284,6 +284,8 @@ void test_wrong_thread_and_release(TestRunnerCtx const& test) {
     });
     CRUCIBLE_FATAL_INVARIANT(is_refused_beside);
     CRUCIBLE_FATAL_INVARIANT(is_held(table, handle));
+    // Only the op of the other thread counts: no op of the holder and no refused entry.
+    CRUCIBLE_FATAL_INVARIANT(table.find_recording_vigil(handle).is_some() && table.foreign_ops(handle) == 1);
 
     CRUCIBLE_FATAL_INVARIANT(refusal_of_release(table, handle).is_none());
     const bool is_taken_beside = on_other_thread([&table, handle] noexcept {
@@ -293,6 +295,10 @@ void test_wrong_thread_and_release(TestRunnerCtx const& test) {
     CRUCIBLE_FATAL_INVARIANT(is_taken_beside);
     CRUCIBLE_FATAL_INVARIANT(is_held(table, handle));
     end_vigil(table, handle);
+    // The next Vigil of the slot starts its own count.
+    const VigilHandle next = admit(table);
+    CRUCIBLE_FATAL_INVARIANT(table.foreign_ops(next) == 0 && table.foreign_ops(VigilHandle{~std::uint64_t{0}}) == 0);
+    end_vigil(table, next);
     pass(test, "  test_wrong_thread_and_release: PASSED\n");
 }
 

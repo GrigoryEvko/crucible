@@ -115,6 +115,7 @@ struct RecordCase {
     uint32_t perf_reports = CRUCIBLE_PERF_REPORTS_FAILURES;
     uint32_t tensor_memory = CRUCIBLE_TENSOR_MEMORY_OF_PYTORCH;
     uint64_t pmu_period_hardware = 0;
+    uint64_t recording_pause_ms = 10000;
     ::fixy::CText host_profiles{""};
     uint32_t expected = CRUCIBLE_HANDLE_LIVE;
     ::fixy::TextView label{"the record of the defaults, with the empty path, gives a Vigil"};
@@ -141,17 +142,20 @@ constexpr std::size_t kLongPathBytes = 4103;
 // bound of the create.  The create refuses another version or size, a
 // reports value past EACH_STEP, a memory value with no name, and a path that
 // is relative, holds a ".." part or passes 4096 characters.  It gives a Vigil
-// for an empty path, an absolute path, a period, each reports value and each
-// memory value.
+// for an empty path, an absolute path, a period, each reports value, each
+// memory value and each longest pause.
 [[nodiscard]] ::fixy::FixedArray<RecordCase, 11> record_cases(::fixy::CText long_path) noexcept {
     constexpr uint32_t kRefusedStatus = CRUCIBLE_HANDLE_REFUSED;
     return ::fixy::FixedArray<RecordCase, 11>{
-        RecordCase{.version = 2, .expected = kRefusedStatus, .label = "a record of another version is refused"},
+        RecordCase{.version = CRUCIBLE_CONFIGURATION_VERSION + 1,
+                   .expected = kRefusedStatus,
+                   .label = "a record of another version is refused"},
         RecordCase{.size = 40, .expected = kRefusedStatus, .label = "a record of another size is refused"},
         RecordCase{.perf_reports = 3, .expected = kRefusedStatus, .label = "a reports value past EACH_STEP is refused"},
         RecordCase{.tensor_memory = 2, .expected = kRefusedStatus, .label = "a memory value with no name is refused"},
         RecordCase{.tensor_memory = CRUCIBLE_TENSOR_MEMORY_OF_CRUCIBLE,
-                   .label = "a record that asks for the tensors of Crucible gives a Vigil"},
+                   .recording_pause_ms = 0,
+                   .label = "a record that asks for the tensors of Crucible and permits no pause gives a Vigil"},
         RecordCase{.host_profiles = ::fixy::CText{"relative/profiles"},
                    .expected = kRefusedStatus,
                    .label = "a relative path of the host profiles is refused"},
@@ -166,7 +170,8 @@ constexpr std::size_t kLongPathBytes = 4103;
                    .host_profiles = ::fixy::CText{CRUCIBLE_EXPORT_DIRECTORY},
                    .label = "a record with an absolute path, the reports NONE and a period gives a Vigil"},
         RecordCase{.perf_reports = CRUCIBLE_PERF_REPORTS_EACH_STEP,
-                   .label = "a record with the reports EACH_STEP gives a Vigil"},
+                   .recording_pause_ms = UINT64_MAX,
+                   .label = "a record with the reports EACH_STEP and the longest pause of all gives a Vigil"},
         RecordCase{},
     };
 }
@@ -264,6 +269,7 @@ constexpr CrucibleConfiguration kDefaultConfiguration{
     .pmu_period_hardware = 0,
     .pmu_period_dynamic = 0,
     .pmu_period_software = 0,
+    .recording_pause_ms = 10000,
     .host_profiles = nullptr,
 };
 
@@ -292,6 +298,7 @@ constexpr CrucibleConfiguration kDefaultConfiguration{
         .pmu_period_hardware = item.pmu_period_hardware,
         .pmu_period_dynamic = 0,
         .pmu_period_software = 0,
+        .recording_pause_ms = item.recording_pause_ms,
         .host_profiles = ::foundation::core::foreign_c_str(item.host_profiles),
     };
     return create_of(&record);
@@ -780,11 +787,13 @@ void test_stale_handles() {
     const CrucibleHandle handle = create_vigil();
     EXPECT(handle != 0, "crucible_create gives a handle for the eager word 0");
     CrucibleStatus status{};
-    status.lost_forwards = 7;
+    status.foreign_ops = 7;
     EXPECT(crucible_read_status(handle, nullptr) == CRUCIBLE_HANDLE_REFUSED, "a query with no out pointer is refused");
     EXPECT(crucible_read_status(handle, &status) == CRUCIBLE_HANDLE_LIVE && status.is_compiled == 0
                && status.compiled_iterations == 0 && status.diverged_count == 0 && status.active_num_ops == 0
-               && status.lost_forwards == 0,
+               && status.lost_forwards == 0 && status.recording_pauses == 0 && status.recording_pause_ns == 0
+               && status.longest_pause_ns == 0 && status.limited_pauses == 0 && status.iterations_past_log == 0
+               && status.foreign_ops == 0,
            "a query of the live handle writes each field of the block, its last word too");
     EXPECT(status.metalog_capacity == crucible::MetaLog::DEFAULT_CAPACITY && status.metalog_refused_ops == 0
                && status.metalog_refused_records == 0 && status.metalog_refused_tails == 0

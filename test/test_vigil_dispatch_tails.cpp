@@ -673,7 +673,10 @@ void test_a_forward_past_the_log_gets_no_region() {
     for (uint32_t forward = 0; forward < 2; ++forward) {
         CRUCIBLE_FATAL_INVARIANT(forwards.run(kPlainOp, kOps) == kOps + kLastOps);
         CRUCIBLE_FATAL_INVARIANT(!forwards.vigil.has_forward_with_refused_ops() && !forwards.has_region());
+        CRUCIBLE_FATAL_INVARIANT(forwards.vigil.has_forward_past_the_log());
     }
+    CRUCIBLE_FATAL_INVARIANT(forwards.run(kPlainOp, kOps / 2) == kOps / 2 + kLastOps);
+    CRUCIBLE_FATAL_INVARIANT(!forwards.vigil.has_forward_past_the_log());
     const Vigil::MetaLogFigures figures = forwards.vigil.meta_log_figures();
     CRUCIBLE_FATAL_INVARIANT(forwards.vigil.ring_drops() == 0 && figures.refused_ops == 0
                              && figures.refused_tails == 0);

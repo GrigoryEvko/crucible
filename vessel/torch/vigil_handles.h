@@ -345,6 +345,8 @@ auto VigilHandleTable<SlotCount>::admit(::fixy::Box<Vigil>&& vigil) noexcept
     using Admitted = ::fixy::Result<VigilHandle, HandleRefusal>;
     VigilSlot::Owner owner = VigilSlot::owner_of(std::move(vigil));
     return first_reserved_([this, &owner](HeldVigil&& reserved, SlotIndex at) noexcept {
+               // No thread has the handle of the new Vigil before the publish.
+               foreign_ops_.with_element(at, [](ForeignOps& ops) noexcept { ops.count.store_release(0); });
                return slots_.with_element(at, [&reserved, &owner](VigilSlot& slot) noexcept {
                    return slot.publish(std::move(reserved), std::move(owner));
                });
@@ -419,7 +421,14 @@ auto VigilHandleTable<SlotCount>::claim_recording_vigil_(VigilHandle handle) noe
     const ::fixy::Result<HeldVigil, HandleRefusal> held = mint_held_vigil(handle);
     return held.match(
         [this](HeldVigil const& proof) noexcept { return ::fixy::Option<::fixy::Ref<Vigil>>::some(vigil_of(proof)); },
-        [](HandleRefusal) noexcept { return ::fixy::Option<::fixy::Ref<Vigil>>{::fixy::none}; });
+        [this, handle](HandleRefusal refused) noexcept {
+            // The op of a foreign thread.  Only a live Vigil refuses with wrong_thread.
+            if (refused == HandleRefusal::wrong_thread)
+                for (SlotIndex const at : SlotIndex::check(handle.raw() & kSlotIndexMask))
+                    foreign_ops_.with_element(
+                        at, [](ForeignOps& ops) noexcept { static_cast<void>(ops.count.fetch_add_acq_rel(1)); });
+            return ::fixy::Option<::fixy::Ref<Vigil>>{::fixy::none};
+        });
 }
 
 template <std::size_t SlotCount>

@@ -88,8 +88,10 @@ void Vigil::mark_forward_entry(VigilFgCtx const& fg, IterationDetector::ModelNum
     if (ends_a_loop) bg_.shared().request_mark(ring_total_produced());
     if (is_after_exit || ends_a_loop) take_region_of_model_(fg, model);
     forward_start_ = ring_total_produced();
+    forward_first_record_ = meta_log_total_produced();
     is_forward_recorded_ = !replay_.context().is_compiled();
     is_forward_too_long_ = false;
+    is_forward_past_the_log_ = false;
     refusals_at_entry_ = count_refusals_();
     has_refused_ops_ = false;
 }
@@ -123,6 +125,8 @@ void Vigil::mark_forward_exit(VigilFgCtx const& fg, IterationDetector::ModelNumb
     const uint64_t end = ring_total_produced();
     const uint64_t length = end - forward_start_;
     is_forward_too_long_ = length > IterationDetector::MAX_PERIOD;
+    is_forward_past_the_log_ = ::fixy::strict_sub(meta_log_total_produced().raw(), forward_first_record_.raw())
+                             > BackgroundThread::most_records_of_an_iteration(meta_log_figures().capacity);
     // A refused op leaves no mark in the ring, so the length does not show it.  Two
     // forwards that lose the same ops record equal streams.  Without this test,
     // they would give a region that misses those ops.

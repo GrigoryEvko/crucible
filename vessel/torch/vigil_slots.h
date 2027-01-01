@@ -300,7 +300,24 @@ public:
     // the Vigil records nothing.
     [[nodiscard]] ::fixy::Option<::fixy::Ref<Vigil>> find_recording_vigil(VigilHandle handle) noexcept;
 
+    // The ops that find_recording_vigil gave to no recording, because a thread other than the
+    // holder of the live Vigil of the handle ran them.  The recording does not hold these ops,
+    // so its trace is short by them.  0 for a handle that names no slot.
+    [[nodiscard]] std::uint64_t foreign_ops(VigilHandle handle) const noexcept {
+        return SlotIndex::check(handle.raw() & kSlotIndexMask)
+            .match([this](SlotIndex at) noexcept { return foreign_ops_.at(at).count.load_acquire(); },
+                   [] noexcept { return std::uint64_t{0}; });
+    }
+
 private:
+    // The count of the foreign ops of the Vigil of one slot.  Each foreign thread writes it, so it
+    // has a line of its own, and the thread that records reads no line that another one writes.
+    struct alignas(64) ForeignOps {
+        ::fixy::Atomic<std::uint64_t> count{std::uint64_t{0}};
+        // The rest of the line, named and const as in the slot.
+        const ::fixy::FixedArray<std::uint64_t, 7> pad{};
+    };
+
     // Gives the first reservation of a free slot to body by move, with the
     // index of its slot, and gives the result of body.  No value when each
     // slot holds a Vigil, another thread holds it, or it retired.  The walk
@@ -320,6 +337,7 @@ private:
     CRUCIBLE_COLD ::fixy::Option<::fixy::Ref<Vigil>> claim_recording_vigil_(VigilHandle handle) noexcept;
 
     ::fixy::FixedArray<VigilSlot, SlotCount> slots_{};
+    ::fixy::FixedArray<ForeignOps, SlotCount> foreign_ops_{};
 };
 
 // The table of the process (the table of the process in vigil_handles.h).

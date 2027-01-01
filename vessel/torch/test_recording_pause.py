@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""What a session tells of its recording, and what the recording holds at the end of the session.
+
+The checks:
+
+    end        a session that ends right after a loop with no flush: the
+               background processed each forward of the loop before the Vigil
+               ended, and the recording lost nothing
+    threads    the engine of autograd runs the ops of a deep backward pass on a
+               thread of its own, with the state of the session.  These ops run
+               eagerly and give the right result, the status counts them, and
+               the end of the session writes one line about them
+
+Usage:
+    python test_recording_pause.py
+
+Exit 0 when each check passes, 1 otherwise.
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import torch
+from torch import nn
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from crucible_native import CrucibleNative, CrucibleSession, CrucibleStatus
+
+# The forwards of a loop, and the ops of each one.  The ring holds 65,536 ops, so the loop leaves some of them in it.
+FORWARDS = 3000
+OPS_OF_A_FORWARD = 20
+# The backward passes inside of one another.  The engine of PyTorch gives the passes past the depth 60 to a thread of
+# its own (MAX_DEPTH of torch/csrc/autograd/engine.h).
+NESTED_PASSES = 80
+
+
+class Chain(nn.Module):
+    """Some additions in a row."""
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Add one to the source in each turn."""
+        for _ in range(OPS_OF_A_FORWARD):
+            source = source + 1.0
+        return source
+
+
+class Nested(torch.autograd.Function):
+    """The identity, whose backward pass doubles the gradient of a backward pass inside of it."""
+
+    @staticmethod
+    def forward(ctx: Any, source: torch.Tensor, passes: int) -> torch.Tensor:
+        """Keep the count of the passes that are left."""
+        ctx.passes = passes
+        return source.view_as(source)
+
+    @staticmethod
+    def backward(ctx: Any, gradient: torch.Tensor) -> tuple[torch.Tensor, None]:
+        """Run the next pass, and double its gradient."""
+        inner = gradient_of_nested(ctx.passes - 1) if ctx.passes > 0 else 1.0
+        return gradient * inner * 2.0, None
+
+
+def gradient_of_nested(passes: int) -> float:
+    """The gradient of Nested with that many passes inside of it, which is 2 to the power of passes + 1.
+
+    The call of torch.autograd.grad takes no guard of the session, so the engine is free to use its own threads.
+    """
+    with torch.enable_grad():
+        source = torch.ones((), requires_grad=True)
+        (gradient,) = torch.autograd.grad(Nested.apply(source, passes), source)
+    return gradient.item()
+
+
+class Lines(logging.Handler):
+    """The text of each record of the log of the session, for the time of a with block."""
+
+    def __init__(self) -> None:
+        """Start with no line."""
+        super().__init__()
+        self.texts: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Add the text of the record."""
+        self.texts.append(record.getMessage())
+
+    def __enter__(self) -> Lines:
+        """Take the records of the log."""
+        logging.getLogger("crucible_native").addHandler(self)
+        return self
+
+    def __exit__(self, *_error: object) -> None:
+        """Give the log back."""
+        logging.getLogger("crucible_native").removeHandler(self)
+
+
+class End(NamedTuple):
+    """What a session held at its close.
+
+    Attributes:
+        status: The status of the Vigil
+        is_flushed: True when a flush came between the last op and the close
+    """
+
+    status: CrucibleStatus
+    is_flushed: bool
+
+
+def run_to_the_end(body: Callable[[CrucibleNative], None]) -> End:
+    """Run the body in a session, and return what the session held at its close."""
+    found: list[End] = []
+    flushes: list[int] = []
+    with CrucibleNative() as ctx, torch.no_grad():
+        close = ctx._dispatch.close_session
+
+        def close_after_a_look(session: CrucibleSession) -> None:
+            """Read the status, and close the session."""
+            found.append(End(ctx.status(), bool(flushes)))
+            close(session)
+
+        ctx._dispatch.close_session = close_after_a_look
+        body(ctx)
+        flush = ctx._vessel.flush
+
+        def flush_and_note(handle: int) -> None:
+            """Flush, and keep that a flush came after the body."""
+            flush(handle)
+            flushes.append(handle)
+
+        ctx._vessel.flush = flush_and_note
+    return found[0]
+
+
+def judge_the_end() -> list[str]:
+    """End a session right after a loop, and count the iterations and the losses of its recording."""
+    model = Chain().eval()
+
+    def run_the_loop(ctx: CrucibleNative) -> None:
+        """Mark each forward, and leave the replay out, so each op goes through the recording."""
+        for _ in range(FORWARDS):
+            model(torch.zeros(1))
+            ctx.mark_iteration()
+            if ctx.is_compiled():
+                return
+
+    status, is_flushed = run_to_the_end(run_the_loop)
+    problems = []
+    if not is_flushed or status.ring_size != 0:
+        problems.append(f"the session ended with {status.ring_size} ops in the ring, and with a flush: {is_flushed}")
+    lost = status.ring_drops + status.metalog_refused_ops + status.metalog_refused_tails
+    if lost != 0 or status.limited_pauses != 0 or status.lost_forwards != 0:
+        problems.append(f"the recording lost {lost} ops and {status.lost_forwards} forwards, and {status.limited_pauses} "
+                        f"pauses reached their limit")
+    return problems
+
+
+def judge_threads() -> list[str]:
+    """Run a backward pass inside of many others, and look for the ops of the thread of the engine."""
+    problems: list[str] = []
+
+    def run_nested_passes(_ctx: CrucibleNative) -> None:
+        """Compare the gradient with its known value."""
+        if (found := gradient_of_nested(NESTED_PASSES)) != 2.0 ** (NESTED_PASSES + 1):
+            problems.append(f"the nested passes give the gradient {found}")
+
+    with Lines() as lines:
+        status = run_to_the_end(run_nested_passes).status
+    if status.foreign_ops == 0:
+        problems.append("the status counts no op of another thread")
+    said = [text for text in lines.texts if f"Another thread ran {status.foreign_ops} ops" in text]
+    if len(said) != 1:
+        problems.append(f"the log names the ops of the other thread {len(said)} times: {lines.texts}")
+    return problems
+
+
+def main() -> int:
+    """Run each check, and return 0 when none has a problem."""
+    torch.set_num_threads(1)
+    torch.set_num_interop_threads(1)
+    judges: dict[str, Callable[[], list[str]]] = {"end": judge_the_end, "threads": judge_threads}
+    has_problem = False
+    for name, judge in judges.items():
+        for problem in judge():
+            has_problem = True
+            print(f"  FAIL: {name}: {problem}", flush=True)
+    if not has_problem:
+        print(f"test_recording_pause: each of the {len(judges)} checks passed", flush=True)
+    return int(has_problem)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

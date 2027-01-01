@@ -247,6 +247,7 @@ template <class Body>
 struct ConfiguredParts {
     ::fixy::Option<::fixy::topology::ProfileDirectory> host_profiles{};
     crucible::perf::LoadOptions perf{};
+    crucible::RecordPauses::Time longest_pause = crucible::RecordPauses::kPresetLongest;
 };
 
 // The reports of the perf layer of the reports word of a record, or no value
@@ -282,6 +283,7 @@ struct ConfigurationWords {
     uint64_t pmu_period_hardware = 0;
     uint64_t pmu_period_dynamic = 0;
     uint64_t pmu_period_software = 0;
+    uint64_t recording_pause_ms = 0;
     ::fixy::Option<::fixy::ForeignText> host_profiles{};
 };
 
@@ -305,6 +307,9 @@ configured_parts_of(::fixy::Option<ConfigurationWords> given) noexcept {
         .dynamic = period_of(words.pmu_period_dynamic),
         .software = period_of(words.pmu_period_software),
     };
+    // A time past the largest count of nanoseconds gives that count, which no pause reaches.
+    parts.longest_pause =
+        crucible::RecordPauses::Time{::fixy::saturating_mul(words.recording_pause_ms, uint64_t{1000000})};
     return words.host_profiles.match(
         [&parts](::fixy::ForeignText const& characters) noexcept -> Parts {
             if (characters.characters().size() == 0) return Parts::some(std::move(parts));
@@ -380,6 +385,7 @@ create_vigil(::fixy::InitLoadCtx const& init, crucible::EagerNumerics eager, Con
     config.eager = eager;
     config.host_profiles = std::move(parts.host_profiles);
     config.perf = parts.perf;
+    config.longest_pause = parts.longest_pause;
     constexpr auto refuse_memory = [](::fixy::AllocError /*refused*/) noexcept {
         return CreateRefusal{.status = CRUCIBLE_HANDLE_NO_MEMORY};
     };
@@ -547,6 +553,7 @@ configuration_words_of(const CrucibleConfiguration* configuration) noexcept {
         .pmu_period_hardware = checked.value()->pmu_period_hardware,
         .pmu_period_dynamic = checked.value()->pmu_period_dynamic,
         .pmu_period_software = checked.value()->pmu_period_software,
+        .recording_pause_ms = checked.value()->recording_pause_ms,
         .host_profiles = path,
     });
 }
@@ -820,6 +827,7 @@ struct ActiveRegionFigures {
 [[nodiscard]] uint8_t last_forward_of(crucible::Vigil const& vigil) noexcept {
     if (vigil.has_too_long_forward()) return CRUCIBLE_FORWARD_TOO_LONG;
     if (vigil.has_forward_with_refused_ops()) return CRUCIBLE_FORWARD_REFUSED_OPS;
+    if (vigil.has_forward_past_the_log()) return CRUCIBLE_FORWARD_PAST_LOG;
     return CRUCIBLE_FORWARD_WHOLE;
 }
 
@@ -828,7 +836,7 @@ struct ActiveRegionFigures {
 // getter (CrucibleStatus of vessel_api.h).  The active region is read once,
 // under the producer context of the claim of the calling thread.  .peek()
 // unwraps each Stale bound of a ring to its word.
-[[nodiscard]] CrucibleStatus status_of(crucible::Vigil& vigil) noexcept {
+[[nodiscard]] CrucibleStatus status_of(crucible::Vigil& vigil, crucible::vessel::VigilHandle handle) noexcept {
     CrucibleStatus status{};
     status.is_compiled = vigil.is_compiled() ? uint8_t{1} : uint8_t{0};
     status.last_forward = last_forward_of(vigil);
@@ -851,6 +859,14 @@ struct ActiveRegionFigures {
     status.metalog_late_segments = log_figures.late_segments;
     status.metalog_populate_refusals = log_figures.populate_refusals;
     status.lost_forwards = ::fixy::saturating_narrow<uint32_t>(vigil.lost_forwards());
+    const crucible::RecordPauses::Figures pauses = vigil.record_pauses();
+    status.recording_pauses = pauses.count;
+    status.recording_pause_ns = pauses.total.raw();
+    status.longest_pause_ns = pauses.longest.raw();
+    status.limited_pauses = pauses.limited;
+    status.iterations_past_log = vigil.iterations_past_the_log();
+    // The table of the handles counts these ops, because no foreign thread reaches the Vigil.
+    status.foreign_ops = ::fixy::saturating_narrow<uint32_t>(crucible::vessel::vigil_handles.foreign_ops(handle));
     const ActiveRegionFigures region_figures =
         vigil
             .with_active_region(vigil.mint_producer_context(),
@@ -1032,7 +1048,9 @@ uint32_t crucible_flush(CrucibleHandle h, uint32_t* out) noexcept {
 
 // The status of the Vigil of the handle (status_of).
 uint32_t crucible_read_status(CrucibleHandle h, CrucibleStatus* out) noexcept {
-    return answer(h, out, [](crucible::Vigil& vigil) noexcept -> CrucibleStatus { return status_of(vigil); });
+    return answer(h, out, [h](crucible::Vigil& vigil) noexcept -> CrucibleStatus {
+        return status_of(vigil, crucible::vessel::VigilHandle{h});
+    });
 }
 
 // The memory policy of the calling thread for the Vigil of the handle (memory_policy_word_of).

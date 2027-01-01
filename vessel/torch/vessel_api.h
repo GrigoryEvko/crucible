@@ -256,7 +256,7 @@ CRUCIBLE_VESSEL_API uint64_t crucible_layout_digest(void) CRUCIBLE_VESSEL_NOEXCE
 
 // The version of the layout of CrucibleConfiguration.
 enum {
-    CRUCIBLE_CONFIGURATION_VERSION = 1
+    CRUCIBLE_CONFIGURATION_VERSION = 2
 };
 
 // The lines that a load of the perf layer reports
@@ -295,7 +295,11 @@ enum {
 //   pmu_period_hardware, pmu_period_dynamic, pmu_period_software
 //                        the sample period of each class of PMU event, or 0
 //                        for the period of the event
-//   host_profiles        the absolute path of the directory of the host
+//   recording_pause_ms   the longest pause of the program at a full buffer of
+//                        the recording, in milliseconds.  The program sleeps
+//                        until the background gives room, so the recording
+//                        loses no op.  0 permits no pause
+//   host_profiles       the absolute path of the directory of the host
 //                        profiles, with its zero, or null or an empty text for
 //                        no directory.  The first Vigil of the process reads
 //                        the profile of its host there, and with no directory
@@ -311,6 +315,7 @@ typedef struct {
     uint64_t pmu_period_hardware;
     uint64_t pmu_period_dynamic;
     uint64_t pmu_period_software;
+    uint64_t recording_pause_ms;
     const char* host_profiles;
 } CrucibleConfiguration;
 
@@ -685,11 +690,14 @@ enum {
     // Each op of the forward, or no forward had an exit.  A region can hold it.
     CRUCIBLE_FORWARD_WHOLE = 0,
     // The forward has more ops than a region holds (Vigil::has_too_long_forward).
-    // This value comes before the next one, because more room changes nothing.
+    // This value comes before the next two, because more room changes nothing.
     CRUCIBLE_FORWARD_TOO_LONG = 1,
     // The recording refused an op of the forward or the records of one
     // (Vigil::has_forward_with_refused_ops).
-    CRUCIBLE_FORWARD_REFUSED_OPS = 2
+    CRUCIBLE_FORWARD_REFUSED_OPS = 2,
+    // The forward has more records than the metadata log holds for one iteration
+    // (Vigil::has_forward_past_the_log).
+    CRUCIBLE_FORWARD_PAST_LOG = 3
 };
 
 // The status of a Vigil in one block, which crucible_read_status writes.  The
@@ -742,6 +750,18 @@ enum {
 //     ran many short ones while the background was behind.  The background
 //     counts them, and the read is an acquire load.  The field stays at its
 //     largest value when the count passes it
+//   - recording_pauses, recording_pause_ns and longest_pause_ns: the pauses of
+//     the program at a full buffer of the recording, their sum and the longest
+//     one.  limited_pauses counts the ones that ended at the longest time of
+//     the configuration, with no room.  The foreground counts them, and each
+//     read is an acquire load (Vigil::record_pauses)
+//   - iterations_past_log: the iterations that gave no region because the
+//     metadata log cannot hold their records.  The background counts them, and
+//     the read is an acquire load
+//   - foreign_ops: the ops that a thread other than the one of the Vigil ran
+//     in the session.  Each one ran eagerly, and the recording does not hold
+//     it.  Each such thread counts its own ops, and the read is an acquire
+//     load.  These two fields stay at their largest value too
 // The block is no atomic snapshot: the entry reads each field of the
 // background thread one at a time, so two of them can come from two moments,
 // and they need not agree with the foreground fields of the same block.  So a
@@ -759,6 +779,10 @@ typedef struct {
     uint64_t metalog_refused_tails;
     uint64_t metalog_late_segments;
     uint64_t metalog_populate_refusals;
+    uint64_t recording_pauses;
+    uint64_t recording_pause_ns;
+    uint64_t longest_pause_ns;
+    uint64_t limited_pauses;
     uint32_t bg_iterations;
     uint32_t ring_size;
     uint32_t metalog_size;
@@ -771,6 +795,8 @@ typedef struct {
     uint32_t step_mark_boundaries;
     uint32_t replay_cursor;
     uint32_t lost_forwards;
+    uint32_t iterations_past_log;
+    uint32_t foreign_ops;
 } CrucibleStatus;
 
 // out: the status of the Vigil (CrucibleStatus).  One call reads each field,

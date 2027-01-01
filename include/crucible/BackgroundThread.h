@@ -1853,7 +1853,7 @@ private:
         // log counts its room from the oldest held record to the newest one, so the
         // bound follows from its capacity alone.
         [[nodiscard]] static uint64_t most_held_records(MetaLogConsumerView log) noexcept {
-            return ::fixy::saturating_sub(log->capacity(), uint64_t{kMaxOpRecords});
+            return most_records_of_an_iteration(log->capacity());
         }
 
         // The detect stage calls this after each op.  It drops the held ops
@@ -2352,6 +2352,12 @@ public:
         const ::fixy::concurrent::EventWaitEnd end = room_.wait<FlushPolicy>(waiter, is_over, deadline);
         if (given_position_of_(needed.count, *ring, *log, reset_) >= needed.least) return RoomEnd::has_room;
         return end == ::fixy::concurrent::EventWaitEnd::deadline_passed ? RoomEnd::limit_passed : RoomEnd::no_pipeline;
+    }
+
+    // The most records of an iteration that gives a region, for a log of this capacity
+    // (DetectState::most_held_records).
+    [[nodiscard]] static constexpr uint64_t most_records_of_an_iteration(uint64_t log_capacity) noexcept {
+        return ::fixy::saturating_sub(log_capacity, uint64_t{kMaxOpRecords});
     }
 
     // True when the producer can write the marks of its next forwards over no mark that the

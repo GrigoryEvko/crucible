@@ -55,6 +55,7 @@ import os
 import platform
 import sys
 import threading
+import time
 import types
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -262,6 +263,10 @@ class CrucibleStatus(ctypes.Structure):
         ("metalog_refused_tails", ctypes.c_uint64),
         ("metalog_late_segments", ctypes.c_uint64),
         ("metalog_populate_refusals", ctypes.c_uint64),
+        ("recording_pauses", ctypes.c_uint64),
+        ("recording_pause_ns", ctypes.c_uint64),
+        ("longest_pause_ns", ctypes.c_uint64),
+        ("limited_pauses", ctypes.c_uint64),
         ("bg_iterations", ctypes.c_uint32),
         ("ring_size", ctypes.c_uint32),
         ("metalog_size", ctypes.c_uint32),
@@ -274,6 +279,8 @@ class CrucibleStatus(ctypes.Structure):
         ("step_mark_boundaries", ctypes.c_uint32),
         ("replay_cursor", ctypes.c_uint32),
         ("lost_forwards", ctypes.c_uint32),
+        ("iterations_past_log", ctypes.c_uint32),
+        ("foreign_ops", ctypes.c_uint32),
     ]
 
 
@@ -443,7 +450,7 @@ class CrucibleExportResult(ctypes.Structure):
 class ConfigurationLayout(enum.IntEnum):
     """The version of the layout of CrucibleConfiguration (CRUCIBLE_CONFIGURATION_* of vessel_api.h)."""
 
-    VERSION = 1
+    VERSION = 2
 
 
 class PerfReports(enum.IntEnum):
@@ -500,6 +507,7 @@ class CrucibleConfiguration(ctypes.Structure):
         ("pmu_period_hardware", ctypes.c_uint64),
         ("pmu_period_dynamic", ctypes.c_uint64),
         ("pmu_period_software", ctypes.c_uint64),
+        ("recording_pause_ms", ctypes.c_uint64),
         ("host_profiles", ctypes.c_char_p),
     ]
 
@@ -530,13 +538,16 @@ PMU_PERIOD_HARDWARE_VARIABLE = "CRUCIBLE_PERF_PMU_PERIOD_HW"
 PMU_PERIOD_DYNAMIC_VARIABLE = "CRUCIBLE_PERF_PMU_PERIOD_IBS"
 PMU_PERIOD_SOFTWARE_VARIABLE = "CRUCIBLE_PERF_PMU_PERIOD_SW"
 TENSOR_MEMORY_VARIABLE = "CRUCIBLE_TENSOR_MEMORY"
+RECORDING_PAUSE_VARIABLE = "CRUCIBLE_RECORDING_PAUSE_MS"
 HOST_PROFILES_VARIABLE = "CRUCIBLE_HOST_PROFILE_DIR"
 CACHE_HOME_VARIABLE = "XDG_CACHE_HOME"
 HOME_VARIABLE = "HOME"
 # The most characters of the value of a directory variable.
 _DIRECTORY_CHARACTERS = 1024
-# The largest period that the record holds.
-_LARGEST_PERIOD = (1 << 64) - 1
+# The largest number that a word of 64 bits of the record holds.
+_LARGEST_WORD = (1 << 64) - 1
+# The longest pause of the program at a full buffer of the recording with no variable, in milliseconds.
+PRESET_RECORDING_PAUSE_MS = 10_000
 
 
 def directory_of(value: str | None) -> str | None:
@@ -585,7 +596,19 @@ def period_of(value: str | None) -> int:
     if not value or not value.isascii() or not value.isdigit():
         return 0
     period = int(value)
-    return period if period <= _LARGEST_PERIOD else 0
+    return period if period <= _LARGEST_WORD else 0
+
+
+def recording_pause_ms_of(value: str | None) -> int:
+    """Return the longest pause of the value of CRUCIBLE_RECORDING_PAUSE_MS, in milliseconds.
+
+    A pause is ASCII decimal digits of a number that fits 64 bits, and 0
+    permits no pause.  Each other value gives PRESET_RECORDING_PAUSE_MS.
+    """
+    if not value or not value.isascii() or not value.isdigit():
+        return PRESET_RECORDING_PAUSE_MS
+    pause = int(value)
+    return pause if pause <= _LARGEST_WORD else PRESET_RECORDING_PAUSE_MS
 
 
 def perf_reports_of(environment: Mapping[str, str]) -> PerfReports:
@@ -610,9 +633,10 @@ def configuration_of(environment: Mapping[str, str]) -> CrucibleConfiguration:
     """Return the record of the configuration of a Vigil from the environment (CrucibleConfiguration of vessel_api.h).
 
     The record holds the reports of the perf layer (perf_reports_of), the
-    memory of the tensors (tensor_memory_of), the PMU periods (period_of) and
-    the directory of the host profiles (host_profiles_of).  The record keeps
-    the bytes of the path alive.
+    memory of the tensors (tensor_memory_of), the PMU periods (period_of), the
+    longest pause of the program (recording_pause_ms_of) and the directory of
+    the host profiles (host_profiles_of).  The record keeps the bytes of the
+    path alive.
     """
     profiles = host_profiles_of(environment)
     return CrucibleConfiguration(
@@ -623,6 +647,7 @@ def configuration_of(environment: Mapping[str, str]) -> CrucibleConfiguration:
         pmu_period_hardware=period_of(environment.get(PMU_PERIOD_HARDWARE_VARIABLE)),
         pmu_period_dynamic=period_of(environment.get(PMU_PERIOD_DYNAMIC_VARIABLE)),
         pmu_period_software=period_of(environment.get(PMU_PERIOD_SOFTWARE_VARIABLE)),
+        recording_pause_ms=recording_pause_ms_of(environment.get(RECORDING_PAUSE_VARIABLE)),
         host_profiles=None if profiles is None else os.fsencode(profiles),
     )
 
@@ -937,13 +962,18 @@ EAGER_REASONS: dict[str, EagerReason] = {
                                 "its tensors", CALLS_TO_REASON),
     "no region": EagerReason("the session still has no compiled region of this model. A region needs calls that run the "
                              "same ops. The count lost_forwards of the status tells how many calls came too fast one "
-                             "after the other for the recording", CALLS_TO_NO_REGION),
+                             "after the other while the program could not pause for the recording",
+                             CALLS_TO_NO_REGION),
     "too long": EagerReason("the forward runs more ops than a region holds, which is about 262,000. A part of the "
                             "forward, such as the module of one step of a loop, can replay when enable_region_replay "
                             "gets that module", CALLS_TO_REASON),
     "refused ops": EagerReason("the recording had no room for an op of the call, and a region holds each op of a call. "
-                               "The counts ring_drops, metalog_refused_ops and metalog_refused_tails of the status "
-                               "name the full buffer", CALLS_TO_REASON),
+                               "The program pauses for room, unless CRUCIBLE_RECORDING_PAUSE_MS is 0 or a pause "
+                               "reached its limit. The counts ring_drops, metalog_refused_ops and "
+                               "metalog_refused_tails of the status name the full buffer", CALLS_TO_REASON),
+    "past the log": EagerReason("the tensors of the ops of the forward need more records than the recording holds, "
+                                "which is about 1,048,000. A part of the forward, such as one module, can replay when "
+                                "enable_region_replay gets that module", CALLS_TO_REASON),
     "other ops": EagerReason("one call is not one iteration of the recorded region. The calls have different sizes, "
                              "run different ops or read their tensors in different ways, and a session replays calls "
                              "of one size and one sequence of ops that come in a row",
@@ -975,11 +1005,13 @@ class LastForward(enum.IntEnum):
     TOO_LONG = 1
     # The recording refused an op of the forward or the records of one.
     REFUSED_OPS = 2
+    # The forward has more records than the log holds for one iteration.
+    PAST_LOG = 3
 
 
 # The name in EAGER_REASONS of each value of LastForward, at the place of the value.  An eager call reads
 # one field of the status here, because each read of a ctypes field costs some hundred instructions.
-_REASONS_OF_FORWARD: tuple[str | None, ...] = (None, "too long", "refused ops")
+_REASONS_OF_FORWARD: tuple[str | None, ...] = (None, "too long", "refused ops", "past the log")
 
 
 def reason_of_recording(status: CrucibleStatus) -> str | None:
@@ -992,6 +1024,58 @@ def reason_of_recording(status: CrucibleStatus) -> str | None:
         A name of EAGER_REASONS, or None for a recording that holds each op of a forward that a region can hold
     """
     return _REASONS_OF_FORWARD[status.last_forward]
+
+
+# The share of the time of a session that the pauses of the recording can take with no line in the log.
+QUIET_PAUSE_SHARE = 0.01
+
+
+def recording_notes_of(status: CrucibleStatus, seconds: float) -> dict[str, str]:
+    """Return the lines about the recording that the user of a session must know, each under its name.
+
+    Args:
+        status: The status of the Vigil
+        seconds: The time since the open of the session
+
+    Returns:
+        "pauses" when the pauses took more than QUIET_PAUSE_SHARE of the time, "limit" when a pause ended with no
+        room, "past log" when an iteration has more records than the log holds, and "threads" when another thread ran
+        ops of the session
+    """
+    notes: dict[str, str] = {}
+    paused = status.recording_pause_ns / 1e9
+    if paused > QUIET_PAUSE_SHARE * seconds:
+        times = "1 time" if status.recording_pauses == 1 else f"{status.recording_pauses} times"
+        notes["pauses"] = (f"The recording paused the program {times}, {paused:.2f} s in total. This ends when the "
+                           f"replay starts. {RECORDING_PAUSE_VARIABLE}=0 turns the pauses off.")
+    if status.limited_pauses != 0:
+        notes["limit"] = (f"The recording found no room in a pause of {status.longest_pause_ns / 1e9:.2f} s, so it "
+                          f"lost ops, and their iterations give no region. {RECORDING_PAUSE_VARIABLE} gives the "
+                          f"longest pause in milliseconds.")
+    if status.iterations_past_log != 0:
+        notes["past log"] = ("An iteration has more records than the recording holds, so it gives no region and "
+                             "runs eagerly. A part of the iteration, such as one module, can replay when "
+                             "enable_region_replay gets that module.")
+    if status.foreign_ops != 0:
+        notes["threads"] = (f"Another thread ran {status.foreign_ops} ops of the session. They ran eagerly, and the "
+                            f"recording does not hold them.")
+    return notes
+
+
+class RecordingNotes:
+    """The lines about the recording of one session in the log, each one time (recording_notes_of)."""
+
+    def __init__(self) -> None:
+        """Start the time of the session."""
+        self._start = time.monotonic()
+        self._told: set[str] = set()
+
+    def tell(self, status: CrucibleStatus) -> None:
+        """Write each line that the status asks for and that this session did not write."""
+        for name, text in recording_notes_of(status, time.monotonic() - self._start).items():
+            if name not in self._told:
+                self._told.add(name)
+                log.warning("[crucible] %s", text)
 
 
 class EagerReasons:
@@ -4030,6 +4114,11 @@ class CrucibleNative:
         # close reads, or None before the open and after the close.
         self._session: CrucibleSession | None = None
 
+        # The lines about the recording of the session in the log, and the
+        # steps of an optimizer that _mark_step saw in it.
+        self._notes = RecordingNotes()
+        self._steps: int = 0
+
     def __enter__(self) -> "CrucibleNative":
         """Activate the controller, or return it unchanged if already active.
 
@@ -4061,6 +4150,8 @@ class CrucibleNative:
         # leaves nothing behind.
         self._session = self._dispatch.open_session(SessionOption.RECORD)
         self._handle = self._session.handle
+        self._notes = RecordingNotes()
+        self._steps = 0
 
         # From here the Vigil exists and owns a background thread, so every
         # later step that can fail has to give it back.  A signal handler can
@@ -4120,7 +4211,25 @@ class CrucibleNative:
         gave the change back.
         """
         self._release_python_state()
+        self._end_recording()
         self._close_session()
+
+    def _end_recording(self) -> None:
+        """Wait until the background processed each recorded op, and write what the user must know of the recording.
+
+        The end of the Vigil stops the background, which leaves the ops of a
+        full buffer unprocessed.  So the wait comes first, and it is as long
+        as the background needs for the ops of one full buffer.  A child of a
+        fork has no background, and another thread can hold no Vigil of this
+        one, so there the close goes on and gives its own error.
+        """
+        if self._vessel is None or self._handle == 0:
+            return
+        try:
+            self._vessel.flush(self._handle)
+            self._notes.tell(self._vessel.status(self._handle))
+        except RuntimeError as error:
+            log.debug("[crucible] the session ends with no flush: %s", error)
 
     def _release_python_state(self) -> None:
         """Turn the dispatch key off, then give back each Python object that the session changed.
@@ -5601,10 +5710,19 @@ class CrucibleNative:
         The hook of PyTorch runs after the ops of the step, on the thread of the
         step.  A step on another thread marks nothing, because the Vigil of this
         session records the loop of its own thread (mark_iteration_entry).
+
+        A long loop shows a pause of its recording while it runs.  So the hook
+        reads the status at the steps 1, 2, 4, 8 and so on, which a loop with
+        many steps does not feel.
         """
         del optimizer, args, kwargs
-        if self._handle != 0 and self._dispatch is not None:
-            self._dispatch.mark_iteration_entry(self._handle)
+        if self._handle == 0 or self._dispatch is None:
+            return
+        if not self._dispatch.mark_iteration_entry(self._handle) or self._vessel is None:
+            return
+        self._steps += 1
+        if self._steps & (self._steps - 1) == 0:
+            self._notes.tell(self._vessel.status(self._handle))
 
     def mark_iteration(self) -> None:
         """Mark the end of an iteration of a loop that steps no optimizer of PyTorch.

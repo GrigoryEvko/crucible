@@ -779,6 +779,12 @@ public:
     // cause.
     [[nodiscard]] bool has_forward_with_refused_ops() const noexcept { return has_refused_ops_; }
 
+    // True when the last forward with an exit has more records than the metadata log
+    // can hold for one iteration (BackgroundThread::most_records_of_an_iteration).
+    // The recording lost no op of it, but it gets no region, and a front end can tell
+    // the user why it runs eagerly.
+    [[nodiscard]] bool has_forward_past_the_log() const noexcept { return is_forward_past_the_log_; }
+
     // The marks of the op that the front end gives next, which the front end
     // folds into its guard word, or EntryMarks::none for each op after the
     // first one.  The front end takes them one time for each op, before it
@@ -1334,6 +1340,9 @@ public:
     [[nodiscard]] uint32_t bg_boundaries_from(IterationDetector::BoundarySource source) const {
         return bg_.shared().boundary_sources.of(source);
     }
+    // The iterations that gave no region because the metadata log cannot hold their records
+    // (BackgroundThread::BoundarySources), with an acquire read.
+    [[nodiscard]] uint32_t iterations_past_the_log() const { return bg_.shared().boundary_sources.past_the_log(); }
     // The forwards that gave no region because the program ran many short ones while the
     // pipeline was behind (BackgroundThread::lost_forwards), with an acquire read.
     [[nodiscard]] uint64_t lost_forwards() const noexcept { return bg_.shared().lost_forwards(); }
@@ -2953,6 +2962,8 @@ private:
     bool is_forward_too_long_ = false;
     // The recording refused an op or the records of an op of the last forward.
     bool has_refused_ops_ = false;
+    // The last forward has more records than the metadata log holds for one iteration.
+    bool is_forward_past_the_log_ = false;
     // The exits of forwards since the last step mark, and between the two step
     // marks before it (mark_forward_exit).
     uint32_t exits_since_step_ = 0;
@@ -2988,8 +2999,10 @@ private:
     // count of now.
     ::fixy::FixedArray<uint64_t, 256> waited_since_{};
     uint64_t waits_begun_ = 0;
-    // The count of the ops of the ring at the entry of the last forward.
+    // The count of the ops of the ring at the entry of the last forward, and the
+    // position of its first record in the metadata log.
     uint64_t forward_start_ = 0;
+    MetaIndex forward_first_record_{0};
     // The refusals of the recording at the entry of the last forward
     // (count_refusals_).
     uint64_t refusals_at_entry_ = 0;

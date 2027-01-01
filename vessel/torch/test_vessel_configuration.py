@@ -13,6 +13,9 @@ of vessel_api.h at each create.  The checks:
                CRUCIBLE_PERF_QUIET that starts with 1 gives NONE
     periods    a period is ASCII decimal digits of a number above zero that
                fits 64 bits, and each other value gives 0
+    pauses     the longest pause of the recording is ASCII decimal digits of a
+               number of milliseconds that fits 64 bits, and 0 permits no
+               pause.  Each other value gives 10,000
     profiles   the directory of the host profiles is CRUCIBLE_HOST_PROFILE_DIR,
                else crucible/host-profiles under XDG_CACHE_HOME, else under
                HOME/.cache.  A relative value, a value with a ".." part and a
@@ -36,14 +39,18 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from crucible_native import (  # noqa: E402
+    PRESET_RECORDING_PAUSE_MS,
     ConfigurationLayout,
     CrucibleConfiguration,
+    CrucibleStatus,
     PerfReports,
     TensorMemory,
     configuration_of,
     host_profiles_of,
     perf_reports_of,
     period_of,
+    recording_notes_of,
+    recording_pause_ms_of,
 )
 
 
@@ -94,6 +101,35 @@ def check_periods(problems: list[str]) -> None:
     check(problems, period_of(None) == 0, "an absent variable gives the period of the event")
 
 
+def check_pauses(problems: list[str]) -> None:
+    """The longest pause of the recording is a decimal number that fits 64 bits, and 0 is one."""
+    check(problems, configuration_of({}).recording_pause_ms == PRESET_RECORDING_PAUSE_MS == 10_000,
+          "an empty environment gives a longest pause of 10 seconds")
+    check(problems, configuration_of({"CRUCIBLE_RECORDING_PAUSE_MS": "0"}).recording_pause_ms == 0,
+          "the value 0 permits no pause")
+    check(problems, recording_pause_ms_of("250") == 250, "a decimal number gives its pause")
+    check(problems, recording_pause_ms_of(str((1 << 64) - 1)) == (1 << 64) - 1, "the largest number of 64 bits is a pause")
+    for value in ("", "-5", "+5", " 5", "5ms", str(1 << 64), "\u0665"):
+        check(problems, recording_pause_ms_of(value) == PRESET_RECORDING_PAUSE_MS, f"the value {value!r} gives the preset")
+
+
+def check_notes(problems: list[str]) -> None:
+    """The lines about the recording: none for a recording that the user does not feel, and one for each loss."""
+    check(problems, not recording_notes_of(CrucibleStatus(), 1.0), "a recording with no pause and no loss has no line")
+    short = CrucibleStatus(recording_pauses=1, recording_pause_ns=9_000_000)
+    check(problems, not recording_notes_of(short, 1.0), "pauses of less than 1 % of the time have no line")
+    paused = recording_notes_of(CrucibleStatus(recording_pauses=3, recording_pause_ns=310_000_000), 10.0)
+    check(problems, paused == {"pauses": "The recording paused the program 3 times, 0.31 s in total. This ends when the "
+                                         "replay starts. CRUCIBLE_RECORDING_PAUSE_MS=0 turns the pauses off."},
+          f"the pauses of 3 % of the time give one line, and not {paused}")
+    limited = recording_notes_of(CrucibleStatus(limited_pauses=1, longest_pause_ns=10_000_000_000), 100.0)
+    check(problems, set(limited) == {"limit"} and "10.00 s" in limited["limit"], "a pause at its limit has a line")
+    past = recording_notes_of(CrucibleStatus(iterations_past_log=2), 1.0)
+    check(problems, set(past) == {"past log"}, "an iteration past the log has a line")
+    foreign = recording_notes_of(CrucibleStatus(foreign_ops=12), 1.0)
+    check(problems, set(foreign) == {"threads"} and "12 ops" in foreign["threads"], "ops of another thread have a line")
+
+
 def check_profiles(problems: list[str]) -> None:
     """The directory of the host profiles follows its three variables in order."""
     check(problems, host_profiles_of({}) is None, "no variable names no directory")
@@ -120,6 +156,8 @@ def main() -> int:
     check_record(problems)
     check_reports(problems)
     check_periods(problems)
+    check_pauses(problems)
+    check_notes(problems)
     check_profiles(problems)
     for line in problems:
         print(f"  FAIL: {line}")

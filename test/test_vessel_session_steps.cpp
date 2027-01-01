@@ -46,6 +46,7 @@ constexpr CrucibleConfiguration kConfiguration{
     .pmu_period_hardware = 0,
     .pmu_period_dynamic = 0,
     .pmu_period_software = 0,
+    .recording_pause_ms = 10000,
     .host_profiles = nullptr,
 };
 
