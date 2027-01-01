@@ -1071,6 +1071,8 @@ void require_ranges_are_offered(::fixy::TestRunnerCtx const& test) {
                                           .expect("the pages lie in the committed range"))
                               .expect("the list has room for each range"));
     }
+    // The thread can be on another CPU than at its writes, and the offer passes over a page in the batch of that CPU.
+    ::crucible::test::settle_new_pages();
     CRUCIBLE_TEST_ASSERT(test, reservation.offer_all(ranges).is_empty());
     constexpr std::uint8_t kLater = 0x2e;
     ::fixy::View<std::uint8_t> const bytes = reservation.bytes_of(whole);
