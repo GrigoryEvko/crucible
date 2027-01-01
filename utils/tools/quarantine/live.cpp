@@ -3131,9 +3131,11 @@ private:
     }
 
     // True when each copy of an object of the class TYPE keeps each member in its place: no constructor and no
-    // assignment of the class or of a base has a written body.
+    // assignment of the class or of a base has a written body.  The direct question declares no implicit
+    // member, because GCC keeps such a member for the program.
     static bool copies_in_place(tree type) {
-        for (tree const functions : {CLASSTYPE_CONSTRUCTORS(type), get_class_binding(type, assign_op_identifier)}) {
+        for (tree const functions :
+             {CLASSTYPE_CONSTRUCTORS(type), get_class_binding_direct(type, assign_op_identifier)}) {
             for (ovl_iterator one(functions); one; ++one) {
                 if (TREE_CODE(*one) != FUNCTION_DECL || user_provided_p(*one)) {
                     return false;
@@ -6249,7 +6251,8 @@ private:
         if (keeper == NULL_TREE || object == NULL_TREE || !CLASS_TYPE_P(keeper) || keeper == object) {
             return home;
         }
-        for (ovl_iterator door(get_class_binding(keeper, ovl_op_identifier(false, INDIRECT_REF))); door; ++door) {
+        for (ovl_iterator door(get_class_binding_direct(keeper, ovl_op_identifier(false, INDIRECT_REF))); door;
+             ++door) {
             if (is_owned_object_door(*door) && element_class(TREE_TYPE(TREE_TYPE(TREE_TYPE(*door)))) == object) {
                 return places_.part(home, kOwnedIndex, object);
             }

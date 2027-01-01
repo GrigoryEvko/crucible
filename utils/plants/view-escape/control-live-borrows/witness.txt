@@ -619,3 +619,16 @@ exit kept_owners pass
 compile many_owners src/many_owners.cpp must-consume=on
 flag many_owners -freflection
 exit many_owners pass
+
+# In the unit implicit_members the plugin reads a class that the program assigns only in a template of the
+# library.  An implicit member that the plugin declares gives an own statement at the class (24), and the
+# unit has no such row.
+compile implicit_members src/implicit_members.cpp must-consume=on abi-boundary=on
+flag implicit_members -freflection
+exit implicit_members pass
+finding implicit_members quarantine region src/implicit_members.cpp:22:1 | ABI[reads-implicit-members]
+finding implicit_members quarantine opted-out src/implicit_members.cpp:25:16 | raw-pointer-object object
+finding implicit_members quarantine opted-out src/implicit_members.cpp:26:16 | raw-pointer-object names
+finding implicit_members lifetime-twin unmarked-store src/implicit_members.cpp:37:21 | planted::turn_rows() parameter 1 into parameter 2
+finding implicit_members lifetime-twin unmarked-store src/implicit_members.cpp:37:33 | planted::turn_rows() parameter 2 into parameter 1
+finding implicit_members quarantine std-entity src/implicit_members.cpp:37:61 | std::swap

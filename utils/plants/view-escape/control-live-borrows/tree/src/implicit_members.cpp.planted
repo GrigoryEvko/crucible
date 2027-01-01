@@ -1,0 +1,39 @@
+// The plugin reads the members of a class, and it declares no implicit member, because GCC keeps such a
+// member for the program.  The class Row gets its assignment only from a template of the standard library.
+#include <foundation/Quarantine.h>
+
+#include <utility>
+
+namespace planted {
+
+// A class whose assignment has a written body, so the implicit assignment of a class around it has one too.
+class Place {
+    int value_ = 0;
+
+public:
+    constexpr Place() noexcept = default;
+    constexpr Place(Place const& other) noexcept = default;
+    constexpr Place& operator=(Place const& other) noexcept {
+        value_ = other.value_;
+        return *this;
+    }
+};
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[reads-implicit-members]: the unit holds two addresses in a row that only the library assigns")
+
+struct Row {
+    int const* object = nullptr;
+    int const* names = nullptr;
+    Place place{};
+};
+
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+int read_row(int const& first, int const& second) noexcept {
+    Row const row{&first, &second};
+    return *row.object + *row.names;
+}
+
+void turn_rows(Row& first, Row& second) noexcept { std::swap(first, second); }
+
+}  // namespace planted
