@@ -210,14 +210,15 @@ public:
     static constexpr std::size_t channel_capacity = most_;
     // The facts of the ring as a part that holds contents (foundation/alloc/PlaceFacts.h).  The
     // places count each chunk of the ring, also an empty one and one in the hand of a side.  A
-    // writer that finds no empty chunk gives none away.
+    // writer can take each empty chunk before it passes one, and a read lends one chunk.  A writer
+    // that finds no empty chunk gives none away.
     [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
         using ::foundation::core::ElementCount;
         return ::foundation::alloc::PlaceFacts{
             .places = ElementCount{channel_capacity},
             .order = ::foundation::alloc::EndOrder::first_in_first_out,
             .when_full = ::foundation::alloc::FullAnswer::refuses,
-            .held_by_starter = ElementCount{std::size_t{1}},
+            .held_by_starter = ElementCount{channel_capacity},
             .held_by_ender = ElementCount{std::size_t{1}},
             .in_hand = ::foundation::alloc::HandCount::in_places,
         };

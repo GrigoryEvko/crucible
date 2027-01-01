@@ -294,7 +294,6 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
-#include <foundation/core/Compare.h>
 #include <foundation/core/LoanKeyTrait.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
@@ -397,14 +396,15 @@ public:
     // The most items that one visit in place lends (the visit in place).
     static constexpr std::size_t visit_bound = visit_lines_ == 0 ? quarter_ : visit_lines_ * line_items_;
     // The facts of the ring as a part that holds items (foundation/alloc/PlaceFacts.h).  A push of a
-    // full ring leaves its item with the producer.  The consumer holds back the items that a visit
-    // lends to its body, or the single pops of one line before the publish of them.
+    // full ring leaves its item with the producer.  While the bodies of a visit run, the consumer holds
+    // back the items of the visit, and the single pops of one line that no publish showed before it
+    // (the lazy tail).
     [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
         return ::foundation::alloc::PlaceFacts{
             .places = ::foundation::core::ElementCount{most_items},
             .order = ::foundation::alloc::EndOrder::first_in_first_out,
             .when_full = ::foundation::alloc::FullAnswer::refuses,
-            .held_by_ender = ::foundation::core::ElementCount{::foundation::core::max(visit_bound, line_items)},
+            .held_by_ender = ::foundation::core::ElementCount{visit_bound + line_items},
         };
     }
     static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;

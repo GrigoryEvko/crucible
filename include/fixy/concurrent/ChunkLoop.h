@@ -576,11 +576,12 @@ public:
     static constexpr std::size_t chunk_items = ring_type_::chunk_items;
     static constexpr std::size_t chunk_bytes = sizeof(chunk_type);
 
-    // The facts of the ring of the loop (foundation/alloc/PlaceFacts.h), but a writer that finds
-    // no empty chunk waits for one.
+    // The facts of the ring of the loop (foundation/alloc/PlaceFacts.h), but the writer has one chunk
+    // in hand at a time, and it waits when it finds no empty one.
     [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
         ::foundation::alloc::PlaceFacts facts = ring_type_::place_facts();
         facts.when_full = ::foundation::alloc::FullAnswer::waits;
+        facts.held_by_starter = ::foundation::core::ElementCount{std::size_t{1}};
         return facts;
     }
 
