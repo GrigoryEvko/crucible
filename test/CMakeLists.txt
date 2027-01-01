@@ -464,6 +464,10 @@ crucible_test(test_background_thread_fork)
 crucible_test(test_background_thread_copy_before_release)
 # The detect stage lets go of ops before their records fill the metadata log.
 crucible_test(test_background_thread_held_records)
+# The program waits at a full buffer of the recording.  A wait that misses its wake
+# fails the test at the time limit.
+crucible_test(test_record_pause)
+set_tests_properties(test_record_pause PROPERTIES TIMEOUT 120)
 # The detect stage pairs each tail of the log with its op, and a tail out of
 # order ends the process.
 crucible_test(test_background_thread_scalar_tails)

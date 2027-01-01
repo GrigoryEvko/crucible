@@ -354,9 +354,13 @@ private:
 // The pipeline releases a tail when the build stage received the message that brings its floor
 // (crucible/CopiedFloors.h).  A stage at the gate receives no message, so the ring keeps each
 // tail.  The drain stage and the detect stage go on, so the trace ring gets empty.
+//
+// The configuration permits no pause, so an op that finds a full ring is refused for good.
 class HeldTails final {
 public:
-    HeldTails() : vigil_{crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {})} {
+    HeldTails()
+        : vigil_{crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()},
+                                      Vigil::Config{.longest_pause = crucible::RecordPauses::Time{0}})} {
         // The first forward of a model gives no region, so the next one is the first to hold.
         record_held_forward_();
     }
@@ -654,9 +658,10 @@ void test_a_full_trace_ring_tells_the_front_end() {
 }
 
 // The metadata log also holds the records of a forward until its exit.  A log of the
-// smallest budget has no room for the records of the last ops of a longer forward.
-// The ring takes those ops with no records, so only the count of the log shows them.
-void test_a_forward_with_refused_records_gets_no_region() {
+// smallest budget has no room for the records of a longer forward.  The recording still loses
+// no op, because the detect stage lets go of the first ops of the forward and the program waits
+// for their room.  But the forward gives no region.
+void test_a_forward_past_the_log_gets_no_region() {
     constexpr uint32_t kPlainOp = 1;
     constexpr uint32_t kRecordsOfOp = 2;
     constexpr uint32_t kOps = MetaLog::MIN_CAPACITY / kRecordsOfOp + 8;
@@ -666,14 +671,14 @@ void test_a_forward_with_refused_records_gets_no_region() {
         crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, std::move(config))};
     CRUCIBLE_FATAL_INVARIANT(forwards.vigil.meta_log_figures().capacity == MetaLog::MIN_CAPACITY);
     for (uint32_t forward = 0; forward < 2; ++forward) {
-        const uint64_t refused_before = forwards.vigil.meta_log_figures().refused_ops;
         CRUCIBLE_FATAL_INVARIANT(forwards.run(kPlainOp, kOps) == kOps + kLastOps);
-        CRUCIBLE_FATAL_INVARIANT(forwards.vigil.meta_log_figures().refused_ops > refused_before);
-        CRUCIBLE_FATAL_INVARIANT(forwards.vigil.has_forward_with_refused_ops() && !forwards.has_region());
+        CRUCIBLE_FATAL_INVARIANT(!forwards.vigil.has_forward_with_refused_ops() && !forwards.has_region());
     }
-    CRUCIBLE_FATAL_INVARIANT(forwards.vigil.ring_drops() == 0 && forwards.vigil.meta_log_figures().refused_tails == 0);
+    const Vigil::MetaLogFigures figures = forwards.vigil.meta_log_figures();
+    CRUCIBLE_FATAL_INVARIANT(forwards.vigil.ring_drops() == 0 && figures.refused_ops == 0
+                             && figures.refused_tails == 0);
     forwards.expect_a_region_of_short_forwards();
-    ::fixy::check::pass(kTest, "  test_a_forward_with_refused_records: PASSED\n");
+    ::fixy::check::pass(kTest, "  test_a_forward_past_the_log: PASSED\n");
 }
 
 // The region holds the tail of the fused op, and a live fused op gives no
@@ -766,7 +771,7 @@ int main() {
     test_steps_with_more_tails_than_the_ring_give_a_region();
     test_a_refused_tail_counts_and_asks_the_drain_stage();
     test_a_full_trace_ring_tells_the_front_end();
-    test_a_forward_with_refused_records_gets_no_region();
+    test_a_forward_past_the_log_gets_no_region();
     ::fixy::check::pass(kTest, "test_vigil_dispatch_tails: all tests passed\n");
     return 0;
 }

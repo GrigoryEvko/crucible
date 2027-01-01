@@ -127,7 +127,7 @@ void test_a_forward_with_more_tails_than_the_ring_gets_a_region();
 void test_steps_with_more_tails_than_the_ring_give_a_region();
 void test_a_refused_tail_counts_and_asks_the_drain_stage();
 void test_a_full_trace_ring_tells_the_front_end();
-void test_a_forward_with_refused_records_gets_no_region();
+void test_a_forward_past_the_log_gets_no_region();
 
 // The watch of the outputs of an iteration (test_vigil_dispatch_watch.cpp).
 void test_output_watch_names_the_slot_of_each_output();

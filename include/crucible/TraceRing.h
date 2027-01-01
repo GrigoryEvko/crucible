@@ -186,12 +186,13 @@ struct Validated {
 // The op that the record door of the ring takes (crucible/ValidatedOp.h).
 class ValidatedOp;
 
-// A buffer of the recording with no room for an op: the slots of the trace ring, or the
-// records or the tails of the metadata log.
+// A buffer of the recording with no room: the slots of the trace ring, or the records or the
+// tails of the metadata log, for an op, and the queue of the marks for the marks of a forward.
 enum class FullBuffer : uint8_t {
     trace_ring,
     log_records,
     log_tails,
+    forward_marks,
 };
 
 // The answer of a record of one op (try_record of crucible/ValidatedOp.h).  The op stands in each

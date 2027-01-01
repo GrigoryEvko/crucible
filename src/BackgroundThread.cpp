@@ -1340,11 +1340,15 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
     TraceRingSide& ring_side = *owner.ring_;
     DrainStage const stage{};
     // One pop: the ops that the ring holds, at most BATCH_SIZE, in columns of
-    // their count.
-    auto const pop = [&ring_side, &stage, alloc]() noexcept {
-        return ring_side.with_end(stage, [alloc](TraceRing::Consumer& ring) noexcept {
+    // their count.  The program can wait for the slots that the pop gives back.
+    auto const pop = [&ring_side, &stage, &ctx, &room = std::as_const(owner.room_), alloc]() noexcept {
+        TraceRing::OpColumns popped = ring_side.with_end(stage, [alloc](TraceRing::Consumer& ring) noexcept {
             return TraceRing::pop_columns(ring, alloc, TraceRing::ParkEntries::constant<BATCH_SIZE>());
         });
+        if (popped.size() != 0)
+            room.tell(ctx, RoomCount::ring_slots,
+                      ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.total_consumed(); }));
+        return popped;
     };
     // The end of the channel is a parameter, so the body captures no linear end.  The
     // detect stage can wait on its word and not on the channel (detect_park_), so each
@@ -1908,10 +1912,15 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         TailRecord tails{0};
     };
     ReleasedFloors released{};
-    const auto release_copied_records = [&owner, &released]() noexcept {
-        released = {.records = owner.copied_floors_.records(), .tails = owner.copied_floors_.tails()};
-        owner.release_meta_log(PublishStage{}, released.records);
-        owner.release_tails(PublishStage{}, released.tails);
+    const auto release_copied_records = [&owner, &ctx, &released]() noexcept {
+        ReleasedFloors const floors{.records = owner.copied_floors_.records(), .tails = owner.copied_floors_.tails()};
+        if (floors.records == released.records && floors.tails == released.tails) return;
+        released = floors;
+        owner.release_meta_log(PublishStage{}, floors.records);
+        owner.release_tails(PublishStage{}, floors.tails);
+        // The program can wait for the records or for the tails.
+        owner.room_.tell(ctx, RoomCount::log_records, floors.records.raw());
+        owner.room_.tell(ctx, RoomCount::log_tails, ::fixy::bit_cast<uint64_t>(floors.tails));
     };
     // Counts the ops of a marker, or of the markers that waited for a publish.  The count
     // comes after the publish of each region in front of them, because a flush returns at
@@ -1926,6 +1935,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         // when the count reaches the target of the flushes (BackgroundThread::flush).
         // So a flush over many batches pays one wake.
         owner.notify_settled_flushes_(ctx);
+        owner.room_.tell(ctx, RoomCount::processed_ops, owner.count_processed_ring_ops());
     };
 
     // Packs and publishes the parts of a build, or keeps them.

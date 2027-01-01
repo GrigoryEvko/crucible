@@ -4,6 +4,7 @@
 // program to the detect stage of the background pipeline (crucible/BackgroundThread.h).
 //
 //   write(words)        the program writes its next mark, and it never waits
+//   has_room(count)     the program asks if its next marks write over no unread one
 //   look_early()        the program looks how far the stage is before its near slots are full
 //   walk(place, body)   the stage gives the marks from its place on to a body, in their order
 //
@@ -102,6 +103,21 @@ public:
     CRUCIBLE_INLINE void look_early() const noexcept {
         if (written_.load_acquire() - seen_taken_.load_acquire() >= NearMarks / 2) look_at_taken_();
     }
+
+    // The program only.  True when its next count marks write over no mark that the stage did not
+    // read.  A program that asks before it writes, and that waits after a false, loses no mark.  Only a
+    // look that finds no room reads the line of the stage.  Complexity: O(1).
+    [[nodiscard]] bool has_room(std::uint64_t count) const noexcept {
+        std::uint64_t const written = written_.load_acquire();
+        if (written + count - seen_taken_.load_acquire() < QueuedMarks) [[likely]]
+            return true;
+        look_at_taken_();
+        return written + count - seen_taken_.load_acquire() < QueuedMarks;
+    }
+
+    // The count of the marks that the program wrote, and of the ones that the stage is through with.
+    [[nodiscard]] std::uint64_t written() const noexcept { return written_.load_acquire(); }
+    [[nodiscard]] std::uint64_t taken() const noexcept { return taken_.load_acquire(); }
 
     // The detect stage only.  Calls body(words, is_after_loss) for each mark from the place on, until
     // the body gives false or no mark is left.  True takes the mark, and false leaves it for a later

@@ -36,6 +36,7 @@
 #include <crucible/MetaLog.h>
 #include <crucible/MerkleDag.h>
 #include <crucible/PublicationSlot.h>
+#include <crucible/RecordPauses.h>
 #include <crucible/RegionCache.h>
 #include <crucible/SchemaTable.h>
 #include <crucible/TraceRing.h>
@@ -218,9 +219,16 @@ public:
 
         // The bytes of the records of the metadata log.  The log holds the
         // largest power of two of records that fits them (MetaLog::
-        // capacity_of), and it refuses each op past that capacity.
-        // meta_log_figures counts the refusals.
+        // capacity_of).  A log with no room for an op pauses the program
+        // (longest_pause), and meta_log_figures counts each op that the log refused
+        // for good.
         ::fixy::ByteCount meta_log_budget = MetaLog::DEFAULT_BUDGET;
+
+        // The longest pause of the program at a full buffer of the recording
+        // (crucible/RecordPauses.h).  The program sleeps until the background gives
+        // room, so the recording loses no op.  Zero permits no pause: the recording then
+        // goes on without each op that finds a full buffer.
+        RecordPauses::Time longest_pause = RecordPauses::kPresetLongest;
 
         // The directory of the host profiles, from which the first Vigil of
         // the process reads the profile of its host (load_host_topology of
@@ -1316,6 +1324,10 @@ public:
         });
     }
 
+    // The pauses of the program at a full buffer of the recording: their count, their sum, the
+    // longest one, and the ones that ended at their limit.  Any thread reads them.
+    [[nodiscard]] RecordPauses::Figures record_pauses() const noexcept { return pauses_.figures(); }
+
     [[nodiscard]] uint32_t bg_iterations_completed() const { return bg_.shared().iterations_completed.get(); }
     // The count of the boundaries that one source of the iteration detector
     // gave (BackgroundThread::boundary_sources), with an acquire read.
@@ -1445,29 +1457,84 @@ private:
         // One frame opens the two producer sides, and the body inlines into
         // the record, so it takes its captures in registers and puts no stack
         // canary on the hot path.
-        return ::fixy::concurrent::with_held_ends(ring_.producer_side(), proof, meta_log_.producer_side(), proof,
-                                                  [&op, scope_hash, callsite_hash, depth] [[gnu::always_inline]] (
-                                                      TraceRing::Producer & ring, MetaLog::Producer & log) noexcept {
-                                                      return try_record(ring, log, op, scope_hash, callsite_hash,
-                                                                        depth);
-                                                  })
-            .match([](::fixy::Unit) noexcept { return true; },
-                   [this, &fg, &op](FullBuffer full) noexcept {
-                       go_on_without_op_(fg, op, full);
-                       return false;
-                   });
+        const RecordAnswer answer =
+            ::fixy::concurrent::with_held_ends(ring_.producer_side(), proof, meta_log_.producer_side(), proof,
+                                               [&op, scope_hash, callsite_hash, depth] [[gnu::always_inline]] (
+                                                   TraceRing::Producer & ring, MetaLog::Producer & log) noexcept {
+                                                   return try_record(ring, log, op, scope_hash, callsite_hash, depth);
+                                               });
+        if (answer.is_ok()) [[likely]]
+            return true;
+        return record_again_(fg, op, scope_hash, callsite_hash, depth, kNoTail, full_buffer_of_(answer));
     }
 
-    // The recording goes on without an op that a full buffer refused: the buffer counts
-    // it, and the detect stage gets the gap (give_up_op of crucible/ValidatedOp.h).
-    [[gnu::cold]] CRUCIBLE_NOINLINE void go_on_without_op_(VigilFgCtx const& fg, ValidatedOp const& op,
-                                                           FullBuffer full) noexcept {
+    // The buffer of a refused record.
+    [[nodiscard]] static FullBuffer full_buffer_of_(RecordAnswer const& answer) noexcept {
+        return answer.match([](::fixy::Unit) noexcept { return FullBuffer::trace_ring; },
+                            [](FullBuffer full) noexcept { return full; });
+    }
+
+    // The cold end of each record: a full buffer refused the op, which stands in no buffer.
+    // The thread sleeps until the buffer has room (pause_for_room_), and then it records the
+    // op.  True when the op is recorded.  When no room comes, the recording goes on without the op:
+    // the buffer counts it, and the detect stage gets the gap (give_up_op of
+    // crucible/ValidatedOp.h).  An op with no tail comes with the empty tail.
+    //
+    // Each turn waits for the buffer that refused the op last.  A stage never takes room away,
+    // so the op meets each buffer at most one time after its pause.
+    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE bool record_again_(VigilFgCtx const& fg, ValidatedOp const& op,
+                                                                  ScopeHash scope_hash, CallsiteHash callsite_hash,
+                                                                  OpDepth depth, ScalarTail const& tail,
+                                                                  FullBuffer full) noexcept {
         const RecordProof proof = producer_claim_.prove_sole_writer<RecordProducerRole>(fg);
+        const uint32_t records = uint32_t{op.entry().num_inputs} + op.entry().num_outputs;
+        while (has_room_after_pause_(full, records)) {
+            const RecordAnswer answer = ::fixy::concurrent::with_held_ends(
+                ring_.producer_side(), proof, meta_log_.producer_side(), proof,
+                [&op, &tail, scope_hash, callsite_hash, depth](TraceRing::Producer& ring,
+                                                               MetaLog::Producer& log) noexcept {
+                    return tail.empty() ? try_record(ring, log, op, scope_hash, callsite_hash, depth)
+                                        : try_record_tailed(ring, log, op, scope_hash, callsite_hash, depth, tail);
+                });
+            if (answer.is_ok()) return true;
+            full = full_buffer_of_(answer);
+        }
         ::fixy::concurrent::with_held_ends(ring_.producer_side(), proof, meta_log_.producer_side(), proof,
                                            [&op, full](TraceRing::Producer& ring, MetaLog::Producer& log) noexcept {
                                                give_up_op(ring, log, op, full);
                                            });
         ask_drain_at_gap_();
+        return false;
+    }
+
+    // One pause of the program, until the stages gave room for an op with that many records.  True
+    // when the buffer has room.  False with no pause when the setting permits none, when no
+    // pipeline of this process runs, and after a pause that ended at its limit while no stage
+    // moved since (crucible/RecordPauses.h).
+    [[nodiscard]] bool has_room_after_pause_(FullBuffer full, uint32_t records) noexcept {
+        BackgroundThread const& bg = bg_.shared();
+        if (!pauses_.can_wait(bg.count_given_room())) return false;
+        const RecordPauses::Pause pause = pause_for_room_(bg, pauses_.longest_allowed(), full, records);
+        if (pause.end == RoomEnd::no_pipeline) return false;
+        pauses_.note(pause, bg.count_given_room());
+        return pause.end == RoomEnd::has_room;
+    }
+
+    // The sleep of a pause (BackgroundThread::wait_for_room), of at most the longest time.
+    //
+    // The record path owns no effect.  The setting of the longest pause gives this one cold door
+    // the Block and the Nondet of a wait, as crucible_flush of the vessel takes them.  A host
+    // that gives no time gives no pause, because the pause could not end at its limit.
+    [[nodiscard]] CRUCIBLE_COLD static RecordPauses::Pause pause_for_room_(BackgroundThread const& bg,
+                                                                           RecordPauses::Time longest, FullBuffer full,
+                                                                           uint32_t records) noexcept {
+        const ::fixy::InitLoadCtx waiter{::foundation::effects::host::InitOwner::mint_init_context()};
+        const ::foundation::effects::cap::Nondet nondet =
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(waiter);
+        CRUCIBLE_LET_ELSE(deadline, ::fixy::futex::Deadline::from_now(nondet, longest.raw()), RecordPauses::Pause{});
+        const RoomEnd end = bg.wait_for_room(waiter, full, records, deadline);
+        return RecordPauses::Pause{.end = end,
+                                   .took = RecordPauses::Time{longest.raw() - deadline.time_left(nondet).raw()}};
     }
 
     // Records one op with its tail: the entry, the records and the tail go
@@ -1480,17 +1547,13 @@ private:
                                                                           ScalarTail const& tail) noexcept {
         if (tail.empty()) return record_proven_(fg, op, scope_hash, callsite_hash, depth);
         const RecordProof proof = producer_claim_.prove_sole_writer<RecordProducerRole>(fg);
-        return ::fixy::concurrent::with_held_ends(ring_.producer_side(), proof, meta_log_.producer_side(), proof,
-                                                  [&op, &tail, scope_hash, callsite_hash,
-                                                   depth](TraceRing::Producer& ring, MetaLog::Producer& log) noexcept {
-                                                      return try_record_tailed(ring, log, op, scope_hash, callsite_hash,
-                                                                               depth, tail);
-                                                  })
-            .match([](::fixy::Unit) noexcept { return true; },
-                   [this, &fg, &op](FullBuffer full) noexcept {
-                       go_on_without_op_(fg, op, full);
-                       return false;
-                   });
+        const RecordAnswer answer = ::fixy::concurrent::with_held_ends(
+            ring_.producer_side(), proof, meta_log_.producer_side(), proof,
+            [&op, &tail, scope_hash, callsite_hash, depth](TraceRing::Producer& ring, MetaLog::Producer& log) noexcept {
+                return try_record_tailed(ring, log, op, scope_hash, callsite_hash, depth, tail);
+            });
+        if (answer.is_ok()) return true;
+        return record_again_(fg, op, scope_hash, callsite_hash, depth, tail, full_buffer_of_(answer));
     }
 
     // Asks the drain stage after a refused op, when no op of the ring brings the gap to
@@ -1609,16 +1672,19 @@ private:
                     log);
             });
         if (end != TraceRing::ReservedEnd::committed) [[unlikely]]
-            go_on_without_built_op_(
-                fg, source, end == TraceRing::ReservedEnd::full ? FullBuffer::trace_ring : FullBuffer::log_records);
+            record_built_again_(fg, source, scope_hash, callsite_hash, depth,
+                                end == TraceRing::ReservedEnd::full ? FullBuffer::trace_ring : FullBuffer::log_records);
     }
 
     // The cold end of record_built_: the entry starts again on the stack, and the op goes to
-    // go_on_without_op_.
+    // record_again_.
     template <uint32_t Capacity, class Build>
-    CRUCIBLE_COLD void go_on_without_built_op_(VigilFgCtx const& fg, RecordedOpSource<Capacity, Build> const& source,
-                                               FullBuffer full) noexcept {
-        source.with_local_op([this, &fg, full](ValidatedOp const& op) noexcept { go_on_without_op_(fg, op, full); });
+    CRUCIBLE_COLD void record_built_again_(VigilFgCtx const& fg, RecordedOpSource<Capacity, Build> const& source,
+                                           ScopeHash scope_hash, CallsiteHash callsite_hash, OpDepth depth,
+                                           FullBuffer full) noexcept {
+        source.with_local_op([this, &fg, scope_hash, callsite_hash, depth, full](ValidatedOp const& op) noexcept {
+            static_cast<void>(record_again_(fg, op, scope_hash, callsite_hash, depth, kNoTail, full));
+        });
     }
 
     // The cold path of a built op whose replay diverged: the entry starts
@@ -2922,8 +2988,10 @@ private:
     // (count_refusals_).
     uint64_t refusals_at_entry_ = 0;
     // The gap of the last ask (ask_drain_at_gap_), as the count of the ops before it.
-    // A gap needs a full tail ring, so no gap has the count zero.
+    // A gap needs a full buffer, so no gap has the count zero.
     uint64_t asked_gap_ = 0;
+    // The pauses of the producer thread at a full buffer, with the longest pause of the Config.
+    RecordPauses pauses_{cfg_.longest_pause};
     // The eager word of the front end that the regions record under.  The
     // constructor sets the word of the Config, and only the producer thread
     // changes it (observe_eager_numerics).

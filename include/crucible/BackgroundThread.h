@@ -22,6 +22,7 @@
 #include <crucible/MetaLog.h>
 #include <crucible/MerkleDag.h>
 #include <crucible/RegionBase.h>
+#include <crucible/RoomWait.h>
 #include <crucible/RowsInFlight.h>
 #include <crucible/TraceGraph.h>
 #include <crucible/TraceRing.h>
@@ -2316,6 +2317,113 @@ public:
         return ::fixy::err(FlushRefusal::pipeline_stopped);
     }
 
+    // Waits until the full buffer has room for an op with that many records, or until the
+    // deadline (crucible/RoomWait.h).  Only the producer of the ring calls it, after a refused
+    // record and outside of the frame of its ends.  The wait spins for some microseconds and
+    // then sleeps, so the CPU of the caller is free for the stages.  A region callback and a
+    // job of the publish stage record no op, so the wait never stands on its own stage.
+    //
+    // A wait for records also ends when the pipeline is through with each op, and then the log
+    // has room for one op.  So the caller records the op again after has_room.
+    //
+    // The body stands here, as the one of flush.  A caller on the record path keeps borrows of
+    // its Vigil over the wait, and a function with no body in its unit could end them.
+    [[nodiscard]] CRUCIBLE_COLD RoomEnd wait_for_room(::fixy::InitLoadCtx const& waiter, FullBuffer full,
+                                                      uint32_t records,
+                                                      ::fixy::futex::Deadline const& deadline) const noexcept {
+        CRUCIBLE_FATAL_INVARIANT(!holds_stage_on_this_thread_());
+        // The threads that give room back run only in the parent of a fork.
+        if (is_copy_in_a_child_() || pipeline_run_.load_acquire() != PipelineRun::running) return RoomEnd::no_pipeline;
+        const auto ring = ring_->owner_view();
+        const MetaLogConsumerView log = meta_log_->owner_view();
+        // Only the calling thread moves the heads, so the needed room stays the same for the
+        // whole wait.
+        const NeededRoom needed = needed_room_of_(full, records, *ring, *log, reset_);
+        const uint64_t produced = ring->total_produced();
+        // The drain stage can wait for more ops or rest, as at a flush.
+        ask_drain_();
+        drain_rest_park_.notify();
+        // The test captures the cells that it reads and not this object, as the test of a flush.
+        const auto is_over = [&room = room_, &run = pipeline_run_, needed, produced]() noexcept {
+            room.ask(needed.count, needed.wanted, produced);
+            return room.told(needed.count) >= needed.wanted || room.told(RoomCount::processed_ops) >= produced
+                || run.load_acquire() != PipelineRun::running;
+        };
+        const ::fixy::concurrent::EventWaitEnd end = room_.wait<FlushPolicy>(waiter, is_over, deadline);
+        if (given_position_of_(needed.count, *ring, *log, reset_) >= needed.least) return RoomEnd::has_room;
+        return end == ::fixy::concurrent::EventWaitEnd::deadline_passed ? RoomEnd::limit_passed : RoomEnd::no_pipeline;
+    }
+
+    // True when the producer can write the marks of its next forwards over no mark that the
+    // detect stage did not read, or when no wait can give that room.  An entry asks before its
+    // mark, for its own exit too, and it asks for more marks than a nest of forwards has.  So no
+    // exit has to ask.
+    //
+    // When the pipeline is through with each op, only marks of forwards with no recorded op are
+    // left.  The detect stage takes them at a later op, and no region needs them.
+    [[nodiscard]] bool has_mark_room() const noexcept {
+        if (reset_.has_mark_room()) [[likely]]
+            return true;
+        const uint64_t produced =
+            ring_->with_owner([](TraceRing const& ring) noexcept { return ring.total_produced(); });
+        return count_processed_ring_ops() >= produced;
+    }
+
+private:
+    class ResetCells;
+
+    // The room for one more op with that many records in a full buffer, or for the marks of the
+    // next forwards.
+    [[nodiscard]] static NeededRoom needed_room_of_(FullBuffer full, uint32_t records, TraceRing const& ring,
+                                                    MetaLog const& log, ResetCells const& reset) noexcept {
+        switch (full) {
+            case FullBuffer::trace_ring:
+                return NeededRoom::of(RoomCount::ring_slots, ring.total_produced(), TraceRing::CAPACITY, 1,
+                                      RecordRoom::kOps);
+            case FullBuffer::log_records:
+                return NeededRoom::of(RoomCount::log_records, log.total_produced().raw(), log.capacity(), records,
+                                      RecordRoom::kRecords);
+            case FullBuffer::log_tails:
+                return NeededRoom::of(RoomCount::log_tails, ::fixy::bit_cast<uint64_t>(log.tails_produced()),
+                                      MetaLog::TAIL_CAPACITY, 1, RecordRoom::kOps);
+            case FullBuffer::forward_marks:
+                return reset.needed_mark_room();
+            default:
+                ::fixy::unreachable();
+        }
+    }
+
+    // The position up to which a stage gave the places of the count back.
+    [[nodiscard]] static uint64_t given_position_of_(RoomCount count, TraceRing const& ring, MetaLog const& log,
+                                                     ResetCells const& reset) noexcept {
+        switch (count) {
+            case RoomCount::ring_slots:
+                return ring.total_consumed();
+            case RoomCount::log_records:
+                return log.total_released().raw();
+            case RoomCount::log_tails:
+                return ::fixy::bit_cast<uint64_t>(log.tails_released());
+            case RoomCount::forward_marks:
+                return reset.taken_marks();
+            case RoomCount::processed_ops:
+            default:
+                ::fixy::unreachable();
+        }
+    }
+
+public:
+    // The counts of the room that the stages gave back and of the ops that they are through
+    // with, as one sum.  It grows with each move of a stage, so two equal sums tell that no
+    // stage moved between them.
+    [[nodiscard]] uint64_t count_given_room() const noexcept {
+        const uint64_t slots = ring_->with_owner([](TraceRing const& ring) noexcept { return ring.total_consumed(); });
+        const uint64_t places = meta_log_->with_owner([](MetaLog const& log) noexcept {
+            return ::fixy::wrapping_add(log.total_released().raw(), ::fixy::bit_cast<uint64_t>(log.tails_released()));
+        });
+        const uint64_t worked = ::fixy::wrapping_add(reset_.taken_marks(), total_processed.load_acquire());
+        return ::fixy::wrapping_add(::fixy::wrapping_add(slots, places), worked);
+    }
+
     // True in a child of a fork whose parent ran the pipeline at the fork.  No
     // thread of the child runs a stage, so no op of its copy of the ring is
     // processed, and no region comes.  Two acquire loads at most.
@@ -2481,11 +2589,12 @@ public:
     }
 
     // The forwards that gave no region because the queue of the marks lost their entry or their
-    // exit.  The producer never waits for the detect stage, so a program that runs hundreds of
-    // forwards while that stage is behind writes over marks that the stage did not read
-    // (ResetCells).  Only a whole forward with a recorded op counts, because no other one can give
-    // a region.  The detect stage counts them at the next entry that it reads.  So after a flush
-    // that follows a later op, the count covers each forward before that op.
+    // exit.  A mark never waits for the detect stage.  So a producer that does not ask for room
+    // (has_mark_room), or whose setting permits no pause, writes over marks that the stage did
+    // not read when it runs hundreds of forwards while that stage is behind (ResetCells).  Only
+    // a whole forward with a recorded op counts, because no other one can give a region.  The
+    // detect stage counts them at the next entry that it reads.  So after a flush that follows
+    // a later op, the count covers each forward before that op.
     [[nodiscard]] uint64_t lost_forwards() const noexcept { return reset_.lost_forwards(); }
 
     // Asks the drain stage after an op that a full tail ring refused, when the trace
@@ -2586,6 +2695,16 @@ private:
 
         [[nodiscard]] uint64_t lost_forwards() const noexcept { return lost_forwards_.get(); }
 
+        // The room for the marks of the next forwards (has_mark_room), and the count of the
+        // marks that the detect stage is through with.
+        [[nodiscard]] bool has_mark_room() const noexcept { return marks_.has_room(MARKS_ASKED); }
+        [[nodiscard]] NeededRoom needed_mark_room() const noexcept {
+            // The program can write the oldest slot at any time, so one slot counts for nothing.
+            return NeededRoom::of(RoomCount::forward_marks, marks_.written(), MARKS_QUEUED - 1, MARKS_ASKED,
+                                  RecordRoom::kMarks);
+        }
+        [[nodiscard]] uint64_t taken_marks() const noexcept { return marks_.taken(); }
+
         // Gives the marks of the queue from the cursor whose point is at most
         // next_op to the detector, in the order of the marks, and moves the
         // cursor past them.  A mark past next_op stays for a later op, so the detector
@@ -2675,6 +2794,9 @@ private:
         // The next power of two leaves 63 us for the way of the ops to the
         // detect stage.
         static constexpr uint32_t MARKS_QUEUED = 2048;
+        // The marks that an entry asks room for: its own mark, the one of its exit, and the
+        // ones of the forwards inside of it.
+        static constexpr uint32_t MARKS_ASKED = 32;
 
         // The two words of one mark (MarkWords).  The point stands in the high bits
         // of the first word, bit 1 is set for an exit, and bit 0 is the kind of an
@@ -3803,11 +3925,13 @@ private:
     void end_pipeline_run_(PipelineCtx const& ctx) noexcept {
         pipeline_run_.store_release(PipelineRun::stopped);
         processed_events_.notify_all(ctx);
+        room_.tell_end(ctx);
     }
 
     // The begin of a run of the pipeline in the calling process.
     void begin_pipeline_run_() noexcept {
         run_epoch_.store_release(::foundation::os::current_fork_epoch());
+        room_.begin_run();
         pipeline_run_.store_release(PipelineRun::running);
     }
 
@@ -3847,6 +3971,10 @@ private:
     // (fixy/concurrent/EventCount.h).  It is mutable, because the const flush
     // parks on it, and two threads can write it.
     mutable ::fixy::concurrent::EventCount processed_events_{};
+
+    // The room that the producer waits for (wait_for_room).  Each stage tells it the counts
+    // that it moves.
+    RecordRoom room_{};
 
     // The target of the flushes: no flush waits for a count.
     static constexpr uint64_t kNoFlushTarget = ~uint64_t{0};

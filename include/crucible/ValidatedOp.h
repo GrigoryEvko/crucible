@@ -820,6 +820,7 @@ CRUCIBLE_COLD inline void give_up_op(TraceRing::Producer& ring, MetaLog::Produce
             MetaLog::count_refused_tail(log);
             TraceRing::note_gap(ring);
             return;
+        case FullBuffer::forward_marks:
         default:
             ::fixy::unreachable();
     }

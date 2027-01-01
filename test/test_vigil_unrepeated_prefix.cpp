@@ -14,6 +14,7 @@
 #include <crucible/Vigil.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/os/Process.h>
 #include <fixy/os/Time.h>
 
 #include <fixy/check/Check.h>
@@ -144,26 +145,17 @@ void test_prefix_of_more_records_than_the_log_publishes_a_region() {
     CRUCIBLE_TEST_ASSERT(kTest, iterations <= 8);
 }
 
-void test_log_that_fills_is_released_again() {
-    // The detect stage holds about 2^18 ops of a prefix that it searches.
-    // At six records for each op, those ops hold more records than the log,
-    // so the log fills and refuses ops.  The floor still passes each op that
-    // no iteration can claim, so the log has room again, and the loop after
-    // the prefix publishes its region.
+void test_prefix_that_fills_the_log_loses_no_op() {
+    // The detect stage can hold about 2^18 ops of a prefix that it searches.
+    // At six records for each op, those ops hold more records than the log.  So
+    // the stage lets go of the older half of them, and the program waits while
+    // the log has no room.  No op is lost, and the loop after the prefix
+    // publishes its region.
     Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
-    uint64_t refused_ops = 0;
-    for (uint64_t i = 0; i < 600000; ++i) {
-        if (record_wide(vigil, 0x5000000 + i, 0x6000000 + i, 0x10000000 + i * 0x200)) ++refused_ops;
-        if ((i & 0x3fff) == 0) wait_for_pipeline(vigil);
-    }
-    CRUCIBLE_TEST_ASSERT(kTest, refused_ops > 0 && "the prefix did not fill the metadata log");
-    // An op that the test saw refused is an op that the log refused or that
-    // the trace ring dropped, and the log counts the records of each of its
-    // refusals.
-    const Vigil::MetaLogFigures figures = vigil.meta_log_figures();
-    CRUCIBLE_TEST_ASSERT(kTest, figures.refused_ops + vigil.ring_drops() == refused_ops
-                                    && figures.refused_records == figures.refused_ops * kWideRecords
-                                    && "the counts of the refusals disagree with the ops that the log refused");
+    for (uint64_t i = 0; i < 600000; ++i)
+        CRUCIBLE_TEST_ASSERT(kTest, !record_wide(vigil, 0x5000000 + i, 0x6000000 + i, 0x10000000 + i * 0x200)
+                                        && "the log refused an op");
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.ring_drops() == 0 && vigil.meta_log_figures().refused_ops == 0);
     const uint32_t iterations = iterations_of_loop_to_region(vigil);
     CRUCIBLE_TEST_ASSERT(kTest, iterations != 0 && "the loop after a full metadata log published no region");
     CRUCIBLE_TEST_ASSERT(kTest, vigil.meta_log_size().peek() < MetaLog::DEFAULT_CAPACITY / 2
@@ -212,22 +204,39 @@ void test_detect_stage_holds_a_bounded_trace() {
 namespace {
 
 // The budget of the configuration gives the capacity of the metadata log.  A
-// log of the smallest budget fills after a short prefix, it counts each op
-// that it refuses, and a loop after the prefix still publishes its region.
+// prefix of some capacities goes through a log of the smallest budget, and a
+// loop after the prefix publishes its region.
+//
+// A child of a fork has no pipeline, so its log stays full.  It takes the ops up
+// to its capacity, and it counts each op after them with its records.
 void test_budget_gives_the_capacity_of_the_log() {
     Vigil::Config config{};
     config.meta_log_budget = ::fixy::ByteCount{MetaLog::MIN_CAPACITY * sizeof(crucible::TensorMeta)};
     Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, std::move(config));
     CRUCIBLE_TEST_ASSERT(kTest, vigil.meta_log_figures().capacity == MetaLog::MIN_CAPACITY);
-    uint64_t refused_ops = 0;
-    for (uint64_t i = 0; i < 2 * MetaLog::MIN_CAPACITY / kWideRecords; ++i)
-        if (record_wide(vigil, 0x7000000 + i, 0x8000000 + i, 0x20000000 + i * 0x200)) ++refused_ops;
-    CRUCIBLE_TEST_ASSERT(kTest, refused_ops > 0 && "two capacities of records did not fill the log");
-    const Vigil::MetaLogFigures figures = vigil.meta_log_figures();
-    CRUCIBLE_TEST_ASSERT(kTest, figures.refused_ops + vigil.ring_drops() == refused_ops
-                                    && figures.refused_records == figures.refused_ops * kWideRecords);
+    const auto refused_ops_of = [&vigil](uint64_t ops) noexcept {
+        uint64_t refused_ops = 0;
+        for (uint64_t i = 0; i < ops; ++i)
+            if (record_wide(vigil, 0x7000000 + i, 0x8000000 + i, 0x20000000 + i * 0x200)) ++refused_ops;
+        return refused_ops;
+    };
+    constexpr uint64_t kOpsOfLog = MetaLog::MIN_CAPACITY / kWideRecords;
+    const auto fill_the_log = [&vigil, &refused_ops_of]() noexcept {
+        constexpr uint64_t kPast = 100;
+        CRUCIBLE_TEST_ASSERT(kTest, refused_ops_of(kOpsOfLog + kPast) == kPast);
+        const Vigil::MetaLogFigures figures = vigil.meta_log_figures();
+        CRUCIBLE_TEST_ASSERT(kTest, figures.refused_ops == kPast && figures.refused_records == kPast * kWideRecords
+                                        && vigil.ring_drops() == 0);
+    };
+    const ::fixy::process::ChildReport report =
+        ::fixy::process::wait(::fixy::process::spawn_child(kTest, fill_the_log).expect("the test starts a child"))
+            .expect("the test waits for its child");
+    if (!report.is_exit_with(0)) ::fixy::report(::fixy::Sink::Err, "the child wrote:\n{}\n", report.output());
+    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0));
+
+    CRUCIBLE_TEST_ASSERT(kTest, refused_ops_of(4 * kOpsOfLog) == 0 && "a prefix lost an op");
     CRUCIBLE_TEST_ASSERT(kTest, iterations_of_loop_to_region(vigil) != 0
-                                    && "the loop after a full log of a small budget published no region");
+                                    && "the loop after a prefix past the log published no region");
 }
 
 }  // namespace
@@ -236,7 +245,7 @@ int main() {
     test_budget_gives_the_capacity_of_the_log();
     test_prefix_that_never_recurs_publishes_a_region();
     test_prefix_of_more_records_than_the_log_publishes_a_region();
-    test_log_that_fills_is_released_again();
+    test_prefix_that_fills_the_log_loses_no_op();
     test_detect_stage_holds_a_bounded_trace();
     return 0;
 }

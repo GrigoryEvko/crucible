@@ -660,6 +660,18 @@ public:
             });
     }
 
+    // Records one op, with its tail when the tail holds a scalar, and gives the answer.  A
+    // refusal changes nothing, so the test can record the same op again.
+    [[nodiscard]] RecordAnswer try_record_op(ValidatedOp const& op, ScalarTail const& tail) noexcept {
+        RigProducerProof const proof{};
+        return ::fixy::concurrent::with_held_ends(
+            ring_.ring_.producer_side(), proof, log_.log_.producer_side(), proof,
+            [&op, &tail](TraceRing::Producer& ring, MetaLog::Producer& log) noexcept {
+                return tail.empty() ? try_record(ring, log, op, ScopeHash{}, CallsiteHash{}, OpDepth{})
+                                    : try_record_tailed(ring, log, op, ScopeHash{}, CallsiteHash{}, OpDepth{}, tail);
+            });
+    }
+
     [[nodiscard]] bool append_entry(TraceRing::Entry const& entry, MetaIndex meta_start = MetaIndex::none(),
                                     ScopeHash scope_hash = {}, CallsiteHash callsite_hash = {},
                                     OpDepth depth = {}) noexcept {

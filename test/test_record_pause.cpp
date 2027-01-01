@@ -1,0 +1,366 @@
+// A program that finds a full buffer of the recording waits for room, and no op is lost
+// (BackgroundThread::wait_for_room and Vigil::record_op).
+//
+// A gate holds the publish stage in the callback of the first region.  So the pipeline stops, and a
+// buffer fills: the trace ring, the records of the metadata log or its tails, as the ops of the program
+// decide.  The gate opens when the program is about to wait.  So each program meets a full buffer in each
+// run, on a host of any speed.
+//
+// Each iteration is equal to the one before it, so each of them gives a work.  An op that the recording
+// lost would leave a gap, and the iterations beside it would give none.
+
+#include <crucible/BackgroundThread.h>
+#include <crucible/IterationDetector.h>
+#include <crucible/MetaLog.h>
+#include <crucible/RecordPauses.h>
+#include <crucible/ScalarTail.h>
+#include <crucible/TensorMeta.h>
+#include <crucible/TraceRing.h>
+#include <crucible/ValidatedOp.h>
+#include <crucible/Vigil.h>
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/Futex.h>
+#include <fixy/os/Process.h>
+#include <fixy/os/Time.h>
+#include <foundation/effects/Effect.h>
+
+#include "test_harness.h"
+#include "trace_rig.h"
+
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+namespace fp = ::fixy::process;
+using crucible::BackgroundThread;
+using crucible::FullBuffer;
+using crucible::IterationDetector;
+using crucible::MetaIndex;
+using crucible::MetaLog;
+using crucible::RecordAnswer;
+using crucible::RecordPauses;
+using crucible::RoomEnd;
+using crucible::ScalarTail;
+using crucible::TensorMeta;
+using crucible::TraceRing;
+using crucible::ValidatedOp;
+using crucible::Vigil;
+using crucible::test::TraceRig;
+
+constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
+constexpr ::foundation::effects::cap::Nondet kNondet = ::foundation::effects::testing::test().nondet;
+
+// A wait that comes near this time lost its wake, and the test then fails.
+constexpr uint64_t kLongTime = uint64_t{60} * 1000000000;
+constexpr fp::WaitLimit kLimit{std::uint32_t{20000}};
+
+[[nodiscard]] ::fixy::InitLoadCtx startup() noexcept {
+    return ::fixy::InitLoadCtx{::foundation::effects::testing::init()};
+}
+
+[[nodiscard]] ::fixy::futex::Deadline deadline_after(uint64_t nanos) noexcept {
+    return ::fixy::futex::Deadline::from_now(kNondet, nanos).expect("the host gives the time");
+}
+
+// The smallest log.
+constexpr ::fixy::ByteCount kSmallBudget{MetaLog::MIN_CAPACITY * sizeof(TensorMeta)};
+
+using MostRecords = ::fixy::FixedArray<TensorMeta, crucible::kMaxOpRecords>;
+
+// Records of one shape with no data address.
+[[nodiscard]] MostRecords make_records() noexcept {
+    const ::fixy::FixedArray<crucible::TensorDim, 1> sizes{crucible::tensor_dim(4)};
+    TensorMeta meta{};
+    meta.set_shape(crucible::contiguous_tensor_shape(crucible::TensorSizes{sizes.view()}).expect("a shape of rank 1"));
+    meta.dtype = crucible::ScalarType::Float;
+    meta.device_type = crucible::DeviceType::CPU;
+    meta.device_idx = 0;
+    meta.layout = crucible::Layout::Strided;
+    MostRecords records{};
+    for (const auto place : records.indices())
+        records.set(place, meta);
+    return records;
+}
+
+// A program whose ops fill one buffer before the others.
+struct Program final {
+    FullBuffer fills = FullBuffer::trace_ring;
+    uint16_t inputs = 0;
+    uint16_t outputs = 0;
+    bool has_tails = false;
+    uint32_t ops_of_iteration = 0;
+    uint32_t iterations = 0;
+};
+
+// The ops pass the ring and each channel behind it.
+constexpr Program kFillsTheRing{
+    .fills = FullBuffer::trace_ring, .ops_of_iteration = 4096, .iterations = 5 * TraceRing::CAPACITY / 4096};
+// Two laps of the smallest log.
+constexpr Program kFillsTheRecords{.fills = FullBuffer::log_records,
+                                   .inputs = crucible::kMaxOpInputs,
+                                   .outputs = crucible::kMaxOpOutputs,
+                                   .ops_of_iteration = 64,
+                                   .iterations = 2 * MetaLog::MIN_CAPACITY / crucible::kMaxOpRecords / 64};
+// Two laps of the tails.  The drain stage takes the ops, and only the publish stage gives the tails back.
+constexpr Program kFillsTheTails{.fills = FullBuffer::log_tails,
+                                 .has_tails = true,
+                                 .ops_of_iteration = 1024,
+                                 .iterations = 2 * MetaLog::TAIL_CAPACITY / 1024};
+
+// Holds the publish stage at the first region until the program is about to wait.
+struct Gate final {
+    ::fixy::Atomic<bool> is_open{false};
+    ::fixy::Atomic<bool> holds_the_stage{false};
+    void on_region_ready(crucible::MakeRegionCtx const&, BackgroundThread::PublishStage const&,
+                         BackgroundThread::PublishedRegion const&) noexcept {
+        holds_the_stage.store_release(true);
+        while (!is_open.load_acquire())
+            pause_a_moment();
+    }
+    static void pause_a_moment() noexcept {
+        constexpr uint64_t kPollNanos = 100000;
+        static_cast<void>(::fixy::time::mint_bounded_sleep<kPollNanos>(kTest).sleep_for(kPollNanos));
+    }
+};
+
+// Runs body with a rig, its background thread and its gate.
+template <class Body>
+void with_gated_pipeline(Body const& body) {
+    Gate gate{};
+    const BackgroundThread::RegionReadyCall on_ready =
+        BackgroundThread::RegionReadyCall::bind<&Gate::on_region_ready>(gate);
+    TraceRig rig{MetaIndex{0}, kSmallBudget};
+    crucible::with_background_thread(kTest.cap().alloc, rig.ring_side(), rig.log_side(),
+                                     {.on_region_ready = ::fixy::some(::fixy::erase_brand(::fixy::to(on_ready)))},
+                                     [&rig, &gate, &body](BackgroundThread const& bt, auto stopped) noexcept {
+                                         body(rig, gate, bt, std::move(stopped));
+                                     });
+}
+
+// The op of a program at a place of its iteration.
+template <class Body>
+decltype(auto) with_op(Program const& program, MostRecords const& records, uint32_t place, Body const& body) {
+    TraceRing::Entry entry{};
+    entry.schema_hash = crucible::SchemaHash{0x100000 + uint64_t{place}};
+    entry.shape_hash = crucible::ShapeHash{0x470};
+    entry.num_inputs = program.inputs;
+    entry.num_outputs = program.outputs;
+    return crucible::test::with_synthetic_op(entry, records, uint32_t{program.inputs} + program.outputs, body);
+}
+
+[[nodiscard]] ScalarTail tail_of(Program const& program) {
+    ScalarTail tail{};
+    if (program.has_tails) CRUCIBLE_TEST_ASSERT(kTest, tail.try_append(17, 5, crucible::ScalarType2::INT));
+    return tail;
+}
+
+// Records the op, and waits at each full buffer.  Gives the count of the waits for the buffer that the
+// program fills.
+[[nodiscard]] uint32_t record_with_waits(Program const& program, TraceRig& rig, Gate& gate, BackgroundThread const& bt,
+                                         ValidatedOp const& op, ScalarTail const& tail) {
+    uint32_t waits = 0;
+    const auto wait = [&](FullBuffer full) {
+        if (full == program.fills) ++waits;
+        gate.is_open.store_release(true);
+        CRUCIBLE_TEST_ASSERT(kTest, bt.wait_for_room(startup(), full, uint32_t{program.inputs} + program.outputs,
+                                                     deadline_after(kLongTime))
+                                        == RoomEnd::has_room);
+        return false;
+    };
+    while (!rig.try_record_op(op, tail).match([](::fixy::Unit) noexcept { return true; }, wait)) {}
+    return waits;
+}
+
+void test_no_op_is_lost(Program const& program, ::fixy::TextView name) {
+    with_gated_pipeline([&program, name](TraceRig& rig, Gate& gate, BackgroundThread const& bt, auto stopped) noexcept {
+        auto running = std::move(stopped).start(startup());
+        const MostRecords records = make_records();
+        const ScalarTail tail = tail_of(program);
+        uint32_t waits = 0;
+        const auto run_ops = [&](uint32_t ops) {
+            bt.note_mark(IterationDetector::MarkKind::iteration_entry, rig.ring_total_produced());
+            for (uint32_t place = 0; place < ops; ++place)
+                waits += with_op(program, records, place, [&](ValidatedOp const& op) {
+                    return record_with_waits(program, rig, gate, bt, op, tail);
+                });
+        };
+        for (uint32_t iteration = 0; iteration < program.iterations; ++iteration)
+            run_ops(program.ops_of_iteration);
+        run_ops(IterationDetector::K);
+        CRUCIBLE_TEST_ASSERT(kTest, waits > 0 && "the program met no full buffer of its kind");
+        CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+        const uint64_t ops = uint64_t{program.iterations} * program.ops_of_iteration + IterationDetector::K;
+        CRUCIBLE_TEST_ASSERT(kTest, bt.total_processed.load_acquire() == ops);
+        CRUCIBLE_TEST_ASSERT(kTest, bt.works_built() + bt.works_repeated() == program.iterations - 1);
+        CRUCIBLE_TEST_ASSERT(kTest, bt.boundary_sources.past_the_log() == 0);
+        static_cast<void>(std::move(running).stop());
+        ::fixy::check::pass(kTest, "  test_no_op_is_lost, {}: PASSED ({} waits)\n", name, waits);
+    });
+}
+
+// Fills the ring of a rig and gives the count of its ops.
+uint64_t fill_the_ring(TraceRig& rig) {
+    uint64_t ops = 0;
+    while (true) {
+        TraceRing::Entry entry{};
+        entry.schema_hash = crucible::SchemaHash{0x900000 + ops};
+        entry.shape_hash = crucible::ShapeHash{0x470};
+        if (!rig.append_entry(entry)) return ops;
+        ++ops;
+    }
+}
+
+// With no pipeline, nobody gives room, so the wait ends at once.
+void test_a_wait_with_no_pipeline_ends() {
+    with_gated_pipeline([](TraceRig& rig, Gate& /*gate*/, BackgroundThread const& bt, auto stopped) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, fill_the_ring(rig) == TraceRing::CAPACITY);
+        CRUCIBLE_TEST_ASSERT(kTest, bt.wait_for_room(startup(), FullBuffer::trace_ring, 0, deadline_after(kLongTime))
+                                        == RoomEnd::no_pipeline);
+        // The pipeline takes the ops, and then it stops.
+        auto after = std::move(stopped).start(startup()).stop();
+        static_cast<void>(after);
+        CRUCIBLE_TEST_ASSERT(kTest, fill_the_ring(rig) > 0);
+        CRUCIBLE_TEST_ASSERT(kTest, bt.wait_for_room(startup(), FullBuffer::trace_ring, 0, deadline_after(kLongTime))
+                                        == RoomEnd::no_pipeline);
+    });
+    ::fixy::check::pass(kTest, "  test_a_wait_with_no_pipeline_ends: PASSED\n");
+}
+
+// A stop comes while the program is about to wait at a full ring.  The stages end their work, which gives
+// some room, and then the pipeline ends.  So a later wait of the program has no room to come, and it ends with
+// the pipeline, long before its deadline.
+void test_a_wait_ends_with_the_pipeline() {
+    with_gated_pipeline([](TraceRig& rig, Gate& gate, BackgroundThread const& bt, auto stopped) noexcept {
+        auto running = std::move(stopped).start(startup());
+        const MostRecords records = make_records();
+        uint32_t waits = 0;
+        RoomEnd end = RoomEnd::has_room;
+        const auto wait = [&](FullBuffer full) {
+            if (waits++ == 0) {
+                bt.signal_stop();
+                gate.is_open.store_release(true);
+            }
+            end = bt.wait_for_room(startup(), full, 0, deadline_after(kLongTime));
+        };
+        for (uint32_t op_count = 0; end == RoomEnd::has_room; ++op_count) {
+            CRUCIBLE_TEST_ASSERT(kTest, op_count < 8 * TraceRing::CAPACITY && "the pipeline takes ops after its stop");
+            with_op(kFillsTheRing, records, op_count % kFillsTheRing.ops_of_iteration, [&](ValidatedOp const& op) {
+                rig.try_record_op(op, ScalarTail{}).match([](::fixy::Unit) noexcept {}, wait);
+            });
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, end == RoomEnd::no_pipeline && waits > 0);
+        static_cast<void>(std::move(running).stop());
+    });
+    ::fixy::check::pass(kTest, "  test_a_wait_ends_with_the_pipeline: PASSED\n");
+}
+
+// A child of a fork has no stage, so its wait ends at once, and its Vigil goes on without the op.
+void test_a_child_of_a_fork_does_not_wait() {
+    Vigil vigil = crucible::mint_vigil(startup(), Vigil::Config{});
+    const auto fill = [&vigil]() noexcept {
+        const MostRecords records = make_records();
+        uint64_t taken = 0;
+        while (with_op(Program{}, records, 0, [&vigil](ValidatedOp const& op) noexcept { return vigil.record_op(op); }))
+            ++taken;
+        CRUCIBLE_TEST_ASSERT(kTest, taken == TraceRing::CAPACITY);
+        CRUCIBLE_TEST_ASSERT(kTest, vigil.ring_drops() == 1 && vigil.record_pauses().count == 0);
+    };
+    fp::ChildReport const report =
+        fp::wait_within(fp::spawn_child(kTest, fill).expect("the test starts a child"), kLimit)
+            .expect("the test waits for its child");
+    if (!report.is_exit_with(0)) ::fixy::report(::fixy::Sink::Err, "the child wrote:\n{}\n", report.output());
+    CRUCIBLE_TEST_ASSERT(kTest, !report.is_ended_at_limit() && report.is_exit_with(0));
+    ::fixy::check::pass(kTest, "  test_a_child_of_a_fork_does_not_wait: PASSED\n");
+}
+
+// A stage that does not move ends the wait at its deadline.  The same buffer has room when the stage moves
+// again.
+void test_a_wait_ends_at_its_deadline() {
+    with_gated_pipeline([](TraceRig& rig, Gate& gate, BackgroundThread const& bt, auto stopped) noexcept {
+        auto running = std::move(stopped).start(startup());
+        const MostRecords records = make_records();
+        const Program& program = kFillsTheRecords;
+        const auto try_op = [&](uint32_t place) {
+            return with_op(program, records, place,
+                           [&rig](ValidatedOp const& op) { return rig.try_record_op(op, ScalarTail{}).is_ok(); });
+        };
+        // The gate holds the publish stage first.  Only then does no stage give records back.
+        uint32_t ops = 0;
+        for (; ops < 3 * program.ops_of_iteration; ++ops)
+            CRUCIBLE_TEST_ASSERT(kTest, try_op(ops % program.ops_of_iteration));
+        while (!gate.holds_the_stage.load_acquire())
+            Gate::pause_a_moment();
+        while (try_op(ops % program.ops_of_iteration))
+            ++ops;
+        const auto wait = [&bt, &program](uint64_t nanos) {
+            return bt.wait_for_room(startup(), FullBuffer::log_records, uint32_t{program.inputs} + program.outputs,
+                                    deadline_after(nanos));
+        };
+        const uint64_t room_before = bt.count_given_room();
+        CRUCIBLE_TEST_ASSERT(kTest, wait(1000000) == RoomEnd::limit_passed);
+        CRUCIBLE_TEST_ASSERT(kTest, wait(1000000) == RoomEnd::limit_passed);
+        CRUCIBLE_TEST_ASSERT(kTest, !try_op(ops % program.ops_of_iteration));
+        gate.is_open.store_release(true);
+        CRUCIBLE_TEST_ASSERT(kTest, wait(kLongTime) == RoomEnd::has_room);
+        CRUCIBLE_TEST_ASSERT(kTest, bt.count_given_room() != room_before);
+        CRUCIBLE_TEST_ASSERT(kTest, try_op(ops % program.ops_of_iteration));
+        static_cast<void>(std::move(running).stop());
+    });
+    ::fixy::check::pass(kTest, "  test_a_wait_ends_at_its_deadline: PASSED\n");
+}
+
+// The figures of the pauses, and the rule after a pause that ended at its limit: no wait until a stage moves.
+void test_the_figures_of_the_pauses() {
+    using Time = RecordPauses::Time;
+    RecordPauses pauses{RecordPauses::kPresetLongest};
+    CRUCIBLE_TEST_ASSERT(kTest, pauses.can_wait(0) && pauses.can_wait(5));
+    pauses.note({.end = RoomEnd::has_room, .took = Time{30}}, 5);
+    pauses.note({.end = RoomEnd::has_room, .took = Time{70}}, 6);
+    pauses.note({.end = RoomEnd::limit_passed, .took = Time{40}}, 6);
+    const RecordPauses::Figures figures = pauses.figures();
+    CRUCIBLE_TEST_ASSERT(kTest, figures.count == 3 && figures.total == Time{140} && figures.longest == Time{70}
+                                    && figures.limited == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, !pauses.can_wait(6) && pauses.can_wait(7));
+
+    RecordPauses const none{Time{0}};
+    CRUCIBLE_TEST_ASSERT(kTest, !none.can_wait(0));
+    ::fixy::check::pass(kTest, "  test_the_figures_of_the_pauses: PASSED\n");
+}
+
+// A Vigil whose program is faster than its pipeline records each op.  The ops never occur again, so the
+// detect stage holds as many of them as the log can spare, and the program meets the full log at any speed
+// that a host gives.
+void test_a_vigil_records_each_op() {
+    constexpr uint32_t kOps = 3 * MetaLog::MIN_CAPACITY / crucible::kMaxOpRecords;
+    Vigil::Config config{};
+    config.meta_log_budget = kSmallBudget;
+    Vigil vigil = crucible::mint_vigil(startup(), std::move(config));
+    const MostRecords records = make_records();
+    for (uint32_t place = 0; place < kOps; ++place)
+        CRUCIBLE_TEST_ASSERT(kTest, with_op(kFillsTheRecords, records, place,
+                                            [&vigil](ValidatedOp const& op) noexcept { return vigil.record_op(op); }));
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.ring_drops() == 0 && vigil.meta_log_figures().refused_ops == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.record_pauses().limited == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.meta_log_total_produced().raw() == uint64_t{kOps} * crucible::kMaxOpRecords);
+    ::fixy::check::pass(kTest, "  test_a_vigil_records_each_op: PASSED ({} pauses)\n", vigil.record_pauses().count);
+}
+
+}  // namespace
+
+int main() {
+    ::fixy::report(::fixy::Sink::Out, "test_record_pause:\n");
+    test_the_figures_of_the_pauses();
+    test_a_child_of_a_fork_does_not_wait();
+    test_no_op_is_lost(kFillsTheRing, "a full trace ring");
+    test_no_op_is_lost(kFillsTheRecords, "a full log of records");
+    test_no_op_is_lost(kFillsTheTails, "a full ring of tails");
+    test_a_wait_with_no_pipeline_ends();
+    test_a_wait_ends_with_the_pipeline();
+    test_a_wait_ends_at_its_deadline();
+    test_a_vigil_records_each_op();
+    ::fixy::check::pass(kTest, "test_record_pause: all tests passed\n");
+    return 0;
+}
