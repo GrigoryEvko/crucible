@@ -711,53 +711,58 @@ public:
                               .head_seen = log.start_.value()};
     }
 
-    // Appends a run of metadata records and gives the index of the first, or the index
-    // none for an empty run, which writes nothing.  A full log gives no value, writes
-    // nothing and counts nothing, because the caller can wait for room and give the run
-    // again.  A caller that gives the op of the run up says so (count_refused_op).  The
-    // producer end proves the one writer of the counter and of the slots it is about to
-    // fill, which the thread-safety analysis cannot express, so it is suppressed here.
-    // The publish loads nothing from the head.  O(1) for each record.
-    [[nodiscard]] CRUCIBLE_INLINE static ::fixy::Option<MetaIndex> try_put_records(Producer& producer, MetaRun metas)
-        CRUCIBLE_NO_THREAD_SAFETY {
-        MetaLog& log = *producer.owner_;
-        producer_state& state = producer.state_;
-        // The count of a run of at least one record holds its bounds in its type, so the
-        // step of the run takes it with no check.
-        CRUCIBLE_LET_ELSE(records, metas.count(), ::fixy::some(MetaIndex::none()));
-        const uint64_t head = state.own_head.get();
-        // A stop that says there is room is always right, because the real counter only ever
-        // frees more.  Only a run past the stop needs the cross-core read, so the buffer asks
-        // for it there.  The buffer copies each record into its slot, and a run past the end
-        // of a segment goes on in the segment of the next turn.
-        if (!log.records_.try_put(state.records_at, head, metas, [&log] noexcept { return log.tail_.get(); }))
-            [[unlikely]]
+    // A run of records whose places at the head are free (try_reserve_records).  The token holds
+    // the run itself, so the put writes the records that the reservation counted and no others.
+    // It has no destructor work, and it only moves.  A token that the producer drops leaves the
+    // log as it was.  The producer puts or drops one token before it asks for the next one.
+    class [[nodiscard]] ReservedRecords {
+    public:
+        ReservedRecords(ReservedRecords const&) = delete("one reservation takes the places of one run");
+        ReservedRecords& operator=(ReservedRecords const&) = delete("one reservation takes the places of one run");
+        ReservedRecords(ReservedRecords&&) noexcept = default;
+        ReservedRecords& operator=(ReservedRecords&&) noexcept = default;
+        ~ReservedRecords() = default;
+
+    private:
+        explicit constexpr ReservedRecords(MetaRun const& run) noexcept : run_{run} {}
+        friend struct MetaLog;
+
+        MetaRun run_;
+    };
+
+    // Reserves the places of a run at the head, or gives no token when the log is full.  An empty
+    // run finds room in each log.  The log does not change, and a refusal counts nothing, because
+    // the caller can wait for room and ask again.  A caller that gives the op of the run up says
+    // so (count_refused_op).  Only the producer fills the log, so the places stay free until the
+    // put.  O(1).
+    [[nodiscard, gnu::hot]] CRUCIBLE_INLINE static ::fixy::Option<ReservedRecords>
+    try_reserve_records(Producer& producer, MetaRun metas) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        if (!has_places_up_to_(producer, producer.state_.own_head.get() + metas.view().size())) [[unlikely]]
             return ::fixy::none;
-        // A record spans three cache lines, so the buffer asks for each line of the next
-        // slot.  Issuing them before the publishing store rather than after gives them
-        // the whole of the caller's remaining work to complete in.  The prefetch itself has
-        // no bearing on when the copy above becomes visible.  It asks to read, for the
-        // reason that the prefetches of the TraceRing state.
-        log.records_.prefetch(state.records_at, head + records.raw());
-        // This release publishes the copy to the consumer.  The step of the run proves
-        // the order of the publish (the wide counter of fixy/Mutation.h).
-        log.head_.advance_sole_writer_by_wide_step(prove_head_writer_(), state.own_head,
-                                                   ::fixy::WideStep<MAX_CAPACITY>::of(records));
-        // The index is the one from before the publish.  The one after it names the slot past
-        // the run, and every reader would skip the run.
-        return ::fixy::Option<MetaIndex>::some(MetaIndex{head});
+        return ::fixy::Option<ReservedRecords>::some(ReservedRecords{metas});
     }
 
-    // Appends a run as try_put_records does, for a caller that never gives a run again:
-    // a full log counts the op of the run as refused and gives the index none.
+    // Appends the run of a token and gives the index of its first record, or the index none for an
+    // empty run, which writes nothing.  O(1) for each record.
+    [[nodiscard, gnu::hot]] CRUCIBLE_INLINE static MetaIndex put_records(Producer& producer,
+                                                                         ReservedRecords&& reserved) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
+        CRUCIBLE_LET_ELSE(records, reserved.run_.count(), MetaIndex::none());
+        return write_run_(producer, reserved.run_, records);
+    }
+
+    // Appends a run, for a caller that never gives a run again.  Gives the index of the first
+    // record, or the index none for an empty run.  A full log counts the op of the run as refused and
+    // gives the index none too.  The append needs no token, because nothing stands between the test and
+    // the write.  O(1) for each record.
     [[nodiscard]] CRUCIBLE_INLINE static MetaIndex try_append(Producer& producer, MetaRun metas)
         CRUCIBLE_NO_THREAD_SAFETY {
-        return try_put_records(producer, metas)
-            .match([](MetaIndex start) noexcept { return start; },
-                   [&producer, &metas]() noexcept {
-                       count_refused_op(producer, metas.view().size());
-                       return MetaIndex::none();
-                   });
+        CRUCIBLE_LET_ELSE(records, metas.count(), MetaIndex::none());
+        if (!has_places_up_to_(producer, producer.state_.own_head.get() + records.raw())) [[unlikely]] {
+            count_refused_op(producer, records.raw());
+            return MetaIndex::none();
+        }
+        return write_run_(producer, metas, records);
     }
 
     // Counts one op that the producer gives up, because the log has no room for its records,
@@ -770,14 +775,33 @@ public:
         producer.owner_->count_refused_tail_();
     }
 
-    // True when the tail ring takes one more tail.  Only the producer fills the ring, so the
-    // answer stays true until its next put.  Only a tail past the stop of the place reads the
-    // counter of the consumer.  O(1).
-    [[nodiscard]] static bool has_tail_room(Producer const& producer) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+    // A free place at the head of the tail ring (try_reserve_tail), with the rules of
+    // ReservedRecords.
+    class [[nodiscard]] ReservedTail {
+    public:
+        ReservedTail(ReservedTail const&) = delete("one reservation takes the place of one tail");
+        ReservedTail& operator=(ReservedTail const&) = delete("one reservation takes the place of one tail");
+        ReservedTail(ReservedTail&&) noexcept = default;
+        ReservedTail& operator=(ReservedTail&&) noexcept = default;
+        ~ReservedTail() = default;
+
+    private:
+        explicit constexpr ReservedTail() noexcept = default;
+        friend struct MetaLog;
+    };
+
+    // Reserves the place of one more tail, or gives no token when the tail ring is full.  The ring
+    // does not change, and a refusal counts nothing.  Only the producer fills the ring, so the place
+    // stays free until the put.  Only a tail past the stop of the place reads the counter of the
+    // consumer.  O(1).
+    [[nodiscard]] CRUCIBLE_INLINE static ::fixy::Option<ReservedTail>
+    try_reserve_tail(Producer const& producer) noexcept CRUCIBLE_NO_THREAD_SAFETY {
         MetaLog const& log = *producer.owner_;
         producer_state const& state = producer.state_;
-        return log.tails_.has_room(state.tails_at, state.own_tail_head.get() + 1,
-                                   [&log] noexcept { return log.tails_released_.get(); });
+        if (!log.tails_.has_room(state.tails_at, state.own_tail_head.get() + 1,
+                                 [&log] noexcept { return log.tails_released_.get(); })) [[unlikely]]
+            return ::fixy::none;
+        return ::fixy::Option<ReservedTail>::some(ReservedTail{});
     }
 
     // The append of a pure caller, with the gate of TraceRing::try_append_pure:
@@ -793,30 +817,29 @@ public:
     }
 
     // Puts a copy of the tail, with the position of its op in the trace ring,
-    // into the record at the head of the tail ring, and publishes the head past
-    // it.  False when the ring is full, and the ring then stays as it was.  The
-    // test of the room, the write and the publish are one call, so each
-    // published tail is a written one, and no answer of the test leaves the
-    // call.  Only a write past the stop of the place reads the counter of the
-    // consumer (producer_state).  The caller keeps its
-    // own tail as it was.  The release of the publish carries the record to the
-    // consumer.  O(1).
-    [[nodiscard]] static bool try_put_tail(Producer& producer, ScalarTail const& tail, TracePosition position) noexcept
-        CRUCIBLE_NO_THREAD_SAFETY {
+    // into the reserved place at the head of the tail ring, and publishes the
+    // head past it.  The write and the publish are one call, so each published
+    // tail is a written one.  The caller keeps its own tail as it was.  The
+    // release of the publish carries the record to the consumer.  O(1).
+    static void put_tail(Producer& producer, ReservedTail&& /*reserved*/, ScalarTail const& tail,
+                         TracePosition position) noexcept CRUCIBLE_NO_THREAD_SAFETY {
         MetaLog& log = *producer.owner_;
         producer_state& state = producer.state_;
         ::fixy::FixedArray<ScalarTail, 1> record{tail};
         record.update(::fixy::index<0>(),
                       [position](ScalarTail& written) noexcept { written.set_trace_position(position); });
-        const bool is_written =
-            log.tails_.try_put(state.tails_at, state.own_tail_head.get(), TailRows::Run::of(record.view()),
-                               [&log] noexcept { return log.tails_released_.get(); });
-        if (!is_written) [[unlikely]] {
-            log.count_refused_tail_();
-            return false;
-        }
+        log.tails_.put(state.tails_at, state.own_tail_head.get(), TailRows::Run::of(record.view()),
+                       [&log] noexcept { return log.tails_released_.get(); });
         log.tail_head_.advance_sole_writer_by_wide_step(prove_tail_head_writer_(), state.own_tail_head,
                                                         ::fixy::WideStep<1>::one());
+    }
+
+    // Puts a tail, for a caller that never gives it again: false when the ring is full, which then
+    // stays as it was and counts the op of the tail as refused.
+    [[nodiscard]] static bool try_put_tail(Producer& producer, ScalarTail const& tail, TracePosition position) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
+        CRUCIBLE_LET_ELSE(place, try_reserve_tail(producer), (count_refused_tail(producer), false));
+        put_tail(producer, std::move(place), tail, position);
         return true;
     }
 
@@ -1077,6 +1100,45 @@ private:
     static void advance_tail_(Consumer& consumer, ::fixy::WideStep<MAX_CAPACITY> step) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
         consumer.owner_->tail_.publish(consumer, step);
+    }
+
+    // The count of the records of a run that is not empty (RingRun::count).
+    using RunRecords = ::fixy::Ranged<1, kMostMetaRunRecords>;
+
+    // True when each place before the end is free, from the head on.  A stop that says there is room is
+    // always right, because the real counter only ever frees more.  Only a run past the stop needs the
+    // cross-core read.
+    [[nodiscard]] CRUCIBLE_INLINE static bool has_places_up_to_(Producer const& producer, uint64_t end) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
+        MetaLog const& log = *producer.owner_;
+        return log.records_.has_room(producer.state_.records_at, end, [&log] noexcept { return log.tail_.get(); });
+    }
+
+    // Writes a run into the free places at the head, publishes it, and gives the index of its first
+    // record.  The producer end proves the one writer of the counter and of the slots it is about to
+    // fill, which the thread-safety analysis cannot express, so it is suppressed here.  The publish
+    // loads nothing from the head.  O(1) for each record.
+    [[nodiscard]] CRUCIBLE_INLINE static MetaIndex write_run_(Producer& producer, MetaRun const& metas,
+                                                              RunRecords records) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        MetaLog& log = *producer.owner_;
+        producer_state& state = producer.state_;
+        const uint64_t head = state.own_head.get();
+        // The buffer copies each record into its slot, and a run past the end of a segment
+        // goes on in the segment of the next turn.
+        log.records_.put(state.records_at, head, metas, [&log] noexcept { return log.tail_.get(); });
+        // A record spans three cache lines, so the buffer asks for each line of the next
+        // slot.  Issuing them before the publishing store rather than after gives them
+        // the whole of the caller's remaining work to complete in.  The prefetch itself has
+        // no bearing on when the copy above becomes visible.  It asks to read, for the
+        // reason that the prefetches of the TraceRing state.
+        log.records_.prefetch(state.records_at, head + records.raw());
+        // This release publishes the copy to the consumer.  The step of the run proves
+        // the order of the publish (the wide counter of fixy/Mutation.h).
+        log.head_.advance_sole_writer_by_wide_step(prove_head_writer_(), state.own_head,
+                                                   ::fixy::WideStep<MAX_CAPACITY>::of(records));
+        // The index is the one from before the publish.  The one after it names the slot past
+        // the run, and every reader would skip the run.
+        return MetaIndex{head};
     }
 
     // The record in the slot of index, which a published run holds.

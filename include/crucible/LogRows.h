@@ -177,10 +177,22 @@ public:
     [[nodiscard]] CRUCIBLE_INLINE bool try_put(Cursor& cursor, uint64_t head,
                                                ::foundation::alloc::RingRun<T, Most> const& run,
                                                ReadOldest const& read_oldest) noexcept {
+        if (!has_room(cursor, head + run.view().size(), read_oldest)) [[unlikely]]
+            return false;
+        put(cursor, head, run, read_oldest);
+        return true;
+    }
+
+    // Writes the run at the position head, for a writer that asked for its room before (has_room).  A
+    // run with no room ends the process.
+    template <uint64_t Most, class ReadOldest>
+        requires(Most <= MostRun) && ::foundation::linear::LentNothrowCallTo<uint64_t, ReadOldest const&>
+    CRUCIBLE_INLINE void put(Cursor& cursor, uint64_t head, ::foundation::alloc::RingRun<T, Most> const& run,
+                             ReadOldest const& read_oldest) noexcept {
         uint64_t const end = head + run.view().size();
         if (end > cursor.stop) [[unlikely]] {
             uint64_t const oldest = ::foundation::linear::call_lent(read_oldest);
-            if (end - oldest > capacity_) return false;
+            CRUCIBLE_FATAL_INVARIANT(end - oldest <= capacity_);
             bool const is_across = end > cursor.entered_end;
             if (is_across) {
                 // A run of one row does not cross a border: it starts at one.
@@ -191,11 +203,10 @@ public:
                 }
             }
             cursor.stop = ::fixy::min(stop_in_turn_(cursor, end), oldest + capacity_);
-            if (is_across && MostRun != 1) return true;
+            if (is_across && MostRun != 1) return;
         }
         // The run lies in the turn of the cursor, so its slots lie in one segment of the ring.
         ring_.put_run_inside(head + cursor.to_slot, run);
-        return true;
     }
 
     // The step of the writer into the next turn.  A segment without pages counts as a cold

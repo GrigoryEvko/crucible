@@ -37,7 +37,7 @@
 
 namespace {
 
-constexpr std::size_t kRosterRows = 105;
+constexpr std::size_t kRosterRows = 106;
 
 using ::borrow_roster::BorrowForm;
 using ::borrow_roster::forms_of;
@@ -235,6 +235,9 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     RosterRow{"crucible::ValidatedOp", forms_of(call_value),
               "One op of the record path: a Ref of its sealed ring entry and a View of its records, which live in "
               "the caller for the record of the op."},
+    RosterRow{"crucible::MetaLog::ReservedRecords", forms_of(call_value),
+              "The free places of the records of one op: a View of these records, which live in the caller for the "
+              "record of the op.  The reservation and the put stand in one record function."},
     RosterRow{"crucible::ForeignView", forms_of(call_value),
               "The bytes of one external slot of an owner outside the program, for one call of with_foreign_views."},
     RosterRow{"crucible::Cipher::RegionCommit", forms_of(call_value),

@@ -1488,8 +1488,18 @@ private:
                                                });
         if (answer.is_ok()) [[likely]]
             return true;
-        return record_again_(fg, op, scope_hash, callsite_hash, depth, kNoTail, full_buffer_of_(answer));
+        return record_again_(fg, op, scope_hash, callsite_hash,
+                             RefusedRecord{.depth = depth, .full = full_buffer_of_(answer)});
     }
+
+    // The depth of an op whose record a buffer refused, and that buffer.  The two go to the cold
+    // functions in one register.  So the call has at most six arguments, and none of them needs a
+    // place on the stack of the hot function.
+    struct RefusedRecord final {
+        OpDepth depth{};
+        FullBuffer full = FullBuffer::trace_ring;
+        uint8_t pad = 0;
+    };
 
     // The buffer of a refused record.
     [[nodiscard]] static FullBuffer full_buffer_of_(RecordAnswer const& answer) noexcept {
@@ -1507,9 +1517,15 @@ private:
     // so the op meets each buffer at most one time after its pause.
     [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE bool record_again_(VigilFgCtx const& fg, ValidatedOp const& op,
                                                                   ScopeHash scope_hash, CallsiteHash callsite_hash,
-                                                                  OpDepth depth, ScalarTail const& tail,
-                                                                  FullBuffer full) noexcept {
+                                                                  RefusedRecord refused) noexcept {
+        return record_tailed_again_(fg, op, scope_hash, callsite_hash, refused, kNoTail);
+    }
+    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE bool
+    record_tailed_again_(VigilFgCtx const& fg, ValidatedOp const& op, ScopeHash scope_hash, CallsiteHash callsite_hash,
+                         RefusedRecord refused, ScalarTail const& tail) noexcept {
         const RecordProof proof = producer_claim_.prove_sole_writer<RecordProducerRole>(fg);
+        const OpDepth depth = refused.depth;
+        FullBuffer full = refused.full;
         const uint32_t records = uint32_t{op.entry().num_inputs} + op.entry().num_outputs;
         while (has_room_after_pause_(full, records)) {
             const RecordAnswer answer = ::fixy::concurrent::with_held_ends(
@@ -1576,7 +1592,8 @@ private:
                 return try_record_tailed(ring, log, op, scope_hash, callsite_hash, depth, tail);
             });
         if (answer.is_ok()) return true;
-        return record_again_(fg, op, scope_hash, callsite_hash, depth, tail, full_buffer_of_(answer));
+        return record_tailed_again_(fg, op, scope_hash, callsite_hash,
+                                    RefusedRecord{.depth = depth, .full = full_buffer_of_(answer)}, tail);
     }
 
     // Asks the drain stage after a refused op, when no op of the ring brings the gap to
@@ -1664,13 +1681,14 @@ private:
         });
     }
 
-    // Records one built op: one frame opens the two producer sides, the ring
-    // reserves its head slot, the source builds the entry in that slot, the
-    // log takes the records, and the slot commits with the index of the
-    // records.  A full ring refuses the op before the build, and a full log
-    // drops the slot, so the op stands in each buffer or in none, as for
-    // try_record.  The lap body reaches no part of this Vigil, and it gets the
-    // producer end of the log as an argument.
+    // Records one built op: one frame opens the two producer sides, the log
+    // reserves the places of the records, the ring reserves its head slot, the
+    // source builds the entry in that slot, the log takes the records, and the
+    // slot commits with the index of the records.  A full buffer refuses the op
+    // before the build, so the op stands in each buffer or in none, as for
+    // try_record, and the build keeps no value for a refusal after it.  The lap
+    // body reaches no part of this Vigil, and it gets the producer end of the
+    // log and the places as arguments.
     template <uint32_t Capacity, class Build>
     [[gnu::hot]] CRUCIBLE_INLINE void
     record_built_(VigilFgCtx const& fg, RecordedOpSource<Capacity, Build> const& source, ScopeHash scope_hash,
@@ -1680,33 +1698,38 @@ private:
             ring_.producer_side(), proof, meta_log_.producer_side(), proof,
             [&source, scope_hash, callsite_hash, depth] [[gnu::always_inline]] (TraceRing::Producer & ring,
                                                                                 MetaLog::Producer & log) noexcept {
+                CRUCIBLE_LET_ELSE(places, MetaLog::try_reserve_records(log, source.record_run()),
+                                  TraceRing::ReservedEnd::dropped);
                 return TraceRing::with_reserved_entry(
                     ring, source.entry_build(),
                     [records = source.op_records(), scope_hash, callsite_hash, depth] [[gnu::always_inline]] (
-                        ::foundation::core::LapRef<TraceRing::Entry> lap, MetaLog::Producer & lent_log) noexcept {
-                        const ValidatedOp op = records.op_of(lap);
-                        CRUCIBLE_LET_ELSE(meta_start, MetaLog::try_put_records(lent_log, op.records()),
-                                          ::fixy::Option<TraceRing::SlotColumns>{});
-                        return ::fixy::some(TraceRing::SlotColumns{.meta_start = meta_start,
-                                                                   .scope_hash = scope_hash,
-                                                                   .callsite_hash = callsite_hash,
-                                                                   .depth = depth});
+                        ::foundation::core::LapRef<TraceRing::Entry> lap, MetaLog::Producer & lent_log,
+                        MetaLog::ReservedRecords & lent_places) noexcept {
+                        // An entry whose counts are not the ones of the records ends the process here.
+                        static_cast<void>(records.op_of(lap));
+                        return ::fixy::some(
+                            TraceRing::SlotColumns{.meta_start = MetaLog::put_records(lent_log, std::move(lent_places)),
+                                                   .scope_hash = scope_hash,
+                                                   .callsite_hash = callsite_hash,
+                                                   .depth = depth});
                     },
-                    log);
+                    log, places);
             });
         if (end != TraceRing::ReservedEnd::committed) [[unlikely]]
-            record_built_again_(fg, source, scope_hash, callsite_hash, depth,
-                                end == TraceRing::ReservedEnd::full ? FullBuffer::trace_ring : FullBuffer::log_records);
+            record_built_again_(fg, source, scope_hash, callsite_hash,
+                                RefusedRecord{.depth = depth,
+                                              .full = end == TraceRing::ReservedEnd::full ? FullBuffer::trace_ring
+                                                                                          : FullBuffer::log_records});
     }
 
     // The cold end of record_built_: the entry starts again on the stack, and the op goes to
     // record_again_.
     template <uint32_t Capacity, class Build>
     CRUCIBLE_COLD void record_built_again_(VigilFgCtx const& fg, RecordedOpSource<Capacity, Build> const& source,
-                                           ScopeHash scope_hash, CallsiteHash callsite_hash, OpDepth depth,
-                                           FullBuffer full) noexcept {
-        source.with_local_op([this, &fg, scope_hash, callsite_hash, depth, full](ValidatedOp const& op) noexcept {
-            static_cast<void>(record_again_(fg, op, scope_hash, callsite_hash, depth, kNoTail, full));
+                                           ScopeHash scope_hash, CallsiteHash callsite_hash,
+                                           RefusedRecord refused) noexcept {
+        source.with_local_op([this, &fg, scope_hash, callsite_hash, refused](ValidatedOp const& op) noexcept {
+            static_cast<void>(record_again_(fg, op, scope_hash, callsite_hash, refused));
         });
     }
 

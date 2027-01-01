@@ -693,6 +693,9 @@ public:
         return RecordedOpRecords<Capacity>{records_};
     }
 
+    // The run of the records of the op, for the reservation of its places in the log.
+    [[nodiscard]] CRUCIBLE_INLINE MetaRun record_run() const noexcept { return records_; }
+
     // Builds the entry in a seal on the stack, and gives body the op of the
     // entry and of the records.  The entry is built in the storage of its
     // seal, so the seal copies no byte.  The door gives the result of body.
@@ -743,11 +746,10 @@ CRUCIBLE_INLINE decltype(auto) with_recorded_source(::fixy::ViewMut<TensorMeta, 
 // of the records.
 //
 // The op takes each place before its first write, so it stands in each buffer or
-// in none.  The reservation of the slot of the ring writes nothing, and the
-// append to the log writes only when it has room.  Nothing refuses the op after
-// it.  So the log holds no record of an op that the ring does not hold, and the
-// ring holds no op whose records the log refused.  An op with no records takes
-// no place of the log, and it gets the index none.
+// in none.  A reservation writes nothing, and nothing refuses the op after its two
+// reservations.  So the log holds no record of an op that the ring does not hold,
+// and the ring holds no op whose records the log refused.  An op with no records
+// takes no place of the log, and it gets the index none.
 //
 // A refusal counts nothing, and the caller can record the same op again when the
 // buffer has room.  A caller that goes on without the op calls give_up_op.
@@ -756,14 +758,11 @@ try_record(TraceRing::Producer& ring, MetaLog::Producer& log, const ValidatedOp&
            CallsiteHash callsite_hash, OpDepth depth) noexcept CRUCIBLE_NO_THREAD_SAFETY {
     return TraceRing::try_reserve_(ring).match(
         [&](TraceRing::Reservation reserved) noexcept {
-            return MetaLog::try_put_records(log, op.records())
-                .match(
-                    [&](MetaIndex meta_start) noexcept {
-                        TraceRing::commit_(ring, std::move(reserved), op.entry(), meta_start, scope_hash, callsite_hash,
-                                           depth);
-                        return RecordAnswer{::fixy::Unit{}};
-                    },
-                    [] noexcept { return RecordAnswer{::fixy::err(FullBuffer::log_records)}; });
+            CRUCIBLE_LET_ELSE(places, MetaLog::try_reserve_records(log, op.records()),
+                              RecordAnswer{::fixy::err(FullBuffer::log_records)});
+            const MetaIndex meta_start = MetaLog::put_records(log, std::move(places));
+            TraceRing::commit_(ring, std::move(reserved), op.entry(), meta_start, scope_hash, callsite_hash, depth);
+            return RecordAnswer{::fixy::Unit{}};
         },
         [] noexcept { return RecordAnswer{::fixy::err(FullBuffer::trace_ring)}; });
 }
@@ -774,9 +773,8 @@ try_record(TraceRing::Producer& ring, MetaLog::Producer& log, const ValidatedOp&
 // with the entry at the ring position that the tail holds, so a tail with no
 // entry, or an entry of a tail with no tail, would slip each later pairing.
 //
-// The op takes its places as try_record does: the slot of the ring, then the room
-// of the tail, and then the records, whose append is the first write.  Only the
-// producer fills the tail ring, so its room stays until the put.  The tail is
+// The op takes its places as try_record does: the slot of the ring, the place of
+// the tail, and the places of the records.  Only then comes the first write.  The tail is
 // published before the entry, so a stage that sees the entry sees its tail.
 // Cold: only an op whose entry overflows takes it.  The door flattens, as
 // try_record does, so each arm of a match reads the arguments in registers and
@@ -787,18 +785,13 @@ try_record_tailed(TraceRing::Producer& ring, MetaLog::Producer& log, const Valid
     CRUCIBLE_NO_THREAD_SAFETY {
     return TraceRing::try_reserve_(ring).match(
         [&](TraceRing::Reservation reserved) noexcept {
-            if (!MetaLog::has_tail_room(log)) return RecordAnswer{::fixy::err(FullBuffer::log_tails)};
-            return MetaLog::try_put_records(log, op.records())
-                .match(
-                    [&](MetaIndex meta_start) noexcept {
-                        const bool is_put =
-                            MetaLog::try_put_tail(log, tail, TracePosition{TraceRing::reserved_position_(reserved)});
-                        CRUCIBLE_FATAL_INVARIANT(is_put);
-                        TraceRing::commit_(ring, std::move(reserved), op.entry(), meta_start, scope_hash, callsite_hash,
-                                           depth);
-                        return RecordAnswer{::fixy::Unit{}};
-                    },
-                    [] noexcept { return RecordAnswer{::fixy::err(FullBuffer::log_records)}; });
+            CRUCIBLE_LET_ELSE(place, MetaLog::try_reserve_tail(log), RecordAnswer{::fixy::err(FullBuffer::log_tails)});
+            CRUCIBLE_LET_ELSE(places, MetaLog::try_reserve_records(log, op.records()),
+                              RecordAnswer{::fixy::err(FullBuffer::log_records)});
+            MetaLog::put_tail(log, std::move(place), tail, TracePosition{TraceRing::reserved_position_(reserved)});
+            const MetaIndex meta_start = MetaLog::put_records(log, std::move(places));
+            TraceRing::commit_(ring, std::move(reserved), op.entry(), meta_start, scope_hash, callsite_hash, depth);
+            return RecordAnswer{::fixy::Unit{}};
         },
         [] noexcept { return RecordAnswer{::fixy::err(FullBuffer::trace_ring)}; });
 }
