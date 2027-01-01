@@ -603,10 +603,11 @@ exit orders pass
 finding orders quarantine raw-pointer-object src/orders.cpp:32:11 | note
 
 # In the unit owner_swaps a callee only turns the owners of its arguments, and the new home lives.  The
-# flag -g puts a marker in front of each statement.
+# flags -g and -O1 together put a marker in front of each statement.
 compile owner_swaps src/owner_swaps.cpp must-consume=on
 flag owner_swaps -freflection
 flag owner_swaps -g
+flag owner_swaps -O1
 exit owner_swaps pass
 
 # In the unit kept_owners a home of the owner lives, or the loop ends before the owner.

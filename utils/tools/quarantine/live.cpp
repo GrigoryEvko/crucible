@@ -9988,7 +9988,7 @@ private:
             case BIND_EXPR:
                 return run_turn(BIND_EXPR_BODY(node), owners);
             case DEBUG_BEGIN_STMT:
-                // The marker of a statement for the debugger, which the flag -g adds.
+                // The marker of a statement for the debugger, which the flag -g adds to optimized code.
                 return true;
             case STATEMENT_LIST: {
                 bool is_turn = true;
