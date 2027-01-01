@@ -192,6 +192,21 @@ template <std::size_t Count>
     return block.at(::foundation::core::index<0>());
 }
 
+// The posts of one race.  A sleep that ignores a post loses a wake after some thousand posts in a release build.  A
+// sanitizer makes each step of a worker longer, so most races meet such a sleep after some hundred posts there.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+constexpr std::uint64_t kPostsOfARace = 1000;
+#else
+constexpr std::uint64_t kPostsOfARace = 3000;
+#endif
+
+// The delay of a race before the post of a job: up to 4,095 pauses, from one word of the stream of the seed.
+void pause_before(std::uint64_t seed, std::uint64_t job) noexcept {
+    std::uint32_t const pauses = delay_word(seed, job) % 4096;
+    for (std::uint32_t pause = 0; pause < pauses; ++pause)
+        CRUCIBLE_SPIN_PAUSE;
+}
+
 // How a poster of the race posts a job.
 enum class PostRule : std::uint8_t {
     // Publish the job, then post: the protocol.
@@ -222,8 +237,7 @@ enum class JobPlace : std::uint8_t {
     auto const poster = [&roster, &board, rule, seed, jobs](RosterCtx const& ctx) noexcept {
         std::uint64_t lost = 0;
         for (std::uint64_t job = 0; job < jobs && lost == 0; ++job) {
-            for (std::uint32_t pause = 0; pause < delay_word(seed, job) % 4096; ++pause)
-                CRUCIBLE_SPIN_PAUSE;
+            pause_before(seed, job);
             cc::RosterCounts const seen = roster.counts(kSnapshot);
             static_cast<void>(board.available.fetch_add_acq_rel(1));
             if (rule == PostRule::publish_then_post || seen.searching == 0) {
@@ -239,7 +253,7 @@ enum class JobPlace : std::uint8_t {
 // The delays of the races lie on both sides of the budget of the process, so
 // posts meet workers in the spin, in the steps to the park and in the park.
 void test_no_wake_is_lost() {
-    constexpr std::uint64_t kJobs = 3000;
+    constexpr std::uint64_t kJobs = kPostsOfARace;
     std::uint64_t lost = 0;
     for (std::uint64_t seed = 1; seed <= 4; ++seed) {
         lost += race_posts(PostRule::publish_then_post, JobPlace::near, kNoSpin, seed, kJobs);
@@ -635,8 +649,7 @@ void test_only_a_post_beside_a_sleeper_costs_a_look() {
     auto const poster = [&roster, &board, seed, jobs](RosterCtx const& ctx) noexcept {
         std::uint64_t lost = 0;
         for (std::uint64_t job = 0; job < jobs && lost == 0; ++job) {
-            for (std::uint32_t pause = 0; pause < delay_word(seed, job) % 4096; ++pause)
-                CRUCIBLE_SPIN_PAUSE;
+            pause_before(seed, job);
             static_cast<void>(board.available.fetch_add_acq_rel(1));
             roster.wake_one(ctx, cc::RosterWorker{0});
             if (wait_for_job(roster, board, job + 1) == JobEnd::lost) ++lost;
@@ -647,7 +660,7 @@ void test_only_a_post_beside_a_sleeper_costs_a_look() {
 }
 
 void test_no_wake_of_one_slot_is_lost() {
-    constexpr std::uint64_t kJobs = 3000;
+    constexpr std::uint64_t kJobs = kPostsOfARace;
     std::uint64_t lost = 0;
     for (std::uint64_t seed = 1; seed <= 4; ++seed) {
         lost += race_wakes_of_one_slot(seed, kJobs);
