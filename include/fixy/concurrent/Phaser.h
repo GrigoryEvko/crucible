@@ -393,11 +393,11 @@ mint_phaser(::foundation::core::View<std::uint32_t const> shard_sizes, Body&& bo
 }
 
 // A body that does not fit the scope binds to this overload, so the refusal gives
-// the reasons.
+// the reasons.  It asks for less than the mint, and the mint wins each call that fits
+// both (the refusal of a mint in fixy/concurrent/SlotScope.h).
 template <class Policy, std::size_t MaxParties, class... Refused, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::NamesNoArgument<Refused...>
-              && (!detail::slot_scope::BodyLeavesScope<Body, Phaser<Policy, MaxParties, Fresh>>)
 void mint_phaser(::foundation::core::View<std::uint32_t const> shard_sizes,
                  Body&& body) = delete("mint_phaser: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
 

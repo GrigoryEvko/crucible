@@ -57,6 +57,17 @@
 //   function with an explicit object parameter by value, in a
 //   foundation::Locked or in a class with scope_end_door.
 //
+// Refusal of a mint
+//   Each mint has a deleted twin, whose text gives the reasons of a refusal.  The twin asks nothing
+//   about the body or the object.  Each overload opens a brand of its own, so such a question would
+//   make one more class of the object and compile the body one more time, for each call of the mint.
+//   So both fit a right call, and the mint has to win it.  There are two ways:
+//     - The mint has each constraint of the twin and more, and the two have the same template
+//       parameters.  Then the language takes the mint, when a call deduces or names each parameter
+//       that the types of the arguments use.
+//     - The shape of mint_merge and of mint_broadcast gives the type of the count, and no call deduces
+//       a shape from it.  So their twins take the first argument through a conversion (SecondChoice).
+//
 // Object of a scope
 //   The object states the list of its rights as Rights.  An object with more than
 //   one role, such as a merge channel, states a Record with the rights of each
@@ -241,10 +252,9 @@ concept GivesStatedRights = requires(Object& object, ScopeKey const& key) {
 template <class Shape, class Brand>
 concept ShapeStatesPlaces = ::foundation::alloc::StatesPlaces<typename Shape::template channel<Brand>>;
 
-// The first argument of the overload that refuses a call of a mint.  The mint takes the argument
-// itself, and the refusal takes it through this conversion, so the mint wins each call that it fits.
-// Thus the refusal asks nothing about the channel.  Each overload opens a brand of its own, so such a
-// question would make one more class of the channel, and one more body, for each call.
+// The first argument of the twin that refuses a call of a mint (the refusal of a mint).  The mint
+// takes the argument itself, and the twin takes it through this conversion, so the mint wins each
+// call that it fits.
 template <class Argument>
 struct SecondChoice final {
     constexpr SecondChoice(Argument const& /*argument*/) noexcept {}

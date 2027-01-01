@@ -465,7 +465,9 @@ mint_ring_requests(Ctx const& ctx, ::fixy::Linear<::fixy::io::IoUringRing<Shape>
     return {std::move(value), ::fixy::mint_linear<::fixy::io::IoUringRing<Shape>>(std::move(owned))};
 }
 
-// The refusals of the mint, one for the ring and one for the body.
+// The refusals of the mint, one for the ring and one for the body.  The second one asks for less than
+// the mint, and the mint wins each call that fits both (the refusal of a mint in
+// fixy/concurrent/SlotScope.h).
 template <class... Refused, ::fixy::io::RingShape Shape, class Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::NamesNoArgument<Refused...> && (!RequestRing<Shape>)
@@ -475,7 +477,6 @@ void mint_ring_requests(Ctx const& ctx, ::fixy::Linear<::fixy::io::IoUringRing<S
 template <class... Refused, ::fixy::io::RingShape Shape, class Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::NamesNoArgument<Refused...> && RequestRing<Shape> && CtxFitsRingWait<Ctx>
-              && (!detail::slot_scope::BodyLeavesScope<Body, RingRequests<Shape, Fresh>>)
 void mint_ring_requests(Ctx const& ctx, ::fixy::Linear<::fixy::io::IoUringRing<Shape>> ring,
                         Body&& body) = delete("mint_ring_requests: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
 

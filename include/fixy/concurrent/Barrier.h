@@ -543,11 +543,11 @@ mint_tree_barrier(::foundation::core::View<std::uint32_t const> group_sizes, Bod
 }
 
 // A body that does not fit the scope binds to this overload, so the refusal gives
-// the reasons.
+// the reasons.  It asks for less than the mint, and the mint wins each call that fits
+// both (the refusal of a mint in fixy/concurrent/SlotScope.h).
 template <class Policy, std::size_t MaxParticipants, class... Refused, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::NamesNoArgument<Refused...>
-              && (!detail::slot_scope::BodyLeavesScope<Body, TreeBarrier<Policy, MaxParticipants, Fresh>>)
 void mint_tree_barrier(::foundation::core::View<std::uint32_t const> group_sizes,
                        Body&& body) = delete("mint_tree_barrier: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
 
@@ -565,7 +565,6 @@ mint_central_barrier(::foundation::core::View<std::uint32_t const> group_sizes, 
 template <class Policy, std::size_t MaxParticipants, class... Refused, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::NamesNoArgument<Refused...>
-              && (!detail::slot_scope::BodyLeavesScope<Body, CentralBarrier<Policy, MaxParticipants, Fresh>>)
 void mint_central_barrier(::foundation::core::View<std::uint32_t const> group_sizes,
                           Body&& body) = delete("mint_central_barrier: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
 

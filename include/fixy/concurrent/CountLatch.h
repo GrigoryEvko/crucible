@@ -254,11 +254,11 @@ mint_count_latch(Ctx const& ctx, ::foundation::core::View<std::uint32_t const> g
 }
 
 // A body that does not fit the scope binds to this overload, so the refusal gives
-// the reasons.
+// the reasons.  It asks for less than the mint, and the mint wins each call that fits
+// both (the refusal of a mint in fixy/concurrent/SlotScope.h).
 template <class Policy, std::size_t MaxArrivals, class... Refused, class Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::NamesNoArgument<Refused...> && CtxFitsWaitPolicy<Ctx, Policy>
-              && (!detail::slot_scope::BodyLeavesScope<Body, CountLatch<Policy, MaxArrivals, Fresh>>)
 void mint_count_latch(Ctx const& ctx, ::foundation::core::View<std::uint32_t const> group_sizes,
                       Body&& body) = delete("mint_count_latch: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
 

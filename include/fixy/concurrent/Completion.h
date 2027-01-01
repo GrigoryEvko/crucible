@@ -682,11 +682,12 @@ mint_completion(Body&& body) noexcept {
         });
 }
 
-// A body that does not fit the scope binds to this overload, so the refusal gives the reasons.
+// A body that does not fit the scope binds to this overload, so the refusal gives the reasons.  It
+// asks for less than the mint, and the mint wins each call that fits both (the refusal of a mint in
+// fixy/concurrent/SlotScope.h).
 template <class Policy, class Value, class... Refused, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::NamesNoArgument<Refused...> && WaitPolicy<Policy> && CompletionValue<Value>
-              && (!detail::slot_scope::BodyLeavesScope<Body, CompletionCell<Policy, Value, Fresh>>)
 void mint_completion(Body&& body) = delete("mint_completion: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
 
 }  // namespace fixy::concurrent

@@ -446,10 +446,11 @@ mint_broadcast(::foundation::effects::Alloc alloc, typename Shape::consumer_coun
 }
 
 // A body that does not fit the scope binds to this overload, so the refusal gives
-// the reasons.
-template <class Shape, class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires ::foundation::core::NamesNoArgument<Refused...> && (!BroadcastBody<Shape, Body, Fresh>)
-void mint_broadcast(::foundation::effects::Alloc alloc, typename Shape::consumer_count count,
+// the reasons (SecondChoice of fixy/concurrent/SlotScope.h).
+template <class Shape, class... Refused, class Body>
+    requires ::foundation::core::NamesNoArgument<Refused...>
+void mint_broadcast(detail::slot_scope::SecondChoice<::foundation::effects::Alloc> alloc,
+                    typename Shape::consumer_count count,
                     Body&& body) = delete("mint_broadcast: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
 
 }  // namespace fixy::concurrent
