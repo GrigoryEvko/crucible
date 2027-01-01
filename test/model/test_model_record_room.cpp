@@ -90,6 +90,49 @@ void run_two_waits(model::Run run, Deadline const& deadline) noexcept {
         });
 }
 
+// The wait first asks for a floor, and it asks for more when the stage told the floor (NeededRoom).  So the
+// stage can take the first position back after the program stored the second one.
+void run_a_position_that_moves(model::Run run, Deadline const& deadline) noexcept {
+    constexpr crucible::NeededRoom kNeeded{.count = RoomCount::ring_slots, .least = 2, .wanted = 2, .floor = 1};
+    Counts counts{};
+    RecordRoom const room{};
+    run.threads(
+        [&]() noexcept {
+            move_slots(room, counts, 1);
+            move_slots(room, counts, 2);
+        },
+        [&]() noexcept {
+            const auto is_over = [&room, kNeeded]() noexcept {
+                room.ask(kNeeded.count, kNeeded.next_position(room.told(kNeeded.count)), kProduced);
+                const std::uint64_t told = room.told(kNeeded.count);
+                return told >= kNeeded.wanted
+                    || (told >= kNeeded.floor && room.told(RoomCount::processed_ops) >= kProduced);
+            };
+            run.require(room.wait<cc::SpinFor<0_us>>(context(), is_over, deadline) == cc::EventWaitEnd::notified,
+                        "the program slept beside its room");
+        });
+}
+
+// Two stages with a count each, and a program that waits for the one and then for the other.  The first
+// stage can take its position back, and notify, in the second wait.
+void run_two_counts(model::Run run, Deadline const& deadline) noexcept {
+    RecordRoom const room{};
+    const auto wait_for = [&run, &room, &deadline](RoomCount count) noexcept {
+        const auto is_over = [&room, count]() noexcept {
+            room.ask(count, 1, kProduced);
+            return room.told(count) >= 1;
+        };
+        run.require(room.wait<cc::SpinFor<0_us>>(context(), is_over, deadline) == cc::EventWaitEnd::notified,
+                    "the program slept beside its room");
+    };
+    run.threads([&]() noexcept { room.tell(context(), RoomCount::log_records, 1); },
+                [&]() noexcept { room.tell(context(), RoomCount::log_tails, 1); },
+                [&]() noexcept {
+                    wait_for(RoomCount::log_records);
+                    wait_for(RoomCount::log_tails);
+                });
+}
+
 // Two stages: one gives too few slots, and the other one is through with each op.
 void run_a_pipeline_that_is_through(model::Run run, Deadline const& deadline) noexcept {
     Counts counts{};
@@ -139,6 +182,9 @@ int main() {
     limits.has_far_deadlines = true;
     expect_success("two steps", [&](model::Run run) noexcept { run_two_steps(run, deadline); }, limits);
     expect_success("two waits", [&](model::Run run) noexcept { run_two_waits(run, deadline); }, limits);
+    expect_success(
+        "a position that moves", [&](model::Run run) noexcept { run_a_position_that_moves(run, deadline); }, limits);
+    expect_success("two counts", [&](model::Run run) noexcept { run_two_counts(run, deadline); }, limits);
     expect_success(
         "a pipeline that is through", [&](model::Run run) noexcept { run_a_pipeline_that_is_through(run, deadline); },
         limits);
