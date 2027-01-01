@@ -19,8 +19,9 @@ Reference
     time of an add has no such reading: all runs of a quiet host stand within one step of the clock.
 
     Only some runs count for it:
-      - The run has the settings of the kernel of now (kernel_settings() of assay.loop.machine).  A change of a setting,
-        of the kernel or of the processor thus starts again with no reference.
+      - The run has the settings of now: those of the kernel (kernel_settings() of assay.loop.machine) and the memory
+        policy of the run (assay.loop.bench_nodes).  A change of a setting, of the kernel, of the processor or of the
+        policy thus starts again with no reference.
       - The claim holds one core.  The other threads of a bench change the time of a memory read.
       - The run is usable, and no different claim shares its L3 groups.
     With fewer than LEAST_RUNS such speeds there is no reference, and a note says so.
@@ -65,7 +66,8 @@ PS_PER_NS = 1000.0
 
 @dataclass(frozen=True, slots=True)
 class Place:
-    """Where and when a run measured: the work directory of the gate, the host, its settings, the run and its time.
+    """Where and when a run measured: the work directory of the gate, the host, the settings of the host and of the run,
+    the run and its time.
 
     `counts` tells if the speeds of the run count for the reference of a later run (the reference).
     """

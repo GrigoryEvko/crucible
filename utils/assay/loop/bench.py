@@ -326,6 +326,15 @@ Speed of a core
     few earlier runs for an answer.  The speeds stand in the database of the
     gate of this host (gate_work() of assay.loop.bench_rows).
 
+Memory of a run
+    On a host with more than one memory node, the kernel can give a run pages
+    of the far node, and a read of them is slow.  So each run prefers the
+    node of its cores, by the words of numactl after taskset, and the record
+    names the policy (assay.loop.bench_nodes).  A bench that states its own
+    placement keeps it.  A scale run has no policy, because its CPUs stand on
+    each node.  A note tells when a run still held pages of a far node at its
+    end.
+
 Scale run
     The form --scale N runs a bench on N CPUs that the host does not reserve,
     for the rows of more threads than the reserved cores.  Those CPUs have no
@@ -426,6 +435,7 @@ from assay.loop import (
     bench_groups,
     bench_leftovers,
     bench_line,
+    bench_nodes,
     bench_record,
     bench_rows,
     bench_scale,
@@ -760,7 +770,8 @@ class Placement:
     programs, which prefix gives it in SETUP_VARIABLE, or None.  claim holds the locks of the cores of a claim, which a
     change of the cores between two rounds takes and frees, or None for a placement of no claim (reranked()).  share
     tells who can use the other cores of the L3 groups of the run, or None for a run on no reserved core
-    (assay.loop.bench_groups).
+    (assay.loop.bench_groups).  near is the policy that keeps the memory of the run on the node of its cores, which
+    prefix gives the program, or None for a run with no policy (assay.loop.bench_nodes).
     """
 
     cores: tuple[int, ...]
@@ -771,6 +782,12 @@ class Placement:
     setup: int | None = None
     claim: HeldClaim | None = dataclasses.field(default=None, compare=False)
     share: Share | None = None
+    near: bench_nodes.NearMemory | None = None
+
+    @property
+    def memory(self) -> str:
+        """Return the name of the memory policy of the run, for its record and for the settings of its speed."""
+        return bench_nodes.NO_POLICY if self.near is None else bench_nodes.POLICY
 
     def command(self, words: tuple[str, ...]) -> tuple[str, ...]:
         """Return the words that run a program and its arguments on the cores of the placement."""
@@ -781,11 +798,13 @@ class Placement:
         return format_cpu_list(self.cores) or "not pinned"
 
     def facts(self) -> tuple[tuple[str, str], ...]:
-        """Return the facts of the placement for a sample of the evidence store: the cores and the reservation."""
+        """Return the facts of the placement for a sample of the evidence store: the cores, the reservation and the
+        memory policy."""
         return (
             ("cores", format_cpu_list(self.cores) or "none"),
             ("reserved", self.reserved.source or "no"),
             ("slice", self.reserved.slice_name or "none"),
+            ("memory", self.memory),
         )
 
 
@@ -1062,19 +1081,27 @@ def ranked_groups(
     return tuple(sorted(ordered, key=group_key))
 
 
-def placement_on(cores: tuple[int, ...], reserved: Reserved, taskset: str, setup: int | None = None) -> Placement:
+def placement_on(
+    cores: tuple[int, ...],
+    reserved: Reserved,
+    taskset: str,
+    setup: int | None = None,
+    near: bench_nodes.NearMemory | None = None,
+) -> Placement:
     """Return the placement of each bench on cores of the reserved CPUs, in the slice of a partition.
 
     cores holds the cores in the order of the claim, and setup the setup core of the run, or None.  The words of the
     placement set ORDER_VARIABLE to that order, and SETUP_VARIABLE to a setup core, before taskset (the cores of a
-    run).
+    run).  near is the policy that keeps the memory of the run on the node of its cores, or None for a run with no
+    policy.  Its words come after taskset, so nothing between them and the program takes memory.
     """
     held = tuple(sorted(cores))
     ordered = ",".join(str(core) for core in cores)
     named = () if setup is None else (f"{SETUP_VARIABLE}={setup}",)
-    pin = (ENV_PROGRAM, f"{ORDER_VARIABLE}={ordered}", *named, taskset, "-c", format_cpu_list(held))
+    policy = () if near is None else near.words
+    pin = (ENV_PROGRAM, f"{ORDER_VARIABLE}={ordered}", *named, taskset, "-c", format_cpu_list(held), *policy)
     if reserved.source != "partition":
-        return Placement(held, reserved, pin, order=cores, setup=setup)
+        return Placement(held, reserved, pin, order=cores, setup=setup, near=near)
     scope = (
         "sudo",
         "-n",
@@ -1087,7 +1114,7 @@ def placement_on(cores: tuple[int, ...], reserved: Reserved, taskset: str, setup
         f"--gid={os.getgid()}",
         "--",
     )
-    return Placement(held, reserved, (*scope, *pin), order=cores, setup=setup)
+    return Placement(held, reserved, (*scope, *pin), order=cores, setup=setup, near=near)
 
 
 def read_steal_ticks(core: int, stat_file: Path = STAT_FILE) -> int | None:
@@ -2041,7 +2068,8 @@ def claimed(
     try:
         claim.take_setup(taken.order, load)
         claim.write_holder("no run yet")
-        placed = placement_on(taken.order, reserved, taskset, claim.setup)
+        near = bench_nodes.near_memory(taken.order, roots.cpu_root, warn)
+        placed = placement_on(taken.order, reserved, taskset, claim.setup, near)
         yield dataclasses.replace(placed, record=record, claim=claim, share=share)
     finally:
         claim.close()
@@ -2062,7 +2090,7 @@ def part_of_claim(order: tuple[int, ...], setup: int | None, settings: Settings)
         raise BenchError("taskset is not on PATH, and the benches run on a reserved core with it (util-linux)")
     if not set(order).issubset(reserved.cpus):
         raise BenchError(f"the host does not reserve each of the cores {format_cpu_list(tuple(sorted(order)))}")
-    placed = placement_on(order, reserved, taskset, setup)
+    placed = placement_on(order, reserved, taskset, setup, bench_nodes.near_memory(order, CPU_ROOT, warn))
     return dataclasses.replace(placed, record=core_lock_dir() / STEAL_RECORD, share=Share.TURN)
 
 
@@ -2140,7 +2168,8 @@ def moved(where: Placement, order: tuple[int, ...]) -> Placement:
     taskset = claim.taskset if claim is not None else "taskset"
     # A claim that uses each core of its groups has its setup core in a slot, and slot 0 does not take the role.
     setup = order[-1] if where.setup == order[0] else where.setup
-    placed = placement_on(order, where.reserved, taskset, setup)
+    # Slot 0 stays in its L3 group, and the cores of a group stand on one node, so the policy stays too.
+    placed = placement_on(order, where.reserved, taskset, setup, where.near)
     return dataclasses.replace(placed, record=where.record, claim=claim, share=where.share)
 
 
@@ -2516,6 +2545,8 @@ def announce(where: Placement) -> None:
         log(f"isolated cpus {listed}: the run takes the cpus {where.listed()}{loads}")
     elif reserved.cpus:
         warn(f"the reserved cpus {listed} hold no full SMT group: the SMT sibling of a core can run other work")
+    if where.near is not None:
+        log(f"the run prefers the memory of node{where.near.node}, the node of its cores ({bench_nodes.POLICY})")
     if not where.cores:
         warn(
             "the host reserves no cpu, and CRUCIBLE_BENCH_CORE is not set: each bench runs with no pin, and its "
@@ -2612,7 +2643,7 @@ def speed_notes(
     if gate_work is None or where.share is None or not isinstance(found, tuple):
         return ()
     does_count = core_times.does_count(reasons, where.cores, where.share.value)
-    settings = machine.kernel_settings()
+    settings = f"{machine.kernel_settings()}, memory={where.memory}"
     place = core_times.Place(gate_work, bench_record.host_name(), settings, run, time_text, does_count)
     try:
         return core_times.judged(found, place)
@@ -2716,6 +2747,7 @@ def run_placed(
     notes = (
         *judgment.notes,
         *((bench_record.TICKS_NOTE,) if is_blind else ()),
+        *bench_nodes.far_notes(found if isinstance(found, tuple) else (), where.near),
         *speed_notes(where, found, reasons, run, time_text, None if is_scale else gate_work),
     )
     record = bench_record.RunRecord(
@@ -2742,6 +2774,7 @@ def run_placed(
         round(wall_s, 3),
         spread_of(where),
         steal_source if where.cores else "",
+        where.memory,
     )
     if record.spread:
         warn(f"the run spans L3 groups that share no cache: {'; '.join(record.spread)}")

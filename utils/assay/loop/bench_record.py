@@ -169,7 +169,8 @@ class RunRecord:
     each claim that used a core of these groups while the run ran, and `wall_s` is the time of the run in seconds.
     `spread` tells which slots stood in which L3 group, one text for each group, and it is empty for a run in one group.
     `steal_source` tells what gave `stolen_ms`: SOURCE_CLOCK, SOURCE_TICKS, or "" for a run with no core of a claim and
-    of an older tree.
+    of an older tree.  `memory` names the memory policy of the run, POLICY or NO_POLICY of assay.loop.bench_nodes, or ""
+    for a run of an older tree.
     """
 
     run: str
@@ -195,6 +196,7 @@ class RunRecord:
     wall_s: float = 0.0
     spread: tuple[str, ...] = ()
     steal_source: str = ""
+    memory: str = ""
 
     @property
     def is_shared(self) -> bool:

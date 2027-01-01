@@ -19,8 +19,11 @@ The compare
     The timer tick takes a share of each loop on a CPU that takes it, such as a
     CPU of a scale run (own_lost_bound_ns() of bench/bench_harness.h).  So the
     compare refuses a pair of two ticks, and with the tick it refuses a report
-    whose two lost shares are more than LOST_SHARE_GAP_PCT points apart.  For a
-    valid pair it gives one line for each report: the p50, the p99 and the max
+    whose two lost shares are more than LOST_SHARE_GAP_PCT points apart.  It
+    also refuses a pair of two memory policies, because a run with no policy
+    can hold pages of a far memory node (assay.loop.bench_nodes).
+
+    For a valid pair it gives one line for each report: the p50, the p99 and the max
     of A and of B, the change of the p50 in percent, and the cv of each run.
     A change of the p50 inside the larger cv of the two runs gives no
     decision, because one run of each cannot tell such a change from noise.
@@ -32,9 +35,9 @@ The A/B
     report are clean: each run is usable, and neither drops the report (the
     judgment of assay.loop.bench_record), and their lost shares are near
     enough (the compare).  A pair whose two runs give two host profiles, two
-    end reads or two ticks counts for no report.  A run that does not count,
-    such a pair and each drop of a report are said with their reasons.  The
-    A/B stops when each report has `pairs` clean pairs, after
+    end reads, two ticks or two memory policies counts for no report.  A run
+    that does not count, such a pair and each drop of a report are said with
+    their reasons.  The A/B stops when each report has `pairs` clean pairs, after
     pairs * AB_RUN_FACTOR pairs, or when a report cannot reach its clean
     pairs in the pairs that are left.  ab_lines() refuses a report with fewer than `pairs` clean
     pairs, and it names each such report.  For each report it gives the
@@ -132,8 +135,8 @@ def texts_apart(first: bench_record.RunRecord, second: bench_record.RunRecord, f
 
 
 def kind_refusals(first: bench_record.RunRecord, second: bench_record.RunRecord) -> list[str]:
-    """Return each reason why two records measured in two ways: two host profiles or trusts, two end reads, or two
-    ticks."""
+    """Return each reason why two records measured in two ways: two host profiles or trusts, two end reads, two ticks, or
+    two memory policies."""
     found: list[str] = []
     profiles = texts_apart(first, second, bench_reader.HOST_PROFILE)
     if profiles is not None:
@@ -148,6 +151,11 @@ def kind_refusals(first: bench_record.RunRecord, second: bench_record.RunRecord)
     if ticks is not None:
         found.append(
             f"the runs ran on CPUs with two states of the timer tick, {ticks}: the tick takes a part of a loop"
+        )
+    if first.memory != second.memory:
+        policies = " and ".join(record.memory or "none" for record in (first, second))
+        found.append(
+            f"the runs had two memory policies, {policies}: only one of them keeps the pages near the cores of a run"
         )
     return found
 
@@ -306,8 +314,8 @@ def ab_runs(
     `run_one` runs the program A or B one time on the claim of the caller, and it gives the record of the run.  A pair
     counts for a report when the two copies of the report are clean (RunRecord.clean_report of
     assay.loop.bench_record) and their lost shares are near enough (loss_refusal), and a pair of two host profiles, two
-    end reads or two ticks counts for no report (kind_refusals).  A run that does not count, such a pair and each drop
-    of a report are said with their reasons.  The runs stop at pairs * AB_RUN_FACTOR pairs, at a run that is final
+    end reads, two ticks or two memory policies counts for no report (kind_refusals).  A run that does not count, such a
+    pair and each drop of a report are said with their reasons.  The runs stop at pairs * AB_RUN_FACTOR pairs, at a run that is final
     (is_final of assay.loop.bench_record), or when a report cannot reach its clean pairs in the pairs that are left.
     Complexity: at most 2 * pairs * AB_RUN_FACTOR runs.
     """

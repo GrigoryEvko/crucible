@@ -18,7 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from assay.core import testing
-from assay.loop import bench, bench_record, core_times, database, machine, metrics
+from assay.loop import bench, bench_nodes, bench_record, core_times, database, machine, metrics
 from assay.loop.bench_groups import Share
 from assay.loop.database import CoreTime
 from assay.readers import bench as bench_reader
@@ -200,7 +200,7 @@ def run_cases(expect: testing.Expect) -> None:
             kept = bench_record.read_record(record.run, work / "runs")
             return tuple(note for note in kept.notes if "reference" in note or "whole run" in note)
 
-        kind = machine.kernel_settings()
+        kind = f"{machine.kernel_settings()}, memory={where.memory}"
         speeds = {core: USUAL}
         for number in range(core_times.LEAST_RUNS):
             database.add_core_times(
@@ -212,6 +212,9 @@ def run_cases(expect: testing.Expect) -> None:
         expect("a run with no work directory of the gate is not judged", run(210.0, gate_work=None) == ())
         free = replace(where, share=None)
         expect("a run on no reserved core is not judged", run(210.0, place=free) == ())
+        near = replace(where, near=bench_nodes.NearMemory(0, "/usr/bin/numactl"))
+        notes = run(210.0, place=near)
+        expect(f"a run with a different memory policy has no reference: {notes}", "0 of the 5" in notes[0])
         found = database.last_core_times(gate, bench_record.host_name(), core, kind, 100)
         expect(f"the two judged runs wrote their speeds: {len(found)}", len(found) == core_times.LEAST_RUNS + 2)
         (gate / database.FILE_NAME).write_bytes(b"no database, but a file with some text in it")

@@ -112,6 +112,13 @@ Report
     CPU of the measuring thread, or -1 for none, and cpu_count counts the CPUs
     that the thread could use.  Only a count of 1 tells where the samples ran.
 
+    The fields near_pages and far_pages are optional for the same reason, and
+    a kernel with no memory nodes gives none.  They count the private memory
+    of the process after its last row, in pages of 4 KiB: the pages on the
+    memory node of the measuring thread, and those on the other nodes
+    (NodePages of bench/bench_harness.h).  Each report of a run holds the same
+    counts.
+
 Rows
     The text of a report is one line, and it gives the percentiles in the
     columns p50, p90 and p99 (print_text() of bench/bench_harness.h).
@@ -179,6 +186,8 @@ OPTIONAL_NUMBERS = (
     "slowest_memory",
     "cpu",
     "cpu_count",
+    "near_pages",
+    "far_pages",
 )
 # The optional text field of the host profile of a run, and empty when the report does not give it (the report).
 HOST_PROFILE = "host_profile"
@@ -205,8 +214,8 @@ class BenchError(ValueError):
 class Report:
     """One report of a bench: its name, its samples, its percentiles, its variation, its wall time, its drift, its
     pause, the spread of its windows, the step of its clock, the steal of the cores of its claim, the kinds of its other threads, the
-    judgment of each of its windows, the control beside them, its CPU, the host profile of its run, the end read of its
-    samples and the timer tick of its CPUs."""
+    judgment of each of its windows, the control beside them, its CPU, the pages of its process by their memory node, the
+    host profile of its run, the end read of its samples and the timer tick of its CPUs."""
 
     name: str
     n: float
@@ -261,6 +270,8 @@ class Report:
     slowest_memory: float = 0.0
     cpu: float = 0.0
     cpu_count: float = 0.0
+    near_pages: float = 0.0
+    far_pages: float = 0.0
     # The fields after the marker take a keyword only, so no list of numbers fills the text of the profile.
     _: KW_ONLY
     host_profile: str = ""
