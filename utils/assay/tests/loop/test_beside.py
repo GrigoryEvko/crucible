@@ -4,22 +4,31 @@
 
 The planted program is a script with the cells of each allocator, whose values come from a file beside it.  So no case
 takes the memory of a real cell, and no case needs a build.  The repository and the work directory are throwaway ones.
+
+Each case that keeps rows gives its own work directory to the function.  A test that starts the whole command in place of
+it must set $XDG_CACHE_HOME, because $CRUCIBLE_CACHE_DIR does not move the database of the gate.  The cases with a signal
+start the whole command, and they keep no row, because they take the program with --no-build.
 """
 
 import contextlib
 import io
 import os
+import signal
+import subprocess
+import sys
 import tempfile
+import time
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
-from unittest import mock
 
-from assay.core import git, testing
+from assay.core import git, paths, testing
 from assay.core.exit import ExitCode
 from assay.loop import bench, bench_rows, beside, cells, database, heavy
 
-# The planted program.  Its file `lost` names the allocators with no cell, and its file `failing` those whose run fails.
+# The planted program.  A file `lost-NAME` beside it takes the cells of an allocator away, and with the file `failing`
+# each run fails.  With the file `slow`, a run writes a file with its pid and sleeps for SLOW_S seconds.
+SLOW_S = 60
 PROGRAM = b"""#!/bin/bash
 here=$(dirname "$0")
 allocators="ours-helper ours mimalloc jemalloc jemalloc-bg snmalloc glibc"
@@ -31,8 +40,9 @@ if [ "$1" = --list ]; then
   exit 0
 fi
 if [ -f "$here/failing" ]; then echo "a planted failure" >&2; exit 1; fi
+if [ -f "$here/slow" ]; then echo $$ > "$here/pid-$$"; exec sleep 60; fi
 echo '{"cell": "'$2'", "family": "churn/small", "host": "plain",' \\
-  '"memory": {"live": 1000, "peak": 1100, "peak_huge": 550, "peak_offered": 0, "held_30s": 50,' \\
+  '"memory": {"live": 1000, "full": 1050, "full_huge": 525, "full_offered": 0, "peak": 1100, "held_30s": 50,' \\
   '"offered_30s": 20},' \\
   '"frames": {"asked": 200, "huge": 150}}'
 """
@@ -58,6 +68,8 @@ FILES = {
     "include/a.h": b"int a;\n",
     "src/a.cpp": b"int b;\n",
     "bench/a.cpp": b"int c;\n",
+    beside.BENCH_BUILD: b"first line\nsecond line\n",
+    **{name: f"// {name}\n".encode() for name in beside.PROGRAM_SOURCES},
     "utils/pins.txt": PINS,
     ".gitignore": b"build-bench/\n",
 }
@@ -69,7 +81,7 @@ def planted(root: Path) -> beside.Request:
     program.parent.mkdir(parents=True)
     program.write_bytes(PROGRAM)
     program.chmod(0o755)
-    return beside.Request(root, "", 2, 4, 5.0, (), should_build=True, should_keep=True)
+    return beside.Request(root, "", beside.RUNS, 8, 5.0, (), should_build=True, should_keep=True)
 
 
 def measured(request: beside.Request, work: Path) -> tuple[int | str, str]:
@@ -92,9 +104,10 @@ def value_cases(expect: testing.Expect) -> None:
     """Hold the kinds and the units of the values of one run, and the rows of some runs."""
     values = {
         "memory.live": 1000.0,
+        "memory.full": 1200.0,
+        "memory.full-huge": 600.0,
+        "memory.full-offered": 120.0,
         "memory.peak": 1250.0,
-        "memory.peak-huge": 625.0,
-        "memory.peak-offered": 125.0,
         "memory.held-5s": 80.0,
         "frames.asked": 400.0,
         "frames.huge": 100.0,
@@ -106,10 +119,11 @@ def value_cases(expect: testing.Expect) -> None:
         found
         == {
             "live": ("bytes", 1000.0),
+            "full": ("bytes", 1200.0),
             "peak": ("bytes", 1250.0),
             "extra": ("percent", 25.0),
-            "peak-huge": ("percent", 50.0),
-            "peak-offered": ("percent", 10.0),
+            "full-huge": ("percent", 50.0),
+            "full-offered": ("percent", 10.0),
             "fresh-huge": ("percent", 25.0),
             "held-5s": ("bytes", 80.0),
         },
@@ -138,9 +152,10 @@ def measure_cases(expect: testing.Expect, root: Path, work: Path) -> None:
     expect(f"a measurement ends with no error: {status}", status == ExitCode.OK)
     expect(
         f"it keeps one measurement of the commit of the tree: {len(found)}",
-        len(found) == 1 and found[0].run.commit_id == first and len(found[0].rows) == 7 * 8,
+        len(found) == 1 and found[0].run.commit_id == first and len(found[0].rows) == 7 * 9,
     )
     run = found[0].run
+    expect(f"the run names its program: {run.program}", run.program == beside.program_digest(root))
     expect(f"the run names its references: {run.versions}", "jemalloc 5.1, mimalloc 3.1, snmalloc 0.1" in run.versions)
     texts = [run.condition, run.versions, *(name for key in found[0].rows for name in key)]
     strange = [text for text in texts if str(root) in text or root.name in text or str(Path.home()) in text]
@@ -152,6 +167,8 @@ def measure_cases(expect: testing.Expect, root: Path, work: Path) -> None:
     expect("--print keeps no row", status == ExitCode.OK and len(kept(root, work)) == 1)
     status, _ = measured(replace(request, should_build=False), work)
     expect("--no-build keeps no row", status == ExitCode.OK and len(kept(root, work)) == 1)
+    status, _ = measured(replace(request, runs=beside.RUNS - 1), work)
+    expect("a trial of fewer runs keeps no row", status == ExitCode.OK and len(kept(root, work)) == 1)
     name = "churn/small/512MiB/8t/glibc"
     status, lines = measured(replace(request, names=(name,)), work)
     has_one = "\nglibc " in lines and "\nours " not in lines
@@ -188,37 +205,115 @@ def commit_cases(expect: testing.Expect, root: Path, work: Path) -> None:
         "a tree with a change keeps no row",
         status == ExitCode.OK and "no row is kept" in lines and not kept(root, work),
     )
-    second = git.commit_all(root, "Change the bench")
+    (root / beside.BENCH_BUILD).write_text("first line\nthe target\nsecond line\n", encoding="utf-8")
+    second = git.commit_all(root, "Change the bench and add a target")
     status, _ = measured(replace(request, commit=first), work)
     names = [item.run.commit_id for item in kept(root, work)]
     expect("--commit names a commit with the same code", status == ExitCode.OK and names == [first] and first != second)
+    (root / beside.BENCH_BUILD).write_text("other flags\nthe target\nsecond line\n", encoding="utf-8")
+    git.commit_all(root, "Change the flags of the benches")
+    status, _ = measured(replace(request, commit=first), work)
+    expect(f"--commit refuses other flags of the benches: {status}", "lacks lines of" in str(status))
     (root / "src" / "a.cpp").write_text("int e;\n", encoding="utf-8")
     git.commit_all(root, "Change the code")
     status, _ = measured(replace(request, commit=first), work)
-    expect(f"--commit refuses a commit with other code: {status}", "differ from those of HEAD" in str(status))
+    expect(f"--commit refuses a commit with other code: {status}", "differs from HEAD" in str(status))
     status, _ = measured(replace(request, commit="no-commit"), work)
     expect(f"--commit refuses an unknown commit: {status}", "knows no commit" in str(status))
 
 
 def window_cases(expect: testing.Expect, root: Path, work: Path) -> None:
-    """Hold that a landing refuses the measurement, and that a step of an entry takes no second window."""
+    """Hold that a landing refuses the measurement, and what a step of an entry does in place of a second window."""
     git.commit_all(root, "The first commit")
     request = replace(planted(root), wait_s=0.2)
     with heavy.gate_session(root):
         status, _ = measured(request, work)
-        expect(f"a session of the gate refuses the measurement: {status}", "a session of the gate ran" in str(status))
-        with mock.patch.dict(os.environ, {heavy.STEP_VARIABLE: heavy.STEP_VALUE}):
-            status, _ = measured(request, work)
-        expect("a step that holds the host already begins", status == ExitCode.OK)
+    expect(f"a session of the gate refuses the measurement: {status}", "a session of the gate ran" in str(status))
+    with testing.environment_variable(heavy.STEP_VARIABLE, heavy.HOST_STEP_VALUE):
+        status, _ = measured(request, work)
+    expect(f"the mark of a whole host with no held lock is refused: {status}", "shares the host" in str(status))
+
+    # In such a step a lease would wait for the step itself, so cmake runs with no `loop heavy`.
+    tools = work / "tools"
+    tools.mkdir()
+    (tools / "cmake").write_text(f'#!/bin/sh\necho "$@" >> {tools}/calls\n', encoding="utf-8")
+    (tools / "cmake").chmod(0o755)
+    path = f"{tools}{os.pathsep}{os.environ['PATH']}"
+    with (
+        testing.environment_variable(heavy.STEP_VARIABLE, heavy.HOST_STEP_VALUE),
+        testing.environment_variable("PATH", path),
+        heavy.heavy_lock(root),
+    ):
+        status, _ = measured(request, work)
+    calls = (tools / "calls").read_text(encoding="utf-8").splitlines()
+    expect(
+        f"a step that holds the host builds with no lease, runs its cells and keeps the rows: {status} {calls}",
+        status == ExitCode.OK and len(calls) == 2 and len(kept(root, work)) == 1,
+    )
+
+
+def is_alive(pid: int) -> bool:
+    """Tell if a process runs.  A process that ended and waits for its parent counts as one that ended."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text(encoding="ascii").rpartition(")")[2].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def cell_pids(root: Path, count: int) -> list[int]:
+    """Wait until `count` planted cells run, and return their pids.  A cell that does not start fails the case."""
+    folder = (root / bench.DEFAULT_BUILD / beside.SUITE.program).parent
+    end = time.monotonic() + SLOW_S / 2
+    while len(found := [path for path in folder.glob("pid-*") if path.read_text()]) < count:
+        if time.monotonic() > end:
+            raise AssertionError(f"{len(found)} of {count} planted cells started")
+        time.sleep(0.05)
+    return [int(path.name.removeprefix("pid-")) for path in found]
+
+
+def signal_cases(expect: testing.Expect, root: Path, _work: Path) -> None:
+    """Hold that a signal to the command alone ends each cell before the command ends.
+
+    The budget of `loop nightly` ends a step with SIGINT, and a person or timeout(1) with SIGTERM.
+    """
+    git.commit_all(root, "The first commit")
+    planted(root)
+    folder = (root / bench.DEFAULT_BUILD / beside.SUITE.program).parent
+    (folder / "slow").touch()
+    for number in (signal.SIGTERM, signal.SIGINT):
+        words = [sys.executable, str(paths.REPO_ROOT / "utils" / "bin" / "loop"), "beside", "--tree", str(root)]
+        command = subprocess.Popen(
+            [*words, "--no-build", "-j", "4"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        try:
+            pids = cell_pids(root, 4)
+            began = time.monotonic()
+            command.send_signal(number)
+            status = command.wait(timeout=SLOW_S / 2)
+        finally:
+            command.kill()
+            command.wait()
+        alive = [pid for pid in pids if is_alive(pid)]
+        expect(
+            f"{number.name} ends the command with 130 in {time.monotonic() - began:.1f} s and leaves no cell: {status}, "
+            f"{len(pids)} cells, {alive} left",
+            status == heavy.SIGNAL_EXIT_BASE + signal.SIGINT and not alive,
+        )
+        for path in folder.glob("pid-*"):
+            path.unlink()
 
 
 def main(argv: Sequence[str]) -> int:
     """Run each group of cases in a repository and a work directory of its own, and return 0 when each case holds."""
 
     def in_scratch(expect: testing.Expect) -> None:
-        """Run the groups that need a tree."""
-        for group in (measure_cases, commit_cases, window_cases):
-            with git.scratch_repository(FILES) as root, tempfile.TemporaryDirectory(prefix="work-") as work:
+        """Run the groups that need a tree, as a command with no heavy step around it."""
+        for group in (measure_cases, commit_cases, window_cases, signal_cases):
+            with (
+                testing.environment_variable(heavy.STEP_VARIABLE, None),
+                git.scratch_repository(FILES) as root,
+                tempfile.TemporaryDirectory(prefix="work-") as work,
+            ):
                 group(expect, root, Path(work))
 
     return testing.run(__name__.removeprefix("assay."), list(argv), (value_cases, in_scratch), is_lock_test=True)

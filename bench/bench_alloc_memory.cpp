@@ -41,20 +41,26 @@
 // Values
 //   Each value is a count of bytes, and a smaller one is better in each field but live.
 //     live           the bytes of the blocks that stand, as the program asked for them
-//     peak           the memory while each of these blocks stands
-//     peak_huge      the part of it in huge pages
+//     full           the memory while each of these blocks stands, after the churn
+//     full_huge      the part of it in huge pages
+//     peak           the most memory at any time up to the last give.  A program can hold
+//                    more in its churn than after it, as jemalloc does with large blocks
 //     held_0s        the memory after the last give, before a thread does more
 //     held_1s, held_5s and held_30s
 //                    the memory so many seconds after the last give.  A program that works
 //                    then also holds its kWorkingSet
-//     peak_offered and offered_30s
-//                    the part of peak and of held_30s that the allocator offered to the
+//     full_offered and offered_30s
+//                    the part of full and of held_30s that the allocator offered to the
 //                    kernel with MADV_FREE.  The kernel takes such a page when the host
 //                    needs memory.  So a busy host makes held_30s smaller, and a quiet one
 //                    does not
 //   The memory is the anonymous memory of the process, its private pages of hugetlb and
 //   its swap, less the same sum before the first block.  The threads, their slots and the
 //   frames of their stacks are in that first sum.  Each byte of each block is written.
+//   The kernel counts the most resident memory of a process itself (VmHWM of its status).
+//   So peak is full and the growth from the resident memory of that moment to this count
+//   after the last give.  It needs no reading beside the work, which would hold the
+//   threads up.
 //
 // Draws
 //   Each run draws the same sizes and the same places, and only the order of the threads
@@ -317,15 +323,28 @@ struct Memory final {
                   .offered = bytes_of_line(text.view(), "LazyFree:")};
 }
 
+// The resident memory of the process as the kernel counts it, now and at its most.  Both
+// hold the pages of its files too, so only their difference tells of the allocator.
+struct Resident final {
+    std::uint64_t now = 0;
+    std::uint64_t most = 0;
+};
+
+[[nodiscard]] Resident read_resident() noexcept {
+    ::fixy::FixedText<4096> const text = read_text<4096>("/proc/self/status");
+    return Resident{.now = bytes_of_line(text.view(), "VmRSS:"), .most = bytes_of_line(text.view(), "VmHWM:")};
+}
+
 // The seconds after the last give at which a cell reads its memory.
 constexpr std::uint32_t kLastSecond = 30;
 constexpr ::fixy::FixedArray<std::uint32_t, 4> kReadSeconds{0, 1, 5, kLastSecond};
 
 struct Readings final {
     std::uint64_t live = 0;
+    std::uint64_t full = 0;
+    std::uint64_t full_huge = 0;
+    std::uint64_t full_offered = 0;
     std::uint64_t peak = 0;
-    std::uint64_t peak_huge = 0;
-    std::uint64_t peak_offered = 0;
     ::fixy::FixedArray<std::uint64_t, kReadSeconds.size()> held{};
     // At the last reading.
     std::uint64_t offered = 0;
@@ -506,16 +525,19 @@ void run_worker(Cell const& cell, ::fixy::thread::BesideIndex worker, StageGate&
     Memory const base = read_memory();
     gate.open_after(Stage::slots_stand);
     gate.wait_for_ends(Stage::blocks_stand);
+    // A thread of the allocator can give memory back at any time, so the two reads stand side by side.
+    Resident const resident = read_resident();
     Memory const full = read_memory();
     readings.live = gate.live();
-    readings.peak = ::fixy::saturating_sub(full.held, base.held);
-    readings.peak_huge = ::fixy::saturating_sub(full.huge, base.huge);
-    readings.peak_offered = full.offered;
-    if (readings.peak < readings.live)
-        ::fixy::fatal("the kernel gives {} bytes, and {} written bytes are live", readings.peak, readings.live);
+    readings.full = ::fixy::saturating_sub(full.held, base.held);
+    readings.full_huge = ::fixy::saturating_sub(full.huge, base.huge);
+    readings.full_offered = full.offered;
+    if (readings.full < readings.live)
+        ::fixy::fatal("the kernel gives {} bytes, and {} written bytes are live", readings.full, readings.live);
     gate.open_after(Stage::blocks_stand);
     gate.wait_for_ends(Stage::blocks_gone);
     std::uint64_t const start = bench::detail::read_monotonic_ns();
+    readings.peak = readings.full + ::fixy::saturating_sub(read_resident().most, resident.now);
     if (cell.work != Work::churn) {
         for (std::size_t place = 0; place < kReadSeconds.size(); ++place) {
             auto const index = ::fixy::Index<kReadSeconds.size()>::check(place).expect("the loop stays in the table");
@@ -581,8 +603,8 @@ template <class A>
 // Does the work of a cell, and prints the fields of its group `memory`.
 [[nodiscard]] int print_work(Cell const& cell) noexcept {
     Readings const readings = run_allocator(cell);
-    bench::print("\"live\": {}, \"peak\": {}, \"peak_huge\": {}, \"peak_offered\": {}", readings.live, readings.peak,
-                 readings.peak_huge, readings.peak_offered);
+    bench::print("\"live\": {}, \"full\": {}, \"full_huge\": {}, \"full_offered\": {}, \"peak\": {}", readings.live,
+                 readings.full, readings.full_huge, readings.full_offered, readings.peak);
     if (cell.work != Work::churn) {
         for (std::size_t place = 0; place < kReadSeconds.size(); ++place) {
             auto const index = ::fixy::Index<kReadSeconds.size()>::check(place).expect("the loop stays in the table");
