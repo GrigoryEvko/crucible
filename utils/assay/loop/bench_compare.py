@@ -315,9 +315,9 @@ def ab_runs(
     counts for a report when the two copies of the report are clean (RunRecord.clean_report of
     assay.loop.bench_record) and their lost shares are near enough (loss_refusal), and a pair of two host profiles, two
     end reads, two ticks or two memory policies counts for no report (kind_refusals).  A run that does not count, such a
-    pair and each drop of a report are said with their reasons.  The runs stop at pairs * AB_RUN_FACTOR pairs, at a run that is final
-    (is_final of assay.loop.bench_record), or when a report cannot reach its clean pairs in the pairs that are left.
-    Complexity: at most 2 * pairs * AB_RUN_FACTOR runs.
+    pair and each drop of a report are said with their reasons.  The runs stop at pairs * AB_RUN_FACTOR pairs, at a run
+    that is final (is_final of assay.loop.bench_record), or when a report cannot reach its clean pairs in the pairs that
+    are left.  Complexity: at most 2 * pairs * AB_RUN_FACTOR runs.
     """
     ran: list[Pair] = []
     while len(ran) < pairs * AB_RUN_FACTOR:
