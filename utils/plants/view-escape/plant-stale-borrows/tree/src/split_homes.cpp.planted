@@ -1,0 +1,67 @@
+// An owner has one home on one path of a callee and a different home on the other path, and one of the
+// two homes ends.  In the last function a part leaves a named object, and the object ends with the owner
+// that stayed in it.
+#include <foundation/core/Array.h>
+#include <foundation/core/Record.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+using Pack = fc::Record<Items, Items>;
+
+void put_in_order(Items& first, Items& second) noexcept {
+    if (first.size() > second.size()) {
+        Items held = std::move(first);
+        first = std::move(second);
+        second = std::move(held);
+    }
+}
+
+namespace {
+void hold_then_choose(Items& first, Items& second, bool is_on) noexcept {
+    Items held = std::move(first);
+    if (is_on) {
+        second = std::move(held);
+        return;
+    }
+    first = std::move(held);
+}
+}  // namespace
+
+Pack pack_of(Items first, Items second) noexcept { return Pack{std::move(first), std::move(second)}; }
+
+int one_path_swaps() noexcept {
+    Items first{};
+    Items second{};
+    View const view = first.view();
+    put_in_order(first, second);
+    first = Items{};
+    return *view.begin();
+}
+
+int one_path_puts_back() noexcept {
+    Items first{};
+    Items second{};
+    View const view = first.view();
+    hold_then_choose(first, second, false);
+    first = Items{};
+    return *view.begin();
+}
+
+int other_part_leaves() noexcept {
+    Items first{};
+    View const view = first.view();
+    Items kept{};
+    {
+        Pack pack = pack_of(std::move(first), Items{});
+        kept = std::move(pack.at(fc::index<1>()));
+    }
+    return *view.begin() + static_cast<int>(kept.size());
+}
+
+}  // namespace planted

@@ -1839,3 +1839,16 @@ error member_names src/member_names.cpp:45 | this use reads a borrow of one in n
 error member_names src/member_names.cpp:55 | this use reads a borrow of one in second after an assignment of one
 error member_names src/member_names.cpp:65 | this use reads a borrow of one in read after an assignment of one
 error member_names src/member_names.cpp:72 | this use reads a borrow of one in cell after an assignment of one
+
+# In the unit split_homes a callee swaps two owners on one path only (44), or it puts the owner back on one
+# path (53), and the old home ends.  A part leaves a Record that a call gave, and the Record ends with the
+# owner that stayed in it (64).
+compile split_homes src/split_homes.cpp must-consume=on
+flag split_homes -freflection
+exit split_homes fail
+finding split_homes view-escape stale-borrow src/split_homes.cpp:44:13 | borrow of first in view after a call of planted::put_in_order with first
+finding split_homes view-escape stale-borrow src/split_homes.cpp:53:13 | borrow of first in view after an assignment of first
+finding split_homes view-escape stale-borrow src/split_homes.cpp:64:13 | borrow of first in view after the end of the scope of pack
+error split_homes src/split_homes.cpp:44 | this use reads a borrow of first in view after a call of planted::put_in_order with first
+error split_homes src/split_homes.cpp:53 | this use reads a borrow of first in view after an assignment of first
+error split_homes src/split_homes.cpp:64 | this use reads a borrow of first in view after the end of the scope of pack
