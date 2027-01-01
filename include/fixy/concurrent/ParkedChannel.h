@@ -224,7 +224,8 @@ inline constexpr std::size_t parked_room_count_v<Channel> = static_cast<std::siz
 // cells.  So the parked channel states synchronized{} (foundation/
 // Transfer.h).
 template <class Channel>
-    requires ChannelOfForm<Channel, ChannelForm::wire> || ChannelOfForm<Channel, ChannelForm::lanes>
+    requires(ChannelOfForm<Channel, ChannelForm::wire> || ChannelOfForm<Channel, ChannelForm::lanes>)
+         && ::foundation::alloc::StatesPlaces<Channel>
 class[[= ::foundation::transfer::synchronized{}]] ParkedChannel : public ::foundation::Pinned<ParkedChannel<Channel>> {
 public:
     using value_type = typename Channel::row_payload;

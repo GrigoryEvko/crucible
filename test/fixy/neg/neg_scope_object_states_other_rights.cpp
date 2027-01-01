@@ -8,6 +8,7 @@
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/MergeChannel.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/effects/Ctx.h>
 
 namespace {
@@ -39,6 +40,12 @@ public:
     using Producers = Writer;
     using Rights = ::fixy::Record<Reader, Writer>;
     static constexpr bool has_pool = false;
+    // The facts that the mint asks for (foundation/alloc/PlaceFacts.h).
+    using value_type = int;
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        return ::foundation::alloc::PlaceFacts{.places = ::fixy::ElementCount{1U},
+                                               .when_full = ::foundation::alloc::FullAnswer::waits};
+    }
 
     template <class Key>
     TwoRights(Key const& /*key*/, Lanes const& /*lanes*/) noexcept {}

@@ -251,7 +251,7 @@ that the axis does not apply to the row.
 | `mint_central_barrier` | `include/fixy/concurrent/Barrier.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_chase_lev_ends` | `include/fixy/concurrent/ChaseLevDeque.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_chase_lev_stealer` | `include/fixy/concurrent/ChaseLevDeque.h` | Y | - | Y | Y | token | · | HS14: 2 |
-| `mint_chunk_loop` | `include/fixy/concurrent/ChunkLoop.h` | Y | - | Y | Y | token | · | HS14: 12 |
+| `mint_chunk_loop` | `include/fixy/concurrent/ChunkLoop.h` | Y | - | Y | Y | token | · | HS14: 13 |
 | `mint_completion` | `include/fixy/concurrent/Completion.h` | Y | - | Y | Y | token | · | HS14: 24 |
 | `mint_count_latch` | `include/fixy/concurrent/CountLatch.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_fenced_fence` | `include/fixy/concurrent/AsymmetricFence.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
@@ -260,8 +260,8 @@ that the axis does not apply to the row.
 | `mint_held_take_key` | `include/fixy/concurrent/HugePageBroker.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_huge_page_broker` | `include/fixy/concurrent/HugePageBroker.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_lanes_channel` | `include/fixy/concurrent/PermissionedChannel.h` | Y | - | Y | Y | token | · | HS14: 9 |
-| `mint_merge(foundation::effects::Alloc, foundation::effects::cap::Nondet, typename T0_0::producer_count, T0_2&&, T0_3&&)` | `include/fixy/concurrent/MergeChannel.h` | Y | - | Y | Y | token | · | HS14: 29 |
-| `mint_merge(foundation::effects::Alloc, typename T0_0::producer_count, T0_2&&)` | `include/fixy/concurrent/MergeChannel.h` | Y | - | Y | Y | token | · | HS14: 29 |
+| `mint_merge(foundation::effects::Alloc, foundation::effects::cap::Nondet, typename T0_0::producer_count, T0_2&&, T0_3&&)` | `include/fixy/concurrent/MergeChannel.h` | Y | - | Y | Y | token | · | HS14: 31 |
+| `mint_merge(foundation::effects::Alloc, typename T0_0::producer_count, T0_2&&)` | `include/fixy/concurrent/MergeChannel.h` | Y | - | Y | Y | token | · | HS14: 31 |
 | `mint_mpmc_stage` | `include/fixy/concurrent/Stage.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 | `mint_parallel_for` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 27 |
 | `mint_parallel_for_n` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 12 |

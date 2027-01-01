@@ -690,7 +690,8 @@ concept ChunkLoopBody = detail::slot_scope::BodyLeavesScope<Body, typename Shape
 // context.  The pack Refused takes each explicit template argument after the shape and refuses it,
 // so no caller names the brand of the scope.  Complexity: linear in the most chunks.
 template <class Shape, class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires ::foundation::core::NamesNoArgument<Refused...> && ChunkLoopBody<Shape, Body, Fresh>
+    requires ::foundation::core::NamesNoArgument<Refused...> && detail::slot_scope::ShapeStatesPlaces<Shape, Fresh>
+          && ChunkLoopBody<Shape, Body, Fresh>
 [[nodiscard]] CRUCIBLE_INLINE detail::slot_scope::scope_value_t<Body, typename Shape::template channel<Fresh>>
 mint_chunk_loop(HostFacts const& host, Body&& body) noexcept {
     return detail::slot_scope::ScopeDoor::run<typename Shape::template channel<Fresh>>(
@@ -700,9 +701,11 @@ mint_chunk_loop(HostFacts const& host, Body&& body) noexcept {
         });
 }
 
-// A body that does not fit the scope binds to this overload, so the refusal gives the reasons.
-template <class Shape, class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires ::foundation::core::NamesNoArgument<Refused...> && (!ChunkLoopBody<Shape, Body, Fresh>)
-void mint_chunk_loop(HostFacts const& host, Body&& body) = delete("mint_chunk_loop: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
+// A body that does not fit the scope, and a shape whose loop states no facts, bind to this overload,
+// so the refusal gives the reasons (SecondChoice of fixy/concurrent/SlotScope.h).
+template <class Shape, class... Refused, class Body>
+    requires ::foundation::core::NamesNoArgument<Refused...>
+void mint_chunk_loop(detail::slot_scope::SecondChoice<HostFacts> host, Body&& body) =
+    delete("mint_chunk_loop: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL CRUCIBLE_SLOT_SCOPE_FACTS_REFUSAL);
 
 }  // namespace fixy::concurrent

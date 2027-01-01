@@ -1000,7 +1000,7 @@ concept MergeBody = detail::slot_scope::BodyLeavesScope<Body, typename Shape::te
 // of the scope.  Complexity: one allocation, and linear in the cells.
 template <class Shape, class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::NamesNoArgument<Refused...> && ChannelValue<typename Shape::item_type>
-          && MergeBody<Shape, Body, Fresh>
+          && detail::slot_scope::ShapeStatesPlaces<Shape, Fresh> && MergeBody<Shape, Body, Fresh>
 [[nodiscard]] CRUCIBLE_INLINE detail::slot_scope::scope_value_t<Body, typename Shape::template channel<Fresh>>
 mint_merge(::foundation::effects::Alloc alloc, typename Shape::producer_count count, Body&& body) noexcept {
     return detail::slot_scope::ScopeDoor::run<typename Shape::template channel<Fresh>>(
@@ -1010,13 +1010,13 @@ mint_merge(::foundation::effects::Alloc alloc, typename Shape::producer_count co
         });
 }
 
-// A body that does not fit the scope binds to this overload, so the refusal gives
-// the reasons.
-template <class Shape, class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+// A body that does not fit the scope, and a shape whose channel states no facts, bind to this
+// overload, so the refusal gives the reasons (SecondChoice of fixy/concurrent/SlotScope.h).
+template <class Shape, class... Refused, class Body>
     requires ::foundation::core::NamesNoArgument<Refused...> && ChannelValue<typename Shape::item_type>
-              && (!MergeBody<Shape, Body, Fresh>)
-void mint_merge(::foundation::effects::Alloc alloc, typename Shape::producer_count count,
-                Body&& body) = delete("mint_merge: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
+void mint_merge(detail::slot_scope::SecondChoice<::foundation::effects::Alloc> alloc,
+                typename Shape::producer_count count, Body&& body) =
+    delete("mint_merge: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL CRUCIBLE_SLOT_SCOPE_FACTS_REFUSAL);
 
 // A callable that takes each Box that is left in a merge channel of Boxes (the channel of
 // Boxes): it takes the Box by value or by &&, gives void and does not throw.  A callable that a
@@ -1036,7 +1036,8 @@ concept RestTaker =
 template <class Shape, class... Refused, class OnRest, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::NamesNoArgument<Refused...> && ChannelBox<typename Shape::item_type>
-          && RestTaker<OnRest, typename Shape::item_type> && MergeBody<Shape, Body, Fresh>
+          && detail::slot_scope::ShapeStatesPlaces<Shape, Fresh> && RestTaker<OnRest, typename Shape::item_type>
+          && MergeBody<Shape, Body, Fresh>
 [[nodiscard]] CRUCIBLE_INLINE detail::slot_scope::scope_value_t<Body, typename Shape::template channel<Fresh>>
 mint_merge(::foundation::effects::Alloc alloc, ::foundation::effects::cap::Nondet nondet,
            typename Shape::producer_count count, OnRest&& on_rest, Body&& body) noexcept {
@@ -1047,22 +1048,21 @@ mint_merge(::foundation::effects::Alloc alloc, ::foundation::effects::cap::Nonde
         });
 }
 
-// A mint of a shape of Boxes with no on_rest, and one whose on_rest or body does not fit, bind
-// to these two overloads, so the refusal gives the reasons.
+// A mint of a shape of Boxes with no on_rest, and one whose on_rest, body or channel does not fit,
+// bind to these two overloads, so the refusal gives the reasons.
 template <class Shape, class... Refused, class Body>
     requires ::foundation::core::NamesNoArgument<Refused...> && ChannelBox<typename Shape::item_type>
 void mint_merge(::foundation::effects::Alloc alloc, typename Shape::producer_count count, Body&& body) =
     delete("mint_merge: a consumer can close before it receives each Box, so a channel of Boxes asks what happens to "
            "a Box that is left.  Call mint_merge<Shape>(alloc, nondet, count, on_rest, body), where on_rest takes the "
            "Box");
-template <class Shape, class... Refused, class OnRest, class Body,
-          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+template <class Shape, class... Refused, class OnRest, class Body>
     requires ::foundation::core::NamesNoArgument<Refused...> && ChannelBox<typename Shape::item_type>
-              && (!RestTaker<OnRest, typename Shape::item_type> || !MergeBody<Shape, Body, Fresh>)
-void mint_merge(::foundation::effects::Alloc alloc, ::foundation::effects::cap::Nondet nondet,
-                typename Shape::producer_count count, OnRest&& on_rest, Body&& body) =
+void mint_merge(detail::slot_scope::SecondChoice<::foundation::effects::Alloc> alloc,
+                ::foundation::effects::cap::Nondet nondet, typename Shape::producer_count count, OnRest&& on_rest,
+                Body&& body) =
     delete("mint_merge: on_rest takes a Box by value or by &&, gives void, is noexcept and holds no linear value, "
            "and no capture of it can store a borrow outside the call or for its next call, "
-           "or " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
+           "or " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL CRUCIBLE_SLOT_SCOPE_FACTS_REFUSAL);
 
 }  // namespace fixy::concurrent

@@ -74,6 +74,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/Graded.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Record.h>
@@ -235,6 +236,20 @@ concept GivesStatedRights = requires(Object& object, ScopeKey const& key) {
     { object.rights_of_each_slot(key) } -> std::same_as<typename RightsValue<typename Object::Rights>::type>;
 };
 
+// A shape whose channel states its facts as a part that holds contents (foundation/alloc/PlaceFacts.h).
+// So no scope gives a channel whose contents have no bound.
+template <class Shape, class Brand>
+concept ShapeStatesPlaces = ::foundation::alloc::StatesPlaces<typename Shape::template channel<Brand>>;
+
+// The first argument of the overload that refuses a call of a mint.  The mint takes the argument
+// itself, and the refusal takes it through this conversion, so the mint wins each call that it fits.
+// Thus the refusal asks nothing about the channel.  Each overload opens a brand of its own, so such a
+// question would make one more class of the channel, and one more body, for each call.
+template <class Argument>
+struct SecondChoice final {
+    constexpr SecondChoice(Argument const& /*argument*/) noexcept {}
+};
+
 // What a body of the scope of an object gives.
 template <class Body, class Object>
 using body_result_t = typename BodyCall<typename Object::Rights>::template result_t<Body, Object>;
@@ -325,3 +340,10 @@ public:
     "is noexcept.  It holds no linear value, unless the caller gives the closure up with std::move.  It reaches "     \
     "none by a reference that can consume it, and no capture of it can store a borrow outside the call.  Its result " \
     "holds no right and no borrow, because the object ends with the call"
+
+// What the twin of a channel mint adds to that end, for a shape whose channel states no facts
+// (ShapeStatesPlaces).
+#define CRUCIBLE_SLOT_SCOPE_FACTS_REFUSAL                                                                           \
+    ".  Or the channel of this shape states no bound of its contents, so no sum of the memory of a program counts " \
+    "them.  Give the channel value_type and place_facts() with a count of places above zero, and no_loss or "       \
+    "drops() when a start can lose a content (StatesPlaces of foundation/alloc/PlaceFacts.h)"
