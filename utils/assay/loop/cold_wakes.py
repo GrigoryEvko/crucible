@@ -20,7 +20,8 @@ Two builds
 
 Cores
     The runs go on one claim of CORES cores (`loop bench --command`): seven for the threads that sleep and one for the
-    memory helper.  A run takes about a minute, so the eight runs of a build need eight minutes.
+    memory helper.  A run takes about 13 s, so the eight runs of a build need less than two minutes, and less than
+    three with each extra run.
     A landing takes the memory of the host and its caches.  So when a session of the gate starts during the runs, the
     command ends after the present run, and it prints no table and keeps no row.
 
@@ -29,19 +30,24 @@ Turns
     of the host reaches both.
 
 Dropped runs
-    The program first takes 12,000 MiB in huge pages and gives them back, and it prints the share that the host gave as
-    huge pages.  A run with less than LEAST_HUGE_PERCENT measures the free memory of the host and not the allocator, so
-    it does not count, and its build gets one run more at the end, at most MOST_EXTRA_RUNS.
-    The share does not find each slow run.  Runs with two thirds were as fast as the others, and a run with more than
-    nine tenths was three times as slow.  So each number is the median over the runs, and its range stands beside it.
+    The times follow the frames that the host gives to the program.  Each run tells this by itself: the program counts
+    the misses of the data TLB in each wake, and it prints their median beside the least count of pages that hold the
+    blocks of the takes.  A page misses one time at least, because its thread slept.  With a good layout of the frames,
+    it misses one time, and some misses come from the records of the allocator.  With a bad one, it misses two times.
+    So a run with more than MOST_MISSES_OF_PAGE misses for each page measures the host and not the allocator.  It does
+    not count, and its build gets one run more at the end, at most MOST_EXTRA_RUNS.
+    The bound comes from the pages of the work, and not from the times or the counts of one host.
+    The program also takes huge pages first and gives them back, and it prints the share that the host gave as huge
+    pages.  The share decides nothing: a run with 55 % was bad, and runs with two thirds were good.
 
 Rows
     Each count of takes has the kinds p50 and p99, in microseconds: the median, the least and the most over the runs
-    that count.  The row fresh-frames has the kind huge, the share of the huge pages in percent.
+    that count.  The row fresh-frames has the kind huge, the share of the huge pages in percent.  The row data-tlb has
+    the kind misses, the misses for 100 pages of the takes.
 
 Exit status
     0 when each build has each of its runs, 1 when a build has too few runs that count, 2 for wrong words, and 4 when a
-    program does not build or fails, a landing came or the rows cannot be written.
+    program does not build or fails, the host has no counter of the misses, a landing came or the rows cannot be written.
 
 `guard selftest tests.loop.test_cold_wakes` does the test of the module.
 """
@@ -71,9 +77,10 @@ PROGRAM = bench_program.BenchProgram(NAME, TARGET, PROGRAM_SOURCES)
 # The cores of one claim: seven for the threads that sleep and one for the memory helper.
 CORES = 8
 DEFAULT_RUNS = 8
-LEAST_HUGE_PERCENT = 50
+# The middle between one miss for each page and two (the dropped runs).
+MOST_MISSES_OF_PAGE = 1.5
 MOST_EXTRA_RUNS = 4
-# A run takes about a minute, and a loaded host makes the fresh frames slow.
+# A run takes about 13 s, and a loaded host makes the fresh frames slow.
 RUN_LIMIT_S = 300.0
 # The word with which the command starts itself on the cores of its claim, and the word in front of the commit and the
 # digest whose rows it keeps there.  The second one is absent when it keeps none, because a claim takes no empty word.
@@ -96,16 +103,23 @@ class Takes:
 
 @dataclass(frozen=True, slots=True)
 class Run:
-    """The values of one run of the program."""
+    """The values of one run of the program.  tlb_misses is the median over its wakes, and pages has the takes of a wake."""
 
     threads: int
     huge_percent: int
+    pages: int
+    tlb_misses: int
     takes: dict[str, Takes]
 
     @property
+    def misses_of_page(self) -> float:
+        """Give the misses of the data TLB for each page of the takes."""
+        return self.tlb_misses / self.pages
+
+    @property
     def counts(self) -> bool:
-        """Tell if the host gave the run enough whole blocks of frames (the dropped runs)."""
-        return self.huge_percent >= LEAST_HUGE_PERCENT
+        """Tell if the host gave the run a good layout of frames (the dropped runs)."""
+        return self.misses_of_page <= MOST_MISSES_OF_PAGE
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,18 +140,31 @@ def parse_run(text: str) -> Run:
         text: The standard output of the program
 
     Raises:
-        WakeError: If the output is no line of this suite
+        WakeError: If the output is no line of this suite, or if it has no count of the misses
     """
     try:
         record = json.loads(text)
         if record["suite"] != NAME:
             raise WakeError(f"the output is of the suite {record['suite']}, and not of {NAME}")
         takes = {row["name"]: Takes(int(row["p50_ns"]), int(row["p99_ns"])) for row in record["rows"]}
-        run = Run(int(record["threads"]), int(record["huge_frames_percent"]), takes)
+        misses = record["data_tlb_misses"]
+        counted = int(misses["samples"])
+        run = Run(
+            threads=int(record["threads"]),
+            huge_percent=int(record["huge_frames_percent"]),
+            pages=int(record["pages"]),
+            tlb_misses=int(misses["p50"]),
+            takes=takes,
+        )
     except (ValueError, KeyError, TypeError) as problem:
         raise WakeError(f"the output of the program does not read: {problem!r}") from problem
-    if not takes:
-        raise WakeError("the output of the program has no row")
+    if not takes or run.pages < 1:
+        raise WakeError("the output of the program has no row or no page")
+    if counted == 0:
+        raise WakeError(
+            "the host gives the program no counter of the misses of the data TLB, so nothing tells which runs count.  "
+            "Set kernel.perf_event_paranoid to 2 or less, or run the command on a host with such a counter"
+        )
     return run
 
 
@@ -176,7 +203,8 @@ def line_of(program: Path, run: Run) -> str:
         f"{name} {takes.p50_ns / NANOSECONDS_OF_MICROSECOND:.1f} {takes.p99_ns / NANOSECONDS_OF_MICROSECOND:.1f}"
         for name, takes in run.takes.items()
     )
-    return f"{program}: {run.huge_percent} % huge frames, p50 and p99 in us: {times}{'' if run.counts else ', dropped'}"
+    layout = f"{run.misses_of_page:.2f} TLB misses for a page, {run.huge_percent} % huge frames"
+    return f"{program}: {layout}, p50 and p99 in us: {times}{'' if run.counts else ', dropped'}"
 
 
 def measure(
@@ -230,6 +258,7 @@ def summary(runs: Sequence[Run]) -> list[database.BenchRow]:
         for kind, times in (("p50", [one.p50_ns for one in takes]), ("p99", [one.p99_ns for one in takes])):
             rows.append(bench_rows.summed(name, kind, "us", [time / NANOSECONDS_OF_MICROSECOND for time in times]))
     rows.append(bench_rows.summed("fresh-frames", "huge", "percent", [float(run.huge_percent) for run in runs]))
+    rows.append(bench_rows.summed("data-tlb", "misses", "percent", [100.0 * run.misses_of_page for run in runs]))
     return rows
 
 
@@ -272,7 +301,7 @@ def run_in_claim(tree: Path, programs: Sequence[Path], runs: int, origin: Origin
             print_rows(program, summary(found))
     short = [str(program) for program, found in zip(programs, counted, strict=True) if len(found) < runs]
     for name in short:
-        warn(f"the host gave {name} too few runs with whole blocks of frames.  Run it again with more free memory.")
+        warn(f"the host gave {name} too few runs with a good layout of frames.  Run it again with more free memory.")
     if short:
         return ExitCode.FINDINGS
     if origin.commit:

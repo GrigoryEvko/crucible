@@ -468,8 +468,8 @@ set_tests_properties(bench_alloc_memory_smoke PROPERTIES
 # threads, and 8 threads that go on with small work after a phase.  Nine cores:
 # the 8 threads and the purger of the process run on one core each.
 crucible_bench(bench_alloc_waits CORES 9)
-# The first takes of a thread that slept for 16 s, with 512 threads on seven
-# cores and the memory helper on the eighth one.  A run takes about a minute, and
+# The first takes of a thread that slept for 4 s, with 128 threads on seven
+# cores and the memory helper on the eighth one.  A run takes about 13 s, and
 # `loop cold-wakes` runs it.  The smoke run has eight threads and rests of 20 ms.
 crucible_bench(bench_cold_wakes CORES 8 OWN_OUTPUT)
 crucible_script_test(NAME bench_cold_wakes_smoke

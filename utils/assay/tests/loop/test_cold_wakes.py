@@ -41,13 +41,15 @@ sys.exit(7 if (root / "build-bench" / "broken").exists() else 0)
 """
 
 
-def line_of(percent: int, p50_ns: int, suite: str = cold_wakes.NAME) -> str:
-    """Give the output of a run whose two rows follow from one time."""
+def line_of(misses: int, p50_ns: int, suite: str = cold_wakes.NAME, samples: int = 256) -> str:
+    """Give the output of a run with so many misses for 1,000 pages, whose two rows follow from one time."""
     rows = [
-        {"name": f"first-{takes}-takes", "samples": 1024, "p50_ns": p50_ns * scale, "p99_ns": p50_ns * scale * 2}
+        {"name": f"first-{takes}-takes", "samples": 256, "p50_ns": p50_ns * scale, "p99_ns": p50_ns * scale * 2}
         for takes, scale in ((40, 1), (400, 2))
     ]
-    return json.dumps({"suite": suite, "threads": 512, "huge_frames_percent": percent, "rows": rows})
+    counted = {"samples": samples, "p50": misses}
+    head = {"suite": suite, "threads": 128, "huge_frames_percent": 93, "pages": 1000, "data_tlb_misses": counted}
+    return json.dumps({**head, "rows": rows})
 
 
 def plant(build: Path, lines: list[str]) -> Path:
@@ -84,17 +86,22 @@ def refusal_of(text: str) -> str:
 
 def parse_cases(expect: testing.Expect) -> None:
     """Read outputs that are right and wrong."""
-    run = cold_wakes.parse_run(line_of(93, 14000))
+    run = cold_wakes.parse_run(line_of(1090, 14000))
     expect(
-        "a run gives its threads, its share of huge frames and a row for each count of takes",
-        (run.threads, run.huge_percent) == (512, 93) and run.takes["first-400-takes"] == cold_wakes.Takes(28000, 56000),
+        "a run gives its threads, its share of huge frames, its misses and a row for each count of takes",
+        (run.threads, run.huge_percent, run.misses_of_page) == (128, 93, 1.09)
+        and run.takes["first-400-takes"] == cold_wakes.Takes(28000, 56000),
     )
-    expect("an output of another suite is refused", "suite alloc" in refusal_of(line_of(93, 14000, suite="alloc")))
+    expect("an output of another suite is refused", "suite alloc" in refusal_of(line_of(1090, 14000, suite="alloc")))
     expect("an output with no JSON is refused", "does not read" in refusal_of("no line"))
     lacking = json.dumps({"suite": cold_wakes.NAME})
     expect("an output with a missing value is refused", "does not read" in refusal_of(lacking))
-    empty = {"suite": cold_wakes.NAME, "threads": 512, "huge_frames_percent": 99, "rows": []}
-    expect("an output with no row is refused", "has no row" in refusal_of(json.dumps(empty)))
+    whole = json.loads(line_of(1090, 14000))
+    expect("an output with no row is refused", "has no row" in refusal_of(json.dumps({**whole, "rows": []})))
+    expect("an output with no page is refused", "no page" in refusal_of(json.dumps({**whole, "pages": 0})))
+    expect("a host with no counter is refused", "no counter of the misses" in refusal_of(line_of(0, 14000, samples=0)))
+    bounds = [cold_wakes.parse_run(line_of(misses, 14000)).counts for misses in (1000, 1500, 1501, 2143)]
+    expect("a run counts with up to 1.5 misses for each page", bounds == [True, True, False, False])
 
 
 def turn_cases(expect: testing.Expect) -> None:
@@ -105,22 +112,22 @@ def turn_cases(expect: testing.Expect) -> None:
     )
     expect("one build runs alone", cold_wakes.order_of_turns(1, 3) == [0, 0, 0])
     started: list[str] = []
-    shares = {"a": [99, 30, 99, 99], "b": [99, 99, 99]}
+    misses = {"a": [1080, 2140, 1080, 1080], "b": [1080, 1080, 1080]}
     quiet = threading.Event()
 
     def start(program: Path) -> cold_wakes.Run:
         """Give the next planted run of the program."""
         started.append(program.name)
-        return cold_wakes.parse_run(line_of(shares[program.name].pop(0), 14000))
+        return cold_wakes.parse_run(line_of(misses[program.name].pop(0), 14000))
 
     counted = cold_wakes.measure([Path("a"), Path("b")], 3, quiet, start, lambda _: None)
     expect(
-        "a run with a low share does not count, and its build gets one more run at the end",
+        "a run with two misses for a page does not count, and its build gets one more run at the end",
         [len(runs) for runs in counted] == [3, 3] and started == ["a", "b", "b", "a", "a", "b", "a"],
     )
-    poor = cold_wakes.parse_run(line_of(10, 14000))
+    poor = cold_wakes.parse_run(line_of(2140, 14000))
     counted = cold_wakes.measure([Path("a")], 2, quiet, lambda _: poor, lambda _: None)
-    expect("a host with no whole blocks of frames ends the turns", counted == [[]])
+    expect("a host with no good layout of frames ends the turns", counted == [[]])
     landing, count = threading.Event(), [0]
 
     def start_beside_landing(_: Path) -> cold_wakes.Run:
@@ -128,7 +135,7 @@ def turn_cases(expect: testing.Expect) -> None:
         count[0] += 1
         if count[0] == 2:
             landing.set()
-        return cold_wakes.parse_run(line_of(99, 14000))
+        return cold_wakes.parse_run(line_of(1080, 14000))
 
     try:
         cold_wakes.measure([Path("a")], 8, landing, start_beside_landing, lambda _: None)
@@ -141,15 +148,16 @@ def turn_cases(expect: testing.Expect) -> None:
 def summary_cases(expect: testing.Expect) -> None:
     """Look at the rows of some runs."""
     rows = cold_wakes.summary(
-        [cold_wakes.parse_run(line_of(percent, time)) for percent, time in ((99, 14000), (67, 32000), (100, 15000))]
+        [cold_wakes.parse_run(line_of(misses, time)) for misses, time in ((1080, 14000), (1200, 32000), (1070, 15000))]
     )
     found = {(row.name, row.kind): row for row in rows}
     expect(
         "a time is the median over the runs in microseconds, with the least and the most beside it",
         found["first-40-takes", "p50"] == database.BenchRow("first-40-takes", "p50", "us", 15.0, 14.0, 32.0, 3),
     )
-    expect("the share of huge frames is a row of its own", found["fresh-frames", "huge"].least == 67.0)
-    expect("each count of takes has two rows", len(rows) == 5)
+    expect("the share of huge frames is a row of its own", found["fresh-frames", "huge"].least == 93.0)
+    expect("the misses for 100 pages are a row of their own", found["data-tlb", "misses"].median == 108.0)
+    expect("each count of takes has two rows", len(rows) == 6)
 
 
 def word_cases(expect: testing.Expect) -> None:
@@ -188,23 +196,23 @@ def command_cases(expect: testing.Expect) -> None:
             words = cold_wakes.words_in_claim(root, [program.parents[1]], runs, kept)[3:]
             return testing.captured(lambda: cold_wakes.main(words))
 
-        good = plant(Path(folder) / "good", [line_of(99, 14000), line_of(98, 15000)])
+        good = plant(Path(folder) / "good", [line_of(1080, 14000), line_of(1090, 15000)])
         status, text = inside(good, 2, cold_wakes.Origin())
         expect("the command prints the table of a build", status == 0 and "14.5 us" in text and "2 runs" in text)
         expect("it keeps no row of a build whose commit nobody named", "are kept" not in text)
         status, text = inside(good, 1, cold_wakes.Origin())
         expect("a program that fails gives its reason", status == ExitCode.TOOL_FAILED and "no more lines" in text)
-        poor = plant(Path(folder) / "poor", [line_of(9, 14000)] * 9)
+        poor = plant(Path(folder) / "poor", [line_of(2140, 14000)] * 9)
         status, text = inside(poor, 1, cold_wakes.Origin())
         expect("too few runs that count give the status 1", status == ExitCode.FINDINGS and "too few runs" in text)
-        moving = plant(Path(folder) / "moving", [line_of(99, 14000)])
+        moving = plant(Path(folder) / "moving", [line_of(1080, 14000)])
         (moving.parent / "moving").touch()
         status, text = inside(moving, 1, origin)
         expect("a program that changes is refused", status == ExitCode.TOOL_FAILED and "changed during" in text)
         status, text = testing.captured(lambda: cold_wakes.main([str(Path(folder) / "absent")]))
         expect("a build with no program takes no claim", status == ExitCode.USAGE and "does not exist" in text)
 
-        whole = plant(Path(folder) / "whole", [line_of(99, 14000), line_of(98, 15000)])
+        whole = plant(Path(folder) / "whole", [line_of(1080, 14000), line_of(1090, 15000)])
         status, text = testing.captured(lambda: cold_wakes.run_in_claim(root, [whole], 2, origin, work))
         found = bench_rows.measurements_of(root, "HEAD", cold_wakes.NAME, work)
         expect(f"the rows of a named commit are kept: {text.splitlines()[-1]}", status == 0 and len(found) == 1)
@@ -213,7 +221,7 @@ def command_cases(expect: testing.Expect) -> None:
             "the measurement names the commit and the program",
             cold_wakes.Origin(run.commit_id, run.program) == origin,
         )
-        is_plain = "512 threads" in run.condition and "/" not in run.condition
+        is_plain = "128 threads" in run.condition and "/" not in run.condition
         expect(f"its condition names no path: {run.condition}", is_plain)
         expect("it holds the median of the runs", found[0].rows["first-40-takes", "p50"].median == 14.5)
 
