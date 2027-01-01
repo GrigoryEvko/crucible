@@ -15,10 +15,12 @@ Model
     accept such a program when it is stale, and it can never refuse it when it is right.
 
 Guessed programs
-    GUESSED_PROGRAMS more functions of each file have steps whose callee moves two owners or writes the members of an
-    object, and then ends one of them.  The walk of the plugin does not follow the order of these events, so it counts
-    each one for each owner.  So the plugin can refuse such a program when it is right, and it can never accept it when
-    it is stale.
+    GUESSED_PROGRAMS more functions of each file have steps that the walk of the plugin does not follow to the end:
+      * a callee ends the owner and then reads the View by a name that its own body made
+      * a callee moves two owners, on each path or on one path only, and it can end one of them
+      * an object with two Views has a second name, and a write changes its members
+      * one part leaves a named object, and the object ends with the other one
+    So the plugin can refuse such a program when it is right, and it can never accept it when it is stale.
 
 Regions
     A second file of each seed holds REGION_PROGRAMS functions with two regions and two Views.  A region holds the right
@@ -60,7 +62,7 @@ from assay.readers import compdb
 VOICE = "borrow programs"
 FLAGS_SOURCE = "/test/fixy/test_completion.cpp"
 PROGRAMS = 90
-GUESSED_PROGRAMS = 30
+GUESSED_PROGRAMS = 60
 REGION_PROGRAMS = 30
 DEFAULT_FILES = 2
 JOBS = 8
@@ -85,9 +87,11 @@ PRELUDE = """// Random programs with owners, homes and Views.
 #include <foundation/core/Array.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Record.h>
+#include <foundation/core/Ref.h>
 #include <foundation/effects/Ctx.h>
 
 #include <cstdint>
+#include <tuple>
 #include <utility>
 
 namespace {
@@ -110,6 +114,20 @@ struct Two {
 };
 struct Three final : Two {
     View third{};
+};
+union Cell {
+    View first;
+    View second;
+};
+class Turned final {
+    View first_{};
+    View second_{};
+
+public:
+    Turned(View first, View second) noexcept : first_{first}, second_{second} {}
+    Turned(Turned const& other) noexcept : first_{other.second_}, second_{other.first_} {}
+    Turned& operator=(Turned const& other) = delete("no program assigns it");
+    [[nodiscard]] View second() const noexcept { return second_; }
 };
 template <class Owner>
 struct Wrap final {
@@ -231,6 +249,100 @@ template <class Owner>
     View const kept = two.first;
     two.first = two.second;
     two.second = kept;
+}
+template <class Owner>
+[[maybe_unused]] void swap_when(Owner& one, Owner& two, bool is_on) noexcept {
+    Owner held = std::move(one);
+    if (is_on) {
+        one = std::move(two);
+        two = std::move(held);
+    } else {
+        one = std::move(held);
+    }
+}
+template <class Owner>
+[[maybe_unused]] void try_out(Owner& one, Owner& two, bool is_on) noexcept {
+    Owner held = std::move(one);
+    if (is_on) {
+        two = std::move(held);
+        one = make<Owner>();
+        return;
+    }
+    one = std::move(held);
+}
+template <class Owner>
+[[maybe_unused, nodiscard]] std::uint32_t late_copy(View const& view, Owner& owner) noexcept {
+    View const kept = view;
+    owner = make<Owner>();
+    return sum_of(kept);
+}
+template <class Owner>
+[[maybe_unused, nodiscard]] std::uint32_t late_member(Snap const& snap, Owner& owner) noexcept {
+    View const kept = snap.view;
+    owner = make<Owner>();
+    return sum_of(kept);
+}
+template <class Owner>
+[[maybe_unused, nodiscard]] std::uint32_t late_store(View view, Owner& owner, Snap& snap) noexcept {
+    snap.view = view;
+    owner = make<Owner>();
+    return sum_of(snap.view);
+}
+template <class Owner>
+[[maybe_unused, nodiscard]] std::uint32_t late_part(View view, Owner& owner, Owner& other) noexcept {
+    Two const parts = Two{view.prefix_up_to(2), view.suffix_after(2)};
+    owner = make<Owner>();
+    static_cast<void>(sizeof other);
+    return sum_of(parts.first) + sum_of(parts.second);
+}
+template <class Owner>
+[[maybe_unused, nodiscard]] std::uint32_t pass_on(View const& view, Owner& owner) noexcept {
+    return end_and_read(view, owner);
+}
+template <class Body, class... Arguments>
+[[maybe_unused, nodiscard]] std::uint32_t forward_to(Body const& body, Arguments&&... arguments) noexcept {
+    return body(std::forward<Arguments>(arguments)...);
+}
+template <class Owner>
+[[maybe_unused, nodiscard]] std::uint32_t late_by_a_ref(View view, Owner& owner) noexcept {
+    return [](View given, auto target) noexcept {
+        *target = make<Owner>();
+        return sum_of(given);
+    }(view, fc::to(owner));
+}
+template <class Body>
+[[maybe_unused, nodiscard]] std::uint32_t run_then_read(Body const& body, View view) noexcept {
+    body();
+    return sum_of(view);
+}
+template <class Owner>
+[[maybe_unused, nodiscard]] std::uint32_t late_by_a_closure(View view, Owner& owner) noexcept {
+    return run_then_read([&owner]() noexcept { owner = make<Owner>(); }, view);
+}
+struct Reader final {
+    View view{};
+    template <class Owner>
+    [[nodiscard]] std::uint32_t late_read(Owner& owner) const noexcept {
+        owner = make<Owner>();
+        return sum_of(view);
+    }
+};
+struct LastRead final {
+    View view{};
+    std::uint32_t& target;
+    LastRead(View given, std::uint32_t& out) noexcept : view{given}, target{out} {}
+    ~LastRead() noexcept { target = sum_of(view); }
+    LastRead(LastRead const&) = delete("one object reads one time");
+    LastRead& operator=(LastRead const&) = delete("one object reads one time");
+};
+template <class Owner>
+[[maybe_unused, nodiscard]] std::uint32_t late_destructor(View view, Owner& owner) noexcept {
+    std::uint32_t sum = 0;
+    {
+        LastRead const last{view, sum};
+        owner = make<Owner>();
+    }
+    return sum;
 }
 }  // namespace
 
@@ -404,10 +516,13 @@ class Writer:
                 ),
             )
         )
-        if self.is_guessed and self.source.random() < 0.4:
+        is_guess = self.is_guessed and self.source.random() < 0.4
+        if is_guess:
             form = self.guessed_view(owner, other, view)
         self.lines.append(f"{{ {form} }}" if form.endswith(";") else f"{view} = {form};")
         self.model.views[view] = self.model.names[owner]
+        if is_guess and self.source.random() < 0.5:
+            self.fill(owner)
 
     def guessed_view(self, owner: str, other: str, view: str) -> str:
         """Return lines that take `view` of `owner` out of an object whose members the walk does not tell apart."""
@@ -422,6 +537,23 @@ class Writer:
                     f"{view} = pair.first;"
                 ),
                 f"Two pair = {both}; fc::swap(pair.first, pair.second); {view} = pair.first;",
+                f"Two pair = {both}; Two const& name = pair; pair.first = pair.second; {view} = name.first;",
+                f"Two pair = {both}; Two const& name = pair; turn_members(pair); {view} = name.first;",
+                f"Two pair = {both}; Two const* const name = &pair; turn_members(pair); {view} = name->first;",
+                f"Two pair = {both}; View const& name = pair.first; pair.first = pair.second; {view} = name;",
+                (
+                    f"Two pair = {both}; auto const read = [&name = pair.first]() noexcept {{ return name; }}; "
+                    f"turn_members(pair); {view} = read();"
+                ),
+                (
+                    f"Two pair = {both}; auto const& [name, more] = pair; turn_members(pair); "
+                    f"static_cast<void>(more); {view} = name;"
+                ),
+                f"Cell const cell{{.first = view_of({owner})}}; {view} = cell.second;",
+                (
+                    f"Turned const from{{view_of({owner}), view_of({other})}}; Turned const copy = from; "
+                    f"{view} = copy.second();"
+                ),
                 (
                     f"auto const [pair, mark] = fc::Record<Two, std::uint32_t>{{{both}, 3U}}; "
                     f"static_cast<void>(mark); {view} = pair.second;"
@@ -436,8 +568,11 @@ class Writer:
         name = source.choice(full) if full else ""
         other = "two" if name == "one" else "one"
         view = source.choice(("early", "late"))
-        if self.is_guessed and len(full) == 2 and source.random() < 0.4:
-            self.change_both(name, other)
+        if self.is_guessed and full and source.random() < 0.5:
+            if len(full) == 2 and source.random() < 0.6:
+                self.change_both(name, other)
+            else:
+                self.read_late(name, other, view)
             return
         steps = [self.new_owner, self.clear]
         if len(full) == 2:
@@ -514,7 +649,10 @@ class Writer:
 
     def new_owner(self) -> None:
         """Assign a new owner over an old one."""
-        name = self.source.choice(("one", "two"))
+        self.fill(self.source.choice(("one", "two")))
+
+    def fill(self, name: str) -> None:
+        """Give `name` a new owner, which ends the old one."""
         self.lines.append(f"{name} = make<O>();")
         self.model.make(name)
 
@@ -541,9 +679,33 @@ class Writer:
     def change_both(self, name: str, other: str) -> None:
         """Let a callee or a loop move two owners, and end one of them."""
         door = self.source.choice(
-            ("loop", "swap_times", "swap_and_end", "swap_and_take", "put_over_and_end", "put_first")
+            (
+                "loop",
+                "swap_times",
+                "swap_and_end",
+                "swap_and_take",
+                "put_over_and_end",
+                "put_first",
+                "swap_when",
+                "try_out",
+                "part",
+            )
         )
         times = self.source.randint(0, 3)
+        if door in ("swap_when", "try_out"):
+            is_on = self.source.random() < 0.5
+            self.lines.append(f"{door}({name}, {other}, {'true' if is_on else 'false'});")
+            if is_on and door == "swap_when":
+                self.model.exchange(name, other)
+            elif is_on:
+                self.model.move(name, other)
+                self.model.make(name)
+            if self.source.random() < 0.5:
+                self.fill(self.source.choice((name, other)))
+            return
+        if door == "part":
+            self.take_part(name, other)
+            return
         if door == "put_first":
             words = f"Duo<O>{{std::move({name}), std::move({other})}}"
             self.lines.append(f"{{ O home{{}}; put_first({words}, home); {name} = std::move(home); }}")
@@ -563,6 +725,62 @@ class Writer:
         else:
             self.model.exchange(name, other)
             self.model.make(name)
+
+    def take_part(self, name: str, other: str) -> None:
+        """Move both owners into one named object, and take one of them out again.  The object ends with the other one."""
+        is_first = self.source.random() < 0.5
+        part = 0 if is_first else 1
+        form = self.source.choice(
+            (
+                (
+                    f"fc::Record<O, O> pack{{std::move({name}), std::move({other})}}; "
+                    f"{name} = std::move(pack.at(fc::index<{part}>()));"
+                ),
+                (
+                    f"std::pair<O, O> pack{{std::move({name}), std::move({other})}}; "
+                    f"{name} = std::move(pack.{'first' if is_first else 'second'});"
+                ),
+                (
+                    f"std::tuple<O, O> pack{{std::move({name}), std::move({other})}}; "
+                    f"{name} = std::move(std::get<{part}>(pack));"
+                ),
+                (
+                    f"Duo<O> pack{{std::move({name}), std::move({other})}}; "
+                    f"{name} = std::move(pack.{'first' if is_first else 'second'});"
+                ),
+            )
+        )
+        self.lines.append(f"{{ {form} }}")
+        if not is_first:
+            self.model.exchange(name, other)
+        self.model.end(other)
+
+    def read_late(self, name: str, other: str, view: str) -> None:
+        """Give a View and an owner to a callee that ends the owner and then reads the View by a name of its own.
+
+        The caller drops the View after that, so no later read shows the same defect.
+        """
+        form = self.source.choice(
+            (
+                f"sink += late_copy({view}, {name});",
+                f"{{ Snap const snap{{{view}, 1U}}; sink += late_member(snap, {name}); }}",
+                f"{{ Snap snap{{}}; sink += late_store({view}, {name}, snap); }}",
+                f"sink += late_part({view}, {name}, {other});",
+                f"sink += pass_on({view}, {name});",
+                (
+                    f"sink += forward_to([](View given, O& owner) noexcept {{ return end_and_read(given, owner); }}, "
+                    f"{view}, {name});"
+                ),
+                f"sink += late_by_a_ref({view}, {name});",
+                f"sink += late_by_a_closure({view}, {name});",
+                f"{{ Reader const reader{{{view}}}; sink += reader.late_read({name}); }}",
+                f"sink += late_destructor({view}, {name});",
+            )
+        )
+        self.lines += [form, f"{view} = View{{}};"]
+        self.model.make(name)
+        self.model.read(view)
+        self.model.views[view] = None
 
     def give_both(self, name: str, view: str) -> None:
         """Give a View and an owner to one call, whose body reads first or ends the owner first."""
