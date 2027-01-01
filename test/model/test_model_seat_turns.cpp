@@ -261,6 +261,79 @@ void run_two_ends(model::Run run) noexcept {
     run.require(waiting == 1, "two ended threads wait for a join");
 }
 
+// The end of the thread of a seat as its holder does it: the stop hook, the join and the start
+// state (end_thread of fixy/os/ParkedThreads.h).
+void end_thread_of(SeatCopy& seat) noexcept {
+    if (seat.holds_thread) {
+        seat.turns.ask_to_leave();
+        wait_for_bodies(seat.lives);
+        seat.holds_thread = false;
+    }
+    seat.turns.begin_thread();
+}
+
+// The life of a thread with no body, with the join of the thread before it.
+void live_with_no_body(core::Atomic<Retired>& last, TwoSeats& seats, std::uint32_t own) noexcept {
+    SeatCopy& seat = seats.at(own);
+    if (seat.turns.wait_for_turn(os::WaitBudget::zero(), kKeep) == SeatTurn::retire)
+        return retire<true>(last, seats, own);
+    static_cast<void>(seat.lives.step_down());
+}
+
+// The end of the owner beside two threads that each can end themselves and join the other one.
+void run_the_end_of_an_owner(model::Run run) noexcept {
+    TwoSeats seats{};
+    core::Atomic<Retired> last{Retired{0, 0}};
+    run.threads([&]() noexcept { live_with_no_body(last, seats, 0); },
+                [&]() noexcept { live_with_no_body(last, seats, 1); },
+                [&]() noexcept {
+                    for (std::uint32_t position = 0; position < 2; ++position)
+                        seats.at(position).turns.ask_to_leave();
+                    for (std::uint32_t position = 0; position < 2; ++position) {
+                        seats.at(position).turns.claim(os::WaitBudget::zero());
+                        end_thread_of(seats.at(position));
+                        seats.at(position).turns.give_back();
+                    }
+                    run.require(!seats.first.holds_thread && !seats.second.holds_thread,
+                                "the owner ended before one of its threads");
+                });
+}
+
+// A call gives a seat back: it joins a thread that ended, and then it gives the right back
+// (join_and_give_back of fixy/os/ParkedThreads.h).  The wrong form leaves the join out.
+template <bool kJoinsFirst>
+void give_back_after_a_call(SeatCopy& seat) noexcept {
+    if (kJoinsFirst && seat.turns.has_no_thread_left()) end_thread_of(seat);
+    seat.turns.give_back();
+}
+
+// The first thread of the seat 0 ended itself.  A call of two bodies takes the seats in their
+// order.  When the thread of the seat 1 holds its own right at that moment, the call finds too
+// few free seats, and it gives the seat 0 back.  The thread of the seat 1 can find the name of
+// the first one while the call holds the seat 0, so only the call can join it.
+template <bool kJoinsFirst>
+void run_an_end_beside_a_short_call(model::Run run) noexcept {
+    TwoSeats seats{};
+    SeatCopy& first = seats.first;
+    SeatCopy& second = seats.second;
+    core::Atomic<Retired> last{Retired{0, 1}};
+    first.turns.end_body(SeatTurn::leave);
+    static_cast<void>(first.lives.step_down());
+    run.threads(
+        [&]() noexcept {
+            if (second.turns.wait_for_turn(os::WaitBudget::zero(), kKeep) == SeatTurn::retire)
+                retire<true>(last, seats, 1);
+        },
+        [&]() noexcept {
+            bool const has_first = first.turns.try_claim();
+            bool const has_second = second.turns.try_claim();
+            if (has_second) give_back_after_a_call<kJoinsFirst>(second);
+            if (has_first) give_back_after_a_call<kJoinsFirst>(first);
+        });
+    std::uint32_t const waiting = (first.holds_thread ? 1u : 0u) + (second.holds_thread ? 1u : 0u);
+    run.require(waiting <= 1, "two ended threads wait for a join");
+}
+
 // The end of a thread with one step changed.
 enum class Form : std::uint8_t {
     right,
@@ -328,6 +401,16 @@ int main() {
         expect_success("two ends beside a call", run_two_ends<true>, {.preemptions = 1});
         expect_failure("a join of a younger thread", "no thread can take a step", run_two_ends<false>,
                        {.preemptions = 1});
+        return 0;
+    }
+    if (is_part_run("short")) {
+        expect_success("an end beside a call with too few seats", run_an_end_beside_a_short_call<true>);
+        expect_failure("a seat that goes back with no join", "two ended threads wait for a join",
+                       run_an_end_beside_a_short_call<false>);
+        return 0;
+    }
+    if (is_part_run("owner")) {
+        expect_success("the end of an owner beside two ends", run_the_end_of_an_owner, {.preemptions = 1});
         return 0;
     }
     expect_success("one call beside the end of the thread", run_calls<1>);
