@@ -107,6 +107,8 @@ fixy/concurrent/AtomicSnapshot.cpp | 1.2 | ::foundation::transfer::door_probe_co
 fixy/concurrent/Barrier.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/BroadcastChannel.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/BroadcastRing.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/ChunkLoop.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/ChunkRing.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/Completion.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/CountLatch.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/GrainResults.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown

@@ -6096,6 +6096,13 @@ set_tests_properties(test_broadcast_ring PROPERTIES PROCESSORS 16)
 fixy_test(test_broadcast_channel)
 set_tests_properties(test_broadcast_channel PROPERTIES PROCESSORS 16)
 
+# The loop of chunks between a writer and a reader.
+fixy_test(test_chunk_loop)
+set_tests_properties(test_chunk_loop PROPERTIES PROCESSORS 2)
+# A content past the address space of its child goes through the loop.
+fixy_test(test_chunk_loop_memory)
+set_tests_properties(test_chunk_loop_memory PROPERTIES PROCESSORS 2)
+
 # The farm of a broadcast channel and a merge channel, with up to 15 workers.
 fixy_test(test_channel_farm)
 set_tests_properties(test_channel_farm PROPERTIES PROCESSORS 16)
@@ -8045,6 +8052,48 @@ fixy_neg_compile_test(neg_broadcast_of_a_box
 fixy_neg_compile_test(neg_farm_worker_loses_one_end
   "use of deleted function .void fixy::thread::run_beside_rights\\("
   "For a Record of rights, return a Record with the proof of each part")
+
+# The loop of chunks.  No code outside of a body reaches a chunk, no side opens a second time, and no
+# content and no side ends with no mark.
+fixy_neg_compile_test(neg_mint_chunk_loop_body_stores_the_loop
+  "use of deleted function .void fixy::concurrent::mint_chunk_loop\\("
+  "no capture of it can store a borrow outside the call")
+fixy_neg_compile_test(neg_mint_chunk_loop_result_holds_the_writer
+  "use of deleted function .void fixy::concurrent::mint_chunk_loop\\("
+  "Its result holds no right and no borrow, because the object ends with the call")
+fixy_neg_compile_test(neg_chunk_read_keeps_the_view
+  "no matching function for call to .fixy::concurrent::ChunkReader<fixy::concurrent::ChunkLoop<int, .*>::try_read\\("
+  "neg_chunk_read_keeps_the_view\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_chunk_read_inside_a_read
+  "no matching function for call to .fixy::concurrent::ChunkReader<fixy::concurrent::ChunkLoop<int, .*>::try_read\\("
+  "neg_chunk_read_inside_a_read\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_chunk_content_inside_a_content
+  "no matching function for call to .fixy::concurrent::ChunkWriter<fixy::concurrent::ChunkLoop<int, .*>::write_content\\("
+  "neg_chunk_content_inside_a_content\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_chunk_writer_closes_inside_a_content
+  "no matching function for call to .fixy::concurrent::ChunkWriter<fixy::concurrent::ChunkLoop<int, .*>::write_content\\("
+  "neg_chunk_writer_closes_inside_a_content\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_chunk_put_inside_a_made_item
+  "no matching function for call to .fixy::concurrent::ContentSink<fixy::concurrent::ChunkLoop<int, .*>::put_each\\("
+  "neg_chunk_put_inside_a_made_item\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_chunk_sink_kept_past_its_content
+  "no matching function for call to .fixy::concurrent::ChunkWriter<fixy::concurrent::ChunkLoop<int, .*>::write_content\\("
+  "neg_chunk_sink_kept_past_its_content\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_chunk_loop_second_writer
+  "a loop of chunks has one writer"
+  "neg_chunk_loop_second_writer\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_chunk_loop_second_reader
+  "is private within this context"
+  "neg_chunk_loop_second_reader\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_chunk_read_forgets_the_cut
+  "no matching function for call to .foundation::core::OneOf<fixy::concurrent::ContentWhole, fixy::concurrent::ContentCut, fixy::concurrent::StreamEnded>::match\\("
+  "neg_chunk_read_forgets_the_cut\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_chunk_thread_loses_its_reader
+  "use of deleted function .void fixy::thread::run_beside_rights\\("
+  "the body gives back no proof that its right ended at its consumer, so a thread can end with no arrival")
+fixy_neg_compile_test(neg_chunk_loop_of_a_borrow
+  "required for the satisfaction of .ChunkItem<T>. .with T = Letter"
+  "neg_chunk_loop_of_a_borrow\\.cpp:[0-9]+:[0-9]+: error")
 
 # ── The marked link and the wait door of one posted link ──────────────
 #

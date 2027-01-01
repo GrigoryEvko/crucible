@@ -251,6 +251,7 @@ that the axis does not apply to the row.
 | `mint_central_barrier` | `include/fixy/concurrent/Barrier.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_chase_lev_ends` | `include/fixy/concurrent/ChaseLevDeque.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_chase_lev_stealer` | `include/fixy/concurrent/ChaseLevDeque.h` | Y | - | Y | Y | token | · | HS14: 2 |
+| `mint_chunk_loop` | `include/fixy/concurrent/ChunkLoop.h` | Y | - | Y | Y | token | · | HS14: 12 |
 | `mint_completion` | `include/fixy/concurrent/Completion.h` | Y | - | Y | Y | token | · | HS14: 16 |
 | `mint_count_latch` | `include/fixy/concurrent/CountLatch.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_fenced_fence` | `include/fixy/concurrent/AsymmetricFence.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
@@ -536,4 +537,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 90 | 51 | 29 | 10 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 282 | 115 | 162 | 5 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 283 | 115 | 163 | 5 | 0 | 0 |

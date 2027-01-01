@@ -148,6 +148,7 @@ A region, a channel, a queue, a pool and the heap do one thing: contents come an
 |---|---|---|---|
 | Ring | An item in a slot | First in, first out | The published tail |
 | Box channel | A message | First in, first out | The heap |
+| Loop of chunks | A chunk with a part of a content | First in, first out | The cell in which the chunk came |
 | Recording buffer | The records of a segment | First in, first out | A set of bits |
 | Merge | An item in a slot of a producer | None | The turn word of the slot |
 | Epoch arena | One round | Together | The end of the round |

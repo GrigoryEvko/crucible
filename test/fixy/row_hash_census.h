@@ -37,6 +37,8 @@
 #include <fixy/concurrent/Barrier.h>
 #include <fixy/concurrent/BroadcastChannel.h>
 #include <fixy/concurrent/BroadcastRing.h>
+#include <fixy/concurrent/ChunkLoop.h>
+#include <fixy/concurrent/ChunkRing.h>
 #include <fixy/concurrent/ChaseLevDeque.h>
 #include <fixy/concurrent/Completion.h>
 #include <fixy/concurrent/CountLatch.h>
@@ -816,6 +818,8 @@ using SwmrWitness =
 struct FrameScopeBrand {};
 using BroadcastWitness = ::fixy::concurrent::BroadcastChannel<int, ::fixy::concurrent::LaneCells{8},
                                                               ::fixy::concurrent::LaneCount{2}, FrameScopeBrand>;
+using ChunkLoopWitness = ::fixy::concurrent::ChunkLoop<int, ::fixy::concurrent::ChunkBytes{128},
+                                                       ::fixy::concurrent::MostChunks{4}, FrameScopeBrand>;
 using MergeWitness = ::fixy::concurrent::MergeChannel<int, ::fixy::concurrent::LaneCells{8},
                                                       ::fixy::concurrent::LaneCount{2}, FrameScopeBrand>;
 using BoxMergeWitness = ::fixy::concurrent::MergeChannel<::foundation::core::Box<int>, ::fixy::concurrent::LaneCells{8},
@@ -970,6 +974,12 @@ inline constexpr CarrierWitness kCarriers[] = {
     {^^::fixy::concurrent::BroadcastChannel, ^^BroadcastWitness},
     {^^::fixy::concurrent::BroadcastProducer, ^^BroadcastWitness::ProducerEnd},
     {^^::fixy::concurrent::BroadcastConsumer, ^^BroadcastWitness::ConsumerEnd},
+    {^^::fixy::concurrent::ChunkRing,
+     ^^::fixy::concurrent::ChunkRing<int, ::fixy::concurrent::ChunkBytes{128}, ::fixy::concurrent::MostChunks{4},
+                                     ::fixy::row_discipline::chunk_ring>},
+    {^^::fixy::concurrent::ChunkLoop, ^^ChunkLoopWitness},
+    {^^::fixy::concurrent::ChunkWriter, ^^ChunkLoopWitness::WriterEnd},
+    {^^::fixy::concurrent::ChunkReader, ^^ChunkLoopWitness::ReaderEnd},
     {^^::fixy::concurrent::MergeChannel, ^^MergeWitness},
     {^^::fixy::concurrent::MergeProducer, ^^MergeWitness::ProducerEnd},
     {^^::fixy::concurrent::MergeBoxProducer, ^^BoxMergeWitness::ProducerEnd},
@@ -3072,6 +3082,29 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::MintedLaneTag, "the tag of the index of a lane of a lane block: it holds no value"},
     {^^::fixy::concurrent::BroadcastOf,
      "the shape of a broadcast channel, a list of arguments of its mint: it is no value"},
+    {^^::fixy::concurrent::ChunksOf, "the shape of a loop of chunks, a list of arguments of its mint: it is no value"},
+    {^^::fixy::concurrent::ContentSink,
+     "the sink of one content of a loop of chunks: it lives in the frame of its door, and it is never a value in a "
+     "kernel signature"},
+    {^^::fixy::concurrent::Chunk,
+     "one chunk of a ring of chunks: a part of the ring, whose own row folds the claims, and it is never a template "
+     "argument of a kernel signature"},
+    {^^::fixy::concurrent::ChunkHeader,
+     "the header of a chunk of a ring: a part of the chunk, and it is never a template argument of a kernel signature"},
+    {^^::fixy::concurrent::CachePlace,
+     "the L3 group of one side of a ring of chunks at one moment: it changes no value, and it is never a template "
+     "argument of a kernel signature"},
+    {^^::fixy::concurrent::ChunkWriterRole,
+     "the role of the proof of the one writer of a ring of chunks: a tag that names a side, and it is never a value"},
+    {^^::fixy::concurrent::ChunkReaderRole,
+     "the role of the proof of the one reader of a ring of chunks: a tag that names a side, and it is never a value"},
+    {^^::fixy::concurrent::ContentGoesOn, "the answer of a read inside of a content: an empty class with no claim"},
+    {^^::fixy::concurrent::ContentWhole,
+     "the answer of a read at the end of a whole content: an empty class with no claim"},
+    {^^::fixy::concurrent::ContentCut,
+     "the answer of a read at the end of a content that its writer left: an empty class with no claim"},
+    {^^::fixy::concurrent::ContentPassed,
+     "the answer of a content that the loop of chunks holds: an empty class with no claim"},
     {^^::fixy::concurrent::MergeOf, "the shape of a merge channel, a list of arguments of its mint: it is no value"},
     {^^::fixy::concurrent::ParkedMergeOf,
      "the shape of a parked merge channel, a list of arguments of its mint: it is no value"},
