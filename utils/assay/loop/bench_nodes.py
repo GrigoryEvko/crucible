@@ -2,16 +2,19 @@
 
 Gap
     On a host with more than one memory node, a read that misses the caches takes about 1.7 times as long from a page on
-    the far node.  The kernel gives a process such pages in bursts while other programs use the memory of the host, also
-    when the near node has much free memory.  A run in such a burst is slow from its start to its end.
+    the far node.  kswapd is the thread of the kernel that takes memory back for one node.  Linux 7.2 passes over a node
+    while its kswapd is awake, and it takes the page from a node whose kswapd sleeps (get_page_from_freelist() of
+    mm/page_alloc.c).  So a process gets far pages in bursts while other programs use the memory of the host, also when
+    the near node has much free memory.  A run in such a burst is slow from its start to its end.
 
 Policy
     near_memory() gives the words that start a program with the policy POLICY for the node of its cores.  The kernel then
-    tries the near node a second time before it takes a page of a different one.  The policy passes through each exec, so
+    looks at the near node alone first.  It finds no node with a sleeping kswapd, so it takes the near page in spite of
+    its rule.  Only when the near node has no page, it looks at the other nodes.  The policy passes through each exec, so
     the launcher and the program get it, and no bench changes for it.
 
     The other policies are out:
-      none and preferred  look at each node one time, and give far pages in the same bursts
+      none and preferred  look at all nodes at once, and give far pages in the same bursts
       bind                gives no far page.  But when the bound node is full, the kernel ends a process, and it can
                           choose each process of the host with memory on that node
 
