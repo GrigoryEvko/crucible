@@ -74,6 +74,28 @@ void record_ops(Vigil& vigil, uint32_t ops, uint64_t family) {
     }
 }
 
+// A Vigil that permits no pause, with a log for MetaLog::MIN_CAPACITY records.
+[[nodiscard]] Vigil make_vigil_with_the_smallest_log() {
+    Vigil::Config config{};
+    config.longest_pause = RecordPauses::Time{0};
+    config.meta_log_budget = ::fixy::ByteCount{MetaLog::MIN_CAPACITY * sizeof(crucible::TensorMeta)};
+    return crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, std::move(config));
+}
+
+// Gives the ops of a family from the place first up to end, each with the most records of an op.
+void record_full_ops(Vigil& vigil, uint32_t first, uint32_t end, uint64_t family) {
+    ::fixy::FixedArray<crucible::TensorMeta, crucible::kMaxOpRecords> const records{};
+    for (uint32_t place = first; place < end; ++place) {
+        (void)vigil.take_entry_marks(vigil.mint_producer_context());
+        TraceRing::Entry entry{};
+        entry.schema_hash = crucible::SchemaHash{(family << 32) + 0x1000 + place};
+        entry.shape_hash = crucible::ShapeHash{(family << 32) + 0x9000 + place};
+        entry.num_inputs = crucible::kMaxOpInputs;
+        entry.num_outputs = crucible::kMaxOpOutputs;
+        (void)crucible::test::record_synthetic(vigil, entry, records, crucible::kMaxOpRecords);
+    }
+}
+
 // Runs one iteration as a front end does: a mark, and then the ops while a region can hold them.  Gives true
 // when the recording took the iteration.
 bool run_iteration(Vigil& vigil, Marks marks, IterationDetector::ModelNumber model, uint32_t ops, uint64_t family) {
@@ -167,26 +189,16 @@ void test_an_idle_pipeline_with_a_full_log_takes_the_iteration() {
     constexpr uint32_t kOps = MetaLog::MIN_CAPACITY / crucible::kMaxOpRecords * 35 / 100;
     constexpr uint64_t kRecords = uint64_t{kOps} * crucible::kMaxOpRecords;
     static_assert(2 * kRecords <= MetaLog::MIN_CAPACITY && 3 * kRecords > MetaLog::MIN_CAPACITY);
-    Vigil::Config config{};
-    config.longest_pause = RecordPauses::Time{0};
-    config.meta_log_budget = ::fixy::ByteCount{MetaLog::MIN_CAPACITY * sizeof(crucible::TensorMeta)};
-    Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, std::move(config));
-    ::fixy::FixedArray<crucible::TensorMeta, crucible::kMaxOpRecords> const records{};
+    // The first ops of an iteration bring the cut, and a flush waits for the room that it gives.
+    constexpr uint32_t kOpsOfTheCut = 2 * IterationDetector::K + 1;
+    Vigil vigil = make_vigil_with_the_smallest_log();
     for (uint32_t iteration = 0; iteration < 8; ++iteration) {
         CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
         vigil.mark_iteration_entry(vigil.mint_producer_context());
         CRUCIBLE_TEST_ASSERT(kTest, vigil.can_hold_ops() && "an idle pipeline gets no op, so it never goes on");
-        for (uint32_t place = 0; place < kOps; ++place) {
-            (void)vigil.take_entry_marks(vigil.mint_producer_context());
-            TraceRing::Entry entry{};
-            entry.schema_hash = crucible::SchemaHash{0x1000 + place};
-            entry.shape_hash = crucible::ShapeHash{0x9000 + place};
-            entry.num_inputs = crucible::kMaxOpInputs;
-            entry.num_outputs = crucible::kMaxOpOutputs;
-            (void)crucible::test::record_synthetic(vigil, entry, records, crucible::kMaxOpRecords);
-            // The first ops bring the cut, and the flush waits for the room that it gives.
-            if (place == 2 * IterationDetector::K) CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
-        }
+        record_full_ops(vigil, 0, kOpsOfTheCut, 1);
+        CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
+        record_full_ops(vigil, kOpsOfTheCut, kOps, 1);
         CRUCIBLE_TEST_ASSERT(kTest, has_lost_nothing(vigil));
     }
     CRUCIBLE_TEST_ASSERT(kTest, vigil.record_pauses().left_out == 0);
@@ -253,30 +265,45 @@ void test_no_region_holds_a_part_of_a_step(PartInRing part) {
 
 // The last step of a training stays out, and an evaluation with no step marks follows.  No mark comes that could
 // end the step, so its forwards must come in again by themselves, each one whole.
+//
+// The detect stage holds the records of the first two steps up to an op of the third one, and they leave no room for
+// it in the smallest log.  So the third step stays out at any speed of the stages, unless they are through with the
+// last op before the mark comes.  A host that takes the CPU from the program there gives them that time, and then
+// the test starts again.
 void test_an_evaluation_after_a_step_that_stays_out_comes_in() {
-    // A tenth of a step in the ring is enough to leave the next one out.
-    constexpr uint32_t kOps = 60000;
+    constexpr uint32_t kOpsOfTheLog = MetaLog::MIN_CAPACITY / crucible::kMaxOpRecords;
+    constexpr uint32_t kOpsOfTheFirst = kOpsOfTheLog * 60 / 100;
+    constexpr uint32_t kOpsOfTheSecond = kOpsOfTheLog * 33 / 100;
+    static_assert(kOpsOfTheFirst + 2 * kOpsOfTheSecond > kOpsOfTheLog);
     constexpr uint32_t kOpsOfTheEvaluation = 500;
-    constexpr uint32_t kMostSteps = 400;
-    Vigil vigil = make_vigil(RecordPauses::Time{0});
-    bool is_out = false;
-    for (uint32_t step = 0; step < kMostSteps && !is_out; ++step) {
+    constexpr uint32_t kMostStarts = 20;
+    uint32_t starts = 0;
+    for (bool is_out = false; !is_out; ++starts) {
+        CRUCIBLE_TEST_ASSERT(kTest, starts < kMostStarts && "the stages are through with each step at once");
+        Vigil vigil = make_vigil_with_the_smallest_log();
+        vigil.mark_iteration_entry(vigil.mint_producer_context());
+        record_full_ops(vigil, 0, kOpsOfTheFirst, 1);
+        vigil.mark_iteration_entry(vigil.mint_producer_context());
+        record_full_ops(vigil, 0, kOpsOfTheSecond, 2);
         vigil.mark_iteration_entry(vigil.mint_producer_context());
         is_out = vigil.is_left_out();
-        // Each step is another one, so no region comes, and the recording goes on.
-        static_cast<void>(run_iteration(vigil, Marks::forward, IterationDetector::ModelNumber{1}, kOps, 100 + step));
+        CRUCIBLE_TEST_ASSERT(kTest, has_lost_nothing(vigil));
+        if (!is_out) continue;
+        CRUCIBLE_TEST_ASSERT(
+            kTest, !run_iteration(vigil, Marks::forward, IterationDetector::ModelNumber{1}, kOpsOfTheEvaluation, 3));
+        CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
+        uint32_t forwards_in = 0;
+        for (uint32_t forward = 0; forward < 8; ++forward) {
+            bool const is_in =
+                run_iteration(vigil, Marks::forward, IterationDetector::ModelNumber{2}, kOpsOfTheEvaluation, 4);
+            forwards_in += is_in ? 1 : 0;
+            CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok() && has_lost_nothing(vigil));
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, forwards_in >= 6 && "the evaluation stays out");
     }
-    CRUCIBLE_TEST_ASSERT(kTest, is_out && "the pipeline kept pace, so the test shows nothing");
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
-    uint32_t forwards_in = 0;
-    for (uint32_t forward = 0; forward < 8; ++forward) {
-        bool const is_in =
-            run_iteration(vigil, Marks::forward, IterationDetector::ModelNumber{2}, kOpsOfTheEvaluation, 2);
-        forwards_in += is_in ? 1 : 0;
-        CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok() && has_lost_nothing(vigil));
-    }
-    CRUCIBLE_TEST_ASSERT(kTest, forwards_in >= 6 && "the evaluation stays out");
-    ::fixy::check::pass(kTest, "  test_an_evaluation_after_a_step_that_stays_out_comes_in: PASSED\n");
+    ::fixy::check::pass(
+        kTest, "  test_an_evaluation_after_a_step_that_stays_out_comes_in: PASSED (the start {} leaves it out)\n",
+        starts);
 }
 
 void test_a_vigil_that_can_pause_leaves_nothing_out() {
