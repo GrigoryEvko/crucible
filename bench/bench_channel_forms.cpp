@@ -18,8 +18,8 @@
 //   stack.  The core holds a load back when its low 12 address bits equal those of a store
 //   before it (the start of a position of fixy/concurrent/SpscRing.h).  So the distance of the
 //   two frames can slow a row, and each build has another distance.  Over 64 distances, the row
-//   of the lanes took 21.9 ns in the middle, and 25 ns at one of them.  So each row runs at three
-//   places, and the bench keeps the report with the middle p50.
+//   of the lanes took 14.7 ns in the middle, and 15.3 ns at the slowest one.  So each row runs at
+//   three places, and the bench keeps the report with the middle p50.
 //
 // Each call is a function of its own, aligned to 64 bytes and never inlined,
 // so the code of one row does not move against the code of another row, and
