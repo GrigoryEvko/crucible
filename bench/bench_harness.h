@@ -5391,6 +5391,15 @@ private:
         std::uint64_t window_ns = 0;
     };
 
+    // What one end of a window keeps: the control that ran there (the control),
+    // and the time that each watched thread lost in the window that ends there
+    // (the judgment of each window), in the order of SampleWindow::watched.
+    struct WindowEnd {
+        ::fixy::FixedArray<std::uint64_t, kPauseThreads> watched_lost_ns{};
+        ControlReading control{};
+        std::uint32_t pad = 0;
+    };
+
     // What start_window_ reads just before the sampled loop: the clock of
     // the pinned CPU and, with BPF, the counters that close_ subtracts.  The
     // loop adds the end of each window, and close_window_ adds the time that
@@ -5411,11 +5420,14 @@ private:
         ::fixy::FixedList<std::size_t, kMaxWindows> ends{};
         ::fixy::FixedList<std::uint64_t, kMaxWindows> lost_ns{};
         // The other threads that ran at the first reading, with the clocks of
-        // their last reading, and the time that each of them lost in each
-        // window, kMaxWindows values for each thread (the judgment of each
-        // window).  window_ns is the planned length of a window.
+        // their last reading (the judgment of each window).
         ::fixy::FixedList<detail::WatchedThread, kPauseThreads> watched{};
-        ::fixy::HeapArray<std::uint64_t> watched_lost_ns{};
+        // The start of the first window, and then the end of each window that
+        // ended.  They stand on the heap in one list, because a row depends on
+        // the distance from its state to the frame of the loop (the home of a
+        // row), and this frame holds the window.
+        ::fixy::HeapArray<WindowEnd> window_ends{};
+        // The planned length of a window.
         std::uint64_t window_ns = 0;
         // The steal clock of the cores of the claim at the end of the last
         // window, and the largest steal of a core in each window, or
@@ -5428,10 +5440,6 @@ private:
         bool reads_clock = false;
         ::fixy::FixedList<ClockSteal, kStealCores> clock_steal_last{};
         ::fixy::FixedList<std::uint64_t, kMaxWindows> steal_ns{};
-        // The control before the first window and after each window that ended
-        // (the control).  It stands on the heap, as the losses of the watched
-        // threads do, so the frame of the sampled loop stays small.
-        ::fixy::HeapArray<ControlReading> controls{};
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
         ::fixy::Option<::fixy::Ref<::crucible::perf::SenseHub const>> hub{};
         // SchedSwitch — see detail::senses_instance() docblock for cost
@@ -5493,22 +5501,19 @@ private:
         window.pause_files.gap = gap;
         window.pause_files.steal_plant = steal;
         window.pause_before = detail::read_pause_before(window.pause_files);
-        // The watched threads and the room of their losses come before the
-        // clocks of the start, so the loop makes no allocation.
+        // The watched threads and the room of the ends of the windows come
+        // before the clocks of the start, so the loop makes no allocation.
         detail::watch_running_threads(window.pause_before.value(), window.watched);
-        window.watched_lost_ns = ::fixy::mint_heap_array(
-            ::foundation::effects::testing::test().alloc,
-            ::fixy::HeapCount<std::uint64_t>::constant<kPauseThreads * kMaxWindows>(), std::uint64_t{0});
+        window.window_ends =
+            ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc,
+                                    ::fixy::HeapCount<WindowEnd>::constant<kMaxControls>(), WindowEnd{});
         // The first reading holds the measuring thread among the threads of
         // the process, so another thread makes two of them.
         window.reads_clock =
             detail::has_steal_clock(window.pause_files) && window.pause_before.value().others.size() > 1;
         if (window.reads_clock) detail::read_clock_steals(window.pause_files, 0, window.clock_steal_last);
         window.indirect_counters = detail::open_indirect_counters();
-        window.controls =
-            ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc,
-                                    ::fixy::HeapCount<ControlReading>::constant<kMaxControls>(), ControlReading{});
-        window.controls.set(0, read_control());
+        window.window_ends.set(0, WindowEnd{.control = read_control()});
         window.indirect_before = detail::read_indirect_branches(window.indirect_counters);
         window.clock_last = detail::read_window_clock();
         window.start_ns = detail::read_monotonic_ns();
@@ -5556,13 +5561,14 @@ private:
         // The losses of the watched threads in the window that ends here (the
         // judgment of each window): one read of a clock for each thread.
         std::size_t const closed = window.lost_ns.size() - 1;
+        WindowEnd window_end{};
         for (::fixy::Index<kPauseThreads> const place : ::fixy::IndexRange<kPauseThreads>{}) {
             if (place.raw() >= window.watched.size()) break;
             detail::WatchedThread watched =
                 *window.watched.view().get(place.raw()).expect("the test above found the watched thread");
             std::uint64_t const lost = detail::read_watched(watched);
             window.watched.set(place, watched);
-            window.watched_lost_ns.set(::fixy::strict_add(::fixy::strict_mul(place.raw(), kMaxWindows), closed), lost);
+            window_end.watched_lost_ns.set(place, lost);
         }
         // The steal of the cores of the claim in the window that ends here:
         // one read of the steal clock (the judgment of each window).
@@ -5574,7 +5580,8 @@ private:
             window.clock_steal_last = now;
         }
         // The control after the window, and before the next one (the control).
-        window.controls.set(::fixy::strict_add(closed, std::size_t{1}), read_control());
+        window_end.control = read_control();
+        window.window_ends.set(::fixy::strict_add(closed, std::size_t{1}), window_end);
     }
 
     // The judgment of each window, into the report (the judgment of each
@@ -5612,12 +5619,14 @@ private:
             r.window_lost_ns.set(place, lost);
             ++place;
         }
-        const ::fixy::View<const std::uint64_t> watched_lost{window.watched_lost_ns.view()};
+        // The first element is the start of the first window.
+        const ::fixy::View<const WindowEnd> ends =
+            window.window_ends.view().window(1, count).expect("each window has its end");
         for (std::size_t const watched_place : spun) {
-            for (std::size_t index = 0; index < count; ++index) {
-                r.window_lost_ns.set(
-                    place, *watched_lost.get(::fixy::strict_add(::fixy::strict_mul(watched_place, kMaxWindows), index))
-                                .expect("a watched thread has a loss for each window"));
+            for (WindowEnd const& window_end : ends) {
+                r.window_lost_ns.set(place, *window_end.watched_lost_ns.view()
+                                                 .get(watched_place)
+                                                 .expect("a watched thread has a loss for each window"));
                 ++place;
             }
         }
@@ -5690,15 +5699,17 @@ private:
     // gives each reading, and it changes no best value of the process.
     [[nodiscard]] Control judge_controls_(SampleWindow const& window) const noexcept {
         std::size_t const count = window.ends.size() + 1;
+        ::fixy::FixedList<ControlReading, kMaxControls> readings{};
         for (PlantedControl const& planted : planted_control_) {
-            ::fixy::FixedList<ControlReading, kMaxControls> readings{};
             for (std::size_t place = 0; place < count; ++place)
                 static_cast<void>(readings.append(planted.reading_at(place)));
             return judge_control(readings.view(), window.ends.view(),
                                  ControlScale{.ns_per_tick = Timer::ns_per_cycle(), .grain_ticks = 1});
         }
-        return detail::judge_control_of_process(
-            window.controls.view().window(0, count).expect("each window that ended has a reading"), window.ends.view());
+        for (WindowEnd const& window_end :
+             window.window_ends.view().window(0, count).expect("each window that ended has a reading"))
+            static_cast<void>(readings.append(window_end.control));
+        return detail::judge_control_of_process(readings.view(), window.ends.view());
     }
 
     // Ends the measurement and builds its report from the samples that the
