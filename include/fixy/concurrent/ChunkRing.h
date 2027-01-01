@@ -28,7 +28,8 @@
 //   A writer that reuses a chunk at once writes lines that still lie in the cache of the reader,
 //   and each of these lines waits for a trip to that core.  So a later part of a content takes a
 //   new chunk up to the limit, and only then one that came back.  The first part of a content
-//   takes a chunk that came back, so contents of one part use the memory of one or two chunks.
+//   takes a chunk that came back.  So contents of one part use the memory of one or two chunks while
+//   the reader keeps up.
 //
 // Lines that go back
 //   Two cores of one L3 group share the lines that left their own caches, so a ring of enough

@@ -9,7 +9,7 @@
 //   });
 //   writer.write_content(ctx, [&](auto& sink) noexcept { ... }).match(on_passed, on_consumer_gone);
 //   sink.put(item), sink.put_each(count, make), sink.put_run(items)
-//                                             // false when the reader closed
+//                                             // false when a closed reader gives no next chunk
 //   reader.read_content(ctx, on_items).match(on_whole, on_cut, on_stream_end);
 //   reader.read_waiting(ctx, on_items).match(on_goes_on, on_whole, on_cut, on_stream_end);
 //   reader.try_read(ctx, on_items).match(on_goes_on, on_whole, on_cut, on_empty, on_stream_end);
@@ -40,8 +40,9 @@
 //   cache gets few chunks by itself.  The shape bounds the number, so the compiler knows the most
 //   memory of the loop (place_facts).
 //
-//   The writer makes a chunk only when it needs one.  Contents of one part use the memory of one
-//   or two chunks, and only a content of many parts takes the whole number.
+//   The writer makes a chunk only when it needs one.  While the reader keeps up, contents of one
+//   part use the memory of one or two chunks.  A content of many parts, or a reader that falls
+//   behind, takes the whole number.
 //
 // Threads in two L3 groups
 //   Each side reads its L3 group for each chunk.  When the two are different, the reader takes the
@@ -68,13 +69,29 @@
 //     - one multiply for each word at both sides, 256 KiB to 24 MiB: level within 1 %
 //
 // End of a side
-//   When the reader closes, also in the middle of a content, each later put gives false, and
-//   write_content answers ConsumerGone.  When the writer closes, the reader gets the chunks that
-//   wait, and then StreamEnded.  Each close wakes the other side.  So no side waits for one that is
-//   gone.
+//   When the writer closes, the reader gets the chunks that wait, and then StreamEnded.  Each close
+//   wakes the other side.  So no side waits for one that is gone.
 //
-//   The mint reads the end of each side after its body, and it ends the process when one did not
+//   The reader can close at any time, also in the middle of a content.  The writer learns of it when
+//   it asks for its next chunk.  So the puts that still fit in the chunk in its hand are taken, and
+//   those items reach nobody: they are at most the items of one chunk.  Each put after them gives
+//   false and writes no item, and write_content answers ConsumerGone.  A content that ends inside of
+//   that chunk answers ContentPassed, and the next content then answers ConsumerGone.
+//
+// Lost ends
+//   An end can be lost where no rule sees it, such as in a holder whose own && member returns early.
+//   The other side would then wait for ever.  So the destructor of an end that did not close ends the
+//   process.
+//
+//   The mint also reads the end of each side after its body, and it ends the process when one did not
 //   close (the look at each side of fixy/concurrent/BroadcastChannel.h).
+//
+// One thread between two loops
+//   A thread cannot read one loop and put the items into a content of another loop.  write_content
+//   refuses a body that reaches the reader of any loop, and a read refuses a body that reaches a
+//   writer.  So a stage in the middle copies the items of a read into memory of its own and writes
+//   them after the read.  It copies a whole content, or it makes a content of each read and loses the
+//   ends of the contents.
 //
 // Waits
 //   The loop owns the two event counts of its waits, so no caller pairs a wait with a wrong
@@ -281,9 +298,10 @@ private:
 public:
     ~ContentSink() = default;
 
-    // Puts the item after the last one of the content.  False when the reader closed: no later put
-    // finds a reader, so the body can return.  Each put tests the room, and one put_each tests it
-    // one time for each chunk.  Complexity: one store, and one publish for each chunk.
+    // Puts the item after the last one of the content.  False when the chunk is full and the reader
+    // closed: each later put gives false too, so the body can return (the end of a side).  Each put
+    // tests the room, and one put_each tests it one time for each chunk.  Complexity: one store, and
+    // one publish for each chunk.
     [[nodiscard, gnu::always_inline]] bool put(item_type const& item) & noexcept {
         if (filled_ == Loop::chunk_items) [[unlikely]] {
             if (!make_room_()) return false;
@@ -294,8 +312,8 @@ public:
     }
 
     // Puts make(0), make(1) and so on, count items in all.  It tests the room one time for each
-    // chunk, so it is the fast door for items that the writer computes.  A false answer comes with
-    // the first make that finds no reader.  Complexity: count calls of make.
+    // chunk, so it is the fast door for items that the writer computes.  False as for put, and make
+    // got a call only for the items that a chunk took.  Complexity: count calls of make.
     template <class Make>
         requires SinkMake<Make, ContentSink>
     [[nodiscard]] bool put_each(std::size_t count, Make&& make) & noexcept {
