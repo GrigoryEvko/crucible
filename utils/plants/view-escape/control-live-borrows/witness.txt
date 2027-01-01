@@ -646,6 +646,14 @@ compile argument_references src/argument_references.cpp must-consume=on
 flag argument_references -freflection
 exit argument_references pass
 
+# In the unit taken_elements an owner goes into a list and take_last() gives the last one out.  The owner of
+# the View lives outside of the list, or in the list, also beside an append that the full list refuses, and
+# one path appends and takes a second owner.  The list class is the planted header
+# include/foundation/PlantedStack.h.
+compile taken_elements src/taken_elements.cpp must-consume=on
+flag taken_elements -freflection
+exit taken_elements pass
+
 # In the unit positions a container of the standard library gets positions of its own elements.
 compile positions src/positions.cpp must-consume=on
 flag positions -freflection

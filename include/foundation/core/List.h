@@ -839,7 +839,8 @@ public:
 
     // Puts value after the last element, and gives the index of the element,
     // or Full<T> when the list holds N elements.  One compare.
-    [[nodiscard]] constexpr Result<Index<N>, Full<T>> append(T value) & noexcept {
+    [[= ::foundation::linear::adds_last_element{}]] [[nodiscard]] constexpr Result<Index<N>, Full<T>>
+        append(T value) & noexcept {
         if (count_ == N) [[unlikely]] {
             return err(refused_(static_cast<T&&>(value)));
         }
@@ -934,7 +935,9 @@ public:
 
     // Moves the last element out, or gives no value for an empty list.  One
     // compare.
-    [[= ::foundation::linear::displaces_elements{}]] [[nodiscard]] constexpr Option<T> take_last() & noexcept {
+    [[= ::foundation::linear::displaces_elements{}]][[= ::foundation::linear::takes_last_element{}]]
+        [[nodiscard]] constexpr Option<T>
+            take_last() & noexcept {
         if (count_ == 0) {
             return Option<T>{none};
         }

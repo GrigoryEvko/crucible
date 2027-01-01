@@ -170,19 +170,30 @@ static_assert(append_take_get() == 1 + 2 + 3 + 2 + (1 + 2));
 }
 static_assert(clear_ends_each_element());
 
-// True when the first member of a FixedList with the name carries the annotation
-// displaces_elements, which the kind stale-borrow of the rule view-escape trusts.
+// True when the first member of a FixedList with the name carries ANNOTATION, one of
+// the annotations that the kind stale-borrow of the rule view-escape trusts.
 template <class Name>
-[[nodiscard]] consteval bool displaces_an_element(Name const& name) {
+[[nodiscard]] consteval bool door_carries(Name const& name, std::meta::info annotation) {
     std::meta::info const door =
         reflect::member_named_in(^^FixedList<int, 2>, std::meta::access_context::current(), name);
-    return reflect::carries_annotation(door, ^^::foundation::linear::displaces_elements);
+    return reflect::carries_annotation(door, annotation);
+}
+template <class Name>
+[[nodiscard]] consteval bool displaces_an_element(Name const& name) {
+    return door_carries(name, ^^::foundation::linear::displaces_elements);
 }
 
 // The doors that end an element or move one say so.  append() and set() move none.
 static_assert(displaces_an_element("insert") && displaces_an_element("remove"));
 static_assert(displaces_an_element("take_last") && displaces_an_element("clear"));
 static_assert(!displaces_an_element("append") && !displaces_an_element("set"));
+
+// Only append() puts an element after the last one on each call that has room, and only
+// take_last() gives that element out.  insert() takes an index, so it is no such door.
+static_assert(door_carries("append", ^^::foundation::linear::adds_last_element));
+static_assert(door_carries("take_last", ^^::foundation::linear::takes_last_element));
+static_assert(!door_carries("insert", ^^::foundation::linear::adds_last_element));
+static_assert(!door_carries("remove", ^^::foundation::linear::takes_last_element));
 
 // The value doors in a constant evaluation, for an element with a
 // user-provided end.  Each digit of the result is one element.

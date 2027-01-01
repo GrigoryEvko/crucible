@@ -1,0 +1,58 @@
+// Reads of dead storage that the kind stale-borrow does not see, because the walk does not know the count of a
+// list.  The list has a second name, two paths give it a different count, or one call gives it to two doors with
+// no order.  Then no fact tells that the View names the element that left, so the list must end too.
+#include <foundation/PlantedStack.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+using List = fc::PlantedStack<Items, 2>;
+
+unsigned long take_items(Items items) noexcept { return items.size(); }
+
+int list_with_a_second_name() noexcept {
+    Items one{};
+    View const view = one.view();
+    List list{};
+    List& name = list;
+    static_cast<void>(name.append(std::move(one)).expect("room"));
+    one = name.take_last().expect("one element");
+    static_cast<void>(take_items(std::move(one)));
+    return *view.begin();
+}
+
+int different_count_on_two_paths(bool is_on) noexcept {
+    Items one{};
+    Items two{};
+    View const view = two.view();
+    List list{};
+    if (is_on) {
+        static_cast<void>(list.append(std::move(one)).expect("room"));
+    }
+    static_cast<void>(list.append(std::move(two)).expect("room"));
+    two = list.take_last().expect("one element");
+    static_cast<void>(take_items(std::move(two)));
+    return *view.begin();
+}
+
+int count_both(bool first, bool second) noexcept { return static_cast<int>(first) + static_cast<int>(second); }
+
+int two_doors_with_no_order() noexcept {
+    Items one{};
+    Items two{};
+    View const view = one.view();
+    List list{};
+    int const count = count_both(list.append(std::move(one)).is_ok(), list.append(std::move(two)).is_ok());
+    static_cast<void>(list.take_last().expect("two elements"));
+    return *view.begin() + count;
+}
+
+}  // namespace planted

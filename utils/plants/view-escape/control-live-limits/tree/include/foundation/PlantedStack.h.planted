@@ -1,0 +1,30 @@
+// A list class of the base with the two doors at its end, as the FixedList of the repository.  append() carries
+// the annotation adds_last_element, and take_last() carries takes_last_element.  The headers of the repository
+// are outside the root of the plant, and the rule view-escape trusts the annotations only in a base file.  So
+// the plant holds a list class of its own.
+#pragma once
+
+#include <foundation/Linear.h>
+#include <foundation/core/List.h>
+
+namespace foundation::core {
+
+template <class T, unsigned long Maximum>
+class PlantedStack final {
+public:
+    [[= ::foundation::linear::adds_last_element{}]] [[nodiscard]] constexpr auto append(T value) & noexcept {
+        return items_.append(static_cast<T&&>(value));
+    }
+
+    [[= ::foundation::linear::displaces_elements{}]][[= ::foundation::linear::takes_last_element{}]] [[nodiscard]]
+    constexpr auto take_last() & noexcept {
+        return items_.take_last();
+    }
+
+    [[= ::foundation::linear::empties_holder{}]] constexpr void clear() & noexcept { items_.clear(); }
+
+private:
+    FixedList<T, Maximum> items_{};
+};
+
+}  // namespace foundation::core

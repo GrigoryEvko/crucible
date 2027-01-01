@@ -2728,6 +2728,11 @@ bool is_empties_holder_door(tree function);
 // moves one to a different place, such as take_last() of a FixedList (the kind
 // stale-borrow of live.cpp).
 bool is_displacing_door(tree function);
+// True for a member of a list of the base that puts its argument after the last element
+// when the list has room, such as append() of a FixedList, and for a member that gives the
+// last element out, such as take_last() (the counted lists of live.cpp).
+bool is_adds_last_door(tree function);
+bool is_takes_last_door(tree function);
 // True for a state test of the base, a member with the annotation tests_full or
 // tests_empty, as is_bound() of ChannelBinding (the kind moved-use of live.cpp).
 bool is_state_test(tree function);

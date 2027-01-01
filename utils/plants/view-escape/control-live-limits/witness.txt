@@ -45,6 +45,14 @@ exit limits pass
 compile released_regions src/released_regions.cpp must-consume=on
 flag released_regions -freflection
 exit released_regions pass
+
+# The unit uncounted_lists pins the limit of the counted lists: a list with a second name, a list with a
+# different count on two paths, and two appends in two arguments of one call, which the language does not
+# order.  The element that take_last() gives out ends, and the View reads it after that.  The list class is the
+# planted header include/foundation/PlantedStack.h.
+compile uncounted_lists src/uncounted_lists.cpp must-consume=on
+flag uncounted_lists -freflection
+exit uncounted_lists pass
 finding limits quarantine c-array-object src/limits.cpp:166:11 | list
 finding limits quarantine raw-pointer-object src/limits.cpp:191:14 | shared
 finding limits process-wide-state unmarked-static src/limits.cpp:191:14 | planted::shared

@@ -860,6 +860,9 @@ struct LinearNames {
     // object (the kind stale-borrow of live.cpp).
     tree empties_holder = NULL_TREE;
     tree displaces_elements = NULL_TREE;
+    // The annotations of the two doors at the end of a list (the counted lists of live.cpp).
+    tree adds_last_element = NULL_TREE;
+    tree takes_last_element = NULL_TREE;
 };
 
 LinearNames linear_names;
@@ -8602,6 +8605,12 @@ bool is_empties_holder_door(tree function) { return is_annotated_base_door(funct
 // take_last() of a FixedList.
 bool is_displacing_door(tree function) { return is_annotated_base_door(function, linear_names.displaces_elements); }
 
+// A member that puts its argument after the last element, as append() of a FixedList.
+bool is_adds_last_door(tree function) { return is_annotated_base_door(function, linear_names.adds_last_element); }
+
+// A member that gives the last element out, as take_last() of a FixedList.
+bool is_takes_last_door(tree function) { return is_annotated_base_door(function, linear_names.takes_last_element); }
+
 // True when FUNCTION carries the annotation tests_full or tests_empty and a base
 // file declares it: a const member that only reads the state of its object, as
 // is_some() of an Option or is_bound() of a ChannelBinding.
@@ -8871,6 +8880,8 @@ void register_linear(const char* plugin_name, bool checks_must_consume, bool che
     linear_names.unbinds_holder = get_identifier("unbinds_holder");
     linear_names.empties_holder = get_identifier("empties_holder");
     linear_names.displaces_elements = get_identifier("displaces_elements");
+    linear_names.adds_last_element = get_identifier("adds_last_element");
+    linear_names.takes_last_element = get_identifier("takes_last_element");
     if (checks_must_consume) {
         register_callback(plugin_name, PLUGIN_FOLDED_INITIALIZER, on_folded_initializer, nullptr);
         register_callback(plugin_name, PLUGIN_EMPTY_CLASS_ASSIGNMENT, on_empty_class_assignment, nullptr);

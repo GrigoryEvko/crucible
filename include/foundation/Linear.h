@@ -195,6 +195,19 @@ struct empties_holder final {};
 // only in a base file.
 struct displaces_elements final {};
 
+// The annotations of the two doors at the end of a list, such as append() and
+// take_last() of a FixedList.  adds_last_element takes its one argument by a value and
+// puts it after the last element while the list has room.  A full list gives the
+// argument back when the result stores it, and else the argument ends with the call.
+// takes_last_element gives the last element out in its result, and an empty list gives
+// none.  Neither door ends, moves or reads a different element.  The maximum
+// of the list is the one integral argument of its template, and a list whose bytes are
+// all zero is empty.  The kind stale-borrow of the rule view-escape counts the elements
+// of a local list with these two annotations and with empties_holder.  So it knows which
+// owner a take gives out.  The rule trusts the annotations only in a base file.
+struct adds_last_element final {};
+struct takes_last_element final {};
+
 // The annotation of the hook get<I> of a structured binding.  A direct call
 // on an rvalue moves one part out and drops the other parts.
 struct binding_hook final {};

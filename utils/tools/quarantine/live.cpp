@@ -405,10 +405,27 @@
 //     The units owner_swaps and split_homes of the plant plant-stale-borrows, and the units
 //     owner_swaps and many_owners of the control control-live-borrows, pin these forms.
 //
+// Counted lists
+//     take_last() gives one owner out of a list, and no type tells which one.  The count of the
+//     elements tells it.  The walk counts a list that is a whole local of the body, whose elements
+//     have an end, and that starts with no element.  Its address goes only to the doors with the
+//     annotations adds_last_element, takes_last_element and empties_holder of foundation/Linear.h,
+//     to its destructor, and to calls that only read it (count_at).  So nothing else changes it.
+//     While the list has room, append() gives each loan of the owner the next position, and the list
+//     is its one home.  In a full list, the owner ends with the argument.  But when the result can store
+//     it, as the Full of a linear value does, the body tells the home.  take_last() takes each loan
+//     at the last position into the result, and it ends none of the others.
+//     Two paths with a different count join to no known count.  The same holds for two doors of the
+//     list in two arguments of one call, which the language does not order (forget_unordered).  Then
+//     the doors judge the list as each other object.
+//     The units taken_elements of the plant plant-stale-borrows and of the control
+//     control-live-borrows pin these forms.
+//
 // Limits of the homes
-//     No fact tells which element of a list a door gives out.  So after take_last() the
-//     end of the list and the end of the element both have to come before the use (fail
-//     open).  A body that keeps the owner on one path and ends it on a path that the program
+//     With no known count, as for a list behind a reference, no fact tells which element a door gives
+//     out.  So after take_last() the end of the list and the end of the element both have to come
+//     before the use (fail open).  The unit uncounted_lists of the control control-live-limits pins
+//     this limit.  A body that keeps the owner on one path and ends it on a path that the program
 //     never takes, as append() of a full list before an expect(), ends the borrow (fail
 //     closed).
 //     The test borrow_programs of the guard compares random programs with their runs under
@@ -2084,12 +2101,15 @@ struct Loan {
     // can have it, and the TYPE_UID of the class of that field (the loans of a member).
     unsigned member = 0;
     unsigned member_class = 0;
+    // The element of the list at the place that has the owner, from 1, or 0 when the walk does not know it
+    // (the counted lists).
+    int position = 0;
 
     auto key(location_t location) const {
         return std::make_tuple(place, named, static_cast<int>(source), is_unique, is_erased, is_moved, is_class_borrow,
                                is_guess, is_changed, is_lent, is_of_copy, closure, field, route, direct, targets, types,
                                store.tied(), split, homes, pair.lender, pair.owner, lender, member, is_of_many,
-                               is_carried, static_cast<unsigned>(location));
+                               is_carried, position, static_cast<unsigned>(location));
     }
 };
 
@@ -2109,6 +2129,7 @@ struct End {
     bool is_closure = false;
     bool is_own_bytes = false;  // a move or an assignment ends a borrow of the own bytes of the object
     bool is_body_only = false;  // only a body that the call reaches ends the borrow (a borrow by reference)
+    bool is_counted = false;  // the call ends no element with a known position in a list (the counted lists)
     AliasPair alias;  // the end holds only when these two parameters name one object
     Taking taking;
     TypeSet types;
@@ -2140,6 +2161,7 @@ struct FlowState {
     std::set<int> built;  // the places that the path stores whole after their last event
     std::set<int> replaced;  // the parameters that a path gave a different borrow (the loans of a parameter)
     std::set<int> replaced_parts;  // the places in a parameter that a path gave a different borrow
+    std::map<int, int> counts;  // the count of the elements of each list that the path knows (the counted lists)
     int ran = -1;  // the newest node of the runs of closures on the path (the reads of a capture)
     bool is_reachable = true;
 };
@@ -3129,11 +3151,16 @@ private:
             || is_closure_type(type) || !copies_in_place(type) || count_borrow_parts(type) < 2) {
             return false;
         }
+        find_second_names();
+        return second_names_.count(DECL_UID(decl)) == 0;
+    }
+
+    // Reads the addresses of the whole body one time.  Complexity: linear in the nodes of the body.
+    void find_second_names() {
         if (!knows_names_) {
             knows_names_ = true;
             static_cast<void>(cp_walk_tree_without_duplicates(&DECL_SAVED_TREE(function_), note_second_name, this));
         }
-        return second_names_.count(DECL_UID(decl)) == 0;
     }
 
     // True when each copy of an object of the class TYPE keeps each member in its place: no constructor and no
@@ -3194,16 +3221,29 @@ private:
         } else if (TREE_CODE(node) == CALL_EXPR || TREE_CODE(node) == AGGR_INIT_EXPR) {
             for (int index = 0; index < argument_count(node); ++index) {
                 tree const given = strip_value(argument_at(node, index));
-                if (given != NULL_TREE && TREE_CODE(given) == ADDR_EXPR && only_reads(node, index)) {
+                if (given == NULL_TREE || TREE_CODE(given) != ADDR_EXPR) {
+                    continue;
+                }
+                if (only_reads(node, index)) {
                     walk.read_addresses_.insert(given);
+                } else if (index == 0 && counted_by(node) != NULL_TREE) {
+                    walk.counting_addresses_.insert(given);
                 }
             }
         } else if (tree const address = read_address(node)) {
             walk.read_addresses_.insert(address);
         } else if (TREE_CODE(node) == ADDR_EXPR && walk.read_addresses_.count(node) == 0) {
-            walk.add_second_name(TREE_OPERAND(node, 0));
+            walk.add_second_name(TREE_OPERAND(node, 0), walk.counting_addresses_.count(node) != 0);
         }
         return NULL_TREE;
+    }
+
+    // True when the walk knows the count of a list after a call of the member CALLEE of it, when it knew the
+    // count before the call (the counted lists).  The destructor is the end of the list.
+    static bool is_counting_door(tree callee) {
+        return callee != NULL_TREE
+            && (DECL_DESTRUCTOR_P(callee) || is_adds_last_door(callee) || is_takes_last_door(callee)
+                || is_empties_holder_door(callee));
     }
 
     // The address that the access NODE reads at once, as the front end writes the copy of an object with a
@@ -3213,8 +3253,9 @@ private:
         return address != NULL_TREE && TREE_CODE(address) == ADDR_EXPR ? address : NULL_TREE;
     }
 
-    // The address of the lvalue NODE is a second name of each local that NODE is or names a part of.
-    void add_second_name(tree node) {
+    // The address of the lvalue NODE is a second name of each local that NODE is or names a part of.  With
+    // IS_COUNTED, only a door that the walk counts gets the address (the counted lists).
+    void add_second_name(tree node, bool is_counted = false) {
         for (node = strip_value(node); node != NULL_TREE; node = strip_value(node)) {
             if (TREE_CODE(node) == COMPONENT_REF || TREE_CODE(node) == ARRAY_REF) {
                 node = TREE_OPERAND(node, 0);
@@ -3230,6 +3271,9 @@ private:
             } else {
                 if (DECL_P(node)) {
                     second_names_.insert(DECL_UID(node));
+                    if (!is_counted) {
+                        uncounted_.insert(DECL_UID(node));
+                    }
                 }
                 return;
             }
@@ -6096,6 +6140,10 @@ private:
                 return is_own;
             }
             case EndKind::call:
+                // The last element goes out whole, and each other one stays (the counted lists).
+                if (end.is_counted && loan.position != 0) {
+                    return false;
+                }
                 end.types = loan.route;
                 add_types(end.types, loan.targets);
                 // A call through a reference does not end the object itself, and a base
@@ -6129,6 +6177,166 @@ private:
         int const holder = places_.holds(place, loan.place) ? place : loan.place;
         return loan.place != kNoPlace && !loan.types.empty() && places_.holds(holder, place)
             && ends_own_borrow(holder, loan, MoveKind::consume);
+    }
+
+    // ── The counted lists ──
+
+    // True when a member of the class TYPE adds a last element (is_adds_last_door).  Complexity: linear in the
+    // members, one time for each class.
+    static bool has_adds_last_door(tree type) {
+        static std::unordered_map<unsigned, bool> answers;
+        auto const [answer, is_new] = answers.emplace(TYPE_UID(type), false);
+        for (tree member = is_new ? TYPE_FIELDS(type) : NULL_TREE; member != NULL_TREE; member = DECL_CHAIN(member)) {
+            answer->second = answer->second || (TREE_CODE(member) == FUNCTION_DECL && is_adds_last_door(member));
+        }
+        return answer->second;
+    }
+
+    // The maximum of a list that keeps its elements in its own bytes, as a FixedList: the one integral argument
+    // of its template.  0 for each other type, and for a list whose elements have no end: the front end writes
+    // the assignment of such a list as a plain store, which names no address of it.
+    static int most_elements(tree type) {
+        if (!CLASS_TYPE_P(type) || !CLASSTYPE_TEMPLATE_INFO(type) || !has_end(type)
+            || !has_adds_last_door(TYPE_MAIN_VARIANT(type))) {
+            return 0;
+        }
+        tree const arguments = INNERMOST_TEMPLATE_ARGS(CLASSTYPE_TI_ARGS(type));
+        int most = 0;
+        for (int index = 0; index < TREE_VEC_LENGTH(arguments); ++index) {
+            tree const argument = TREE_VEC_ELT(arguments, index);
+            if (TREE_CODE(argument) != INTEGER_CST) {
+                continue;
+            }
+            if (most != 0 || !tree_fits_shwi_p(argument) || tree_to_shwi(argument) <= 0
+                || tree_to_shwi(argument) > INT_MAX) {
+                return 0;
+            }
+            most = static_cast<int>(tree_to_shwi(argument));
+        }
+        return most;
+    }
+
+    // The local DECL starts here.  A list whose bytes are all zero has no element.
+    void start_count(tree decl) {
+        tree const value = DECL_INITIAL(decl) != NULL_TREE ? strip_value(DECL_INITIAL(decl)) : NULL_TREE;
+        int const id = static_cast<int>(DECL_UID(decl));
+        if (value != NULL_TREE && TREE_CODE(value) == CONSTRUCTOR && initializer_zerop(value)
+            && most_elements(TREE_TYPE(decl)) != 0) {
+            state_.counts[id] = 0;
+        } else {
+            state_.counts.erase(id);
+        }
+    }
+
+    // The count of the elements of the list at PLACE, or -1 when the walk does not know it.  The list is a whole
+    // local, and its address goes only to the doors that the walk counts and to calls that only read it.
+    int count_at(int place) {
+        tree const decl = place != kNoPlace && places_.depth(place) == 0 ? places_.root_decl(place) : NULL_TREE;
+        auto const count = decl != NULL_TREE && VAR_P(decl) ? state_.counts.find(static_cast<int>(DECL_UID(decl)))
+                                                            : state_.counts.end();
+        if (count == state_.counts.end()) {
+            return -1;
+        }
+        find_second_names();
+        return uncounted_.count(DECL_UID(decl)) == 0 ? count->second : -1;
+    }
+
+    // The local whose address the call NODE gives to a door that the walk counts, or null (is_counting_door).
+    static tree counted_by(tree node) {
+        bool const is_call = TREE_CODE(node) == CALL_EXPR || TREE_CODE(node) == AGGR_INIT_EXPR;
+        tree const given = is_call && argument_count(node) > 0 ? strip_value(argument_at(node, 0)) : NULL_TREE;
+        bool const is_counted = given != NULL_TREE && TREE_CODE(given) == ADDR_EXPR && VAR_P(TREE_OPERAND(given, 0))
+                             && is_counting_door(cp_get_callee_fndecl_nofold(node));
+        return is_counted ? TREE_OPERAND(given, 0) : NULL_TREE;
+    }
+
+    // The callback of cp_walk_tree that adds the local of each door of a list to the set at DATA.
+    static tree add_counted(tree* slot, int* walk_subtrees, void* data) {
+        if (TYPE_P(*slot)) {
+            *walk_subtrees = 0;
+        } else if (tree const list = counted_by(*slot)) {
+            static_cast<std::set<int>*>(data)->insert(static_cast<int>(DECL_UID(list)));
+        }
+        return NULL_TREE;
+    }
+
+    // The language does not order the operands OPERANDS of one call or of one operator.  When two of them give
+    // one list to a door, the walk does not know which door runs first, so it does not know the count before the
+    // two doors either.  Complexity: linear in the nodes of the operands while the path knows a count.
+    void forget_unordered(const std::vector<tree>& operands) {
+        std::set<int> seen;
+        for (std::size_t index = 0; index < operands.size() && !state_.counts.empty(); ++index) {
+            tree operand = operands[index];
+            std::set<int> lists;
+            static_cast<void>(cp_walk_tree_without_duplicates(&operand, add_counted, &lists));
+            for (int const list : lists) {
+                if (!seen.insert(list).second) {
+                    state_.counts.erase(list);
+                }
+            }
+        }
+    }
+
+    // The position that the call of CALLEE gives its argument in the list of the first argument.  kFullList when
+    // the list is full, and 0 when it has no known count.
+    static constexpr int kFullList = -1;
+    int position_of_new(tree callee, const std::vector<Argument>& arguments) {
+        if (!is_adds_last_door(callee) || arguments.empty() || arguments[0].places.size() != 1) {
+            return 0;
+        }
+        int const place = arguments[0].places[0];
+        int const count = count_at(place);
+        return count < 0 ? 0 : count < most_elements(places_.type(place)) ? count + 1 : kFullList;
+    }
+
+    // The position of the element that the call of CALLEE takes out of the list at PLACE, or 0 when the list is
+    // empty or has no known count.
+    int position_of_last(tree callee, int place) {
+        return is_takes_last_door(callee) ? std::max(count_at(place), 0) : 0;
+    }
+
+    // True when the walk knows which elements with a position the call of CALLEE takes out of the list at PLACE:
+    // none for a door that only adds one, and the last one for a take from a list with a known count.
+    bool knows_which_leaves(tree callee, int place) {
+        return is_adds_last_door(callee) || position_of_last(callee, place) != 0;
+    }
+
+    // True when a name holds a loan of the element at POSITION of the list at PLACE.  Complexity: linear in the
+    // loans of the locals.
+    bool has_loan_at(int place, int position) const {
+        for (const auto& [local, loans] : state_.loans) {
+            for (int const loan : loans) {
+                if (position > 0 && loans_[loan].position == position && places_.holds(place, loans_[loan].place)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // The call of CALLEE changed the count of the list LIST.  Complexity: linear in the loans of the locals.
+    void change_count(tree callee, const Argument& list) {
+        bool const is_emptied = is_empties_holder_door(callee);
+        bool const is_added = is_adds_last_door(callee);
+        if (!is_emptied && !is_added && !is_takes_last_door(callee)) {
+            return;
+        }
+        for (int const place : list.places) {
+            tree const decl = places_.depth(place) == 0 ? places_.root_decl(place) : NULL_TREE;
+            int const most = decl != NULL_TREE && VAR_P(decl) ? most_elements(TREE_TYPE(decl)) : 0;
+            if (most == 0) {
+                continue;
+            }
+            int const id = static_cast<int>(DECL_UID(decl));
+            int const count = count_at(place);
+            // The result of a take can have no place.  Then the last element keeps its loans in the list.
+            bool const is_left = !is_emptied && !is_added && has_loan_at(place, count);
+            if (list.places.size() != 1 || is_left || (count < 0 && !is_emptied)) {
+                state_.counts.erase(id);
+            } else {
+                state_.counts[id] = is_emptied ? 0 : is_added ? std::min(count + 1, most) : std::max(count - 1, 0);
+            }
+        }
     }
 
     // The member CALLEE ends an element of the container OBJECT or moves one to a
@@ -6282,9 +6490,11 @@ private:
     // The right to write a run is no storage, so its loans stay on the place that the right leaves for no
     // known place: the run ends with that place at the latest (the right to write).
     // With HOMES, the callee gives the owner one of these homes in place of TO, and each loan gets
-    // a form at each home (the homes of an owner).  IS_CARRIED tells the same of TO alone.
+    // a form at each home (the homes of an owner).  IS_CARRIED tells the same of TO alone, and POSITION is the
+    // position of the owner in the list at TO, or 0 (the counted lists).
     void transfer_loans(int from, int to, tree type, tree result = NULL_TREE, MoveKind move = MoveKind::none,
-                        const std::vector<std::pair<int, HomeCall>>& homes = {}, bool is_carried = false) {
+                        const std::vector<std::pair<int, HomeCall>>& homes = {}, bool is_carried = false,
+                        int position = 0) {
         if (!state_.is_reachable || from == kNoPlace) {
             return;
         }
@@ -6353,6 +6563,7 @@ private:
                 Loan at_home = loan_at_home(loan, split, place_at(place_in(home, object)), call);
                 at_home.is_moved = true;
                 at_home.is_carried = true;
+                at_home.position = 0;
                 add_keepers(at_home, home, object);
                 forms.push_back(add_moved_loan(std::move(at_home), loan, is_held, fresh));
             }
@@ -6368,6 +6579,7 @@ private:
             made.is_moved = true;
             add_keepers(made, to, object);
             made.is_carried = made.is_carried || is_carried;
+            made.position = position;
             forms.push_back(add_moved_loan(std::move(made), loan, is_held, fresh));
         }
         if (moved.empty() && matched.empty()) {
@@ -7821,6 +8033,12 @@ private:
             }
         }
         keep_common(into.built, other.built);
+        // A list with a different count on the two paths has no known count.
+        for (auto count = into.counts.begin(); count != into.counts.end();) {
+            auto const found = other.counts.find(count->first);
+            bool const is_same = found != other.counts.end() && found->second == count->second;
+            count = is_same ? std::next(count) : into.counts.erase(count);
+        }
         if (into.ran < 0 || other.ran < 0) {
             into.ran = std::max(into.ran, other.ran);
         } else if (into.ran != other.ran) {
@@ -8110,6 +8328,9 @@ private:
     void walk_declaration(tree decl) {
         if (VAR_P(decl) && !TREE_STATIC(decl) && !state_.moved_from.empty()) {
             note_built(places_.root(decl));
+        }
+        if (VAR_P(decl) && !TREE_STATIC(decl)) {
+            start_count(decl);
         }
         if (!VAR_P(decl) || TREE_STATIC(decl) || DECL_INITIAL(decl) == NULL_TREE
             || DECL_INITIAL(decl) == error_mark_node) {
@@ -8556,6 +8777,9 @@ private:
         if (EXPR_P(node) || STATEMENT_CLASS_P(node)) {
             bool const is_access = TREE_CODE(node) == COMPONENT_REF || TREE_CODE(node) == ARRAY_REF;
             bool const outer_base = is_access_base_;
+            if (BINARY_CLASS_P(node) || COMPARISON_CLASS_P(node)) {
+                forget_unordered({TREE_OPERAND(node, 0), TREE_OPERAND(node, 1)});
+            }
             for (int index = 0; index < TREE_OPERAND_LENGTH(node); ++index) {
                 is_access_base_ = is_access ? index == 0 : outer_base;
                 walk_expression(TREE_OPERAND(node, index));
@@ -8882,6 +9106,15 @@ private:
         }
         tree const walked_type = type_of_callee(call, callee);
         tree walked_parameter = walked_type != NULL_TREE ? TYPE_ARG_TYPES(walked_type) : NULL_TREE;
+        // A call with braces runs its arguments in their order.
+        bool const is_ordered = TREE_CODE(call) == CALL_EXPR && CALL_EXPR_ORDERED_ARGS(call);
+        if (!state_.counts.empty() && count > 1 && !is_ordered) {
+            std::vector<tree> operands;
+            for (int index = 0; index < count; ++index) {
+                operands.push_back(argument_at(call, index));
+            }
+            forget_unordered(operands);
+        }
         for (int index = 0; index < count; ++index) {
             tree const parameter_type = walked_parameter != NULL_TREE ? TREE_VALUE(walked_parameter) : NULL_TREE;
             walked_parameter = walked_parameter != NULL_TREE ? TREE_CHAIN(walked_parameter) : NULL_TREE;
@@ -8993,8 +9226,12 @@ private:
         for (const Exchange& made : std::exchange(exchanges_, {})) {
             give_to_keepers(made);
         }
+        if (!arguments.empty()) {
+            change_count(callee, arguments[0]);
+        }
         for (const KeptObject& kept : std::exchange(kept_objects_, {})) {
-            transfer_loans(kept.from, kept.to, kept.type, NULL_TREE, MoveKind::whole, kept.homes, kept.is_carried);
+            transfer_loans(kept.from, kept.to, kept.type, NULL_TREE, MoveKind::whole, kept.homes, kept.is_carried,
+                           kept.position);
             // An owner of the caller that the result can hold does not leave its place for
             // sure, so the effect of this body does not name it.
             if (kept.homes.empty()) {
@@ -9899,6 +10136,7 @@ private:
         end.callee = facts.callee;
         end.taking = taking_of_parameter(facts.callee, index, argument.held);
         end.taking.keeps_right = !argument.is_rvalue;
+        end.is_counted = index == 0 && knows_which_leaves(facts.callee, place);
         is_rvalue_end_ = argument.is_rvalue;
         end_loans(place, end, argument.held, argument.through, result);
         is_rvalue_end_ = false;
@@ -10288,6 +10526,8 @@ private:
             state_.passed[place].insert(HomeCall{taking.key, taking.callee, kOwnHome});
         }
         taking.is_inner = true;
+        int const last = position_of_last(facts.callee, place);
+        bool const is_counted = index == 0 && knows_which_leaves(facts.callee, place);
         std::size_t const count = loans_.size();
         std::vector<bool> const is_held = held_loans();
         for (std::size_t each = 0; each < count; ++each) {
@@ -10296,6 +10536,17 @@ private:
                 continue;
             }
             int const loan = static_cast<int>(each);
+            if (is_counted && loans_[each].position != 0) {
+                // The count tells which element leaves, so the result is the one home of its owner.
+                if (loans_[each].position == last) {
+                    Loan taken = loans_[loan];
+                    taken.place = holder;
+                    taken.is_moved = true;
+                    taken.position = 0;
+                    given.emplace(loan, add_moved_loan(std::move(taken), loan, is_held, fresh));
+                }
+                continue;
+            }
             to_result.is_path = has_paths(loan, is_of_many);
             if (loans_[each].homes.size() >= kMostHomes && loans_[each].homes.count(to_result) == 0) {
                 continue;
@@ -10306,6 +10557,7 @@ private:
             } else {
                 made = loan_at_home(loan, split_of(loan), holder, to_result);
             }
+            made.position = 0;
             made.is_moved = true;
             int const form = add_moved_loan(std::move(made), loan, is_held, fresh);
             End end = make_end(EndKind::call, place);
@@ -10341,6 +10593,7 @@ private:
             HomeCall const stays{taking.key, taking.callee, kOwnHome, has_paths(loan, is_of_many)};
             Loan made = loan_at_home(loan, loans_[form].split, place, stays);
             made.place = place;
+            made.position = 0;
             made.is_of_many = made.is_of_many || is_of_many;
             kept.emplace(loan, add_moved_loan(std::move(made), loan, is_held, fresh));
         }
@@ -10534,6 +10787,29 @@ private:
         kept_objects_.push_back(KeptObject{place, keepers.front().place, type, std::move(homes)});
     }
 
+    // The call gives the object at PLACE by a value to a door that adds it to a list with a known count (the
+    // counted lists).  Returns false when the body of the callee tells the home: for each other call, and for a
+    // full list whose result can store the object, as the Full of a linear value does.  With room, the list
+    // keeps the object as its last element.  In a full list, the object ends with the argument that holds it.
+    bool add_to_list(const CallFacts& facts, const std::vector<Argument>& arguments, std::size_t index, int place) {
+        const Argument& argument = arguments[index];
+        int const position = position_of_new(facts.callee, arguments);
+        tree const object = element_class(argument.held);
+        if (index != 1 || position == 0 || object == NULL_TREE || is_indirect_type(argument.parameter)) {
+            return false;
+        }
+        if (position != kFullList) {
+            int const list = arguments[0].places[0];
+            note_home(list, place);
+            kept_objects_.push_back(KeptObject{place, list, argument.held, {}, true, position});
+            return true;
+        }
+        // A run of bytes can hold an object of each type.
+        const TypeSet& stored = inline_types(facts.result);
+        return !std::binary_search(stored.begin(), stored.end(), static_cast<unsigned>(TYPE_UID(object)))
+            && !std::binary_search(stored.begin(), stored.end(), ~0U);
+    }
+
     void take_moved(const CallFacts& facts, const std::vector<Argument>& arguments, std::size_t index, int place) {
         const Argument& argument = arguments[index];
         // A constructor that moves the object can have more parameters, each with a
@@ -10554,6 +10830,9 @@ private:
             int const target = arguments[0].places.empty() ? kNoPlace : arguments[0].places[0];
             transfer_loans(place, target, argument.held, NULL_TREE, MoveKind::whole);
             note_kept(place, target, argument.held);
+            return;
+        }
+        if (add_to_list(facts, arguments, index, place)) {
             return;
         }
         if (!can_hold_object(facts.result, argument.held)) {
@@ -11279,6 +11558,7 @@ private:
         // The result and the object at TO, when the callee can give the object to each of them.
         std::vector<std::pair<int, HomeCall>> homes{};
         bool is_carried = false;  // the walk knows that the callee gives the object to TO
+        int position = 0;  // the position of the object in the list at TO (the counted lists)
     };
     std::vector<KeptObject> kept_objects_;
     std::vector<Exchange> exchanges_;
@@ -11342,6 +11622,10 @@ private:
     // (the loans of a member).
     std::unordered_set<unsigned> second_names_;
     std::unordered_set<tree> read_addresses_;
+    // The locals with a second name that no door of a list gets, and the addresses that only such a door gets
+    // (the counted lists).
+    std::unordered_set<unsigned> uncounted_;
+    std::unordered_set<tree> counting_addresses_;
     bool knows_names_ = false;
     Reading reading_;
 };

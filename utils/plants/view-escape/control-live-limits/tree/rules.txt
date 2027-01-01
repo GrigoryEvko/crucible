@@ -4,6 +4,8 @@
 # the table admits the names of the base that the planted code uses.
 
 layer low 0 include/foundation/
+allow low <foundation/Linear.h>
+allow low <foundation/core/List.h>
 
 admit foundation::core | the owners and the View whose borrows the planted code reads
 admit foundation::lifetime_bound | the annotation that CRUCIBLE_LIFETIMEBOUND writes on a parameter

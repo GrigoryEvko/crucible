@@ -1,0 +1,79 @@
+// An owner goes into a list by append(), and take_last() gives the last one out.  The owner of the View
+// lives: outside of the list, or in the list, also beside an append that the full list refuses.
+#include <foundation/PlantedStack.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+using List = fc::PlantedStack<Items, 2>;
+
+unsigned long take_items(Items items) noexcept { return items.size(); }
+
+int taken_element_lives() noexcept {
+    Items one{};
+    View const view = one.view();
+    List list{};
+    static_cast<void>(list.append(std::move(one)).expect("room"));
+    one = list.take_last().expect("one element");
+    return *view.begin() + static_cast<int>(one.size());
+}
+
+int first_of_two_lives_in_the_list() noexcept {
+    Items one{};
+    Items two{};
+    View const view = one.view();
+    List list{};
+    static_cast<void>(list.append(std::move(one)).expect("room"));
+    static_cast<void>(list.append(std::move(two)).expect("room"));
+    two = list.take_last().expect("two elements");
+    static_cast<void>(take_items(std::move(two)));
+    return *view.begin();
+}
+
+int last_of_two_lives_outside() noexcept {
+    Items one{};
+    Items two{};
+    View const view = two.view();
+    List list{};
+    static_cast<void>(list.append(std::move(one)).expect("room"));
+    static_cast<void>(list.append(std::move(two)).expect("room"));
+    two = list.take_last().expect("two elements");
+    list.clear();
+    return *view.begin() + static_cast<int>(two.size());
+}
+
+int full_list_keeps_its_elements() noexcept {
+    Items one{};
+    Items two{};
+    Items three{};
+    View const view = one.view();
+    List list{};
+    static_cast<void>(list.append(std::move(one)).expect("room"));
+    static_cast<void>(list.append(std::move(two)).expect("room"));
+    auto const refused = list.append(std::move(three));
+    static_cast<void>(take_items(list.take_last().expect("two elements")));
+    return *view.begin() + static_cast<int>(refused.is_err());
+}
+
+int one_path_appends(bool is_on) noexcept {
+    Items one{};
+    Items two{};
+    View const view = one.view();
+    List list{};
+    static_cast<void>(list.append(std::move(one)).expect("room"));
+    if (is_on) {
+        static_cast<void>(list.append(std::move(two)).expect("room"));
+        static_cast<void>(list.take_last().expect("two elements"));
+    }
+    return *view.begin();
+}
+
+}  // namespace planted

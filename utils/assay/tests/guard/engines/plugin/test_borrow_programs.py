@@ -12,9 +12,8 @@ Programs
 
 Model
     The model knows the storage of each owner and of each View, so it tells if a read is stale.  A step uses only an
-    owner that has storage.  The walk of the plugin does not know which element of a list a door gives, or how many
-    elements stay.  So a program that takes an element out of a list has no clear static answer.  The plugin can
-    accept such a program when it is stale, and it can never refuse it when it is right.
+    owner that has storage.  The list takes two elements, and only its doors append(), take_last() and clear() get it.
+    So the walk of the plugin counts its elements, and it knows which owner each door takes or gives.
 
 Guessed programs
     GUESSED_PROGRAMS more functions of each file have steps that the walk of the plugin does not follow to the end:
@@ -43,7 +42,7 @@ Answers
     under AddressSanitizer.  These answers fail the test:
       * the run of a program is stale and the model tells that it is right, or the opposite
       * the plugin refuses a right program that is no guessed one
-      * the plugin accepts a stale program with a clear answer
+      * the plugin accepts a stale program
     The text of each failure holds the seed, the number and the lines of the program.
 
 The compile flags come from the compile of FLAGS_SOURCE in the build DIR.  A build with no AddressSanitizer or with no
@@ -74,6 +73,9 @@ FLAGS_SOURCE = "/test/fixy/test_completion.cpp"
 PROGRAMS = 90
 GUESSED_PROGRAMS = 60
 REGION_PROGRAMS = 30
+# The maximum of the list of each program, and the share of the steps that run a row of its doors.
+LIST_MAXIMUM = 2
+LIST_SHARE = 0.15
 DEFAULT_FILES = 2
 JOBS = 8
 RUN_LIMIT_S = 60
@@ -465,7 +467,6 @@ class Model:
     listed: list[int] = field(default_factory=list)
     views: dict[str, int | None] = field(default_factory=dict)
     is_stale: bool = False
-    is_unclear: bool = False
 
     def make(self, name: str) -> None:
         """Give the owner `name` a new block, and end the one that it had."""
@@ -508,7 +509,6 @@ class Program:
     name: str
     lines: tuple[str, ...]
     is_stale: bool
-    is_unclear: bool
     has_regions: bool = False
     is_guessed: bool = False
 
@@ -522,7 +522,7 @@ class Program:
             )
         return (
             f"[[nodiscard]] std::uint32_t {self.name}() noexcept {{\n    std::uint32_t sink = 0;\n"
-            "    O one{};\n    O two{};\n    ::fixy::FixedList<O, 2> list{};\n    Wrap<O> scratch{};\n"
+            f"    O one{{}};\n    O two{{}};\n    ::fixy::FixedList<O, {LIST_MAXIMUM}> list{{}};\n    Wrap<O> scratch{{}};\n"
             f"    View early{{}};\n    View late{{}};\n    {body}\n    return sink;\n}}\n"
         )
 
@@ -627,6 +627,9 @@ class Writer:
             else:
                 self.read_late(name, other, view)
             return
+        if source.random() < LIST_SHARE:
+            self.run_list()
+            return
         steps = [self.new_owner, self.clear]
         if len(full) == 2:
             steps += [
@@ -693,8 +696,7 @@ class Writer:
             ]
             if model.views.get(view) is not None:
                 steps.append(lambda: self.loop(name, view))
-            if len(model.listed) < 2:
-                steps.append(lambda: self.append(name))
+            steps.append(lambda: self.append(name))
         if model.listed:
             steps.append(lambda: self.take_last(source.choice(("one", "two"))))
         if model.names.get("scratch") is not None:
@@ -898,17 +900,32 @@ class Writer:
         self.model.move("scratch", name)
 
     def append(self, name: str) -> None:
-        """Move the owner into the list."""
+        """Move the owner into the list.  A full list ends the owner that it refuses."""
+        if len(self.model.listed) == LIST_MAXIMUM:
+            self.end(name, f"static_cast<void>(list.append(std::move({name})));")
+            return
         self.lines.append(f'static_cast<void>(list.append(std::move({name})).expect("room"));')
         block = self.model.names[name]
         self.model.names[name] = None
         if block is not None:
             self.model.listed.append(block)
 
+    def run_list(self) -> None:
+        """Add a row of doors of the list, so the program reaches a full list and a take after it."""
+        for _ in range(self.source.randint(2, 6)):
+            full = [name for name in ("one", "two") if self.model.names[name] is not None]
+            if full and self.source.random() < 0.4:
+                self.view()
+            if self.model.listed and self.source.random() < 0.4:
+                self.take_last(self.source.choice(("one", "two")))
+            elif full:
+                self.append(self.source.choice(full))
+            else:
+                self.new_owner()
+
     def take_last(self, name: str) -> None:
-        """Move the last element of the list to a name, which leaves no clear static answer (the model)."""
+        """Move the last element of the list to a name."""
         self.lines.append(f'{name} = list.take_last().expect("one");')
-        self.model.is_unclear = True
         block = self.model.listed.pop()
         self.model.end(name)
         self.model.names[name] = block
@@ -991,7 +1008,7 @@ def write_program(name: str, source: random.Random, is_guessed: bool = False) ->
     for view in ("early", "late"):
         writer.lines.append(f"sink += sum_of({view});")
         writer.model.read(view)
-    return Program(name, tuple(writer.lines), writer.model.is_stale, writer.model.is_unclear, is_guessed=is_guessed)
+    return Program(name, tuple(writer.lines), writer.model.is_stale, is_guessed=is_guessed)
 
 
 def write_region_program(name: str, source: random.Random) -> Program:
@@ -1033,7 +1050,7 @@ def write_region_program(name: str, source: random.Random) -> Program:
         lines.append(f"static_cast<void>(size_of({view}));")
         model.read(view)
     lines.extend(f"end(std::move({name}));" for name, block in model.names.items() if block is not None)
-    return Program(name, tuple(lines), model.is_stale or is_refused, is_unclear=False, has_regions=True)
+    return Program(name, tuple(lines), model.is_stale or is_refused, has_regions=True)
 
 
 def write_region_file(seed: int) -> tuple[str, list[Program]]:
@@ -1053,7 +1070,7 @@ def write_file(seed: int) -> tuple[str, list[Program]]:
         write_program(f"program_{number}", source, is_guessed=number >= PROGRAMS)
         for number in range(PROGRAMS + GUESSED_PROGRAMS)
     ]
-    programs.append(Program("root_witness", ROOT_WITNESS, is_stale=False, is_unclear=False))
+    programs.append(Program("root_witness", ROOT_WITNESS, is_stale=False))
     owner = "Held" if seed % 2 else "Items"
     calls = "".join(
         f"        case {number}: return static_cast<int>({program.name}() & 1U);\n"
@@ -1251,7 +1268,7 @@ def judge_file(tools: Tools, seed: int) -> tuple[list[str], int]:
             )
         if number in refused and not program.is_stale and not program.is_guessed:
             reasons.append("the plugin refuses a right program")
-        if number not in refused and program.is_stale and not program.is_unclear:
+        if number not in refused and program.is_stale:
             reasons.append("the plugin accepts a stale program")
         if reasons:
             shown = "\n        ".join(program.lines)
