@@ -227,7 +227,8 @@ public:
         // The longest pause of the program at a full buffer of the recording
         // (crucible/RecordPauses.h).  The program sleeps until the background gives
         // room, so the recording loses no op.  Zero permits no pause: the recording then
-        // goes on without each op that finds a full buffer.
+        // leaves out whole iterations of the marks (can_hold_ops), and it goes on without
+        // each op that finds a full buffer.
         RecordPauses::Time longest_pause = RecordPauses::kPresetLongest;
 
         // The directory of the host profiles, from which the first Vigil of
@@ -763,7 +764,19 @@ public:
     // over (IterationDetector::is_between_forwards), so a front end can give
     // none.  After the first mark of a step, a region is a whole iteration, and
     // each op can be a part of one.
-    [[nodiscard]] bool can_hold_ops() const noexcept { return !is_between_forwards_ || has_iteration_marks_; }
+    //
+    // False also in an iteration that the recording leaves out.  A program whose
+    // setting permits no pause (Config::longest_pause) can be faster than the
+    // pipeline.  Its full buffers would then refuse some ops of each iteration, and
+    // no iteration would stay whole.  So the mark of a forward or of a step looks
+    // for the room of a whole iteration (BackgroundThread::can_take_iteration).
+    // With less room and a pipeline that is behind, the front end gives none of the
+    // ops up to the next mark, and the pipeline works through its queue in that
+    // time.  The iterations before and after it stay whole.  A program that gives
+    // no mark loses single ops.
+    [[nodiscard]] bool can_hold_ops() const noexcept {
+        return !is_left_out_ && (!is_between_forwards_ || has_iteration_marks_);
+    }
 
     // True when the last forward with an exit recorded more ops than a region
     // holds (IterationDetector::MAX_PERIOD).  Such a forward gets no region
@@ -773,7 +786,8 @@ public:
     [[nodiscard]] bool has_too_long_forward() const noexcept { return is_forward_too_long_; }
 
     // True when the recording refused an op of the last forward with an exit, or the
-    // records of one: the trace ring, the metadata log or the tail ring was full.
+    // records of one: the trace ring, the metadata log or the tail ring was full.  True
+    // also when the recording left out the whole forward (can_hold_ops).
     // Such a forward is not whole, so it gets no region, and a front end can tell
     // the user why it runs eagerly.  ring_drops and meta_log_figures count each
     // cause.
@@ -2546,6 +2560,13 @@ private:
         alignment_ops_ = 0;
     }
 
+    // Decides at the start of a forward or of an iteration whether the recording leaves it out
+    // (can_hold_ops).  Only a setting that permits no pause does that, and only while the Vigil
+    // records.  A region that waits for its alignment needs the ops of the program, so the
+    // iteration then stays in.  The size of the last recorded iteration stands for the size of
+    // this one.  The body is in src/VigilForwards.cpp.
+    void settle_left_out_() noexcept;
+
     // The first change of a lease after the take is the lease of the taken
     // region: the lease of the cache for a stale region, or the lease of
     // taken_.
@@ -2964,6 +2985,8 @@ private:
     bool has_refused_ops_ = false;
     // The last forward has more records than the metadata log holds for one iteration.
     bool is_forward_past_the_log_ = false;
+    // The recording leaves out the forward or the iteration that runs now (can_hold_ops).
+    bool is_left_out_ = false;
     // The exits of forwards since the last step mark, and between the two step
     // marks before it (mark_forward_exit).
     uint32_t exits_since_step_ = 0;
@@ -3003,6 +3026,10 @@ private:
     // position of its first record in the metadata log.
     uint64_t forward_start_ = 0;
     MetaIndex forward_first_record_{0};
+    // What the program gave to the buffers up to the last start of a forward or of an
+    // iteration, and the size of the last one that it recorded (settle_left_out_).
+    BackgroundThread::BufferUse use_at_start_{};
+    BackgroundThread::BufferUse last_size_{};
     // The refusals of the recording at the entry of the last forward
     // (count_refusals_).
     uint64_t refusals_at_entry_ = 0;

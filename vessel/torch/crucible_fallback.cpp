@@ -4601,6 +4601,8 @@ uint32_t mark_forward(CrucibleHandle handle, ForwardMark mark, uint8_t model, Op
                 vigil.mark_forward_entry(fg, crucible::IterationDetector::ModelNumber{model});
                 observe_eager_numerics(vigil, fg);
                 if (watch == OutputWatch::on) vigil.start_output_watch(fg);
+                // The recording leaves this forward out, so its ops run as in a program with no session.
+                if (!vigil.can_hold_ops()) set_record_gate(RecordGate::closed);
             } else {
                 vigil.mark_forward_exit(fg, crucible::IterationDetector::ModelNumber{model},
                                         mark == ForwardMark::raised ? crucible::ForwardExit::raised
@@ -4665,7 +4667,8 @@ struct ThreadModes {
 // The mark of the end of the step of an optimizer on the Vigil of the handle,
 // and a CRUCIBLE_HANDLE_* status.  The calling thread holds the Vigil, so it is
 // the producer thread of the Vigil.  The gate of the record opens with it, and
-// it stays open, because a region is a whole iteration from here on
+// it stays open, because a region is a whole iteration from here on.  Only an
+// iteration that the recording leaves out closes it up to the next mark
 // (Vigil::can_hold_ops).
 [[nodiscard]] static uint32_t mark_iteration(CrucibleHandle handle) noexcept {
     return vigil_handles.mint_held_vigil(VigilHandle{handle})
@@ -4674,6 +4677,7 @@ struct ThreadModes {
                 crucible::Vigil& vigil = *vigil_handles.vigil_of(held);
                 replay::set_record_gate(replay::RecordGate::open);
                 vigil.mark_iteration_entry(vigil.mint_producer_context());
+                if (!vigil.can_hold_ops()) replay::set_record_gate(replay::RecordGate::closed);
                 return CRUCIBLE_HANDLE_LIVE;
             },
             [](HandleRefusal refused) noexcept { return handle_code_of(refused); });

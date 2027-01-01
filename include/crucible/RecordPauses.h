@@ -3,7 +3,8 @@
 // The pauses of the program at a full buffer of the recording, for the setting and the status of a Vigil.
 //
 // The program sleeps when the recording has no room for its next op (crucible/RoomWait.h).  A pause has
-// a longest time, and a longest time of zero permits no pause.  The recording then goes on without the op.
+// a longest time, and a longest time of zero permits no pause.  The recording then goes on without the op,
+// and it leaves whole iterations out while it has no room for one (Vigil::can_hold_ops).
 //
 // After a pause that ended at its limit, no stage gives room back, such as in a process that a debugger
 // holds in part.  The next op then does not wait for the same limit again.  It waits again only after a
@@ -39,6 +40,9 @@ public:
         Time longest{0};
         // The pauses that gave no room before the longest time.
         uint64_t limited = 0;
+        // The iterations that the recording left out, because it had no room for a whole one and
+        // the program permits no pause.
+        uint64_t left_out = 0;
     };
 
     explicit RecordPauses(Time longest_allowed) noexcept : longest_allowed_{longest_allowed} {}
@@ -62,11 +66,18 @@ public:
         stalled_at_ = ::fixy::some(given_room);
     }
 
+    // True when the setting permits no pause at all.
+    [[nodiscard]] bool permits_none() const noexcept { return longest_allowed_.raw() == 0; }
+
+    // The recording leaves one iteration out.
+    void note_left_out() noexcept { step_(left_out_, 1); }
+
     [[nodiscard]] Figures figures() const noexcept {
         return Figures{.count = count_.load_acquire(),
                        .total = Time{total_.load_acquire()},
                        .longest = Time{longest_.load_acquire()},
-                       .limited = limited_.load_acquire()};
+                       .limited = limited_.load_acquire(),
+                       .left_out = left_out_.load_acquire()};
     }
 
 private:
@@ -82,6 +93,7 @@ private:
     ::fixy::Atomic<uint64_t> total_{0};
     ::fixy::Atomic<uint64_t> longest_{0};
     ::fixy::Atomic<uint64_t> limited_{0};
+    ::fixy::Atomic<uint64_t> left_out_{0};
 };
 
 }  // namespace crucible

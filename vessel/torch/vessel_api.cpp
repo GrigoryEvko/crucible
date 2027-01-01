@@ -864,6 +864,7 @@ struct ActiveRegionFigures {
     status.recording_pause_ns = pauses.total.raw();
     status.longest_pause_ns = pauses.longest.raw();
     status.limited_pauses = pauses.limited;
+    status.iterations_left_out = pauses.left_out;
     status.iterations_past_log = vigil.iterations_past_the_log();
     // The table of the handles counts these ops, because no foreign thread reaches the Vigil.
     status.foreign_ops = ::fixy::saturating_narrow<uint32_t>(crucible::vessel::vigil_handles.foreign_ops(handle));

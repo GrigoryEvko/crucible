@@ -298,7 +298,8 @@ enum {
 //   recording_pause_ms   the longest pause of the program at a full buffer of
 //                        the recording, in milliseconds.  The program sleeps
 //                        until the background gives room, so the recording
-//                        loses no op.  0 permits no pause
+//                        loses no op.  0 permits no pause, and the recording
+//                        then leaves out whole iterations
 //   host_profiles       the absolute path of the directory of the host
 //                        profiles, with its zero, or null or an empty text for
 //                        no directory.  The first Vigil of the process reads
@@ -692,8 +693,8 @@ enum {
     // The forward has more ops than a region holds (Vigil::has_too_long_forward).
     // This value comes before the next two, because more room changes nothing.
     CRUCIBLE_FORWARD_TOO_LONG = 1,
-    // The recording refused an op of the forward or the records of one
-    // (Vigil::has_forward_with_refused_ops).
+    // The recording refused an op of the forward or the records of one, or it
+    // left the forward out (Vigil::has_forward_with_refused_ops).
     CRUCIBLE_FORWARD_REFUSED_OPS = 2,
     // The forward has more records than the metadata log holds for one iteration
     // (Vigil::has_forward_past_the_log).
@@ -755,6 +756,9 @@ enum {
 //     one.  limited_pauses counts the ones that ended at the longest time of
 //     the configuration, with no room.  The foreground counts them, and each
 //     read is an acquire load (Vigil::record_pauses)
+//   - iterations_left_out: the whole iterations that the recording left out,
+//     because it had no room for one and the configuration permits no pause.
+//     Its owner and its read are those of recording_pauses
 //   - iterations_past_log: the iterations that gave no region because the
 //     metadata log cannot hold their records.  The background counts them, and
 //     the read is an acquire load
@@ -783,6 +787,7 @@ typedef struct {
     uint64_t recording_pause_ns;
     uint64_t longest_pause_ns;
     uint64_t limited_pauses;
+    uint64_t iterations_left_out;
     uint32_t bg_iterations;
     uint32_t ring_size;
     uint32_t metalog_size;

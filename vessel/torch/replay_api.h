@@ -194,10 +194,12 @@ enum class OpsAfterExit : uint8_t {
 // whether the plan still holds.
 //
 // An entry opens the gate of the record of the thread: each op reaches the
-// Vigil.  An exit closes it when nobody reads the ops after it: after is
-// unread, and no region can hold them (Vigil::can_hold_ops).  The ops then run
-// as in a program with no session.  A handle that the table refuses, such as one
-// on another thread, leaves the gate as it is.
+// Vigil.  It closes the gate again for a forward that the recording leaves out,
+// which only a session that permits no pause does.  An exit closes it when nobody
+// reads the ops after it: after is unread, and no region can hold them
+// (Vigil::can_hold_ops).  The ops then run as in a program with no session.  A
+// handle that the table refuses, such as one on another thread, leaves the gate as
+// it is.
 //
 // A closed gate hides the writes of the program to its weights, and no replay
 // needs to see them.  The kernels of a replay get the parameter and the buffer

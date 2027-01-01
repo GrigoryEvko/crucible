@@ -2360,6 +2360,46 @@ public:
         return ::fixy::saturating_sub(log_capacity, uint64_t{kMaxOpRecords});
     }
 
+    // What the producer gave to the three buffers of the recording, or what one iteration needs
+    // of them.
+    struct BufferUse {
+        uint64_t ops = 0;
+        uint64_t records = 0;
+        uint64_t tails = 0;
+    };
+
+    // The sum of what the producer gave so far.
+    [[nodiscard]] BufferUse buffer_use() const noexcept {
+        const auto ring = ring_->owner_view();
+        const MetaLogConsumerView log = meta_log_->owner_view();
+        return BufferUse{.ops = ring->total_produced(),
+                         .records = log->total_produced().raw(),
+                         .tails = ::fixy::bit_cast<uint64_t>(log->tails_produced())};
+    }
+
+    // One part in so many of a buffer can wait for a pipeline that keeps pace with the program.
+    static constexpr uint64_t KEPT_PACE_PART = 8;
+
+    // True when each buffer has room for an iteration of that size.  True also when the pipeline
+    // keeps pace with the program (KEPT_PACE_PART), as the waiting ops and tails show.
+    // An iteration that is larger than a buffer never fits, and the detect stage can hold the
+    // records of the last iteration for the next compare.  But a pipeline that keeps pace takes
+    // the ops of such an iteration while they come.  Only the producer calls it, so the room can
+    // only grow after the call.
+    [[nodiscard]] bool can_take_iteration(BufferUse const& needed) const noexcept {
+        const auto ring = ring_->owner_view();
+        const MetaLogConsumerView log = meta_log_->owner_view();
+        const uint64_t waiting_tails = ::fixy::strict_sub(::fixy::bit_cast<uint64_t>(log->tails_produced()),
+                                                          ::fixy::bit_cast<uint64_t>(log->tails_released()));
+        const uint64_t waiting_ops = ring->size().peek();
+        const bool has_room = needed.ops <= TraceRing::CAPACITY - waiting_ops
+                           && needed.records <= log->capacity() - uint64_t{log->size().peek()}
+                           && needed.tails <= MetaLog::TAIL_CAPACITY - waiting_tails;
+        return has_room
+            || (waiting_ops <= TraceRing::CAPACITY / KEPT_PACE_PART
+                && waiting_tails <= MetaLog::TAIL_CAPACITY / KEPT_PACE_PART);
+    }
+
     // True when the producer can write the marks of its next forwards over no mark that the
     // detect stage did not read, or when no wait can give that room.  An entry asks before its
     // mark, for its own exit too, and it asks for more marks than a nest of forwards has.  So no

@@ -792,8 +792,8 @@ void test_stale_handles() {
     EXPECT(crucible_read_status(handle, &status) == CRUCIBLE_HANDLE_LIVE && status.is_compiled == 0
                && status.compiled_iterations == 0 && status.diverged_count == 0 && status.active_num_ops == 0
                && status.lost_forwards == 0 && status.recording_pauses == 0 && status.recording_pause_ns == 0
-               && status.longest_pause_ns == 0 && status.limited_pauses == 0 && status.iterations_past_log == 0
-               && status.foreign_ops == 0,
+               && status.longest_pause_ns == 0 && status.limited_pauses == 0 && status.iterations_left_out == 0
+               && status.iterations_past_log == 0 && status.foreign_ops == 0,
            "a query of the live handle writes each field of the block, its last word too");
     EXPECT(status.metalog_capacity == crucible::MetaLog::DEFAULT_CAPACITY && status.metalog_refused_ops == 0
                && status.metalog_refused_records == 0 && status.metalog_refused_tails == 0

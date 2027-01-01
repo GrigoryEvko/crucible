@@ -468,6 +468,9 @@ crucible_test(test_background_thread_held_records)
 # fails the test at the time limit.
 crucible_test(test_record_pause)
 set_tests_properties(test_record_pause PROPERTIES TIMEOUT 120)
+# A Vigil that permits no pause leaves out whole iterations while its buffers have no
+# room for one.
+crucible_test(test_vigil_left_out_iterations)
 # The detect stage pairs each tail of the log with its op, and a tail out of
 # order ends the process.
 crucible_test(test_background_thread_scalar_tails)

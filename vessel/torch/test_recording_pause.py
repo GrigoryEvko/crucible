@@ -10,6 +10,9 @@ The checks:
                thread of its own, with the state of the session.  These ops run
                eagerly and give the right result, the status counts them, and
                the end of the session writes one line about them
+    left out   a session that permits no pause leaves whole iterations out of
+               a full recording, and the ring refuses no op.  A child of a fork
+               shows it, because no stage takes an op there
 
 Usage:
     python test_recording_pause.py
@@ -20,6 +23,7 @@ Exit 0 when each check passes, 1 otherwise.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -30,7 +34,7 @@ from torch import nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from crucible_native import CrucibleNative, CrucibleSession, CrucibleStatus
+from crucible_native import RECORDING_PAUSE_VARIABLE, CrucibleNative, CrucibleSession, CrucibleStatus
 
 # The forwards of a loop, and the ops of each one.  The ring holds 65,536 ops, so the loop leaves some of them in it.
 FORWARDS = 3000
@@ -38,14 +42,22 @@ OPS_OF_A_FORWARD = 20
 # The backward passes inside of one another.  The engine of PyTorch gives the passes past the depth 60 to a thread of
 # its own (MAX_DEPTH of torch/csrc/autograd/engine.h).
 NESTED_PASSES = 80
+# The iterations that a child of a fork runs, and the ops of each one.  They are three times the ops that the ring holds.
+OPS_OF_A_LONG_FORWARD = 2000
+ITERATIONS_PAST_THE_RING = 100
 
 
 class Chain(nn.Module):
     """Some additions in a row."""
 
+    def __init__(self, turns: int) -> None:
+        """Keep the count of the additions."""
+        super().__init__()
+        self.turns = turns
+
     def forward(self, source: torch.Tensor) -> torch.Tensor:
         """Add one to the source in each turn."""
-        for _ in range(OPS_OF_A_FORWARD):
+        for _ in range(self.turns):
             source = source + 1.0
         return source
 
@@ -138,7 +150,7 @@ def run_to_the_end(body: Callable[[CrucibleNative], None]) -> End:
 
 def judge_the_end() -> list[str]:
     """End a session right after a loop, and count the iterations and the losses of its recording."""
-    model = Chain().eval()
+    model = Chain(OPS_OF_A_FORWARD).eval()
 
     def run_the_loop(ctx: CrucibleNative) -> None:
         """Mark each forward, and leave the replay out, so each op goes through the recording."""
@@ -178,11 +190,45 @@ def judge_threads() -> list[str]:
     return problems
 
 
+def fill_in_a_child(ctx: CrucibleNative, model: nn.Module) -> list[str]:
+    """Run marked iterations in a child of a fork, whose recording gets no room back, and read the status."""
+    problems = []
+    for number in range(ITERATIONS_PAST_THE_RING):
+        ctx.mark_iteration()
+        if model(torch.full((1,), float(number))).item() != number + OPS_OF_A_LONG_FORWARD:
+            problems.append(f"the iteration {number} gives a wrong result")
+    status = ctx.status()
+    if status.ring_drops != 0:
+        problems.append(f"the ring refused {status.ring_drops} ops of iterations that the recording took")
+    if status.iterations_left_out == 0 or status.recording_pauses != 0:
+        problems.append(f"the recording left {status.iterations_left_out} iterations out, and it paused the program "
+                        f"{status.recording_pauses} times")
+    return problems
+
+
+def judge_left_out() -> list[str]:
+    """Permit no pause, and run more iterations than the ring holds in a child of a fork, where no stage runs."""
+    model = Chain(OPS_OF_A_LONG_FORWARD).eval()
+    os.environ[RECORDING_PAUSE_VARIABLE] = "0"
+    try:
+        with CrucibleNative() as ctx, torch.no_grad():
+            child = os.fork()
+            if child == 0:
+                problems = fill_in_a_child(ctx, model)
+                print("".join(f"  in the child: {problem}\n" for problem in problems), end="", flush=True)
+                os._exit(int(bool(problems)))
+            _, code = os.waitpid(child, 0)
+    finally:
+        del os.environ[RECORDING_PAUSE_VARIABLE]
+    return [] if code == 0 else [f"the child ends with the status {code}"]
+
+
 def main() -> int:
     """Run each check, and return 0 when none has a problem."""
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
-    judges: dict[str, Callable[[], list[str]]] = {"end": judge_the_end, "threads": judge_threads}
+    judges: dict[str, Callable[[], list[str]]] = {"end": judge_the_end, "threads": judge_threads,
+                                                  "left out": judge_left_out}
     has_problem = False
     for name, judge in judges.items():
         for problem in judge():

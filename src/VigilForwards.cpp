@@ -87,9 +87,11 @@ void Vigil::mark_forward_entry(VigilFgCtx const& fg, IterationDetector::ModelNum
     const bool ends_a_loop = !is_after_exit && is_first && !has_iteration_marks_;
     if (ends_a_loop) bg_.shared().request_mark(ring_total_produced());
     if (is_after_exit || ends_a_loop) take_region_of_model_(fg, model);
+    // The mark of a step decides for each forward inside of its iteration.
+    if (!has_iteration_marks_ || is_after_exit) settle_left_out_();
     forward_start_ = ring_total_produced();
     forward_first_record_ = meta_log_total_produced();
-    is_forward_recorded_ = !replay_.context().is_compiled();
+    is_forward_recorded_ = !replay_.context().is_compiled() && !is_left_out_;
     is_forward_too_long_ = false;
     is_forward_past_the_log_ = false;
     refusals_at_entry_ = count_refusals_();
@@ -129,8 +131,9 @@ void Vigil::mark_forward_exit(VigilFgCtx const& fg, IterationDetector::ModelNumb
                              > BackgroundThread::most_records_of_an_iteration(meta_log_figures().capacity);
     // A refused op leaves no mark in the ring, so the length does not show it.  Two
     // forwards that lose the same ops record equal streams.  Without this test,
-    // they would give a region that misses those ops.
-    has_refused_ops_ = is_forward_recorded_ && count_refusals_() != refusals_at_entry_;
+    // they would give a region that misses those ops.  A forward that the recording left out
+    // has no op in the ring.
+    has_refused_ops_ = is_left_out_ || (is_forward_recorded_ && count_refusals_() != refusals_at_entry_);
     const bool is_whole = is_forward_recorded_ && !has_refused_ops_ && exit == ForwardExit::returned;
     bg_.shared().note_exit({.length = ::fixy::saturating_narrow<uint32_t>(length),
                             .model = model,
@@ -145,6 +148,26 @@ void Vigil::mark_iteration_entry(VigilFgCtx const& /*fg*/) noexcept {
     exits_of_iteration_ = ::fixy::exchange(exits_since_step_, 0u);
     is_between_forwards_ = false;
     replay_.resume();
+    settle_left_out_();
+}
+
+void Vigil::settle_left_out_() noexcept {
+    is_left_out_ = false;
+    if (!pauses_.permits_none()) return;
+    BackgroundThread const& bg = bg_.shared();
+    const BackgroundThread::BufferUse use = bg.buffer_use();
+    // An iteration that replayed, or that the recording left out, gave no op and keeps the size.
+    if (use.ops != use_at_start_.ops) {
+        last_size_ = {.ops = ::fixy::strict_sub(use.ops, use_at_start_.ops),
+                      .records = ::fixy::strict_sub(use.records, use_at_start_.records),
+                      .tails = ::fixy::strict_sub(use.tails, use_at_start_.tails)};
+        use_at_start_ = use;
+    }
+    const bool needs_ops =
+        replay_.context().is_compiled() || pending_region_.has_region() || pending_activation_.is_held();
+    if (needs_ops || bg.can_take_iteration(last_size_)) return;
+    is_left_out_ = true;
+    pauses_.note_left_out();
 }
 
 }  // namespace crucible

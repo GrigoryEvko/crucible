@@ -267,6 +267,7 @@ class CrucibleStatus(ctypes.Structure):
         ("recording_pause_ns", ctypes.c_uint64),
         ("longest_pause_ns", ctypes.c_uint64),
         ("limited_pauses", ctypes.c_uint64),
+        ("iterations_left_out", ctypes.c_uint64),
         ("bg_iterations", ctypes.c_uint32),
         ("ring_size", ctypes.c_uint32),
         ("metalog_size", ctypes.c_uint32),
@@ -970,7 +971,8 @@ EAGER_REASONS: dict[str, EagerReason] = {
     "refused ops": EagerReason("the recording had no room for an op of the call, and a region holds each op of a call. "
                                "The program pauses for room, unless CRUCIBLE_RECORDING_PAUSE_MS is 0 or a pause "
                                "reached its limit. The counts ring_drops, metalog_refused_ops and "
-                               "metalog_refused_tails of the status name the full buffer", CALLS_TO_REASON),
+                               "metalog_refused_tails of the status name the full buffer, and iterations_left_out "
+                               "counts the calls that the recording left out as a whole", CALLS_TO_REASON),
     "past the log": EagerReason("the tensors of the ops of the forward need more records than the recording holds, "
                                 "which is about 1,048,000. A part of the forward, such as one module, can replay when "
                                 "enable_region_replay gets that module", CALLS_TO_REASON),
@@ -1003,7 +1005,7 @@ class LastForward(enum.IntEnum):
     WHOLE = 0
     # The forward has more ops than a region holds.
     TOO_LONG = 1
-    # The recording refused an op of the forward or the records of one.
+    # The recording refused an op of the forward, or it left the forward out.
     REFUSED_OPS = 2
     # The forward has more records than the log holds for one iteration.
     PAST_LOG = 3
