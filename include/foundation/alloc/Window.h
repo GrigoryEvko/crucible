@@ -676,6 +676,22 @@ public:
     // differ have a flip between them.  One acquire load.
     [[nodiscard]] std::uint32_t purge_epoch() const noexcept { return rest_words_.epoch(); }
 
+    // The count of the news that the heaps hear of, and the one of the flips that ask them for their free pages
+    // (the look of foundation/alloc/Purge.h).  One acquire load each.
+    [[nodiscard]] std::uint32_t told_epoch() const noexcept { return rest_words_.told_epoch(); }
+    [[nodiscard]] std::uint32_t asked_epoch() const noexcept { return rest_words_.asked_epoch(); }
+
+    // Counts one more of the news that the one purger of the source tells the heaps next, and gives the count.
+    // The purger counts an asked flip first.
+    template <class Owner>
+    [[nodiscard]] std::uint32_t raise_told_epoch(ChunkPurgeWriter<Owner> const& /*writer*/) noexcept {
+        return rest_words_.raise_told_epoch();
+    }
+    template <class Owner>
+    [[nodiscard]] std::uint32_t raise_asked_epoch(ChunkPurgeWriter<Owner> const& /*writer*/) noexcept {
+        return rest_words_.raise_asked_epoch();
+    }
+
     // The decommits of runs that the kernel refused in the life of the source
     // (the back-off of the purge).  One acquire load.
     [[nodiscard]] ::foundation::core::ElementCount refused_decommits() const noexcept {
@@ -738,6 +754,10 @@ private:
     // Stores the word of a step of this process, as a step that runs, for the
     // test door of a purge that a fork stopped (ChunkSourceTestingDoor).
     void mark_purge_running_() noexcept { static_cast<void>(rest_words_.try_begin_step(purge_mark_())); }
+
+    // Counts as many told flips as the word of the look has epochs, for the test door of a rest that lasts so
+    // long (ChunkSourceTestingDoor).
+    void pass_told_turn_() noexcept { rest_words_.pass_told_turn(); }
 
     // Commits the extent of the chunk, the record of the chunk and the records
     // of its units, or gives the part that the kernel refused (the commits).

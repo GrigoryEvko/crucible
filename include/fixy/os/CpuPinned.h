@@ -135,8 +135,17 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::IdDomain const pin_events{}
 // of the process.
 CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local std::uint64_t tls_pin_event = no_pin_event;
 
+// What a change of the affinity records on its thread.
+enum class PinRecord : std::uint8_t {
+    // A new pin event, which a proof can name.  The first one of a thread takes a thread
+    // slot (foundation/IdBatch.h).
+    new_event,
+    // no_pin_event, for a thread that makes no proof and takes no thread slot.
+    no_event,
+};
+
 // Sets the affinity mask of the calling thread to the mask, and records a
-// new pin event (the affinity door).  Returns the event, or the error of the
+// pin event (the affinity door).  Returns the event, or the error of the
 // kernel.  A failed call leaves the affinity as it was, so the event in force
 // stays.  An empty mask is EINVAL of the kernel.
 //
@@ -146,10 +155,11 @@ CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local std::ui
 // nowhere else.  The gated callers are mint_affinity, apply_affinity_to_mask,
 // change_affinity_to_mask and PriorAffinity::restore in fixy/os/Sched.h.
 // apply_affinity_to_cpu calls apply_affinity_to_mask.  The thread door of
-// fixy/os/ThreadTasks.h calls it at the start of the threads that talk.
+// fixy/os/ThreadTasks.h calls it at the start of the threads that talk, and the
+// memory helper of fixy/os/MemoryHelper.h calls it at its own start.
 [[nodiscard]] ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
 sched_setaffinity_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_setaffinity> key,
-                      AffinityMask const& mask) noexcept;
+                      AffinityMask const& mask, PinRecord record) noexcept;
 
 // The affinity mask of the calling thread (the affinity door), or the error
 // of the kernel.  The kernel writes the bits of each CPU that it knows, and

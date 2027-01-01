@@ -15,6 +15,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/MemoryHelper.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/core/Atomic.h>
@@ -68,10 +69,13 @@ try_count_entries(::foundation::os::AbsoluteCText path) noexcept {
 
 // The threads that live as long as the process: the first thread, and the thread that the runtime of a sanitizer starts
 // at the first start of another thread.  So the constructor ends one thread first, and then it counts.  No other thread
-// can be there, when the code under test has started none.
+// can be there, when the code under test has started none.  The memory helper of the process comes and goes with the
+// takes of the test, so such a test runs with no helper.
 class ThreadsAtRest final {
 public:
     ThreadsAtRest() noexcept {
+        ::fixy::pages::set_memory_helper(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
+                                         ::fixy::pages::MemoryHelper::off);
         static_cast<void>(end_one_thread());
         count_ = count_entries("/proc/self/task");
     }

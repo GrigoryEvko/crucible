@@ -129,7 +129,7 @@ struct OwnMaskDoor final {
     [[nodiscard]] bool try_set(AffinityMask const& cpus) const noexcept {
         return ::fixy::detail::sched_setaffinity_sys(
                    ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_setaffinity, start_syscall_atoms>(),
-                   cpus)
+                   cpus, ::fixy::detail::PinRecord::new_event)
             .is_ok();
     }
 };
@@ -230,17 +230,9 @@ public:
     [[nodiscard]] static constexpr RawThreadKey make() noexcept { return RawThreadKey{}; }
 };
 
-// prctl(PR_SET_NAME) names the calling thread, as pthread_setname_np of the
-// C library does for its own thread.  The kernel copies at most 15
-// characters and a zero, and ThreadName holds at most that.  In a build with
-// a sanitizer, the primitive gives the call to the interceptor of prctl, so
-// the reports of the sanitizer name the thread (the sanitizers of
-// foundation/os/Syscall.h).
 void name_calling_thread(ThreadName const& name) noexcept {
-    ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::prctl> const key =
-        ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::prctl, start_syscall_atoms>();
-    static_cast<void>(::foundation::os::raw_syscall(::fixy::granted_call(key), ::foundation::os::kPrctlSetName,
-                                                    static_cast<void const*>(name.c_str())));
+    name_calling_thread_sys(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::prctl, start_syscall_atoms>(),
+                            name);
 }
 
 AffinityMask read_starter_cpus() noexcept { return widen_own_mask(OwnMaskDoor{}.read()); }

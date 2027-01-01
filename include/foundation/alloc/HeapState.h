@@ -282,6 +282,7 @@
 //   is free, or full with a use that does not grow, nobody uses a page that a sleeping thread gives, and
 //   the thread would pay for it when it wakes.  The heap with the longest rest comes first, because its
 //   thread wakes least likely soon.  So a small shortage costs only the threads that slept longest.
+//   Of two equal rests, the heap that a claim built last comes first.
 //   The pages that a visit offered count as given until the thread looks at a slow path again.  After
 //   that, the thread can have written each of them, and the purger takes the pages of another heap.
 //   The call offers the pages to the kernel and takes no frame (the offers of
@@ -302,15 +303,21 @@
 //   their own, and a step that the thread began waits for the thread.
 //
 //   The gate of the heap keeps the two apart (foundation/core/RecallGate.h).  Each slow path is a use of
-//   the owner, which costs two stores.  A visit is a recall, and the purger pays for the barrier.  It
+//   the owner, which costs two stores.  A visit is a recall, and the purger pays for the barrier.  One
+//   barrier serves the gates of many heaps, so busy threads that look at rest delay no visit.  A visit
 //   comes only after flips that the thread did not see.  So a slow path that finds the word of the look as
 //   it was meets no visit, and it does not read the gate.  A take from a bin and a release into a bin pass
 //   no gate, because a visit reads no bin: the blocks of a bin are taken slots.  So the pages under the
 //   blocks of the bins stay, at most one for each block of a small class.
 //
-//   A heap is at rest when its thread looked at no slow path for kFlipsToRest flips.  So each free
-//   page of it was free for a whole period, and the first step offers all of them, also a page
-//   that no step saw before.  The purger visits the heap until kStepsAtRest whole steps ended, and the
+//   A heap is at rest when its thread looked at no slow path for the last kFlipsToRest news of the
+//   purger: a flip that asks the heaps, or a period that passed (the look of foundation/alloc/Purge.h).
+//   The first step offers each of its free pages, also a page that no step saw before.  With one of the
+//   news in each period, each such page was free for a whole period.  But a memory helper that did not
+//   find enough pages asks the heaps at two flips, one directly after the other (scarce memory of
+//   fixy/os/MemoryHelper.h).  Then a thread that works with no slow path between them counts as one at
+//   rest too.  It keeps each byte of its blocks, and the next use of a free page pays for the offer.
+//   The purger visits the heap until kStepsAtRest whole steps ended, and the
 //   last one asks again for the pages that the kernel refused.  Then the heap costs the purger two loads
 //   up to the next slow path of the thread.  The heap of an ended thread is at rest too.  The end of a
 //   thread and flush_bins free the pages under the blocks of the bins, so each of them counts as a look,
@@ -489,13 +496,11 @@ inline constexpr PageSliceBound kVisitSlice{
 // takes in it (the visits).
 inline constexpr std::uint32_t kFlipsToRest = 2;
 inline constexpr std::uint8_t kStepsAtRest = 2;
-// The most visits of one step of the purge.  Each one makes at most the calls for the boxes of one heap.
+// The most visits of one step of the purge that give pages.  Each one makes at most the calls for the boxes of one heap.
 inline constexpr std::uint32_t kVisitsOfStep = 4;
 
 // What a visit left (the visits).
 enum class VisitEnd : std::uint8_t {
-    // The kernel refused the barrier, so no heap gets a visit.
-    refused,
     // The thread is in a slow path, or it is awake again.
     not_run,
     // The step went over each chunk, and no box waits.
@@ -1459,8 +1464,8 @@ private:
     // The address of the present word of the look, which the root keeps at one place for the life of the
     // process.  Zero in the sentinel heap, which has no slow path of its own.
     std::uint64_t look_address_ = 0;
-    // The gate between the slow paths of the thread and a visit, and the epoch of the source at the last
-    // look of the thread, which the purger reads (the visits).
+    // The gate between the slow paths of the thread and a visit, and the count of the news of the purger at
+    // the last look of the thread, which the purger reads (the visits).
     ::foundation::core::RecallGate<> gate_{};
     ::foundation::core::Atomic<std::uint32_t> look_epoch_{0};
     // The word of the look that the heap saw last (the page steps).  A claim of a fresh

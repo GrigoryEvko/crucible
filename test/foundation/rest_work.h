@@ -3,9 +3,12 @@
 // The work of a thread whose heap comes to rest, and the flips of the purger of the process, for the tests of the
 // visits (the visits of foundation/alloc/HeapState.h).
 //
-//   flip(test)                  the steps of the purger up to its next flip.  Without a flip after kMostSteps steps, the
-//                               process ends, so a purge that never flips is a failure and no hang
-//   visit_up_to_the_flip(test)  the same, with the count of the pages of heaps at rest that the visits offered
+//   flip(test, news)            the steps of the purger up to its next flip, which each heap hears of when the call names
+//                               no news.  Without a flip after kMostSteps steps, the process ends, so a purge that never
+//                               flips is a failure and no hang
+//   visit_up_to_the_flip(test, news)
+//                               the same, with the count of the pages of heaps at rest that the visits offered
+//   tell_period(test)           the news of a period with no flip
 //   Work                        the takes and the releases of a thread.  Each block holds its number
 //   Offsets, count_frames       the places of the blocks of a thread, and the pages of them that have a frame
 //   count_frames_in_a_shortage  the same after the kernel took each offered page of them
@@ -73,7 +76,8 @@ inline void make_memory_scarce(std::uint64_t missing = kManyPages, std::uint64_t
 }
 
 // The steps of the purger up to the next flip, with the count of the pages that its visits offered.
-[[nodiscard]] inline std::size_t visit_up_to_the_flip(TestRunnerCtx const& test) noexcept {
+[[nodiscard]] inline std::size_t visit_up_to_the_flip(TestRunnerCtx const& test,
+                                                      alloc::FlipNews news = alloc::FlipNews::heaps_too) noexcept {
     // The thread of the heap took its last page faults just before, on another CPU.
     settle_new_pages();
     std::size_t pages = 0;
@@ -81,8 +85,8 @@ inline void make_memory_scarce(std::uint64_t missing = kManyPages, std::uint64_t
     for (std::uint32_t steps = 0; !has_flipped; ++steps) {
         if (steps == kMostSteps) core::fatal("the purge made {} steps with no flip", steps);
         bool const has_purger =
-            ::fixy::pages::with_host_chunk_purger(test, [&test, &has_flipped, &pages](auto& purger) noexcept {
-                alloc::PurgeStep const step = purger.step(test);
+            ::fixy::pages::with_host_chunk_purger(test, [&test, news, &has_flipped, &pages](auto& purger) noexcept {
+                alloc::PurgeStep const step = purger.step(test, news);
                 pages += step.census.offered_pages.raw();
                 has_flipped = step.progress == alloc::PurgeProgress::flipped;
             });
@@ -91,7 +95,16 @@ inline void make_memory_scarce(std::uint64_t missing = kManyPages, std::uint64_t
     return pages;
 }
 
-inline void flip(TestRunnerCtx const& test) noexcept { static_cast<void>(visit_up_to_the_flip(test)); }
+inline void flip(TestRunnerCtx const& test, alloc::FlipNews news = alloc::FlipNews::heaps_too) noexcept {
+    static_cast<void>(visit_up_to_the_flip(test, news));
+}
+
+// Tells the heaps that a period passed, with no flip, as the memory helper of a program with no setting does.
+inline void tell_period(TestRunnerCtx const& test) noexcept {
+    bool const has_purger = ::fixy::pages::with_host_chunk_purger(
+        test, [&test](::fixy::pages::HostChunkPurger& purger) noexcept { purger.tell_period(test); });
+    CRUCIBLE_TEST_ASSERT(test, has_purger);
+}
 
 class Work final {
 public:

@@ -211,6 +211,110 @@ void run_resting_owner(model::Run run) noexcept {
     run.require(count == kUses + visited, "an owner that rests lost a use of the state");
 }
 
+// The same purger with flips that the owner does not hear of (FlipNews of foundation/alloc/Purge.h).  They change no word,
+// so an awake owner passes the gate after them.  The purger flips two times in silence.  Then it tells a period, and then
+// it asks the owner at a flip.  The word and the rest count both kinds of news, and a page step counts the asked flip alone.
+enum class RestCount : std::uint8_t {
+    // A rest counts the news.
+    all_news,
+    // A rest counts each flip.
+    each_flip,
+};
+template <RestCount Count>
+void run_owner_beside_quiet_flips(model::Run run) noexcept {
+    core::RecallGate<SearchedLight> gate{};
+    core::Atomic<std::uint32_t> told{0};
+    core::Atomic<std::uint32_t> asked{0};
+    core::Atomic<std::uint32_t> looked{0};
+    std::uint32_t count = 0;
+    std::uint32_t visited = 0;
+    std::uint32_t steps = 0;
+    run.threads(
+        [&]() noexcept {
+            std::uint32_t seen = 0;
+            auto const look = [&]() noexcept {
+                seen = told.load_acquire();
+                looked.store_release(seen);
+                steps = asked.load_acquire();
+                run.require(seen != 2 || steps == 1, "an owner heard of an asked flip and makes no step");
+            };
+            while (!gate.own_unless([&told, &seen]() noexcept { return told.load_acquire() != seen; },
+                                    [&count]() noexcept { ++count; })) {
+                while (!gate.own(look)) {
+                    if (gate.take_back()) continue;
+                    while (gate.is_closed())
+                        CRUCIBLE_SPIN_PAUSE;
+                }
+            }
+        },
+        [&]() noexcept {
+            for (std::uint32_t flip = 1; flip <= 4; ++flip) {
+                if (flip == 4) asked.store_release(1);
+                if (flip > 2) told.store_release(flip - 2);
+                std::uint32_t const now = Count == RestCount::all_news ? told.load_acquire() : flip;
+                std::uint32_t const rest = looked.load_acquire();
+                if (now - rest < 2) continue;
+                static_cast<void>(gate.recall(run_barrier<Missing::nothing>, [&]() noexcept {
+                    if (looked.load_acquire() != rest) return;
+                    ++count;
+                    ++visited;
+                }));
+            }
+        });
+    run.require(count == 1 + visited, "an owner beside quiet flips lost a use of the state");
+    run.require(steps <= 1, "an owner makes a step for a period");
+}
+
+// A rest that lasts for a whole turn of the word.  Here the word has one bit, so it is the same again after a period and
+// an asked flip, and the owner passes a closed gate.  The purger reads the word that the owner keeps inside the gate, and
+// it leaves the state alone when that word is the present one.
+enum class WholeTurn : std::uint8_t {
+    leaves_the_state,
+    uses_the_state,
+    // The purger compares the word of the owner with the count of the asked flips.
+    reads_the_asked_count,
+};
+template <WholeTurn Form>
+void run_owner_after_a_whole_turn(model::Run run) noexcept {
+    core::RecallGate<SearchedLight> gate{};
+    core::Atomic<std::uint32_t> word{0};
+    core::Atomic<std::uint32_t> looked{0};
+    std::uint32_t seen = 0;
+    std::uint32_t count = 0;
+    std::uint32_t visited = 0;
+    run.threads(
+        [&]() noexcept {
+            auto const look = [&word, &looked, &seen]() noexcept {
+                seen = word.load_acquire();
+                looked.store_release(1);
+            };
+            while (!gate.own_unless([&word, &seen]() noexcept { return word.load_acquire() != seen; },
+                                    [&count]() noexcept { ++count; })) {
+                while (!gate.own(look)) {
+                    if (gate.take_back()) continue;
+                    while (gate.is_closed())
+                        CRUCIBLE_SPIN_PAUSE;
+                }
+            }
+        },
+        [&]() noexcept {
+            for (std::uint32_t flip = 1; flip <= 3; ++flip) {
+                word.store_release(flip % 2);
+                if (flip < 2) continue;
+                // The second of the news is the asked flip.
+                constexpr std::uint32_t kAsked = 1;
+                static_cast<void>(gate.recall(run_barrier<Missing::nothing>, [&]() noexcept {
+                    if (looked.load_acquire() != 0) return;
+                    if (Form == WholeTurn::leaves_the_state && seen == flip % 2) return;
+                    if (Form == WholeTurn::reads_the_asked_count && seen == kAsked % 2) return;
+                    ++count;
+                    ++visited;
+                }));
+            }
+        });
+    run.require(count == 1 + visited, "an owner lost a use of the state after a whole turn of the word");
+}
+
 // The repair of a child of a fork.  The thread that forked makes a word live, and from then on a purger of the child
 // recalls the gate.  A recall of the parent can stand in the gate, and nobody ends it but that thread.
 enum class ParentRecall : std::uint8_t {
@@ -398,6 +502,19 @@ int main() {
         expect_success("one use in three flips", run_resting_owner<3, 1, LastUse::inside_the_gate>,
                        model::Limits{.preemptions = 3});
         expect_failure("a use behind the gate", "a data race", run_resting_owner<2, 1, LastUse::behind_the_gate>);
+        return 0;
+    }
+    if (model::is_part_run("quiet_flips")) {
+        expect_success("an owner beside quiet flips, a period and an asked flip",
+                       run_owner_beside_quiet_flips<RestCount::all_news>);
+        expect_failure("a rest that counts each flip", "a data race",
+                       run_owner_beside_quiet_flips<RestCount::each_flip>);
+        expect_success("an owner after a whole turn of the word",
+                       run_owner_after_a_whole_turn<WholeTurn::leaves_the_state>);
+        expect_failure("a visit after a whole turn of the word", "a data race",
+                       run_owner_after_a_whole_turn<WholeTurn::uses_the_state>);
+        expect_failure("a gate that counts the asked flips alone", "a data race",
+                       run_owner_after_a_whole_turn<WholeTurn::reads_the_asked_count>);
         return 0;
     }
     if (model::is_part_run("forks")) {

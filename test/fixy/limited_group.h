@@ -31,6 +31,8 @@ enum class GroupLevel : std::uint8_t {
 
 // The hits of the limit of the group since its start.
 [[nodiscard]] std::uint64_t count_hits(GroupLevel level) noexcept;
+// The pages that the processes of the group offered to the kernel since its start.
+[[nodiscard]] std::uint64_t count_offered_pages(GroupLevel level) noexcept;
 
 // What ends the writes of touch_fresh_bytes.
 enum class LastWrite : std::uint8_t {

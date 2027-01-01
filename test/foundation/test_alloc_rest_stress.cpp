@@ -5,8 +5,8 @@
 //   - Two threads free the blocks of each other.  Each post searches for a spare envelope, and the search can change
 //     the slabs of the heap of the post.
 //   - Four threads take and free blocks of all kinds of slabs, rest for some flips, empty their bins, end, and leave
-//     blocks to the next life.  One run has a purger that only steps, and one a purger that also serves the boxes of
-//     the chain.
+//     blocks to the next life.  One run has a purger that only steps, one a purger whose flips the heaps mostly do not
+//     hear of, and one a purger that also serves the boxes of the chain.
 //   - Forks beside the visits and their calls.  Each child goes on with the heap of the thread that forked, and it can
 //     find a gate, a box and a call of its parent.
 
@@ -63,6 +63,8 @@ struct Shared final {
 // How the purger of a case works.
 enum class Service : std::uint8_t {
     steps_alone,
+    // Two of three flips are ones of the sources alone, and the news of a period comes before every second one of them.
+    with_quiet_flips,
     with_the_chain,
 };
 
@@ -70,9 +72,11 @@ enum class Service : std::uint8_t {
 template <Service Way>
 void purge_until_ended(Shared& shared, std::uint32_t threads) noexcept {
     TestRunnerCtx const test = test_ctx();
-    if constexpr (Way == Service::steps_alone) {
-        while (shared.ended.load_acquire() < threads) {
-            flip(test);
+    if constexpr (Way != Service::with_the_chain) {
+        for (std::uint32_t count = 0; shared.ended.load_acquire() < threads; ++count) {
+            bool const is_quiet = Way == Service::with_quiet_flips && count % 3 != 0;
+            if (is_quiet && count % 2 == 0) ::crucible::test::tell_period(test);
+            flip(test, is_quiet ? alloc::FlipNews::sources_only : alloc::FlipNews::heaps_too);
             static_cast<void>(shared.flips.fetch_add_acq_rel(1));
         }
     } else {
@@ -286,6 +290,8 @@ void mixed_work_beside_the_visits(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, joined.is_ok());
     if constexpr (Way == Service::steps_alone) {
         pass(test, "  mixed_work_beside_steps: PASSED\n");
+    } else if constexpr (Way == Service::with_quiet_flips) {
+        pass(test, "  mixed_work_beside_quiet_flips: PASSED\n");
     } else {
         pass(test, "  mixed_work_beside_the_chain: PASSED\n");
     }
@@ -302,7 +308,7 @@ void go_on_in_the_child() noexcept {
         work.refill(fork_blocks);
         static_cast<void>(pages::with_host_chunk_purger(test_ctx(), [](auto& purger) noexcept {
             for (std::uint32_t steps = 0; steps < 8; ++steps)
-                static_cast<void>(purger.step(test_ctx()));
+                static_cast<void>(purger.step(test_ctx(), alloc::FlipNews::heaps_too));
         }));
         work.free_most(fork_blocks);
         heap_of_thread().flush_bins();
@@ -353,6 +359,7 @@ int main() {
     ::crucible::test::make_memory_scarce();
     posts_beside_the_visits(test);
     mixed_work_beside_the_visits<Service::steps_alone>(test);
+    mixed_work_beside_the_visits<Service::with_quiet_flips>(test);
     mixed_work_beside_the_visits<Service::with_the_chain>(test);
 #if defined(__SANITIZE_THREAD__)
     core::report(core::Sink::Err, "forks_beside_the_visits: SKIPPED (ThreadSanitizer refuses threads in a child of a "

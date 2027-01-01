@@ -34,16 +34,16 @@ constexpr int kCallingThread = 0;
 }  // namespace
 
 // The kernel changes the mask, and then the door takes the next pin event of
-// the process and puts it in force on the calling thread.  A refused call
-// takes no event.
+// the process, or none, and puts it in force on the calling thread.  A refused
+// call takes no event.
 ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
 sched_setaffinity_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_setaffinity> key,
-                      AffinityMask const& mask) noexcept {
+                      AffinityMask const& mask, PinRecord record) noexcept {
     long const answer = ::foundation::os::raw_syscall(::fixy::granted_call(key), kCallingThread, sizeof(AffinityMask),
                                                       static_cast<void const*>(&mask));
     return ::foundation::os::result_of(answer).match(
-        [](std::uint64_t) noexcept -> ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno> {
-            std::uint64_t const event = pin_events.take();
+        [record](std::uint64_t) noexcept -> ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno> {
+            std::uint64_t const event = record == PinRecord::new_event ? pin_events.take() : no_pin_event;
             tls_pin_event = event;
             return event;
         },

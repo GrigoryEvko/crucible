@@ -121,14 +121,12 @@ inline constexpr std::size_t kMemoryStatTextBytes = 1024;
     return cpu_limit_of(quota.view(), period.view());
 }
 
-}  // namespace
-
-// A process has its limit in one of the two versions, so the read of the second one
-// runs only for a process with a line of the controller.  The read of the mask runs
-// only for a process with a limit.
-bool is_cpu_limited_() noexcept {
+// The CPU limit of the process, or no value.  A process has its limit in one of the
+// two versions, so the read of the second one runs only for a process with a line of
+// the controller.
+[[nodiscard]] core::Option<CpuLimit> cpu_limit_of_process_() noexcept {
     core::FixedText<kMembershipTextBytes> membership{};
-    if (os::detail::read_file_floor_(kMembershipPath, membership).is_err()) return false;
+    if (os::detail::read_file_floor_(kMembershipPath, membership).is_err()) return core::none;
     core::Option<CpuLimit> limit{};
     for (core::TextView const path : cgroup_path_of(membership.view())) {
         limit = least_cpu_limit_(path, cpu_limit_of_level_);
@@ -138,7 +136,19 @@ bool is_cpu_limited_() noexcept {
             limit = least_cpu_limit_(path, cpu_limit_of_controller_level_);
         }
     }
-    CRUCIBLE_LET_ELSE(least, std::move(limit), false);
+    return limit;
+}
+
+}  // namespace
+
+bool has_less_cpu_time_than_(std::uint32_t cpus) noexcept {
+    CRUCIBLE_LET_ELSE(least, cpu_limit_of_process_(), false);
+    return is_less_than_cpus(least, cpus);
+}
+
+// The read of the mask runs only for a process with a limit.
+bool is_cpu_limited_() noexcept {
+    CRUCIBLE_LET_ELSE(least, cpu_limit_of_process_(), false);
     core::FixedText<kStatusTextBytes> status{};
     if (os::detail::read_file_floor_(kStatusPath, status).is_err()) return false;
     return is_less_than_cpus(least, count_allowed_cpus(status.view()));

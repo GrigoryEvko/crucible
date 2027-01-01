@@ -226,6 +226,7 @@ int main() {
     write_constants<CRUCIBLE_TENSOR_MEMORY_OF_PYTORCH>();
     write_constants<CRUCIBLE_MEMORY_POLICY_NOT_JOINED>();
     write_constants<CRUCIBLE_FORWARD_WHOLE>();
+    write_constants<CRUCIBLE_MEMORY_HELPER_OFF>();
     write_constants<CRUCIBLE_REPLAY_DONE>();
     write_entries();
     return 0;

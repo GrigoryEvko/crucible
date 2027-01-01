@@ -520,7 +520,10 @@ OwnedChunk ChunkSource::restart_chunk_(ChunkBuilt chunk, RestKind kind, ChunkOwn
     ChunkIndex const index{chunk.index().raw()};
     os::unpoison_bytes(first_byte_of_chunk(window_.record(), index), kChunkBytes);
     window_.write_owner_(index, owner);
-    if (kind == RestKind::purged) process_held_memory.note_mapped(core::ByteCount{kChunkBytes});
+    if (kind == RestKind::purged)
+        process_held_memory.note_mapped(core::ByteCount{kChunkBytes});
+    else
+        process_held_memory.look_at_limit();
     return mint_owned_(index);
 }
 
@@ -680,7 +683,9 @@ void ChunkSource::purge_batch_(PurgeBatch const& batch, std::uint32_t epoch, Pur
         bool const is_returned = !refused.test(core::Index<os::kMaxDecommitRanges>::mask(rank));
         ++rank;
         if (is_returned) {
-            process_held_memory.note_returned(core::ByteCount{std::size_t{run.count} * kChunkBytes});
+            core::ByteCount const bytes{std::size_t{run.count} * kChunkBytes};
+            process_held_memory.note_returned(bytes);
+            census.returned_bytes = core::ByteCount{census.returned_bytes.raw() + bytes.raw()};
             census.runs = core::ElementCount{census.runs.raw() + 1};
             census.purged_chunks = core::ElementCount{census.purged_chunks.raw() + run.count};
         } else {

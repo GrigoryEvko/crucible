@@ -569,24 +569,44 @@ core::Option<SpanBuilt> SpanSource::pop_free_(NodeStacks& stacks, SpanClass span
     return popped;
 }
 
+namespace {
+
+// Two cold steps of a take.  The compiler keeps the address of the held memory on the stack of each take when one of
+// them is inline.
+[[gnu::cold, gnu::noinline]] void run_start_of_large_maps() noexcept { process_held_memory.look_at_large_map(); }
+[[gnu::cold, gnu::noinline]] void note_refused_map(core::ByteCount mapped_bytes) noexcept {
+    process_held_memory.note_returned(mapped_bytes);
+}
+
+// Runs the start of the large maps for a span of so many bytes, if there is one (the large maps of
+// foundation/alloc/HeldMemory.h).  Complexity: one load.
+CRUCIBLE_INLINE void look_at_map(core::ByteCount mapped_bytes) noexcept {
+    if (process_held_memory.has_start_for_map(mapped_bytes)) [[unlikely]]
+        run_start_of_large_maps();
+}
+
+}  // namespace
+
 core::Result<UnwrittenSpan, AllocError> SpanSource::take_fresh_(SpanRequest const& request, core::NonZeroCount units,
                                                                 core::Option<os::NumaNodeId> node) noexcept {
     core::Option<SpanStack> const stack = stack_of(span_class_of(units), node);
     os::Placement const placement = fresh_placement_of(request.placement, node);
     core::ByteCount const mapped_bytes = mapped_bytes_of(stack, units.raw());
-    // A request with no stack takes a kept span before it maps, so the kept spans stay few.
-    if (stack.is_none() && has_kept_()) [[unlikely]] {
+    if (stack.is_some()) {
+        // The bytes count before the map, because after it they would cost a saved register.  A span of no class does
+        // not count (the held memory of foundation/alloc/HeldMemory.h).
+        process_held_memory.note_mapped(mapped_bytes);
+    } else if (has_kept_()) [[unlikely]] {
+        // A request with no stack takes a kept span before it maps, so the kept spans stay few.
         for (FreeSpan const free : pop_kept_(request.bytes)) {
             bind_range_(free.record, placement);
             return reused_span_of_(free, request.bytes);
         }
     }
-    // The bytes count before the map, because after it they would cost a saved register.  A span of
-    // no class does not count (the held memory of foundation/alloc/HeldMemory.h).
-    if (stack.is_some()) process_held_memory.note_mapped(mapped_bytes);
+    look_at_map(mapped_bytes);
     core::Result<SpanBuilt, AllocError> fresh = map_fresh_(placement, mapped_bytes, stack);
     if (fresh.is_err()) [[unlikely]] {
-        if (stack.is_some()) process_held_memory.note_returned(mapped_bytes);
+        if (stack.is_some()) note_refused_map(mapped_bytes);
         return serve_refused_(SpanRequest{request.bytes, placement}, mapped_bytes, stack, kRefusalTurnWait);
     }
     return span_of_(std::move(fresh).expect("the test above found a record"), request.bytes, SpanOrigin::fresh);
@@ -987,6 +1007,7 @@ void SpanSource::settle_part_(PurgePart const& part, bool is_refused, PurgeCensu
         return;
     }
     process_held_memory.note_returned(part.bytes);
+    census.returned_bytes = core::ByteCount{census.returned_bytes.raw() + part.bytes.raw()};
     // The next fault in the span maps a base page.
     held->huge_units_ = os::SpanUnitSet{};
     held->purged_bytes_ = core::ByteCount{held->mapped_bytes_.raw() - part.kept.raw()};

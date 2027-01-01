@@ -31,7 +31,9 @@
 //                            Owner holds
 //   SpanPurgeWriter<Owner>   the same proof for a span source
 //   HostChunkPurgeDoor       the door of the one purger of the host
-//   HostChunkPurge::step_()  one step of the purge of the host: the free spans
+//   FlipNews                 who hears of a flip of the host purge
+//   HostChunkPurge::step_(news)
+//                            one step of the purge of the host: the free spans
 //                            and the older dirty generation of the host
 //                            source, which only the door reaches (the purge of
 //                            the host of foundation/alloc/Root.h)
@@ -98,19 +100,30 @@
 //     repairing      one thread       from the start to the end of the repair of a
 //                                     child
 //     live, epoch    that thread      at the end of the repair
-//     live, epoch    the purger       after each flip of the source
-//     wiped          the purger       after a flip in a child that nobody repaired yet
+//     live, epoch    the purger       after each flip that asks the heaps, and after each
+//                                     period that it tells them
+//     wiped          the purger       after such news in a child that nobody repaired yet
+//
+//   A heap that is asked at a flip walks its chunks and gives its free pages back on its own
+//   thread.  So a purger that is to cost the program nothing flips the sources alone
+//   (FlipNews::sources_only).
+//   Such a purger can still learn which threads sleep.  It tells the heaps that a period
+//   passed, with no flip (tell_period_ of HostChunkPurge).  A thread then notes at its next
+//   slow path that it looked, in some stores, and it gives no page back.
+//   The word, the rest of a heap and the gate of a visit read the count of all news
+//   (told_epoch), and only the start of a page step reads the one of the asked flips
+//   (asked_epoch).  The gate needs the first one: a thread compares this word, so a period
+//   that the gate does not count would let a visit meet the thread.
 //
 //   The purger writes nothing into a heap, and it knows no heap.  So it leaves the
 //   repair of a child to the first slow path or claim of the child, and that repair
 //   tells the flip.  The epoch in the word has 30 bits, which wrap after 68 years at a
 //   decay of 2 s, and earlier when many hits of a limit flip the source.  A heap that
-//   makes no slow path for a multiple of 2^30 flips passes over one look, and its next
-//   tick reads the epoch of the source.  So a wrap makes a give-back late.  It gives back
+//   makes no slow path for a multiple of 2^30 of the news passes over one look, and its next
+//   tick reads the count of the asked flips.  So a wrap makes a give-back late.  It gives back
 //   no page that a thread uses: a purge takes a chunk with a swap of its entry and never
 //   reads this word.  The thread of such a heap would also pass the gate of a visit, so
-//   the purger visits no heap in a flip whose word that heap saw.  No test makes so many
-//   flips.
+//   the purger visits no heap after news whose word that heap saw.
 //
 // The programs of test/model/test_model_look.cpp search the functions of the
 // look beside a flip, a fork, a claim and the end of a thread.
@@ -147,6 +160,9 @@ struct PurgeCensus final {
     // refused (the purge of foundation/alloc/Spans.h).
     ::foundation::core::ElementCount purged_spans{std::size_t{0}};
     ::foundation::core::ElementCount refused_spans{std::size_t{0}};
+    // The bytes of the chunks and of the spans that went back, also of a span that
+    // keeps a part of its pages.
+    ::foundation::core::ByteCount returned_bytes{std::size_t{0}};
     // The free pages of heaps at rest whose frames the kernel can take now (the visits of
     // foundation/alloc/HeapState.h).
     ::foundation::core::ElementCount offered_pages{std::size_t{0}};
@@ -163,6 +179,7 @@ struct PurgeCensus final {
         .deferred_chunks = ::foundation::core::ElementCount{total.deferred_chunks.raw() + more.deferred_chunks.raw()},
         .purged_spans = ::foundation::core::ElementCount{total.purged_spans.raw() + more.purged_spans.raw()},
         .refused_spans = ::foundation::core::ElementCount{total.refused_spans.raw() + more.refused_spans.raw()},
+        .returned_bytes = ::foundation::core::ByteCount{total.returned_bytes.raw() + more.returned_bytes.raw()},
         .offered_pages = ::foundation::core::ElementCount{total.offered_pages.raw() + more.offered_pages.raw()},
     };
 }
@@ -187,13 +204,14 @@ struct PurgeStep final {
 };
 
 // The shortage of memory of the process, in pages of 4 KiB: what the memory helper found at its last look (scarce memory
-// of fixy/os/MemoryHelper.h), and what the purge of the host offered since then.  With no shortage, no heap at rest gets
+// of fixy/os/MemoryHelper.h), and what the purge of the host gave since then.  With no shortage, no heap at rest gets
 // a visit (the visits of foundation/alloc/HeapState.h): an offer would bring nothing, and the thread that uses the page
-// again would pay for it.  A process with no helper keeps an object with no shortage.  But a child of a fork in the
-// middle of a shortage has the one of its parent and no helper, so its own purger offers the missing pages one time.
+// again would pay for it.  A process with no helper has no shortage, and the child hook of a fork ends the one of the
+// parent.
 //
 // The pages that the heaps at rest gave before the look count as free only up to the count of the kernel, because the
-// kernel can have taken some of them (the offered pages of fixy/os/Cgroup.h).
+// kernel can have taken some of them (the offered pages of fixy/os/Cgroup.h).  The pages of free spans and free chunks
+// that went back since the look left the use of the process, so each of them is one page less to offer.
 class MemoryShortage final {
 public:
     constexpr MemoryShortage() noexcept = default;
@@ -205,8 +223,17 @@ public:
     void note_look(std::uint64_t missing, std::uint64_t listed) noexcept {
         listed_.store_release(listed);
         offered_since_look_.store_release(0);
+        returned_since_look_.store_release(0);
         left_.store_release(missing);
         missing_.store_release(missing);
+    }
+
+    // The purge gave so many bytes of free spans or of free chunks back.  Only the purger calls it.
+    void note_returned(::foundation::core::ByteCount bytes) noexcept {
+        if (is_over() || bytes.raw() == 0) return;
+        std::uint64_t const pages = bytes.raw() / 4096;
+        static_cast<void>(returned_since_look_.fetch_add_acq_rel(pages));
+        note_left(::foundation::core::saturating_sub(left_.load_acquire(), pages));
     }
 
     // The purge offered so many pages.  Only the purger calls it.  A look at the same time can lose the count, and then
@@ -226,13 +253,15 @@ public:
         std::uint64_t const later = offered_since_look_.load_acquire();
         std::uint64_t const before =
             ::foundation::core::min(::foundation::core::saturating_sub(given, later), listed_.load_acquire());
-        return ::foundation::core::saturating_sub(missing_.load_acquire(), before + later);
+        return ::foundation::core::saturating_sub(missing_.load_acquire(),
+                                                  before + later + returned_since_look_.load_acquire());
     }
 
 private:
     ::foundation::core::Atomic<std::uint64_t> missing_{std::uint64_t{0}};
     ::foundation::core::Atomic<std::uint64_t> listed_{std::uint64_t{0}};
     ::foundation::core::Atomic<std::uint64_t> offered_since_look_{std::uint64_t{0}};
+    ::foundation::core::Atomic<std::uint64_t> returned_since_look_{std::uint64_t{0}};
     ::foundation::core::Atomic<std::uint64_t> left_{std::uint64_t{0}};
 };
 
@@ -251,7 +280,15 @@ enum class BoxService : std::uint8_t {
     has_rest,
 };
 
-// The two words of a chunk source that its chunks at rest share (the chunks at
+// Who hears of a flip of the host purge (the look).
+enum class FlipNews : std::uint8_t {
+    // The two sources and each heap.  A heap then gives its free pages back too.
+    heaps_too,
+    // The sources of the chunks and of the spans.  No thread of the program does more work.
+    sources_only,
+};
+
+// The words of a chunk source that its chunks at rest share (the chunks at
 // rest).  Each thread reads them, and only the purger writes them.
 class RestWords final {
 public:
@@ -277,8 +314,32 @@ public:
     // Raises the epoch, so each dirty chunk is an aged one (the flip).
     void flip() noexcept { static_cast<void>(epoch_.fetch_add_acq_rel(1)); }
 
+    // The count of the news that the heaps hear of, modulo 2^32: the asked flips and the periods (the look).  A
+    // heap reads this count and never the epoch.
+    [[nodiscard]] std::uint32_t told_epoch() const noexcept { return told_epoch_.load_acquire(); }
+    // Counts one more of the news, which the purger tells the heaps next, and gives the count.  The purger is
+    // the one writer.
+    [[nodiscard]] std::uint32_t raise_told_epoch() noexcept {
+        static_cast<void>(told_epoch_.fetch_add_acq_rel(1));
+        return told_epoch();
+    }
+    // Counts 2^30 of the news at one time, for a test.  The word of the look is the same after them, because it
+    // holds the count modulo 2^30 (the look).
+    void pass_told_turn() noexcept { static_cast<void>(told_epoch_.fetch_add_acq_rel(std::uint32_t{1} << 30)); }
+
+    // The count of the asked flips, modulo 2^32: the news after which each heap starts a page step.
+    [[nodiscard]] std::uint32_t asked_epoch() const noexcept { return asked_epoch_.load_acquire(); }
+    // Counts an asked flip, and gives the count.  The purger calls it before raise_told_epoch, so a heap that
+    // heard of the flip finds it here.
+    [[nodiscard]] std::uint32_t raise_asked_epoch() noexcept {
+        static_cast<void>(asked_epoch_.fetch_add_acq_rel(1));
+        return asked_epoch();
+    }
+
 private:
     ::foundation::core::Atomic<std::uint32_t> epoch_{0};
+    ::foundation::core::Atomic<std::uint32_t> told_epoch_{0};
+    ::foundation::core::Atomic<std::uint32_t> asked_epoch_{0};
     ::foundation::core::Atomic<std::uint64_t> step_{0};
 };
 
@@ -518,9 +579,15 @@ class HostChunkPurge final : ::foundation::NoObject<HostChunkPurge> {
     // together.  This class makes the proof of their one purger.  In a process
     // whose root is not ready, the step makes no root: it finds no chunk and no
     // span, and its progress is flipped (src/foundation/alloc/Root.cpp).
+    // A flip goes to the ones that news names.
     // Complexity: one step of each purge, so at most kSpanPurgeBytesPerStep bytes
     // of spans and kChunkPurgeBytesPerStep bytes of chunks.
-    [[nodiscard]] static PurgeStep step_() noexcept;
+    [[nodiscard]] static PurgeStep step_(FlipNews news) noexcept;
+
+    // Tells each heap that a period passed, with no flip and no page step (the look).  The heaps at rest are
+    // then the ones whose threads had no slow path for some periods (the visits of
+    // foundation/alloc/HeapState.h).  Complexity: one compare-and-swap, and the rest of a repair of a child.
+    static void tell_period_() noexcept;
 
     // Gives the pages of the boxes of some heaps back with one call, and opens the chain of the
     // boxes for the heaps (foundation/alloc/RunBox.h).  A heap waits for a page of its box while the

@@ -61,6 +61,14 @@ static_assert(AffinityMask::range(60, 70).contains(64));
 static_assert(AffinityMask::range(60, 70).contains(70));
 static_assert(!AffinityMask::range(60, 70).contains(71));
 static_assert(AffinityMask::range(0, 191).popcount() == 192);
+
+// A mask without a CPU loses that CPU and no other one.  A CPU past the last core changes nothing.
+static_assert(AffinityMask::range(62, 65).without(CpuIndex{64}).popcount() == 3
+              && !AffinityMask::range(62, 65).without(CpuIndex{64}).contains(64));
+static_assert(AffinityMask::single(3).without(CpuIndex{3}).is_empty());
+static_assert(AffinityMask::single(3).without(CpuIndex{4}) == AffinityMask::single(3));
+static_assert(AffinityMask::single(3).without(CpuIndex{std::uint32_t{AffinityMask::kMaxCore} + 1})
+              == AffinityMask::single(3));
 static_assert(AffinityMask::range(0, 255).popcount() == 256);
 
 // The mask of range(first, last) holds last - first + 1 cores, from first to

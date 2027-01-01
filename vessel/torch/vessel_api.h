@@ -256,7 +256,22 @@ CRUCIBLE_VESSEL_API uint64_t crucible_layout_digest(void) CRUCIBLE_VESSEL_NOEXCE
 
 // The version of the layout of CrucibleConfiguration.
 enum {
-    CRUCIBLE_CONFIGURATION_VERSION = 2
+    CRUCIBLE_CONFIGURATION_VERSION = 3
+};
+
+// The thread of the library that gives its free memory back to the host
+// (CrucibleConfiguration.memory_helper).
+enum {
+    // The library starts no such thread.  Free memory goes back only while a Vigil
+    // lives.
+    CRUCIBLE_MEMORY_HELPER_OFF = 0,
+    // The library starts the thread when its allocator holds more than 10 MiB.
+    CRUCIBLE_MEMORY_HELPER_ON = 1,
+    // The library starts the thread at a take of 32 MiB or more, when its allocator
+    // holds 256 MiB, in a process with two CPUs or more that had a Vigil or another
+    // thread of the library before.  The thread then costs the program at most one
+    // part in 1,000 of its time.  The value of a caller that states none.
+    CRUCIBLE_MEMORY_HELPER_AUTOMATIC = 2
 };
 
 // The lines that a load of the perf layer reports
@@ -281,9 +296,9 @@ enum {
 };
 
 // The configuration of one Vigil, which the caller gives at each create: the
-// reports of the perf layer, the sample periods of the PMU events and the
-// directory of the host profiles.  Python reads them from the environment of
-// the process, and the library reads no environment.
+// reports of the perf layer, the setting of the memory helper, the sample periods
+// of the PMU events and the directory of the host profiles.  Python reads them
+// from the environment of the process, and the library reads no environment.
 //   version              CRUCIBLE_CONFIGURATION_VERSION
 //   size                 sizeof(CrucibleConfiguration)
 //   perf_reports         a CRUCIBLE_PERF_REPORTS_* value
@@ -292,6 +307,11 @@ enum {
 //                        session that it opens in the process.  The answer
 //                        holds for the process, so a later value changes
 //                        nothing
+//   memory_helper        a CRUCIBLE_MEMORY_HELPER_* value.  The process has one
+//                        setting, and the last create gives it.  With OFF, the
+//                        create waits until that thread ended.  AUTOMATIC does
+//                        the same for a thread that runs in a process with one
+//                        core
 //   pmu_period_hardware, pmu_period_dynamic, pmu_period_software
 //                        the sample period of each class of PMU event, or 0
 //                        for the period of the event
@@ -315,13 +335,16 @@ enum {
 //                        the profile of its host there, and with no directory
 //                        it reads no profile
 // A record with another version or size, a reports value past EACH_STEP, a
-// memory value with no name, and a path that is not absolute, holds a ".." part
-// or has more than 4096 characters break the rule of the record.
+// memory value with no name, a helper value past AUTOMATIC, a pad word that is
+// not zero, and a path that is not absolute, holds a ".." part or has more than
+// 4096 characters break the rule of the record.
 typedef struct {
     uint32_t version;
     uint32_t size;
     uint32_t perf_reports;
     uint32_t tensor_memory;
+    uint32_t memory_helper;
+    uint32_t pad0;  // zero
     uint64_t pmu_period_hardware;
     uint64_t pmu_period_dynamic;
     uint64_t pmu_period_software;

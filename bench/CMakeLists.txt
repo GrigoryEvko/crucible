@@ -73,6 +73,10 @@ function(crucible_bench name)
   if(NOT _bench_OWN_OUTPUT)
     set_target_properties(${name} PROPERTIES FOLDER crucible_bench)
   endif()
+  # The kernel balances no thread over the fenced cores of `loop bench`.  So a memory
+  # helper would stay on the core of its starter, and its steps would make the row not
+  # valid.
+  set_target_properties(${name} PROPERTIES CRUCIBLE_HAS_NO_MEMORY_HELPER TRUE)
   # The scan of the timed windows at the end of this file reads each bench.
   set_property(GLOBAL APPEND PROPERTY CRUCIBLE_BENCH_TARGETS ${name})
 

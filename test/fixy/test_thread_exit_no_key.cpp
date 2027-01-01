@@ -11,11 +11,16 @@
 //     thread gets it, and its hook runs after the object.
 //   - A thread that registered a hook with no key and a record with a key runs each of them one time.  A hook
 //     that comes between the two calls runs before the record.
+//   - The memory helper has no hook of the end of the first thread, so it looks at that thread itself.  A thread that
+//     turns the helper off, 2,000 times, waits for no end of a helper for ever.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/GrantKey.h>
+#include <fixy/os/MemoryHelper.h>
 #include <fixy/os/Process.h>
+#include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
 
 #include <foundation/AlignedBytes.h>
@@ -24,14 +29,17 @@
 #include <foundation/ThreadSlot.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Root.h>
+#include <foundation/alloc/Spans.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/CallRef.h>
 #include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/PageSource.h>
 #include <foundation/os/ThreadExit.h>
 
 #include "../foundation/limited_child.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 
@@ -41,10 +49,14 @@ namespace alloc = ::foundation::alloc;
 namespace core = ::foundation::core;
 namespace fp = ::fixy::process;
 namespace os = ::foundation::os;
+namespace pages = ::fixy::pages;
 
 using ::crucible::test::require_clean_exit;
 using ::fixy::TestRunnerCtx;
 using ::fixy::check::pass;
+
+constexpr ::fixy::BgLoadCtx kSetter{::foundation::effects::testing::bg()};
+constexpr fp::WaitLimit kLongestCase{60000};
 
 constexpr auto kBlock = alloc::BlockBytes<64>::constant<256>();
 
@@ -220,6 +232,49 @@ void a_thread_of_two_doors_runs_each_hook_one_time(TestRunnerCtx const& test) {
     pass(test, "  a_thread_of_two_doors_runs_each_hook_one_time: PASSED\n");
 }
 
+// Pins the calling thread to the CPU on which it runs, until its process ends.
+void pin_to_one_cpu() noexcept {
+    namespace sc = ::fixy::atom::syscall;
+    ::fixy::CpuIndex const here = ::fixy::sched::read_current_cpu(kSetter).expect("the kernel gives the CPU");
+    ::fixy::sched::apply_affinity_to_cpu(kSetter, ::fixy::mint_grant_key<sc::SyscallId::sched_getaffinity>(kSetter),
+                                         ::fixy::mint_grant_key<sc::SyscallId::sched_setaffinity>(kSetter), here)
+        .expect("the thread can use the CPU on which it runs")
+        .keep();
+}
+
+// Starts the helper with a take past the limit and turns it off, again and again.
+void change_the_setting() noexcept {
+    constexpr ::fixy::ByteCount kPastTheLimit{std::size_t{12} << 20};
+    static_assert(kPastTheLimit > pages::kHelperStartBytes);
+    // A round needs about 20 ms under ThreadSanitizer.
+#if defined(__SANITIZE_THREAD__)
+    constexpr std::uint32_t kRounds = 100;
+#else
+    constexpr std::uint32_t kRounds = 2000;
+#endif
+    for (std::uint32_t round = 0; round < kRounds; ++round) {
+        pages::set_memory_helper(kSetter, pages::MemoryHelper::on);
+        static_cast<void>(alloc::mint_node_span(::foundation::effects::testing::test().alloc,
+                                                alloc::SpanRequest{kPastTheLimit, os::Placement{}})
+                              .expect("the host maps a span of the test"));
+        pages::set_memory_helper(kSetter, pages::MemoryHelper::off);
+    }
+}
+
+// No hook watches the end of the first thread here, so the helper looks at that thread itself (the first thread of
+// fixy/os/MemoryHelper.h).  The thread that turns the helper off joins it while the helper still runs its last code.
+// On one CPU, that thread runs as soon as the helper wakes it, so the rounds meet that time.  The helper of a child
+// has the CPUs of the child at the fork, and the parent ends a child that waits for ever.
+void a_setting_meets_the_end_of_a_helper(TestRunnerCtx const& test) {
+    in_a_child(test, [&test] noexcept {
+        pin_to_one_cpu();
+        fp::Child child = fp::spawn_child(test, &change_the_setting).expect("the test starts a child");
+        require_clean_exit(test,
+                           fp::wait_within(std::move(child), kLongestCase).expect("the test waits for its child"));
+    });
+    pass(test, "  a_setting_meets_the_end_of_a_helper: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -229,6 +284,7 @@ int main() {
     hooks_run_by_place_and_the_record_last(test);
     the_next_thread_gets_a_free_key(test);
     a_thread_of_two_doors_runs_each_hook_one_time(test);
+    a_setting_meets_the_end_of_a_helper(test);
     pass(test, "test_thread_exit_no_key: PASSED\n");
     return 0;
 }

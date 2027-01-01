@@ -382,7 +382,7 @@ The headers are `c10/core/CPUAllocator.h`, `c10/core/Allocator.h` and `alignment
 - **Fill.** None. `zeros()` writes itself. `resize_` takes a new block, copies and ends the old one, so it needs nothing.
 - **Refusal.** A take that the host refuses gives the error of PyTorch, as its own allocator does. The process goes on.
 - **Profiler.** The allocator of PyTorch reports each take and each give to `c10::profiledCPUMemoryReporter()`. This allocator does the same while the profiler records memory. Else the memory view of the profiler would be empty.
-- **Return of memory.** The purger of the pipeline gives free pages back while a session lives. After the last session, the memory helper does it.
+- **Return of memory.** The purger of the pipeline gives free pages back while a session lives. After the last session, the memory helper does it slowly while the program works, and `CRUCIBLE_MEMORY_HELPER=1` does it at once.
 
 ### First step: blocks of the heap
 

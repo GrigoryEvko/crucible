@@ -10,6 +10,11 @@
 //   - A start that the host refuses comes again after 10 MiB more, and each take still gets its span.  A
 //     refusal after the end of a helper leaves that helper to the join of off.
 //   - A thread with the policy SCHED_IDLE or SCHED_BATCH gives the helper its own.
+//   - A thread with one CPU starts a helper with each other CPU that the process had at its start.  In a child of a
+//     fork, the helper has the CPUs that the child had at the fork, also when that is one.
+//   - The helper has the shortest slice of the scheduler in a turn, on a kernel that gives a thread one of its own.  It
+//     sleeps with the slice of each other thread, because an answer to a hit begins with that one.
+//   - A start adds the small stack of the helper to the address space of the process, and no large map beside it.
 //   - A purger of the program gets the claim while the helper sleeps.  The helper stays, and no take starts a
 //     second one.  After the end of that purger, the free memory goes back with no take of the program.
 //   - Threads that take, and threads that change the setting, at one time.  Then each take past an armed limit
@@ -17,9 +22,10 @@
 //   - The helper blocks each signal but the ones of a fault, also the abort.  It opens the ones of a fault when
 //     its starter blocks them.  The starter has its own mask after a start and after a refused start.
 //
-// No case sees these parts, because each one needs a clock or a right: the sleep of two decay times after two
-// generations with no page, the stop in the middle of a generation, SCHED_OTHER for the helper of a real-time
-// thread, and the time of a take while the last helper is in the tail of its thread.
+// No case sees these parts, because each one needs a clock or a right: the sleep of two decay times after two idle
+// turns, the stop in the middle of a generation, SCHED_OTHER for the helper of a real-time thread, and the time of a
+// take while the last helper is in the tail of its thread.  test_return_budget.cpp tests what a turn returns with
+// MemoryHelper::automatic, and test_memory_helper_cores.cpp tests when such a helper starts.
 //
 // A wait of a case ends when the helper did its work, and it has a bound so that a stop of the helper
 // fails the case.  The parent ends a child that runs longer than kLongestCase, and the case then fails.  The
@@ -39,6 +45,7 @@
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
 #include <foundation/ThreadSlot.h>
+#include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/HeldMemory.h>
 #include <foundation/alloc/Root.h>
@@ -72,6 +79,7 @@ namespace fp = ::fixy::process;
 namespace heap = ::foundation::heap;
 namespace os = ::foundation::os;
 namespace pages = ::fixy::pages;
+using ::foundation::algebra::lattices::AffinityMask;
 using pages::has_memory_helper;
 using pages::MemoryHelper;
 
@@ -212,6 +220,7 @@ void read_proc(os::AbsoluteCText path, ProcText& text) noexcept {
 using ThreadFile = core::TextLiteral<8>;
 constexpr ThreadFile kStatus{"/status"};
 constexpr ThreadFile kStat{"/stat"};
+constexpr ThreadFile kSched{"/sched"};
 
 // The text of a file of the thread of the helper, or an empty text while no thread has its name.
 void read_proc_of_helper(ThreadFile const& file, ProcText& found) noexcept {
@@ -413,6 +422,95 @@ void helper_opens_the_signals_of_a_fault() noexcept {
     helper_blocks_each_signal_but_a_fault();
 }
 
+// The CPUs that a thread can use, from the text of its status.
+[[nodiscard]] core::TextView allowed_cpus_of(core::TextView status) noexcept {
+    constexpr core::TextView kKey{"\nCpus_allowed_list:\t"};
+    std::size_t const at = ::fixy::find(status, kKey).expect("a status has the list of the allowed CPUs");
+    core::TextView const rest = status.suffix_after(at + kKey.size());
+    return rest.prefix_up_to(::fixy::find(rest, '\n').value_or(rest.size()));
+}
+
+[[nodiscard]] AffinityMask read_own_cpus() noexcept {
+    namespace sc = ::fixy::atom::syscall;
+    return ::fixy::sched::read_affinity(kSetter, ::fixy::mint_grant_key<sc::SyscallId::sched_getaffinity>(kSetter))
+        .expect("the kernel gives the CPUs of the thread");
+}
+
+// Pins the calling thread to the CPU on which it runs, until the end of the case, which ends its process.
+::fixy::CpuIndex pin_to_one_cpu() noexcept {
+    namespace sc = ::fixy::atom::syscall;
+    ::fixy::CpuIndex const here = ::fixy::sched::read_current_cpu(kSetter).expect("the kernel gives the CPU");
+    ::fixy::sched::apply_affinity_to_cpu(kSetter, ::fixy::mint_grant_key<sc::SyscallId::sched_getaffinity>(kSetter),
+                                         ::fixy::mint_grant_key<sc::SyscallId::sched_setaffinity>(kSetter), here)
+        .expect("the thread can use the CPU on which it runs")
+        .keep();
+    return here;
+}
+
+// Starts the helper.  Then the calling thread takes the expected CPUs, and the kernel must list the same ones for
+// both threads.
+void require_cpus_of_helper(AffinityMask const& expected) noexcept {
+    namespace sc = ::fixy::atom::syscall;
+    Spans held{};
+    ProcText of_helper{};
+    read_proc_of_started_helper(kStatus, held, of_helper);
+    ::fixy::sched::change_affinity_to_mask(kSetter, ::fixy::mint_grant_key<sc::SyscallId::sched_setaffinity>(kSetter),
+                                           expected)
+        .expect("the thread can use the CPUs of its process");
+    ProcText own{};
+    read_proc(os::AbsoluteCText{"/proc/thread-self/status"}, own);
+    CRUCIBLE_TEST_ASSERT(kTest, allowed_cpus_of(of_helper.view()) == allowed_cpus_of(own.view()));
+}
+
+// The starter has one CPU, and the helper has each other CPU of the process.
+void helper_has_the_other_cpus_of_the_process() noexcept {
+    AffinityMask const of_process = read_own_cpus();
+    AffinityMask const others = of_process.without(pin_to_one_cpu());
+    require_cpus_of_helper(others.is_empty() ? of_process : others);
+}
+
+// The parent pins itself after its start, and then it forks.  The child starts with the one CPU, and so does
+// its helper.
+void helper_of_a_child_has_the_cpus_of_the_child() noexcept {
+    static_cast<void>(pin_to_one_cpu());
+    require_clean_child([] noexcept {
+        require_cpus_of_helper(read_own_cpus());
+        pages::set_memory_helper(kSetter, MemoryHelper::off);
+    });
+}
+
+// The address space of the process, from the text of its status.
+[[nodiscard]] ::fixy::ByteCount address_space_of_process() noexcept {
+    constexpr core::TextView kKey{"\nVmSize:"};
+    ProcText status{};
+    read_proc(os::AbsoluteCText{"/proc/self/status"}, status);
+    std::size_t const at = ::fixy::find(status.view(), kKey).expect("a status has the size of the address space");
+    std::size_t kibibytes = 0;
+    for (char const character : status.view().suffix_after(at + kKey.size())) {
+        if (character == '\n') break;
+        if (character >= '0' && character <= '9')
+            kibibytes = 10 * kibibytes + core::wrapping_narrow<std::size_t>(character - '0');
+    }
+    return ::fixy::ByteCount{kibibytes << 10};
+}
+
+// The setting starts the helper here, and not a take, so the address space of the start stands alone.  The C
+// library can grow its heap for the record of the thread.  A sanitizer adds maps of its own.
+void a_start_adds_a_small_stack() noexcept {
+    set_helper(MemoryHelper::off, 3600000 * kMillisecond);
+    Spans held{};
+    take_spans(held, kSpansPastTheLimit);
+    ::fixy::ByteCount const before = address_space_of_process();
+    pages::set_memory_helper(kSetter, MemoryHelper::on);
+    CRUCIBLE_TEST_ASSERT(kTest, has_memory_helper() && count_starts() == 1);
+    [[maybe_unused]] std::size_t const added = address_space_of_process().raw() - before.raw();
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+    constexpr std::size_t kHeapOfCLibrary = std::size_t{256} << 10;
+    CRUCIBLE_TEST_ASSERT(kTest, added >= pages::kHelperStackBytes.raw()
+                                    && added <= pages::kHelperStackBytes.raw() + kHeapOfCLibrary);
+#endif
+}
+
 void refused_start_comes_again() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, ::test_thread_limit::limit_threads_to_one());
     MaskText const before = own_blocked_signals();
@@ -460,6 +558,53 @@ void helper_takes_the_policy_of_its_starter(int policy, core::TextView number) n
     wait_for_proc_of_helper(kStat, stat);
     // The name of the thread holds no blank, so the policy is the word 40 from 0.
     CRUCIBLE_TEST_ASSERT(kTest, word_of(stat.view(), 40) == number);
+}
+
+// The slice of a thread from the text of its file sched, or an empty text when the kernel does not tell it.
+[[nodiscard]] core::TextView slice_of(core::TextView sched) noexcept {
+    constexpr core::TextView kKey{"\nse.slice"};
+    for (std::size_t const at : ::fixy::find(sched, kKey)) {
+        core::TextView const rest = sched.suffix_after(at + kKey.size());
+        core::TextView const line = rest.prefix_up_to(::fixy::find(rest, '\n').value_or(rest.size()));
+        std::size_t blanks = line.size();
+        while (blanks != 0 && line.suffix_after(blanks - 1).prefix_up_to(1) != core::TextView{" "})
+            --blanks;
+        return line.suffix_after(blanks);
+    }
+    return core::TextView{};
+}
+
+// The helper sleeps with the slice of each other thread, and it has one of 0.1 ms in a turn.  The case asks the kernel for
+// the same slice for its own thread too, so a kernel that gives no such slice skips the case.
+void helper_has_the_shortest_slice_in_a_turn() noexcept {
+    constexpr core::TextView kShortest{"100000"};
+    ProcText before{};
+    read_proc(os::AbsoluteCText{"/proc/thread-self/sched"}, before);
+    Spans held{};
+    ProcText of_helper{};
+    // The first sleep of this helper takes 50 ms.
+    read_proc_of_started_helper(kSched, held, of_helper);
+    os::KernelSchedAttr attributes{};
+    attributes.runtime_ns = 100000;
+    bool const is_taken =
+        ::fixy::sched::apply_sched_attributes(
+            kSetter, ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_setattr>(kSetter), attributes)
+            .is_ok();
+    ProcText own{};
+    read_proc(os::AbsoluteCText{"/proc/thread-self/sched"}, own);
+    if (!is_taken || slice_of(own.view()) != kShortest) {
+        core::report(core::Sink::Err, "[skipped] the kernel gives a thread no slice of its own\n");
+        return;
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, slice_of(before.view()) != kShortest);
+    CRUCIBLE_TEST_ASSERT(kTest, slice_of(of_helper.view()) == slice_of(before.view()));
+    // With a decay time of 1 us, the next helper spends much of its time in turns.
+    pages::set_memory_helper(kSetter, MemoryHelper::off);
+    set_helper(MemoryHelper::on, 1000);
+    wait_until([&of_helper, kShortest] noexcept {
+        read_proc_of_helper(kSched, of_helper);
+        return slice_of(of_helper.view()) == kShortest;
+    });
 }
 
 void helper_waits_for_a_purger_of_the_program() noexcept {
@@ -738,12 +883,17 @@ int main() {
     run_case("setting_off_wakes_the_helper", [] noexcept { setting_off_wakes_the_helper(); });
     run_case("helper_blocks_each_signal_but_a_fault", [] noexcept { helper_blocks_each_signal_but_a_fault(); });
     run_case("helper_opens_the_signals_of_a_fault", [] noexcept { helper_opens_the_signals_of_a_fault(); });
+    run_case("helper_has_the_other_cpus_of_the_process", [] noexcept { helper_has_the_other_cpus_of_the_process(); });
+    run_case("helper_of_a_child_has_the_cpus_of_the_child",
+             [] noexcept { helper_of_a_child_has_the_cpus_of_the_child(); });
+    run_case("a_start_adds_a_small_stack", [] noexcept { a_start_adds_a_small_stack(); });
     run_case("refused_start_comes_again", [] noexcept { refused_start_comes_again(); });
     run_case("refused_start_after_an_end", [] noexcept { refused_start_after_an_end(); });
     run_case("helper_of_an_idle_thread",
              [] noexcept { helper_takes_the_policy_of_its_starter(os::kSchedIdle, core::TextView{"5"}); });
     run_case("helper_of_a_batch_thread",
              [] noexcept { helper_takes_the_policy_of_its_starter(os::kSchedBatch, core::TextView{"3"}); });
+    run_case("helper_has_the_shortest_slice_in_a_turn", [] noexcept { helper_has_the_shortest_slice_in_a_turn(); });
     run_case("helper_waits_for_a_purger_of_the_program", [] noexcept { helper_waits_for_a_purger_of_the_program(); });
     run_case("settings_meet_takes", [] noexcept { settings_meet_takes(); });
     run_case("count_of_a_take_meets_a_refused_start", [] noexcept { count_of_a_take_meets_a_refused_start(); });

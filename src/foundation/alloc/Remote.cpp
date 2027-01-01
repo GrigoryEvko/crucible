@@ -445,7 +445,7 @@ void HeapState::look_at_news_() noexcept {
         // The word comes before the epoch that the slice reads, and the purger writes them
         // the other way round.  So the slice sees each flip whose word the heap keeps.
         seen_look_ = alloc_root_.live_look(claimed_());
-        look_epoch_.store_release(alloc_root_.purge_epoch(claimed_()));
+        look_epoch_.store_release(alloc_root_.told_epoch(claimed_()));
         HeapTick const count = front_.ticks();
         std::uint32_t const now = core::wrapping_narrow<std::uint32_t>(count.word());
         bool const is_busy = pace_ == HeapPace::unknown || core::wrapping_sub(now, look_tick_) >= kBusyHeapPaths;

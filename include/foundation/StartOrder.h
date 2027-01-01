@@ -58,6 +58,10 @@
 //   unshared_handles       fixy/os: the fork hook that closes the numbers of the
 //                          unshared handles in each child (UnsharedHandle.h),
 //                          after the handlers of a fork
+//   memory_helper          fixy/os: the arm of the memory helper of the process,
+//                          with its fork hook and its hook of the end of the
+//                          first thread (MemoryHelper.h), after the handlers of a
+//                          fork and the thread key
 //   registration_tables    crucible: the fork hooks that hold the registration
 //                          tables of the process over a fork
 //                          (RegistrationSeal.h), after the handlers of a fork
@@ -82,8 +86,9 @@ enum class StartStep : int {
     wait_facts = 111,
     memory_facts = 112,
     unshared_handles = 113,
-    registration_tables = 114,
-    heap_pad = 115,
+    memory_helper = 114,
+    registration_tables = 115,
+    heap_pad = 116,
 };
 
 // The priority of step in the constructor attribute of GCC.

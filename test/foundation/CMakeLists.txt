@@ -4755,7 +4755,7 @@ foundation_neg_compile_test(neg_alloc_purge_with_no_writer
 # The purge of the host source is a private member, and only the door of the
 # one purger of the host reaches it.
 foundation_neg_compile_test(neg_alloc_host_purge_outside_its_door
-  "static foundation::alloc::PurgeStep foundation::alloc::HostChunkPurge::step_\\(\\). is private within this context"
+  "static foundation::alloc::PurgeStep foundation::alloc::HostChunkPurge::step_\\(foundation::alloc::FlipNews\\). is private within this context"
   "neg_alloc_host_purge_outside_its_door\\.cpp:[0-9]+:[0-9]+: error:")
 # Each change of the start of the memory helper takes the proof of its turn, and
 # only the class of the turn makes one.
@@ -11462,4 +11462,12 @@ foreach(_death_test
     test_singleton_root test_swiss_table_buffer test_swiss_table_buffer_ignore test_thread_local_ref
     test_core_window_stack test_core_window_stack_raise)
   target_link_libraries(${_death_test} PRIVATE fixy)
+endforeach()
+
+# A program of the layer foundation has no memory helper, so no test of it has one.  A
+# test counts the spans, the chunks and the address space of its process, and no thread
+# of fixy may change them.
+get_property(_foundation_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(_foundation_target ${_foundation_targets})
+  set_target_properties(${_foundation_target} PROPERTIES CRUCIBLE_HAS_NO_MEMORY_HELPER TRUE)
 endforeach()

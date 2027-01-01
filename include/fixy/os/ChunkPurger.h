@@ -10,8 +10,11 @@
 //   with_host_chunk_purger(ctx, body)
 //                    runs body with the purger in the frame of the call, or
 //                    is false while another purger of the host lives
-//   purger.step(ctx) one bounded step of the purge, for a caller that keeps
-//                    the period itself
+//   purger.step(ctx, news)
+//                    one bounded step of the purge, for a caller that keeps
+//                    the period itself and says who hears of a flip
+//   purger.tell_period(ctx)
+//                    tells each heap that a period passed, with no flip
 //   purger.purge(ctx, now)
 //                    one bounded step of the purge of the host source when
 //                    the decay time passed or a generation is carried, and
@@ -95,6 +98,12 @@
 //   memory helper frees the claim of a thread that the child does not have.  A
 //   purger whose claim is free, or belongs to a later purger, purges nothing, and
 //   its end frees nothing.  A purger of the thread that forked keeps its claim.
+//   A thread can give the Box of a purger to another thread, and the claim
+//   names the first thread until the second one uses the purger.  A child that
+//   forks in that time has a wrong claim.  When the first thread forks, its child
+//   keeps the claim, and no purger of the child gets it.  When the second one
+//   forks, its child frees the claim, and the purger purges nothing there.  So
+//   the second thread takes one step before the process forks.
 //
 // Context
 //   A step gives its ranges back with one process_madvise, and a range that this
@@ -241,7 +250,8 @@ class foundation::alloc::HostChunkPurgeDoor final : ::foundation::NoObject<HostC
     friend class ::fixy::pages::HostChunkPurger;
 
     // One step of the purge of the host source.
-    [[nodiscard]] static PurgeStep purge_() noexcept { return HostChunkPurge::step_(); }
+    [[nodiscard]] static PurgeStep purge_(FlipNews news) noexcept { return HostChunkPurge::step_(news); }
+    static void tell_period_() noexcept { HostChunkPurge::tell_period_(); }
 
     // One call for the boxes of the heaps, and the end of the service of them.
     [[nodiscard]] static BoxService serve_boxes_() noexcept { return HostChunkPurge::serve_boxes_(); }
@@ -288,12 +298,22 @@ public:
     }
 
     // One step of the purge of the host source, with no look at the period.  The
-    // caller lets a decay time pass after each step that flips.  A purger that lost
-    // its claim gives a flip with no page (the fork).  Complexity: one bounded step.
+    // caller lets a decay time pass after each step that flips, and it says who hears
+    // of the flip.  A purger that lost its claim gives a flip with no page (the fork).
+    // Complexity: one bounded step.
     template <class Ctx>
         requires CtxPurgesChunks<Ctx>
-    [[nodiscard]] ::foundation::alloc::PurgeStep step(Ctx const& /*ctx*/) noexcept {
-        return step_();
+    [[nodiscard]] ::foundation::alloc::PurgeStep step(Ctx const& /*ctx*/, ::foundation::alloc::FlipNews news) noexcept {
+        return step_(news);
+    }
+
+    // Tells each heap that a period passed, with no flip and no page that goes back.  So the purger of a
+    // program that pays for no flip knows which threads sleep (the look of foundation/alloc/Purge.h).  A
+    // purger that lost its claim tells nothing.  Complexity: some atomic steps.
+    template <class Ctx>
+        requires CtxPurgesChunks<Ctx>
+    void tell_period(Ctx const& /*ctx*/) noexcept {
+        tell_period_();
     }
 
     // The time from now to the next work of purge, a step or a look at the
@@ -332,7 +352,8 @@ private:
     // (src/fixy/os/ChunkPurger.cpp), so each caller shares one body.
     [[nodiscard]] ::foundation::core::Option<::foundation::alloc::PurgeStep>
     purge_at_(MonotonicReading const& now) noexcept;
-    [[nodiscard]] ::foundation::alloc::PurgeStep step_() noexcept;
+    [[nodiscard]] ::foundation::alloc::PurgeStep step_(::foundation::alloc::FlipNews news) noexcept;
+    void tell_period_() noexcept;
     [[nodiscard]] ::foundation::alloc::PurgeCensus trim_() noexcept;
 
     // One look at the boxes, and the time to the next one (the boxes).

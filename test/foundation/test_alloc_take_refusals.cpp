@@ -1287,10 +1287,11 @@ void step_beside_a_refused_take_holds_one_span(TestRunnerCtx const& test) {
                            ::fixy::Box<::fixy::pages::HostChunkPurger> purger =
                                ::fixy::pages::mint_host_chunk_purger(context, ::fixy::pages::kHostChunkDecay)
                                    .expect("no other purger of the host lives in the case");
-                           while (purger->step(context).progress == alloc::PurgeProgress::carried) {}
+                           constexpr alloc::FlipNews kNews = alloc::FlipNews::heaps_too;
+                           while (purger->step(context, kNews).progress == alloc::PurgeProgress::carried) {}
                            static_cast<void>(takers_ready.fetch_add_acq_rel(1));
                            wait_for(is_gift_due);
-                           alloc::PurgeStep const step = purger->step(context);
+                           alloc::PurgeStep const step = purger->step(context, kNews);
                            CRUCIBLE_TEST_ASSERT(context, step.census.purged_spans.raw() == 1);
                            CRUCIBLE_TEST_ASSERT(context, step.progress == alloc::PurgeProgress::carried);
                            is_gift_given.store_release(1);

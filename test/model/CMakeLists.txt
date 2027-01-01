@@ -74,8 +74,12 @@ endforeach()
 # PART=COUNT splits the searches of a part, which have a bound of the preemptions.  It runs
 # as the tests NAME_PART_0 up to COUNT - 1, and together they take each execution
 # (SearchPart of Runtime.h).
+# The runtime sets the static data of the program back before each search, so the
+# program has no memory helper: a thread of the kernel would read that data, and the
+# static tables of the allocator make each search 16 ms longer.
 function(model_test name)
   add_executable(${name} ${name}.cpp)
+  set_target_properties(${name} PROPERTIES CRUCIBLE_HAS_NO_MEMORY_HELPER TRUE)
   target_link_libraries(${name} PRIVATE crucible_model_program crucible_model crucible_model_wraps
                                         crucible_model_no_libtsan)
   target_compile_options(${name} PRIVATE -UNDEBUG)
@@ -143,7 +147,8 @@ model_test(test_model_heap_seat first_orders last_orders)
 model_test(test_model_chunks_at_rest)
 model_test(test_model_run_box two_heaps claim first_orders last_orders)
 model_test(test_model_look)
-model_test(test_model_recall_gate owners rests forks)
+model_test(test_model_held_memory)
+model_test(test_model_recall_gate owners rests quiet_flips forks)
 model_test(test_model_returned_blocks)
 model_test(test_model_segment_turns two_rows=3)
 model_test(test_model_range_table orders four_threads)

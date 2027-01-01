@@ -56,6 +56,13 @@ static_assert(RootWord::starting_in(os::ForkEpoch{7}).epoch() == os::ForkEpoch{7
 static_assert(RootWord::starting_in(os::ForkEpoch{7}) != RootWord::starting_in(os::ForkEpoch{8}));
 static_assert(RootWord::starting_in(os::ForkEpoch{0}) != RootWord{});
 
+// The word of a child with a look due is ready for each reader but a take.
+static_assert(RootWord::ready_with_look() != RootWord::ready());
+static_assert(RootWord::ready_with_look().state() == RootState::ready && RootWord::ready_with_look().is_ready());
+static_assert(RootWord::ready().is_ready() && !RootWord{}.is_ready());
+static_assert(!RootWord::starting_in(os::ForkEpoch{0}).is_ready()
+              && !RootWord::starting_in(os::ForkEpoch{7}).is_ready());
+
 // The duty of a thread does not copy, move or start in bytes.
 static_assert(!std::is_copy_constructible_v<ThreadHeapDuty> && !std::is_move_constructible_v<ThreadHeapDuty>);
 static_assert(!std::is_default_constructible_v<ThreadHeapDuty>);

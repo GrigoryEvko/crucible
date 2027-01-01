@@ -58,6 +58,10 @@
 //   conversation reads the limit, and its context can own no IO.  The answer only
 //   changes the length of a spin and no result, so that read takes no tag
 //   (settle_cpu_allowance_ of fixy/os/SpinBudget.h).
+//   The memory helper of the process takes its CPU time from the program when the
+//   limit is less than two CPUs.  So it compares the limit with two CPUs as its first
+//   step (the cores of fixy/os/MemoryHelper.h).  That answer changes no result
+//   either, and the read takes no tag.
 //
 // Files
 //   /proc/self/cgroup names the cgroup of the process on its line "0::".  A
@@ -428,6 +432,11 @@ template <class LimitOfLevel>
 // limit).  Complexity: one read of a small file for each level of the path, and two
 // more.
 [[nodiscard]] bool is_cpu_limited_() noexcept;
+
+// True when the CPU limit of the process is less than the time of that count of CPUs
+// (CPU limit).  Complexity: one read of a small file for each level of the path, and
+// one more.
+[[nodiscard]] bool has_less_cpu_time_than_(std::uint32_t cpus) noexcept;
 
 }  // namespace detail
 

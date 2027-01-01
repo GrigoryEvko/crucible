@@ -8,7 +8,9 @@ namespace {
 
 class SecondPurger final {
 public:
-    [[maybe_unused]] static void purge() noexcept { static_cast<void>(::foundation::alloc::HostChunkPurge::step_()); }
+    [[maybe_unused]] static void purge() noexcept {
+        static_cast<void>(::foundation::alloc::HostChunkPurge::step_(::foundation::alloc::FlipNews::heaps_too));
+    }
 };
 
 }  // namespace

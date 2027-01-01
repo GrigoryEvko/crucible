@@ -4,6 +4,8 @@
 //
 //   TestPurger::flip()              the steps of the purge of the host up to its next
 //                                   flip of the epoch, and the word of the look after it
+//   TestPurger::flip_the_source_alone()
+//                                   the same steps, and no heap hears of the flip
 //   TestPurger::purge_each_chunk()  gives each chunk that went to the source before the
 //                                   call back to the kernel
 //   TestPurger::serve_boxes()       one call for the boxes of the heaps, which opens
@@ -23,12 +25,16 @@
 class TestPurger final {
 public:
     static void flip() noexcept {
+        flip_the_source_alone();
+        ::foundation::heap::RootTesting::tell_flip(::foundation::effects::testing::test());
+    }
+
+    static void flip_the_source_alone() noexcept {
         ::foundation::heap::RootTesting::with_host_source(
             ::foundation::effects::testing::test(), [](::foundation::alloc::ChunkSource& source) noexcept {
                 ::foundation::alloc::ChunkPurgeWriter<TestPurger> const writer{};
                 while (source.purge_step(writer).progress == ::foundation::alloc::PurgeProgress::carried) {}
             });
-        ::foundation::heap::RootTesting::tell_flip(::foundation::effects::testing::test());
     }
 
     // A chunk of the current generation goes back at the second flip.

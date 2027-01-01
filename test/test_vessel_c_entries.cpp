@@ -109,10 +109,12 @@ struct CallerBytes {
 // case of the defaults holds the reports FAILURES, the period of each event
 // and the empty path, which names no directory, and it gives a Vigil.  The
 // record of the defaults of create_vigil holds a null path.
+// test_vessel_start_refusals has the cases of the memory helper and of the pad
+// word.
 //
 // A case with foreign bytes holds an address that no process maps at the place
-// of the path.  The shorter record of version 1 has such bytes behind it.  So a
-// create that follows them ends the test.
+// of the path.  The shorter records of the versions 1 and 2 have such bytes
+// behind them.  So a create that follows them ends the test.
 struct RecordCase {
     uint32_t version = CRUCIBLE_CONFIGURATION_VERSION;
     uint32_t size = uint32_t{sizeof(CrucibleConfiguration)};
@@ -149,9 +151,9 @@ constexpr std::size_t kLongPathBytes = 4103;
 // is relative, holds a ".." part or passes 4096 characters.  It gives a Vigil
 // for an empty path, an absolute path, a period, each reports value, each
 // memory value and each longest pause.
-[[nodiscard]] ::fixy::FixedArray<RecordCase, 13> record_cases(::fixy::CText long_path) noexcept {
+[[nodiscard]] ::fixy::FixedArray<RecordCase, 14> record_cases(::fixy::CText long_path) noexcept {
     constexpr uint32_t kRefusedStatus = CRUCIBLE_HANDLE_REFUSED;
-    return ::fixy::FixedArray<RecordCase, 13>{
+    return ::fixy::FixedArray<RecordCase, 14>{
         RecordCase{.version = CRUCIBLE_CONFIGURATION_VERSION + 1,
                    .expected = kRefusedStatus,
                    .label = "a record of another version is refused"},
@@ -161,6 +163,11 @@ constexpr std::size_t kLongPathBytes = 4103;
                    .has_foreign_bytes = true,
                    .expected = kRefusedStatus,
                    .label = "the record of version 1 is refused, and nothing follows the bytes behind it"},
+        RecordCase{.version = 2,
+                   .size = 56,
+                   .has_foreign_bytes = true,
+                   .expected = kRefusedStatus,
+                   .label = "the record of version 2 is refused, and nothing follows the bytes behind it"},
         RecordCase{.size = 48,
                    .has_foreign_bytes = true,
                    .expected = kRefusedStatus,
@@ -274,12 +281,15 @@ template <class Element, std::size_t Count, class Entry>
 constexpr uint32_t kRefused = UINT32_MAX;
 
 // The record of the configuration of the defaults: the reports FAILURES, the
-// period of each event and no directory of the host profiles.
+// memory helper AUTOMATIC, the period of each event and no directory of the host
+// profiles.
 constexpr CrucibleConfiguration kDefaultConfiguration{
     .version = CRUCIBLE_CONFIGURATION_VERSION,
     .size = sizeof(CrucibleConfiguration),
     .perf_reports = CRUCIBLE_PERF_REPORTS_FAILURES,
     .tensor_memory = CRUCIBLE_TENSOR_MEMORY_OF_PYTORCH,
+    .memory_helper = CRUCIBLE_MEMORY_HELPER_AUTOMATIC,
+    .pad0 = 0,
     .pmu_period_hardware = 0,
     .pmu_period_dynamic = 0,
     .pmu_period_software = 0,
@@ -309,6 +319,8 @@ constexpr CrucibleConfiguration kDefaultConfiguration{
         .size = item.size,
         .perf_reports = item.perf_reports,
         .tensor_memory = item.tensor_memory,
+        .memory_helper = CRUCIBLE_MEMORY_HELPER_AUTOMATIC,
+        .pad0 = 0,
         .pmu_period_hardware = item.pmu_period_hardware,
         .pmu_period_dynamic = 0,
         .pmu_period_software = 0,
@@ -877,7 +889,7 @@ void test_create_takes_the_record_of_the_configuration() {
            "a create with no record of the configuration is refused");
     ::fixy::FixedText<kLongPathBytes> const path = long_path_text();
     ::fixy::CText const long_path = ::fixy::mint_c_text(path.view()).expect("the long path ends with its zero");
-    ::fixy::FixedArray<RecordCase, 13> const cases = record_cases(long_path);
+    ::fixy::FixedArray<RecordCase, 14> const cases = record_cases(long_path);
     for (RecordCase const& item : cases.view()) {
         EXPECT(is_create_as_expected(item.expected, create_of_case(item)), item.label);
     }

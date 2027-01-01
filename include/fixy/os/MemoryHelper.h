@@ -5,34 +5,98 @@
 //
 //   set_memory_helper(ctx, setting)   lets the helper start, or ends it and starts none
 //   has_memory_helper()               true while the helper runs
-//   memory_helper_counts()            the starts and the refused starts of the process
+//   memory_helper_counts()            the starts and the refused starts of the process, whether its first
+//                                     thread ended, and its cores
 //   set_memory_helper_decay(ctx, decay)
 //                                     the decay time of the later helpers, for a test
 //
+// Setting
+//   The setting is MemoryHelper::automatic from the start of the process.  Each page that such a helper returned
+//   and that the program needs again costs 3.6 us, and the budget keeps that at one part in 1,000 of the time or
+//   less.  The program must pay nothing else, so three facts decide the start:
+//     - The process can use two cores or more.  With one core, the CPU time of the helper comes from the threads
+//       of the program.
+//     - The base started a thread in the process before, such as a thread of a Vigil.  With the first start of a
+//       thread, the C library leaves its fast paths for the life of the process, so the helper is never that first
+//       one (has_started_thread of fixy/os/RawThread.h).  The base does not see a thread that other code starts, so
+//       a program with only such threads has no helper.
+//     - A take maps a span of kLargeMapBytes or more, and the allocator then holds kAutomaticStartBytes or more.
+//       The start takes 0.2 to 0.3 ms there, and only such a take has a spread that is larger (the large maps of
+//       foundation/alloc/HeldMemory.h).  So a program whose blocks are all smaller has no helper.
+//   While the program works, the helper returns only what its budget pays for (fixy/os/ReturnBudget.h).  While the
+//   program rests, it returns nothing, because the first step after the rest would pay for each page.  Only a hit of
+//   the limit of a cgroup makes it return more (scarce memory).
+//   With MemoryHelper::on, the program asks for its free memory back.  The helper then starts past
+//   kHelperStartBytes in each process, and it returns a whole generation in each turn.
+//   The start step memory_helper of foundation/StartOrder.h arms the first start before main, or while
+//   dlopen loads the library.  Each link of the library fixy takes the step (CMakeLists.txt), so each
+//   program and each shared library that links fixy has the helper.  A program that links only foundation
+//   has none, because that layer starts no thread.
+//   MemoryHelper::off starts no helper and ends the one that runs, also before the first take of the program.
+//   The vessel sets on and off for the values 1 and 0 of the variable CRUCIBLE_MEMORY_HELPER of a Python
+//   program.
+//
+// Cores
+//   A process has one core when its mask has one CPU, or when the CPU limit of its cgroup gives it less than
+//   the time of two CPUs (the CPU limit of fixy/os/Cgroup.h).  The start step reads the mask of the process,
+//   and the child hook of a fork reads the one of the child.  With one CPU there, no take starts an automatic
+//   helper.
+//   The CPU limit is a read of some small files, about 80 us for five levels of the cgroup, and no take makes
+//   it.  The first automatic helper of the process reads the limit as its first step, one time for the process.
+//   When the limit gives one core, the helper ends at once, and no take starts a next one.  So such a process
+//   has one thread more for some hundred microseconds, and the count of the starts tells it.  Nobody joins that
+//   thread before the program turns the helper off, so the address space of its stack stays in use until then.
+//   set_memory_helper(ctx, MemoryHelper::automatic) makes that read on the thread of its caller only when a
+//   helper of MemoryHelper::on runs and nothing made it before.
+//   Nothing watches the cores after that.  A process that pins itself to one CPU after its start keeps the
+//   answer, so it gets a helper, on the CPUs of its start.  Such a program turns the helper off.  The same
+//   holds for a CPU limit that comes later.  A child of a pinned process has one core.
+//   A process whose mask or CPU limit the kernel does not tell counts as one with two cores or more.
+//
 // Life
-//   A take that maps memory or takes purged memory starts the helper when the allocator holds more
-//   than kHelperStartBytes (foundation/alloc/HeldMemory.h).  The setting MemoryHelper::on starts it too,
-//   when the allocator holds more at that time, because a program at rest makes no such take.  The helper
-//   sleeps for one decay time, and then it takes one step of the purge after the other until the
-//   generation flips.  After two generations with no page to return, it sleeps for two decay times.  It
-//   ends when the allocator holds less than kHelperEndBytes.  More live memory keeps the helper.
-//   A start that the host refuses comes again after kHelperStartBytes more.
+//   A take starts the helper, and which one depends on the setting.  With MemoryHelper::on, it is a take of a
+//   chunk or of a span while the allocator holds more than kHelperStartBytes (foundation/alloc/HeldMemory.h).
+//   The change to that setting starts the helper too, when the allocator holds more at that time, because a
+//   program at rest makes no such take.  The helper sleeps for one decay time, and then it has a turn.  After two
+//   turns that returned nothing, it sleeps for two decay times.  It ends when the allocator holds less than half
+//   of the bytes that started it.  More live memory keeps the helper.
+//   When the host refuses a start of MemoryHelper::on, it comes again after kHelperStartBytes more, or after a
+//   quarter of the held bytes more when that is larger.  So the refused starts of a program that grows cost a
+//   time that is small beside its takes.  A refused automatic start comes again at the next large map.
 //
 // Scarce memory
 //   While memory is free, the helper gives no page of a sleeping thread to the kernel, because the thread would
 //   pay for it when it wakes.  In a cgroup with a limit, the kernel ends a program as soon as the use hits the
 //   limit and no page can go, about one millisecond after that hit.  So the helper sleeps on the events of each
 //   level of the cgroup (foundation/os/EventFiles.h), and the first hit wakes it, also when another program
-//   takes the memory and each thread of this one sleeps.  It reads the pages of the level, and when they are
-//   scarce, the purger offers the free pages of the sleeping threads at once, as many as detail::LimitMeter
-//   says (the visits of foundation/alloc/HeapState.h).  While no limit is hit, the helper reads nothing.  It
-//   opens these files after its first generations, because no thread counts as sleeping before them.
+//   takes the memory and each thread of this one sleeps.  While no limit is hit, the helper reads nothing.
+//   The budget of the returns neither bounds nor counts the answer to a hit, and the answer has three parts:
+//     - The free spans and the free chunks go back first, because no thread uses them.  A page that the program
+//       never wrote counts too, so this part can end too early.  The next hit finds that shortage again.
+//     - When they are not enough, the purger offers the free pages of the threads at rest to the kernel, as many
+//       as detail::LimitMeter says (the visits of foundation/alloc/HeapState.h).
+//     - The helper reads the pages of the level.  Before the first hit of a shortage, it gives 2 MiB without that
+//       read, because the read can take a millisecond.
+//   The thread that slept longest comes first, so the helper must know who sleeps.  With MemoryHelper::on, the flip
+//   of each period tells it.  With MemoryHelper::automatic, no flip asks a heap before a hit, because a thread that
+//   is asked walks its chunks and calls the kernel.  While the helper watches a limit, it tells the heaps only that a
+//   period passed.  A thread then notes at its next slow path that it looked, in 195 instructions, and gives nothing
+//   back.
+//   When the threads at rest do not give enough, the answer asks each heap at two flips, one directly after the
+//   other.  Then a thread with no slow path between the two counts as one at rest, also when it works.  It loses no
+//   byte, and its next use of a free page can take a page fault.  The same holds for a hit in the first period of
+//   the watch, when the heaps heard of one period alone.
+//   On an EPYC 9754, the first page comes 0.9 ms after the wake of the helper when no thread is busy, and 1.2 ms
+//   after it beside 200 busy threads.  The first 60,000 pages take 39 ms and 233 ms.  An answer interrupts the busy
+//   threads: the p99 of 40 takes went from 10.8 to 12.4 us there, and the p50 stayed at 2.9 us.
+//   The helper opens these files after its first sleep, one decay time after its start, so a hit before that
+//   finds no answer.  A take does not wait for it, and a shorter program does not pay for it.
 //   A host with no limit has no such event, and a trigger on /proc/pressure/memory comes after the end of a
 //   program there.  So a program on such a host offers no page of a sleeping thread.  The same holds on a
 //   kernel that refuses a table of descriptors for one thread, in a build with ThreadSanitizer, and in a
 //   program whose filter of system calls refuses the sleep on the files.  It also holds in a program that has
 //   a message queue or a file of a network file system open at the start of the watch (the copies of the
-//   program of foundation/os/EventFiles.h).
+//   program of foundation/os/EventFiles.h), and in one whose first thread no hook watches (the first thread).
 //   While the pipeline of a Vigil runs, its publish stage is the purger of the host for its whole life.  The
 //   answer of the helper then finds no purger and offers nothing.  The stage offers the pages in its next step,
 //   which comes up to one decay time later, and the kernel can end a program before that.
@@ -42,20 +106,36 @@
 // Another purger
 //   The helper claims the purger of the host only for the time of a step (one purger of
 //   fixy/os/ChunkPurger.h), so a pipeline that starts later gets it.  While that purger lives, the helper
-//   sleeps, looks for the claim each two decay times and returns nothing.  So the free memory goes back
-//   within four decay times after the end of that purger, also when no thread takes memory then.
+//   sleeps, looks for the claim each two decay times and returns nothing.  So with MemoryHelper::on, the free
+//   memory of a program at rest goes back within four decay times after the end of that purger, also when no
+//   thread takes memory then.
 //
 // Thread
 //   The helper has no hook of its end, no alternate signal stack and no heap (the memory helper of
 //   fixy/os/RawThread.h).  Its steps take no thread slot, because a slot registers such a hook.  It has the
 //   scheduling policy of the thread that starts it, but SCHED_OTHER when that thread is a real-time one (the
-//   scheduling policy of fixy/os/ThreadTasks.h).  It inherits the CPUs of that thread.  So the helper of a
-//   thread with one CPU shares that CPU with it.  The helper blocks the signals of the program (the held
-//   signals of fixy/os/Signal.h).
-//   Its stack has the size of each thread of the thread door, 8 MiB of address space.  The C library puts
-//   the static thread storage of the program into that stack.  When the storage does not fit, the start is
-//   refused.  The loop needs less than 64 KiB, also with a sanitizer.  A program whose storage leaves less than
-//   that overflows the stack, as it does on each other thread of the door.
+//   scheduling policy of fixy/os/ThreadTasks.h).  It has the CPUs that the process had at its start, and in a
+//   child of a fork the CPUs that the child had at the fork.  So a thread with a CPU of its own can start the
+//   helper and does not share that CPU with it.
+//   The CPU on which the starter runs at that time is not among them.  On CPUs with no load balancing, such as an
+//   isolated partition, a new thread stays on the CPU of its starter, and its first 0.15 ms would stop the
+//   program there.  So the helper moves away as its first step.  With one CPU, or when the host took each other
+//   CPU away, the helper has the CPUs of its starter.
+//   The helper blocks the signals of the program (the held signals of fixy/os/Signal.h).
+//   In a program with more cores, a busy thread pays only for the flushes of the TLB, about 300 of them.  With 8
+//   cores, a return of 512 MiB costs such a thread 0.23 ms in all, and 0.18 ms of that come without the helper too.
+//   Its longest pause is 0.11 ms.
+//   In a program with one core that asks for the helper, the CPU time of the return comes from the other threads:
+//   83 ms in all, in pieces of about 2 ms.  While the host reclaims memory, a piece can take 25 to 39 ms.  The
+//   helper has the weight of an ordinary thread, and for a turn the shortest slice that the scheduler gives, so each
+//   piece is short.  A smaller weight would let a thread that has a lock of the kernel lose the CPU for a long time.
+//   The helper sleeps with the slice of each other thread, and it answers a hit of a limit with that one.  The visit
+//   of one heap takes longer than the shortest slice, and a late answer does not save the program (scarce memory).
+//   Its stack has 1 MiB (kHelperStackBytes), because the helper touches at most 24 KiB of it.  The rest is for
+//   the static thread storage of the program, which the C library puts into each stack.  OpenBLAS has 140 KiB of
+//   it, and most libraries have less than 1 KiB.  When the storage does not fit, the start is refused.  A program
+//   whose storage leaves less than the helper touches overflows the stack, as it does on each other thread.
+//   The stack is smaller than a huge page, so no huge page backs it.
 //
 // Turn
 //   The turn is a lock.  Only the thread that has it starts, stops and joins the helper, and only that thread
@@ -66,10 +146,12 @@
 //   A take waits for no other thread.  It does nothing when a different thread has the turn.  It also does not
 //   wait for the exit of the last helper, which needs a CPU, and the thread of the take can have a higher
 //   priority there.  So the take starts the next helper at once, and that helper joins the last one before
-//   its first period.  The last one takes no more step then.  So at most two threads of the helper live at one
-//   time, and at most one of them purges.
-//   One take can wait for the helper: the one of a thread that slept for two decay times or more, while memory
-//   runs out.  The helper then offers the free pages of its heap to the kernel in its place (the visits of
+//   its first period.  The last one takes no more step then.  So at most two threads of the helper that nobody
+//   joined live at one time, and at most one of them purges.
+//   The helper takes the steps of a purger and serves no box (the wait of foundation/alloc/RunBox.h).  So a
+//   slow heap makes its own calls beside it, and while memory is free, no take waits for a call of the helper.
+//   One take can wait for the helper: the one of a thread at rest, while memory runs out (scarce memory).  The
+//   helper then offers the free pages of its heap to the kernel in its place (the visits of
 //   foundation/alloc/HeapState.h).  When the thread wakes in the middle of that, its first slow path waits
 //   for the walk of one chunk, and a take of a page of that call waits for its end.  The helper has the
 //   scheduling policy of an ordinary thread.  So real-time threads that hold each CPU make the wait longer,
@@ -78,29 +160,104 @@
 // Last look
 //   A take can pass the limit while another thread has the turn.  The take then starts nothing.  So each
 //   thread looks at the count one more time after it gave the turn, and it does the work of such a take.
-//   The order of the two words closes the gap.  When the look does not see the bytes of the take, the
-//   take comes after the look.  It then finds the turn free, or it finds a later thread that looks too.
+//   A take and a look change one word, and its order closes the gap (the room of
+//   foundation/alloc/HeldMemory.h).  When the look does not see the bytes of the take, the take comes after the
+//   look.  It then finds the turn free, or it finds a later thread that looks too.
 //   The helper does the same at its end.  It lets the takes start a helper, gives the turn, and looks.  When
 //   the allocator is past the limit then, the helper stays.  So no take is lost between the last look of a
 //   helper and its end.
 //
-// Limits
-//   The helper has no hook of a fork.  The words of a child tell of a helper that the child does not have.  So a
-//   program that forks and goes on with no exec does not turn the helper on.
-//   The C library ends a process at the end of its last thread, and the helper is a thread.  So a program whose
-//   first thread ends before the process does not turn the helper on.
+// Fork
+//   A child has only the thread that called fork, so it has no helper.  The child hook of the start step
+//   sets the state, the turn and the counts back, and it arms the start again.  So a take of the child starts a
+//   helper of its own as in each process.  With MemoryHelper::on, that is the first take of a chunk or of a span
+//   when the child holds more than kHelperStartBytes.
+//   The C library keeps its slow paths in a child whose parent had threads, so a child of a parent with a thread
+//   of the base meets the second fact of the setting.  The memory that the child has from its parent counts too,
+//   also when the take maps nothing.  The hook starts no thread itself, because most children start a program.
+//   The fork can come in the middle of a step, of a start or of a turn: no thread of the child has one, and the
+//   allocator repairs a step that a fork stopped (the look of foundation/alloc/Purge.h).  The free spans that such
+//   a step had in its hand are lost to the child (the fork of foundation/alloc/Spans.h).  The hook also frees the
+//   claim of a purger whose thread the child does not have, and it ends a shortage of the parent.  A fork waits for
+//   nothing, and the helper of the parent goes on.
+//   A child whose parent never had a helper and set nothing needs none of this, so its hook writes nothing.  Each
+//   first write of a child to a page copies the page.
+//   ThreadSanitizer refuses a thread start in a child of a process with threads, so a child has no helper in
+//   such a build.
 //
-// Unload
-//   Each shared library that links the base has the link option nodelete, so a dlclose leaves the
-//   code of the helper mapped.
+// First thread
+//   The C library ends a process at the end of its last thread, and the helper is a thread.  So the helper
+//   does not outlive the first thread of the process.  When that thread ends with pthread_exit, its hook
+//   (foundation/os/ThreadExit.h) ends the helper and waits for that end, which takes at most one step of the
+//   purge.  The process has no helper from then on, and its free memory goes back only through a purger of
+//   the program.  memory_helper_counts() tells it.
+//   The hook needs the first thread, and a thread that loads the library with dlopen can be another one.
+//   Then the helper itself looks at the state of the first thread in each period.  So a process whose last
+//   threads end together lives on for at most two decay times, and the helper then runs its exit functions.
+//   A look that finds no free descriptor or no memory changes nothing, and the next one comes after a decay
+//   time.  A process with no /proc, or with one that it cannot read, gives no answer.  Such a helper ends at its
+//   first look.
+//   The exit functions write out what the program printed, through the descriptors of the program.  The watch of
+//   the limits gives the helper a table of descriptors of its own, with none of them.  So a helper that looks at
+//   the first thread itself watches no limit.
+//
+// End of the process
+//   exit() waits for no helper, and it can end the process in the middle of a step.  Each object that a step
+//   reads lives as long as the process and has no destructor that does work.  Each shared library that
+//   links the base has the link option nodelete, so a dlclose leaves the code of the helper mapped.
+//   ThreadSanitizer reports a thread that ended and that nobody joined, and the process then ends with an
+//   error.  A helper that ended itself is such a thread until the next start.  So in such a build, exit() ends
+//   the helper and joins it, and it waits for the end of a step.
+//
+// Limits
+//   A process with a helper has two threads or more.  So unshare refuses a new user namespace, and setns refuses
+//   a user, a mount and a time namespace.  A program that wants one turns the helper off before, and it can turn
+//   it on again after.  Off returns when the kernel counts the thread no more.
+//   os.fork of Python gives a DeprecationWarning in a process with two threads or more, since Python 3.12.  The
+//   helper stays while the allocator holds memory, also after the end of the last Vigil, so the warning comes then
+//   too.  PyTorch alone gives it after its first parallel operation, when it has more than one thread.
+//   A take in a handler of a signal can start the helper, and pthread_create takes memory from the C library.
+//   When the signal interrupted malloc on that thread, the start waits for a lock that the thread itself has, and
+//   it never ends.  A program whose handlers take memory of the base turns the helper off.  Python runs its
+//   handlers outside of the handler of the C library.
+//   A helper takes 1 MiB of address space for its stack.  Under a limit of the address space (RLIMIT_AS), the
+//   program can take that much less, and a start that finds no room is refused.  A program that needs the room
+//   turns the helper off, and a Python program does it with CRUCIBLE_MEMORY_HELPER=0.
+//   A fork that runs no handler of the C library, such as _Fork or a raw clone, runs no hook.  The words of
+//   that child tell of a helper that it does not have, so it gets none.
+//   A filter of system calls that ends the process at one of the calls below ends it at that call.  A program with
+//   such a filter turns the helper off.  A filter that gives an error at clone3 and at clone refuses the start.
+//
+// System calls
+//   The start, on the thread of the take: sched_getattr, rt_sigprocmask, getcpu on a host with no getcpu of the
+//   vDSO, and the calls of pthread_create, which are mmap, madvise or mprotect, and clone3 or clone.
+//   The thread at its start: set_robust_list and rseq of the C library, sched_setaffinity, rt_sigprocmask, prctl
+//   for its name, and gettid.
+//   Its read of the CPU limit, or the one of the thread that sets MemoryHelper::automatic: openat2 or openat,
+//   read and close, for /proc/self/cgroup and one file for each level of the cgroup.
+//   Its periods: futex, clock_gettime for the CPU time of the process, which no vDSO gives, and sched_getattr and
+//   sched_setattr for the slice of a turn.
+//   Its watch of the limits: fstatfs for each open number below 64, close_range, pipe2, epoll_create1, dup3,
+//   epoll_ctl, gettid and membarrier, and openat2 or openat, read, pread and close for the files of each level of the
+//   cgroup.  From then on, its periods take epoll_pwait2 in place of futex, and a hit takes pread and a read of
+//   memory.stat.
+//   Its steps: madvise, process_madvise, mmap and munmap, and membarrier while memory is scarce.
+//   Its look at the first thread, only when another thread loaded the library: openat2 or openat, read and close.
+//   Its end: futex, rt_sigprocmask, madvise, munmap and exit.
+//   Off, on the thread of the caller: futex and sched_getattr.  For a helper with a watch, also the calls of its
+//   wake, such as pidfd_open, pidfd_getfd, write and close (the wake of foundation/os/EventFiles.h).
+//   The start step and the child hook of a fork: sched_getaffinity.
 //
 // This header is in the layer X3_os of utils/rule-table.txt.  src/fixy/os/MemoryHelper.cpp holds the
 // bodies.
 
 #include <fixy/os/Cgroup.h>
 #include <fixy/os/Futex.h>
+#include <fixy/os/ReturnBudget.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
+#include <foundation/StartOrder.h>
+#include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/alloc/HeldMemory.h>
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Atomic.h>
@@ -116,24 +273,50 @@
 
 namespace fixy::pages {
 
-// The held bytes past which a take starts the helper, and the ones below which the helper ends.
+// The held bytes past which a take starts the helper of MemoryHelper::on, and the ones below which it ends.
 inline constexpr ::foundation::core::ByteCount kHelperStartBytes{std::size_t{10} << 20};
 inline constexpr ::foundation::core::ByteCount kHelperEndBytes{std::size_t{5} << 20};
+// The held bytes with which a large map starts the helper of MemoryHelper::automatic, and the ones below which it
+// ends.
+inline constexpr ::foundation::core::ByteCount kAutomaticStartBytes{std::size_t{256} << 20};
+inline constexpr ::foundation::core::ByteCount kAutomaticEndBytes{std::size_t{128} << 20};
 
-// The setting of the memory helper.  No take starts a helper before the first set_memory_helper of the
-// process.
+// The stack of the helper, with the static thread storage of the program (the thread).
+inline constexpr ::foundation::core::ByteCount kHelperStackBytes{std::size_t{1} << 20};
+
+// The setting of the memory helper (the setting).
 //
 // MemoryHelper::on lets the allocator start one thread when it holds more than 10 MiB.  The process
 // then has more than one thread, so unshare and setns refuse a new user namespace.  MemoryHelper::off ends the
 // thread and starts none.  Free memory then goes back only through a pipeline or a purger of the program.
+// MemoryHelper::automatic, the setting of a program that states none, starts that thread at a take of 32 MiB or more,
+// when the allocator holds 256 MiB, in a process with two threads and two cores or more.  The helper then costs at
+// most one part in 1,000 of the time.
 enum class MemoryHelper : std::uint32_t {
     off,
     on,
+    automatic,
+};
+
+// The cores of the process for MemoryHelper::automatic (the cores).
+enum class HelperCores : std::uint32_t {
+    // The mask has two CPUs or more, and nothing needed the CPU limit yet.
+    unread,
+    one,
+    two_or_more,
+};
+
+// The first thread of the process.  A process whose first thread ended has no helper (the first thread).
+enum class FirstThread : std::uint32_t {
+    lives,
+    ended,
 };
 
 struct MemoryHelperCounts {
     std::uint64_t starts = 0;
     std::uint64_t refused_starts = 0;
+    FirstThread first_thread = FirstThread::lives;
+    HelperCores cores = HelperCores::unread;
 };
 
 // The state of the thread of the helper.
@@ -180,6 +363,13 @@ public:
     // The two ends of a handle, after the join of its thread.
     void drop_present(TurnProof const& /*turn*/) noexcept { present_ = Handle{}; }
     void drop_last(TurnProof const& /*turn*/) noexcept { last_ = Handle{}; }
+
+    // A child of a fork has neither thread, so it joins none (the fork).
+    void forget_threads(TurnProof const& turn) noexcept {
+        drop_present(turn);
+        drop_last(turn);
+        set_run(turn, MemoryHelperRun::none);
+    }
 
 private:
     ::fixy::futex::StateWord<MemoryHelperRun> run_{MemoryHelperRun::none};
@@ -281,11 +471,18 @@ private:
     ::fixy::futex::StateWord<HelperTurn> word_{HelperTurn::free};
 };
 
+// Who sees the end of the first thread (the first thread).
+enum class FirstThreadWatch : std::uint32_t {
+    hook,
+    helper,
+};
+
 // The state of the helper of the process.
 struct MemoryHelperCell {
     HelperTurnWord turn{};
     MemoryHelperThread thread{};
-    ::fixy::futex::StateWord<MemoryHelper> setting{MemoryHelper::off};
+    ::fixy::futex::StateWord<MemoryHelper> setting{MemoryHelper::automatic};
+    ::foundation::core::Atomic<HelperCores> cores{HelperCores::unread};
     // The way to wake a helper that sleeps on event files.  The helper writes it before its first such sleep and
     // clears it before its end.  Only a thread that has the turn and finds the helper running uses it.
     ::foundation::core::Atomic<::foundation::os::EventWaker> waker{};
@@ -293,11 +490,31 @@ struct MemoryHelperCell {
     ::foundation::core::Atomic<std::uint64_t> decay{std::uint64_t{0}};
     ::foundation::core::Atomic<std::uint64_t> starts{std::uint64_t{0}};
     ::foundation::core::Atomic<std::uint64_t> refused_starts{std::uint64_t{0}};
+    ::foundation::core::Atomic<FirstThread> first_thread{FirstThread::lives};
+    ::foundation::core::Atomic<FirstThreadWatch> watch{FirstThreadWatch::helper};
+    // The thread id of the last helper that ran, or zero.
+    ::foundation::core::Atomic<std::uint32_t> thread_id{std::uint32_t{0}};
+    // One after the start step of the process ran.
+    ::foundation::core::Atomic<std::uint32_t> is_prepared{std::uint32_t{0}};
+    // The CPUs of the process.  The start step and the child hook of a fork write them, each one before it arms the
+    // start, and nothing writes them after.
+    ::foundation::algebra::lattices::AffinityMask cpus_of_process{};
+    // The CPU on which the last starter ran at its start.
+    ::foundation::core::Atomic<std::uint32_t> cpu_of_starter{std::uint32_t{0}};
+    // Only the helper that runs reads and writes the budget, after it joined the last one.  The child hook of a fork
+    // begins a new one.
+    ReturnBudget budget{};
 };
 
 CRUCIBLE_PROCESS_WIDE inline constinit MemoryHelperCell memory_helper_cell{};
 
 void set_memory_helper_(MemoryHelper setting, ::foundation::effects::cap::Nondet nondet) noexcept;
+
+// The start step memory_helper of foundation/StartOrder.h (the setting).  The attribute stands on this first
+// declaration, because GCC drops the priority of an attribute on a later one.  CMakeLists.txt gives the name of
+// the step to each link of fixy.
+[[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::memory_helper))]] void
+prepare_memory_helper_at_start_() noexcept;
 
 }  // namespace detail
 
@@ -308,9 +525,12 @@ concept CtxSetsMemoryHelper = ::fixy::thread::CtxStartsThreads<Ctx> && ::fixy::f
                            && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>;
 
 // Changes the setting of the process.  The call waits for the turn.  With off, it also waits for the end of a
-// step of the purge that runs, and for the exit of the thread.  It sleeps in that time, so also a real-time
-// thread lets the helper end.  When the host refuses each way to wake a helper that sleeps on files (the wake of
-// foundation/os/EventFiles.h), the call waits for the end of that sleep, at most two decay times.
+// step of the purge that runs, and for the exit of the thread, until the kernel counts it no more.  It sleeps in
+// that time, so also a real-time thread lets the helper end.  When the host refuses each way to wake a helper that
+// sleeps on files (the wake of foundation/os/EventFiles.h), the call waits for the end of that sleep, at most two
+// decay times.  With automatic, it does the work of off in a process with one core, and it reads the CPU limit for
+// that when a helper runs and nothing read it before.  A process whose first thread ended keeps no helper, whatever
+// the setting is.
 template <class Ctx>
     requires CtxSetsMemoryHelper<Ctx>
 void set_memory_helper(Ctx const& ctx, MemoryHelper setting) noexcept {
@@ -324,7 +544,9 @@ void set_memory_helper(Ctx const& ctx, MemoryHelper setting) noexcept {
 
 [[nodiscard]] inline MemoryHelperCounts memory_helper_counts() noexcept {
     return MemoryHelperCounts{.starts = detail::memory_helper_cell.starts.load_acquire(),
-                              .refused_starts = detail::memory_helper_cell.refused_starts.load_acquire()};
+                              .refused_starts = detail::memory_helper_cell.refused_starts.load_acquire(),
+                              .first_thread = detail::memory_helper_cell.first_thread.load_acquire(),
+                              .cores = detail::memory_helper_cell.cores.load_acquire()};
 }
 
 // The decay time of each later helper, in place of kHostChunkDecay.

@@ -47,6 +47,13 @@ std::string read_text(std::string const& path) {
     return text;
 }
 
+// The number behind the name in a file with one number on each line, or zero.
+std::uint64_t read_number(std::string const& path, std::string const& name) {
+    std::string const text = read_text(path);
+    std::size_t const at = text.find(name);
+    return at == std::string::npos ? 0 : std::strtoull(text.c_str() + at + name.size(), nullptr, 10);
+}
+
 // True when a child of the process can enter the inner group.  The kernel refuses a process of a login session, whose
 // own group belongs to root.
 bool can_child_enter() {
@@ -85,9 +92,11 @@ bool limit_group(GroupLevel level, std::uint64_t bytes_more) noexcept {
 bool open_group(GroupLevel level) noexcept { return write_text(path_of(level) + "/memory.high", "max"); }
 
 std::uint64_t count_hits(GroupLevel level) noexcept {
-    std::string const events = read_text(path_of(level) + "/memory.events.local");
-    std::size_t const at = events.find("high ");
-    return at == std::string::npos ? 0 : std::strtoull(events.c_str() + at + 5, nullptr, 10);
+    return read_number(path_of(level) + "/memory.events.local", "high ");
+}
+
+std::uint64_t count_offered_pages(GroupLevel level) noexcept {
+    return read_number(path_of(level) + "/memory.stat", "pglazyfree ");
 }
 
 void touch_fresh_bytes(std::uint64_t bytes, LastWrite last) noexcept {

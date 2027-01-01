@@ -11,8 +11,11 @@
 //                                    runs of their hooks
 //   ThreadExitHook                   a function of the base with no argument that
 //                                    does not throw
+//   has_thread_exit_key()            true when the door has its thread key
 //   run_at_thread_exit(place, hook)  runs hook when the calling thread ends, or
 //                                    gives the error of the C library
+//   has_hook_at_thread_exit(place)   true when the hook of that place runs at the
+//                                    end of the calling thread
 //   run_last_at_thread_exit(record)  calls record, an ErasedCall of
 //                                    foundation/core/CallRef.h, when the calling
 //                                    thread ends, after each hook
@@ -26,7 +29,9 @@
 //   of the base at its end.  So an owner of state of each thread
 //   registers its hook here at the first use of a thread: the heap of the
 //   thread (foundation/alloc/Root.h), the thread slot (foundation/ThreadSlot.h)
-//   and the session watch (fixy/session/Watch.h).
+//   and the session watch (fixy/session/Watch.h).  The memory helper
+//   (fixy/os/MemoryHelper.h) registers one on the first thread of the process,
+//   before main and in each child of a fork.
 //
 // Key
 //   The door has one thread key of the C library for the process.  The start
@@ -150,13 +155,15 @@ enum class ThreadExitPlace : std::uint8_t {
     session_watch,
     // A test that reads the state of a thread between the watch and the slot.
     second_probe,
+    // fixy/os: the end of the memory helper, on the first thread of the process.
+    memory_helper,
     // foundation: the dense slot of the thread.
     thread_slot,
     // foundation/alloc: the heap of the thread.
     heap,
 };
 
-inline constexpr std::size_t kThreadExitPlaces = 5;
+inline constexpr std::size_t kThreadExitPlaces = 6;
 
 // The most times that the C library goes through the thread keys of an ending
 // thread, which is PTHREAD_DESTRUCTOR_ITERATIONS of glibc.
@@ -180,12 +187,22 @@ CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local std::ui
 
 }  // namespace detail
 
+// True when the door has a thread key of the C library.  With none, the hooks of the main thread run at exit()
+// and not at pthread_exit (the order).
+[[nodiscard]] inline bool has_thread_exit_key() noexcept {
+    return detail::thread_exit_door.key_word.load_acquire() != 0;
+}
+
 // Runs hook when the calling thread ends, at the place of its owner (the order).
 // The hook runs on the ending thread.  The error is enomem (the key), and the
 // place then waits for the next registration that succeeds (the refusal).
 // Complexity: O(1), and one call of the C library at the first registration of a
 // thread.  In a process with no free key, that call is linear in the keys.
 [[nodiscard]] core::Result<core::Unit, Errno> run_at_thread_exit(ThreadExitPlace place, ThreadExitHook hook) noexcept;
+
+// True when the hook of that place runs at the end of the calling thread.  A child of a fork has the
+// registrations of the thread that forked.  Complexity: one load.
+[[nodiscard]] bool has_hook_at_thread_exit(ThreadExitPlace place) noexcept;
 
 // Calls record when the calling thread ends, after each hook (the record).  The
 // call runs on the ending thread.  The owner of the record keeps the record and

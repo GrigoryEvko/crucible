@@ -27,7 +27,8 @@
 //   - The free spans of the process and the chunks flip in one step, also when the
 //     spans take more steps than the chunks.
 //   - The purger in the frame of a call takes a step with no look at the
-//     period.  The call does nothing while another purger lives.
+//     period.  The call does nothing while another purger lives.  The heaps hear of its flip
+//     only when the caller says so.
 //   - A thread with a filter refuses the call for many ranges for the process.  After a
 //     flip of the purger, a list of another thread finds the call again.
 //   - When a heap found a page that is due after a flip, the purger looks at the boxes of the
@@ -47,6 +48,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/os/ClockPlant.h>
 #include <fixy/os/ClockSource.h>
+#include <fixy/os/MemoryHelper.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
@@ -357,7 +359,7 @@ void purger_in_a_frame_takes_a_step(TestRunnerCtx const& test) {
     std::uint32_t flips = 0;
     auto const take_step = [&test, &purged_chunks, &flips](pages::HostChunkPurger& purger) noexcept {
         CRUCIBLE_TEST_ASSERT(test, pages::mint_host_chunk_purger(test, kNoDecay).is_none());
-        ::foundation::alloc::PurgeStep const step = purger.step(test);
+        ::foundation::alloc::PurgeStep const step = purger.step(test, ::foundation::alloc::FlipNews::heaps_too);
         purged_chunks += step.census.purged_chunks.raw();
         if (step.progress == ::foundation::alloc::PurgeProgress::flipped) ++flips;
     };
@@ -367,6 +369,53 @@ void purger_in_a_frame_takes_a_step(TestRunnerCtx const& test) {
     ::fixy::Box<pages::HostChunkPurger> const other = mint_or_end(test, kNoDecay);
     CRUCIBLE_TEST_ASSERT(test, !pages::with_host_chunk_purger(test, take_step) && flips == 2);
     pass(test, "  purger_in_a_frame_takes_a_step: PASSED\n");
+}
+
+// The counts of the host source: its flips, the news that the heaps hear of, and the flips that ask them.
+struct FlipCounts {
+    std::uint32_t epoch = 0;
+    std::uint32_t told = 0;
+    std::uint32_t asked = 0;
+
+    [[nodiscard]] FlipCounts plus(FlipCounts more) const noexcept {
+        return FlipCounts{.epoch = epoch + more.epoch, .told = told + more.told, .asked = asked + more.asked};
+    }
+    [[nodiscard]] friend bool operator==(FlipCounts, FlipCounts) noexcept = default;
+};
+[[nodiscard]] FlipCounts read_flips() noexcept {
+    FlipCounts counts{};
+    ::foundation::heap::RootTesting::with_host_source(
+        ::foundation::effects::testing::test(), [&counts](::foundation::alloc::ChunkSource& source) noexcept {
+            counts =
+                FlipCounts{.epoch = source.purge_epoch(), .told = source.told_epoch(), .asked = source.asked_epoch()};
+        });
+    return counts;
+}
+
+// The caller of a step says who hears of its flip.  The news of a period flips nothing and asks no heap.
+void step_tells_the_heaps_only_when_its_caller_says_so(TestRunnerCtx const& test) {
+    using ::foundation::alloc::FlipNews;
+    auto const flip = [&test](FlipNews news) noexcept {
+        bool has_flipped = false;
+        while (!has_flipped) {
+            bool const has_run = pages::with_host_chunk_purger(
+                test, [&test, &has_flipped, news](pages::HostChunkPurger& purger) noexcept {
+                    has_flipped = purger.step(test, news).progress == ::foundation::alloc::PurgeProgress::flipped;
+                });
+            CRUCIBLE_TEST_ASSERT(test, has_run);
+        }
+    };
+    FlipCounts const before = read_flips();
+    flip(FlipNews::sources_only);
+    FlipCounts const alone = read_flips();
+    CRUCIBLE_TEST_ASSERT(test, alone == before.plus({.epoch = 1}));
+    flip(FlipNews::heaps_too);
+    FlipCounts const asked = read_flips();
+    CRUCIBLE_TEST_ASSERT(test, asked == alone.plus({.epoch = 1, .told = 1, .asked = 1}));
+    bool const has_run = pages::with_host_chunk_purger(
+        test, [&test](pages::HostChunkPurger& purger) noexcept { purger.tell_period(test); });
+    CRUCIBLE_TEST_ASSERT(test, has_run && read_flips() == asked.plus({.told = 1}));
+    pass(test, "  step_tells_the_heaps_only_when_its_caller_says_so: PASSED\n");
 }
 
 // Gives two pages of a reservation back in one list.
@@ -636,6 +685,9 @@ void purger_serves_the_box_of_a_heap(TestRunnerCtx const& test) {
 
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
+    // The test purges the process itself, so the process has no memory helper.
+    ::fixy::pages::set_memory_helper(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
+                                     ::fixy::pages::MemoryHelper::off);
     // The first four cases need a process with no root, and the last of them
     // mints the first purger of this process, which can make it.  One dirty
     // chunk then makes the root, so each later case purges a real host source.
@@ -654,6 +706,7 @@ int main() {
     long_generation_carries_its_steps(test);
     spans_and_chunks_flip_together(test);
     purger_in_a_frame_takes_a_step(test);
+    step_tells_the_heaps_only_when_its_caller_says_so(test);
     flip_lets_the_next_list_ask_again(test);
     looks_at_the_boxes_get_rarer(test);
     purger_serves_the_box_of_a_heap(test);

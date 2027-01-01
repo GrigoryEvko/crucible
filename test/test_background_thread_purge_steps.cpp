@@ -14,6 +14,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/os/ChunkPurger.h>
 #include <fixy/os/ClockPlant.h>
+#include <fixy/os/MemoryHelper.h>
 #include <foundation/Platform.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/effects/Effect.h>
@@ -117,6 +118,9 @@ void test_a_carried_generation_makes_no_park() {
 }  // namespace
 
 int main() {
+    // Only the stage may move the purge epoch, so the process has no memory helper.
+    ::fixy::pages::set_memory_helper(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
+                                     ::fixy::pages::MemoryHelper::off);
     ::fixy::Option<os::VdsoClockFunction> const before =
         ::fixy::time::plant_clock(kTest, ::fixy::some(&::fixy::time::read_planted_clock<&planted_time>));
     test_a_carried_generation_makes_no_park();

@@ -20,7 +20,7 @@ function(crucible_speed_program name cores)
     target_link_libraries(speed_${name}_${_order} PRIVATE crucible)
     target_link_options(speed_${name}_${_order} PRIVATE "LINKER:--shuffle-sections=${_order}" "LINKER:--strip-debug")
     set_target_properties(speed_${name}_${_order} PROPERTIES LINKER_LANGUAGE CXX OUTPUT_NAME "${name}.${_order}"
-      RUNTIME_OUTPUT_DIRECTORY "${CRUCIBLE_SPEED_DIRECTORY}")
+      RUNTIME_OUTPUT_DIRECTORY "${CRUCIBLE_SPEED_DIRECTORY}" CRUCIBLE_HAS_NO_MEMORY_HELPER TRUE)
   endforeach()
   set_property(GLOBAL APPEND_STRING PROPERTY CRUCIBLE_SPEED_LINES "${name} ${cores}\n")
 endfunction()

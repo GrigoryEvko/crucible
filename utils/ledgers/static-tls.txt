@@ -6,4 +6,6 @@
 # static-tls --build-dir DIR --reason TEXT` writes a new row or a higher VALUE.
 format 1
 rule static-tls
+@build/test/libtest_process_wide_reader.so | - | 264 | - | the owner decision of 2026-11-15 on budget limits: the start of the memory helper calls doors that count the changes of their thread in two cells of 16 bytes.  A library that links the base and uses no thread door gets them new, and this one holds four cells of the test beside them.  The libraries of the vessel have both cells without the helper
+@build/test/libtest_process_wide_writer.so | - | 264 | - | the owner decision of 2026-11-15 on budget limits: the start of the memory helper calls doors that count the changes of their thread in two cells of 16 bytes.  A library that links the base and uses no thread door gets them new, and this one holds four cells of the test beside them.  The libraries of the vessel have both cells without the helper
 @build/test/libtest_static_tls_plant.so | - | 16384 | - | the plant of the run-time witness in test_process_wide_across_libraries.cpp, which dlopen must refuse, with a block of 64 times the limit

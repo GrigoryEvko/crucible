@@ -4,7 +4,9 @@
 
 #include <fixy/os/RawThread.h>
 
+#include <foundation/Platform.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
+#include <foundation/core/Atomic.h>
 
 #include <pthread.h>
 
@@ -13,6 +15,9 @@
 #include <type_traits>
 
 namespace fixy::thread::detail {
+
+// True after the first start of a thread.  A child of a fork keeps the word.
+CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Atomic<bool> has_started{false};
 
 namespace {
 
@@ -121,11 +126,15 @@ int place_task(StartAttributes& attributes, ThreadOptions const& options, TaskPo
     return ::pthread_attr_setaffinity_np(&attributes.attributes(), sizeof(one), &one);
 }
 
+bool has_started_thread() noexcept { return has_started.load_acquire(); }
+
 int start_thread(StartAttributes const& attributes, std::uint64_t& handle, void* (*routine)(void*),
                  void* argument) noexcept {
     ::pthread_t started{};
     int const code = ::pthread_create(&started, &attributes.attributes(), routine, argument);
-    if (code == 0) handle = started;
+    if (code != 0) return code;
+    handle = started;
+    has_started.store_release(true);
     return code;
 }
 

@@ -451,7 +451,22 @@ class CrucibleExportResult(ctypes.Structure):
 class ConfigurationLayout(enum.IntEnum):
     """The version of the layout of CrucibleConfiguration (CRUCIBLE_CONFIGURATION_* of vessel_api.h)."""
 
-    VERSION = 2
+    VERSION = 3
+
+
+class MemoryHelper(enum.IntEnum):
+    """The thread that gives free memory of the library back (CRUCIBLE_MEMORY_HELPER_* of vessel_api.h)."""
+
+    # The library starts no such thread.  Free memory goes back only while a Vigil lives.
+    OFF = 0
+    # The library starts the thread when its allocator holds more than 10 MiB.  The thread can stay after the last
+    # Vigil ended, and os.fork then gives the DeprecationWarning for a process with more than one thread.  PyTorch
+    # alone gives it after its first parallel operation, when it has more than one thread.
+    ON = 1
+    # The library starts the thread at a take of 32 MiB or more, when its allocator holds 256 MiB, in a process with two
+    # CPUs or more that had a Vigil or another thread of the library before.  The thread then costs the program at most
+    # one part in 1,000 of its time.
+    AUTOMATIC = 2
 
 
 class PerfReports(enum.IntEnum):
@@ -505,6 +520,8 @@ class CrucibleConfiguration(ctypes.Structure):
         ("size", ctypes.c_uint32),
         ("perf_reports", ctypes.c_uint32),
         ("tensor_memory", ctypes.c_uint32),
+        ("memory_helper", ctypes.c_uint32),
+        ("pad0", ctypes.c_uint32),
         ("pmu_period_hardware", ctypes.c_uint64),
         ("pmu_period_dynamic", ctypes.c_uint64),
         ("pmu_period_software", ctypes.c_uint64),
@@ -535,6 +552,7 @@ class CrucibleSession(ctypes.Structure):
 # The variables of the environment that give the configuration of a Vigil (configuration_of).
 PERF_QUIET_VARIABLE = "CRUCIBLE_PERF_QUIET"
 PERF_VERBOSE_VARIABLE = "CRUCIBLE_PERF_VERBOSE"
+MEMORY_HELPER_VARIABLE = "CRUCIBLE_MEMORY_HELPER"
 PMU_PERIOD_HARDWARE_VARIABLE = "CRUCIBLE_PERF_PMU_PERIOD_HW"
 PMU_PERIOD_DYNAMIC_VARIABLE = "CRUCIBLE_PERF_PMU_PERIOD_IBS"
 PMU_PERIOD_SOFTWARE_VARIABLE = "CRUCIBLE_PERF_PMU_PERIOD_SW"
@@ -636,14 +654,26 @@ def tensor_memory_of(environment: Mapping[str, str]) -> TensorMemory:
     return TensorMemory.OF_CRUCIBLE if environment.get(TENSOR_MEMORY_VARIABLE) == "1" else TensorMemory.OF_PYTORCH
 
 
+def memory_helper_of(environment: Mapping[str, str]) -> MemoryHelper:
+    """Return the setting of the memory helper of the environment.
+
+    CRUCIBLE_MEMORY_HELPER that starts with 0 gives OFF, one that starts
+    with 1 gives ON, and each other value gives AUTOMATIC.
+    """
+    value = environment.get(MEMORY_HELPER_VARIABLE, "")
+    if value.startswith("0"):
+        return MemoryHelper.OFF
+    return MemoryHelper.ON if value.startswith("1") else MemoryHelper.AUTOMATIC
+
+
 def configuration_of(environment: Mapping[str, str]) -> CrucibleConfiguration:
     """Return the record of the configuration of a Vigil from the environment (CrucibleConfiguration of vessel_api.h).
 
     The record holds the reports of the perf layer (perf_reports_of), the
-    memory of the tensors (tensor_memory_of), the PMU periods (period_of), the
-    longest pause of the program (recording_pause_ms_of) and the directory of
-    the host profiles (host_profiles_of).  The record keeps the bytes of the
-    path alive.
+    memory of the tensors (tensor_memory_of), the setting of the memory
+    helper (memory_helper_of), the PMU periods (period_of), the longest pause
+    of the program (recording_pause_ms_of) and the directory of the host
+    profiles (host_profiles_of).  The record keeps the bytes of the path alive.
     """
     profiles = host_profiles_of(environment)
     return CrucibleConfiguration(
@@ -651,6 +681,7 @@ def configuration_of(environment: Mapping[str, str]) -> CrucibleConfiguration:
         size=ctypes.sizeof(CrucibleConfiguration),
         perf_reports=perf_reports_of(environment),
         tensor_memory=tensor_memory_of(environment),
+        memory_helper=memory_helper_of(environment),
         pmu_period_hardware=period_of(environment.get(PMU_PERIOD_HARDWARE_VARIABLE)),
         pmu_period_dynamic=period_of(environment.get(PMU_PERIOD_DYNAMIC_VARIABLE)),
         pmu_period_software=period_of(environment.get(PMU_PERIOD_SOFTWARE_VARIABLE)),
@@ -2820,6 +2851,7 @@ MIRRORED_CONSTANTS: dict[str, type[enum.IntEnum]] = {
     "CRUCIBLE_TENSOR_MEMORY_": TensorMemory,
     "CRUCIBLE_MEMORY_POLICY_": MemoryPolicy,
     "CRUCIBLE_FORWARD_": LastForward,
+    "CRUCIBLE_MEMORY_HELPER_": MemoryHelper,
 }
 
 # The library of an entry line of the layout table: an entry of vessel_api.h,

@@ -43,6 +43,8 @@ constexpr CrucibleConfiguration kConfiguration{
     .size = sizeof(CrucibleConfiguration),
     .perf_reports = CRUCIBLE_PERF_REPORTS_NONE,
     .tensor_memory = CRUCIBLE_TENSOR_MEMORY_OF_PYTORCH,
+    .memory_helper = CRUCIBLE_MEMORY_HELPER_AUTOMATIC,
+    .pad0 = 0,
     .pmu_period_hardware = 0,
     .pmu_period_dynamic = 0,
     .pmu_period_software = 0,

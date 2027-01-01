@@ -2661,6 +2661,12 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::pages::MemoryHelperCounts, kPayload},
     {^^::fixy::pages::MemoryHelperThread,
      "the state and the thread handles of the memory helper: process state, never a value in a kernel signature"},
+    {^^::fixy::pages::StepAnswer, kPayload},
+    {^^::fixy::pages::ReturnBudget,
+     "the budget of the memory helper: process state in its cell, never a value in a kernel signature"},
+    {^^::fixy::pages::TurnPace,
+     "the count of the idle turns of the memory helper: a local value of its thread, never a value in a kernel "
+     "signature"},
     {^^::fixy::net::ForeignSocketRef, kDescriptor},
     {^^::fixy::net::SocketIdentityTag,
      "the tag of the identity of a socket: an incomplete class that an Id names, and never a value"},

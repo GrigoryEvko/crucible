@@ -20,6 +20,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/Fs.h>
+#include <fixy/os/MemoryHelper.h>
 #include <fixy/os/SpanCensus.h>
 #include <foundation/alloc/Spans.h>
 #include <foundation/core/Atomic.h>
@@ -588,6 +589,9 @@ void a_held_slot_costs_one_booking(::fixy::TestRunnerCtx const& test, os::RootSe
 
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    // The cases count the spans and the address space of the process, so it has no memory helper.
+    ::fixy::pages::set_memory_helper(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
+                                     ::fixy::pages::MemoryHelper::off);
     // The set lives past each broker of the test, so the end of a broker ends
     // its borrow first.
     os::RootSet const set = ::fixy::fs::mint_test_root_set(test, ::fixy::fs::RootPlan{});

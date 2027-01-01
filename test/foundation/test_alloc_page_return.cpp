@@ -32,7 +32,7 @@
 //     keeps its bytes.
 //   - A heap runs one step of its own for each flip of the purge epoch, from its
 //     next slow path on, and none with no flip.  It needs no tick for it.  The end of a
-//     task starts the step too.
+//     task starts the step too.  A flip that the purger does not tell the heaps starts none.
 //   - One slice of a heap gives back at most 16 MiB of whole free chunks, one run for each
 //     chunk, and the next slices give the rest.  With a live block on each second page, a slow
 //     path gives back exactly the runs of one slice, also when a flip comes before each one.
@@ -873,6 +873,32 @@ void tick_steps_one_time_for_each_flip(TestRunnerCtx const& test) {
         }
     });
     pass(test, "  tick_steps_one_time_for_each_flip: PASSED\n");
+}
+
+// A heap hears of no flip of the source alone.  So each free page keeps its frame through many
+// such flips, many ticks and an end of a task, and the next two flips that the heap hears of
+// give the pages back.
+void flip_of_the_source_alone_starts_no_step(TestRunnerCtx const& test) {
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        for (alloc::SizeClass const size_class : class_of_each_kind()) {
+            heap.settle();
+            take_write_and_release(heap, notes, size_class, kFewestBlocks);
+            for (std::uint32_t flip = 0; flip < 4; ++flip) {
+                TestPurger::flip_the_source_alone();
+                heap.run_slow_paths(kStepSlowPaths);
+                TestHeap::end_task();
+            }
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+            TestPurger::flip();
+            heap.run_slow_paths(kStepSlowPaths);
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+            TestPurger::flip();
+            heap.run_slow_paths(kStepSlowPaths);
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+        }
+    });
+    pass(test, "  flip_of_the_source_alone_starts_no_step: PASSED\n");
 }
 
 // The end of a task starts the step of a new epoch.  The slices of its rest come
@@ -3607,6 +3633,7 @@ int main() {
     step_gives_whole_pages_of_the_host(test);
     use_of_a_part_counts_for_the_host_page(test);
     tick_steps_one_time_for_each_flip(test);
+    flip_of_the_source_alone_starts_no_step(test);
     end_of_a_task_starts_a_step(test);
     first_slow_path_after_a_flip_starts_a_step(test);
     slice_holds_its_bound_of_pages(test);

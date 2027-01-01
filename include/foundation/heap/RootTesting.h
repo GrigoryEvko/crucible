@@ -134,11 +134,14 @@ class RootTestingDoor final : ::foundation::NoObject<RootTestingDoor> {
         return *alloc_root_.host_source_.get();
     }
 
-    // Tells the heaps the epoch of the host source, as the step of the purger does after
-    // its flip (the look of foundation/alloc/Purge.h).
+    // Tells the heaps one flip of the host source, as the step of the purger does after
+    // its flip (the look of foundation/alloc/Purge.h).  The process of the test has no purger,
+    // so the calling thread is the one that counts the flip.
     static void tell_flip_() noexcept {
-        std::uint32_t const epoch = host_source_().purge_epoch();
-        while (!try_tell_flip(alloc_root_.canary_(), epoch))
+        ChunkPurgeWriter<RootTestingDoor> const writer{};
+        static_cast<void>(host_source_().raise_asked_epoch(writer));
+        std::uint32_t const told = host_source_().raise_told_epoch(writer);
+        while (!try_tell_flip(alloc_root_.canary_(), told))
             CRUCIBLE_SPIN_PAUSE;
     }
 
@@ -170,7 +173,7 @@ class RootTestingDoor final : ::foundation::NoObject<RootTestingDoor> {
     // each contract semantic (test/fixy/test_os_chunk_purger.cpp).
     [[nodiscard]] static PurgeStep purge_with_no_root_() noexcept {
         CRUCIBLE_FATAL_INVARIANT(!alloc_root_.is_ready());
-        return HostChunkPurge::step_();
+        return HostChunkPurge::step_(FlipNews::heaps_too);
     }
 
     // Writes count into the count of the claimed slots of the heap table, and

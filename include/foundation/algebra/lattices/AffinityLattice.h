@@ -80,6 +80,13 @@ struct AffinityMask {
         return cpu.raw() <= kMaxCore && contains(::foundation::core::wrapping_narrow<std::uint16_t>(cpu.raw()));
     }
 
+    // The mask with each CPU but this one.  A CPU past kMaxCore is in no mask, so the mask stays then.
+    [[nodiscard]] constexpr AffinityMask without(CpuIndex cpu) const noexcept {
+        Words rest = words_();
+        if (cpu.raw() <= kMaxCore) rest.word[cpu.raw() / 64] &= ~(std::uint64_t{1} << (cpu.raw() % 64));
+        return of_words_(rest);
+    }
+
     [[nodiscard]] constexpr std::uint16_t popcount() const noexcept {
         std::uint16_t count = 0;
         for (auto w : words) {

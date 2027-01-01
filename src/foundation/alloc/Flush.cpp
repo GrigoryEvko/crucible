@@ -322,7 +322,7 @@ void HeapState::flush_bins() noexcept {
     if (is_sentinel(*this)) return;
     pass_gate_([this]() noexcept {
         // The blocks of the bins free pages, so the purger starts the steps of the rest again (the visits).
-        look_epoch_.store_release(alloc_root_.purge_epoch(claimed_()));
+        look_epoch_.store_release(alloc_root_.told_epoch(claimed_()));
         detail::GiveBackDoor::empty_each_bin(*this);
     });
 }

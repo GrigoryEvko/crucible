@@ -243,6 +243,14 @@
 //   parent ends no call here.  The count of the repairs tells each heap that its box
 //   is one of the parent (the fork of foundation/alloc/RunBox.h).
 //
+//   Look of the first take
+//     A child can start with more free memory than the limit of the memory helper, and
+//     it can live from that memory and map none.  Only a take that maps looks at the
+//     limit (foundation/alloc/HeldMemory.h).  So the repair leaves the state word ready
+//     with a look due.  The first take of a span in the child finds that word on its
+//     test of the init, and it goes to start_root_, which sets the plain word back and
+//     looks at the limit.  No take of another process makes a test for it.
+//
 //   Sealed heap of a live thread
 //     After a fork with no hook, a thread that the child started can make the
 //     first slow path of the child.  It holds no heap, so the repair keeps none,
@@ -347,6 +355,8 @@ enum class RootState : std::uint64_t {
 // that took it in the other bits.  A thread that reads a start of another
 // epoch reads a start whose thread a fork left out of its process.  The
 // word of ready holds the epoch 0, so the test of ready compares one word.
+// In a child of a fork, the repair leaves the word ready with a look due: the
+// phase ready and one more bit, until the first take (the repair after a fork).
 class RootWord final {
 public:
     // The word of the empty root.
@@ -360,6 +370,12 @@ public:
 
     // The word of the ready root.
     [[nodiscard]] static constexpr RootWord ready() noexcept { return RootWord{std::uint64_t{2}}; }
+
+    // The word of the ready root in a child of a fork, before its first take.
+    [[nodiscard]] static constexpr RootWord ready_with_look() noexcept { return RootWord{std::uint64_t{6}}; }
+
+    // True for the two words of the ready root.
+    [[nodiscard]] constexpr bool is_ready() const noexcept { return (word_ & std::uint64_t{2}) != 0; }
 
     [[nodiscard]] constexpr RootState state() const noexcept {
         std::uint64_t const phase = word_ & std::uint64_t{3};
@@ -478,19 +494,25 @@ public:
     AllocRoot& operator=(AllocRoot const&) = delete("the root is one object for the process");
 
     // True after the init.  One acquire load, which is a plain load on x86-64,
-    // and one compare.
-    [[nodiscard]] bool is_ready() const noexcept { return state_.load_acquire() == RootWord::ready(); }
+    // and one test.
+    [[nodiscard]] bool is_ready() const noexcept { return state_.load_acquire().is_ready(); }
+
+    // True after the init, when no look of a child is due (the repair after a fork).  Each take makes this
+    // test: one acquire load and one compare.
+    [[nodiscard]] bool is_ready_for_a_take() const noexcept { return state_.load_acquire() == RootWord::ready(); }
 
     // The record of the window of a slot, by value.  A slot that a window
     // fills is read after the init or after the publish of that window.
     [[nodiscard]] constexpr WindowRecord window(WindowSlot slot) const noexcept { return windows_.record(slot); }
 
-    // The purge epoch of the host source, for the page steps of a claimed heap
-    // (foundation/alloc/HeapState.h).  The proof of the claim reads the source with
-    // no test of its fill, and it lends the source to no const root.  One acquire
-    // load.
-    [[nodiscard]] std::uint32_t purge_epoch(ClaimedHeap const& heap) noexcept {
-        return host_source_.get(heap)->purge_epoch();
+    // The count of the news that the heaps hear of, for the look of a claimed heap, and the count of the
+    // asked flips, for its page steps (foundation/alloc/HeapState.h).  The proof of the claim reads the
+    // source with no test of its fill, and it lends the source to no const root.  One acquire load each.
+    [[nodiscard]] std::uint32_t told_epoch(ClaimedHeap const& heap) noexcept {
+        return host_source_.get(heap)->told_epoch();
+    }
+    [[nodiscard]] std::uint32_t asked_epoch(ClaimedHeap const& heap) noexcept {
+        return host_source_.get(heap)->asked_epoch();
     }
 
     // The live word of the look, for a heap whose process made its repair already.
@@ -589,7 +611,7 @@ CRUCIBLE_PROCESS_WIDE inline constinit AllocRoot alloc_root_{};
 // word and its test.
 [[nodiscard, gnu::always_inline]] inline ::foundation::core::Result<::foundation::core::Unit, TakeRefusal>
 try_ensure_root() noexcept {
-    if (!alloc_root_.is_ready()) [[unlikely]] {
+    if (!alloc_root_.is_ready_for_a_take()) [[unlikely]] {
         return detail::start_root_();
     }
     return ::foundation::core::Unit{};
@@ -598,7 +620,7 @@ try_ensure_root() noexcept {
 // Initializes the root at its first use, and ends the process at a refusal.
 // After the init, one acquire load of the state word and its test.
 [[gnu::always_inline]] inline void ensure_root() noexcept {
-    if (!alloc_root_.is_ready()) [[unlikely]] {
+    if (!alloc_root_.is_ready_for_a_take()) [[unlikely]] {
         detail::start_root_or_end_();
     }
 }

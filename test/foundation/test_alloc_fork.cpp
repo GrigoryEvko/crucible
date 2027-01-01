@@ -188,7 +188,7 @@ void purger_of_a_child_repairs_nothing(TestRunnerCtx const& test) {
             ::foundation::heap::RootTesting::wipe_canary(::foundation::effects::testing::test());
             bool const is_flipped =
                 ::fixy::pages::with_host_chunk_purger(child, [&child](::fixy::pages::HostChunkPurger& purger) noexcept {
-                    while (purger.step(child).progress == alloc::PurgeProgress::carried) {}
+                    while (purger.step(child, alloc::FlipNews::heaps_too).progress == alloc::PurgeProgress::carried) {}
                 });
             CRUCIBLE_TEST_ASSERT(child, is_flipped && alloc::alloc_root_.repairs() == 1);
             // Some takes empty the bin, and the next one makes a slow path.

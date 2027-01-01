@@ -174,6 +174,18 @@ void young_chunk_waits_one_generation(TestRunnerCtx const& test) {
     pass(test, "  young_chunk_waits_one_generation: PASSED\n");
 }
 
+// The memory helper pays for the bytes of a step (fixy/os/ReturnBudget.h), so the census has the
+// bytes of the purged chunk, and the step before it has none.
+void census_has_the_returned_bytes(TestRunnerCtx const& test) {
+    alloc::ChunkSource source{reserve_test_window()};
+    alloc::OwnedChunk const owned = start_next_chunk(source, alloc::HeapId{3});
+    write_first_byte(test, source, owned);
+    source.release_chunk(owned, kNodeZero).expect("a new chunk holds no slab");
+    CRUCIBLE_TEST_ASSERT(test, TestPurger::purge(source).returned_bytes.raw() == 0);
+    CRUCIBLE_TEST_ASSERT(test, TestPurger::purge(source).returned_bytes.raw() == alloc::kChunkBytes);
+    pass(test, "  census_has_the_returned_bytes: PASSED\n");
+}
+
 // The clean units of a chunk at the start of a life are the units with no frame:
 // each unit of a fresh chunk and of a purged one, and no unit of a dirty one, whose
 // owner wrote it.  No unit is aged, because no step looked at the chunk in this life
@@ -673,6 +685,7 @@ void threads_cycle_chunks_beside_a_purger(TestRunnerCtx const& test, Refusals re
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     young_chunk_waits_one_generation(test);
+    census_has_the_returned_bytes(test);
     chunk_starts_with_the_frames_that_it_has(test);
     adjacent_chunks_go_back_in_one_run(test);
     runs_at_each_end_of_an_extent(test);

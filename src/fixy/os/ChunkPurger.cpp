@@ -80,10 +80,14 @@ HostChunkPurger::~HostChunkPurger() {
     if (box_start_.is_some() && claim_.try_use()) ::foundation::alloc::HostChunkPurgeDoor::close_boxes_();
 }
 
-::foundation::alloc::PurgeStep HostChunkPurger::step_() noexcept {
+::foundation::alloc::PurgeStep HostChunkPurger::step_(::foundation::alloc::FlipNews news) noexcept {
     if (!claim_.try_use())
         return ::foundation::alloc::PurgeStep{.progress = ::foundation::alloc::PurgeProgress::flipped};
-    return ::foundation::alloc::HostChunkPurgeDoor::purge_();
+    return ::foundation::alloc::HostChunkPurgeDoor::purge_(news);
+}
+
+void HostChunkPurger::tell_period_() noexcept {
+    if (claim_.try_use()) ::foundation::alloc::HostChunkPurgeDoor::tell_period_();
 }
 
 ::foundation::core::Option<::foundation::alloc::PurgeStep>
@@ -99,7 +103,8 @@ HostChunkPurger::purge_at_(MonotonicReading const& now) noexcept {
         return Stepped{};
     }
     serve_boxes_(now);
-    ::foundation::alloc::PurgeStep const step = ::foundation::alloc::HostChunkPurgeDoor::purge_();
+    ::foundation::alloc::PurgeStep const step =
+        ::foundation::alloc::HostChunkPurgeDoor::purge_(::foundation::alloc::FlipNews::heaps_too);
     last_progress_ = step.progress;
     if (step.progress == ::foundation::alloc::PurgeProgress::flipped) {
         period_start_ = ::foundation::core::Option<MonotonicReading>::some(now);
@@ -141,7 +146,7 @@ void HostChunkPurger::serve_boxes_(MonotonicReading const& now) noexcept {
     ::foundation::alloc::PurgeCensus total{};
     std::uint32_t flips = 0;
     while (flips < 2) {
-        ::foundation::alloc::PurgeStep const step = step_();
+        ::foundation::alloc::PurgeStep const step = step_(::foundation::alloc::FlipNews::heaps_too);
         total = ::foundation::alloc::add_census(total, step.census);
         if (step.progress == ::foundation::alloc::PurgeProgress::flipped) ++flips;
     }

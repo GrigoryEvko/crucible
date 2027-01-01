@@ -6,11 +6,13 @@ of vessel_api.h at each create.  The checks:
 
     record     the record has the version and the size of its layout, and the
                defaults with an empty environment: the reports FAILURES, the
-               period 0 of each event, no directory, and tensors in the memory
-               of PyTorch.  Only CRUCIBLE_TENSOR_MEMORY=1 gives the memory of
-               Crucible
+               memory helper AUTOMATIC, the period 0 of each event, no directory, and
+               tensors in the memory of PyTorch.  Only CRUCIBLE_TENSOR_MEMORY=1
+               gives the memory of Crucible
     reports    CRUCIBLE_PERF_VERBOSE that starts with 1 gives EACH_STEP, else
                CRUCIBLE_PERF_QUIET that starts with 1 gives NONE
+    helper     CRUCIBLE_MEMORY_HELPER that starts with 0 gives OFF, one that
+               starts with 1 gives ON, and each other value gives AUTOMATIC
     periods    a period is ASCII decimal digits of a number above zero that
                fits 64 bits, and each other value gives 0
     pauses     the longest pause of the recording is ASCII decimal digits of a
@@ -43,10 +45,12 @@ from crucible_native import (  # noqa: E402
     ConfigurationLayout,
     CrucibleConfiguration,
     CrucibleStatus,
+    MemoryHelper,
     PerfReports,
     TensorMemory,
     configuration_of,
     host_profiles_of,
+    memory_helper_of,
     perf_reports_of,
     period_of,
     recording_notes_of,
@@ -65,6 +69,9 @@ def check_record(problems: list[str]) -> None:
     record = configuration_of({})
     check(problems, record.version == ConfigurationLayout.VERSION, "the record holds the version of its layout")
     check(problems, record.size == ctypes.sizeof(CrucibleConfiguration), "the record holds its size")
+    check(problems, record.pad0 == 0, "the pad word is zero")
+    check(problems, record.memory_helper == MemoryHelper.AUTOMATIC,
+          "an empty environment gives the memory helper AUTOMATIC")
     check(problems, record.tensor_memory == TensorMemory.OF_PYTORCH, "an empty environment keeps the memory of PyTorch")
     for value, wanted in (("1", TensorMemory.OF_CRUCIBLE), ("0", TensorMemory.OF_PYTORCH),
                           ("", TensorMemory.OF_PYTORCH), ("yes", TensorMemory.OF_PYTORCH)):
@@ -90,6 +97,16 @@ def check_reports(problems: list[str]) -> None:
           "VERBOSE=1 gives EACH_STEP")
     check(problems, perf_reports_of({"CRUCIBLE_PERF_VERBOSE": "1", "CRUCIBLE_PERF_QUIET": "1"})
           == PerfReports.EACH_STEP, "VERBOSE=1 wins over QUIET=1")
+
+
+def check_memory_helper(problems: list[str]) -> None:
+    """0 turns the memory helper off, 1 turns it on, and with each other value the cores of the process decide."""
+    for value, wanted in (("0", MemoryHelper.OFF), ("1", MemoryHelper.ON), ("", MemoryHelper.AUTOMATIC),
+                          ("on", MemoryHelper.AUTOMATIC)):
+        check(problems, memory_helper_of({"CRUCIBLE_MEMORY_HELPER": value}) == wanted,
+              f"the value {value!r} gives {wanted.name}")
+    check(problems, configuration_of({"CRUCIBLE_MEMORY_HELPER": "0"}).memory_helper == MemoryHelper.OFF,
+          "the record holds the setting of the memory helper")
 
 
 def check_periods(problems: list[str]) -> None:
@@ -155,6 +172,7 @@ def main() -> int:
     problems: list[str] = []
     check_record(problems)
     check_reports(problems)
+    check_memory_helper(problems)
     check_periods(problems)
     check_pauses(problems)
     check_notes(problems)

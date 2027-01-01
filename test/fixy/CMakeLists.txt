@@ -9559,6 +9559,43 @@ fixy_test(test_os_memory_helper test_os_memory_helper.cpp
 # because the helper watches nothing there.
 fixy_test(test_os_memory_helper_limit test_os_memory_helper_limit.cpp limited_group.cpp)
 set_property(TEST test_os_memory_helper_limit PROPERTY SKIP_RETURN_CODE 77)
+# What the memory helper returns while a program works, while it pauses and after
+# it stopped, over programs with a stated time.
+fixy_test(test_return_budget)
+# The life of the memory helper: forks beside its steps, the end of the first
+# thread, and an exit beside a step.
+fixy_test(test_memory_helper_life)
+# The memory helper of a program that states no setting, in a process with one CPU,
+# with two, and with a CPU limit of less than two.  The wrapper stands before the
+# read of the limit.  Its name is the symbol of that read, so a read with another
+# signature fails the test.
+fixy_test(test_memory_helper_cores)
+target_link_options(test_memory_helper_cores PRIVATE
+  "-Wl,--wrap=_ZN4fixy6cgroup6detail23has_less_cpu_time_than_Ej")
+# The memory helper in a program that links no library of the base and opens one
+# with dlopen.  The first library starts the helper in a call, and the second one
+# starts and ends it in its constructor.
+add_library(test_memory_helper_of_a_library SHARED memory_helper_library.cpp)
+add_library(test_memory_helper_of_a_constructor SHARED memory_helper_library.cpp)
+target_compile_definitions(test_memory_helper_of_a_constructor PRIVATE MEMORY_HELPER_IN_CONSTRUCTOR)
+add_executable(test_memory_helper_library test_memory_helper_library.cpp)
+target_include_directories(test_memory_helper_library PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(test_memory_helper_library PRIVATE crucible_dialect ${CMAKE_DL_LIBS})
+foreach(_name test_memory_helper_of_a_library test_memory_helper_of_a_constructor)
+  target_link_libraries(${_name} PRIVATE fixy)
+  add_dependencies(test_memory_helper_library ${_name})
+endforeach()
+target_compile_definitions(test_memory_helper_library PRIVATE
+  MEMORY_HELPER_LIBRARY_PATH="$<TARGET_FILE:test_memory_helper_of_a_library>"
+  MEMORY_HELPER_CONSTRUCTOR_PATH="$<TARGET_FILE:test_memory_helper_of_a_constructor>")
+if(CRUCIBLE_SAN_COMPILE_FLAGS)
+  foreach(_name test_memory_helper_library test_memory_helper_of_a_library test_memory_helper_of_a_constructor)
+    target_compile_options(${_name} PRIVATE ${CRUCIBLE_SAN_COMPILE_FLAGS})
+    target_link_options(${_name} PRIVATE ${CRUCIBLE_SAN_LINK_FLAGS})
+  endforeach()
+endif()
+add_test(NAME test_memory_helper_library COMMAND test_memory_helper_library)
+set_tests_properties(test_memory_helper_library PROPERTIES LABELS "fixy")
 # The slot of a page range: a fill, a read and an empty, and readers that
 # race one writer and see only the range and the label of one fill.
 fixy_test(test_os_page_range_slot)

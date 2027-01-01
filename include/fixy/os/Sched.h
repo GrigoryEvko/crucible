@@ -305,7 +305,7 @@ template <AffinityMask Mask, PinningPosture Posture, eff::IsCtx Ctx>
     requires ::fixy::CtxFitsAffinityMint<Ctx, Posture>
 [[nodiscard]] ::foundation::core::Result<sf::CpuPinned<Mask, Posture, sf::PinProofUnit>, ::foundation::os::Errno>
 mint_affinity(Ctx const&, ::fixy::GrantKey<sc::SyscallId::sched_setaffinity> key) noexcept {
-    CRUCIBLE_TRY(pin_event, sf::detail::sched_setaffinity_sys(key, Mask));
+    CRUCIBLE_TRY(pin_event, sf::detail::sched_setaffinity_sys(key, Mask, sf::detail::PinRecord::new_event));
     return sf::CpuPinned<Mask, Posture, sf::PinProofUnit>{0, pin_event};
 }
 
@@ -730,7 +730,7 @@ template <eff::IsCtx Ctx>
     -> ::foundation::core::Result<PriorAffinity, ::foundation::os::Errno> {
     if (mask == AffinityMask{}) return PriorAffinityDoor::none_(set_key);
     CRUCIBLE_TRY(prior, sf::detail::sched_getaffinity_sys(read_key));
-    CRUCIBLE_TRY(_, sf::detail::sched_setaffinity_sys(set_key, mask));
+    CRUCIBLE_TRY(_, sf::detail::sched_setaffinity_sys(set_key, mask, sf::detail::PinRecord::new_event));
     return PriorAffinityDoor::held_(set_key, prior);
 }
 
@@ -744,7 +744,7 @@ template <eff::IsCtx Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 change_affinity_to_mask(Ctx const&, ::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key,
                         AffinityMask const& mask) noexcept {
-    CRUCIBLE_TRY(_, sf::detail::sched_setaffinity_sys(set_key, mask));
+    CRUCIBLE_TRY(_, sf::detail::sched_setaffinity_sys(set_key, mask, sf::detail::PinRecord::new_event));
     return ::foundation::core::Unit{};
 }
 

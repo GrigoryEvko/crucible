@@ -129,6 +129,11 @@ core::Result<core::Unit, Errno> run_at_thread_exit(ThreadExitPlace place, Thread
     return core::Unit{};
 }
 
+bool has_hook_at_thread_exit(ThreadExitPlace place) noexcept {
+    std::uint8_t const bits = detail::thread_exit_bits;
+    return (bits & bit_of(place)) != 0 && (bits & (kIsArmed | kHoldsRecord)) != 0;
+}
+
 core::Result<core::Unit, Errno> run_last_at_thread_exit(core::ErasedCall const& record) noexcept {
     CRUCIBLE_FATAL_INVARIANT(record.holds_call());
     if ((detail::thread_exit_bits & kHoldsRecord) != 0) return core::err(Errno::ebusy);

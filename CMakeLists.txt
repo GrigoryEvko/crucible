@@ -637,6 +637,7 @@ add_library(fixy STATIC
   src/fixy/os/Stdio.cpp
   src/fixy/os/ThreadBlock.cpp
   src/fixy/os/ThreadMark.cpp
+  src/fixy/os/ThreadName.cpp
   src/fixy/os/ThreadTasks.cpp
   src/fixy/os/Time.cpp
   src/fixy/os/HostProfile.cpp
@@ -660,6 +661,17 @@ target_link_libraries(fixy PUBLIC foundation)
 # its library settled (cmake/HeapDoor.cmake).
 target_link_options(fixy INTERFACE
   "$<$<NOT:$<BOOL:$<TARGET_PROPERTY:CRUCIBLE_HAS_BASE_OF_ITS_LIBRARY>>>:LINKER:--require-defined=_ZN4fixy4time6detail27settle_wait_facts_at_start_Ev>")
+# The same for the start step of the memory helper of the process,
+# fixy::pages::detail::prepare_memory_helper_at_start_ of
+# src/fixy/os/MemoryHelper.cpp.  No header of the base names it, because the
+# allocator is in the layer below fixy.  So each program that links fixy gives
+# free memory back with no call, and a program that links foundation alone has
+# no helper.  A target with the property CRUCIBLE_HAS_NO_MEMORY_HELPER has none
+# either: each test of the layer foundation, which links fixy for its threads
+# and its checks, each test of the model checker, each bench, and the dispatch
+# library of the vessel, whose process holds the step of the vessel library.
+target_link_options(fixy INTERFACE
+  "$<$<NOT:$<OR:$<BOOL:$<TARGET_PROPERTY:CRUCIBLE_HAS_BASE_OF_ITS_LIBRARY>>,$<BOOL:$<TARGET_PROPERTY:CRUCIBLE_HAS_NO_MEMORY_HELPER>>>>:LINKER:--require-defined=_ZN4fixy5pages6detail31prepare_memory_helper_at_start_Ev>")
 
 # The crucible headers call the topology probe of fixy, so crucible links
 # fixy, and libfixy.a follows libcrucible.a on a consumer's link line.
@@ -2003,7 +2015,8 @@ if(NOT CRUCIBLE_BENCH AND NOT CRUCIBLE_SYNTAX_ONLY AND CMAKE_BUILD_TYPE STREQUAL
   add_executable(bench_alloc_cells bench/bench_alloc_cells.cpp bench/bench_alloc_cells_turns.cpp
                  bench/bench_alloc_cells_programs.cpp)
   target_link_libraries(bench_alloc_cells PRIVATE crucible)
-  set_target_properties(bench_alloc_cells PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bench")
+  set_target_properties(bench_alloc_cells PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bench"
+    CRUCIBLE_HAS_NO_MEMORY_HELPER TRUE)
 
   # The benches that a landing compares with the ones of main, each with the count of its cores.  They stand here for
   # the same reasons as the cells.

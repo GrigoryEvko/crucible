@@ -286,8 +286,12 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
                         "crucible_dispatch will not link correctly")
     endif()
 
+    # The vessel library is in each process that holds this one, and its start
+    # step prepares the memory helper of the process.  So this library needs no
+    # step of its own, and it holds no code that starts a thread.
     set_target_properties(crucible_dispatch PROPERTIES
         LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib
+        CRUCIBLE_HAS_NO_MEMORY_HELPER TRUE
     )
 
     # Rpath to find libtorch.so and libc10.so at runtime.  CMake adds the

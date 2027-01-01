@@ -12,6 +12,11 @@
 //   - A Vigil that a mint gives in place cannot give an error, so that mint ends the process with its text.
 //   - On a host with two memory nodes, a create has its memory policy before its first start, and a refused create
 //     leaves the default policy.
+//   - A helper value with no name and a pad word that is not zero give REFUSED.  test_vessel_c_entries has the records
+//     of older versions.
+//   - A create gives the setting of the memory helper of its record to the process, and it keeps the setting after the
+//     end of the Vigil.  With OFF, it also ends a helper that runs.  Each other case runs with no helper, because the
+//     helper is one start more, at a time that no case knows.
 
 #include "../vessel/torch/vessel_api.h"
 #include "memory_policy_probe.h"
@@ -21,11 +26,14 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/MemoryHelper.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
+#include <foundation/alloc/Spans.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/File.h>
+#include <foundation/os/PageSource.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -83,17 +91,24 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 namespace {
 
-constexpr CrucibleConfiguration kDefaultConfiguration{
-    .version = CRUCIBLE_CONFIGURATION_VERSION,
-    .size = sizeof(CrucibleConfiguration),
-    .perf_reports = CRUCIBLE_PERF_REPORTS_FAILURES,
-    .tensor_memory = CRUCIBLE_TENSOR_MEMORY_OF_PYTORCH,
-    .pmu_period_hardware = 0,
-    .pmu_period_dynamic = 0,
-    .pmu_period_software = 0,
-    .recording_pause_ms = 10000,
-    .host_profiles = nullptr,
-};
+[[nodiscard]] constexpr CrucibleConfiguration configuration_with(std::uint32_t memory_helper) noexcept {
+    return CrucibleConfiguration{
+        .version = CRUCIBLE_CONFIGURATION_VERSION,
+        .size = sizeof(CrucibleConfiguration),
+        .perf_reports = CRUCIBLE_PERF_REPORTS_FAILURES,
+        .tensor_memory = CRUCIBLE_TENSOR_MEMORY_OF_PYTORCH,
+        .memory_helper = memory_helper,
+        .pad0 = 0,
+        .pmu_period_hardware = 0,
+        .pmu_period_dynamic = 0,
+        .pmu_period_software = 0,
+        .recording_pause_ms = 10000,
+        .host_profiles = nullptr,
+    };
+}
+constexpr CrucibleConfiguration kWithNoHelper = configuration_with(CRUCIBLE_MEMORY_HELPER_OFF);
+constexpr CrucibleConfiguration kWithHelper = configuration_with(CRUCIBLE_MEMORY_HELPER_ON);
+constexpr CrucibleConfiguration kWithAutomaticHelper = configuration_with(CRUCIBLE_MEMORY_HELPER_AUTOMATIC);
 
 // The status and the handle of one create.
 struct Created {
@@ -107,8 +122,8 @@ struct Created {
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[refused-create]: the case calls the create and the destroy of the vessel library as a C caller does")
 namespace {
-[[nodiscard]] std::uint32_t create_into(CrucibleHandle& handle) noexcept {
-    return crucible_create(0, &kDefaultConfiguration, &handle);
+[[nodiscard]] std::uint32_t create_into(CrucibleHandle& handle, CrucibleConfiguration const& configuration) noexcept {
+    return crucible_create(0, &configuration, &handle);
 }
 [[nodiscard]] std::uint32_t destroy_vigil(CrucibleHandle handle) noexcept { return crucible_destroy(handle); }
 }  // namespace
@@ -116,15 +131,15 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 namespace {
 
-[[nodiscard]] Created create_vigil() noexcept {
+[[nodiscard]] Created create_vigil(CrucibleConfiguration const& configuration) noexcept {
     Created created{};
-    created.status = create_into(created.handle);
+    created.status = create_into(created.handle, configuration);
     return created;
 }
 
 // The create of a program whose host has a thread for each start, and the end of its Vigil.
-void create_and_destroy() noexcept {
-    Created const created = create_vigil();
+void create_and_destroy(CrucibleConfiguration const& configuration = kWithNoHelper) noexcept {
+    Created const created = create_vigil(configuration);
     CRUCIBLE_TEST_ASSERT(kTest, created.status == CRUCIBLE_HANDLE_LIVE && created.handle != 0);
     CRUCIBLE_TEST_ASSERT(kTest, destroy_vigil(created.handle) == CRUCIBLE_HANDLE_LIVE);
 }
@@ -133,7 +148,7 @@ void create_and_destroy() noexcept {
 void create_with_no_thread(std::uint32_t start, AtTheStart action) noexcept {
     at_the_start.store_release(action);
     starts_to_the_case.store_release(start);
-    Created const created = create_vigil();
+    Created const created = create_vigil(kWithNoHelper);
     CRUCIBLE_TEST_ASSERT(kTest, created.status == CRUCIBLE_HANDLE_NO_THREAD && created.handle == 0);
     // The create met the start of the case, and it made no start after it.
     CRUCIBLE_TEST_ASSERT(kTest, starts_to_the_case.load_acquire() == 0);
@@ -231,16 +246,63 @@ void a_mint_in_place_ends_the_process() {
     ::fixy::check::pass(kTest, "  a_mint_in_place_ends_the_process: PASSED\n");
 }
 
+void a_word_with_no_meaning_is_refused() {
+    CRUCIBLE_TEST_ASSERT(kTest, create_vigil(configuration_with(CRUCIBLE_MEMORY_HELPER_AUTOMATIC + 1)).status
+                                    == CRUCIBLE_HANDLE_REFUSED);
+    CrucibleConfiguration with_pad = kWithNoHelper;
+    with_pad.pad0 = 1;
+    CRUCIBLE_TEST_ASSERT(kTest, create_vigil(with_pad).status == CRUCIBLE_HANDLE_REFUSED);
+    ::fixy::check::pass(kTest, "  a_word_with_no_meaning_is_refused: PASSED\n");
+}
+
+// A span of the test.  The first take of a size maps it, and the test writes no byte of it, so it then takes address
+// space only.
+[[nodiscard]] ::foundation::alloc::NodeSpan take_span(::fixy::ByteCount bytes) noexcept {
+    return ::foundation::alloc::mint_node_span(kTest.cap().alloc,
+                                               ::foundation::alloc::SpanRequest{bytes, ::foundation::os::Placement{}})
+        .expect("the host maps a span of the test");
+}
+
+// Past the limit of the setting ON, and less than the held memory that AUTOMATIC asks for.
+constexpr ::fixy::ByteCount kWideBytes{std::size_t{32} << 20};
+static_assert(kWideBytes > ::fixy::pages::kHelperStartBytes && kWideBytes < ::fixy::pages::kAutomaticStartBytes);
+
+[[nodiscard]] bool has_helper_after_a_wide_take() noexcept {
+    ::foundation::alloc::NodeSpan const span = take_span(kWideBytes);
+    return ::fixy::pages::has_memory_helper();
+}
+
+// The library shares the state of the helper with the test.
+void a_create_sets_the_memory_helper() {
+    create_and_destroy(kWithHelper);
+    CRUCIBLE_TEST_ASSERT(kTest, has_helper_after_a_wide_take());
+    create_and_destroy(kWithNoHelper);
+    CRUCIBLE_TEST_ASSERT(kTest, !::fixy::pages::has_memory_helper());
+    CRUCIBLE_TEST_ASSERT(kTest, !has_helper_after_a_wide_take());
+    // The process had the threads of its Vigils, so the helper is not its first thread.  No case took a span of the
+    // size of the limit before, so that take maps memory and starts the helper.  A host with one CPU gives the process
+    // no helper.  With a CPU limit of less than two, the helper starts and ends itself.
+    ::fixy::pages::MemoryHelperCounts const before = ::fixy::pages::memory_helper_counts();
+    create_and_destroy(kWithAutomaticHelper);
+    CRUCIBLE_TEST_ASSERT(kTest, !::fixy::pages::has_memory_helper());
+    static_cast<void>(take_span(::fixy::pages::kAutomaticStartBytes));
+    bool const has_started = ::fixy::pages::memory_helper_counts().starts == before.starts + 1;
+    CRUCIBLE_TEST_ASSERT(kTest, has_started == (before.cores != ::fixy::pages::HelperCores::one));
+    ::fixy::check::pass(kTest, "  a_create_sets_the_memory_helper: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
     crucible::test::ThreadsAtRest const at_rest{};
     create_and_destroy();
     a_create_has_its_policy_before_its_first_start();
+    a_word_with_no_meaning_is_refused();
     a_mint_in_place_ends_the_process();
     each_refused_start_gives_no_vigil();
     refused_creates_leave_nothing_behind(at_rest);
     a_lost_pipeline_thread_ends_the_wait();
+    a_create_sets_the_memory_helper();
     ::fixy::check::pass(kTest, "test_vessel_start_refusals: PASSED\n");
     return 0;
 }

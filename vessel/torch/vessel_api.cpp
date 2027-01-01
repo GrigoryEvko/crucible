@@ -30,6 +30,7 @@
 #include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/LocalMemoryPolicy.h>
+#include <fixy/os/MemoryHelper.h>
 #include <fixy/os/Path.h>
 #include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
@@ -242,13 +243,31 @@ template <class Body>
     return CRUCIBLE_HANDLE_LIVE;
 }
 
-// The parts of a Vigil::Config that a record of the configuration gives
-// (CrucibleConfiguration of vessel_api.h, and configured_parts_of below).
+// The parts of a Vigil::Config that a record of the configuration gives, and the
+// setting of the memory helper of the process (CrucibleConfiguration of
+// vessel_api.h, and configured_parts_of below).
 struct ConfiguredParts {
     ::fixy::Option<::fixy::topology::ProfileDirectory> host_profiles{};
     crucible::perf::LoadOptions perf{};
     crucible::RecordPauses::Time longest_pause = crucible::RecordPauses::kPresetLongest;
+    ::fixy::pages::MemoryHelper memory_helper = ::fixy::pages::MemoryHelper::automatic;
 };
+
+// The setting of the helper word of a record, or no value for a word past
+// CRUCIBLE_MEMORY_HELPER_AUTOMATIC.
+[[nodiscard]] static ::fixy::Option<::fixy::pages::MemoryHelper> memory_helper_of(uint32_t word) noexcept {
+    using Setting = ::fixy::Option<::fixy::pages::MemoryHelper>;
+    switch (word) {
+        case CRUCIBLE_MEMORY_HELPER_OFF:
+            return Setting::some(::fixy::pages::MemoryHelper::off);
+        case CRUCIBLE_MEMORY_HELPER_ON:
+            return Setting::some(::fixy::pages::MemoryHelper::on);
+        case CRUCIBLE_MEMORY_HELPER_AUTOMATIC:
+            return Setting::some(::fixy::pages::MemoryHelper::automatic);
+        default:
+            return ::fixy::none;
+    }
+}
 
 // The reports of the perf layer of the reports word of a record, or no value
 // for a word past CRUCIBLE_PERF_REPORTS_EACH_STEP.
@@ -297,6 +316,8 @@ struct ConfigurationWords {
     KnownRecord record;
     uint32_t perf_reports = 0;
     uint32_t tensor_memory = 0;
+    uint32_t memory_helper = 0;
+    uint32_t pad0 = 0;
     uint64_t pmu_period_hardware = 0;
     uint64_t pmu_period_dynamic = 0;
     uint64_t pmu_period_software = 0;
@@ -312,10 +333,12 @@ struct ConfigurationWords {
 configured_parts_of(::fixy::Option<ConfigurationWords> given) noexcept {
     using Parts = ::fixy::Option<ConfiguredParts>;
     CRUCIBLE_LET_ELSE(words, std::move(given), ::fixy::none);
-    if (words.tensor_memory > CRUCIBLE_TENSOR_MEMORY_OF_CRUCIBLE) return ::fixy::none;
+    if (words.tensor_memory > CRUCIBLE_TENSOR_MEMORY_OF_CRUCIBLE || words.pad0 != 0) return ::fixy::none;
     CRUCIBLE_LET_ELSE(reports, reports_of(words.perf_reports), ::fixy::none);
+    CRUCIBLE_LET_ELSE(memory_helper, memory_helper_of(words.memory_helper), ::fixy::none);
     ConfiguredParts parts{};
     parts.perf.reports = reports;
+    parts.memory_helper = memory_helper;
     parts.perf.pmu_periods = crucible::perf::PmuPeriods{
         .hardware = period_of(words.pmu_period_hardware),
         .dynamic = period_of(words.pmu_period_dynamic),
@@ -384,7 +407,8 @@ static void join_memory_policy(::fixy::InitLoadCtx const& init, ::fixy::concurre
 // A new Vigil of the eager word and of the parts of the configuration in the
 // table of the handles, built through the init context of the session, and
 // its handle.  Else the refusal of a thread of its pipeline, or the refusal of
-// the admit of the table, and each one ends the new Vigil.  CreateRefusal holds
+// the admit of the table, and each one ends the new Vigil.  The setting of the
+// memory helper comes before the first take of the new Vigil.  CreateRefusal holds
 // the CRUCIBLE_HANDLE_* status of a refusal.  The calling thread holds the new
 // Vigil, so it gets the memory policy of a recording thread.  It gets the policy
 // before the start of the pipeline, so no system call stands between that start
@@ -395,6 +419,7 @@ struct CreateRefusal {
 [[nodiscard]] static ::fixy::Result<CrucibleHandle, CreateRefusal>
 create_vigil(::fixy::InitLoadCtx const& init, crucible::EagerNumerics eager, ConfiguredParts&& parts) noexcept {
     using Created = ::fixy::Result<CrucibleHandle, CreateRefusal>;
+    ::fixy::pages::set_memory_helper(init, parts.memory_helper);
     crucible::Vigil::Config config{};
     config.eager = eager;
     config.host_profiles = std::move(parts.host_profiles);
@@ -566,6 +591,8 @@ configuration_words_of(const CrucibleConfiguration* configuration) noexcept {
         .record = known,
         .perf_reports = checked.value()->perf_reports,
         .tensor_memory = checked.value()->tensor_memory,
+        .memory_helper = checked.value()->memory_helper,
+        .pad0 = checked.value()->pad0,
         .pmu_period_hardware = checked.value()->pmu_period_hardware,
         .pmu_period_dynamic = checked.value()->pmu_period_dynamic,
         .pmu_period_software = checked.value()->pmu_period_software,

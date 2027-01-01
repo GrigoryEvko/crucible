@@ -140,13 +140,16 @@ constexpr ::fixy::FixedArray<ShapeHash, NUM_OPS> SHAPE{
 };
 
 // The record of the configuration that the bench gives the C entry
-// crucible_create: the reports FAILURES, the period of each event and no
-// directory of the host profiles (CrucibleConfiguration of vessel_api.h).
+// crucible_create: the reports FAILURES, no memory helper beside the measured
+// thread, the period of each event and no directory of the host profiles
+// (CrucibleConfiguration of vessel_api.h).
 constexpr CrucibleConfiguration kEntryConfiguration{
     .version = CRUCIBLE_CONFIGURATION_VERSION,
     .size = sizeof(CrucibleConfiguration),
     .perf_reports = CRUCIBLE_PERF_REPORTS_FAILURES,
     .tensor_memory = CRUCIBLE_TENSOR_MEMORY_OF_PYTORCH,
+    .memory_helper = CRUCIBLE_MEMORY_HELPER_OFF,
+    .pad0 = 0,
     .pmu_period_hardware = 0,
     .pmu_period_dynamic = 0,
     .pmu_period_software = 0,

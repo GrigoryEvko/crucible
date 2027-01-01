@@ -971,7 +971,7 @@ void HeapState::forget_visit_after_fork_() noexcept {
 }
 
 void HeapState::run_page_slice_(HeapPace pace) noexcept {
-    std::uint32_t const epoch = alloc_root_.purge_epoch(claimed_());
+    std::uint32_t const epoch = alloc_root_.asked_epoch(claimed_());
     PageReturn way = pace == HeapPace::slow ? PageReturn::by_purger : PageReturn::by_owner;
     bool can_walk = true;
     bool can_start = true;

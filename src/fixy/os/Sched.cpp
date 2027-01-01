@@ -94,7 +94,8 @@ namespace fixy::sched {
         return ::foundation::core::err(::foundation::os::Errno::eperm);
     }
     is_held_ = false;
-    return ::foundation::os::unit_of(::fixy::detail::sched_setaffinity_sys(set_key_, mask_));
+    return ::foundation::os::unit_of(
+        ::fixy::detail::sched_setaffinity_sys(set_key_, mask_, ::fixy::detail::PinRecord::new_event));
 }
 
 }  // namespace fixy::sched
