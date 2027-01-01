@@ -1319,14 +1319,16 @@ def session_members(session: int) -> list[tuple[int, str, int]]:
 def is_group_alive(group: int) -> bool:
     """Tell if a process of a process group other than its leader is alive (the rest of the group).
 
-    An orphan of a command is no descendant of this process when this process is no subreaper.  So the function reads
-    each process of the host.  A process that ends during the read is not alive.  Complexity: one read of the stat of
-    each process of the host.
+    An orphan of a command is no descendant of this process when this process is no subreaper.  So the function asks the
+    kernel for the group of each process of the host.  A process that ends during the look is not alive.  Complexity:
+    one getpgid(2) for each process of the host, and one read of the stat of each member of the group.
     """
     for entry in os.listdir("/proc"):
         if not entry.isdigit() or int(entry) == group:
             continue
         try:
+            if os.getpgid(int(entry)) != group:
+                continue
             with open(f"/proc/{entry}/stat", "rb") as handle:
                 data = handle.read()
         except OSError:
