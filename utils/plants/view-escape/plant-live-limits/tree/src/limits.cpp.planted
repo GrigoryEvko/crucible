@@ -33,12 +33,6 @@ private:
     Items second_{};
 };
 
-void swap_owners(Items& first, Items& second) noexcept {
-    Items held = std::move(first);
-    first = std::move(second);
-    second = std::move(held);
-}
-
 unsigned long paths_that_exclude_each_other(bool is_replaced) noexcept {
     Items items{};
     auto const view = items.view();
@@ -61,14 +55,6 @@ unsigned long different_member(Two& two) noexcept {
     return view.size();
 }
 
-unsigned long swap_in_a_callee() noexcept {
-    Items first{};
-    Items second{};
-    auto const view = first.view();
-    swap_owners(first, second);
-    return view.size();
-}
-
 unsigned long owner_out_of_a_box(fc::Box<Items> box) noexcept {
     auto const view = box->view();
     Items const items = std::move(box).consume();
@@ -87,24 +73,6 @@ unsigned long owner_of_the_same_class(Two two) noexcept {
     auto const view = two.first();
     { Items const items = std::move(two).take_second(); }
     return view.size();
-}
-
-// The record of a callee holds no order, so a callee that reads a borrow and
-// then gives the owner beside it to a call that ends the owner ends the borrow.
-void drop(Items items) noexcept {
-    items = Items{};
-}
-
-unsigned long read_and_end(Items&& items, View view) noexcept {
-    unsigned long const size = view.size();
-    drop(std::move(items));
-    return size;
-}
-
-unsigned long read_before_the_end() noexcept {
-    Items items{};
-    View const view = items.view();
-    return read_and_end(std::move(items), view);
 }
 
 // A constructor names each of its arguments, so a capture of a class that holds

@@ -1,0 +1,104 @@
+// A callee moves an owner into the object of a different argument, and that object lives.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+unsigned long take_items(Items items) noexcept { return items.size(); }
+
+void swap_owners(Items& first, Items& second) noexcept {
+    Items held = std::move(first);
+    first = std::move(second);
+    second = std::move(held);
+}
+
+void turn_three(Items& first, Items& second, Items& third) noexcept {
+    Items held = std::move(first);
+    first = std::move(second);
+    second = std::move(third);
+    third = std::move(held);
+}
+
+void put_into(Items&& from, Items& to) noexcept { to = std::move(from); }
+
+void swap_when(Items& first, Items& second, bool is_on) noexcept {
+    if (is_on) {
+        swap_owners(first, second);
+    }
+}
+
+unsigned long swap_in_a_callee() noexcept {
+    Items first{};
+    Items second{};
+    View const one = first.view();
+    View const two = second.view();
+    swap_owners(first, second);
+    return one.size() + two.size();
+}
+
+unsigned long old_home_ends() noexcept {
+    Items first{};
+    Items second{};
+    View const view = first.view();
+    swap_owners(first, second);
+    first = Items{};
+    return view.size();
+}
+
+unsigned long swap_out_of_an_inner_scope() noexcept {
+    Items first{};
+    View view{};
+    {
+        Items inner{};
+        view = inner.view();
+        swap_owners(first, inner);
+    }
+    return view.size() + first.size();
+}
+
+unsigned long swap_on_one_path(bool is_on) noexcept {
+    Items first{};
+    Items second{};
+    View const view = first.view();
+    swap_when(first, second, is_on);
+    return view.size();
+}
+
+unsigned long turn_of_three() noexcept {
+    Items first{};
+    Items second{};
+    Items third{};
+    View const view = second.view();
+    turn_three(first, second, third);
+    return view.size();
+}
+
+unsigned long new_value_of_the_target() noexcept {
+    Items first{};
+    Items second{};
+    View const view = first.view();
+    put_into(std::move(first), second);
+    return view.size();
+}
+
+unsigned long loop_ends_the_old_home() noexcept {
+    Items first{};
+    Items second{};
+    View const view = first.view();
+    swap_owners(first, second);
+    unsigned long size = 0;
+    for (int turn = 0; turn < 2; ++turn) {
+        size += view.size();
+        first = Items{};
+    }
+    return size;
+}
+
+}  // namespace planted

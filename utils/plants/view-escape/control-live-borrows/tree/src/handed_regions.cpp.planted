@@ -18,6 +18,11 @@ struct RunTag final {
 using Run = ::fixy::OwnedRegion<int, RunTag>;
 using View = fc::View<int const>;
 
+struct Job {
+    Run run;
+    int mark = 0;
+};
+
 void hand_on(Run run) noexcept;
 [[nodiscard]] Run give_back(Run run) noexcept;
 void write_run(Run& run) noexcept;
@@ -87,6 +92,14 @@ unsigned long step_of_a_stage(Stage& stage) noexcept {
     View const view = stage.view();
     stage.count_a_step();
     return view.size();
+}
+
+unsigned long region_in_a_named_job(Run run) noexcept {
+    View const view = ::fixy::mint_borrowed(run);
+    Job job{std::move(run), 1};
+    unsigned long const size = view.size();
+    ::foundation::linear::drop(std::move(job.run).release());
+    return size + static_cast<unsigned long>(job.mark);
 }
 
 unsigned long different_region(Run run, Run other) noexcept {

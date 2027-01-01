@@ -1,0 +1,68 @@
+// An owner in the hidden object of a structured binding ends with the scope of the binding, or it
+// moves out by a name of the binding and ends there.  A name can also be the borrow itself.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/Record.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+unsigned long take_items(Items items) noexcept { return items.size(); }
+
+struct Pair {
+    Items first{};
+    int second = 0;
+};
+
+unsigned long object_of_a_binding_ends() noexcept {
+    Items items{};
+    View const view = items.view();
+    {
+        auto const [own, mark] = fc::Record<Items, int>{std::move(items), 3};
+        static_cast<void>(own.size() + static_cast<unsigned long>(mark));
+    }
+    return view.size();
+}
+
+unsigned long aggregate_of_a_binding_ends() noexcept {
+    Items items{};
+    View const view = items.view();
+    {
+        auto const [own, mark] = Pair{std::move(items), 3};
+        static_cast<void>(own.size() + static_cast<unsigned long>(mark));
+    }
+    return view.size();
+}
+
+unsigned long owner_leaves_by_its_name() noexcept {
+    Items items{};
+    View const view = items.view();
+    auto [own, mark] = fc::Record<Items, int>{std::move(items), 3};
+    static_cast<void>(take_items(std::move(own)));
+    return view.size() + static_cast<unsigned long>(mark);
+}
+
+unsigned long view_of_a_name() noexcept {
+    View view{};
+    {
+        auto const [own, mark] = fc::Record<Items, int>{Items{}, 3};
+        view = own.view();
+        static_cast<void>(mark);
+    }
+    return view.size();
+}
+
+unsigned long name_is_the_view() noexcept {
+    Items items{};
+    auto const [view, mark] = fc::Record<View, int>{items.view(), 3};
+    static_cast<void>(take_items(std::move(items)));
+    return view.size() + static_cast<unsigned long>(mark);
+}
+
+}  // namespace planted

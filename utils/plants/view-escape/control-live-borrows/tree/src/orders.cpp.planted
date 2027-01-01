@@ -1,0 +1,107 @@
+// A call gives a View and its owner to two parameters, and the body of the callee reads the View
+// before the end of the owner, or it ends an owner of a different View.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+unsigned long take_items(Items items) noexcept { return items.size(); }
+
+struct Snap {
+    View view{};
+    int count = 0;
+};
+
+unsigned long read_and_end(View view, Items& items) noexcept {
+    unsigned long const size = view.size();
+    items = Items{};
+    return size;
+}
+
+unsigned long end_and_read(View view, Items& items) noexcept {
+    items = Items{};
+    return view.size();
+}
+
+unsigned long read_and_end_by_a_callee(View view, Items& items) noexcept { return read_and_end(view, items); }
+
+unsigned long end_and_read_by_a_callee(View view, Items& items) noexcept { return end_and_read(view, items); }
+
+unsigned long read_a_snap_and_end(Snap const& snap, Items& items) noexcept {
+    unsigned long const size = snap.view.size();
+    items = Items{};
+    return size;
+}
+
+unsigned long read_beside(View view, Items items) noexcept { return view.size() + items.size(); }
+
+unsigned long change_the_view_and_read(View view, Items& items) noexcept {
+    items = Items{};
+    view = View{};
+    return view.size();
+}
+
+unsigned long read_and_drop(Items&& items, View view) noexcept {
+    unsigned long const size = view.size();
+    static_cast<void>(take_items(std::move(items)));
+    return size;
+}
+
+unsigned long callee_reads_first() noexcept {
+    Items items{};
+    View const view = items.view();
+    return read_and_end(view, items);
+}
+
+unsigned long callee_of_a_callee_reads_first() noexcept {
+    Items items{};
+    View const view = items.view();
+    return read_and_end_by_a_callee(view, items);
+}
+
+unsigned long object_with_the_view() noexcept {
+    Items items{};
+    Snap const snap{items.view(), 1};
+    return read_a_snap_and_end(snap, items);
+}
+
+unsigned long owner_by_a_value() noexcept {
+    Items items{};
+    View const view = items.view();
+    return read_beside(view, std::move(items));
+}
+
+unsigned long owner_by_an_rvalue() noexcept {
+    Items items{};
+    View const view = items.view();
+    return read_and_drop(std::move(items), view);
+}
+
+unsigned long view_gets_a_new_value() noexcept {
+    Items items{};
+    View const view = items.view();
+    return change_the_view_and_read(view, items);
+}
+
+unsigned long view_of_a_different_owner() noexcept {
+    Items items{};
+    Items const other{};
+    View const view = other.view();
+    return end_and_read(view, items) + end_and_read_by_a_callee(view, items);
+}
+
+unsigned long closure_gives_both() noexcept {
+    Items items{};
+    Items const other{};
+    auto run = [view = other.view(), own = std::move(items)]() mutable noexcept { return end_and_read(view, own); };
+    return run();
+}
+
+}  // namespace planted

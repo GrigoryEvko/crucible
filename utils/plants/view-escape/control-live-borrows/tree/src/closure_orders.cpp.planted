@@ -113,6 +113,29 @@ unsigned long callee_reads_first() noexcept {
     return run();
 }
 
+template <class Body>
+struct Job {
+    Body body;
+    unsigned long mark = 0;
+    unsigned long go() noexcept { return body(); }
+};
+
+unsigned long closure_in_a_job_reads_first() noexcept {
+    Items items{};
+    Job job{[view = items.view(), own = std::move(items)]() mutable noexcept { return read_and_end(view, own); }, 1};
+    return job.go();
+}
+
+unsigned long closure_in_a_job_never_runs() noexcept {
+    Items items{};
+    Job job{[view = items.view(), own = std::move(items)]() mutable noexcept {
+                own = Items{};
+                return view.size();
+            },
+            1};
+    return job.mark;
+}
+
 unsigned long store_beside_a_moved_owner() noexcept {
     Items other{};
     Shelf shelf{};

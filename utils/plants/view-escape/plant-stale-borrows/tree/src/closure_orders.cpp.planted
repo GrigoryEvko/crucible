@@ -1,5 +1,6 @@
 // A closure holds an owner by value and a View of it, and its body reads the View after the
-// end of the owner: in the same call, on one of two paths, or in the second call.
+// end of the owner: in the same call, on one of two paths, or in the second call.  The closure can
+// also stand in a class or in a different closure, which runs it.
 #include <foundation/core/Array.h>
 #include <foundation/core/Region.h>
 
@@ -13,6 +14,12 @@ using Items = fc::HeapArray<int>;
 using View = fc::View<int const>;
 
 unsigned long take_items(Items items) noexcept { return items.size(); }
+
+template <class Body>
+struct Job {
+    Body body;
+    unsigned long go() noexcept { return body(); }
+};
 
 unsigned long read_of_a_copy_of_the_view() noexcept {
     Items items{};
@@ -44,6 +51,24 @@ unsigned long second_call() noexcept {
     };
     unsigned long const first = run();
     return first + run();
+}
+
+unsigned long closure_in_a_job() noexcept {
+    Items items{};
+    Job job{[view = items.view(), own = std::move(items)]() mutable noexcept {
+        own = Items{};
+        return view.size();
+    }};
+    return job.go();
+}
+
+unsigned long closure_in_a_closure() noexcept {
+    Items items{};
+    auto run = [inner = [view = items.view(), own = std::move(items)]() mutable noexcept {
+        own = Items{};
+        return view.size();
+    }]() mutable noexcept { return inner(); };
+    return run();
 }
 
 unsigned long capture_by_reference() noexcept {

@@ -1617,19 +1617,24 @@ error late_cells src/late_cells.cpp:18 | this use reads a borrow of first in old
 error late_cells src/late_cells.cpp:24 | this use reads a borrow of first in old after the end of the scope of gone
 
 # In the unit handed_regions a region of an arena leaves its caller by a value: into a callee
-# with no body in the unit (40), into one that writes the run (46), into one that ends the token
-# (52), and into a call after a move to a new name (59).
+# with no body in the unit (47), into one that writes the run (53), into one that ends the token
+# (59), into a call after a move to a new name (66), and in a job of the body (73) or of the
+# caller (79).
 compile handed_regions src/handed_regions.cpp must-consume=on
 flag handed_regions -freflection
 exit handed_regions fail
-finding handed_regions view-escape stale-borrow src/handed_regions.cpp:40:12 | borrow of run in view after a call of planted::hand_on with a temporary, which reaches a function with no body in this unit
-finding handed_regions view-escape stale-borrow src/handed_regions.cpp:46:12 | borrow of run in view after a call of planted::write_region with a temporary
-finding handed_regions view-escape stale-borrow src/handed_regions.cpp:52:12 | borrow of run in view after the end of the scope of a temporary
-finding handed_regions view-escape stale-borrow src/handed_regions.cpp:59:12 | borrow of run in view after a call of planted::hand_on with a temporary, which reaches a function with no body in this unit
-error handed_regions src/handed_regions.cpp:40 | this use reads a borrow of run in view after a call of planted::hand_on with a temporary, which reaches a function with no body in this unit
-error handed_regions src/handed_regions.cpp:46 | this use reads a borrow of run in view after a call of planted::write_region with a temporary
-error handed_regions src/handed_regions.cpp:52 | this use reads a borrow of run in view after the end of the scope of a temporary
-error handed_regions src/handed_regions.cpp:59 | this use reads a borrow of run in view after a call of planted::hand_on with a temporary, which reaches a function with no body in this unit
+finding handed_regions view-escape stale-borrow src/handed_regions.cpp:47:12 | borrow of run in view after a call of planted::hand_on with a temporary, which reaches a function with no body in this unit
+finding handed_regions view-escape stale-borrow src/handed_regions.cpp:53:12 | borrow of run in view after a call of planted::write_region with a temporary
+finding handed_regions view-escape stale-borrow src/handed_regions.cpp:59:12 | borrow of run in view after the end of the scope of a temporary
+finding handed_regions view-escape stale-borrow src/handed_regions.cpp:66:12 | borrow of run in view after a call of planted::hand_on with a temporary, which reaches a function with no body in this unit
+finding handed_regions view-escape stale-borrow src/handed_regions.cpp:73:12 | borrow of run in view after a call of planted::hand_on_job with a temporary, which reaches a function with no body in this unit
+finding handed_regions view-escape stale-borrow src/handed_regions.cpp:79:12 | borrow of job.run in view after a call of planted::hand_on_job with a temporary, which reaches a function with no body in this unit
+error handed_regions src/handed_regions.cpp:47 | this use reads a borrow of run in view after a call of planted::hand_on with a temporary, which reaches a function with no body in this unit
+error handed_regions src/handed_regions.cpp:53 | this use reads a borrow of run in view after a call of planted::write_region with a temporary
+error handed_regions src/handed_regions.cpp:59 | this use reads a borrow of run in view after the end of the scope of a temporary
+error handed_regions src/handed_regions.cpp:66 | this use reads a borrow of run in view after a call of planted::hand_on with a temporary, which reaches a function with no body in this unit
+error handed_regions src/handed_regions.cpp:73 | this use reads a borrow of run in view after a call of planted::hand_on_job with a temporary, which reaches a function with no body in this unit
+error handed_regions src/handed_regions.cpp:79 | this use reads a borrow of job.run in view after a call of planted::hand_on_job with a temporary, which reaches a function with no body in this unit
 
 # In the unit owner_homes a call gives an owner one of two homes, and the home that got it
 # ends: the result of a step (35) and a new value over it (44), the slot of a trade (53), the
@@ -1652,19 +1657,24 @@ error owner_homes src/owner_homes.cpp:70 | this use reads a borrow of items in v
 error owner_homes src/owner_homes.cpp:81 | this use reads a borrow of items in view after the end of the scope of gone
 
 # In the unit closure_orders the body of a closure reads a View after the end of the owner in a
-# different capture, so the call of the closure is the use: a read of a copy (24), an end on one
-# of two paths (35), a second call (46) and a View that the closure captures by a reference (56).
+# different capture, so the call of the closure is the use: a read of a copy (31), an end on one
+# of two paths (42), a second call (53) and a View that the closure captures by a reference (81).
+# A call that runs a closure in a job (62) or in a different closure (71) is a use too.
 compile closure_orders src/closure_orders.cpp must-consume=on
 flag closure_orders -freflection
 exit closure_orders fail
-finding closure_orders view-escape stale-borrow src/closure_orders.cpp:24:15 | borrow of items in a closure argument after a call of a closure that captures own
-finding closure_orders view-escape stale-borrow src/closure_orders.cpp:35:15 | borrow of items in a closure argument after a call of a closure that captures own
-finding closure_orders view-escape stale-borrow src/closure_orders.cpp:46:23 | borrow of items in run after a call of planted::second_call::(lambda)::operator() with run
-finding closure_orders view-escape stale-borrow src/closure_orders.cpp:56:15 | borrow of items in a closure argument after a call of a closure that captures own
-error closure_orders src/closure_orders.cpp:24 | this use reads a borrow of items in a closure argument after a call of a closure that captures own
-error closure_orders src/closure_orders.cpp:35 | this use reads a borrow of items in a closure argument after a call of a closure that captures own
-error closure_orders src/closure_orders.cpp:46 | this use reads a borrow of items in run after a call of planted::second_call::(lambda)::operator() with run
-error closure_orders src/closure_orders.cpp:56 | this use reads a borrow of items in a closure argument after a call of a closure that captures own
+finding closure_orders view-escape stale-borrow src/closure_orders.cpp:31:15 | borrow of items in a closure argument after a call of a closure that captures own
+finding closure_orders view-escape stale-borrow src/closure_orders.cpp:42:15 | borrow of items in a closure argument after a call of a closure that captures own
+finding closure_orders view-escape stale-borrow src/closure_orders.cpp:53:23 | borrow of items in run after a call of planted::second_call::(lambda)::operator() with run
+finding closure_orders view-escape stale-borrow src/closure_orders.cpp:62:18 | borrow of items in a closure in job after a call of planted::Job::go with own
+finding closure_orders view-escape stale-borrow src/closure_orders.cpp:71:15 | borrow of items in a closure in run after a call of planted::closure_in_a_closure::(lambda)::operator() with own
+finding closure_orders view-escape stale-borrow src/closure_orders.cpp:81:15 | borrow of items in a closure argument after a call of a closure that captures own
+error closure_orders src/closure_orders.cpp:31 | this use reads a borrow of items in a closure argument after a call of a closure that captures own
+error closure_orders src/closure_orders.cpp:42 | this use reads a borrow of items in a closure argument after a call of a closure that captures own
+error closure_orders src/closure_orders.cpp:53 | this use reads a borrow of items in run after a call of planted::second_call::(lambda)::operator() with run
+error closure_orders src/closure_orders.cpp:62 | this use reads a borrow of items in a closure in job after a call of planted::Job::go with own
+error closure_orders src/closure_orders.cpp:71 | this use reads a borrow of items in a closure in run after a call of planted::closure_in_a_closure::(lambda)::operator() with own
+error closure_orders src/closure_orders.cpp:81 | this use reads a borrow of items in a closure argument after a call of a closure that captures own
 
 # In the unit ended_arenas a region leaves its name for no known place, and its arena ends: after
 # release() (52), and after a callee gave the region back and a second one ended it (64).
@@ -1675,3 +1685,86 @@ finding ended_arenas view-escape stale-borrow src/ended_arenas.cpp:52:12 | borro
 finding ended_arenas view-escape stale-borrow src/ended_arenas.cpp:64:12 | borrow of run in view after the end of the scope of a temporary
 error ended_arenas src/ended_arenas.cpp:52 | this use reads a borrow of run in view after the end of the scope of run
 error ended_arenas src/ended_arenas.cpp:64 | this use reads a borrow of run in view after the end of the scope of a temporary
+
+# In the unit bound_parts an owner in the hidden object of a structured binding ends with the scope
+# of a Record (30) and of an aggregate (40), or it moves out by its name (48).  A View of a name
+# (58) and a name that is the View (65) read after the end too.
+compile bound_parts src/bound_parts.cpp must-consume=on
+flag bound_parts -freflection
+exit bound_parts fail
+finding bound_parts view-escape stale-borrow src/bound_parts.cpp:30:12 | borrow of items in view after the end of the scope of the object of a binding
+finding bound_parts view-escape stale-borrow src/bound_parts.cpp:40:12 | borrow of items in view after the end of the scope of the object of a binding
+finding bound_parts view-escape stale-borrow src/bound_parts.cpp:48:12 | borrow of items in view after a call of planted::take_items with a temporary
+finding bound_parts view-escape stale-borrow src/bound_parts.cpp:58:12 | borrow of the object of a binding in view after the end of the scope of the object of a binding
+finding bound_parts view-escape stale-borrow src/bound_parts.cpp:65:21 | borrow of items in view after a call of planted::take_items with a temporary
+error bound_parts src/bound_parts.cpp:30 | this use reads a borrow of items in view after the end of the scope of the object of a binding
+error bound_parts src/bound_parts.cpp:40 | this use reads a borrow of items in view after the end of the scope of the object of a binding
+error bound_parts src/bound_parts.cpp:48 | this use reads a borrow of items in view after a call of planted::take_items with a temporary
+error bound_parts src/bound_parts.cpp:58 | this use reads a borrow of the object of a binding in view after the end of the scope of the object of a binding
+error bound_parts src/bound_parts.cpp:65 | this use reads a borrow of items in view after a call of planted::take_items with a temporary
+
+# In the unit two_members the code reads the View of one member after the end of its owner: of an
+# initializer (37), of a store (46) and of a copy (55).  A door also gives a reference to the View
+# that its object holds (63).
+compile two_members src/two_members.cpp must-consume=on
+flag two_members -freflection
+exit two_members fail
+finding two_members view-escape stale-borrow src/two_members.cpp:37:12 | borrow of other in two after a call of planted::take_items with a temporary
+finding two_members view-escape stale-borrow src/two_members.cpp:46:12 | borrow of other in two after a call of planted::take_items with a temporary
+finding two_members view-escape stale-borrow src/two_members.cpp:55:12 | borrow of other in copy after a call of planted::take_items with a temporary
+finding two_members view-escape stale-borrow src/two_members.cpp:63:12 | borrow of items in view after a call of planted::take_items with a temporary
+error two_members src/two_members.cpp:37 | this use reads a borrow of other in two after a call of planted::take_items with a temporary
+error two_members src/two_members.cpp:46 | this use reads a borrow of other in two after a call of planted::take_items with a temporary
+error two_members src/two_members.cpp:55 | this use reads a borrow of other in copy after a call of planted::take_items with a temporary
+error two_members src/two_members.cpp:63 | this use reads a borrow of items in view after a call of planted::take_items with a temporary
+
+# In the unit orders the callee reads the View after the end of the owner that the same call gives
+# it: itself (58), in a callee of its own (64), through an object with the View (70), after the end
+# of an owner by a value (76), on one of two paths (82) and with two captures of a closure (88).
+compile orders src/orders.cpp must-consume=on
+flag orders -freflection
+exit orders fail
+finding orders view-escape stale-borrow src/orders.cpp:58:24 | borrow of items in an argument of the call after a call of planted::end_and_read with items
+finding orders view-escape stale-borrow src/orders.cpp:64:36 | borrow of items in an argument of the call after a call of planted::end_and_read_by_a_callee with items
+finding orders view-escape stale-borrow src/orders.cpp:70:31 | borrow of items in snap after a call of planted::end_and_read_a_snap with items
+finding orders view-escape stale-borrow src/orders.cpp:76:34 | borrow of items in an argument of the call after a call of planted::end_the_value_and_read with a temporary
+finding orders view-escape stale-borrow src/orders.cpp:82:29 | borrow of items in an argument of the call after a call of planted::end_when_and_read with items
+finding orders view-escape stale-borrow src/orders.cpp:88:15 | borrow of items in a closure argument after a call of a closure that captures own
+error orders src/orders.cpp:58 | this use reads a borrow of items in an argument of the call after a call of planted::end_and_read with items
+error orders src/orders.cpp:64 | this use reads a borrow of items in an argument of the call after a call of planted::end_and_read_by_a_callee with items
+error orders src/orders.cpp:70 | this use reads a borrow of items in snap after a call of planted::end_and_read_a_snap with items
+error orders src/orders.cpp:76 | this use reads a borrow of items in an argument of the call after a call of planted::end_the_value_and_read with a temporary
+error orders src/orders.cpp:82 | this use reads a borrow of items in an argument of the call after a call of planted::end_when_and_read with items
+error orders src/orders.cpp:88 | this use reads a borrow of items in a closure argument after a call of a closure that captures own
+
+# In the unit owner_swaps a callee moves the owner into the object of a different argument, and that
+# object ends: after a swap (38), two swaps (48), a swap into an inner scope (58) and a turn of three
+# (68).  The old value of the target of a move ends in the callee (76).  The second pass of a loop
+# reads after the first one ended the new home (86).
+compile owner_swaps src/owner_swaps.cpp must-consume=on
+flag owner_swaps -freflection
+exit owner_swaps fail
+finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:38:12 | borrow of first in view after an assignment of second
+finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:48:12 | borrow of first in view after an assignment of first
+finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:58:12 | borrow of first in view after the end of the scope of inner
+finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:68:12 | borrow of second in view after an assignment of first
+finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:76:12 | borrow of second in view after a call of planted::put_into with second
+finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:86:17 | borrow of first in view after an assignment of second
+error owner_swaps src/owner_swaps.cpp:38 | this use reads a borrow of first in view after an assignment of second
+error owner_swaps src/owner_swaps.cpp:48 | this use reads a borrow of first in view after an assignment of first
+error owner_swaps src/owner_swaps.cpp:58 | this use reads a borrow of first in view after the end of the scope of inner
+error owner_swaps src/owner_swaps.cpp:68 | this use reads a borrow of second in view after an assignment of first
+error owner_swaps src/owner_swaps.cpp:76 | this use reads a borrow of second in view after a call of planted::put_into with second
+error owner_swaps src/owner_swaps.cpp:86 | this use reads a borrow of first in view after an assignment of second
+
+# In the unit kept_owners the owner goes into a Box (33) or into one of two arguments (44), and each
+# home ends.  The body of a loop ends the owner of the View that the loop reads (50).
+compile kept_owners src/kept_owners.cpp must-consume=on
+flag kept_owners -freflection
+exit kept_owners fail
+finding kept_owners view-escape stale-borrow src/kept_owners.cpp:33:12 | borrow of items in view after the end of the scope of box
+finding kept_owners view-escape stale-borrow src/kept_owners.cpp:44:12 | borrow of items in view after the end of the scope of one
+finding kept_owners view-escape stale-borrow src/kept_owners.cpp:50:38 | borrow of items in the cursor of a loop after an assignment of items
+error kept_owners src/kept_owners.cpp:33 | this use reads a borrow of items in view after the end of the scope of box
+error kept_owners src/kept_owners.cpp:44 | this use reads a borrow of items in view after the end of the scope of one
+error kept_owners src/kept_owners.cpp:50 | this use reads a borrow of items in the cursor of a loop after an assignment of items

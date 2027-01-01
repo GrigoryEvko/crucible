@@ -1051,14 +1051,16 @@ void add_ended_targets(tree type, TypeSet& set, Visits& visits) {
     visit_fields(type, [&](tree field) { add_ended_targets(without_array(TREE_TYPE(field)), set, visits); });
 }
 
-// Adds TYPE and each part of it by value that has an end to SET.
+// Adds TYPE and each part of it by value that has an end to SET.  A class with no destructor can
+// still hold the right to write a run, which ends with no code (is_owner_class).
 void add_parts(tree type, TypeSet& set, Visits& visits) {
     type = element_class(type);
-    if (type == NULL_TREE || !CLASS_TYPE_P(type) || readable_class(type) == NULL_TREE || !is_owner_class(type)
-        || !visits.enter(type)) {
+    if (type == NULL_TREE || !CLASS_TYPE_P(type) || readable_class(type) == NULL_TREE || !visits.enter(type)) {
         return;
     }
-    add_id(set, TYPE_UID(type));
+    if (is_owner_class(type)) {
+        add_id(set, TYPE_UID(type));
+    }
     visit_fields(type, [&](tree field) { add_parts(TREE_TYPE(field), set, visits); });
 }
 

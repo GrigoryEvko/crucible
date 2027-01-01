@@ -1,0 +1,75 @@
+// An owner in the hidden object of a structured binding lives: the scope of the binding is around
+// the read, or the owner moved out by a name of the binding into a home that lives.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/Record.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+unsigned long take_items(Items items) noexcept { return items.size(); }
+
+struct Two {
+    Items first{};
+    Items second{};
+};
+
+unsigned long object_of_a_binding_lives() noexcept {
+    Items items{};
+    View const view = items.view();
+    auto const [own, mark] = fc::Record<Items, int>{std::move(items), 3};
+    return view.size() + own.size() + static_cast<unsigned long>(mark);
+}
+
+unsigned long owner_leaves_into_a_home() noexcept {
+    Items items{};
+    View const view = items.view();
+    Items home{};
+    {
+        auto [own, mark] = fc::Record<Items, int>{std::move(items), 3};
+        home = std::move(own);
+        static_cast<void>(mark);
+    }
+    return view.size() + home.size();
+}
+
+unsigned long first_of_two_owners_leaves() noexcept {
+    Items items{};
+    View const view = items.view();
+    Items home{};
+    {
+        auto [first, second] = Two{std::move(items), Items{}};
+        home = std::move(first);
+        static_cast<void>(second.size());
+    }
+    return view.size() + home.size();
+}
+
+unsigned long owner_leaves_by_a_reference() noexcept {
+    Items items{};
+    View const view = items.view();
+    Items home{};
+    {
+        fc::Record<Items, int> record{std::move(items), 3};
+        auto& [own, mark] = record;
+        home = std::move(own);
+        static_cast<void>(mark);
+    }
+    return view.size() + home.size();
+}
+
+unsigned long name_is_the_view() noexcept {
+    Items const items{};
+    Items other{};
+    auto const [view, mark] = fc::Record<View, int>{items.view(), 3};
+    static_cast<void>(take_items(std::move(other)));
+    return view.size() + static_cast<unsigned long>(mark);
+}
+
+}  // namespace planted

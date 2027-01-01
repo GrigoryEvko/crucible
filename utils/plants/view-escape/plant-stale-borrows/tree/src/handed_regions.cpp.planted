@@ -18,7 +18,14 @@ struct RunTag final {
 using Run = ::fixy::OwnedRegion<int, RunTag>;
 using View = fc::View<int const>;
 
+// A job has no destructor, so its region ends with no code.
+struct Job {
+    Run run;
+    int mark = 0;
+};
+
 void hand_on(Run run) noexcept;
+void hand_on_job(Job job) noexcept;
 
 template <class Region>
 void end_region(Region region) noexcept {
@@ -56,6 +63,19 @@ unsigned long callee_after_a_new_name(Run run) noexcept {
     View const view = ::fixy::mint_borrowed(run);
     Run next = std::move(run);
     hand_on(std::move(next));
+    return view.size();
+}
+
+unsigned long region_in_a_named_job(Run run) noexcept {
+    View const view = ::fixy::mint_borrowed(run);
+    Job job{std::move(run), 1};
+    hand_on_job(std::move(job));
+    return view.size();
+}
+
+unsigned long region_in_the_job_of_the_caller(Job job) noexcept {
+    View const view = ::fixy::mint_borrowed(job.run);
+    hand_on_job(std::move(job));
     return view.size();
 }
 

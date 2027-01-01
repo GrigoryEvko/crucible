@@ -1,0 +1,52 @@
+// An owner goes into a Box, or into one of two arguments that can keep it, and a home lives.  A
+// loop copies the elements of a View into a number, and the owner ends after it.
+#include <foundation/effects/Ctx.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+unsigned long take_items(Items items) noexcept { return items.size(); }
+
+void put_in_one(Items& one, Items& two, Items given, bool is_first) noexcept {
+    if (is_first) {
+        one = std::move(given);
+    } else {
+        two = std::move(given);
+    }
+}
+
+unsigned long box_lives(::foundation::effects::Alloc alloc) noexcept {
+    Items items{};
+    View const view = items.view();
+    auto const box = fc::mint_box<Items>(alloc, std::move(items));
+    return view.size() + box->size();
+}
+
+unsigned long one_keeper_lives(bool is_first) noexcept {
+    Items items{};
+    View const view = items.view();
+    Items one{};
+    Items two{};
+    put_in_one(one, two, std::move(items), is_first);
+    return view.size() + one.size() + two.size();
+}
+
+int loop_before_the_end() noexcept {
+    Items items{};
+    int sum = 0;
+    for (int const word : items.view()) {
+        sum += word;
+    }
+    items = Items{};
+    return sum;
+}
+
+}  // namespace planted

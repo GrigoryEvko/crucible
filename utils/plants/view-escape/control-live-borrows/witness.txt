@@ -582,3 +582,29 @@ exit closure_orders pass
 compile owner_turns src/owner_turns.cpp must-consume=on
 flag owner_turns -freflection -fplugin-arg-crucible_quarantine-loans-limit=600
 exit owner_turns pass
+
+# In the unit bound_parts the hidden object of a structured binding lives, or its owner moved out by
+# a name of the binding into a home that lives.
+compile bound_parts src/bound_parts.cpp must-consume=on
+flag bound_parts -freflection
+exit bound_parts pass
+
+# In the unit two_members the owner of the View of a different member ends.
+compile two_members src/two_members.cpp must-consume=on
+flag two_members -freflection
+exit two_members pass
+
+# In the unit orders the callee reads the View first, or the owner that ends is no owner of the View.
+compile orders src/orders.cpp must-consume=on
+flag orders -freflection
+exit orders pass
+
+# In the unit owner_swaps a callee moves the owner into the object of a different argument, which lives.
+compile owner_swaps src/owner_swaps.cpp must-consume=on
+flag owner_swaps -freflection
+exit owner_swaps pass
+
+# In the unit kept_owners a home of the owner lives, or the loop ends before the owner.
+compile kept_owners src/kept_owners.cpp must-consume=on
+flag kept_owners -freflection
+exit kept_owners pass

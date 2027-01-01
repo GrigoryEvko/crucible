@@ -1,0 +1,91 @@
+// A call gives a View and its owner to two parameters, and the body of the callee reads the View
+// after the end of the owner: itself, in a callee of its own, through an object with the View,
+// after the end of an owner by a value, or on one of two paths.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+unsigned long take_items(Items items) noexcept { return items.size(); }
+
+struct Snap {
+    View view{};
+    int count = 0;
+};
+
+unsigned long read_and_end(View view, Items& items) noexcept {
+    unsigned long const size = view.size();
+    items = Items{};
+    return size;
+}
+
+unsigned long end_and_read(View view, Items& items) noexcept {
+    items = Items{};
+    return view.size();
+}
+
+unsigned long read_and_end_by_a_callee(View view, Items& items) noexcept { return read_and_end(view, items); }
+
+unsigned long end_and_read_by_a_callee(View view, Items& items) noexcept { return end_and_read(view, items); }
+
+unsigned long end_and_read_a_snap(Snap const& snap, Items& items) noexcept {
+    items = Items{};
+    return snap.view.size();
+}
+
+unsigned long end_the_value_and_read(View view, Items items) noexcept {
+    items = Items{};
+    return view.size();
+}
+
+unsigned long end_when_and_read(View view, Items& items, bool is_on) noexcept {
+    if (is_on) {
+        items = Items{};
+    }
+    return view.size();
+}
+
+unsigned long callee_ends_first() noexcept {
+    Items items{};
+    View const view = items.view();
+    return end_and_read(view, items);
+}
+
+unsigned long callee_of_a_callee_ends_first() noexcept {
+    Items items{};
+    View const view = items.view();
+    return end_and_read_by_a_callee(view, items);
+}
+
+unsigned long object_with_the_view() noexcept {
+    Items items{};
+    Snap const snap{items.view(), 1};
+    return end_and_read_a_snap(snap, items);
+}
+
+unsigned long owner_by_a_value() noexcept {
+    Items items{};
+    View const view = items.view();
+    return end_the_value_and_read(view, std::move(items));
+}
+
+unsigned long one_of_two_paths(bool is_on) noexcept {
+    Items items{};
+    View const view = items.view();
+    return end_when_and_read(view, items, is_on);
+}
+
+unsigned long closure_gives_both() noexcept {
+    Items items{};
+    auto run = [view = items.view(), own = std::move(items)]() mutable noexcept { return end_and_read(view, own); };
+    return run();
+}
+
+}  // namespace planted

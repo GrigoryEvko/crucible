@@ -1,0 +1,80 @@
+// An object holds two Views, and the owner of the View that the code does not read ends.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+unsigned long take_items(Items items) noexcept { return items.size(); }
+
+struct Two {
+    View first{};
+    View second{};
+};
+
+struct Outer {
+    Two two{};
+    View third{};
+};
+
+unsigned long first_member_lives() noexcept {
+    Items const items{};
+    Items other{};
+    Two const two{items.view(), other.view()};
+    static_cast<void>(take_items(std::move(other)));
+    return two.first.size();
+}
+
+unsigned long view_out_of_a_member() noexcept {
+    Items const items{};
+    View view{};
+    {
+        Items const other{};
+        Two const two{items.view(), other.view()};
+        view = two.first;
+    }
+    return view.size();
+}
+
+unsigned long new_value_of_a_member_lives() noexcept {
+    Items const items{};
+    Items other{};
+    Two two{items.view(), other.view()};
+    two.second = items.view();
+    static_cast<void>(take_items(std::move(other)));
+    return two.first.size() + two.second.size();
+}
+
+unsigned long copy_of_the_object() noexcept {
+    Items const items{};
+    Items other{};
+    Two const two{items.view(), other.view()};
+    Two const copy = two;
+    static_cast<void>(take_items(std::move(other)));
+    return copy.first.size();
+}
+
+unsigned long name_of_a_binding() noexcept {
+    Items const items{};
+    Items other{};
+    auto const [first, second] = Two{items.view(), other.view()};
+    static_cast<void>(second.size());
+    static_cast<void>(take_items(std::move(other)));
+    return first.size();
+}
+
+unsigned long member_beside_an_inner_object() noexcept {
+    Items const items{};
+    Items other{};
+    Outer const outer{Two{items.view(), other.view()}, items.view()};
+    static_cast<void>(take_items(std::move(other)));
+    return outer.third.size();
+}
+
+}  // namespace planted
