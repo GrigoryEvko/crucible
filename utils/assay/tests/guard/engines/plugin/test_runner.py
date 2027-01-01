@@ -69,21 +69,12 @@ REGISTRY_ROWS = (
         "a planted rule of the policy admit | mark it"
     ),
 )
-# The fake ninja prints the planted dependency log for `-t deps`, and the planted inputs of all for each other tool.
-FAKE_NINJA = """\
-import sys
-from pathlib import Path
-build = Path(sys.argv[sys.argv.index("-C") + 1])
-named = build / f"inputs-{sys.argv[-1]}.txt"
-listed = named if named.is_file() else build / "inputs.txt"
-sys.stdout.write((build / "deps.txt" if "deps" in sys.argv else listed).read_text())
-"""
 # The fake ctest prints the planted test list of the directory of --test-dir.
-FAKE_CTEST = """\
-import sys
-from pathlib import Path
-directory = Path(sys.argv[sys.argv.index("--test-dir") + 1])
-sys.stdout.write((directory / "tests.json").read_text())
+FAKE_CTEST = """for word; do
+  [ "$before" = --test-dir ] && exec cat "$word/tests.json"
+  before=$word
+done
+exit 1
 """
 HEAD = "# a planted ledger\n"
 EMPTY_LEDGER = f"{HEAD}format 1\nrule {RULE}\n"
@@ -133,12 +124,9 @@ class Scratch:
         self.ledger = rule_ledger.ledger_path(RULE, root)
         self.ledger.parent.mkdir(parents=True)
         self.ledger.write_text(EMPTY_LEDGER, encoding="utf-8")
-        self.ninja = root / "ninja.py"
-        self.ninja.write_text(f"#!{sys.executable}\n{FAKE_NINJA}", encoding="utf-8")
-        self.ninja.chmod(0o755)
-        self.ctest = root / "ctest.py"
-        self.ctest.write_text(f"#!{sys.executable}\n{FAKE_CTEST}", encoding="utf-8")
-        self.ctest.chmod(0o755)
+        # The fake ninja also prints the planted dependency log.
+        self.ninja = Path(testing.planted_ninja(root))
+        self.ctest = Path(testing.planted_shell(root, "ctest", FAKE_CTEST))
         self.configure(BASE_NAME, "Debug")
         self.objects: dict[str, tuple[list[str], str, bool]] = {}
         self.fixtures: dict[str, tuple[str, str]] = {}

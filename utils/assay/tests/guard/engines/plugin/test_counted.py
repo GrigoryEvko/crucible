@@ -10,7 +10,6 @@ Exit 0 when each case holds, else 1.
 
 import dataclasses
 import functools
-import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -27,13 +26,6 @@ from assay.readers import cmake, compdb, sections
 RULE = heavy_include.RULE
 KIND = heavy_include.HEAVY
 LEDGER_HEAD = "# A planted ledger.\nformat 1\nrule heavy-include\n"
-# The fake ninja prints the planted inputs of the target of `-t inputs TARGET`.
-FAKE_NINJA = """\
-import sys
-from pathlib import Path
-build = Path(sys.argv[sys.argv.index("-C") + 1])
-sys.stdout.write((build / f"inputs-{sys.argv[-1]}.txt").read_text())
-"""
 COST_ROWS = (
     "\n" + header_costs.MARKER + "\n"
     "heavy <chrono> | 1.120 G, 70628 lines\n"
@@ -63,10 +55,8 @@ def plant_inputs(build: Path, targets: Mapping[str, Sequence[str]]) -> None:
     """Give a planted build a ninja that lists the planted inputs of each target, and a CMake cache that names it."""
     for target, inputs in targets.items():
         (build / f"inputs-{target}.txt").write_text("".join(f"{name}\n" for name in inputs), encoding="utf-8")
-    tool = build / "ninja.py"
-    tool.write_text(f"#!{sys.executable}\n{FAKE_NINJA}", encoding="utf-8")
-    tool.chmod(0o755)
-    cmake.plant(build, cache={"CMAKE_GENERATOR": "Ninja", "CMAKE_MAKE_PROGRAM": ("FILEPATH", str(tool))})
+    program = ("FILEPATH", testing.planted_ninja(build))
+    cmake.plant(build, cache={"CMAKE_GENERATOR": "Ninja", "CMAKE_MAKE_PROGRAM": program})
 
 
 def object_name(unit: str) -> str:

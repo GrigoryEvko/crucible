@@ -80,6 +80,15 @@ The planted program
     runs the Python of this process.  The mode of the file lets each user
     run it.
 
+    planted_shell() writes a shell script in the same way.  The start of a
+    Python takes approximately 30 ms and the one of a shell 1 ms, so a
+    program that a test runs many times and that only prints a file is a
+    shell script.  planted_ninja() is such a program.  It prints files of
+    the build directory of -C:
+      * deps.txt for `-t deps`
+      * inputs-TARGET.txt for each other call, with TARGET the last word
+      * inputs.txt when the directory holds no file of the target.
+
 The wait
     wait_until() looks at a condition at a constant interval, until the
     condition holds or a limit ends.  It tells if the condition holds at
@@ -125,6 +134,21 @@ HANG_LIMIT_S = 120.0
 # The state letters of /proc/PID/stat of a process that ended.  A process with no such file gets "X" (the end of a
 # process).
 GONE_STATES = frozenset({"Z", "X"})
+# The text of the planted ninja, without its first line (the planted program).
+PLANTED_NINJA = """for word; do
+  case "$before" in
+    -C) build=$word ;;
+    -t) tool=$word ;;
+  esac
+  before=$word
+done
+if [ "$tool" = deps ]; then
+  exec cat "$build/deps.txt"
+elif [ -f "$build/inputs-$before.txt" ]; then
+  exec cat "$build/inputs-$before.txt"
+fi
+exec cat "$build/inputs.txt"
+"""
 # The marks of the line of a case that holds and of a case that does not hold (the cases).
 HOLDS_MARK = "  ok   "
 FAILS_MARK = "  FAIL "
@@ -162,6 +186,25 @@ def planted_program(directory: Path, name: str, text: str) -> str:
     path.write_text(f"#!{sys.executable}\n{text}", encoding="utf-8")
     path.chmod(0o755)
     return str(path)
+
+
+def planted_shell(directory: Path, name: str, text: str) -> str:
+    """Write a shell script as an executable program file of a case, and return its path (the planted program).
+
+    Args:
+        directory: The directory of the file
+        name: The name of the file
+        text: The text of the script, without its first line
+    """
+    path = directory / name
+    path.write_text(f"#!/bin/sh\n{text}", encoding="utf-8")
+    path.chmod(0o755)
+    return str(path)
+
+
+def planted_ninja(directory: Path) -> str:
+    """Write the ninja that prints the planted files of a build, and return its path (the planted program)."""
+    return planted_shell(directory, "ninja", PLANTED_NINJA)
 
 
 @contextlib.contextmanager

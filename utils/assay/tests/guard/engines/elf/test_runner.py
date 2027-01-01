@@ -14,7 +14,6 @@ Cases
 import contextlib
 import os
 import platform
-import sys
 from collections.abc import Callable, Iterator, Mapping
 from functools import partial
 from pathlib import Path
@@ -33,15 +32,6 @@ REGISTRY_ROWS = (
     "rule artifact-symbols engine=elf scope=builddir ledger=count doc=XII | a planted symbol rule | lower it",
     "rule codegen-shapes engine=elf scope=builddir ledger=none doc=XXII.R12 | a planted shape rule | keep it",
 )
-# A fake ninja: `ninja -C DIR -t inputs TARGET` prints the file inputs-TARGET.txt of the build directory, or the file
-# inputs.txt for a target with no file of its own.
-FAKE_NINJA = """\
-import sys
-from pathlib import Path
-build = Path(sys.argv[sys.argv.index("-C") + 1])
-own = build / f"inputs-{sys.argv[-1]}.txt"
-sys.stdout.write((own if own.is_file() else build / "inputs.txt").read_text())
-"""
 KIND = "planted-kind"
 UNIT = 'extern "C" int planted_sink(int);\nint planted_entry(int value) { return planted_sink(value) + 1; }\n'
 BROKEN_UNIT = "int planted_entry( {\n"
@@ -116,9 +106,7 @@ def directory_cases(expect: testing.Expect) -> None:
         root = Path(scratch_text) / "tree"
         build = root / "build"
         build.mkdir(parents=True)
-        ninja = root / "ninja.py"
-        ninja.write_text(f"#!{sys.executable}\n{FAKE_NINJA}", encoding="utf-8")
-        ninja.chmod(0o755)
+        ninja = Path(testing.planted_ninja(root))
         (build / "build-kind.txt").write_text(f"{KIND}\n", encoding="utf-8")
         (build / "inputs.txt").write_text(
             "CMakeFiles/f.dir/a.o\nCMakeFiles/f.dir/a.cpp\nlibx.a\ntool\n", encoding="utf-8"

@@ -163,6 +163,25 @@ def program_cases(expect: testing.Expect) -> None:
         "planted_program() writes an executable file in the directory, and the file runs its text",
         program.endswith("/tool") and is_executable and done.exit == 0 and done.out == "two words\n",
     )
+    with tempfile.TemporaryDirectory(prefix="assay-testing-") as scratch:
+        build = Path(scratch) / "a build"
+        build.mkdir()
+        ninja = testing.planted_ninja(Path(scratch))
+
+        def printed(*words: str) -> tuple[int, str]:
+            """Return the exit and the output of the planted ninja for some words after the build directory."""
+            ran = proc.run(proc.Command([ninja, "-C", str(build), *words], timeout_s=proc.QUICK_S))
+            return ran.exit, ran.out
+
+        missing = printed("-t", "inputs", "all")
+        for name in ("deps", "inputs", "inputs-one"):
+            (build / f"{name}.txt").write_text(f"the text of {name}\n", encoding="utf-8")
+        found = [printed("-t", "deps"), printed("-t", "inputs", "one"), printed("-t", "inputs", "two")]
+    expect("the planted ninja fails for a build with no planted file", missing[0] != 0 and missing[1] == "")
+    expect(
+        f"the planted ninja prints the log, the inputs of a target and the inputs of each other target: {found}",
+        found == [(0, f"the text of {name}\n") for name in ("deps", "inputs-one", "inputs")],
+    )
 
 
 def wait_cases(expect: testing.Expect) -> None:
