@@ -41,9 +41,10 @@ Dropped runs
     pages.  The share decides nothing: a run with 55 % was bad, and runs with two thirds were good.
 
 Rows
-    Each count of takes has the kinds p50 and p99, in microseconds: the median, the least and the most over the runs
-    that count.  The row fresh-frames has the kind huge, the share of the huge pages in percent.  The row data-tlb has
-    the kind misses, the misses for 100 pages of the takes.
+    Each count of takes has the kinds p90 and p99, in microseconds: the median, the least and the most over the runs
+    that count.  The line of a run has the p50 too, but no row keeps it: some threads are faster in both of their wakes,
+    and their share changes from run to run (bench/bench_cold_wakes.cpp).  The row fresh-frames has the kind huge, the
+    share of the huge pages in percent.  The row data-tlb has the kind misses, the misses for 100 pages of the takes.
 
 Exit status
     0 when each build has each of its runs, 1 when a build has too few runs that count, 2 for wrong words, and 4 when a
@@ -98,6 +99,7 @@ class Takes:
     """The times of one count of takes in one run."""
 
     p50_ns: int
+    p90_ns: int
     p99_ns: int
 
 
@@ -146,7 +148,9 @@ def parse_run(text: str) -> Run:
         record = json.loads(text)
         if record["suite"] != NAME:
             raise WakeError(f"the output is of the suite {record['suite']}, and not of {NAME}")
-        takes = {row["name"]: Takes(int(row["p50_ns"]), int(row["p99_ns"])) for row in record["rows"]}
+        takes = {
+            row["name"]: Takes(int(row["p50_ns"]), int(row["p90_ns"]), int(row["p99_ns"])) for row in record["rows"]
+        }
         misses = record["data_tlb_misses"]
         counted = int(misses["samples"])
         run = Run(
@@ -198,13 +202,13 @@ def order_of_turns(builds: int, runs: int) -> list[int]:
 
 
 def line_of(program: Path, run: Run) -> str:
-    """Give the line that tells of one run: the p50 and the p99 of each count of takes."""
+    """Give the line that tells of one run: the p50, the p90 and the p99 of each count of takes."""
     times = ", ".join(
-        f"{name} {takes.p50_ns / NANOSECONDS_OF_MICROSECOND:.1f} {takes.p99_ns / NANOSECONDS_OF_MICROSECOND:.1f}"
-        for name, takes in run.takes.items()
+        " ".join([name, *(f"{time / NANOSECONDS_OF_MICROSECOND:.1f}" for time in (one.p50_ns, one.p90_ns, one.p99_ns))])
+        for name, one in run.takes.items()
     )
     layout = f"{run.misses_of_page:.2f} TLB misses for a page, {run.huge_percent} % huge frames"
-    return f"{program}: {layout}, p50 and p99 in us: {times}{'' if run.counts else ', dropped'}"
+    return f"{program}: {layout}, p50, p90 and p99 in us: {times}{'' if run.counts else ', dropped'}"
 
 
 def measure(
@@ -255,7 +259,7 @@ def summary(runs: Sequence[Run]) -> list[database.BenchRow]:
     rows: list[database.BenchRow] = []
     for name in runs[0].takes:
         takes = [run.takes[name] for run in runs]
-        for kind, times in (("p50", [one.p50_ns for one in takes]), ("p99", [one.p99_ns for one in takes])):
+        for kind, times in (("p90", [one.p90_ns for one in takes]), ("p99", [one.p99_ns for one in takes])):
             rows.append(bench_rows.summed(name, kind, "us", [time / NANOSECONDS_OF_MICROSECOND for time in times]))
     rows.append(bench_rows.summed("fresh-frames", "huge", "percent", [float(run.huge_percent) for run in runs]))
     rows.append(bench_rows.summed("data-tlb", "misses", "percent", [100.0 * run.misses_of_page for run in runs]))

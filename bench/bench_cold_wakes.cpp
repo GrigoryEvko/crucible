@@ -40,11 +40,17 @@
 //   wakes.  A run with too many misses for a page measures the host and not the allocator, so the command that reads
 //   the output drops it (utils/assay/loop/cold_wakes.py).  The reads of the counter stand outside of the time.
 //
+// Two kinds of threads
+//   The takes of some threads miss the caches about half as often, with the same misses of the data TLB.  They need a
+//   third fewer cycles, and 4,000 of them are a fifth faster.  Most such threads are fast in both of their wakes.  The
+//   probable cause is the place of their frames, which the program cannot read.  The share of these threads goes from
+//   none to two thirds from run to run.  So the p50 follows the host, and the p90 stands among the other threads.
+//
 // Output
 //   One line of JSON with integers:
 //     {"suite": "cold-wakes", "threads": 128, "huge_frames_percent": 100, "pages": 1000,
 //      "data_tlb_misses": {"samples": 256, "p50": 1090}, "rows": [
-//      {"name": "first-40-takes", "samples": 256, "p50_ns": 14210, "p99_ns": 29900}, ...]}
+//      {"name": "first-40-takes", "samples": 256, "p50_ns": 14210, "p90_ns": 16800, "p99_ns": 29900}, ...]}
 //   The misses have no samples on a host that gives the program no such counter.
 //   The program measures with the clock of the process, whose read waits for the loads before it.
 
@@ -336,9 +342,10 @@ void print_rows(Times const& times, Misses const& misses, Plan const& plan, std:
     for (::fixy::Index<kRows> const row : kTakes.indices()) {
         bench::Percentiles const found = percentiles_of(
             count, [&times, row](std::size_t sample) noexcept { return times.nanoseconds_of(row, sample); });
-        bench::print("{}{{\"name\": \"{}\", \"samples\": {}, \"p50_ns\": {}, \"p99_ns\": {}}}",
+        bench::print("{}{{\"name\": \"{}\", \"samples\": {}, \"p50_ns\": {}, \"p90_ns\": {}, \"p99_ns\": {}}}",
                      row.raw() == 0 ? ::fixy::TextView{""} : ::fixy::TextView{", "}, kNames.at(row), count,
                      ::fixy::saturating_narrow<std::uint64_t>(found.p50),
+                     ::fixy::saturating_narrow<std::uint64_t>(found.p90),
                      ::fixy::saturating_narrow<std::uint64_t>(found.p99));
     }
     bench::print("]}}\n");

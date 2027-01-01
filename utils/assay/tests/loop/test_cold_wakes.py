@@ -41,10 +41,16 @@ sys.exit(7 if (root / "build-bench" / "broken").exists() else 0)
 """
 
 
-def line_of(misses: int, p50_ns: int, suite: str = cold_wakes.NAME, samples: int = 256) -> str:
+def line_of(misses: int, p90_ns: int, suite: str = cold_wakes.NAME, samples: int = 256) -> str:
     """Give the output of a run with so many misses for 1,000 pages, whose two rows follow from one time."""
     rows = [
-        {"name": f"first-{takes}-takes", "samples": 256, "p50_ns": p50_ns * scale, "p99_ns": p50_ns * scale * 2}
+        {
+            "name": f"first-{takes}-takes",
+            "samples": 256,
+            "p50_ns": p90_ns * scale // 2,
+            "p90_ns": p90_ns * scale,
+            "p99_ns": p90_ns * scale * 2,
+        }
         for takes, scale in ((40, 1), (400, 2))
     ]
     counted = {"samples": samples, "p50": misses}
@@ -90,7 +96,7 @@ def parse_cases(expect: testing.Expect) -> None:
     expect(
         "a run gives its threads, its share of huge frames, its misses and a row for each count of takes",
         (run.threads, run.huge_percent, run.misses_of_page) == (128, 93, 1.09)
-        and run.takes["first-400-takes"] == cold_wakes.Takes(28000, 56000),
+        and run.takes["first-400-takes"] == cold_wakes.Takes(14000, 28000, 56000),
     )
     expect("an output of another suite is refused", "suite alloc" in refusal_of(line_of(1090, 14000, suite="alloc")))
     expect("an output with no JSON is refused", "does not read" in refusal_of("no line"))
@@ -153,8 +159,9 @@ def summary_cases(expect: testing.Expect) -> None:
     found = {(row.name, row.kind): row for row in rows}
     expect(
         "a time is the median over the runs in microseconds, with the least and the most beside it",
-        found["first-40-takes", "p50"] == database.BenchRow("first-40-takes", "p50", "us", 15.0, 14.0, 32.0, 3),
+        found["first-40-takes", "p90"] == database.BenchRow("first-40-takes", "p90", "us", 15.0, 14.0, 32.0, 3),
     )
+    expect("no row keeps the p50, which follows the host", all(kind != "p50" for _, kind in found))
     expect("the share of huge frames is a row of its own", found["fresh-frames", "huge"].least == 93.0)
     expect("the misses for 100 pages are a row of their own", found["data-tlb", "misses"].median == 108.0)
     expect("each count of takes has two rows", len(rows) == 6)
@@ -223,7 +230,7 @@ def command_cases(expect: testing.Expect) -> None:
         )
         is_plain = "128 threads" in run.condition and "/" not in run.condition
         expect(f"its condition names no path: {run.condition}", is_plain)
-        expect("it holds the median of the runs", found[0].rows["first-40-takes", "p50"].median == 14.5)
+        expect("it holds the median of the runs", found[0].rows["first-40-takes", "p90"].median == 14.5)
 
 
 def tree_cases(expect: testing.Expect) -> None:
