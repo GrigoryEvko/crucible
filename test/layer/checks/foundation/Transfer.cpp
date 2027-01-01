@@ -451,6 +451,12 @@ static_assert(detail::holds_plain_borrow(^^::foundation::core::Box<NeverDefined>
 static_assert(detail::can_write_owner(^^NeverDefined&, ^^OwnerOfDoors));
 static_assert(detail::can_write_owner(^^NeverDefined const&, ^^OwnerOfDoors));
 
+// A pointer to const void can name an object of each class, so it counts as a plain borrow.
+static_assert(detail::holds_plain_borrow(^^void*, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^void const*, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^void const* const*, ^^OwnerOfDoors));
+static_assert(!detail::holds_plain_borrow(^^std::byte const*, ^^OwnerOfDoors));
+
 // A class can keep the object of its type argument as a number, which no member names.  The
 // mark tells it, and a class that holds such a class reaches the object too.
 template <class T>

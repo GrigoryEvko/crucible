@@ -338,7 +338,8 @@
 //     still write what they name, so only the const of the target counts.  The
 //     const of an object does not hold for its mutable members.  A class that
 //     is only declared counts as a writer, also a const one, because the check
-//     cannot read its members.  So the header of the nested class includes the
+//     cannot read its members, and so does the target of a member of the type
+//     void const*.  So the header of the nested class includes the
 //     definition of each class that it borrows.  A value in a cell that
 //     states handoff_cell{} belongs to the cell on its way between two sides,
 //     so the pointer of an owner in it, such as a BoxCell, names the block of
@@ -1406,7 +1407,8 @@ private:
 //                   own state of the value, so it is held
 //
 // A class that is only declared shows no part, so it is a hit in each region: its definition can
-// hold a pointer or a mutable member.
+// hold a pointer or a mutable member.  A pointer to const void can name an object of such a class,
+// so it is a hit too.
 class PlainBorrow {
 public:
     using Walk = ::foundation::core::detail::TypeWalk;
@@ -1458,7 +1460,7 @@ public:
         const bool is_const = std::meta::is_const_type(place);
         const std::meta::info bare = ::foundation::reflect::bare_type(place);
         if (bare == owner_ || std::meta::is_function_type(bare)) return false;
-        if (!is_class_or_union(bare)) return !is_const;
+        if (!is_class_or_union(bare)) return !is_const || std::meta::is_void_type(bare);
         if (states(bare, ^^synchronized) || states(bare, ^^payload_cell)) return false;
         if (is_const && names_no_object(bare)) return false;
         walk.push_reached(bare, is_const ? borrowed_const : borrowed);

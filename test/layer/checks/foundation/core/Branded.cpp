@@ -33,6 +33,12 @@ static_assert(!std::is_constructible_v<BrandedView<int, CheckBrand>, View<int>>)
 static_assert(sizeof(BrandedView<int, CheckBrand>) == sizeof(View<int>));
 static_assert(alignof(BrandedView<int, CheckBrand>) == alignof(View<int>));
 
+// A branded view states that it is a borrow of its elements, with their const, as a View does.
+static_assert(type_parts_v<BrandedView<int, CheckBrand>>.is_borrow);
+static_assert(type_parts_v<BrandedView<int, CheckBrand>>.borrow_target == ^^int);
+static_assert(!type_parts_v<BrandedView<int, CheckBrand>>.is_borrow_target_const);
+static_assert(type_parts_v<BrandedView<int const, CheckBrand>>.is_borrow_target_const);
+
 // The body of a scope gives a value that does not hold the brand.
 struct GivesCount final {
     template <class Brand>

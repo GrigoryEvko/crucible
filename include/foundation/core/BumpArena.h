@@ -115,6 +115,11 @@
 //       one dangles
 //     - A class that holds its values in raw storage, such as an Option, and an
 //       owner of the base, such as an Atomic, give their type arguments
+//     - A class template with raw bytes that could hold a value of a type
+//       argument, and with no member of that type, stops the build
+//       (holds_raw_words of foundation/core/TypeParts.h).  One limit stays:
+//       bytes have no type, so an array of bytes passes, and the walk does not
+//       see a borrow that code writes into it as bytes
 //   The walk trusts the brand of a Ref.  A type that states an arena tag as its
 //   brand_type gives a Ref of that tag for each of its objects (to() of
 //   foundation/core/Ref.h), so only an arena of the tag builds such an object: each

@@ -424,8 +424,8 @@ that the axis does not apply to the row.
 | `mint_box(T0_1, T0_2&& ...)` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 110 |
 | `mint_box(foundation::core::Hole<T0_1, T0_2, T0_3>&&, T0_4&& ...)` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 110 |
 | `mint_box_built` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 3 |
-| `mint_branded_scope(foundation::core::View<T0_1, T0_2>, T0_3&&)` | `include/foundation/core/Branded.h` | Y | Y | Y | Y | token | · | HS14: 35 |
-| `mint_branded_scope(foundation::core::ViewMut<T0_1, T0_2, T0_3>&&, T0_4&&)` | `include/foundation/core/Branded.h` | Y | Y | Y | Y | token | · | HS14: 35 |
+| `mint_branded_scope(foundation::core::View<T0_1, T0_2>, T0_3&&)` | `include/foundation/core/Branded.h` | Y | Y | Y | Y | token | · | HS14: 36 |
+| `mint_branded_scope(foundation::core::ViewMut<T0_1, T0_2, T0_3>&&, T0_4&&)` | `include/foundation/core/Branded.h` | Y | Y | Y | Y | token | · | HS14: 36 |
 | `mint_bump_arena` | `include/foundation/core/BumpArena.h` | Y | - | Y | Y | token | · | HS14: 66 |
 | `mint_c_text` | `include/foundation/core/Text.h` | Y | Y | Y | · | token | · | HS14: 3 |
 | `mint_checked_segments` | `include/foundation/core/Reduce.h` | Y | Y | Y | Y | token | · | HS14: 2 |
@@ -475,9 +475,9 @@ that the axis does not apply to the row.
 | `mint_static_text(const char*)` | `include/foundation/core/Text.h` | Y | Y | Y | · | token | · | HS14: 3 |
 | `mint_static_text(const char*, std::size_t)` | `include/foundation/core/Text.h` | Y | Y | Y | · | token | · | HS14: 3 |
 | `mint_strided_rows` | `include/foundation/core/StridedRows.h` | Y | Y | Y | Y | token | · | HS14: 4 |
-| `mint_strided_scope(foundation::core::StridedView<T0_1, T0_2>, T0_3&&)` | `include/foundation/core/Strided.h` | Y | Y | Y | Y | token | · | HS14: 13 |
-| `mint_strided_scope(foundation::core::StridedViewMut<T0_1, T0_2, T0_3>&, T0_4&&)` | `include/foundation/core/Strided.h` | Y | Y | Y | Y | token | · | HS14: 13 |
-| `mint_strided_view` | `include/foundation/core/Strided.h` | Y | Y | Y | Y | token | · | HS14: 25 |
+| `mint_strided_scope(foundation::core::StridedView<T0_1, T0_2>, T0_3&&)` | `include/foundation/core/Strided.h` | Y | Y | Y | Y | token | · | HS14: 14 |
+| `mint_strided_scope(foundation::core::StridedViewMut<T0_1, T0_2, T0_3>&, T0_4&&)` | `include/foundation/core/Strided.h` | Y | Y | Y | Y | token | · | HS14: 14 |
+| `mint_strided_view` | `include/foundation/core/Strided.h` | Y | Y | Y | Y | token | · | HS14: 26 |
 | `mint_strided_view_mut` | `include/foundation/core/Strided.h` | Y | Y | Y | Y | token | · | HS14: 22 |
 | `mint_text_of_bytes` | `include/foundation/core/Region.h` | Y | - | Y | · | token | · | HS14: 2 |
 

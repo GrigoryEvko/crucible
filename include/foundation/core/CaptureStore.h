@@ -1287,7 +1287,13 @@ concept StoresNoEpochBorrowOutside = !detail::stores_borrow_outside_(
 // call share one brand, so a body that enters its own call again could store a
 // loan of the inner run.  The plugin rule brand-reentry reports such a call.
 //
-// A const element is no question, so a body can write a mutable member of it.
+// A door that lends a const element does not ask the question.  A body can
+// still store a borrow in a mutable member of it, and the plugin rule
+// view-escape refuses that store: it names the element behind a parameter, and
+// behind a handle that states refers{}, such as a View or a BrandedView.  One
+// limit stays: in one function, a store through a named View, or in a loop over
+// a View, loses the owner of the elements, so the rule stale-borrow gives no
+// finding for a later read.
 // Complexity: one read of a kept answer, and one walk of each type in a unit.
 template <class Element>
 concept LentElement = !detail::stores_borrow_in_(^^Element&);

@@ -44,6 +44,13 @@ static_assert(!std::is_convertible_v<StridedIndex<2, CheckBrand>, StridedIndex<2
 static_assert(!std::is_constructible_v<StridedIndex<2, CheckBrand>, std::size_t, std::size_t>);
 static_assert(!std::is_constructible_v<BrandedStridedView<int, 2, CheckBrand>, StridedView<int, 2>>);
 
+// A branded strided view states that it is a borrow of its elements, with their const, as a
+// StridedView does.
+static_assert(type_parts_v<BrandedStridedView<int, 2, CheckBrand>>.is_borrow);
+static_assert(type_parts_v<BrandedStridedView<int, 2, CheckBrand>>.borrow_target == ^^int);
+static_assert(!type_parts_v<BrandedStridedView<int, 2, CheckBrand>>.is_borrow_target_const);
+static_assert(type_parts_v<BrandedStridedView<int const, 2, CheckBrand>>.is_borrow_target_const);
+
 // The body of a scope gives a value that does not hold the brand.
 struct GivesCount final {
     template <class Brand>

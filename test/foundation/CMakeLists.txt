@@ -9673,6 +9673,14 @@ foundation_neg_compile_test(neg_core_strided_walk_other_scope
 foundation_neg_compile_test(neg_strided_scope_static_local
   "an object of static or thread storage duration holds a value of a scope brand, so the value outlives the call of its mint"
   "KeepsLastIndex::operator\\(\\): kept")
+# A branded view states refers{}, so the store walk names the elements behind it.  A const element
+# can still have a mutable member that keeps a borrow.
+foundation_neg_compile_test(neg_core_branded_scope_stores_in_mutable_member
+  "this function stores a borrow of the local numbers into the target of the parameter view"
+  "the borrowed object can end before the object that keeps the borrow")
+foundation_neg_compile_test(neg_strided_scope_stores_in_mutable_member
+  "this function stores a borrow of the local numbers into the target of the parameter view"
+  "the borrowed object can end before the object that keeps the borrow")
 # GCC gives no note of the constraint for this call, so the check file of
 # foundation/core/Strided.h pins the gate on the same closure.
 foundation_neg_compile_test(neg_strided_scope_returns_closure

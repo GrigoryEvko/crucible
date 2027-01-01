@@ -431,7 +431,7 @@ mint_branded_scope(View<T, Extent> view, Body&& body) noexcept;
 // Views of columns of one count with the fresh brand of the scope, and the
 // writer of a scope (BrandedViewMut below), from its own run.
 template <class T, ::foundation::brand::IsBrand Brand>
-class BrandedView final {
+class[[= ::foundation::transfer::refers{^^T}]] BrandedView final {
     View<T> run_{};
 
     template <class... Refused, class U, std::size_t Extent, class Body, ::foundation::brand::IsBrand Fresh>

@@ -2105,7 +2105,7 @@ mint_strided_scope(StridedViewMut<T, Rank, Brand>& view, Body&& body) noexcept;
 // a strided view of the same sizes.
 template <class T, std::size_t Rank, ::foundation::brand::IsBrand Brand>
     requires ViewElement<T> && StridedRank<Rank>
-class BrandedStridedView final {
+class[[= ::foundation::transfer::refers{^^T}]] BrandedStridedView final {
     StridedView<T, Rank> view_;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
