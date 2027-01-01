@@ -57,6 +57,16 @@
 //   the first item, also when it opens after some pushes.  The producer waits for a consumer
 //   that did not open, so the owner opens each one.
 //
+// Place of a count
+//   Each read stores the count of its consumer, and the next read loads the cursor and the address
+//   of the counts.  A load waits for a store before it whose address has the same low 12 bits (the
+//   start of a position of fixy/concurrent/SpscRing.h).  The two loaded words stand in the first 8
+//   bytes of their lines.  So a count is the last word of its line, and no read waits for it at
+//   these two, wherever the ring and the block of the counts lie.
+//   With the counts in the first words of their lines, 21 of 599 runs of single reads lost 20 to
+//   69 %.  A holder of a position whose binding starts a line adds a third such word.  In this form,
+//   no run of 600 lost more than 10 %.
+//
 // Positions
 //   The position of a side lives with its holder and not in the ring, as in fixy/concurrent/
 //   SpscRing.h.  A move gives it to the next holder and empties the source, and the end of a
@@ -229,8 +239,15 @@ private:
     using cell_index = ::foundation::core::Index<Capacity>;
     using cursor_writer_ = ::fixy::SoleWriterProof<BroadcastRing, BroadcastProducerRole>;
     using line_writer_ = ::fixy::SoleWriterProof<BroadcastRing, BroadcastConsumerRole>;
-    // The count of one consumer, on a line of its own.
-    using count_line_ = ::foundation::core::CacheLine<::foundation::core::Atomic<StreamCount, line_writer_>>;
+    // The count of one consumer, on a line of its own, in the last word of the line (the place of
+    // a count).
+    struct CountAtLineEnd_ final {
+        ::foundation::core::FixedArray<std::uint8_t, 56> const words_before{};
+        ::foundation::core::Atomic<StreamCount, line_writer_> count{};
+    };
+    using count_line_ = ::foundation::core::CacheLine<CountAtLineEnd_>;
+    static_assert(sizeof(CountAtLineEnd_) == 64 && sizeof(count_line_) == 64,
+                  "fixy::concurrent::BroadcastRing: the count of a consumer is the last word of its one line.");
 
     // A count that no consumer reaches (the limit of the count): the count of an emptied
     // position.
@@ -379,7 +396,7 @@ public:
         if (published.count() <= passed) return no_item_<std::size_t>(published, own);
         std::size_t const count = cells_.lend_run(cell_of_(passed), published.count() - passed, body);
         own.passed_.advance(::fixy::WideStep<Capacity>::check_within_bound(count));
-        count_of_(own.index_)->store_release(prove_line_writer_(), StreamCount::running(own.passed_));
+        count_of_(own.index_).store_release(prove_line_writer_(), StreamCount::running(own.passed_));
         return Received<std::size_t>{count};
     }
 
@@ -393,7 +410,7 @@ public:
         if (published.count() <= passed) return no_item_<T>(published, own);
         T const item = cells_.load(cell_of_(passed));
         own.passed_.bump();
-        count_of_(own.index_)->store_release(prove_line_writer_(), StreamCount::running(own.passed_));
+        count_of_(own.index_).store_release(prove_line_writer_(), StreamCount::running(own.passed_));
         return Received<T>{item};
     }
 
@@ -411,7 +428,7 @@ public:
         if (own.passed_.get() == no_holder_) [[unlikely]] {
             emptied_position_abort_();
         }
-        count_of_(own.index_)->store_release(prove_line_writer_(), StreamCount::ended(own.passed_));
+        count_of_(own.index_).store_release(prove_line_writer_(), StreamCount::ended(own.passed_));
         own.empty_();
     }
 
@@ -425,7 +442,7 @@ public:
     [[nodiscard]] bool has_each_side_ended() const noexcept {
         if (!cursor_->load_acquire().has_ended()) return false;
         for (count_line_ const& line : counts_)
-            if (!line->load_acquire().has_ended()) return false;
+            if (!line->count.load_acquire().has_ended()) return false;
         return true;
     }
 
@@ -436,9 +453,11 @@ private:
     [[nodiscard]] static constexpr line_writer_ prove_line_writer_() noexcept { return {}; }
 
     // The count of one consumer.  Its index comes from a position, so it is in the block.
-    [[nodiscard, gnu::always_inline]] count_line_& count_of_(std::uint32_t consumer) noexcept {
+    [[nodiscard, gnu::always_inline]] ::foundation::core::Atomic<StreamCount, line_writer_>&
+    count_of_(std::uint32_t consumer) noexcept {
         return first_of_(::foundation::core::detail::BaseLayerRead{},
-                         frame_run_(::foundation::core::BroadcastRingFrameKeyDoor::key_(), counts_))[consumer];
+                         frame_run_(::foundation::core::BroadcastRingFrameKeyDoor::key_(), counts_))[consumer]
+            ->count;
     }
 
     // Why a consumer finds no item.  A consumer that waits runs this path, so it stands in line.
@@ -467,14 +486,14 @@ private:
         if (last.found == detail::WalkFound::no_consumer) return last;
         // This look only decides whether to walk, and the walk loads the count again.  So it
         // needs no order, but Atomic has no read with less than acquire order.
-        StreamCount const slowest = count_of_(last.slowest)->load_acquire();
+        StreamCount const slowest = count_of_(last.slowest).load_acquire();
         if (!slowest.has_ended() && slowest.count() + Capacity == head) return last;
         CRUCIBLE_FATAL_INVARIANT(head < broadcast_item_limit);
         std::uint32_t const consumers = static_cast<std::uint32_t>(counts_.size());
         StreamCount least{};
         std::uint32_t named = 0;
         for (std::uint32_t consumer = 0; consumer < consumers; ++consumer) {
-            StreamCount const seen = count_of_(consumer)->load_acquire();
+            StreamCount const seen = count_of_(consumer).load_acquire();
             if (consumer == 0 || seen < least) {
                 least = seen;
                 named = consumer;
