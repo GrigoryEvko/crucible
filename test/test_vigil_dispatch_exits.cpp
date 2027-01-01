@@ -66,8 +66,13 @@ enum class Reads : uint8_t {
 };
 constexpr uint32_t READ_OPS = 4;
 
-// The ops of one round of run_loop.
+// The ops of one round of run_loop.  The detector reports the loop at the last of LOOP_REPORT_OPS
+// ops: two rounds and the window after them.  A test that waits for the region of the loop gives no
+// op more.  When the program is slow, the region comes before its next op, which takes the region,
+// and then no region is pending.  LOOP_REST_OPS more ops end that round.
 constexpr uint32_t LOOP_OPS = 6;
+constexpr uint32_t LOOP_REPORT_OPS = 2 * LOOP_OPS + IterationDetector::K;
+constexpr uint32_t LOOP_REST_OPS = LOOP_OPS - IterationDetector::K;
 
 // Whether the front end watches a forward, as it does for a prepare.
 enum class Watch : uint8_t {
@@ -211,15 +216,18 @@ public:
         flush();
     }
 
-    // Runs count ops of a loop with no mark, such as the fill of the weights, whose
+    // Runs the next count ops of a loop with no mark, such as the fill of the weights, whose
     // round has LOOP_OPS ops.  Gives how many of them replayed.
     uint32_t run_loop(uint32_t count, Flush flushes = Flush::Yes) {
         uint32_t compiled = 0;
         for (uint32_t op = 0; op < count; ++op) {
-            OpData fill = make_op(iteration_, op % LOOP_OPS);
-            fill.entry.schema_hash = SchemaHash{0xF800 + op % LOOP_OPS};
+            OpData fill = make_op(iteration_, loop_place_);
+            fill.entry.schema_hash = SchemaHash{0xF800 + loop_place_};
             compiled += give(fill).is_compiled() ? 1u : 0u;
-            if (op % LOOP_OPS == LOOP_OPS - 1) ++iteration_;
+            if (++loop_place_ == LOOP_OPS) {
+                loop_place_ = 0;
+                ++iteration_;
+            }
         }
         if (flushes != Flush::No) flush();
         return compiled;
@@ -315,6 +323,8 @@ private:
     void flush() { CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok()); }
 
     uint32_t iteration_ = 0;
+    // The place of the next op of run_loop in its round.
+    uint32_t loop_place_ = 0;
     uint64_t other_ops_ = 0;
 };
 
@@ -699,8 +709,9 @@ void test_a_branch_switches_to_a_region_of_many_slots() {
 void test_a_loop_before_the_first_forward_gives_way() {
     for (const uint32_t last_ops : ::fixy::FixedArray<uint32_t, 4>{0u, 1u, 3u, LOOP_OPS - 1}) {
         Program program{};
-        (void)program.run_loop(4 * LOOP_OPS);
+        (void)program.run_loop(LOOP_REPORT_OPS);
         crucible::test::flush_and_wait_region_published(kTest, program.vigil);
+        (void)program.run_loop(LOOP_REST_OPS);
         CRUCIBLE_TEST_ASSERT(kTest, program.run_loop(3 * LOOP_OPS) > LOOP_OPS && program.region_ops() == LOOP_OPS);
         CRUCIBLE_TEST_ASSERT(kTest, program.run_loop(last_ops) == last_ops && program.vigil.is_compiled());
         CRUCIBLE_TEST_ASSERT(kTest, program.run_model(0, 1, NUM_OPS) == 0);
@@ -710,7 +721,7 @@ void test_a_loop_before_the_first_forward_gives_way() {
     }
     for (const bool comes_in_the_forward : ::fixy::FixedArray<bool, 2>{false, true}) {
         Program program{};
-        (void)program.run_loop(4 * LOOP_OPS, comes_in_the_forward ? Flush::No : Flush::Yes);
+        (void)program.run_loop(LOOP_REPORT_OPS, comes_in_the_forward ? Flush::No : Flush::Yes);
         if (!comes_in_the_forward) crucible::test::flush_and_wait_region_published(kTest, program.vigil);
         (void)program.run_model(0, 1, NUM_OPS, comes_in_the_forward ? Flush::AfterFirstOp : Flush::Yes);
         (void)program.run_model(0, 1, NUM_OPS);
