@@ -625,6 +625,29 @@ template <class Entries, class Holds>
     return true;
 }
 
+// The entries between the ask for the memory of an entry and its turn (holds_every_ahead).
+inline constexpr std::size_t kEntriesAhead = 16;
+
+// True when holds gives true for each place below count.  The walk stops at the first false.
+//
+// The entries at the places name memory which the kernels of a large model leave in no cache.
+// So ask(place) asks the cache for the memory of an entry, kEntriesAhead entries before its
+// turn.  Linear in count.
+template <class Ask, class Holds>
+[[nodiscard]] constexpr bool holds_every_ahead(std::size_t count, Ask&& ask, Holds&& holds) {
+    const std::size_t asked = count > kEntriesAhead ? count - kEntriesAhead : 0;
+    for (std::size_t place = 0; place < ::fixy::min(asked, kEntriesAhead); ++place)
+        ask(place);
+    for (std::size_t place = 0; place < asked; ++place) {
+        ask(place + kEntriesAhead);
+        if (!holds(place)) return false;
+    }
+    for (std::size_t place = asked; place < count; ++place) {
+        if (!holds(place)) return false;
+    }
+    return true;
+}
+
 // The first of count places in a sorted run whose entry is not before a key, or
 // count for none.  is_before gives true for the place of an entry before the key.
 // Logarithmic in count.
@@ -1010,8 +1033,14 @@ inline constinit PyObject* const no_dict = Py_None;
     return {.object = object, .cls = cls, .dict_place = place == nullptr ? &no_dict : place, .dict = dict};
 }
 
+// True when an object stands before another one in a pinned state, by its address.  Each
+// compare reads all of them or finds one, so the order decides nothing that a caller sees.
+[[nodiscard]] static bool is_object_before(PinnedObject const& left, PinnedObject const& right) noexcept {
+    return std::less<PyObject*>{}(left.object, right.object);
+}
+
 // The pinned state of the tuple of a prepare (is_pinned_state), which the
-// result borrows.  Linear in the references and the objects.
+// result borrows.  Linear in the references, plus the sort of the objects.
 [[nodiscard]] static PinnedState pinned_state_of(PyObject* tuple) {
     PinnedState pinned{.tuple = tuple, .references = {}, .objects = {}};
     PyObject* const references = part_of(tuple, PinnedPart::references);
@@ -1024,7 +1053,17 @@ inline constinit PyObject* const no_dict = Py_None;
         pinned.objects.push_back(
             object_of(item_of(objects, place), item_of(objects, place + 1), item_of(objects, place + 2)));
     });
+    std::sort(pinned.objects.begin(), pinned.objects.end(), is_object_before);
     return pinned;
+}
+
+// True when an object is one of the objects of a pinned state.  Logarithmic in them.
+[[nodiscard]] static bool is_pinned_object(PinnedState const& pinned, PyObject* object) noexcept {
+    std::vector<PinnedObject> const& objects = pinned.objects;
+    const std::size_t place = first_place(objects.size(), [&objects, object](std::size_t at) {
+        return is_object_before(objects[at], {.object = object});
+    });
+    return place < objects.size() && objects[place].object == object;
 }
 
 // True when an OrderedDict or a set has other keys than a tuple, or the same ones in
@@ -1076,20 +1115,49 @@ inline constinit PyObject* const no_dict = Py_None;
     return !is_same;
 }
 
+// True when the place of a pinned reference still holds its object.
+[[nodiscard]] static bool holds_reference(PinnedReference const& held) noexcept { return *held.place == held.object; }
+
+// True when a pinned object still has its class and its __dict__.  The read of a
+// __dict__ makes none, because the pinned state holds the dict that the object
+// already has.
+[[nodiscard]] static bool holds_object(PinnedObject const& held) noexcept {
+    return &Py_TYPE(held.object)->ob_base.ob_base == held.cls
+        && (held.dict_place == nullptr || *held.dict_place == held.dict);
+}
+
+// The most references and objects of a plan that a replay compares with no ask to
+// the cache (holds_references).  A model with so few pins has small kernels, which
+// leave the memory of its pins in the cache.
+inline constexpr std::size_t kFewPins = 128;
+
+// True when each reference and each object of a large pinned state holds
+// (holds_every_ahead).  Linear in the two.
+[[nodiscard]] CRUCIBLE_NOINLINE static bool holds_many_pins(PinnedState const& pinned) noexcept {
+    std::vector<PinnedReference> const& references = pinned.references;
+    std::vector<PinnedObject> const& objects = pinned.objects;
+    return holds_every_ahead(
+               references.size(), [&references](std::size_t later) { __builtin_prefetch(references[later].place); },
+               [&references](std::size_t place) { return holds_reference(references[place]); })
+        && holds_every_ahead(
+               objects.size(),
+               [&objects](std::size_t later) {
+                   __builtin_prefetch(objects[later].object);
+                   __builtin_prefetch(objects[later].dict_place);
+               },
+               [&objects](std::size_t place) { return holds_object(objects[place]); });
+}
+
 // True when each closure cell of the pinned state still holds its content and each
 // class and each function its name, each object still has its class and its
-// __dict__, each probe its value and each list its items.  The read of a __dict__
-// makes none, because the pinned state holds the dict that the object already has.
-// Each replay asks this, so it reads the arrays.  Linear in the references and the
-// objects, one load and one compare for each reference, in the probes, one call for
-// each, and in the items of the lists.  A usual plan has no probe and no list.
+// __dict__, each probe its value and each list its items.  Each replay asks this, so
+// it reads the arrays.  Linear in the references and the objects, one load and one
+// compare for each reference, in the probes, one call for each, and in the items of
+// the lists.  A usual plan has no probe and no list.
 [[nodiscard]] static bool holds_references(PinnedState const& pinned) {
-    return holds_every(pinned.references, [](PinnedReference const& held) { return *held.place == held.object; })
-        && holds_every(pinned.objects,
-                       [](PinnedObject const& held) {
-                           return &Py_TYPE(held.object)->ob_base.ob_base == held.cls
-                               && (held.dict_place == nullptr || *held.dict_place == held.dict);
-                       })
+    const bool is_large = pinned.references.size() + pinned.objects.size() > kFewPins;
+    return (is_large ? holds_many_pins(pinned)
+                     : holds_every(pinned.references, holds_reference) && holds_every(pinned.objects, holds_object))
         && !has_item(part_of(pinned.tuple, PinnedPart::probes), gives_other_value)
         && !has_item(part_of(pinned.tuple, PinnedPart::lists), has_other_items);
 }
@@ -1742,8 +1810,7 @@ static PyObject* run_call(PyObject* const* args, Py_ssize_t nargs, crucible::ves
         // A forward can compare its argument with a tensor that it knows, such
         // as a buffer, with "is", which runs no op.  So a plan stands only for
         // calls whose arguments are no pinned object.
-        if (tensor == nullptr || crucible::vessel::has_own_attributes(argument)
-            || !holds_every(pinned.objects, [argument](PinnedObject const& held) { return held.object != argument; }))
+        if (tensor == nullptr || crucible::vessel::has_own_attributes(argument) || is_pinned_object(pinned, argument))
             return outcome_object(CRUCIBLE_REPLAY_BINDING);
         tensors[position] = *tensor;
     }

@@ -3524,6 +3524,28 @@ template <class IsSame>
     return false;
 }
 
+// The values that value_of gives for the indexes below count, each one time, in the order of
+// the first ones.  Linear in count times the values.
+template <class Value, class ValueOf>
+[[nodiscard]] static ::fixy::HeapArray<Value> list_distinct(std::size_t count, ::foundation::effects::Alloc alloc,
+                                                            ValueOf&& value_of) noexcept {
+    ::fixy::HeapArray<Value> found = ::fixy::mint_heap_array(
+        alloc, ::fixy::HeapCount<Value>::expect_fits(count, "the values of a region fit a layout"), Value{});
+    uint32_t n_found = 0;
+    for (std::size_t index = 0; index < count; ++index) {
+        const Value value = value_of(index);
+        bool is_found = false;
+        for (Value const& earlier : found.view().window(0, n_found).expect("the values so far"))
+            is_found = is_found || earlier == value;
+        if (is_found) continue;
+        found.set(n_found, value);
+        ++n_found;
+    }
+    return ::fixy::mint_heap_array_with<Value>(
+        alloc, ::fixy::HeapCount<Value>::of_width(n_found),
+        [&found](std::size_t index) noexcept { return *found.get(index).expect("a value below the count"); });
+}
+
 // True when holds gives true for each position below count.  The walk stops at
 // the first false.  Linear in count.
 template <class Holds>
@@ -3692,20 +3714,20 @@ struct OpKernelWords {
 };
 
 // True when a plan of the Vigil of owner can answer a call of the Vigil of caller: no
-// operator of the process ended since the prepare, and each op of the plan finds the
-// kernels of the prepare.  read gives the words of the kernels of one op of now.  It
-// reads the entry of the op, which can end with its operator, so the compare of the
-// count comes first.  Linear in the ops.
+// operator of the process ended since the prepare, and each operator of the plan has the
+// kernels of the prepare.  read gives the words of the kernels of one operator of now.  It
+// reads the entry of the operator, which can end with it, so the compare of the count comes
+// first.  Linear in the operators.
 //
 // The compare and the read are two steps.  So no thread can unload the library of an op
 // while a forward runs.  Eager has the same limit, because a call holds a handle to the
 // same entry.
-template <class Calls, class Read>
+template <class Operators, class Read>
 [[nodiscard]] static bool is_live_plan(CrucibleHandle owner, CrucibleHandle caller, uint64_t ended_at_prepare,
-                                       Calls const& calls, Read&& read) {
+                                       Operators const& operators, Read&& read) {
     if (owner != caller || ended_at_prepare != ended_operators.load_acquire()) return false;
-    for (auto const& call : calls)
-        if (!(read(call) == call.kernels)) return false;
+    for (auto const& one : operators)
+        if (!(read(one) == one.kernels)) return false;
     return true;
 }
 
@@ -3971,6 +3993,18 @@ struct KernelPlaces {
     c10::KernelFunction const* autograd = nullptr;
     c10::KernelFunction const* inplace_or_view = nullptr;
     c10::KernelFunction const* cpu = nullptr;
+
+    [[nodiscard]] bool operator==(KernelPlaces const&) const noexcept = default;
+};
+
+// One operator of a plan: the places of its kernels, and their words at the prepare
+// (is_live_plan).  Many ops of a plan have one operator, and one look at its entry is enough
+// for all of them.
+struct PlanOperator {
+    KernelPlaces places{};
+    OpKernelWords kernels{};
+
+    [[nodiscard]] bool operator==(PlanOperator const&) const noexcept = default;
 };
 
 // The words of the kernels that stand in the places of now.  O(1): sixteen loads.
@@ -4188,14 +4222,13 @@ struct OpCall {
     uint32_t num_outputs = 0;
     bool gives_list = false;
     KernelState state{};
-    // The kernels of the op, and their words at the prepare (is_live_plan).
-    KernelPlaces places{};
-    OpKernelWords kernels{};
 };
 
 // The kernels of a plan, which no call changes.
 struct ReplayKernels {
     ::fixy::HeapArray<OpCall> calls{};
+    // Each operator of the ops, one time (list_operators).
+    ::fixy::HeapArray<PlanOperator, ::fixy::UntilReplaced> operators{};
     // The parameters and the buffers of the bound module at the prepare, in
     // the order of their positions.
     std::vector<at::Tensor> bound{};
@@ -4357,9 +4390,7 @@ build_calls(CopiedRegion const& region, ::fixy::HeapArray<InputPositions, ::fixy
                     .is_composite = handle->hasKernelForDispatchKey(c10::DispatchKey::CompositeImplicitAutograd),
                     .has_cpu = handle->hasKernelForDispatchKey(c10::DispatchKey::CPU),
                     .makes_view = handle->hasKernelForDispatchKey(c10::DispatchKey::ADInplaceOrView),
-                    .is_inference_mode = c10::InferenceMode::is_enabled()}),
-                .places = places_of_kernels(*handle),
-                .kernels = read_kernels(places_of_kernels(*handle))};
+                    .is_inference_mode = c10::InferenceMode::is_enabled()})};
         });
 }
 
@@ -4372,6 +4403,18 @@ build_calls(CopiedRegion const& region, ::fixy::HeapArray<InputPositions, ::fixy
         [bound](uint32_t position, auto&& body) noexcept { return with_tensor_facts(bound[position], body); });
 }
 
+// Each operator of the ops of a region that check_calls took, one time, in the order of the
+// first ops (list_distinct).
+[[nodiscard]] static ::fixy::HeapArray<PlanOperator> list_operators(CopiedRegion const& region,
+                                                                    ::foundation::effects::Alloc alloc) {
+    return list_distinct<PlanOperator>(region.ops.size(), alloc, [&region](std::size_t index) noexcept {
+        const KernelPlaces places = places_of_kernels(
+            operator_of_hash(region.ops.op_of(*region.ops.heads().get(index).expect("an op of the region")).schema_hash)
+                .value());
+        return PlanOperator{.places = places, .kernels = read_kernels(places)};
+    });
+}
+
 // The table takes the tensor of each source of a call, and true, when each
 // source has the place of the prepare and each bound source the storage of
 // the prepare.  Else false, and the caller refuses the call.  Each tensor takes
@@ -4381,14 +4424,10 @@ build_calls(CopiedRegion const& region, ::fixy::HeapArray<InputPositions, ::fixy
                                             CallTensors const& call) {
     for (SlotSource const& source : sources) {
         at::Tensor const& tensor = tensor_of_call(call, source.position);
-        bool is_bindable = has_place(tensor, source.place);
-        for (::fixy::AddressKey const& held : source.storage) {
-            is_bindable =
-                is_bindable && storage_key_of(tensor).is_some_and([&held](::fixy::AddressKey const& key) noexcept {
-                    return key == held;
-                });
-        }
-        if (!is_bindable) return false;
+        // An argument of the forward has no storage to compare.
+        if (!has_place(tensor, source.place) || (source.storage.is_some() && storage_key_of(tensor) != source.storage))
+            [[unlikely]]
+            return false;
         if (source.is_alias) [[unlikely]]
             table[source.value] = tensor.variable_data();
         else
@@ -4645,6 +4684,7 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::FixedArray<::fixy::Option<PlanBox
             plan.n_args = block.n_tensors() - block.n_bound();
             const BoundPlaces places = take_bound_sources(region, plan.n_bound, plan.sources, alloc);
             plan.kernels.calls = build_calls(region, places.inputs, block.bound, alloc);
+            plan.kernels.operators = list_operators(region, alloc);
             plan.kernels.rows =
                 build_rows(places.taken, alloc, [bound = block.bound](uint32_t position, auto&& body) noexcept {
                     return with_tensor_facts(bound[position], body);
@@ -4831,8 +4871,8 @@ void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept {
                                            crucible::Vigil const& vigil, ReplayResults& results) {
     return with_taken_value(
         replay_plans, key.place, uint32_t{CRUCIBLE_REPLAY_STALE}, [key, args, use, &vigil, &results](PlanBox& plan) {
-            return is_live_plan(plan->key.handle, key.handle, plan->ended_operators, plan->kernels.calls,
-                                [](OpCall const& call) { return read_kernels(call.places); })
+            return is_live_plan(plan->key.handle, key.handle, plan->ended_operators, plan->kernels.operators,
+                                [](PlanOperator const& one) { return read_kernels(one.places); })
                      ? run_plan(*plan, args, use, vigil, results)
                      : uint32_t{CRUCIBLE_REPLAY_STALE};
         });

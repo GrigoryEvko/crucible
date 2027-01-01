@@ -1,13 +1,13 @@
 # The work of our own code in one replayed call.
 #
 # test_replay_work.py counts the instructions of each row, and a count of more is red.  A change that makes a count
-# smaller writes the smaller number here.  No test compares the time.  It is the median of four runs of
+# smaller writes the smaller number here.  No test compares the time.  It is the median of four or five runs of
 # `test_replay_work.py --time` with one compute thread, on a reserved core of an EPYC 9754 that had its L3 group alone.
 #
 # NAME | INSTRUCTIONS | NANOSECONDS | TEXT
 asked weight | 205 | 21 | a weight whose sizes the forward asks and that no op reads
-read weight | 186 | 21 | a weight of its own for an op, less an op that reads the one weight of the model
-op | 1692 | 171 | an op that makes a view, with its kernel
+read weight | 189 | 21 | a weight of its own for an op, less an op that reads the one weight of the model
+op | 1649 | 167 | an op that makes a view, with its kernel
 call | 24320 | 4337 | the whole call of a model with one view and one other op
 
 # The parts of one replayed call of three models, in instructions and in nanoseconds, each the median of five runs on
@@ -16,14 +16,14 @@ call | 24320 | 4337 | the whole call of a model with one view and one other op
 #
 #                                    three linear layers,   two encoder layers,    GPT-2, 12 layers of 768, 32 tokens,
 #                                    6 weights, 5 ops       24 weights, 2 ops      148 weights, 516 ops
-#   the kernels of PyTorch           135,971     24,304     1,742,798   300,439    430,806,782   133,453,099
-#   Python around the entry           18,195      3,336        18,172     5,520         17,735        72,419
-#   take the results of the ops        2,453        409           706       154        209,951       148,827
-#   put the arguments of the ops         851        197         1,127       274         93,657       151,404
-#   find and bind the tensors          1,343        232         3,721       743         28,986        19,480
-#   the plan is current                  311         92           774       251         62,372        68,323
-#   into the library                     502        142           373       162         22,476        17,978
-#   take the result                      370        122           460       272          4,250         3,847
-#   make the answer                      279        101           279       162            279         4,038
-#   the arguments                        367         81           537       142          5,957         1,544
-#   the dispatch state                   204         52           204        62            204           873
+#   the kernels of PyTorch           136,085     24,586     1,742,789   299,639    430,802,621   134,736,226
+#   Python around the entry           18,185      3,246        18,193     5,659         17,750        67,460
+#   take the results of the ops        2,456        439           691       233        209,058       159,918
+#   put the arguments of the ops         851        199         1,127       284         93,624       151,190
+#   the plan is current                  319         92           782       252         77,922        64,587
+#   find and bind the tensors          1,406        232         3,793       742         29,126        21,874
+#   make the answer                      279        102           279       151            280         3,937
+#   take the result                      370        142           460       282          4,262         3,877
+#   into the library                     373        131           330       171          1,105         3,567
+#   the dispatch state                   204         52           204        71            204           843
+#   the arguments                        344         72           362       101            405           803
