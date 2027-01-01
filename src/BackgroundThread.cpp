@@ -987,10 +987,18 @@ void BackgroundThread::DetectState::drop_ops_past_the_log(DetectStage const& sta
     while (held_records(stage) > most_records) {
         const uint64_t held = pending_ops.size();
         const uint64_t first_held = ::fixy::strict_sub(detector.pos_, held);
+        past_the_log = {.first = first_held, .last = detector.pos_};
         pending_ops.drop_oldest(detector.oldest_mark_after(first_held)
                                     .match([first_held](uint64_t mark) noexcept { return mark - first_held; },
                                            [held]() noexcept { return held - held / 2; }));
     }
+}
+
+bool BackgroundThread::DetectState::is_iteration_past_the_log(DetectStage const& /*stage*/,
+                                                              uint32_t ops_past) const noexcept {
+    const uint64_t end = ::fixy::strict_sub(detector.pos_, uint64_t{ops_past});
+    const uint64_t begin = ::fixy::strict_sub(end, uint64_t{detector.last_completed_len});
+    return past_the_log.last != 0 && begin <= past_the_log.first && past_the_log.last <= end;
 }
 
 void BackgroundThread::DetectState::give_up_cut(DetectStage const& /*stage*/, uint32_t ops_past) noexcept {
@@ -1537,8 +1545,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
             sources.bump(state.detector.boundary_source());
             const uint32_t work_rows = state.count_rows_of_cut(stage, ops_past);
             if (work_rows != state.detector.last_completed_len) [[unlikely]] {
+                if (state.is_iteration_past_the_log(stage, ops_past)) sources.bump_past_the_log();
                 state.give_up_cut(stage, ops_past);
-                sources.bump_past_the_log();
                 return;
             }
             if (work_rows != 0) {

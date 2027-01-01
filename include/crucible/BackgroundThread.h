@@ -1870,6 +1870,20 @@ private:
         // Complexity: at most MARKS_HELD drops of each kind of mark, and then O(log ops) drops.
         void drop_ops_past_the_log(DetectStage const& stage, uint64_t most_records) noexcept;
 
+        // The ops from first up to last, as absolute indexes of the detector: the held ops whose
+        // records passed the bound at the newest drop of drop_ops_past_the_log.
+        struct PastTheLog final {
+            uint64_t first = 0;
+            uint64_t last = 0;
+        };
+        PastTheLog past_the_log{};
+
+        // True when the log cannot hold the records of the iteration that the detector reports, with
+        // ops_past ops after it: the iteration has each op of past_the_log.  An iteration can also
+        // lose its first ops together with older ones, because no mark told the stage its
+        // start.  That one can fit, and then the next one gives its region.  O(1).
+        [[nodiscard]] bool is_iteration_past_the_log(DetectStage const& stage, uint32_t ops_past) const noexcept;
+
         // Drops the held ops of an iteration that gives no work, up to the last ops_past ops,
         // which begin the next iteration.
         void give_up_cut(DetectStage const& stage, uint32_t ops_past) noexcept;

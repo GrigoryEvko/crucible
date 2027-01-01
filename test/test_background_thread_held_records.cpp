@@ -181,6 +181,26 @@ void test_a_stream_with_no_mark_keeps_its_last_iteration() {
     ::fixy::check::pass(kTest, "  test_a_stream_with_no_mark_keeps_its_last_iteration: PASSED\n");
 }
 
+// A stream with no mark and with some other ops before its loop.  The drop of the older half goes into
+// the first iteration, which then gives no region.  But the log can hold an iteration, so none
+// counts as past the log, and a later one gives the region.
+void test_a_cut_in_the_first_iteration_is_no_iteration_past_the_log() {
+    constexpr uint32_t kOps = kOpsOfSmallLog * 73 / 100;
+    constexpr uint32_t kOpsBefore = kOpsOfSmallLog * 61 / 100;
+    run_pipeline(kLargeOps, kSmallBudget, [](Recorder& recorder, BackgroundThread const& bt) noexcept {
+        recorder.run_ops(0x100000, kOpsBefore);
+        for (uint32_t iteration = 0; iteration < 4; ++iteration)
+            recorder.run_ops(0, kOps);
+        recorder.run_ops(0, IterationDetector::K);
+        recorder.flush();
+        CRUCIBLE_TEST_ASSERT(kTest, bt.works_built() + bt.works_repeated() < bt.iterations_completed.get()
+                                        && "the drop left the first iteration whole, so the test shows nothing");
+        CRUCIBLE_TEST_ASSERT(kTest, bt.works_built() > 0);
+        CRUCIBLE_TEST_ASSERT(kTest, bt.boundary_sources.past_the_log() == 0);
+    });
+    ::fixy::check::pass(kTest, "  test_a_cut_in_the_first_iteration_is_no_iteration_past_the_log: PASSED\n");
+}
+
 // Iterations with more records than the log.  The detector reports them, and each one counts
 // and gives no region, because a region of its last ops alone is no iteration.  The shorter
 // iterations after them give theirs.
@@ -213,6 +233,7 @@ int main() {
     test_a_long_stretch_leaves_room_for_the_next_op();
     test_a_full_log_keeps_the_newest_iteration();
     test_a_stream_with_no_mark_keeps_its_last_iteration();
+    test_a_cut_in_the_first_iteration_is_no_iteration_past_the_log();
     test_an_iteration_past_the_log_gives_no_region();
     ::fixy::check::pass(kTest, "test_background_thread_held_records: all tests passed\n");
     return 0;
