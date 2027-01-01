@@ -3554,7 +3554,8 @@ void late_page_of_a_long_step_waits_for_one_flip(TestRunnerCtx const& test) {
 }
 
 // The time from a release of each second page of 32 MiB until none of these pages has a frame, for a heap
-// with so many slow paths in a second.  A look of the test comes each 10 ms.  A step goes over the pages in the
+// with so many slow paths in a second.  A look of the test comes each 10 ms.  Only a step of the purger and a slow path
+// can take a frame, so a look with none of them since the last one reads nothing.  A step goes over the pages in the
 // order of their addresses, so a look reads the page map of the last page first.
 template <class Purger>
 [[nodiscard]] std::uint64_t time_until_back(std::uint64_t paths_in_a_second) noexcept {
@@ -3568,17 +3569,23 @@ template <class Purger>
         std::uint64_t const start = planted_nanoseconds.load_acquire();
         std::uint64_t next_path = start;
         std::uint64_t next_look = start;
-        while (has_frame_at(last) || runs.count_left() != 0) {
+        bool has_event = true;
+        while (!has_event || has_frame_at(last) || runs.count_left() != 0) {
+            has_event = false;
             // The purger and the heap run at their own times up to the next look of the test.
             next_look += kLook;
             for (;;) {
                 std::uint64_t const now = planted_nanoseconds.load_acquire();
                 std::uint64_t const next = core::min(core::min(now + purger.time_to_next(), next_path), next_look);
                 planted_nanoseconds.store_release(next);
-                if (purger.time_to_next() == 0) purger.run_step();
+                if (purger.time_to_next() == 0) {
+                    purger.run_step();
+                    has_event = true;
+                }
                 if (next == next_path) {
                     heap.run_flushed_slow_path();
                     next_path += kSecond / paths_in_a_second;
+                    has_event = true;
                 }
                 if (next == next_look) break;
             }
