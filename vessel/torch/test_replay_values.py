@@ -86,7 +86,24 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         op with DYNAMIC_SHAPE
     gradient state      a forward that branches on x.requires_grad, and a call
                         with a tangent of forward-mode differentiation, give
-                        BINDING after a plan for a plain argument
+                        BINDING after a plan for a plain argument.  So does a
+                        view whose base changes its gradient state
+    gradient request    torch.matmul takes another path for a table that
+                        requires a gradient, and the two paths round in two
+                        ways.  A weight, its detached alias and its views each
+                        have a request of their own.  A replay gives each op the
+                        request of eager, also after the weight froze, for an
+                        alias that no op made, and for a tensor that the forward
+                        made with grad mode on.  The prepare refuses a view whose
+                        base began to ask after the op of the view, and an
+                        argument that asks only for a while, with BINDING.
+                        A write in place with grad mode on and detach_ change the
+                        request of a tensor.  An earlier name of its bytes keeps
+                        the one that it had.
+                        An op that gives a table back leaves the request of the
+                        table alone.  The storage of a weight ends as soon as the
+                        weight gets other data, also when the forward reads
+                        weight.data
     identity            a forward that branches on x is y, called with one
                         tensor for two arguments, gives BINDING
     object              a forward that branches on an attribute that Python
@@ -166,6 +183,7 @@ import torch  # noqa: E402
 import torch.nn as nn  # noqa: E402
 from torch._subclasses.fake_tensor import CppFakeTensorMode  # noqa: E402
 from torch.autograd import forward_ad  # noqa: E402
+from torch.multiprocessing.reductions import StorageWeakRef  # noqa: E402
 from torch.overrides import TorchFunctionMode  # noqa: E402
 from torch.utils._python_dispatch import TorchDispatchMode  # noqa: E402
 
@@ -871,6 +889,27 @@ def make_net_with_table(compute: Compute) -> Net:
     return net
 
 
+def make_net_with_rows_as_table(compute: Compute) -> Net:
+    """Make the module with a buffer that is a view of a longer tensor."""
+    net = Net(compute)
+    net.lin.register_buffer("table", torch.randn(WIDTH + 1, WIDTH)[1:])
+    return net
+
+
+def make_net_with_asking_table(compute: Compute) -> Net:
+    """Make the module with a buffer that requires a gradient and that is no view of a tensor."""
+    net = make_net_with_table(compute)
+    net.lin.table.requires_grad_()
+    return net
+
+
+def make_net_with_asking_rows(compute: Compute) -> Net:
+    """Make the module with a buffer that is a view and that requires a gradient, while its base requires none."""
+    net = make_net_with_rows_as_table(compute)
+    net.lin.table.requires_grad_()
+    return net
+
+
 def make_net_with_complex_table(compute: Compute) -> Net:
     """Make the module with a complex buffer."""
     net = Net(compute)
@@ -902,6 +941,17 @@ def view_table(sizes: tuple[int, ...], strides: tuple[int, ...], offset: int = 0
 def ask_gradient_of_table(model: Net) -> None:
     """Make the table require a gradient."""
     model.lin.table.requires_grad_()
+
+
+def ask_gradient_of_base(model: Net) -> None:
+    """Make the tensor behind the table require a gradient, so the table, which is its view, requires one too."""
+    model.lin.table._base.requires_grad_()
+
+
+def give_base_a_tangent(model: Net) -> None:
+    """Write a tensor with a tangent into the tensor behind the table in place, so the table has a tangent too."""
+    base = model.lin.table._base
+    base.copy_(forward_ad.make_dual(torch.randn_like(base), torch.randn_like(base)))
 
 
 def cut_table_from_graph(model: Net) -> None:
@@ -940,6 +990,266 @@ def read_alias_of_table(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
 def square_table(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     """Read the table as two arguments of one op."""
     return (source @ (lin.table @ lin.table)).tanh()
+
+
+def multiply_turned(source: torch.Tensor, table: torch.Tensor) -> torch.Tensor:
+    """Multiply a transposed argument by a table.
+
+    torch.matmul takes one path for a table that requires a gradient and another path for one that requires none.  For
+    this argument, the two paths round in two ways (judge_paths_of_product).
+    """
+    return torch.matmul(source.transpose(0, 1), table)
+
+
+def multiply_by(make_table: Callable[[nn.Module], torch.Tensor]) -> Compute:
+    """Return a forward that multiplies by the table that make_table makes of the layer."""
+    def compute(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+        """Multiply by the table."""
+        return multiply_turned(source, make_table(lin))
+    return compute
+
+
+# The sizes of the argument of a product.
+PRODUCT = (3, 5, WIDTH)
+# The makers of a table from the weight.  Each alias and each view has a bit of its own for requires_grad: an alias of
+# detach asks for no gradient, and a view asks as its base does.
+TABLES_OF_WEIGHT: dict[str, Callable[[nn.Module], torch.Tensor]] = {
+    "a detached weight": lambda lin: lin.weight.detach(),
+    "a slice with each row": lambda lin: lin.weight[:WIDTH],
+    "a transposed weight": lambda lin: lin.weight.t(),
+    "a weight transposed two times": lambda lin: lin.weight.t().t(),
+    "a transposed and detached weight": lambda lin: lin.weight.t().detach(),
+    "a detached and transposed weight": lambda lin: lin.weight.detach().t(),
+    "a weight in other sizes": lambda lin: lin.weight.reshape(WIDTH * WIDTH).reshape(WIDTH, WIDTH),
+    "a part of a split": lambda lin: lin.weight.split(WIDTH)[0].t(),
+    "one row for each row": lambda lin: lin.weight[0].expand(WIDTH, WIDTH),
+}
+
+
+def multiply_after_alias(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read a detached alias of the weight, and then multiply by the weight itself."""
+    total = lin.weight.detach().sum()
+    return multiply_turned(source, lin.weight) + total
+
+
+def multiply_after_slice(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read a slice with each row of the weight, and then multiply by the weight itself."""
+    total = lin.weight[:WIDTH].sum()
+    return multiply_turned(source, lin.weight) + total
+
+
+# Whether multiply_by_both reads the alias first.
+ORDER = {"alias first": False}
+
+
+def multiply_by_both(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Multiply by a detached alias of the weight and by the weight, in one of two orders.
+
+    Each order has the same ops, and each op has the same sizes.
+    """
+    alias = lin.weight.detach()
+    first, second = (alias, lin.weight) if ORDER["alias first"] else (lin.weight, alias)
+    return multiply_turned(source, first) + multiply_turned(source * 3.0, second)
+
+
+def read_alias_first(_model: Net) -> None:
+    """Turn the order of multiply_by_both."""
+    ORDER["alias first"] = True
+
+
+def multiply_by_unseen_alias(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Multiply by the weight and by the alias of weight.data, which runs no op."""
+    return multiply_turned(source, lin.weight) + multiply_turned(source, lin.weight.data)
+
+
+# The numbers of a table that a forward makes from data of Python.
+NUMBERS = [[0.1 * (row * WIDTH + column) - 1.7 for column in range(WIDTH)] for row in range(WIDTH)]
+
+
+def multiply_by_data(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Multiply by a table from data of Python that requires a gradient."""
+    return multiply_turned(source, torch.tensor(NUMBERS, requires_grad=True))
+
+
+def multiply_by_inference_data(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Multiply by a table from data of Python that requires a gradient and that an own inference mode made."""
+    with torch.inference_mode():
+        table = torch.tensor(NUMBERS, requires_grad=True)
+    return multiply_turned(source, table)
+
+
+def multiply_by_late_data(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Multiply by a table from data of Python before and after it requires a gradient, which the forward sets itself."""
+    table = torch.tensor(NUMBERS)
+    first = multiply_turned(source, table)
+    table.requires_grad_()
+    return first + multiply_turned(source * 3.0, table)
+
+
+def multiply_by_graph(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Multiply by a product that the forward made with grad mode on, so it requires a gradient, and by a view of it."""
+    with torch.enable_grad():
+        table = lin.weight @ lin.weight
+    return multiply_turned(source, table).detach() + multiply_turned(source * 3.0, table.t())
+
+
+def multiply_by_written(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Multiply by a table that requires a gradient only after a write in place with grad mode on."""
+    table = lin.weight.detach() * 2.0
+    first = multiply_turned(source, table)
+    with torch.enable_grad():
+        table.add_(lin.weight)
+    return first + multiply_turned(source * 3.0, table)
+
+
+def write_with_graph(lin: nn.Module) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return a table that a write in place with grad mode on made require a gradient, and a name from before the write.
+
+    The name is a detached alias, which requires no gradient in eager.
+    """
+    table = lin.weight.detach() * 2.0
+    name = table.detach()
+    with torch.enable_grad():
+        table.add_(lin.weight)
+    return table, name
+
+
+def detach_in_place(lin: nn.Module) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return a table of grad mode that detach_ cut from its graph, and a view with its sizes from before that."""
+    with torch.enable_grad():
+        table = lin.weight @ lin.weight
+    name = table.view_as(table)
+    table.detach_()
+    return table, name
+
+
+def multiply_by_earlier_name(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Multiply by the name of a table from before a write with grad mode on."""
+    return multiply_turned(source, write_with_graph(lin)[1])
+
+
+def multiply_by_both_names(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Multiply by a table after a write with grad mode on, and by its name from before."""
+    table, name = write_with_graph(lin)
+    return multiply_turned(source, name) + multiply_turned(source * 3.0, table)
+
+
+def write_earlier_name(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Write into the name of a table from before a write with grad mode on, and multiply by both."""
+    table, name = write_with_graph(lin)
+    name.add_(1.0)
+    return multiply_turned(source, name) + multiply_turned(source * 3.0, table)
+
+
+def write_two_times(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Write into a table with grad mode on, cut it from its graph, write again, and multiply by it and by its name."""
+    table, name = write_with_graph(lin)
+    table.detach_()
+    with torch.enable_grad():
+        table.mul_(lin.weight)
+    return multiply_turned(source, name) + multiply_turned(source * 3.0, table)
+
+
+def multiply_around_detach(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Multiply by a table of grad mode before and after detach_."""
+    with torch.enable_grad():
+        table = lin.weight @ lin.weight
+    first = multiply_turned(source, table).detach()
+    table.detach_()
+    return first + multiply_turned(source * 3.0, table)
+
+
+def multiply_by_detached_names(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Multiply by a table after detach_ and by a view of it from before."""
+    table, name = detach_in_place(lin)
+    return (multiply_turned(source, name) + multiply_turned(source * 3.0, table)).detach()
+
+
+def multiply_by_detached_view(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Multiply by a view of a table from before detach_."""
+    return multiply_turned(source, detach_in_place(lin)[1]).detach()
+
+
+def return_earlier_name(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return the name of an activation from before a write with grad mode on, which requires no gradient."""
+    made = source.sum(1) * 2.0
+    name = made.detach()
+    with torch.enable_grad():
+        made.add_(lin.weight[0])
+    return name
+
+
+def return_after_detach(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return an activation of grad mode after detach_, which requires no gradient."""
+    with torch.enable_grad():
+        made = source.sum(1) @ lin.weight
+    made.detach_()
+    return made
+
+
+# The forwards in which one tensor requires a gradient for a part of its life, by an op that gives its argument back.  An
+# earlier name of the bytes keeps the request that it had.
+CHANGES_OF_REQUEST: dict[str, Compute] = {
+    "the earlier name of a written table": multiply_by_earlier_name,
+    "a written table and its earlier name": multiply_by_both_names,
+    "a write into the earlier name": write_earlier_name,
+    "two writes with a detach_ between them": write_two_times,
+    "a table before and after detach_": multiply_around_detach,
+    "a detached table and an earlier view": multiply_by_detached_names,
+    "the earlier view of a detached table": multiply_by_detached_view,
+    "the return of an earlier name": return_earlier_name,
+    "the return after detach_": return_after_detach,
+}
+
+
+def multiply_by_early_view(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Multiply by a view that the forward made before its base began to require a gradient, so no op gave the request."""
+    table = lin.weight.detach() * 2.0
+    turned = table.t()
+    with torch.enable_grad():
+        table.add_(lin.weight)
+    return multiply_turned(source, turned)
+
+
+def return_table_beside_alias(lin: nn.Module, source: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the table, which requires a gradient, beside a product with the alias of its data."""
+    return lin.table, multiply_turned(source, lin.table.data)
+
+
+def multiply_by_alias_of_argument(lin: nn.Module, source: torch.Tensor, table: torch.Tensor) -> torch.Tensor:
+    """Multiply by the second argument and by the alias of its data, which runs no op."""
+    return multiply_turned(source, table) + multiply_turned(source * 3.0, table.data)
+
+
+def multiply_by_argument(lin: nn.Module, source: torch.Tensor, table: torch.Tensor) -> torch.Tensor:
+    """Multiply by a detached alias of the second argument, by the argument itself and by a view of it."""
+    return (multiply_turned(source, table.detach()) + multiply_turned(source * 3.0, table)
+            + multiply_turned(source * 5.0, table.t()))
+
+
+def multiply_by_asked_for_a_while(lin: nn.Module, source: torch.Tensor, table: torch.Tensor) -> torch.Tensor:
+    """Multiply by the second argument, which requires a gradient only up to the end of the product."""
+    table.requires_grad_()
+    product = multiply_turned(source, table)
+    table.requires_grad_(False)
+    return product
+
+
+def freeze_weight(model: Net) -> None:
+    """Make the weight require no gradient."""
+    model.lin.weight.requires_grad_(False)
+
+
+def thaw_weight(model: Net) -> None:
+    """Make the weight require a gradient."""
+    model.lin.weight.requires_grad_()
+
+
+def make_frozen(compute: Compute) -> Net:
+    """Make the module with a weight that requires no gradient."""
+    net = Net(compute)
+    freeze_weight(net)
+    return net
 
 
 def return_table_beside(lin: nn.Module, source: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -1035,6 +1345,33 @@ def make_complex_zero_warm(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.
 def make_gradient(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
     """Return an input, and another one that requires a gradient."""
     return torch.randn(shape), torch.randn(shape).requires_grad_()
+
+
+def make_rows_of_gradient(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return two inputs that are views of a longer tensor.  The tensor behind the second one requires a gradient."""
+    with torch.no_grad():
+        return torch.randn(shape[0] + 1, *shape[1:])[1:], torch.randn(shape[0] + 1, *shape[1:]).requires_grad_()[1:]
+
+
+def make_asking_table(shape: tuple[int, ...]) -> tuple[tuple[torch.Tensor, ...], tuple[torch.Tensor, ...]]:
+    """Return two inputs, each with a table that requires a gradient."""
+    return tuple((torch.randn(shape), torch.randn(WIDTH, WIDTH).requires_grad_()) for _ in range(2))
+
+
+def make_plain_table(shape: tuple[int, ...]) -> tuple[tuple[torch.Tensor, ...], tuple[torch.Tensor, ...]]:
+    """Return two inputs, each with a table that requires no gradient."""
+    return tuple((torch.randn(shape), torch.randn(WIDTH, WIDTH)) for _ in range(2))
+
+
+def make_rows_that_ask(shape: tuple[int, ...]) -> tuple[tuple[torch.Tensor, ...], tuple[torch.Tensor, ...]]:
+    """Return an input with a table that requires a gradient, and then one whose table is a view that requires it alone.
+
+    The tensor behind the second table requires none.  PyTorch gives a view of a view the same base, so a view of the
+    second table requires none, and a view of the first one requires a gradient.
+    """
+    with torch.no_grad():
+        alone = torch.randn(WIDTH + 1, WIDTH)[:WIDTH].requires_grad_()
+    return make_asking_table(shape)[0], (torch.randn(shape), alone)
 
 
 def make_tangent(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
@@ -1480,6 +1817,9 @@ CASES = {
            ("the negative bit", make_net_with_table, give_table(torch._neg_view)),
            ("the conjugate bit", make_net_with_complex_table, give_table(torch.conj)),
            ("a gradient", make_net_with_table, ask_gradient_of_table),
+           ("a gradient of its base", make_net_with_rows_as_table, ask_gradient_of_base),
+           ("a gradient of its base too", make_net_with_asking_rows, ask_gradient_of_base),
+           ("a tangent of its base", make_net_with_rows_as_table, give_base_a_tangent),
            ("no gradient function", make_net_with_made_table, cut_table_from_graph),
            ("a tangent", make_net_with_table, give_table_a_tangent),
            ("a lazy clone", make_net_with_table, share_table_for_a_write))},
@@ -1488,13 +1828,37 @@ CASES = {
     "table in a list": Case(join_to_table, make_model=make_net_with_table),
     "table and a view with its sizes": Case(read_alias_of_table, make_model=make_net_with_table),
     "table as two arguments": Case(square_table, make_model=make_net_with_table),
+    **{f"product with {title}": Case(multiply_by(make_table), PRODUCT) for title, make_table in TABLES_OF_WEIGHT.items()},
+    "product with a weight after its alias": Case(multiply_after_alias, PRODUCT),
+    "product with a weight after its slice": Case(multiply_after_slice, PRODUCT),
+    "products with a weight and its alias": Case(multiply_by_both, PRODUCT),
+    "products with an argument and its alias": Case(multiply_by_argument, PRODUCT, make_inputs=make_asking_table),
+    "products with an argument that asks alone": Case(multiply_by_argument, PRODUCT, make_inputs=make_rows_that_ask,
+                                                     outcome=ReplayOutcome.BINDING),
+    "product with data of Python that asks for a gradient": Case(multiply_by_data, PRODUCT),
+    # PyTorch gives no tensor of an inference mode a request outside of such a mode, so the plan cannot make its copy ask.
+    "product with data of Python of an own inference mode": Case(multiply_by_inference_data, PRODUCT,
+                                                                 prepare=ReplayOutcome.BINDING),
+    "products with data of Python before and after it asks": Case(multiply_by_late_data, PRODUCT),
+    "products with a weight and the alias of weight.data": Case(multiply_by_unseen_alias, PRODUCT),
+    "products with a table of grad mode": Case(multiply_by_graph, PRODUCT),
+    "products with a table before and after a write of grad mode": Case(multiply_by_written, PRODUCT),
+    **{f"change of a request: {title}": Case(compute, PRODUCT) for title, compute in CHANGES_OF_REQUEST.items()},
+    "product with a view from before a write of grad mode": Case(multiply_by_early_view, PRODUCT,
+                                                                 prepare=ReplayOutcome.BINDING),
+    "products with an argument and the alias of its data": Case(multiply_by_alias_of_argument, PRODUCT, make_asking_table),
+    "product with an argument that asks for a while": Case(multiply_by_asked_for_a_while, PRODUCT, make_plain_table,
+                                                          prepare=ReplayOutcome.BINDING),
     "table in the result": Case(return_table_beside, make_model=make_net_with_table),
+    "table in the result beside its alias": Case(return_table_beside_alias, PRODUCT, make_model=make_net_with_asking_table),
     "number changed after the recording": Case(scale_by_knob, make_inputs=make_zero_warm, change_early=triple_knob),
     "count of a nonzero": Case(scale_by_count, prepare=ReplayOutcome.DYNAMIC_SHAPE),
     "count of a unique": Case(scale_by_unique, prepare=ReplayOutcome.DYNAMIC_SHAPE),
     "count of a mask": Case(select_with_mask, prepare=ReplayOutcome.DYNAMIC_SHAPE),
     "argument that requires a gradient": Case(branch_on_gradient, make_inputs=make_gradient,
                                               outcome=ReplayOutcome.BINDING),
+    "argument whose base requires a gradient": Case(branch_on_gradient, make_inputs=make_rows_of_gradient,
+                                                    outcome=ReplayOutcome.BINDING),
     "argument with a tangent": Case(scale, make_inputs=make_tangent, outcome=ReplayOutcome.BINDING),
     "warm-up with a tangent": Case(scale, make_inputs=make_early_tangent, prepare=ReplayOutcome.BINDING),
     "one tensor for two arguments": Case(branch_on_identity, make_inputs=make_one_for_two,
@@ -1596,10 +1960,13 @@ def with_other_bytes(tensor: torch.Tensor) -> torch.Tensor:
     """Return a tensor whose values differ, and are still indexes of the weight for integers.
 
     It has the sizes, the strides and the storage offset of the tensor, such as
-    those of an imaginary part, so a replay binds it.
+    those of an imaginary part, so a replay binds it.  A tensor that requires a
+    gradient lies in one run here, and it is no view, so the other one is none.
     """
     # PyTorch has no add for uint64, the element type of a key of random numbers.
     values = tensor + 0.5 if tensor.is_floating_point() or tensor.is_complex() else (tensor.long() + 1) % WIDTH
+    if tensor.requires_grad:
+        return values.requires_grad_()
     storage = torch.empty(tensor.untyped_storage().nbytes() // tensor.element_size(), dtype=tensor.dtype)
     return storage.as_strided(tensor.size(), tensor.stride(), tensor.storage_offset()).copy_(values)
 
@@ -1701,6 +2068,98 @@ def judge_inference_loop() -> list[str]:
     return problems
 
 
+def judge_paths_of_product() -> list[str]:
+    """Look that the two paths of a product round in two ways, so a case of TABLES_OF_WEIGHT can see a wrong path."""
+    torch.manual_seed(SEED)
+    model = Net(activate)
+    with torch.no_grad():
+        source = torch.randn(PRODUCT)
+        is_equal = torch.equal(multiply_turned(source, model.lin.weight),
+                               multiply_turned(source, model.lin.weight.detach()))
+    return ["the product has the same bits for a weight and for its detached alias"] if is_equal else []
+
+
+def judge_products_of_modes() -> list[str]:
+    """Replay TABLES_OF_WEIGHT and CHANGES_OF_REQUEST before and after a change of the model, in each mode without a graph.
+
+    Each result must have the bits and the request of eager, and calls of each half must replay.  The weight freezes or
+    thaws, or the forward reads it and its alias in the other order.  The name of a region holds neither, so one region
+    serves the two halves.  A view of a weight also asks for a gradient in inference mode, because the weight is no
+    tensor of the mode.
+    """
+    products = [(title, multiply_by(make_table), make_model, change)
+                for title, make_table in TABLES_OF_WEIGHT.items()
+                for make_model, change in ((Net, freeze_weight), (make_frozen, thaw_weight))]
+    products.append(("a weight and its alias in two orders", multiply_by_both, Net, read_alias_first))
+    products += [(title, compute, Net, freeze_weight) for title, compute in CHANGES_OF_REQUEST.items()]
+    problems = []
+    for mode in (torch.no_grad, torch.inference_mode):
+        for title, compute, make_model, change in products:
+            torch.manual_seed(SEED)
+            ORDER["alias first"] = False
+            model = make_model(compute).eval()
+            replays, wrong = [], []
+            with CrucibleNative() as ctx, mode():
+                ctx.enable_region_replay(model)
+                for half in range(2):
+                    if half == 1:
+                        change(model)
+                    before = ctx.replay_outcomes[ReplayOutcome.DONE]
+                    for call in range(MAX_ITERATIONS // 2):
+                        source = torch.randn(PRODUCT)
+                        result = model(source)
+                        ctx.flush()
+                        with ctx.unrecorded():
+                            wrong += [] if has_same_bits(result, compute(model.lin, source)) else [(half, call)]
+                    replays.append(ctx.replay_outcomes[ReplayOutcome.DONE] - before)
+            if wrong or not all(replays):
+                problems.append(f"{title}, {change.__name__} in {mode.__name__}: {replays} calls of the halves replay, "
+                                f"and the calls {wrong} have other bits than eager")
+    return problems
+
+
+def judge_request_of_returned_table() -> list[str]:
+    """Replay an op that gives the table back, and look that the table still requires a gradient through its base alone.
+
+    The table is a view.  A replay that set the request on the table itself would keep it after the base froze.
+    atleast_2d is an op that gives a tensor of two axes back.
+    """
+    torch.manual_seed(SEED)
+    model = make_net_with_rows_as_table(lambda lin, source: multiply_turned(source, torch.atleast_2d(lin.table))).eval()
+    ask_gradient_of_base(model)
+    if torch.atleast_2d(model.lin.table) is not model.lin.table:
+        return ["atleast_2d gives no tensor back, so this check needs a different op"]
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for _ in range(MAX_ITERATIONS):
+            model(torch.randn(PRODUCT))
+            ctx.flush()
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+    asks_before = model.lin.table.requires_grad
+    model.lin.table._base.requires_grad_(False)
+    asks = (asks_before, model.lin.table.requires_grad)
+    return ([] if replays else ["no call replays"]) + (
+        [] if asks == (True, False) else [f"the table requires a gradient {asks} before and after its base froze"])
+
+
+def judge_storage_of_alias() -> list[str]:
+    """Replay a forward that reads weight.data, give the weight other data, and look that the first storage ends at once."""
+    torch.manual_seed(SEED)
+    model = Net(multiply_by_unseen_alias).eval()
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for _ in range(MAX_ITERATIONS):
+            model(torch.randn(PRODUCT))
+            ctx.flush()
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+        storage = StorageWeakRef(model.lin.weight.untyped_storage())
+        model.lin.weight.data = torch.randn(WIDTH, WIDTH)
+        gc.collect()
+        has_ended = storage.expired()
+    return ([] if replays else ["no call replays"]) + (
+        [] if has_ended else ["the first storage of the weight lives after the weight got other data"])
+
+
 def judge_new_empty_buffer() -> list[str]:
     """Put a new buffer with no element in the place of the old one, and look that the later calls replay again.
 
@@ -1767,6 +2226,10 @@ def main() -> int:
         except RuntimeError as error:
             problems.append(f"{name}: a call of the forward raises {error}")
     problems += [f"loop in inference mode: {line}" for line in judge_inference_loop()]
+    problems += [f"paths of a product: {line}" for line in judge_paths_of_product()]
+    problems += [f"product with {line}" for line in judge_products_of_modes()]
+    problems += [f"table that an op gives back: {line}" for line in judge_request_of_returned_table()]
+    problems += [f"alias of a weight: {line}" for line in judge_storage_of_alias()]
     problems += [f"new empty buffer: {line}" for line in judge_new_empty_buffer()]
     problems += [f"life of the weights: {line}" for line in judge_life_of_weights()]
     for line in problems:
