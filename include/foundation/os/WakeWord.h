@@ -274,16 +274,6 @@ private:
     Time microseconds_;
 };
 
-// The end of a nap on a word (nap on a word).
-enum class NapEnd : std::uint8_t {
-    // The whole time of the nap passed.
-    time_passed,
-    // A wake, a signal or a word that held another value ended the sleep before its time.
-    ended_early,
-    // A notifier took the mark of a NapWord before the nap, so no sleep began.
-    refused,
-};
-
 // Sleeps while the word holds the value, as wait_word_while does, and at most
 // for the time of the nap (nap on a word).  The caller reads its condition
 // again after each return, and only a caller that counts the time of its sleeps

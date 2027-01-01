@@ -54,8 +54,11 @@ void wait_word_while(core::Atomic<std::uint32_t>& word, std::uint32_t value) noe
     }
 }
 
-NapEnd wait_word_briefly(core::Atomic<std::uint32_t>& word, std::uint32_t value, Nap nap) noexcept {
-    KernelTimespec const time{.seconds = 0, .nanoseconds = std::int64_t{nap.microseconds()} * 1000};
+namespace {
+
+// The sleep of the two waits with a time.
+[[nodiscard]] NapEnd wait_word_for(core::Atomic<std::uint32_t>& word, std::uint32_t value,
+                                   KernelTimespec const& time) noexcept {
     long const answer = raw_syscall(detail::WakeWordKey::make_(), Word{static_cast<void const*>(&word)},
                                     Word{kFutexWaitPrivate}, Word{value}, Word{static_cast<void const*>(&time)});
     // The answers of wait_word_while, and etimedout for the end of the nap.
@@ -65,6 +68,20 @@ NapEnd wait_word_briefly(core::Atomic<std::uint32_t>& word, std::uint32_t value,
     core::fatal("foundation: the kernel refused a futex wait with a time on a word of the process, with the "
                 "answer {}",
                 answer);
+}
+
+}  // namespace
+
+NapEnd wait_word_briefly(core::Atomic<std::uint32_t>& word, std::uint32_t value, Nap nap) noexcept {
+    return wait_word_for(word, value,
+                         KernelTimespec{.seconds = 0, .nanoseconds = std::int64_t{nap.microseconds()} * 1000});
+}
+
+NapEnd wait_word_at_most(core::Atomic<std::uint32_t>& word, std::uint32_t value, SleepMilliseconds time) noexcept {
+    std::int64_t const milliseconds = time.raw();
+    return wait_word_for(
+        word, value,
+        KernelTimespec{.seconds = milliseconds / 1000, .nanoseconds = milliseconds % 1000 * std::int64_t{1000000}});
 }
 
 void wake_waiters_at(WakeAddress address) noexcept {

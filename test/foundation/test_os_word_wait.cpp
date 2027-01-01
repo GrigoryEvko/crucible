@@ -3,7 +3,8 @@
 //
 //   - A wait on a word that holds another value returns at once.
 //   - A wake with no waiter is harmless.
-//   - A nap on a word that holds its value ends with no wake.
+//   - A nap on a word that holds its value ends with no wake, and so does a sleep with a
+//     time in milliseconds.
 //   - Two waiters wait while a word holds zero.  A waker stores one and wakes
 //     each waiter, and each waiter reads the new value and ends.  A waiter
 //     that the store reaches before its wait does not wait, because the
@@ -64,6 +65,19 @@ void naps_end_with_no_wake(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, os::wait_word_briefly(word, 1, os::Nap::longest()) == os::NapEnd::ended_early);
     CRUCIBLE_TEST_ASSERT(test, word.load_acquire() == 0);
     pass(test, "  naps_end_with_no_wake: PASSED\n");
+}
+
+// The sleep with a time in milliseconds ends as a nap does, also with a part of the time in
+// whole seconds.
+void a_sleep_with_a_time_ends_with_no_wake(TestRunnerCtx const& test) {
+    core::Atomic<std::uint32_t> word{0};
+    CRUCIBLE_TEST_ASSERT(
+        test, os::wait_word_at_most(word, 0, os::SleepMilliseconds::constant<1>()) == os::NapEnd::time_passed);
+    CRUCIBLE_TEST_ASSERT(
+        test, os::wait_word_at_most(word, 0, os::SleepMilliseconds::constant<1001>()) == os::NapEnd::time_passed);
+    CRUCIBLE_TEST_ASSERT(
+        test, os::wait_word_at_most(word, 1, os::SleepMilliseconds::constant<3600000>()) == os::NapEnd::ended_early);
+    pass(test, "  a_sleep_with_a_time_ends_with_no_wake: PASSED\n");
 }
 
 // A waiter: it waits while the word holds zero, as the caller loop of the
@@ -143,6 +157,7 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     wait_on_another_value_returns(test);
     naps_end_with_no_wake(test);
+    a_sleep_with_a_time_ends_with_no_wake(test);
     wake_ends_each_wait(test);
     a_refused_wake_ends_the_process(test);
     pass(test, "test_os_word_wait: PASSED\n");

@@ -11,6 +11,7 @@
 //     ends both waits.
 //   - Threads that take one state in turns lose no wake and no write, and a wait for
 //     one state ends at each other state.
+//   - A wait with a time gives up after it, and a change ends such a wait early.
 
 #include <foundation/os/SleeperWord.h>
 
@@ -182,6 +183,39 @@ void a_wait_for_one_state_ends_at_each_other_state(TestRunnerCtx const& test) {
     pass(test, "  a_wait_for_one_state_ends_at_each_other_state: PASSED\n");
 }
 
+// A wait with a time gives up when no change comes.  The word keeps the mark, so the waiter
+// takes the state over, or a later change wakes nobody.  A change ends the wait before its
+// time, which would be an hour.
+void a_wait_with_a_time_gives_up(TestRunnerCtx const& test) {
+    auto const keep = []() noexcept { return os::KeepsOutbox{"this thread of the test freed nothing"}; };
+    DoorWord word{DoorState::closed};
+    CRUCIBLE_TEST_ASSERT(test, os::wait_until_ended_at_most(word, os::WaitBudget::zero(),
+                                                            os::SleepMilliseconds::constant<1>(), keep)
+                                       == os::WaitOutcome::gave_up
+                                   && word.is_marked());
+    CRUCIBLE_TEST_ASSERT(test, word.try_take_over(DoorState::closed, DoorState::open) && !word.is_marked());
+    CRUCIBLE_TEST_ASSERT(
+        test, os::wait_until_ended_at_most(word, os::DozeSpin{}, os::SleepMilliseconds::constant<1>(), keep)
+                  == os::WaitOutcome::held);
+    word.restart(DoorState::closed);
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    core::Atomic<bool> is_held{false};
+    auto wait = [&word, &is_held, keep]() noexcept {
+        is_held.store_release(os::wait_until_ended_at_most(word, os::WaitBudget::zero(),
+                                                           os::SleepMilliseconds::constant<3600000>(), keep)
+                              == os::WaitOutcome::held);
+    };
+    auto change = [&word]() noexcept {
+        wait_for("the mark of the waiter", [&word]() noexcept { return word.is_marked(); });
+        word.change_to<DoorState::open>();
+    };
+    ::fixy::thread::run_joined_raw_probe(bg, test, "a waiter and a changer share one word on purpose",
+                                         ::fixy::thread::ThreadOptions{}, std::move(wait), std::move(change))
+        .expect("the host starts the two threads of the test");
+    CRUCIBLE_TEST_ASSERT(test, is_held.load_acquire());
+    pass(test, "  a_wait_with_a_time_gives_up: PASSED\n");
+}
+
 // The changer opens the door only after a waiter marked it, so in each round at least one
 // waiter takes the path of the sleep.  A lost wake leaves the round with no end.
 void a_change_ends_each_sleep(TestRunnerCtx const& test) {
@@ -221,6 +255,7 @@ int main() {
     a_swap_takes_one_state_alone(test);
     turns_lose_no_wake_and_no_write(test);
     a_wait_for_one_state_ends_at_each_other_state(test);
+    a_wait_with_a_time_gives_up(test);
     pass(test, "test_os_sleeper_word: PASSED\n");
     return 0;
 }

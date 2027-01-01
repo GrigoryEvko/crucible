@@ -6,6 +6,8 @@
 //                             waits until a state ends the waits
 //   wait_until_ended(word, spin, before_sleep)
 //                             the same with a named spin
+//   wait_until_ended_at_most(word, spin, time, before_sleep)
+//                             the same, which gives up after a sleep of the whole time
 //   wait_while<kState>(word, spin, before_sleep)
 //                             waits while the word holds one state
 //   SpinTime, DozeSpin        the two names of a spin: a stated time, such as kShortSpin
@@ -78,6 +80,25 @@ void wait_until_ended(SleeperWord<State>& word, WaitBudget const& budget, Before
 template <SleeperState State, NamesASpin Spin, AnswersForTheOutbox BeforeSleep>
 void wait_until_ended(SleeperWord<State>& word, Spin spin, BeforeSleep const& before_sleep) noexcept {
     wait_until_ended(word, detail::budget_of_spin(spin), before_sleep);
+}
+
+// The same wait, which gives up after a sleep of the whole time.  held tells that the state
+// ended the waits.  gave_up tells that the time passed, and a change can still come right
+// after it (sleep_at_most of foundation/os/SleeperWord.h).  Complexity: as wait_until_ended.
+template <SleeperState State, AnswersForTheOutbox BeforeSleep>
+[[nodiscard]] WaitOutcome wait_until_ended_at_most(SleeperWord<State>& word, WaitBudget const& budget,
+                                                   SleepMilliseconds time, BeforeSleep const& before_sleep) noexcept {
+    auto has_ended = [&word]() noexcept { return word.has_ended(); };
+    auto park = [&word, &before_sleep, time]() noexcept {
+        NapEnd const end = word.sleep_at_most(::foundation::linear::call_lent(before_sleep), time);
+        return end == NapEnd::time_passed ? ParkOutcome::gave_up : ParkOutcome::woke;
+    };
+    return WaitEngine::spin_then_park(budget, has_ended, park);
+}
+template <SleeperState State, NamesASpin Spin, AnswersForTheOutbox BeforeSleep>
+[[nodiscard]] WaitOutcome wait_until_ended_at_most(SleeperWord<State>& word, Spin spin, SleepMilliseconds time,
+                                                   BeforeSleep const& before_sleep) noexcept {
+    return wait_until_ended_at_most(word, detail::budget_of_spin(spin), time, before_sleep);
 }
 
 // Waits while the word holds kState, on which threads wait, and returns at each other state.

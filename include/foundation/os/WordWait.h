@@ -4,6 +4,9 @@
 // no context.
 //
 //   wait_word_while(word, value)   sleeps while the word holds the value
+//   wait_word_at_most(word, value, time)
+//                                  the same sleep, which also ends after a time, and
+//                                  which tells if its time passed (NapEnd)
 //   wake_word_waiters(word)        wakes each thread that waits on the word
 //   wake_waiters_at(address)       the same wake for a word that can end before it
 //   address_of_word(word)          the address that such a wake names
@@ -31,6 +34,7 @@
 
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Id.h>
+#include <foundation/core/Index.h>
 
 #include <cstdint>
 
@@ -44,6 +48,27 @@ namespace foundation::os {
 // the word and a wake that changes no value ends the sleep.  So the holder of a const word
 // sees only what a write shows.  Complexity: one futex call.
 void wait_word_while(::foundation::core::Atomic<std::uint32_t>& word, std::uint32_t value) noexcept;
+
+// The end of a sleep on a word that has a time: this one, or a nap of
+// foundation/os/WakeWord.h.
+enum class NapEnd : std::uint8_t {
+    // The whole time of the nap passed.
+    time_passed,
+    // A wake, a signal or a word that held another value ended the sleep before its time.
+    ended_early,
+    // A notifier took the mark of a NapWord before the nap, so no sleep began.
+    refused,
+};
+
+// The milliseconds after which a thread ends its own sleep, from one up to one hour.
+using SleepMilliseconds = ::foundation::core::Ranged<1, 3600000>;
+
+// Sleeps while the word holds the value, as wait_word_while does, and at most for the
+// time.  A thread that nobody needs for a long time takes it, such as a parked thread
+// that then ends.  A wait that a late notifier can miss takes a nap, which is short.
+// Complexity: one futex call.
+[[nodiscard]] NapEnd wait_word_at_most(::foundation::core::Atomic<std::uint32_t>& word, std::uint32_t value,
+                                       SleepMilliseconds time) noexcept;
 
 // The address of a word in the process, which a wake can name after the word ends.
 struct WakeAddressTag final {};

@@ -15,6 +15,8 @@
 //                                    (foundation/os/SleeperWait.h)
 //   word.sleep_one_time(outbox)      the park of a waiter that runs a spin of its
 //                                    own
+//   word.sleep_at_most(outbox, time) the same park, which also ends after a time, for a
+//                                    waiter that can give its wait up
 //   word.change_to<DoorState::open>()
 //                                    the changer: stores a state that ends the
 //                                    waits, and wakes the threads that sleep
@@ -369,6 +371,17 @@ public:
     void sleep_one_time(Outbox /*outbox*/) noexcept {
         for (std::uint32_t const marked : marked_word_(word_.load_acquire()))
             wait_word_while(word_, marked);
+    }
+
+    // The same park, which also ends after the time.  A change can come right after the end
+    // of the time.  So a waiter that gives its wait up moves the word with try_take_over()
+    // first, and a refusal tells it that the change came.  Complexity: that of
+    // sleep_one_time().
+    template <OutboxAnswer Outbox>
+    [[nodiscard]] NapEnd sleep_at_most(Outbox /*outbox*/, SleepMilliseconds time) noexcept {
+        for (std::uint32_t const marked : marked_word_(word_.load_acquire()))
+            return wait_word_at_most(word_, marked, time);
+        return NapEnd::ended_early;
     }
 
 private:
