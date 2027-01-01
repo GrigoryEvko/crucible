@@ -5,6 +5,9 @@
 //   place_talking_threads(claims, host, trust, starter, places)
 //                    writes the place of each thread and gives the claim of its
 //                    cores
+//   is_in_other_l3_group(other)
+//                    true when the calling thread does not share the L3 cache of a
+//                    CPU
 //
 // The thread door of fixy/os/ThreadTasks.h calls it before it starts the threads
 // of a call, and it holds the claim until the threads ended.
@@ -109,5 +112,11 @@ place_talking_threads(CpuClaims& claims, ::fixy::topology::Topology const& host,
     return place_talking_threads(claims, host, trust, starter,
                                  ::foundation::core::View<::fixy::thread::ThreadPlace>{run});
 }
+
+// True when the calling thread runs in another L3 group than the CPU other, such as the last
+// CPU of a thread that it talks to.  Linux can move both threads, so the answer holds for one
+// moment.  False before the load of the host facts, and when the trust of the host does not
+// hold the groups.  Complexity: linear in the L3 groups, and no system call on x86-64.
+[[nodiscard]] bool is_in_other_l3_group(::foundation::algebra::lattices::CpuIndex other) noexcept;
 
 }  // namespace fixy::concurrent

@@ -184,6 +184,19 @@ namespace {
 
 }  // namespace
 
+bool is_in_other_l3_group(CpuIndex other) noexcept {
+    return ParallelismRule::with_host_topology(
+        [other](Topology const& host) noexcept {
+            return ::foundation::os::read_current_cpu_place().match(
+                [other, &host](::foundation::os::CpuPlace here) noexcept {
+                    return ::fixy::topology::are_in_two_l3_groups(host, ParallelismRule::host_trust(),
+                                                                  CpuIndex{here.cpu}, other);
+                },
+                [](::foundation::os::Errno) noexcept { return false; });
+        },
+        []() noexcept { return false; });
+}
+
 }  // namespace fixy::concurrent
 
 namespace fixy::thread::detail {

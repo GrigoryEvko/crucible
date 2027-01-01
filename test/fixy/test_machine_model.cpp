@@ -240,6 +240,17 @@ void test_nearby_cpus_of_a_cpu() {
     CRUCIBLE_TEST_ASSERT(kTest, nearby_cpus_of(topo, contradicted, CpuIndex{0}, mask("0-7")) == mask("0-3"));
     ::fixy::check::pass(kTest, "  the CPUs near a CPU are its L3 group, else its node, else each allowed CPU\n");
 
+    // Two CPUs stand in two L3 groups only when the topology names both groups and the trust holds
+    // them.  The CPU 9 is no CPU of the host.
+    CRUCIBLE_TEST_ASSERT(kTest, !are_in_two_l3_groups(topo, declared, CpuIndex{0}, CpuIndex{0}));
+    CRUCIBLE_TEST_ASSERT(kTest, !are_in_two_l3_groups(topo, declared, CpuIndex{0}, CpuIndex{1}));
+    CRUCIBLE_TEST_ASSERT(kTest, are_in_two_l3_groups(topo, declared, CpuIndex{0}, CpuIndex{2}));
+    CRUCIBLE_TEST_ASSERT(kTest, are_in_two_l3_groups(topo, declared, CpuIndex{5}, CpuIndex{1}));
+    CRUCIBLE_TEST_ASSERT(kTest, !are_in_two_l3_groups(topo, declared, CpuIndex{0}, CpuIndex{9}));
+    CRUCIBLE_TEST_ASSERT(kTest, !are_in_two_l3_groups(topo, declared, CpuIndex{9}, CpuIndex{0}));
+    CRUCIBLE_TEST_ASSERT(kTest, !are_in_two_l3_groups(topo, contradicted, CpuIndex{0}, CpuIndex{2}));
+    ::fixy::check::pass(kTest, "  two CPUs stand in two L3 groups when the trust holds both\n");
+
     // The CPUs of the node hold the L3 group and the rest of the node.  A node with
     // no allowed CPU of a second core gives way to each allowed CPU, and so does a
     // node that the trust does not hold.

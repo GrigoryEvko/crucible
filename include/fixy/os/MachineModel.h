@@ -24,6 +24,9 @@
 //                                    the isolated CPUs of the affinity, where a
 //                                    pin to one CPU holds
 //   l3_group_of(topology, cpu)       the CPUs of the L3 group of a CPU, or none
+//   are_in_two_l3_groups(topology, host, one, other)
+//                                    true when two CPUs stand in two L3 groups that
+//                                    the trust holds
 //   nearby_cpus_of(topology, host, cpu, allowed)
 //                                    the allowed CPUs near a CPU: its L3 group,
 //                                    else its node, else each allowed CPU
@@ -280,6 +283,18 @@ private:
         if (group.holds(cpu)) return some(group);
     }
     return none;
+}
+
+// True when the two CPUs stand in two different L3 groups, and the trust of the host holds both.
+// False when the topology or the trust does not tell it.  Complexity: linear in the L3 groups.
+[[nodiscard]] inline bool are_in_two_l3_groups(Topology const& topology, HostTrust const& trust, CpuIndex one,
+                                               CpuIndex other) noexcept {
+    for (CpuIndex const cpu : FixedArray<CpuIndex, 2>{one, other}) {
+        if (!trust.trust_of_core(topology, cpu).is_trusted(TopologyLevel::l3_group)) return false;
+    }
+    return l3_group_of(topology, one).is_some_and([&topology, other](AffinityMask const& group) noexcept {
+        return !group.holds(other) && l3_group_of(topology, other).is_some();
+    });
 }
 
 // True when the CPUs hold a CPU of another core than the one of cpu.  The two CPUs

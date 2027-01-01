@@ -8,6 +8,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/concurrent/StageCpus.h>
 #include <fixy/concurrent/ThreadPlaces.h>
 #include <fixy/os/CpuList.h>
@@ -268,9 +269,38 @@ void test_isolated_cpus_take_one_thread_each() {
     ::fixy::check::pass(kTest, "  only a starter with isolated CPUs alone gives each thread one CPU\n");
 }
 
+// The question of a thread about the L3 group of a CPU, on the host of the run.  Before the load of the
+// host facts, the answer is false.  After it, the thread shares its own group in each case, and it
+// does not share the group of some CPU when the trust holds two groups.  The thread can move between
+// two questions, so the test counts the answers and names no CPU.
+void test_the_l3_group_of_a_partner() {
+    using ::fixy::concurrent::ParallelismRule;
+    CRUCIBLE_TEST_ASSERT(kTest, !cc::is_in_other_l3_group(CpuIndex{0}));
+    ParallelismRule::load_host_facts(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+    CRUCIBLE_TEST_ASSERT(kTest, !cc::is_in_other_l3_group(CpuIndex{~std::uint32_t{0}}));
+    ParallelismRule::with_host_topology(
+        [](Topology const& host) noexcept {
+            bool has_two_groups = false;
+            std::size_t cpus = 0;
+            std::size_t others = 0;
+            CpuIndex const first = host.online_cpus().first().expect("a host has a CPU");
+            for (CpuIndex const cpu : host.online_cpus()) {
+                has_two_groups |=
+                    ::fixy::topology::are_in_two_l3_groups(host, ParallelismRule::host_trust(), first, cpu);
+                ++cpus;
+                if (cc::is_in_other_l3_group(cpu)) ++others;
+            }
+            CRUCIBLE_TEST_ASSERT(kTest, others < cpus);
+            CRUCIBLE_TEST_ASSERT(kTest, (others != 0) == has_two_groups);
+        },
+        []() noexcept { CRUCIBLE_TEST_ASSERT(kTest, false && "the load above keeps the topology"); });
+    ::fixy::check::pass(kTest, "  a thread shares the L3 group of some CPUs and not of the others\n");
+}
+
 }  // namespace
 
 int main() {
+    test_the_l3_group_of_a_partner();
     test_group_goes_to_the_starter();
     test_groups_of_two_calls_stay_apart();
     test_large_group_is_cut_in_order();
