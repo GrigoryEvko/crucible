@@ -118,6 +118,8 @@ SECOND_ENTRY = "2027-01-15T08:01:01Z"
 # The time limit of a planted landing process, and of the wait for a file of a process, in seconds.
 CHILD_S = 60.0
 WAIT_S = 30.0
+# The time limit of STOPPED_COMMAND in seconds, which is more than the bound for a hang of a wait (assay.core.testing).
+STOPPED_S = 240.0
 # A command of the loop whose work is one long step.  The step runs in a process group of its own, as a build does, and
 # it writes its process number to a file.  The arguments are the package directory, the command and that file.
 #
@@ -5503,12 +5505,17 @@ def stop_signal_cases(expect: testing.Expect) -> None:
                 mark, output = Path(work_text, "step.pid"), Path(work_text, "output.txt")
                 words = [sys.executable, "-c", STOPPED_COMMAND, str(paths.REPO_ROOT / "utils"), command, str(mark)]
                 running = proc.start(
-                    proc.Command(words, timeout_s=CHILD_S, stdout=output, stderr=proc.Output.MERGE, cwd=paths.REPO_ROOT)
+                    proc.Command(
+                        words, timeout_s=STOPPED_S, stdout=output, stderr=proc.Output.MERGE, cwd=paths.REPO_ROOT
+                    )
                 )
-                has_started = testing.wait_until(functools.partial(has_text, mark), WAIT_S)
+                # A signal before the step would find the command with no handler, so the signal waits for the step.
+                has_started = testing.wait_for_step(
+                    functools.partial(has_text, mark), functools.partial(testing.is_live, running.pid)
+                )
                 step = int(mark.read_text()) if has_started else 0
                 os.kill(running.pid, number)
-                has_ended = has_started and testing.is_gone(step, WAIT_S)
+                has_ended = has_started and testing.is_gone(step, testing.HANG_LIMIT_S)
                 status = running.wait().exit
                 if step and not has_ended:
                     os.kill(step, signal.SIGKILL)

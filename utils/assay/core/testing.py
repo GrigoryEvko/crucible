@@ -85,6 +85,11 @@ The wait
     condition holds or a limit ends.  It tells if the condition holds at
     the end.  A case that waits for a different thread or process calls it.
 
+    wait_for_step() waits for a step of a planted process.  It ends when the
+    step happened, or when the process ended with no step.  A busy host makes
+    a step of one second last for minutes, so no time tells that a step fails
+    to come.  HANG_LIMIT_S ends only a wait for a process that stands still.
+
 The end of a process
     is_gone() tells if a process ended before a limit.  It reads the state
     of the process from /proc/PID/stat.  A process with no such file, and a
@@ -115,6 +120,8 @@ TEST_COMPILER = "ASSAY_TEST_CXX"
 COMPILER_PREFIX = "CRUCIBLE_GCC16_PREFIX"
 WAIT_LIMIT_S = 10.0
 WAIT_STEP_S = 0.02
+# The most seconds of a wait for a step of a planted process, as a bound for a hang (the wait).
+HANG_LIMIT_S = 120.0
 # The state letters of /proc/PID/stat of a process that ended.  A process with no such file gets "X" (the end of a
 # process).
 GONE_STATES = frozenset({"Z", "X"})
@@ -206,12 +213,28 @@ def wait_until(condition: Callable[[], bool], limit_s: float = WAIT_LIMIT_S, ste
     return True
 
 
+def wait_for_step(has_happened: Callable[[], bool], is_running: Callable[[], bool]) -> bool:
+    """Wait for a step of a planted process, and tell if it happened (the wait).
+
+    Args:
+        has_happened: Tells if the step happened, such as a file that the process writes
+        is_running: Tells if the process that does the step still runs
+    """
+    wait_until(lambda: has_happened() or not is_running(), HANG_LIMIT_S)
+    return has_happened()
+
+
 def process_state(pid: int) -> str:
     """Return the state letter of a process from /proc/PID/stat, or "X" with no such file (the end of a process)."""
     try:
         return Path(f"/proc/{pid}/stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()[0]
     except FileNotFoundError, ProcessLookupError, IndexError:
         return "X"
+
+
+def is_live(pid: int) -> bool:
+    """Tell if a process runs now (the end of a process)."""
+    return process_state(pid) not in GONE_STATES
 
 
 def is_gone(pid: int, wait_s: float = WAIT_LIMIT_S) -> bool:

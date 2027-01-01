@@ -74,10 +74,11 @@ def window_cases(expect: testing.Expect, root: Path, work: Path) -> None:
     (root / bench.DEFAULT_BUILD / beside.SUITE.program).with_name("slow").touch()
     waited: list[float] = []
     pids: list[int] = []
+    has_ended = threading.Event()
 
     def land() -> None:
         """Take a lease of the gate when the cells run, as the first step of a landing does."""
-        pids.extend(test_beside.cell_pids(root, request.jobs))
+        pids.extend(test_beside.cell_pids(root, request.jobs, lambda: not has_ended.is_set()))
         with heavy.private_pool() as directory:
             pool = heavy.Pool(directory, 4)
             begin = time.monotonic()
@@ -87,6 +88,7 @@ def window_cases(expect: testing.Expect, root: Path, work: Path) -> None:
     landing = threading.Thread(target=land)
     landing.start()
     status, _ = test_beside.measured(request, work)
+    has_ended.set()
     landing.join()
     alive = [pid for pid in pids if test_beside.is_alive(pid)]
     expect(

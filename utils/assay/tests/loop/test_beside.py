@@ -11,6 +11,7 @@ start the whole command, and they keep no row, because they take the program wit
 """
 
 import contextlib
+import functools
 import io
 import os
 import signal
@@ -18,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -27,8 +28,9 @@ from assay.core.exit import ExitCode
 from assay.loop import bench, bench_program, bench_rows, beside, cells, database, heavy
 
 # The planted program.  A file `lost-NAME` beside it takes the cells of an allocator away, and with the file `failing`
-# each run fails.  With the file `slow`, a run writes a file with its pid and sleeps for SLOW_S seconds.
-SLOW_S = 60
+# each run fails.  With the file `slow`, a run writes a file with its pid and sleeps for SLOW_S seconds,
+# which is more than the bound for a hang of the wait for the end of the command.
+SLOW_S = 240
 PROGRAM = b"""#!/bin/bash
 here=$(dirname "$0")
 allocators="ours-helper ours mimalloc jemalloc jemalloc-bg snmalloc glibc"
@@ -40,7 +42,7 @@ if [ "$1" = --list ]; then
   exit 0
 fi
 if [ -f "$here/failing" ]; then echo "a planted failure" >&2; exit 1; fi
-if [ -f "$here/slow" ]; then echo $$ > "$here/pid-$$"; exec sleep 60; fi
+if [ -f "$here/slow" ]; then echo $$ > "$here/pid-$$"; exec sleep 240; fi
 echo '{"cell": "'$2'", "family": "churn/small", "host": "plain",' \\
   '"memory": {"live": 1000, "full": 1050, "full_huge": 525, "full_offered": 0, "peak": 1100, "held_30s": 50,' \\
   '"offered_30s": 20},' \\
@@ -261,15 +263,21 @@ def is_alive(pid: int) -> bool:
         return False
 
 
-def cell_pids(root: Path, count: int) -> list[int]:
-    """Wait until `count` planted cells run, and return their pids.  A cell that does not start fails the case."""
+def cell_pids(root: Path, count: int, is_running: Callable[[], bool]) -> list[int]:
+    """Wait until `count` planted cells run, and return their pids.
+
+    `is_running` tells if the command that starts the cells still runs.  A command that ends before its cells start
+    fails the case.
+    """
     folder = (root / bench.DEFAULT_BUILD / beside.SUITE.program).parent
-    end = time.monotonic() + SLOW_S / 2
-    while len(found := [path for path in folder.glob("pid-*") if path.read_text()]) < count:
-        if time.monotonic() > end:
-            raise AssertionError(f"{len(found)} of {count} planted cells started")
-        time.sleep(0.05)
-    return [int(path.name.removeprefix("pid-")) for path in found]
+
+    def started() -> list[Path]:
+        """Return the file of each cell that wrote its pid."""
+        return [path for path in folder.glob("pid-*") if path.read_text()]
+
+    if not testing.wait_for_step(lambda: len(started()) >= count, is_running):
+        raise AssertionError(f"{len(started())} of {count} planted cells started")
+    return [int(path.name.removeprefix("pid-")) for path in started()]
 
 
 def signal_cases(expect: testing.Expect, root: Path, _work: Path) -> None:
@@ -287,10 +295,10 @@ def signal_cases(expect: testing.Expect, root: Path, _work: Path) -> None:
             [*words, "--no-build", "-j", "4"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
         try:
-            pids = cell_pids(root, 4)
+            pids = cell_pids(root, 4, functools.partial(is_alive, command.pid))
             began = time.monotonic()
             command.send_signal(number)
-            status = command.wait(timeout=SLOW_S / 2)
+            status = command.wait(timeout=testing.HANG_LIMIT_S)
         finally:
             command.kill()
             command.wait()

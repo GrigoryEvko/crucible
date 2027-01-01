@@ -166,7 +166,7 @@ def program_cases(expect: testing.Expect) -> None:
 
 
 def wait_cases(expect: testing.Expect) -> None:
-    """Check wait_until() (the wait) and is_gone() (the end of a process) with short limits."""
+    """Check wait_until() and wait_for_step() (the wait) and is_gone() (the end of a process) with short limits."""
     calls: list[int] = []
 
     def holds_on_third_call() -> bool:
@@ -185,6 +185,14 @@ def wait_cases(expect: testing.Expect) -> None:
     is_held = testing.wait_until(lambda: False, 0.05, 0.01)
     expect("wait_until() gives False after the limit when the condition never holds", not is_held)
     expect("wait_until() stops at the limit", time.monotonic() - started < 2.0)
+    steps = iter([False, False, True, True])
+    expect("wait_for_step() gives True when the step happens", testing.wait_for_step(lambda: next(steps), lambda: True))
+    states = iter([True, True, False])
+    is_held = testing.wait_for_step(lambda: False, lambda: next(states))
+    expect("wait_for_step() gives False when the process ends with no step, with no wait for a limit", not is_held)
+    late = iter([False, True])
+    is_held = testing.wait_for_step(lambda: next(late), lambda: False)
+    expect("wait_for_step() sees a step that came just before the end of the process", is_held)
     running = proc.start(proc.Command([sys.executable, "-c", "pass"], timeout_s=proc.QUICK_S))
     ended = running.wait()
     expect("is_gone() gives True for a process that ended", ended.exit == 0 and testing.is_gone(running.pid, 5.0))
