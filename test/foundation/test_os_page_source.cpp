@@ -509,7 +509,7 @@ void test_part_of_a_committed_range(::fixy::TestRunnerCtx const& test) {
 
 void test_huge_pages_change_no_byte(::fixy::TestRunnerCtx const& test) {
     os::Reservation reservation = reserve_or_end(ByteCount{4 * kMebibyte}, os::ReserveAlignment::huge_page);
-    os::HugePageAdvice const advice = reservation.advise_huge(reservation.whole());
+    os::HugePageAdvice const advice = reservation.advise_huge(reservation.whole(), os::Placement::unknown());
     CRUCIBLE_TEST_ASSERT(test, advice == os::HugePageAdvice::advised || advice == os::HugePageAdvice::refused);
     os::CommittedRange const committed = commit_whole(reservation);
     write_each_page(reservation.bytes_of(committed), 0x77);
@@ -705,6 +705,52 @@ void test_bind_of_one_node_keeps_to_it(::fixy::TestRunnerCtx const& test) {
         ::crucible::test::require_clean_exit(test, report);
     }
     ::fixy::check::pass(test, "a bind to one node keeps to it, and an earlier kernel gets its own word\n");
+}
+
+// The kind of the policy that the kernel holds for the bytes, or none when it refuses the read.
+[[nodiscard]] ::fixy::Option<::fixy::numa::RangePolicyKind> policy_kind_of(::fixy::TestRunnerCtx const& test,
+                                                                           ::fixy::View<std::uint8_t> bytes) noexcept {
+    return ::fixy::numa::read_range_memory_policy(test, bytes)
+        .ok()
+        .map([](::fixy::numa::RangeMemoryPolicy policy) noexcept { return policy.kind; });
+}
+
+// The policy of a range of base pages that binds to one node, on the kernel that runs.
+[[nodiscard]] ::fixy::numa::RangePolicyKind kind_for_base_pages() noexcept {
+    using ::fixy::numa::RangePolicyKind;
+    return os::judge_flag(os::KernelFlag::memory_policy_preferred_many, os::running_kernel())
+                == os::FlagVerdict::admitted
+             ? RangePolicyKind::preferred_many
+             : RangePolicyKind::preferred;
+}
+
+// The advice for huge pages gives a range on one node the policy preferred, with which the kernel
+// takes no huge page of another node.  A bind after the advice gives the policy of base pages
+// back.  A range with the placement of its first touch keeps its policy, which takes huge pages
+// of the near node alone too.
+void test_advice_gives_the_policy_of_huge_pages(::fixy::TestRunnerCtx const& test) {
+    using ::fixy::numa::RangePolicyKind;
+    os::Placement const node_zero = os::Placement::on_node(os::NumaNodeId::constant<0>());
+    os::Placement const first_touch = os::Placement::first_touch();
+    os::Reservation reservation = reserve_or_end(kHugePageBytes, os::ReserveAlignment::huge_page);
+    os::ReservedRange const whole = reservation.whole();
+    os::CommittedRange const committed = commit_whole(reservation);
+    if (reservation.bind(whole, node_zero) != node_zero
+        || policy_kind_of(test, reservation.bytes_of(committed)).is_none()) {
+        ::fixy::check::pass(test, "  [skipped] the kernel refuses a bind or its read\n");
+        return;
+    }
+    static_cast<void>(reservation.advise_huge(whole, node_zero));
+    CRUCIBLE_TEST_ASSERT(test, policy_kind_of(test, reservation.bytes_of(committed))
+                                   == ::fixy::some(RangePolicyKind::preferred));
+    CRUCIBLE_TEST_ASSERT(test, reservation.bind(whole, node_zero) == node_zero);
+    CRUCIBLE_TEST_ASSERT(test,
+                         policy_kind_of(test, reservation.bytes_of(committed)) == ::fixy::some(kind_for_base_pages()));
+    CRUCIBLE_TEST_ASSERT(test, reservation.bind(whole, first_touch) == first_touch);
+    static_cast<void>(reservation.advise_huge(whole, first_touch));
+    CRUCIBLE_TEST_ASSERT(test, policy_kind_of(test, reservation.bytes_of(committed))
+                                   == ::fixy::some(RangePolicyKind::first_touch));
+    ::fixy::check::pass(test, "the advice for huge pages gives a range on one node the policy of huge pages\n");
 }
 
 // On a host with two nodes, a bind to node 1 before the first touch sends each
@@ -1822,6 +1868,40 @@ void test_booking_keeps_its_placement(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a booking keeps the placement that its bind gave\n");
 }
 
+// A booking writes the huge pages of its span with the policy of huge pages, and the base pages
+// after them with the policy of base pages.  The span keeps the second one.  In a child whose
+// filter refuses the second one, the span keeps the first one, so the read shows both.
+void test_booking_gives_each_kind_of_page_its_policy(::fixy::TestRunnerCtx const& test) {
+    using ::fixy::numa::RangePolicyKind;
+    CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(release_of_census(test)), skip_booking());
+    os::Placement const node_zero = os::Placement::on_node(os::NumaNodeId::constant<0>());
+    os::RootSet const set = ::fixy::fs::mint_test_root_set(test, ::fixy::fs::RootPlan{});
+    os::BookedSpan span = book_or_end(test, set.ref(), floor, os::SpanUnits::constant<1>(), node_zero);
+    if (span.placement() != node_zero || policy_kind_of(test, span.bytes()).is_none()
+        || os::booking_arm_of(span.page_size(), floor.fault()) == os::BookingArm::base_pages) {
+        ::fixy::check::pass(test, "  [skipped] the host refuses a bind or its read, or it books no huge page\n");
+        return;
+    }
+    CRUCIBLE_TEST_ASSERT(test, policy_kind_of(test, span.bytes()) == ::fixy::some(kind_for_base_pages()));
+    if (kind_for_base_pages() != RangePolicyKind::preferred_many) return;
+    fp::Child child =
+        fp::spawn_child(test, [test, floor] noexcept {
+            if (!refuse_preferred_many(os::Errno::eperm)) fp::exit_now(test, kNoFilter);
+            os::RootSet const own = ::fixy::fs::mint_test_root_set(test, ::fixy::fs::RootPlan{});
+            os::BookedSpan huge = book_or_end(test, own.ref(), floor, os::SpanUnits::constant<1>(),
+                                              os::Placement::on_node(os::NumaNodeId::constant<0>()));
+            CRUCIBLE_TEST_ASSERT(test, huge.placement() == os::Placement::unknown());
+            CRUCIBLE_TEST_ASSERT(test, policy_kind_of(test, huge.bytes()) == ::fixy::some(RangePolicyKind::preferred));
+        }).expect("the test starts a child");
+    fp::ChildReport const report = fp::wait(std::move(child)).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        ::fixy::report(::fixy::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
+        return;
+    }
+    ::crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "a booking gives its huge pages and its base pages a policy of their own\n");
+}
+
 // The floor of a booking holds from Linux 6.10, and a booking asks for huge
 // pages only with base pages of 4 KiB, where one unit of 2 MiB is one huge
 // page.  The proofs are minted for a release, so the arms run on each host.
@@ -1854,7 +1934,7 @@ void test_booking_advises_no_huge_page(::fixy::TestRunnerCtx const& test) {
     static_cast<void>(commit_whole(plain));
     std::uint64_t const plain_first = plain.address_of(whole);
     CRUCIBLE_TEST_ASSERT(test, advice_of_mapping(test, plain_first) == MappingAdvice::none);
-    CRUCIBLE_TEST_ASSERT(test, plain.advise_huge(whole) == os::HugePageAdvice::advised);
+    CRUCIBLE_TEST_ASSERT(test, plain.advise_huge(whole, os::Placement::unknown()) == os::HugePageAdvice::advised);
     if (CRUCIBLE_TEST_UNDER_EMULATOR != 0 && advice_of_mapping(test, plain_first) == MappingAdvice::none) {
         ::fixy::report(::fixy::Sink::Out, "[skipped] qemu-user gives no advice of huge pages to the kernel\n");
         return;
@@ -1897,6 +1977,7 @@ int main() {
     test_bind_falls_back(test);
     test_first_page_verdict(test);
     test_bind_of_one_node_keeps_to_it(test);
+    test_advice_gives_the_policy_of_huge_pages(test);
     test_bind_places_the_pages(test);
     test_current_node(test);
     test_grow_keeps_each_byte(test);
@@ -1928,6 +2009,7 @@ int main() {
     test_wipe_on_fork_region_reads_zero_in_a_child(test);
     test_booking_gives_a_whole_span(test);
     test_booking_keeps_its_placement(test);
+    test_booking_gives_each_kind_of_page_its_policy(test);
     test_booking_arm_of_each_floor(test);
     test_booking_advises_no_huge_page(test);
     return 0;

@@ -40,6 +40,11 @@ inline constexpr int kMemoryPolicyLocal = 4;
 // walk of the kernel knows the nodes of the mask alone, so it finds no node that
 // sleeps and takes the page from the mask all the same.  A kernel before 5.15
 // refuses the word with einval.
+//
+// It is the wrong policy for a range with MADV_HUGEPAGE.  When the mask has no
+// free huge page, its second walk takes a huge page of any node.  For each other
+// policy, a fault asks the near node alone for a huge page, and then it takes
+// pages of the base size.
 inline constexpr int kMemoryPolicyPreferredMany = 5;
 
 // The flag of mbind that fails the call when a page of the range is not on a

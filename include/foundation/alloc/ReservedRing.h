@@ -714,7 +714,7 @@ mint_reserved_ring(core::Alloc /*allocation*/, RingRecords capacity, RingRecords
                 .range(core::side_as<os::side::RangeStart>(place.huge_from),
                        core::ByteCount{place.huge_end.raw() - place.huge_from.raw()})
                 .expect("the units of the huge pages lie inside the reservation of their ring");
-        static_cast<void>(reservation.advise_huge(units));
+        static_cast<void>(reservation.advise_huge(units, os::Placement::first_touch()));
     }
     return detail::ReservedRingBuild::build<T, Owner, Least>(static_cast<os::Reservation&&>(reservation), committed,
                                                              capacity, segment, place);

@@ -69,7 +69,9 @@
 //   bind(range, placement) mbind with MPOL_PREFERRED_MANY for one node,
 //                          MPOL_INTERLEAVE for a set of nodes, or MPOL_LOCAL for
 //                          the node of each first touch (the balancing)
-//   advise_huge(range)     MADV_HUGEPAGE
+//   advise_huge(range, placement)
+//                          MADV_HUGEPAGE, after mbind with MPOL_PREFERRED for one
+//                          node (the policy of one node)
 //   advise_no_huge(range)  MADV_NOHUGEPAGE
 //   advise_wipe_on_fork(range)
 //                          MADV_WIPEONFORK: a child of fork() reads the range
@@ -170,6 +172,17 @@
 //
 //   The kernel moves no page of a bound range to a thread that went to another node.  A
 //   decommit, a commit and a child of fork() keep the policy.
+//
+// Policy of one node
+//   The kernel has two policies for a range that prefers one node, and each one keeps another kind
+//   of page near (foundation/os/MemoryPolicyWords.h).  So the door that says which pages the range
+//   wants also gives the policy:
+//     bind         MPOL_PREFERRED_MANY, for pages of the base size.  They stay near also while
+//                  the kernel frees memory of that node
+//     advise_huge  MPOL_PREFERRED, for huge pages.  When the node has no free huge page, the
+//                  range gets base pages and no huge page of another node
+//   The last of the two calls decides for the pages that get a frame later.  An owner that wants
+//   base pages after the huge ones calls advise_no_huge and bind again, as book_span does.
 //
 // Offers
 //   An offered page keeps its frame until the kernel needs memory.  So an owner that uses the page
@@ -859,11 +872,14 @@ public:
     void admit_decommits(DecommitRefusalKey /*key*/) noexcept { decommit_admission_ = DecommitAdmission::admitted; }
 
     // Places the pages of the range, and gives the placement that the range
-    // got (the fallbacks).  The unknown placement issues no call.
+    // got (the fallbacks).  The unknown placement issues no call.  The policy is
+    // the one for pages of the base size (the policy of one node).
     [[nodiscard]] Placement bind(ReservedRange const& range, Placement placement) noexcept;
 
-    // Asks for transparent huge pages in the range.
-    [[nodiscard]] HugePageAdvice advise_huge(ReservedRange const& range) noexcept;
+    // Asks for transparent huge pages in the range, whose placement the caller
+    // gives.  For one node, the range also gets the policy for huge pages (the
+    // policy of one node).
+    [[nodiscard]] HugePageAdvice advise_huge(ReservedRange const& range, Placement placement) noexcept;
 
     // Asks for no transparent huge page in the range (MADV_NOHUGEPAGE).  The
     // huge pages that the range holds stay, and no later fault of the range

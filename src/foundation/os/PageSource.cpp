@@ -578,39 +578,52 @@ DecommitRangeSet Reservation::offer_all(DecommitRanges const& ranges) noexcept {
     return release_each(ranges, DecommitOwners{owner}, RangesUse::offer);
 }
 
+namespace {
+
+// The nodes of a policy, as mbind reads them.
+struct PolicyNodes final {
+    static constexpr std::size_t kWords = (kMaxNumaNodes + 63) / 64;
+    std::uint64_t words[kWords]{};
+
+    void add(NumaNodeId node) noexcept { words[node.raw() / 64] |= std::uint64_t{1} << (node.raw() % 64); }
+};
+
+// mbind reads maxnode - 1 bits of the mask, so a mask of kWords words takes their bits + 1.  No flag of the call: the
+// policy applies to each page at its first touch, and no page of a new range has a frame to move.
+[[nodiscard]] core::Result<core::Unit, Errno> ask_for_policy(std::uint8_t* first, ByteCount bytes, int word,
+                                                             PolicyNodes const& nodes) noexcept {
+    return unit_of(raw_syscall(key_of<Syscall::mbind>(), first, bytes.raw(), word,
+                               static_cast<void const*>(nodes.words), std::uint64_t{PolicyNodes::kWords * 64} + 1, 0));
+}
+
+}  // namespace
+
 Placement Reservation::bind(ReservedRange const& range, Placement placement) noexcept {
     std::uint8_t* const first = first_of_(range);
     if (placement.kind() == PlacementKind::unknown) return Placement::unknown();
-    // mbind reads maxnode - 1 bits of the mask, so a mask of kMaskWords words
-    // takes their bits + 1.  No flag: the policy applies to each page at its
-    // first touch, and no page of a new range has a frame to move.
-    constexpr std::size_t kMaskWords = (kMaxNumaNodes + 63) / 64;
-    std::uint64_t mask[kMaskWords]{};
+    PolicyNodes nodes{};
     int policy = kMemoryPolicyPreferredMany;
     if (placement.kind() == PlacementKind::node) {
-        mask[placement.node().raw() / 64] = std::uint64_t{1} << (placement.node().raw() % 64);
+        nodes.add(placement.node());
     } else if (placement.kind() == PlacementKind::first_touch) {
         // MPOL_LOCAL asks for the empty set.
         policy = kMemoryPolicyLocal;
     } else {
         policy = kMemoryPolicyInterleave;
-        NumaNodeSet const nodes = placement.nodes();
-        nodes.with_keys([&mask](auto const& keys) noexcept {
-            for (NumaNodeId const node : keys) {
-                mask[node.raw() / 64] |= std::uint64_t{1} << (node.raw() % 64);
-            }
+        NumaNodeSet const wanted = placement.nodes();
+        wanted.with_keys([&nodes](auto const& keys) noexcept {
+            for (NumaNodeId const node : keys)
+                nodes.add(node);
         });
     }
-    auto const ask = [first, &range, &mask](int word) noexcept -> core::Result<core::Unit, Errno> {
-        return unit_of(raw_syscall(key_of<Syscall::mbind>(), first, range.bytes_, word, static_cast<void const*>(mask),
-                                   std::uint64_t{kMaskWords * 64} + 1, 0));
-    };
-    core::Result<core::Unit, Errno> bound = ask(policy);
+    core::Result<core::Unit, Errno> bound = ask_for_policy(first, range.size(), policy, nodes);
     if (bound.is_ok()) return placement;
     // A kernel before 5.15 does not know the word MPOL_PREFERRED_MANY.
     bool const is_unknown_word =
         policy == kMemoryPolicyPreferredMany && std::move(bound).err().value_or(Errno::eio) == Errno::einval;
-    return is_unknown_word && ask(kMemoryPolicyPreferred).is_ok() ? placement : Placement::unknown();
+    return is_unknown_word && ask_for_policy(first, range.size(), kMemoryPolicyPreferred, nodes).is_ok()
+             ? placement
+             : Placement::unknown();
 }
 
 HugePageAdvice Reservation::advise_no_huge(ReservedRange const& range) noexcept {
@@ -684,8 +697,14 @@ core::Option<SpanCensus> state_census(StatedCensusKey, CommittedRange const& ran
     return core::some(detail::PageSourceDoor::census(range, units, huge));
 }
 
-HugePageAdvice Reservation::advise_huge(ReservedRange const& range) noexcept {
+HugePageAdvice Reservation::advise_huge(ReservedRange const& range, Placement placement) noexcept {
     std::uint8_t* const first = first_of_(range);
+    if (placement.kind() == PlacementKind::node) {
+        PolicyNodes nodes{};
+        nodes.add(placement.node());
+        // A refused policy leaves the range with the one that it has.
+        static_cast<void>(ask_for_policy(first, range.size(), kMemoryPolicyPreferred, nodes));
+    }
     return unit_of(raw_syscall(key_of<Syscall::madvise>(), first, range.bytes_, kAdviseHugePage)).is_ok()
              ? HugePageAdvice::advised
              : HugePageAdvice::refused;
@@ -857,18 +876,17 @@ core::Result<BookedSpan, Errno> book_span(BookingKey, core::Alloc, core::IO io, 
     std::size_t const bytes = units.raw() * core::kHugePageBytes.raw();
     CRUCIBLE_TRY(reservation, reserve(ByteCount{bytes}, ReserveAlignment::span_place));
     ReservedRange const whole = reservation.whole();
-    Placement const placed =
-        placement.kind() == PlacementKind::unknown ? Placement::unknown() : reservation.bind(whole, placement);
     CRUCIBLE_TRY(range, reservation.commit(whole));
     bool const is_huge_arm = booking_arm_of(reservation.page_size(), floor.fault()) == BookingArm::huge_units;
     core::View<std::uint8_t> const span = reservation.bytes_of(range);
-    if (is_huge_arm && reservation.advise_huge(whole) == HugePageAdvice::advised) {
+    if (is_huge_arm && reservation.advise_huge(whole, placement) == HugePageAdvice::advised) {
         store_zero_each(span, core::kHugePageBytes.raw());
     }
     // Each store of a base page comes after this advice, so no store compacts
     // and khugepaged does not collapse the span, also where the host gave no
-    // huge page advice.
+    // huge page advice.  The bind after it gives the base pages their policy.
     static_cast<void>(reservation.advise_no_huge(whole));
+    Placement const placed = reservation.bind(whole, placement);
     store_zero_each(span, reservation.page_size().raw());
     core::Result<SpanCensus, Errno> census = reservation.census(io, block, roots, range, floor.census());
     return detail::PageSourceDoor::booked(std::move(reservation), range, placed, std::move(census));

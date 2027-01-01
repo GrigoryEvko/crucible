@@ -756,11 +756,12 @@ enum class RangePolicyKind : std::uint8_t {
     interleave,
     // Each page on the one node of the mask, or on another node when that
     // node is low on free memory, or while the kernel frees memory of that
-    // node (MPOL_PREFERRED).
+    // node (MPOL_PREFERRED).  The page source of the base sets it for a range
+    // of huge pages (advise_huge of foundation/os/PageSource.h).
     preferred,
     // Each page on a node of the mask, or on another node only when no node
     // of the mask gives one (MPOL_PREFERRED_MANY).  The page source of the
-    // base sets it (Placement::on_node of foundation/os/PageSource.h).
+    // base sets it for a range of base pages (bind of foundation/os/PageSource.h).
     preferred_many,
     // Each page on the node of the CPU that first touches it, whatever policy
     // the thread has (MPOL_LOCAL).  The policy has no nodes.  The page source
