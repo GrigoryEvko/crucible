@@ -197,6 +197,11 @@ bool RegionCache::insert_beside(HeldRegions& held, HeldRegions::Holder const& so
     return true;
 }
 
+void RegionCache::drop(HeldRegions& held, ContentHash hash) {
+    for (const Slot slot : find(hash))
+        put_entry_(held, slot, ::fixy::none, ContentHash{});
+}
+
 ::fixy::Option<RegionCache::Slot> RegionCache::find_alternate(HeldRegions const& held, uint32_t pos, SchemaHash schema,
                                                               ShapeHash shape, ConstRegionLink exclude) const {
     for (uint32_t i = 0; i < count_.get(); i++) {
@@ -216,7 +221,8 @@ bool RegionCache::insert_beside(HeldRegions& held, HeldRegions::Holder const& so
 ::fixy::Option<RegionCache::Slot> RegionCache::find(ContentHash hash) const {
     for (uint32_t i = 0; i < count_.get(); i++) {
         const Slot slot = prove_slot_(head_.index_back(i));
-        if (content_hashes_.at(slot) == hash) return ::fixy::some(slot);
+        // A dropped entry has no lease.
+        if (content_hashes_.at(slot) == hash && leases_.at(slot).is_some()) return ::fixy::some(slot);
     }
     return ::fixy::none;
 }

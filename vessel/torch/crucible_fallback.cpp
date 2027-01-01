@@ -2352,16 +2352,30 @@ inline constexpr ::fixy::FixedArray<::fixy::TextView, 5> kHostReadOpNames{
     return false;
 }
 
-// The ops that write the running statistics of a batch norm in training mode
-// with no write in their schema, by their names with the overload.  On the
-// CPU, batch_norm runs native_batch_norm through _batch_norm_impl_index, and
-// its schema states running_mean and running_var as Tensor?, not Tensor(a!).
-inline constexpr ::fixy::FixedArray<::fixy::TextView, 3> kStatisticsWriterNames{
-    ::fixy::TextView{"aten::native_batch_norm"}, ::fixy::TextView{"aten::cudnn_batch_norm"},
-    ::fixy::TextView{"aten::miopen_batch_norm"}};
+// The ops that write the running statistics of a batch norm with no write in
+// their schema, by their names with the overload, in the order of
+// crucible::kSilentWriterSchemas.  On the CPU, batch_norm runs native_batch_norm
+// through _batch_norm_impl_index, and its schema states running_mean and
+// running_var as Tensor?, not Tensor(a!).
+inline constexpr ::fixy::FixedArray<::fixy::TextView, 6> kSilentWriterNames{
+    ::fixy::TextView{"aten::native_batch_norm"},
+    ::fixy::TextView{"aten::cudnn_batch_norm"},
+    ::fixy::TextView{"aten::miopen_batch_norm"},
+    ::fixy::TextView{"aten::batch_norm_gather_stats"},
+    ::fixy::TextView{"aten::batch_norm_gather_stats_with_counts"},
+    ::fixy::TextView{"aten::batch_norm_update_stats"}};
+static_assert(
+    [] consteval {
+        for (::fixy::Index<6> const place : ::fixy::IndexRange<6>{}) {
+            if (schema_hash_of_name(kSilentWriterNames.at(place)).value() != crucible::kSilentWriterSchemas.at(place))
+                return false;
+        }
+        return true;
+    }(),
+    "each silent writer of the core has the hash of its name");
 
 // True when the op writes the running statistics of a batch norm with no
-// write in its schema: an op of kStatisticsWriterNames whose one bool
+// write in its schema: an op of kSilentWriterNames whose one bool
 // argument, training, is true, and with an external input past the first.
 // An absent optional tensor takes a NONE scalar slot and no input, so the
 // first input is the input of the norm, and the inputs past it are the
@@ -2369,15 +2383,10 @@ inline constexpr ::fixy::FixedArray<::fixy::TextView, 3> kStatisticsWriterNames{
 // not tell the running statistics from the weight and the bias, so an
 // external weight with no statistics gives true too, and the forward runs
 // eagerly.  A listed schema with another count of bool arguments gives true,
-// because the bool scalar then does not name training.  Linear in
-// kStatisticsWriterNames, the arguments of the schema, the scalars and the
-// inputs of the op.
+// because the bool scalar then does not name training.  Linear in the
+// arguments of the schema, the scalars and the inputs of the op.
 [[nodiscard]] static bool writes_statistics(RecordedOp const& op, ::fixy::View<ArgumentShape const> shapes) noexcept {
-    bool is_listed = false;
-    for (::fixy::TextView const name : kStatisticsWriterNames) {
-        if (schema_hash_of_name(name).value() == op.schema_hash) is_listed = true;
-    }
-    if (!is_listed) return false;
+    if (!crucible::is_silent_writer(op.schema_hash)) return false;
     uint32_t bool_arguments = 0;
     for (ArgumentShape const& shape : shapes) {
         if (shape.is_bool) ++bool_arguments;

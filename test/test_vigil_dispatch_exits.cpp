@@ -554,25 +554,32 @@ void test_a_model_that_returns_early_gets_a_new_region() {
 }
 
 // The guard of an op holds no storage, so a forward that reads other tensors
-// matches each op of the region.  A watched forward compares the storages.  A
-// second buffer in the place of the first one, and the result of another op,
-// are a divergence, and the next forward is recorded.  The same reads are none,
-// also of a view at an offset.
+// matches the guard of each op of the region.  The replay compares the storages of
+// the tensors that no op of the forward made, so the read of a second buffer in the
+// place of the first one diverges at its op.  A watched forward also compares the
+// results of its ops, so the result of another op is a divergence at the exit.  The
+// next forward is then recorded.  The same reads are no divergence, also of a view
+// at an offset.
 void test_a_watched_forward_compares_its_reads() {
     for (const Reads other : ::fixy::FixedArray<Reads, 2>{Reads::TwoBuffers, Reads::OtherResult}) {
-        Program program{};
-        for (uint32_t call = 0; call < 6; ++call)
-            (void)program.run_reads(Reads::OneBuffer);
-        CRUCIBLE_TEST_ASSERT(kTest, program.run_reads(Reads::OneBuffer, Watch::On) == READ_OPS);
-        CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 0 && program.has_region(0)
-                                        && "the same reads are no divergence");
-        CRUCIBLE_TEST_ASSERT(kTest, program.run_reads(other) == READ_OPS && program.has_region(0)
-                                        && "a forward with no watch compares its ops alone");
-        CRUCIBLE_TEST_ASSERT(kTest, program.run_reads(other, Watch::On) == READ_OPS);
-        CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 1 && !program.has_region(0)
-                                        && "other reads are a divergence, and the region leaves the model");
-        CRUCIBLE_TEST_ASSERT(kTest, program.run_reads(other, Watch::On) == 0 && "the next forward is recorded");
-        CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 1);
+        for (const Watch watch : ::fixy::FixedArray<Watch, 2>{Watch::Off, Watch::On}) {
+            Program program{};
+            for (uint32_t call = 0; call < 6; ++call)
+                (void)program.run_reads(Reads::OneBuffer);
+            CRUCIBLE_TEST_ASSERT(kTest, program.run_reads(Reads::OneBuffer, Watch::On) == READ_OPS);
+            CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 0 && program.has_region(0)
+                                            && "the same reads are no divergence");
+            // The last op reads the second buffer.
+            CRUCIBLE_TEST_ASSERT(kTest, program.run_reads(other, watch)
+                                            == (other == Reads::TwoBuffers ? READ_OPS - 1 : READ_OPS));
+            const bool is_seen = other == Reads::TwoBuffers || watch == Watch::On;
+            CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == (is_seen ? 1u : 0u)
+                                            && program.has_region(0) != is_seen
+                                            && "other reads are a divergence, and the region leaves the model");
+            if (!is_seen) continue;
+            CRUCIBLE_TEST_ASSERT(kTest, program.run_reads(other, Watch::On) == 0 && "the next forward is recorded");
+            CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 1);
+        }
     }
     ::fixy::check::pass(kTest, "  test_a_watched_forward_compares_its_reads: PASSED\n");
 }

@@ -10,9 +10,13 @@
 
 #include <crucible/CrucibleContext.h>
 
+#include <crucible/ExternalStorages.h>
 #include <crucible/HeldRegions.h>
+#include <crucible/MerkleDag.h>
 #include <crucible/PoolAllocator.h>
 #include <crucible/RegionCache.h>
+#include <crucible/ScalarTail.h>
+#include <crucible/Types.h>
 #include <fixy/Core.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Oracle.h>
@@ -52,6 +56,70 @@ struct SlotPairs {
     // the last write into it, or no slot.
     ::fixy::HeapArray<SlotId, ::fixy::WithHolder> new_of_old{};
 };
+
+// The tensors that an op can write.
+enum class OpWrites : uint8_t {
+    // The schema of the op names no written argument.
+    none,
+    // A tensor of the record.  The region does not keep which argument of a schema is
+    // written, and an op such as _foreach_add_ gives no output, so each input counts.
+    own_tensors,
+    // A tensor that the record does not have: an opaque op, whose record has no tensor,
+    // and an op that writes and has a tensor with no record.
+    each_tensor,
+};
+
+// Complexity: O(the tail of the op).
+[[nodiscard]] OpWrites writes_of(TraceEntry const& op) noexcept {
+    if (op.schema_hash == kOpaqueOpSchema) return OpWrites::each_tensor;
+    if (!op.flags.is_mutable() && !is_silent_writer(op.schema_hash)) return OpWrites::none;
+    const bool has_left_out_tensor = op.scalar_tail().walk().any_of(
+        [](ScalarTailSlot const& scalar) noexcept { return scalar.role == TailRole::LEFT_OUT; });
+    return has_left_out_tensor ? OpWrites::each_tensor : OpWrites::own_tensors;
+}
+
+// Calls on_write with each external slot that an op of the region can write, one time for
+// each tensor of such an op.  The key of a slot is its storage, so a write through a view
+// names the slot of the whole storage.
+// Complexity: O(the tensors of the region and the slots of the plan).
+template <class OnWrite>
+void each_external_write(RegionNode const& region, ::fixy::View<const TensorSlot> plan_slots,
+                         OnWrite&& on_write) noexcept {
+    const auto give_slots = [&on_write, plan_slots](::fixy::View<const SlotId> written) noexcept {
+        for (const SlotId slot : written) {
+            if (plan_slots.get(slot.raw()).is_some_and([](auto planned) noexcept { return planned->is_external; }))
+                on_write(slot);
+        }
+    };
+    for (const TraceEntry& op : region.ops.view()) {
+        const OpWrites writes = writes_of(op);
+        if (writes == OpWrites::own_tensors) {
+            give_slots(op.input_slot_ids());
+            give_slots(op.output_slot_ids());
+        }
+        if (writes == OpWrites::each_tensor) {
+            uint32_t slot = 0;
+            for (const TensorSlot& planned : plan_slots) {
+                if (planned.is_external) on_write(SlotId{slot});
+                ++slot;
+            }
+            return;
+        }
+    }
+}
+
+[[nodiscard]] bool writes_an_external(RegionNode const& region, ::fixy::View<const TensorSlot> plan_slots) noexcept {
+    bool has_write = false;
+    each_external_write(region, plan_slots, [&has_write](SlotId /*slot*/) noexcept { has_write = true; });
+    return has_write;
+}
+
+[[nodiscard]] uint32_t count_externals(::fixy::View<const TensorSlot> plan_slots) noexcept {
+    uint32_t externals = 0;
+    for (const TensorSlot& slot : plan_slots)
+        externals += slot.is_external ? 1 : 0;
+    return externals;
+}
 
 [[nodiscard]] ::fixy::HeapArray<SlotId> mint_no_slots(::foundation::effects::Alloc allocation,
                                                       uint32_t count) noexcept {
@@ -289,15 +357,32 @@ void CompiledScope::list_external_reads(OpIndex resume_op) & noexcept {
     // pass counted.  The writer captures only the parts that it reads and
     // writes, so it reaches no other member of the context.
     uint32_t& next_read = context.next_external_read_;
+    // The rows start empty, so the first read of each slot takes its storage.
+    ExternalStorages& storages = context.external_storages_;
+    storages.start(context.allocation_,
+                   ::fixy::narrow<uint32_t>(plan_slots.size()).expect("the slots of a plan fit a slot id"));
     context.external_reads_ = ::fixy::mint_heap_array_written<ExternalRead>(
         context.allocation_, ::fixy::HeapCount<ExternalRead>::of_width(count),
-        [&each_external_read, &next_read, &filled, count, resume_op](::fixy::WriteLease<ExternalRead>& lease) noexcept {
+        [&each_external_read, &next_read, &filled, &storages, count,
+         resume_op](::fixy::WriteLease<ExternalRead>& lease) noexcept {
             each_external_read([&](const ExternalRead& read) noexcept {
-                lease.put(read);
+                lease.put(ExternalRead{.op = read.op,
+                                       .slot = read.slot,
+                                       .input = read.input,
+                                       .is_first = storages.note_read(read.slot.slot()),
+                                       .pad = 0});
                 if (next_read == count && read.op.raw() >= resume_op.raw()) next_read = filled;
                 ++filled;
             });
         });
+    if (!writes_an_external(region, plan_slots)) return;
+    storages.start_writes(context.allocation_, count_externals(plan_slots));
+    each_external_write(region, plan_slots, [&storages](SlotId slot) noexcept { storages.note_write(slot); });
+    uint32_t position = 0;
+    for (const ExternalRead& read : context.external_reads_.view()) {
+        if (read.is_first) storages.note_first_read(read.slot.slot(), position);
+        ++position;
+    }
 }
 
 }  // namespace crucible

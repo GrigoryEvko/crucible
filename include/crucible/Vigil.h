@@ -2189,7 +2189,9 @@ private:
     // external tensor to the data of the live op, and each data slot to the
     // value of the live op.  An external is a tensor that no op of the region
     // writes, such as a parameter or a batch of the data loader, and its
-    // address can change from one iteration to the next.  A data scalar, such
+    // address can change from one iteration to the next.  But an op that reads
+    // another storage than the region does there is an op of another program, and
+    // its step is DIVERGED (CompiledScope::advance_over).  A data scalar, such
     // as a step size, can change its value from one iteration to the next.
     // The activation lists each read of an external
     // (CompiledScope::list_external_reads) and each data slot (BoundScalars),
@@ -2201,7 +2203,9 @@ private:
     // The advance and the binds run in one compiled scope of the context, so
     // one test of the mode serves them.  The body of the scope reaches the data
     // slots of this Vigil and no other part of it, because this Vigil holds the
-    // context.  A DIVERGED step binds nothing.
+    // context.  A DIVERGED step binds no data slot.  When the guard refused the op, it
+    // binds no external slot either.  An op that reads another storage can bind the
+    // inputs before that one, and then the replay ends.
     //
     // tail is the tail of the live op (crucible/ScalarTail.h), which can be
     // empty, or NoTail.  An op with a tail takes the cold dispatch, so the hot
@@ -2212,9 +2216,13 @@ private:
     [[nodiscard]] CRUCIBLE_INLINE static ReplayStep replay_op_(CompiledScope& scope, SchemaHash schema_hash,
                                                                ShapeHash shape_hash, const ValidatedOp& op,
                                                                BoundScalars& bound, Tail const& tail) {
-        const ReplayStep step = scope.advance(schema_hash, shape_hash);
-        step.match([&scope, &op, &bound, &tail] [[gnu::always_inline]] (
-                       MatchedStep matched) noexcept { bind_matched_op_(scope, matched, op, bound, tail); },
+        // A new iteration starts the cursor of the data slots again.  The COMPLETE of
+        // bind_matched_op_ does that too, but the switch of a region advances the engine
+        // with no bind, so a rewind can pass that function by.
+        const ReplayStep step = scope.advance_over(schema_hash, shape_hash, op,
+                                                   [&bound] [[gnu::always_inline]] () noexcept { bound.move_to(0); });
+        step.match([&op, &bound, &tail] [[gnu::always_inline]] (
+                       MatchedStep matched) noexcept { bind_matched_op_(matched, op, bound, tail); },
                    [] [[gnu::always_inline]] () noexcept {});
         return step;
     }
@@ -2222,7 +2230,7 @@ private:
     // The tail of an op with no tail.
     static constexpr ScalarTail kNoTail{};
 
-    // The binds of replay_op_ for the op of a step that matched.
+    // The binds of the data slots of replay_op_ for the op of a step that matched.
     //
     // The guard of the op matched the tags and the positions of its tail,
     // which the digest of its entry folds, so the region op has a scalar of
@@ -2236,19 +2244,9 @@ private:
     // the second.
     template <class Tail>
         requires is_live_tail<Tail>
-    CRUCIBLE_INLINE static void bind_matched_op_(CompiledScope& scope, MatchedStep matched_step, const ValidatedOp& op,
-                                                 BoundScalars& bound, Tail const& tail) {
+    CRUCIBLE_INLINE static void bind_matched_op_(MatchedStep matched_step, const ValidatedOp& op, BoundScalars& bound,
+                                                 Tail const& tail) {
         const uint32_t matched = matched_step.op_index().value().raw();
-        // A new iteration starts the cursors again.  The COMPLETE below does
-        // that for the scalars too, but the switch of a region advances the
-        // engine with no bind, so a rewind can pass this function by.  The cursor
-        // of the external reads stays at the end of its list until this place
-        // (CompiledScope::rewind_external_reads).
-        if (matched == 0) {
-            scope.rewind_external_reads();
-            bound.move_to(0);
-        }
-        scope.bind_external_reads(OpIndex{matched}, op);
         // One compare tells an op that binds no scalar.  The branch states no
         // likelihood, because a model that adds or scales by a constant in each
         // layer binds a scalar in many of its ops.
@@ -2351,6 +2349,9 @@ private:
         const SchemaHash schema_hash = op.entry().schema_hash;
         const ShapeHash shape_hash = op.entry().shape_hash;
         const uint32_t div_pos = replay_.context().engine().ops_matched();
+        // The guard matched the op, so the op diverged because it reads another storage
+        // than the region does there (CompiledScope::advance_over).
+        const bool reads_other_storage = replay_.context().engine().matches_guard(schema_hash, shape_hash);
 
         // A region the background thread published while the context was
         // compiled is still in the slot, because the replay branch of
@@ -2363,7 +2364,9 @@ private:
         // Its ops are not worthless, so it goes to the region cache rather
         // than the floor.  find_alternate below can then pick it, but only
         // through try_switch_region_, which first verifies that every op
-        // before the divergence position is identical.
+        // before the divergence position is identical.  The op of a divergence by
+        // a storage takes no region of the cache, and the next regions come after
+        // the reset.
         //
         // The pipeline can still publish a region of ops recorded before
         // the reset request below.  The reset point of that region is not
@@ -2383,19 +2386,32 @@ private:
 
         // The context is compiled, so it replays a region, and the lease of
         // its guard holds it.
-        region_cache_.insert(held_regions_, replay_.context().active_lease());
+        //
+        // A region whose ops the program runs on other storages leaves the cache, and
+        // the Vigil takes no other region in its place.  Each region with these ops can
+        // have the storages of the earlier program, and the guard does not tell.  So a
+        // switch among them would go on in each iteration, and the pipeline would get no
+        // op of the program that runs.
+        if (reads_other_storage) {
+            region_cache_.drop(held_regions_, hash_in_context_());
+        } else {
+            region_cache_.insert(held_regions_, replay_.context().active_lease());
+        }
 
         // Look for a cached region that matches at the divergence position,
         // excluding the current one.  The search reads the current region in
         // the body that lends it, while the lease of the guard holds it.
         const ::fixy::Option<RegionCache::Slot> alt =
-            replay_.context()
-                .with_active_region([&cache = ::fixy::as_const(region_cache_), &held = ::fixy::as_const(held_regions_),
-                                     div_pos, schema_hash, shape_hash](RegionNode const& diverged) noexcept {
-                    return cache.find_alternate(held, div_pos, schema_hash, shape_hash,
-                                                ConstRegionLink::some(::fixy::to(diverged)));
-                })
-                .expect("a compiled context replays a region");
+            reads_other_storage
+                ? ::fixy::Option<RegionCache::Slot>{::fixy::none}
+                : replay_.context()
+                      .with_active_region([&cache = ::fixy::as_const(region_cache_),
+                                           &held = ::fixy::as_const(held_regions_), div_pos, schema_hash,
+                                           shape_hash](RegionNode const& diverged) noexcept {
+                          return cache.find_alternate(held, div_pos, schema_hash, shape_hash,
+                                                      ConstRegionLink::some(::fixy::to(diverged)));
+                      })
+                      .expect("a compiled context replays a region");
 
         bool is_switched = false;
         for (const RegionCache::Slot slot : alt)
@@ -2411,7 +2427,11 @@ private:
                                         .expect("a switch of region leaves the context compiled");
             for (const MatchedStep matched : step.matched())
                 return DispatchResult::compiled(matched);
-            // Diverging twice in a row falls through to the reset below.
+            // Diverging twice in a row falls through to the reset below.  The guard of the
+            // alternative region matches the op, so the second cause is a storage.  The rows
+            // of the external storages start empty at a switch, so only an op with two
+            // external reads comes here.  The reset keeps the first cause, which is a restart,
+            // and the Vigil records the next ops in either case.
         }
 
         replay_.deactivate(prove_mode_writer_(fg));
@@ -2423,8 +2443,14 @@ private:
         // evidence against that period: the op did not finish, and the next
         // iteration can repeat the period.  So that reset is a mark, which
         // makes each region cut before the point stale and keeps the periods
-        // of the detector.
-        if (schema_hash == kOpaqueOpSchema) {
+        // of the detector.  An op that reads another storage is an op of a
+        // program with the same ops, and so with the same period, which a restart
+        // would refute.  But the ops before it read the storages of the earlier
+        // program, and the detector would join them with the ops after it.  The
+        // joined iteration is equal to the old region.  So its reset is a gap.
+        if (reads_other_storage) {
+            bg_.shared().request_gap(ring_total_produced());
+        } else if (schema_hash == kOpaqueOpSchema) {
             bg_.shared().request_mark(ring_total_produced());
         } else {
             bg_.shared().request_restart(ring_total_produced(), schema_hash, shape_hash);

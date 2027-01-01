@@ -1042,6 +1042,7 @@ add_library(crucible_vigil STATIC
   src/BackgroundThreadPurge.cpp
   src/BackgroundThreadTraceBuild.cpp
   src/CrucibleContext.cpp
+  src/ExternalStorages.cpp
   src/HeldRegions.cpp
   src/MetaLog.cpp
   src/PlanCells.cpp

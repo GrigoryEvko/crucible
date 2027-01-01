@@ -652,26 +652,26 @@ static void test_external_reads_follow_the_region() {
             const auto backed = crucible::test::backed_pool_of(scope);
             const auto held = [&context, &backed] noexcept { return context.pool().slot_ptr(SlotId{1}, backed); };
             // The activation lists no read.
-            scope.bind_external_reads(OpIndex{0}, first_op);
+            CRUCIBLE_TEST_ASSERT(kTest, scope.bind_external_reads(OpIndex{0}, first_op));
             CRUCIBLE_TEST_ASSERT(kTest, held().is_none());
             // The list holds the read of input 0 of op 0.  A live op with no
             // input has no record for it, and its output record binds nothing.
             scope.list_external_reads(OpIndex{0});
-            scope.bind_external_reads(OpIndex{0}, output_op);
+            CRUCIBLE_TEST_ASSERT(kTest, scope.bind_external_reads(OpIndex{0}, output_op));
             CRUCIBLE_TEST_ASSERT(kTest, held().is_none());
             scope.rewind_external_reads();
             // The list holds the one read of op 0, and a rewind gives it again.
             scope.list_external_reads(OpIndex{0});
-            scope.bind_external_reads(OpIndex{0}, first_op);
+            CRUCIBLE_TEST_ASSERT(kTest, scope.bind_external_reads(OpIndex{0}, first_op));
             CRUCIBLE_TEST_ASSERT(kTest, held() == ::fixy::some(first_data));
-            scope.bind_external_reads(OpIndex{1}, second_op);
+            CRUCIBLE_TEST_ASSERT(kTest, scope.bind_external_reads(OpIndex{1}, second_op));
             CRUCIBLE_TEST_ASSERT(kTest, held() == ::fixy::some(first_data));
             scope.rewind_external_reads();
-            scope.bind_external_reads(OpIndex{0}, second_op);
+            CRUCIBLE_TEST_ASSERT(kTest, scope.bind_external_reads(OpIndex{0}, second_op));
             CRUCIBLE_TEST_ASSERT(kTest, held() == ::fixy::some(second_data));
             // A list that resumes at op 1 gives no read of op 0.
             scope.list_external_reads(OpIndex{1});
-            scope.bind_external_reads(OpIndex{0}, first_op);
+            CRUCIBLE_TEST_ASSERT(kTest, scope.bind_external_reads(OpIndex{0}, first_op));
             CRUCIBLE_TEST_ASSERT(kTest, held() == ::fixy::some(second_data));
             scope.rewind_external_reads();
         });
@@ -687,9 +687,9 @@ static void test_external_reads_follow_the_region() {
             const auto backed = crucible::test::backed_pool_of(scope);
             const ::fixy::Option<::fixy::RunAddress> planned = context.pool().slot_ptr(SlotId{1}, backed);
             scope.rewind_external_reads();
-            scope.bind_external_reads(OpIndex{0}, first_op);
+            CRUCIBLE_TEST_ASSERT(kTest, scope.bind_external_reads(OpIndex{0}, first_op));
             scope.list_external_reads(OpIndex{0});
-            scope.bind_external_reads(OpIndex{0}, first_op);
+            CRUCIBLE_TEST_ASSERT(kTest, scope.bind_external_reads(OpIndex{0}, first_op));
             CRUCIBLE_TEST_ASSERT(kTest, planned.is_some() && context.pool().slot_ptr(SlotId{1}, backed) == planned);
         });
         CRUCIBLE_TEST_ASSERT(kTest, checked.is_some());
@@ -726,10 +726,10 @@ static void test_external_reads_follow_the_region() {
         ctx.with_compiled([&first_op, &second_op, second_data](crucible::CompiledScope& scope) noexcept {
             CrucibleContext const& context = scope.context();
             const auto backed = crucible::test::backed_pool_of(scope);
-            scope.bind_external_reads(OpIndex{0}, first_op);
+            CRUCIBLE_TEST_ASSERT(kTest, scope.bind_external_reads(OpIndex{0}, first_op));
             CRUCIBLE_TEST_ASSERT(kTest, context.pool().slot_ptr(SlotId{1}, backed).is_none());
             scope.list_external_reads(OpIndex{0});
-            scope.bind_external_reads(OpIndex{0}, second_op);
+            CRUCIBLE_TEST_ASSERT(kTest, scope.bind_external_reads(OpIndex{0}, second_op));
             CRUCIBLE_TEST_ASSERT(kTest, context.pool().slot_ptr(SlotId{1}, backed) == ::fixy::some(second_data));
         });
     CRUCIBLE_TEST_ASSERT(kTest, last_reads.is_some());

@@ -630,6 +630,8 @@ set_tests_properties(test_process_wide_across_libraries PROPERTIES ENVIRONMENT_M
 crucible_test(test_reflect)
 crucible_test(test_pool_allocator)
 crucible_test(test_replay_engine)
+crucible_test(test_external_storages)
+crucible_test(test_vigil_storage_switch)
 crucible_test(test_crucible_context)
 crucible_test(test_crucible_context_migration)
 crucible_test(test_region_switch)

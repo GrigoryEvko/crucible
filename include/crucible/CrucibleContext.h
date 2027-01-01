@@ -1,5 +1,6 @@
 #pragma once
 
+#include <crucible/ExternalStorages.h>
 #include <crucible/HeldRegions.h>
 #include <crucible/PoolAllocator.h>
 #include <crucible/RegionCache.h>
@@ -695,12 +696,16 @@ private:
         OpIndex op{};
         ExternalSlotId slot;
         InputPosition input;
-        [[maybe_unused]] ::fixy::FixedArray<uint8_t, 2> pad{};
+        // True for the first read of the slot in the list, which binds it.
+        bool is_first = false;
+        [[maybe_unused]] uint8_t pad = 0;
     };
 
-    // Writes the storage of an external slot into its row of the pool.
-    CRUCIBLE_INLINE void register_external_(ExternalSlotId external, TensorData data) {
+    // Writes the storage of an external slot into its row of the pool.  No read of the
+    // replay gave it, so the next read of the slot takes its own.
+    void register_external_(ExternalSlotId external, TensorData data) noexcept {
         pool_.register_external_data_(external.slot(), data);
+        external_storages_.forget(external.slot());
     }
 
     // True when the row of the external slot sid holds no storage of an earlier
@@ -743,6 +748,7 @@ private:
                             if (!is_aligned_for_(slot.dtype, planned)) [[unlikely]]
                                 return ::fixy::err(ViewRefusal::Misaligned);
                             pool_.register_external_bytes_(sid, planned);
+                            external_storages_.forget(sid);
                             return ::fixy::Unit{};
                         },
                         []() noexcept -> Registered { return ::fixy::err(ViewRefusal::TooSmall); });
@@ -804,8 +810,10 @@ private:
     // O(entries.size()).
     template <class Entry>
     [[gnu::noinline]] void drop_slots_(::fixy::View<const Entry> entries) noexcept {
-        for (const Entry& registered : entries)
+        for (const Entry& registered : entries) {
             pool_.drop_external_(registered.slot);
+            external_storages_.forget(registered.slot);
+        }
     }
 
     // The answer of a scope whose list gave refusal: the refusal, or the result of
@@ -834,24 +842,30 @@ private:
     // the reads of the earlier ops.  The cursor stops at the first read of a
     // later op, and at the end of the list.  The window of one read at the
     // cursor is the test of the end, and its View is never the empty value of
-    // its Option, so the read has no second test.
-    [[gnu::noinline]] void bind_reads_up_to_(OpIndex matched, const ValidatedOp& live) {
+    // its Option, so the read has no second test.  False at the first read that
+    // does not agree with the region, and the cursor stays there.
+    [[nodiscard, gnu::noinline]] bool bind_reads_up_to_(OpIndex matched, const ValidatedOp& live) {
         enum class ReadStep : uint8_t {
             Stop,
             Next,
+            Differ,
         };
         const ::fixy::View<const ExternalRead> reads = external_reads_.view();
-        while (reads.window<1>(next_external_read_)
-                   .match(
-                       [this, matched, &live](::fixy::View<const ExternalRead, 1> at) noexcept {
-                           const ExternalRead& read = at.at(::fixy::index<0>());
-                           if (read.op.raw() > matched.raw()) return ReadStep::Stop;
-                           if (read.op.raw() == matched.raw()) bind_external_read_(live, read);
-                           ++next_external_read_;
-                           return ReadStep::Next;
-                       },
-                       [] noexcept { return ReadStep::Stop; })
-               == ReadStep::Next) {}
+        for (;;) {
+            const ReadStep step =
+                reads.window<1>(next_external_read_)
+                    .match(
+                        [this, matched, &live](::fixy::View<const ExternalRead, 1> at) noexcept {
+                            const ExternalRead& read = at.at(::fixy::index<0>());
+                            if (read.op.raw() > matched.raw()) return ReadStep::Stop;
+                            if (read.op.raw() == matched.raw() && !bind_external_read_(live, read)) [[unlikely]]
+                                return ReadStep::Differ;
+                            ++next_external_read_;
+                            return ReadStep::Next;
+                        },
+                        [] noexcept { return ReadStep::Stop; });
+            if (step != ReadStep::Next) return step == ReadStep::Stop;
+        }
     }
 
     // Binds one external slot to the storage of one input of the live op.  A
@@ -863,31 +877,60 @@ private:
     // inputs, so the window of the input keeps each read in bounds.  It is the
     // one compare of the position against the input count of the live op.
     //
+    // A slot keeps its storage from one iteration to the next, so an input with the
+    // storage of its slot writes nothing (crucible/ExternalStorages.h).  The row of the
+    // pool holds the address and the device of the storage.  The key has the address, and
+    // the guard of the op has the device.
+    [[nodiscard]] CRUCIBLE_INLINE bool bind_external_read_(const ValidatedOp& live, const ExternalRead& read) {
+        return live.input_records()
+            .window<1>(read.input.raw())
+            .match(
+                [this, &read](::fixy::View<const TensorMeta, 1> input) noexcept {
+                    const TensorMeta& meta = input.at(::fixy::index<0>());
+                    const StorageKey key = storage_key(meta);
+                    if (external_storages_.holds(read.slot.slot(), key)) return true;
+                    return take_storage_(read, meta, key);
+                },
+                [this, &read] noexcept {
+                    empty_external_(read.slot);
+                    return true;
+                });
+    }
+
+    // Gives the slot of the read at the cursor the storage of a live input that it
+    // does not hold, such as the one of a new batch, or false when the input is one of
+    // another program (ExternalStorages::take).
+    //
     // The shape hash folds no address and no size of a storage.  So an input
     // whose storage the program resized to zero matches too, and it empties the
-    // slot, as an input that the live op does not have.  Each case writes the row
-    // one time, so the slot keeps no address of an earlier op, whose storage the
-    // program can have given back.
-    void bind_external_read_(const ValidatedOp& live, const ExternalRead& read) {
-        const bool has_storage = live.input_records()
-                                     .window<1>(read.input.raw())
-                                     .match(
-                                         [this, &read](::fixy::View<const TensorMeta, 1> input) noexcept {
-                                             return storage_address(input.at(::fixy::index<0>()))
-                                                 .match(
-                                                     [this, &read](TensorData data) noexcept {
-                                                         register_external_(read.slot, data);
-                                                         return true;
-                                                     },
-                                                     [] noexcept { return false; });
-                                         },
-                                         [] noexcept { return false; });
-        if (!has_storage) [[unlikely]]
-            pool_.drop_external_(read.slot.slot());
+    // slot, as an input that the live op does not have.  So the slot keeps no address
+    // of an earlier op, whose storage the program can have given back.
+    [[nodiscard]] CRUCIBLE_INLINE bool take_storage_(const ExternalRead& read, const TensorMeta& live,
+                                                     StorageKey const& key) noexcept {
+        return storage_address(live).match(
+            [this, &read, &key](TensorData data) noexcept {
+                const ExternalStorages::Taken taken = external_storages_.take(
+                    read.slot.slot(), key, {.position = next_external_read_, .is_first = read.is_first});
+                if (taken == ExternalStorages::Taken::other_program) [[unlikely]]
+                    return false;
+                pool_.register_external_data_(read.slot.slot(), data);
+                return true;
+            },
+            [this, &read] noexcept {
+                empty_external_(read.slot);
+                return true;
+            });
+    }
+
+    // Empties an external slot: no address, and no storage of a read.
+    void empty_external_(ExternalSlotId external) noexcept {
+        pool_.drop_external_(external.slot());
+        external_storages_.forget(external.slot());
     }
 
     void drop_external_reads_() noexcept {
         external_reads_ = ::fixy::HeapArray<ExternalRead>{};
+        external_storages_.clear();
         next_external_read_ = 0;
     }
 
@@ -1059,12 +1102,12 @@ private:
     // The engine sits at offset zero, so its own hot cache line is this
     // object's hot cache line, and the plan that each dispatch reads as the
     // mode follows it on that line.  The count of iterations and the list of
-    // the external reads with its cursor share the next one, so the replay of
-    // an op that reads no external touches no other line of this object.  The
-    // pool follows, and its three columns and the address of its first byte stand
-    // on the third line.  The table and the lease of the guard are read only at a
-    // change of the region, and the count of divergences is cold.  The check
-    // file of this header pins the size.
+    // the external reads with its cursor share the next one with the rows of the
+    // external storages, so the replay of an op touches no other line of this
+    // object, unless a slot takes another storage.  The three columns of the pool
+    // and the address of its first byte stand on the fourth line.  The table and
+    // the lease of the guard are read only at a change of the region, and the
+    // count of divergences is cold.  The check file of this header pins the size.
     ReplayEngine engine_;  // 56 bytes, offset 0
     // The plan of the region that the context replays, or none while it
     // records: the context replays exactly when it holds a plan.  Only
@@ -1088,13 +1131,14 @@ private:
     // the mode sees a context that records.
     bool is_paused_ = false;  // offset 92
     [[maybe_unused]] ::fixy::FixedArray<uint8_t, 3> cursor_pad_{};
+    // The storage of each external slot.  Its rows come first, so they stand on the
+    // line of the cursor of the reads, and a read whose slot keeps its storage
+    // touches no other line of this object.
+    ExternalStorages external_storages_{};  // 48 bytes, offset 96
     // The table of leases of the foreground that the constructor received.
     // The guard holds its lease there, and only the doors of activation, of a
     // switch and of a deactivation read the table.
-    ::fixy::Ref<HeldRegions> table_;  // offset 96
-    // The three columns of the pool take bytes 32 to 79 of it, so they take
-    // bytes 136 to 183 of this object: a part of one cache line.
-    PoolAllocator pool_;  // 88 bytes, offset 104
+    ::fixy::Ref<HeldRegions> table_;  // offset 144
     // Guard of an activation
     //   region_ is the region that the context replays, and guard_ is the
     //   holder of its lease in the table, or none of the two while the context
@@ -1106,16 +1150,19 @@ private:
     //   through a lease change of the guard (hold_guard_, lend_guard_ and
     //   drop_guard_), which changes the lease, then the region, and then binds
     //   the engine to the region of the lease.  Only an activation, a switch
-    //   and the list of the external reads read the region, so it stands after
-    //   the pool, past the line of the columns.
-    ConstRegionLink region_{};  // offset 192
-    HeldRegions::Holder guard_{};  // 16 bytes, offset 200
+    //   and the list of the external reads read the region, so it stands off
+    //   the line of the columns of the pool.
+    ConstRegionLink region_{};  // offset 152
+    // The three columns of the pool take bytes 32 to 79 of it, so they take
+    // bytes 192 to 239 of this object: a part of one cache line.
+    PoolAllocator pool_;  // 88 bytes, offset 160
+    HeldRegions::Holder guard_{};  // 16 bytes, offset 248
     // The count of divergences, with the type of the count of iterations.
-    ::fixy::WideMonotonic<1> diverged_count_ = ::fixy::mint_wide_monotonic<1>();  // offset 216
+    ::fixy::WideMonotonic<1> diverged_count_ = ::fixy::mint_wide_monotonic<1>();  // offset 264
     // The count of the activations and switches whose pool the host refused
     // (refuse_storage_), with the type of the count of iterations.  It is
     // cold, as the count of divergences is.
-    ::fixy::WideMonotonic<1> storage_refusals_ = ::fixy::mint_wide_monotonic<1>();  // offset 224
+    ::fixy::WideMonotonic<1> storage_refusals_ = ::fixy::mint_wide_monotonic<1>();  // offset 272
     // The allocation capability that the constructor received.  The pool of
     // each activated region allocates only through it.  The tag is empty, so
     // it adds no storage.  It has no initializer, because the one
@@ -1165,6 +1212,26 @@ public:
     // of the region, and a DIVERGED counts a divergence (counted_).
     [[nodiscard, gnu::flatten]] CRUCIBLE_HOT ReplayStep advance(SchemaHash schema_hash, ShapeHash shape_hash) & {
         return counted_(context_->engine_.advance(schema_hash, shape_hash));
+    }
+
+    // The same over a live op, whose external reads the scope binds between the guard
+    // and the step of the cursor (bind_external_reads).  An op that reads a storage
+    // that the region does not read there gives a DIVERGED step, and the engine stays
+    // at the op.  The first op of an iteration takes the cursor of the reads back, and
+    // it runs start, which takes the cursors of the caller back.  So one test of the
+    // position serves them all.  Complexity: O(the external reads of the op).
+    template <class Start>
+        requires ::foundation::linear::LentNothrowCall<Start&>
+    [[nodiscard, gnu::flatten]] CRUCIBLE_HOT ReplayStep advance_over(SchemaHash schema_hash, ShapeHash shape_hash,
+                                                                     const ValidatedOp& live, Start&& start) & {
+        return counted_(context_->engine_.advance_if(
+            schema_hash, shape_hash, [this, &live, &start] [[gnu::always_inline]] (OpIndex matched) noexcept {
+                if (matched.raw() == 0) {
+                    rewind_external_reads();
+                    start();
+                }
+                return bind_external_reads(matched, live);
+            }));
     }
 
     // The proof that the pool is backed, for each door below that gives a slot,
@@ -1265,14 +1332,16 @@ public:
     // compares, and an op that reads one costs one call for all its reads.
     // The list holds only external slots of the active plan
     // (list_external_reads), so the door reads no plan, and it writes no
-    // pooled slot.  Complexity: O(the reads of the op).
-    CRUCIBLE_INLINE void bind_external_reads(OpIndex matched, const ValidatedOp& live) & {
+    // pooled slot.  False for an op that reads another storage than the region
+    // does (crucible/ExternalStorages.h): the live op is an op of another
+    // program.  Complexity: O(the reads of the op), amortized.
+    [[nodiscard]] CRUCIBLE_INLINE bool bind_external_reads(OpIndex matched, const ValidatedOp& live) & {
         CrucibleContext& context = *context_;
         const bool has_read =
             context.external_reads_.view()
                 .get(context.next_external_read_)
                 .is_some_and([matched](auto const& next) noexcept { return next->op.raw() <= matched.raw(); });
-        if (has_read) context.bind_reads_up_to_(matched, live);
+        return !has_read || context.bind_reads_up_to_(matched, live);
     }
 
     // The bytes of an input of the matched op as a read-only View of T, for a

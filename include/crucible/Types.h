@@ -806,6 +806,29 @@ CRUCIBLE_STRONG_HASH(RowHash);  // identity of an effect row
 // vessel, and no operator of PyTorch has that name.
 inline constexpr SchemaHash kOpaqueOpSchema{0xb984e8ae07060156ULL};
 
+// The schema hashes of the operators that write an argument with no word of it in
+// their schema.  Each one writes the running statistics of a batch norm, and its schema
+// gives running_mean and running_var as Tensor?, and not as Tensor(a!).  So the
+// mutability of such an op is false (OpFlags::is_mutable).  The adapter of PyTorch has
+// the names, and it checks each hash against its name (kSilentWriterNames of
+// vessel/torch/crucible_fallback.cpp).
+inline constexpr ::fixy::FixedArray<SchemaHash, 6> kSilentWriterSchemas{
+    SchemaHash{0x38da2bf8867aad12ULL},  // aten::native_batch_norm
+    SchemaHash{0xbf69a7705f441dd1ULL},  // aten::cudnn_batch_norm
+    SchemaHash{0xd6aea194079f7875ULL},  // aten::miopen_batch_norm
+    SchemaHash{0x56d8cf98754330c2ULL},  // aten::batch_norm_gather_stats
+    SchemaHash{0xfaf1f5436dbcad84ULL},  // aten::batch_norm_gather_stats_with_counts
+    SchemaHash{0x478e4d7cacdf66e0ULL},  // aten::batch_norm_update_stats
+};
+
+// True when the schema is in kSilentWriterSchemas.  O(1).
+[[nodiscard]] constexpr bool is_silent_writer(SchemaHash schema_hash) noexcept {
+    for (const SchemaHash writer : kSilentWriterSchemas) {
+        if (writer == schema_hash) return true;
+    }
+    return false;
+}
+
 namespace hash_family {
 struct FamilyA {};
 struct FamilyB {};

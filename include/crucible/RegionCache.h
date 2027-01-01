@@ -61,6 +61,12 @@ struct RegionCache {
     [[nodiscard, gnu::cold]] bool insert_beside(HeldRegions& held, HeldRegions::Holder const& source,
                                                 ::fixy::View<const ContentHash> waited) CRUCIBLE_NO_THREAD_SAFETY;
 
+    // Ends the lease of the entry of a content hash, such as a region whose ops the
+    // program still runs on other storages (Vigil::handle_divergence_).  The place of the
+    // entry stays empty until the ring comes to it, so the count does not change.  Does
+    // nothing for a hash that no entry holds.  Complexity: O(CAP).
+    [[gnu::cold]] void drop(HeldRegions& held, ContentHash hash) CRUCIBLE_NO_THREAD_SAFETY;
+
     // The excluded region is the one that just diverged. The scan runs from
     // the most recently inserted entry backwards, because a shape that
     // matched recently is the one most likely to match again.

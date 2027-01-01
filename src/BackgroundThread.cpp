@@ -1078,7 +1078,9 @@ void BackgroundThread::DetectState::skip_op(DetectStage const& stage, MetaLogCon
 // A newer request replaces an older one that the detect stage did not reach,
 // and a restart at the newer point also clears the ops between the two
 // points.  A mark keeps the held ops: they belong to the same stream, and
-// only the regions cut before the mark are stale.  Each applied reset reads
+// only the regions cut before the mark are stale.  After a gap no iteration
+// holds an op before it, so the stage drops those ops as the ones before a
+// refused op (drop_unclaimable_ops).  Each applied reset reads
 // the numerics of the newest request (request_numerics), so each work cut
 // after it carries them.  Each applied restart reads the op of the newest
 // restart request after it reads the point, so it reads the op of that point
@@ -1090,9 +1092,18 @@ void BackgroundThread::ResetCells::apply_due(DetectStage const& stage, DetectSta
     if (requested == applied) return;
     CRUCIBLE_FATAL_INVARIANT(requested.ops_before() >= detect.stream_ops);
     if (requested.ops_before() != detect.stream_ops) return;
-    if (requested.restarts_detector()) {
-        detect.detector.restart_after_divergence(divergent_op_.load_acquire());
-        detect.pending_ops.clear();
+    switch (requested.kind()) {
+        case StreamReset::mark:
+            break;
+        case StreamReset::gap:
+            detect.detector.note_gap();
+            break;
+        case StreamReset::restart:
+            detect.detector.restart_after_divergence(divergent_op_.load_acquire());
+            detect.pending_ops.clear();
+            break;
+        default:
+            ::fixy::unreachable();
     }
     // The cell holds the hash of a FoldableNumericsHash (numerics_), so the
     // checked mint holds.  It runs one time for each applied reset.

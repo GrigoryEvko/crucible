@@ -334,6 +334,9 @@ static void check_mark_keeps_an_unapplied_restart(publish_rig::Gate& gate, cruci
     bt.request_restart(restart_ops, kDivergentSchema, kDivergentShape);
     CRUCIBLE_TEST_ASSERT(kTest, bt.applied_reset() != StreamPoint::restart_at(restart_ops)
                                     && "the detect stage cannot reach an op that no push gave");
+    bt.request_gap(restart_ops);
+    CRUCIBLE_TEST_ASSERT(kTest, bt.requested_reset() == StreamPoint::restart_at(restart_ops)
+                                    && "a gap lost an unapplied restart");
     bt.request_mark(mark_ops);
     CRUCIBLE_TEST_ASSERT(kTest, bt.requested_reset() == StreamPoint::restart_at(mark_ops)
                                     && "a mark lost an unapplied restart");
@@ -352,6 +355,23 @@ static void check_mark_keeps_an_unapplied_restart(publish_rig::Gate& gate, cruci
         CRUCIBLE_SPIN_PAUSE;
     }
     CRUCIBLE_TEST_ASSERT(kTest, bt.applied_reset() == StreamPoint::restart_at(mark_ops));
+
+    // A mark keeps an unapplied gap too.  The detect stage reads each op that the ring has,
+    // so the point of the two is past the ops of the ring.
+    const uint64_t gap_ops = rig.ring_total_produced() + 1;
+    bt.request_gap(gap_ops);
+    CRUCIBLE_TEST_ASSERT(kTest, bt.requested_reset() == StreamPoint::gap_at(gap_ops));
+    bt.request_mark(gap_ops + 1);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         bt.requested_reset() == StreamPoint::gap_at(gap_ops + 1) && "a mark lost an unapplied gap");
+    push(rig, Gate::FAMILY_B, 0);
+    push(rig, Gate::FAMILY_B, 1);
+    CRUCIBLE_TEST_ASSERT(kTest, rig.ring_total_produced() == gap_ops + 1);
+    target = rig.ring_total_produced();
+    while (bt.total_processed.load_acquire() < target) {
+        CRUCIBLE_SPIN_PAUSE;
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, bt.applied_reset() == StreamPoint::gap_at(gap_ops + 1));
 
     push(rig, Gate::FAMILY_B, 0);
     const uint64_t later_mark_ops = rig.ring_total_produced();

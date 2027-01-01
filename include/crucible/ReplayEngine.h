@@ -24,6 +24,7 @@
 #include <crucible/MerkleDag.h>
 #include <crucible/PoolAllocator.h>
 #include <fixy/ScopedView.h>
+#include <foundation/Linear.h>
 #include <foundation/Transfer.h>
 #include <fixy/Tagged.h>
 #include <foundation/Platform.h>
@@ -283,6 +284,13 @@ struct ReplayEngine {
 
     [[nodiscard]] uint32_t num_ops() const { return num_ops_; }
 
+    // True when the two hashes are the ones of the op at the cursor.  After a DIVERGED
+    // step it tells the two causes apart: the guard refused the op, or the op reads
+    // another storage than the region does (advance_if).
+    [[nodiscard]] CRUCIBLE_INLINE bool matches_guard(SchemaHash schema_hash, ShapeHash shape_hash) const noexcept {
+        return schema_hash == expected_schema_ && shape_hash == expected_shape_;
+    }
+
     // True after an init with a region of at least one op.
     [[nodiscard]] constexpr bool is_initialized() const { return num_ops_ > 0; }
 
@@ -382,17 +390,26 @@ private:
     // of an active engine, and the context calls this one in its compiled
     // mode only.
     [[nodiscard]] CRUCIBLE_HOT ReplayStep advance(SchemaHash schema_hash, ShapeHash shape_hash) {
+        return advance_if(schema_hash, shape_hash,
+                          [] [[gnu::always_inline]] (OpIndex /*matched*/) noexcept { return true; });
+    }
+
+    // The same with a second question to the op: agrees gets the position of the op
+    // after the guard matched it, and before the cursor moves.  False is a DIVERGED
+    // step too, so the engine stays at the op, as for a guard that does not match.
+    template <class Agrees>
+        requires ::foundation::linear::LentNothrowCallTo<bool, Agrees&, OpIndex>
+    [[nodiscard]] CRUCIBLE_HOT ReplayStep advance_if(SchemaHash schema_hash, ShapeHash shape_hash, Agrees&& agrees) {
         const TraceEntry& entry = *cursor_;
 
-        if (schema_hash != expected_schema_) [[unlikely]]
+        if (!matches_guard(schema_hash, shape_hash)) [[unlikely]]
             return ReplayStep{ReplayStatus::DIVERGED, OpIndex{}};
-
-        if (shape_hash != expected_shape_) [[unlikely]]
+        // The position of the entry, before the step of the cursor.
+        const OpIndex matched{ops_matched()};
+        if (!agrees(matched)) [[unlikely]]
             return ReplayStep{ReplayStatus::DIVERGED, OpIndex{}};
 
         current_ = ::fixy::some(::fixy::erase_brand(::fixy::to(entry)));
-        // The position of the entry, before the step of the cursor.
-        const OpIndex matched{ops_matched()};
 
         // The pointers of the slot ids and their counts end on the line after
         // the hashes of this entry, and the caller asks for them almost

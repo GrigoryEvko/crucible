@@ -165,32 +165,53 @@ enum class LogWork : uint8_t;
 // outside that class, so the check of its doors reads only the nested classes
 // that can write it (the nested classes of foundation/Transfer.h).
 
+// The kinds of a reset of the recorded op stream, in the order of what the detect
+// stage drops.
+enum class StreamReset : uint8_t {
+    // The detector keeps its ops and its history.  A rollback or a load.
+    mark = 0,
+    // No iteration reaches over the point, and no period breaks
+    // (IterationDetector::note_gap).  A divergence of an op that reads another
+    // storage than its region does: the ops before the point are ops of a program
+    // with other storages and with the same period.
+    gap = 1,
+    // The detect stage drops its ops, and the detector refutes the period of the
+    // region.  A divergence of an op that the guard refused.
+    restart = 2,
+};
+
 // A point of the recorded op stream, and the kind of the reset at it.  The
 // point is the count of ops that the producer put into the trace ring before
 // it.  A reset applies at its point, so each op belongs to one side of it.
+// Each region cut before the point is stale, and the kind tells what the detect
+// stage does with its ops and with the iteration detector.
 //
-// A restart follows a divergence: at the point, the detect stage drops the ops
-// that it holds and restarts the iteration detector.  A mark follows a
-// rollback or a load: each region cut before the point is stale, and the
-// detector keeps its ops and its history.
-//
-// One word holds the two: twice the count, plus one for a restart.  So the
-// points order by the count, and at one count a restart comes after a mark.
-// The count stays below 2^63, which a stream of one op in each nanosecond
-// reaches after 292 years.
+// One word holds the two: four times the count, plus the kind.  So the points
+// order by the count, and at one count the kind that drops more comes last.
+// The count stays below 2^62, which a stream of one op in each nanosecond
+// reaches after 146 years.
 class StreamPoint {
 public:
     constexpr StreamPoint() noexcept = default;
 
+    [[nodiscard]] static constexpr StreamPoint at(uint64_t ops_before, StreamReset kind) noexcept {
+        return StreamPoint{(ops_before << 2) | uint64_t{::fixy::bit_cast<uint8_t>(kind)}};
+    }
     [[nodiscard]] static constexpr StreamPoint restart_at(uint64_t ops_before) noexcept {
-        return StreamPoint{(ops_before << 1) | uint64_t{1}};
+        return at(ops_before, StreamReset::restart);
+    }
+    [[nodiscard]] static constexpr StreamPoint gap_at(uint64_t ops_before) noexcept {
+        return at(ops_before, StreamReset::gap);
     }
     [[nodiscard]] static constexpr StreamPoint mark_at(uint64_t ops_before) noexcept {
-        return StreamPoint{ops_before << 1};
+        return at(ops_before, StreamReset::mark);
     }
 
-    [[nodiscard]] constexpr uint64_t ops_before() const noexcept { return word_ >> 1; }
-    [[nodiscard]] constexpr bool restarts_detector() const noexcept { return (word_ & uint64_t{1}) != 0; }
+    [[nodiscard]] constexpr uint64_t ops_before() const noexcept { return word_ >> 2; }
+    // The word comes only from at(), so its low bits hold a kind.
+    [[nodiscard]] constexpr StreamReset kind() const noexcept {
+        return (word_ & 2) != 0 ? StreamReset::restart : ((word_ & 1) != 0 ? StreamReset::gap : StreamReset::mark);
+    }
 
     auto operator<=>(const StreamPoint&) const = default;
 
@@ -2645,8 +2666,10 @@ public:
     // also clears the ops between the two points.  A restart that the detect
     // stage applies after this read only makes the second restart one that a
     // mark would have done.  A mark writes no key, so such a restart reads
-    // the key of the restart that it replaces.
+    // the key of the restart that it replaces.  The same holds for a gap: a mark
+    // keeps an unapplied gap, and a gap keeps an unapplied restart.
     void request_mark(uint64_t ops_before) const noexcept { reset_.request_mark(ops_before); }
+    void request_gap(uint64_t ops_before) const noexcept { reset_.request_gap(ops_before); }
 
     // A change of the numerics of the run at a point, such as a change of
     // the eager word of the front end.  The op stream does not change with
@@ -2770,12 +2793,8 @@ private:
             divergent_op_.store_release(IterationDetector::OpKey::of(divergent_schema, divergent_shape));
             (void)requested_.try_advance(StreamPoint::restart_at(ops_before));
         }
-        void request_mark(uint64_t ops_before) const noexcept {
-            const StreamPoint last = requested_.get();
-            const bool has_unapplied_restart = last.restarts_detector() && applied_.get() != last;
-            (void)requested_.try_advance(has_unapplied_restart ? StreamPoint::restart_at(ops_before)
-                                                               : StreamPoint::mark_at(ops_before));
-        }
+        void request_mark(uint64_t ops_before) const noexcept { request_at_least_(ops_before, StreamReset::mark); }
+        void request_gap(uint64_t ops_before) const noexcept { request_at_least_(ops_before, StreamReset::gap); }
         void request_numerics(uint64_t ops_before, FoldableNumericsHash numerics) const noexcept {
             set_numerics(numerics);
             request_mark(ops_before);
@@ -2865,6 +2884,14 @@ private:
         void apply_due(DetectStage const& stage, DetectState& detect) noexcept;
 
     private:
+        // Requests a reset of the kind, or of the kind of the last request when that one
+        // drops more and the detect stage did not apply it yet.
+        void request_at_least_(uint64_t ops_before, StreamReset kind) const noexcept {
+            const StreamPoint last = requested_.get();
+            const bool keeps_last = applied_.get() != last && last.kind() > kind;
+            (void)requested_.try_advance(StreamPoint::at(ops_before, keeps_last ? last.kind() : kind));
+        }
+
         // Gives one mark to the detector.  The second word of an entry tells how many
         // forwards a loss before it took: the forwards before the entry, less the ones
         // that the cursor counted.  Gives true when the mark is the exit of an iteration.

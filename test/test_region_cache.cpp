@@ -187,6 +187,33 @@ void test_cache_dedup_and_cap() {
     ::fixy::check::pass(kTest, "  test_cache_dedup_and_cap: PASSED\n");
 }
 
+// A dropped entry ends its lease, and no door finds it again.  Its place stays empty
+// until the ring comes to it, and a region of its hash can come back.
+void test_drop_ends_the_entry() {
+    auto test = ::foundation::effects::testing::test();
+    HeldRegions held{test.alloc};
+    RegionCache cache;
+    ::fixy::BumpArena<DagArena> arena =
+        ::fixy::mint_bump_arena<DagArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{4096});
+    const DagRef<RegionNode> region = make_hashed_region(test.alloc, arena, ContentHash{1});
+    const DagRef<RegionNode> beside = make_hashed_region(test.alloc, arena, ContentHash{2});
+    cache.insert(held, origin_at(1), region);
+    cache.insert(held, origin_at(2), beside);
+
+    cache.drop(held, ContentHash{3});
+    CRUCIBLE_TEST_ASSERT(kTest, held.lease_count() == 2);
+    cache.drop(held, ContentHash{1});
+    cache.drop(held, ContentHash{1});
+    CRUCIBLE_TEST_ASSERT(kTest, held.lease_count() == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, cache.find(ContentHash{1}).is_none() && cache.find(ContentHash{}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, entry_holds(cache, held, cache.find(ContentHash{2}), beside));
+
+    cache.insert(held, origin_at(1), region);
+    CRUCIBLE_TEST_ASSERT(kTest, held.lease_count() == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, entry_holds(cache, held, cache.find(ContentHash{1}), region));
+    ::fixy::check::pass(kTest, "  test_drop_ends_the_entry: PASSED\n");
+}
+
 // insert_beside drops the oldest entry that nobody waits for, and adds nothing
 // when each entry is waited for.
 void test_insert_beside_keeps_the_waited_entries() {
@@ -335,6 +362,7 @@ int main() {
     test_region_with_no_room_for_its_pool_replays(kTest);
     test_refused_pool_at_a_switch_records(kTest);
     test_cache_dedup_and_cap();
+    test_drop_ends_the_entry();
     test_insert_beside_keeps_the_waited_entries();
     test_find_alternate_tracks_live_plan();
     test_cache_miss_fallback();

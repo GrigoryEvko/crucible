@@ -638,9 +638,12 @@ template <SyntheticAddressValue Address>
 // pointer of a strided tensor of PyTorch is the first byte of its storage
 // plus this count.  A negative offset, which no tensor of PyTorch holds,
 // counts as zero, and the product saturates.
+//
+// Most tensors start at the first byte of their storage.  The guard spares them the
+// size of an element, which takes a walk over the dtypes.
 [[nodiscard]] inline constexpr uint64_t storage_offset_bytes(const TensorMeta& meta) noexcept {
-    const uint64_t elements = meta.storage_offset < 0 ? uint64_t{0} : static_cast<uint64_t>(meta.storage_offset);
-    return ::fixy::saturating_mul(elements, uint64_t{element_size(meta.dtype).raw()});
+    if (meta.storage_offset <= 0) return 0;
+    return ::fixy::saturating_mul(static_cast<uint64_t>(meta.storage_offset), uint64_t{element_size(meta.dtype).raw()});
 }
 
 // The key of one storage: the key of the address of its first byte, and the

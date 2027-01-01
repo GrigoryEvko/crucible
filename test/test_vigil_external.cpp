@@ -506,8 +506,9 @@ void test_a_second_reader_with_no_address_empties_the_slot() {
 }
 
 // Op 0 writes the batch in place, and op 1 reads the result.  The slot of op 1 is the
-// external slot of the batch, and op 0 produced the value in it.  The bind of op 1 gives the
-// slot the storage of op 1, also when the program moved or gave back the storage in between.
+// external slot of the batch, and op 0 produced the value in it.  When the program gave back the
+// storage in between, the bind of op 1 empties the slot.  When op 1 reads another storage, it
+// does not read what op 0 wrote, as the region says, so the replay diverges there.
 void test_a_reader_of_a_written_external_binds_its_slot() {
     MemoryRuns arena = make_memory_arena();
     auto memory_run = take_memory(arena);
@@ -523,10 +524,11 @@ void test_a_reader_of_a_written_external_binds_its_slot() {
     CRUCIBLE_TEST_ASSERT(kTest, input_address(vigil).is_none() && "the slot holds no address of op 0");
     replay_to_the_end(vigil, memory, 5, 2, kWrittenBatch);
 
-    // Op 1 of this iteration reads the batch of the next one, as after a move of the storage.
+    // Op 1 of this iteration reads the batch of the next one, and not the one that op 0 wrote.
     CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, 6, 0, kWrittenBatch).is_compiled());
-    CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, 7, 1, kWrittenBatch).is_compiled());
-    CRUCIBLE_TEST_ASSERT(kTest, input_address(vigil) == batch_address(memory, 7));
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.diverged_count() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, !dispatch(vigil, memory, 7, 1, kWrittenBatch).is_compiled());
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.diverged_count() == 1 && !vigil.is_compiled());
     ::fixy::check::pass(kTest, "  test_a_reader_of_a_written_external_binds_its_slot: PASSED\n");
 }
 
