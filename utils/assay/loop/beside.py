@@ -81,10 +81,8 @@ Complexity: one process for each cell and run.
 
 import argparse
 import contextlib
-import hashlib
 import os
 import signal
-import sys
 import threading
 import time
 from collections.abc import Mapping, Sequence
@@ -96,7 +94,7 @@ from assay.core import cells as cell_record
 from assay.core import git, paths, pins, proc
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
-from assay.loop import bench, bench_rows, cells, database, heavy, machine
+from assay.loop import bench_program, bench_rows, cells, database, heavy, machine
 from assay.loop import history as loop_history
 
 NAME = "beside"
@@ -119,13 +117,12 @@ PROGRAM_SOURCES = (
     "bench/bench_alloc_cells_table.h",
     "bench/bench_alloc_scaling_rows.h",
 )
-DIGEST_LETTERS = 16
+PROGRAM = bench_program.BenchProgram(NAME, TARGET, PROGRAM_SOURCES)
 PERCENT = 100.0
-BUILD_JOBS = 64
 
 
-class BesideError(Exception):
-    """The command cannot build, measure or keep.  The text tells what to do."""
+class BesideError(bench_program.ProgramError):
+    """The command cannot measure or keep.  The text tells what to do."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,47 +147,6 @@ class Request:
 # ── The program ────────────────────────────────────────────────────────────
 
 
-def build_commands(tree: Path, has_host: bool) -> list[list[str]]:
-    """Return the commands that configure and build the program.
-
-    They take a lease of the slot pool with `loop heavy`.  In a step that holds the host, such a lease would wait for the
-    lock of the step itself, so they run as they are.
-    """
-    configure = ["cmake", "--preset", bench.DEFAULT_PRESET]
-    build = ["cmake", "--build", str(tree / bench.DEFAULT_BUILD), "--target", TARGET]
-    if has_host:
-        return [configure, [*build, "-j", str(BUILD_JOBS)]]
-    leased = [sys.executable, str(tree / "utils" / "bin" / "loop"), "heavy", "-j", str(BUILD_JOBS), "--"]
-    return [[*leased, *configure], [*leased, *build]]
-
-
-def built_program(tree: Path, should_build: bool, has_host: bool) -> Path:
-    """Configure and build the program in the build of the preset bench of a tree, and return its path.
-
-    Raises:
-        BesideError: If a step fails, or the program does not exist
-        proc.ToolFailed: If a step cannot start
-    """
-    program = tree / bench.DEFAULT_BUILD / SUITE.program
-    for words in build_commands(tree, has_host) if should_build else ():
-        shown = " ".join(words[words.index("cmake") :])
-        check_report.write_line(f"loop beside: {shown}")
-        done = proc.run(
-            proc.Command(
-                words,
-                cwd=tree,
-                timeout_s=proc.BUILD_S,
-                stdout=proc.Output.DISCARD,
-                stderr=proc.Output.INHERIT,
-            )
-        )
-        if done.exit != 0:
-            raise BesideError(f"`{shown}` ends with {done.exit} in {tree}")
-    if not os.access(program, os.X_OK):
-        raise BesideError(f"the program {program} is not there.  Leave --no-build out")
-    return program
-
-
 def removed_lines(tree: Path, commit: str, path: str) -> int:
     """Return the count of the lines of a file of a commit that HEAD lacks.
 
@@ -208,10 +164,9 @@ def measured_commit(tree: Path, named: str) -> str:
         BesideError: If the named commit does not exist, or its code or its flags are not those of the tree
         git.GitError: If git fails
     """
-    if not git.is_clean(tree):
-        return ""
-    if not named:
-        return git.head(tree)
+    head = bench_program.clean_commit(tree)
+    if not head or not named:
+        return head
     commit = git.resolve(tree, named)
     if commit is None:
         raise BesideError(f"the tree {tree} knows no commit {named}")
@@ -224,25 +179,6 @@ def measured_commit(tree: Path, named: str) -> str:
             f"{BENCH_BUILD} of HEAD lacks lines of {named}, so the program can have other flags.  It can only add lines"
         )
     return commit
-
-
-def program_digest(tree: Path) -> str:
-    """Return the digest of PROGRAM_SOURCES of a tree, which tells two versions of the program apart.
-
-    Complexity: linear in the bytes of the sources.
-
-    Raises:
-        BesideError: If a source does not read
-    """
-    digest = hashlib.sha256()
-    for name in PROGRAM_SOURCES:
-        try:
-            content = (tree / name).read_bytes()
-        except OSError as problem:
-            raise BesideError(f"the source {name} of the program does not read: {problem}") from None
-        digest.update(f"{name} {len(content)}\n".encode())
-        digest.update(content)
-    return digest.hexdigest()[:DIGEST_LETTERS]
 
 
 def reference_versions(tree: Path, libc: str) -> str:
@@ -432,7 +368,7 @@ def measure(request: Request, work: Path | None = None) -> int:
     `work` is the work directory of the gate, or None for the one of this host.
 
     Raises:
-        BesideError: If a step cannot go on
+        bench_program.ProgramError: If a step cannot go on
         cell_record.CellError: If the program gives no list
         database.DatabaseError: If the rows cannot be written
         git.GitError: If git fails
@@ -443,10 +379,11 @@ def measure(request: Request, work: Path | None = None) -> int:
     """
     has_host = has_whole_host(request.tree)
     commit = measured_commit(request.tree, request.commit)
-    sources = program_digest(request.tree)
-    program = built_program(request.tree, request.should_build, has_host)
+    sources = bench_program.digest_of_sources(request.tree, PROGRAM_SOURCES)
+    program = bench_program.built(PROGRAM, request.tree, request.should_build, has_host)
     digest = cell_record.digest_of(program)
-    if measured_commit(request.tree, request.commit) != commit or program_digest(request.tree) != sources:
+    has_moved = measured_commit(request.tree, request.commit) != commit
+    if has_moved or bench_program.digest_of_sources(request.tree, PROGRAM_SOURCES) != sources:
         raise BesideError(f"the tree {request.tree} changed during the build.  Run the command again")
     chosen = chosen_cells(cells.read_list(program), request.names)
     facts = machine.read_machine()
@@ -516,7 +453,7 @@ def main(argv: list[str]) -> int:
         check_report.write_line("loop beside: a signal stopped the command.  Its cells ended first", is_error=True)
         return heavy.SIGNAL_EXIT_BASE + signal.SIGINT
     except (
-        BesideError,
+        bench_program.ProgramError,
         cell_record.CellError,
         database.DatabaseError,
         git.GitError,

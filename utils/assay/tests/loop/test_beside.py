@@ -24,7 +24,7 @@ from pathlib import Path
 
 from assay.core import git, paths, testing
 from assay.core.exit import ExitCode
-from assay.loop import bench, bench_rows, beside, cells, database, heavy
+from assay.loop import bench, bench_program, bench_rows, beside, cells, database, heavy
 
 # The planted program.  A file `lost-NAME` beside it takes the cells of an allocator away, and with the file `failing`
 # each run fails.  With the file `slow`, a run writes a file with its pid and sleeps for SLOW_S seconds.
@@ -90,7 +90,7 @@ def measured(request: beside.Request, work: Path) -> tuple[int | str, str]:
     with contextlib.redirect_stdout(lines), contextlib.redirect_stderr(lines):
         try:
             status: int | str = beside.measure(request, work)
-        except (beside.BesideError, heavy.WindowRefused) as problem:
+        except (bench_program.ProgramError, heavy.WindowRefused) as problem:
             status = str(problem)
     return status, lines.getvalue()
 
@@ -155,7 +155,8 @@ def measure_cases(expect: testing.Expect, root: Path, work: Path) -> None:
         len(found) == 1 and found[0].run.commit_id == first and len(found[0].rows) == 7 * 9,
     )
     run = found[0].run
-    expect(f"the run names its program: {run.program}", run.program == beside.program_digest(root))
+    sources = bench_program.digest_of_sources(root, beside.PROGRAM_SOURCES)
+    expect(f"the run names its program: {run.program}", run.program == sources)
     expect(f"the run names its references: {run.versions}", "jemalloc 5.1, mimalloc 3.1, snmalloc 0.1" in run.versions)
     texts = [run.condition, run.versions, *(name for key in found[0].rows for name in key)]
     strange = [text for text in texts if str(root) in text or root.name in text or str(Path.home()) in text]
