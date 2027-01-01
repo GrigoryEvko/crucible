@@ -2047,10 +2047,12 @@ inline constexpr std::size_t kNumaMapsBytes = std::size_t{1} << 18;
 
 // The pages of the text of a numa_maps file of procfs, or none for a text whose
 // last line is cut.  Each line names one range of the process with words such as
-// "N1=6 kernelpagesize_kB=4", which are six pages of 4 KiB on node 1.  A range
-// with a word "file=" does not count: its pages are in the cache of the files of
-// the host, so another program can have put them there, and no policy of this
-// process moves them.  Complexity: linear in the text.
+// "N1=6 kernelpagesize_kB=4", which are six pages of 4 KiB on node 1.  Only a
+// range with a word "anon=" and no word "file=" counts.  The pages of a file are
+// in the cache of the host, so another program can have put them there.  The page
+// of the clock of the vDSO belongs to the kernel, and its range has no word
+// "anon=".  No policy of this process moves these pages.  Complexity: linear in
+// the text.
 [[nodiscard]] inline ::fixy::Option<NodePages> node_pages_of_text(::fixy::TextView maps,
                                                                   std::uint64_t near_node) noexcept {
     namespace topology = crucible::warden::detail;
@@ -2065,11 +2067,13 @@ inline constexpr std::size_t kNumaMapsBytes = std::size_t{1} << 18;
         NodePages range{};
         std::uint64_t page_kib = kCountedKib;
         bool is_file = false;
+        bool has_private_page = false;
         while (line.size() != 0) {
             std::size_t const blank = ::fixy::find(line, ' ').value_or(line.size());
             ::fixy::TextView const word = topology::text_prefix(line, blank);
             line = topology::text_suffix(line, blank + 1);
             is_file = is_file || ::fixy::starts_with(word, ::fixy::TextView{"file="});
+            has_private_page = has_private_page || ::fixy::starts_with(word, ::fixy::TextView{"anon="});
             std::size_t const equals = ::fixy::find(word, '=').value_or(word.size());
             std::uint64_t const value = leading_number(topology::text_suffix(word, equals + 1)).value_or(0);
             if (::fixy::starts_with(word, ::fixy::TextView{"kernelpagesize_kB="})) page_kib = value;
@@ -2082,7 +2086,7 @@ inline constexpr std::size_t kNumaMapsBytes = std::size_t{1} << 18;
                 }
             }
         }
-        if (is_file) continue;
+        if (is_file || !has_private_page) continue;
         pages.near = ::fixy::saturating_add(pages.near, ::fixy::saturating_mul(range.near, page_kib) / kCountedKib);
         pages.far = ::fixy::saturating_add(pages.far, ::fixy::saturating_mul(range.far, page_kib) / kCountedKib);
     }

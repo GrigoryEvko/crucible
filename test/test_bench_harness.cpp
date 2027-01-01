@@ -1895,18 +1895,22 @@ void test_steal_ticks_of_planted_stat() {
     CHECK(bench::detail::run_state_of_status(::fixy::TextView{"Name:\tx\n"}) == bench::ThreadRunState::Unread);
 }
 
-// The ranges of a planted numa_maps of a process: pages of a file, private pages on two
-// nodes, a range with no page, a stack, and one huge page of 2 MiB on node 1.
+// The ranges of a planted numa_maps of a process: pages of a file, a written page of a file,
+// private pages on two nodes, a range with no page, the page of the clock of the kernel, a
+// stack, and one huge page of 2 MiB on node 1.
 constexpr ::fixy::TextView kPlantedNumaMaps{
     "5604245a9000 prefer (many):1 file=/usr/bin/cat mapped=6 active=0 N0=6 kernelpagesize_kB=4\n"
+    "5604245b2000 prefer (many):1 file=/usr/bin/cat anon=1 dirty=1 active=0 N0=1 kernelpagesize_kB=4\n"
     "56042b4f2000 prefer (many):1 heap anon=9 dirty=9 active=0 N0=2 N1=7 kernelpagesize_kB=4\n"
     "7f6c3b2ae000 prefer (many):1\n"
+    "7f6c3b2b2000 prefer (many):1 mapped=1 mapmax=397 active=0 N0=1 kernelpagesize_kB=4\n"
     "7f6c3c000000 bind:1 huge anon=1 dirty=1 N1=1 kernelpagesize_kB=2048\n"
     "7fff6e2d4000 prefer (many):1 stack anon=5 dirty=5 active=0 N1=5 kernelpagesize_kB=4\n"};
 
-// The pages of each node count in units of 4 KiB, and the pages of a file count for no node.
-// A text that is cut gives none.  The node 1 is no node 11.  The pages of this process read on
-// each kernel with memory nodes, and the process holds some private pages.
+// The pages of each node count in units of 4 KiB.  The pages of a file and the page of the
+// kernel count for no node.  A text that is cut gives none.  The node 1 is no node 11.  The
+// pages of this process read on each kernel with memory nodes, and the process holds some
+// private pages.
 void test_node_pages_of_planted_maps() {
     bench::detail::NodePages const from_one =
         bench::detail::node_pages_of_text(kPlantedNumaMaps, 1).value_or(bench::detail::NodePages{});
