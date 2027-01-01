@@ -155,7 +155,7 @@ template <std::meta::info... Classes>
 }
 
 // The work of the publish stage on the memory of the metadata log
-// (crucible/LogKeeper.h).
+// (crucible/LogRest.h).
 enum class LogWork : uint8_t;
 
 }  // namespace detail
@@ -1304,7 +1304,7 @@ private:
     // that other processes can use too (has_core_for_each_stage of
     // fixy/concurrent/Pipeline.h).  When it is false, the publish stage makes no page
     // of the metadata log beside a large build, because it would take the time of the
-    // build stage (crucible/LogKeeper.h).  The pipeline thread writes it before it
+    // build stage (crucible/LogRest.h).  The pipeline thread writes it before it
     // starts the stage threads, and each stage thread reads it.
     ::fixy::Atomic<bool> has_core_for_each_stage_{false};
 
@@ -2197,11 +2197,10 @@ private:
     CopiedFloors<BuildStage, MetaIndex, TailRecord> copied_floors_{MetaIndex{0}, TailRecord{0}};
 
     // True while the build stage makes a large region.  No message reaches the
-    // publish stage then, and the program can record all the time.  So the
-    // publish stage looks at the metadata log by itself up to the end of the
-    // build (crucible/LogKeeper.h).  The build stage is the one writer.  It
-    // notifies publish_park_ after it sets the flag, and the message of the
-    // region ends the last look.
+    // publish stage then, and the program can record all the time.  So the metadata
+    // log does not come to its rest up to the end of the build, and a publish stage
+    // with no core of its own makes no page of the log (crucible/LogRest.h).  The build
+    // stage is the one writer.
     ::fixy::Atomic<bool> has_large_build_{false};
 
     // The count of the times that the drain stage told the publish stage of a producer that needs
@@ -2212,9 +2211,6 @@ private:
     // after each quarter of the ready segments when the log wants pages (MetaLog::wants_pages).  The
     // drain stage is the one writer.
     ::fixy::Atomic<uint64_t> log_tells_{0};
-
-    // The count of the looks of a large build (has_large_build_).  The publish stage is the one writer.
-    ::fixy::AtomicMonotonic<uint64_t> log_looks_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
 
     // Takes the stop signal down for the next run (Stopped).  It reads the
     // owner of the pipeline thread, which a start and a stop write.  So no
@@ -2550,18 +2546,6 @@ public:
     [[nodiscard]] uint32_t build_sleeps(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
         return build_park_.count_sleeps();
     }
-
-    // The looks of the publish stage at the metadata log while the build stage
-    // made a large region (crucible/LogKeeper.h), for a test.  The count depends
-    // on the schedule of the threads, so the read takes the bare tag of Nondet.
-    [[nodiscard]] uint64_t log_looks(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
-        return log_looks_.get();
-    }
-
-    // True when the stages of the run can have a core each (has_core_for_each_stage_), so
-    // the publish stage looks at the metadata log beside a large build.  For a test, after
-    // the start.
-    [[nodiscard]] bool has_core_for_each_stage() const noexcept { return has_core_for_each_stage_.load_acquire(); }
 
     // The reset.  When compiled replay diverges, the producer requests a
     // restart at the point of the divergence, before it puts the next op
@@ -3084,15 +3068,13 @@ public:
     // of the records.
     void release_tails(PublishStage const& stage, TailRecord tail_floor) CRUCIBLE_NO_THREAD_SAFETY;
 
-    // One step of the work on the memory of the metadata log (crucible/LogKeeper.h), of
-    // at most one segment, and the work that is left.  The lead is the count of the records
-    // that the free segments with pages must take.  The publish stage takes a message
+    // One step of the work on the memory of the metadata log (crucible/LogRest.h), of
+    // at most one segment, and the work that is left.  The publish stage takes a message
     // between two steps, so a message and a stop wait for at most one segment.  While the
     // stage has other work, the step wants fewer segments (MetaLog::provision_step), and the work
     // stays.  The proof shows that the caller is the publish stage, the thread of the
     // consumer end.
-    [[nodiscard]] detail::LogWork step_meta_log(PublishStage const& stage, detail::LogWork work,
-                                                ::fixy::ElementCount lead, ProvisionerLoad load)
+    [[nodiscard]] detail::LogWork step_meta_log(PublishStage const& stage, detail::LogWork work, ProvisionerLoad load)
         CRUCIBLE_NO_THREAD_SAFETY;
 
     // Makes the RegionNode of the region and its MemoryPlan from the figures of

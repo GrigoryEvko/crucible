@@ -130,13 +130,10 @@ template <std::size_t Extent>
 }
 
 // The other work of the thread that runs the provisioner of a log (MetaLog::provision_step).
-//   idle          none, so a step can fill the whole lead
-//   beside_build  none, and another thread builds a large region.  The lead of the build stands
-//                 already, so with small pages a step only holds some segments ahead
-//   busy          a message or a region waits for the thread
+//   idle   none, so the steps go on to the whole count
+//   busy   a message or a region waits for the thread
 enum class ProvisionerLoad : uint8_t {
     idle,
-    beside_build,
     busy,
 };
 
@@ -336,15 +333,13 @@ struct CRUCIBLE_OWNER MetaLog {
     //
     // The other members are the state of the provisioner (provision_step), which
     // the thread of the consumer runs: the count of the free segments with pages
-    // that it holds, the head that it read last, its copy of held_ahead_, and the
-    // head at the last segment that it made for the lead of a build.
+    // that it holds, the head that it read last, and its copy of held_ahead_.
     struct alignas(64) consumer_state {
         ::fixy::WideMonotonic<MAX_CAPACITY> own_tail = ::fixy::mint_wide_monotonic<MAX_CAPACITY>();
         ::fixy::WideMonotonic<TAIL_CAPACITY> own_tails_released = ::fixy::mint_wide_monotonic<TAIL_CAPACITY>();
         std::size_t ready = RECORD_READY;
         uint64_t head_seen = 0;
         std::size_t told_ahead = RECORD_READY;
-        uint64_t led_head = 0;
     };
 
     // The two ends of a log.  The side doors below are the only doors that
@@ -441,8 +436,7 @@ private:
     //   take no fault.  The provisioner on the thread of the consumer then holds some
     //   free segments with pages ahead of the producer (provision_step).  It runs at the
     //   start of the consumer and when the drain stage tells of a producer that took
-    //   some segments.  While the build stage makes a large region, the consumer also
-    //   looks by itself (crucible/LogKeeper.h).
+    //   some segments (crucible/LogRest.h).
     //   The producer takes the free segments with pages again after their release, so
     //   the memory follows the records that the background still needs.  When no
     //   message comes for some seconds, the consumer gives back each free segment past
@@ -455,22 +449,6 @@ private:
     // A policy fills or locks a whole region, and most of this range has no page on
     // purpose.
     RecordRows records_;
-
-    // The ready segments that a step of the consumer thread wants (provision_step).  With huge pages
-    // only a step beside a build follows a lead, up to half of the log, because the pages of a segment
-    // take little time.  With small pages only a step before a build does.
-    [[nodiscard]] std::size_t wanted_(std::size_t ready, ::fixy::ElementCount lead,
-                                      ProvisionerLoad load) const noexcept {
-        uint64_t const known = lead.raw() / SEGMENT_RECORDS;
-        uint64_t const all = records_.capacity() / SEGMENT_RECORDS;
-        if (records_.has_small_pages()) {
-            if (load != ProvisionerLoad::idle) return ::fixy::min(ready, BESIDE_READY);
-            return ::fixy::max(ready, ::fixy::min(known, all));
-        }
-        if (load == ProvisionerLoad::idle) return ready;
-        if (load == ProvisionerLoad::busy) return ::fixy::min(ready, RECORD_READY);
-        return ::fixy::max(ready, ::fixy::min(known, all / 2));
-    }
 
     // One step toward free segments with pages for the tails: as many as the producer holds, and one
     // more.  So a burst that is at most two times as deep as each one before takes no page fault, and a
@@ -617,7 +595,7 @@ public:
     // The provisioner: the steps of provision_step until none finds work.  Only the
     // thread of the consumer runs it.
     static void provision(Consumer& consumer) noexcept {
-        while (provision_step(consumer, ::fixy::ElementCount{0}, ProvisionerLoad::idle)) {}
+        while (provision_step(consumer, ProvisionerLoad::idle)) {}
     }
 
     // One step of the provisioner: makes one free segment resident when fewer than
@@ -626,23 +604,19 @@ public:
     // than the steps, and the count doubles, up to MOST_READY.  It falls only at a rest,
     // because the segments of a burst come back ready.  While the kernel gives small pages,
     // a step takes longer than the producer needs for a segment, so the count is MOST_READY,
-    // also before the first record.  A caller that knows how many records
-    // come gives their count as the lead, and the step then wants the segments of the lead
-    // when they are more, up to half of the log.  The step writes no slot, so it runs beside
+    // also before the first record.  The step writes no slot, so it runs beside
     // the producer.  True when it made a segment resident.  So a caller that
     // reads a stop between two steps waits for at most one segment, about 0.35 ms.
     // Complexity: one load of the head, and at most one call of the kernel.
     //
-    // A step of a thread with other work wants at most RECORD_READY segments and the lead.  The
+    // A step of a thread with other work wants at most RECORD_READY segments.  The
     // thread takes the other steps when it has no work.
     //
     // A segment of small pages takes about 0.35 ms.  When the pipeline is behind the program, each
-    // region waits for that time, and the full trace ring then refuses ops.  So a step beside other
-    // work wants only BESIDE_READY segments there.  A step beside a large build wants no more either,
-    // because the caller gives the lead of a build before the build (crucible/LogKeeper.h).  The steps
-    // follow that lead only while the producer appends, so a burst that ended gets no pages after it.
-    [[nodiscard]] static bool provision_step(Consumer& consumer, ::fixy::ElementCount lead,
-                                             ProvisionerLoad load) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+    // region waits for that time, and the program then waits at the full trace ring.  So a step beside
+    // other work wants only BESIDE_READY segments there.
+    [[nodiscard]] static bool provision_step(Consumer& consumer, ProvisionerLoad load) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
         MetaLog& log = *consumer.owner_;
         consumer_state& state = consumer.state_;
         uint64_t const head = log.head_.get();
@@ -656,20 +630,18 @@ public:
                 state.ready = ::fixy::min(2 * state.ready, MOST_READY);
         }
         // A log at rest stays small on each host.
-        if (state.ready >= RECORD_READY && log.records_.has_small_pages()) state.ready = MOST_READY;
-        std::size_t const wanted = log.wanted_(state.ready, lead, load);
+        bool const has_small_pages = log.records_.has_small_pages();
+        if (state.ready >= RECORD_READY && has_small_pages) state.ready = MOST_READY;
         bool const is_idle = load == ProvisionerLoad::idle;
-        if (is_idle && wanted != state.told_ahead) {
-            state.told_ahead = wanted;
-            log.held_ahead_.store_release(wanted);
+        if (is_idle && state.ready != state.told_ahead) {
+            state.told_ahead = state.ready;
+            log.held_ahead_.store_release(state.ready);
         }
-        // The lead of a build waits while the producer stands still since the last segment for it.
-        bool const is_led = is_idle && wanted > state.ready && log.records_.ready_segments() >= state.ready;
-        bool const waits = is_led && head == state.led_head;
-        if (is_led) state.led_head = head;
+        std::size_t const wanted =
+            is_idle ? state.ready : ::fixy::min(state.ready, has_small_pages ? BESIDE_READY : RECORD_READY);
         // After a rest, a huge page gives the first segments in less time than small pages.
-        return (!waits && log.records_.provide_step(wanted, log.populate_refusals_, SMALL_SEGMENTS))
-            || (load != ProvisionerLoad::busy && state.ready >= RECORD_READY && log.provide_tails_step_(state));
+        return log.records_.provide_step(wanted, log.populate_refusals_, SMALL_SEGMENTS)
+            || (is_idle && state.ready >= RECORD_READY && log.provide_tails_step_(state));
     }
 
     // True when the kernel gave small pages to the last segments, so the log holds

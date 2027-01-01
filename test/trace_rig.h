@@ -498,11 +498,10 @@ public:
     void provision() noexcept {
         local_.with_consumer([](MetaLog::Consumer& end) noexcept { MetaLog::provision(end); });
     }
-    // One step of the provisioner toward a lead of records: true when the step found work.
-    [[nodiscard]] bool provision_step(::fixy::ElementCount lead = ::fixy::ElementCount{0},
-                                      ProvisionerLoad load = ProvisionerLoad::idle) noexcept {
+    // One step of the provisioner: true when the step found work.
+    [[nodiscard]] bool provision_step(ProvisionerLoad load = ProvisionerLoad::idle) noexcept {
         return local_.with_consumer(
-            [lead, load](MetaLog::Consumer& end) noexcept { return MetaLog::provision_step(end, lead, load); });
+            [load](MetaLog::Consumer& end) noexcept { return MetaLog::provision_step(end, load); });
     }
     // True when the kernel gave small pages to the last segments, on the side of the consumer.
     [[nodiscard]] bool has_small_pages() noexcept {

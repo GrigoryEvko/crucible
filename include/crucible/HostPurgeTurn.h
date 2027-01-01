@@ -9,9 +9,8 @@
 //                                   due, and the time to the next step
 //   turn.deadline_after(ctx, wait)  the deadline of a park of that time
 //   turn.time_of_turn()             the time from the first turn to the last one,
-//                                   or none, for the decisions of the same
-//                                   parks on the metadata log
-//                                   (crucible/LogKeeper.h)
+//                                   or none, for the rest of the metadata log
+//                                   at the same parks (crucible/LogRest.h)
 //
 // The publish stage of one pipeline of the process holds the purger.  The
 // stage of another pipeline mints it again at each turn, so it takes the

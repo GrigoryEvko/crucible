@@ -1,10 +1,10 @@
 // The memory of the metadata log: the segments that a new log makes resident, the lead of the
 // provisioner, a late provisioner, the segments that a small program uses again, the pages
 // that a log at rest gives back, the provisioner and the give-back beside a writer on a
-// second thread, a run across two segments that do not follow each other, and the looks of
-// the publish stage during a large build.  The tests of the append, the release and the tail
-// ring are in test_meta_log.cpp, and the check file of crucible/LogKeeper.h has the decisions
-// of the stage.
+// second thread, a run across two segments that do not follow each other, and the pages that
+// the publish stage makes at a tell of the drain stage.  The tests of the append, the release
+// and the tail ring are in test_meta_log.cpp, and the check file of crucible/LogRest.h has the
+// rest of the log.
 
 #include <crucible/BackgroundThread.h>
 #include <crucible/MetaLog.h>
@@ -138,9 +138,12 @@ static void test_the_lead_follows_the_producer() {
         // A producer that leaves half of them gets the others back, and the count stays.
         append_to(log, next, kReady / 2 * kSegment + kProvisionBatch);
         CRUCIBLE_TEST_ASSERT(kTest, count_provision_steps(log) == kReady / 2 && log.ready_segments() == kReady);
-        // A producer that leaves fewer than half is faster than the steps.
+        // A producer that leaves fewer than half is faster than the steps.  The steps of a thread with
+        // other work stop at the first count, and the later ones go on to the doubled one.
         append_to(log, next, (kReady + 1) * kSegment + kProvisionBatch);
-        CRUCIBLE_TEST_ASSERT(kTest, count_provision_steps(log) == kReady / 2 + 1 + kReady);
+        while (log.provision_step(crucible::ProvisionerLoad::busy)) {}
+        CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == kReady);
+        CRUCIBLE_TEST_ASSERT(kTest, count_provision_steps(log) == kReady);
         CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == 2 * kReady && log.late_segments() == 0);
         // The producer takes the doubled lead and one segment without pages.
         append_to(log, next, (3 * kReady + 2) * kSegment + kProvisionBatch);
@@ -175,12 +178,9 @@ static void require_the_most_segments_with_small_pages(LogPages pages) {
     static_cast<void>(count_give_back_steps(log));
     CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == MetaLog::REST_READY && count_provision_steps(log) == 0);
     append_to(log, next, next + kProvisionBatch);
-    // A step of a thread with other work stops at BESIDE_READY segments, and so does one beside a large
-    // build, also with a lead.
-    while (log.provision_step(::fixy::ElementCount{0}, crucible::ProvisionerLoad::busy)) {}
+    // A step of a thread with other work stops at BESIDE_READY segments.
+    while (log.provision_step(crucible::ProvisionerLoad::busy)) {}
     CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == MetaLog::BESIDE_READY);
-    CRUCIBLE_TEST_ASSERT(kTest, !log.provision_step(::fixy::ElementCount{MetaLog::MOST_READY * kSegment},
-                                                    crucible::ProvisionerLoad::beside_build));
     // The steps of the provisioner after its work go on to the most.
     CRUCIBLE_TEST_ASSERT(kTest, count_provision_steps(log) == MetaLog::MOST_READY - MetaLog::BESIDE_READY);
     CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == MetaLog::MOST_READY && log.populate_refusals() == 0);
@@ -237,61 +237,6 @@ static void test_a_refused_question_tells_no_small_page() {
     if (has_run) ::fixy::check::pass(kTest, "  test_a_refused_question_tells_no_small_page: PASSED\n");
 }
 #endif
-
-// A caller that knows the records that come beside a build gives their count.  The step then wants the
-// whole segments of that count, when they are more than the count of the log, and at most half of the log.
-// A step with no such count wants no more than the log, and it takes no segment back.  Before a build, a
-// log with huge pages follows no lead.
-static void test_a_known_lead_gets_its_segments() {
-    crucible::test::OpenLog log{MetaIndex{0}, kLargeBudget};
-    constexpr uint64_t kHalf = kLargeSegments / 2;
-    constexpr uint64_t kKnown = MetaLog::MOST_READY + 5;
-    const uint64_t first = log.ready_segments() + count_provision_steps(log);
-    const auto count_steps_to = [&log](uint64_t records) noexcept {
-        uint64_t steps = 0;
-        while (log.provision_step(::fixy::ElementCount{records}, crucible::ProvisionerLoad::beside_build))
-            ++steps;
-        return steps;
-    };
-    // The test after this one has the rule of a log with small pages.
-    if (log.has_small_pages()) return;
-    CRUCIBLE_TEST_ASSERT(kTest, count_steps_to(kSegment) == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, !log.provision_step(::fixy::ElementCount{kKnown * kSegment}));
-    CRUCIBLE_TEST_ASSERT(kTest, count_steps_to(kKnown * kSegment + kSegment / 2) == kKnown - first);
-    CRUCIBLE_TEST_ASSERT(kTest, count_steps_to(0) == 0 && log.ready_segments() == kKnown);
-    CRUCIBLE_TEST_ASSERT(kTest, count_steps_to(::fixy::max_of<uint64_t>) == kHalf - kKnown);
-    // A producer that fills the lead finds each segment with pages.
-    uint64_t next = 0;
-    append_to(log, next, kHalf * kSegment);
-    CRUCIBLE_TEST_ASSERT(kTest, log.late_segments() == 0 && log.populate_refusals() == 0);
-    ::fixy::check::pass(kTest, "  test_a_known_lead_gets_its_segments: PASSED\n");
-}
-
-// With small pages, the pages of the lead come before the build, one segment for each step in which the
-// producer went on.  A producer that stands still gets no page of the lead.
-static void test_small_pages_come_before_a_build() {
-    crucible::test::OpenLog log{MetaIndex{0}, kLargeBudget, LogPages::small};
-    static_cast<void>(count_provision_steps(log));
-    uint64_t next = 0;
-    // The steps of an idle provisioner, with one batch of the producer before each of them.
-    const auto follow = [&log, &next](uint64_t records) {
-        do {
-            append_to(log, next, next + kProvisionBatch);
-        } while (log.provision_step(::fixy::ElementCount{records}));
-    };
-    constexpr uint64_t kKnown = MetaLog::MOST_READY + 5;
-    follow(kKnown * kSegment);
-    CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == kKnown);
-    CRUCIBLE_TEST_ASSERT(kTest, !log.provision_step(::fixy::ElementCount{::fixy::max_of<uint64_t>}));
-    CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == kKnown);
-
-    constexpr uint64_t kMost = kLargeSegments / 2;
-    follow(kMost * kSegment);
-    CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == kMost);
-    append_to(log, next, kMost * kSegment);
-    CRUCIBLE_TEST_ASSERT(kTest, log.late_segments() == 0 && log.populate_refusals() == 0);
-    ::fixy::check::pass(kTest, "  test_small_pages_come_before_a_build: PASSED\n");
-}
 
 // The provisioner starts at the first tail.  It holds as many free segments of tails as the producer
 // holds, and one more, up to the whole ring.  So the tails cost a program without them no memory.
@@ -400,8 +345,8 @@ static void test_a_log_at_rest_gives_its_pages_back() {
 
 // A huge page of the start also holds a part of a segment that nothing used.  A log at rest gives
 // that part back too, so it holds the pages of REST_READY segments and no others.  The same holds
-// after a lead that ends in the middle of a huge page.  The test writes no record, because a
-// sanitizer keeps pages of its own for each byte that a program writes.
+// after the steps for a producer, which end in the middle of a huge page.  The test writes one batch
+// alone, because a sanitizer keeps pages of its own for each byte that a program writes.
 static void test_a_log_at_rest_keeps_no_part_of_a_huge_page() {
     const uint64_t before = held_bytes();
     crucible::test::OpenLog log{MetaIndex{0}, kLargeBudget};
@@ -419,15 +364,16 @@ static void test_a_log_at_rest_keeps_no_part_of_a_huge_page() {
     CRUCIBLE_TEST_ASSERT(kTest, rest < before + MetaLog::REST_READY * kSegmentBytes + kOthers
                                     && "a part of a huge page of the start stayed");
 
-    constexpr uint64_t kLead = MetaLog::START_READY + 1;
-    while (log.provision_step(::fixy::ElementCount{kLead * kSegment}, crucible::ProvisionerLoad::beside_build)) {}
-    // With small pages a lead gets fewer segments.
-    CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == kLead || log.has_small_pages());
+    uint64_t next = 0;
+    append_to(log, next, kProvisionBatch);
+    static_cast<void>(count_provision_steps(log));
+    CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == wanted_of(log));
     const uint64_t ahead = held_bytes();
     static_cast<void>(count_give_back_steps(log));
     CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == MetaLog::REST_READY);
     const uint64_t after = held_bytes();
-    CRUCIBLE_TEST_ASSERT(kTest, after < rest + kOthers && "a part of a huge page of the lead stayed");
+    // The producer holds one segment more than before.
+    CRUCIBLE_TEST_ASSERT(kTest, after < rest + kSegmentBytes + kOthers && "a part of a huge page of the steps stayed");
     ::fixy::check::pass(
         kTest, "  test_a_log_at_rest_keeps_no_part_of_a_huge_page: PASSED ({} KiB, {} KiB ahead, then {} KiB)\n",
         (rest - before) >> 10, (ahead - before) >> 10, (after - before) >> 10);
@@ -525,49 +471,39 @@ static void record_op_of(crucible::test::TraceRig& rig, uint64_t op, uint64_t pe
         CRUCIBLE_SPIN_PAUSE;
 }
 
-// Records ops of a period with Records records each until the publish stage looks one time more.
-template <uint32_t Records>
-static void record_until_a_look(crucible::test::TraceRig& rig, BackgroundThread const& bt, uint64_t period) noexcept {
-    constexpr auto kNondet = ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(kTest);
-    const uint64_t looks = bt.log_looks(kNondet);
-    for (uint64_t op = 0; bt.log_looks(kNondet) == looks; ++op)
-        record_op_of<Records>(rig, op, period);
-}
-
-// The publish stage looks at the log by itself while the build stage makes a large region.  The
-// records and the ops of a region make it large: regions of 2,048 ops with one record each give
-// no look.  Regions of 2,048 ops with 32 records each do, and so do regions of 20,000 ops with one
-// record each, which have fewer records than the limit.  A program records until a look comes.  A
-// build stage that tells of no build, and a publish stage that does not hear it, give none, and
-// the test then ends at its time limit.  When the stages share their cores, the publish stage makes
-// no page beside a build, so it gives no look at all.
-static void test_the_publish_stage_looks_during_a_large_build() {
-    constexpr auto kNondet = ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(kTest);
+// The drain stage tells the publish stage of a producer that takes segments, and the publish stage
+// then makes pages for more of them.  After a flush, each segment with pages is a ready one or holds
+// a record that the consumer did not release.  Without the publish stage, only a late segment adds to
+// them.  The program records until the log has more segments with pages than that.  A drain stage that
+// does not tell, and a publish stage that does not hear it, give none, and the test then ends at its
+// time limit.
+static void test_a_tell_of_the_drain_stage_brings_pages() {
     crucible::test::TraceRig rig{};
     crucible::with_background_thread(
         kTest.cap().alloc, rig.ring_side(), rig.log_side(), {},
-        [&rig, kNondet](BackgroundThread const& bt, auto stopped) noexcept {
+        [&rig](BackgroundThread const& bt, auto stopped) noexcept {
             auto running = std::move(stopped).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
-            for (uint64_t op = 0; op < 5 * 2048; ++op)
-                record_op_of<1>(rig, op, 2048);
+            constexpr uint64_t kPeriod = 2048;
+            uint64_t op = 0;
+            // The first flush after an op waits for the first fill, which needs no tell.
+            record_op_of<32>(rig, op++, kPeriod);
             CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
-            CRUCIBLE_TEST_ASSERT(kTest, bt.works_built() != 0 && bt.log_looks(kNondet) == 0);
-            if (!bt.has_core_for_each_stage()) {
-                const uint64_t built = bt.works_built();
-                for (uint64_t op = 0; op < 5 * 2048; ++op)
-                    record_op_of<32>(rig, op, 2048);
+            const auto log = rig.log_view();
+            const uint64_t first = log->ready_segments();
+            // The count of the held turns can hold one that the producer did not enter.
+            const auto has_new_pages = [&log, first]() noexcept {
+                const uint64_t held =
+                    log->total_produced().raw() / kSegment - log->total_released().raw() / kSegment + 1;
+                return log->ready_segments() + held > first + log->late_segments() + 1;
+            };
+            do {
+                for (uint64_t const end = op + kPeriod; op < end; ++op)
+                    record_op_of<32>(rig, op, kPeriod);
                 CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
-                CRUCIBLE_TEST_ASSERT(kTest, bt.works_built() != built && bt.log_looks(kNondet) == 0);
-                static_cast<void>(std::move(running).stop());
-                return;
-            }
-            record_until_a_look<32>(rig, bt, 2048);
-            // The last regions of the program before have their looks behind them after a flush.
-            CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
-            record_until_a_look<1>(rig, bt, 20000);
+            } while (!has_new_pages());
             static_cast<void>(std::move(running).stop());
         });
-    ::fixy::check::pass(kTest, "  test_the_publish_stage_looks_during_a_large_build: PASSED\n");
+    ::fixy::check::pass(kTest, "  test_a_tell_of_the_drain_stage_brings_pages: PASSED\n");
 }
 
 // The parts in which the log lends its records from start up to end, for a walk that ends after the
@@ -647,8 +583,6 @@ static void run_the_counting_tests() noexcept {
     static_cast<void>(held_bytes());
     test_a_new_log_holds_the_segments_of_the_start();
     test_the_lead_follows_the_producer();
-    test_a_known_lead_gets_its_segments();
-    test_small_pages_come_before_a_build();
     test_the_tails_get_pages_ahead_of_the_producer();
     test_late_provisioner_refuses_only_at_the_budget();
     test_a_small_program_uses_its_segments_again();
@@ -673,7 +607,7 @@ int main() {
     run_the_counting_tests();
 #endif
     test_give_back_while_the_producer_appends();
-    test_the_publish_stage_looks_during_a_large_build();
+    test_a_tell_of_the_drain_stage_brings_pages();
     ::fixy::check::pass(kTest, "test_meta_log_provision: each group passed\n");
     return 0;
 }
