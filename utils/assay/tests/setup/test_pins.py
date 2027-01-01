@@ -175,8 +175,8 @@ def program_cases(expect: testing.Expect) -> None:
             os.environ["PATH"] = f"{programs / 'plain' / 'bin'}:{saved_path}"
             pins.pinned_program.cache_clear()
             expect(
-                "a ctest of the pinned version with no stamp in PATH is an error",
-                refused(lambda: pins.pinned_program("ctest"), "is not of the pinned build"),
+                "a ctest of the pinned version with no stamp in PATH is the program, because it gives the same result",
+                pins.pinned_program("ctest") == str(plain_ctest),
             )
             os.environ["PATH"] = f"{programs / 'pinned' / 'bin'}:{saved_path}"
             pins.pinned_program.cache_clear()

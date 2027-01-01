@@ -1,4 +1,4 @@
-# CMakePin.cmake: reject a CMake of another version or another build than the pin.
+# CMakePin.cmake: reject a CMake of another version than the pin, and warn about another build.
 #
 # The rows of the pin cmake of utils/pins.txt give one version of CMake and
 # ctest.  Each row `pin cmake via=archive version=X.Y.Z ... | ...` gives that
@@ -10,10 +10,12 @@
 # version as a CMake with none.  So the root CMakeLists.txt also calls
 # crucible_cmake_build_problem() with CMAKE_COMMAND.  It reads the stamp that
 # `setup install cmake` writes beside the bin directory of its install
-# (utils/assay/setup/install.py, the built tools).
+# (utils/assay/setup/install.py, the built tools).  A CMake with no patch gives
+# the same result, only slower, so that problem is a warning.
 #
 # The rule tool-pins (the test guard_tool_pins) does the two checks for the
-# ctest too (utils/assay/setup/pins.py).  cmake/Linker.cmake reads the version
+# cmake and the ctest of a build, and it refuses both
+# (utils/assay/setup/pins.py).  cmake/Linker.cmake reads the version
 # of the pin mold with crucible_pin_version().  cmake/CMakePinSelfTest.cmake is
 # the test of this file.
 
@@ -64,20 +66,6 @@ function(crucible_pin_version pin_file name out_var problem_var)
   set(${problem_var} "" PARENT_SCOPE)
 endfunction()
 
-# Set OUT_VAR to the sentences that tell how to install the pinned CMake and to
-# configure with it.
-function(crucible_cmake_install_hint out_var)
-  get_filename_component(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
-  string(CONCAT hint
-    "The tree configures, builds and tests only with the pinned CMake and ctest.  "
-    "Install them with this command:\n"
-    "  python3 ${root}/utils/bin/setup install cmake\n"
-    "Then put the bin directory of that install first in PATH.  "
-    "`python3 ${root}/utils/bin/setup install --print-bin cmake` prints that directory.  Then configure again with "
-    "`cmake --preset PRESET`.")
-  set(${out_var} "${hint}" PARENT_SCOPE)
-endfunction()
-
 # Set OUT_VAR to an empty string when VERSION is the version that PIN_FILE
 # pins.  Otherwise set it to a message that gives the pinned version and the
 # command that installs it.
@@ -91,17 +79,22 @@ function(crucible_cmake_pin_problem pin_file version out_var)
     set(${out_var} "" PARENT_SCOPE)
     return()
   endif()
-  crucible_cmake_install_hint(hint)
+  get_filename_component(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
   string(CONCAT report
-    "Crucible CMake pin: CMake ${version} runs this configure, but ${pin_file} pins CMake ${pinned}.  ${hint}")
+    "Crucible CMake pin: CMake ${version} runs this configure, but ${pin_file} pins CMake ${pinned}.  "
+    "The tree configures, builds and tests only with the pinned CMake and ctest.  "
+    "Install them with this command:\n"
+    "  python3 ${root}/utils/bin/setup install cmake\n"
+    "Then configure again with this command, which takes the pinned CMake:\n"
+    "  python3 ${root}/utils/bin/loop heavy -- cmake --preset PRESET")
   set(${out_var} "${report}" PARENT_SCOPE)
 endfunction()
 
 # Set OUT_VAR to an empty string when the stamp beside the bin directory of
 # PROGRAM names each file of the list PATCHES with its SHA-256 and no other
-# patch.  Otherwise set it to a message with the command that installs such a
-# CMake.  PROGRAM can be a symlink to the program of an install.  With no
-# patch, a program with no stamp passes.
+# patch.  Otherwise set it to a message with the command of the pinned CMake, or
+# with the command that installs it.  PROGRAM can be a symlink to the program of
+# an install.  With no patch, a program with no stamp passes.
 function(crucible_cmake_build_problem patches program out_var)
   set(wanted "")
   foreach(patch IN LISTS patches)
@@ -119,11 +112,23 @@ function(crucible_cmake_build_problem patches program out_var)
     set(${out_var} "" PARENT_SCOPE)
     return()
   endif()
-  crucible_cmake_install_hint(hint)
-  list(JOIN wanted "\n  " wanted_lines)
+  get_filename_component(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
+  execute_process(
+    COMMAND python3 -S "${root}/utils/bin/setup" install --print-dir cmake
+    OUTPUT_VARIABLE pinned
+    ERROR_QUIET
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(pinned AND EXISTS "${pinned}/bin/cmake")
+    set(command "${pinned}/bin/cmake --preset PRESET")
+  else()
+    string(CONCAT command "python3 ${root}/utils/bin/setup install cmake\n"
+                          "  python3 ${root}/utils/bin/loop heavy -- cmake --preset PRESET")
+  endif()
   string(CONCAT report
-    "Crucible CMake pin: ${program} is not the CMake of utils/toolchain/cmake/patches.  Its version line is the one "
-    "of a CMake with no patch, so only its stamp tells the two apart.  The stamp ${stamp} must hold the lines:\n"
-    "  ${wanted_lines}\n${hint}")
+    "Crucible CMake pin: ${program} does not have each patch of utils/toolchain/cmake/patches.  The result of this "
+    "configure is the same, but each configure is slower on a host with many CPUs.  The pinned CMake has each patch:\n"
+    "  ${command}\n"
+    "The commands loop and guard take the pinned CMake.  A build directory that changes between the two archives and "
+    "links again.  The test guard_tool_pins refuses a build directory with this CMake.")
   set(${out_var} "${report}" PARENT_SCOPE)
 endfunction()

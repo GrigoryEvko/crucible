@@ -41,9 +41,14 @@ Pin of cmake
     host with many CPUs.  So a check of the version is not sufficient.  The
     stamp beside the bin directory of the install names the source and each
     patch, and build_problem() tells why a cmake or a ctest is not of that
-    build.  The configure step rejects a CMake of another version or of
-    another build (cmake/CMakePin.cmake), and this module is the check that
-    rejects such a ctest.
+    build.
+
+    The configure step rejects a CMake of another version, and it warns about
+    another build, because the result of such a configure is the same
+    (cmake/CMakePin.cmake).  This module is the strict check: it rejects a
+    cmake and a ctest of another version or build, because it holds what the
+    gate runs with.  The masters loop and guard put the pinned programs first
+    into PATH of their own process (assay.setup.cmake_facts).
 
 Installed tools
     `setup check TOOL...` makes sure that each named tool of the tools
@@ -59,10 +64,10 @@ Programs of a build directory
     PATH.  PATH can hold a ctest of another version, and ctest does not
     reject a build directory that another version configured.  A module that
     configures a new build directory runs the cmake of PATH, and the
-    configure step rejects that cmake when it is not of the pin.  A
+    configure step rejects that cmake when its version is not the pin.  A
     module that runs cmake or ctest with no build directory, for example a
     self-test outside ctest, takes the program of PATH only when that program
-    gives the pinned version and is of the pinned build (pinned_program).
+    gives the pinned version (pinned_program).
 
 Check of a build (`setup check --build-dir BUILD_DIR`, the rule tool-pins)
     Each of these programs must give the pinned version, and its stamp must
@@ -172,9 +177,10 @@ def read_pin(table: tuple[pin_table.Pin, ...] | None = None) -> CmakePin:
 
 
 def install_hint() -> str:
-    """Return the sentence that tells how to install the pinned CMake and ctest."""
-    return (f"Install the pinned CMake and ctest with `python3 {ROOT}/utils/bin/setup install cmake`, and put the bin "
-            f"directory that `python3 {ROOT}/utils/bin/setup install --print-bin cmake` prints first in PATH.")
+    """Return the sentences that tell how to install the pinned CMake and ctest, and how to take them."""
+    return (f"Install the pinned CMake and ctest with `python3 {ROOT}/utils/bin/setup install cmake`.  `loop` and "
+            f"`guard` then take them first, so configure with `python3 {ROOT}/utils/bin/loop heavy -- cmake --preset "
+            f"PRESET`.")
 
 
 # ── Programs ───────────────────────────────────────────────────────────────
@@ -247,10 +253,12 @@ def configured_program(build_dir: Path, name: str) -> str:
 
 @functools.cache
 def pinned_program(name: str) -> str:
-    """Return the cmake or the ctest of PATH, when it gives the pinned version and is of the pinned build.
+    """Return the cmake or the ctest of PATH, when it gives the pinned version.
 
     Use it only where no build directory exists.  The result of each name is
-    kept for the life of the process.
+    kept for the life of the process.  A process of the masters loop and guard
+    has the pinned build first in PATH.  On a host with no such install, a
+    CMake of the pinned version with no patch gives the same result.
 
     Args:
         name: "cmake" or "ctest"
@@ -259,7 +267,7 @@ def pinned_program(name: str) -> str:
         The path of the program
 
     Raises:
-        PinError: If PATH holds no such program, or the program is of another version or another build
+        PinError: If PATH holds no such program, or the program gives another version
     """
     pin = read_pin()
     program = shutil.which(name)
@@ -270,9 +278,6 @@ def pinned_program(name: str) -> str:
         shown = f"{found[0]} {found[1]}" if found else "no version"
         raise PinError(f"the {name} of PATH, {program}, gives {shown}, but {pin_table.PINS_PATH} pins "
                        f"{pin.version}.  {install_hint()}")
-    problem = build_problem(program)
-    if problem is not None:
-        raise PinError(f"the {name} of PATH, {program}, is not of the pinned build: {problem}  {install_hint()}")
     return program
 
 

@@ -131,14 +131,16 @@ Built tools
     to the release source in name sequence, and the head of a patch gives its
     cause.  Then `bootstrap` of the source builds a small CMake with the
     compiler and the ninja of the host, and the small CMake configures the
-    whole one with the words of CMAKE_WORDS.  The build has no OpenSSL, so its
-    cmake and its ctest read no https address, and no command of the tree
-    gives them one.  The patched cmake gives the version line of the release,
+    whole one with the words of assay.setup.cmake_facts.  The build has no
+    OpenSSL, so its cmake and its ctest read no https address, and no command
+    of the tree gives them one.  The patched cmake gives the version line of the release,
     so each check of the version accepts it.  Only the stamp tells it from a
     CMake with no patch.  The stamp holds the version and the SHA-256 of the
     source, one line `patch NAME SHA256` for each patch, and the words of the
-    configure (cmake_identity()).  cmake/CMakePin.cmake and assay.setup.pins
-    read the stamp of a cmake or a ctest that runs (program_problem()).
+    configure (identity() of assay.setup.cmake_facts).  cmake/CMakePin.cmake and
+    assay.setup.pins read the stamp of a cmake or a ctest that runs
+    (program_problem()).  The masters loop and guard put the programs of the
+    install first into PATH of their own process.
 
     aflplusplus: the GCC plugin of AFL++ loads only into the GCC whose plugin
     headers built it: it refuses a GCC with a different version, date or
@@ -239,6 +241,7 @@ from pathlib import Path, PurePosixPath
 from assay.core import cache, git, proc
 from assay.core import pins as pin_table
 from assay.core.paths import REPO_ROOT
+from assay.setup import cmake_facts
 from assay.setup import gcc as patched_gcc
 
 OK = 0
@@ -1047,32 +1050,10 @@ def built_stamp_problem(directory: Path, wanted: str, names: str) -> str | None:
 
 # CMake.
 
-# The patches of CMake, which the install applies in name sequence.  The head of each one gives its cause.
-CMAKE_PATCHES = REPO_ROOT / "utils" / "toolchain" / "cmake" / "patches"
-# The words of the configure of CMake.  No command of the tree downloads through cmake or ctest, so the build needs no
-# OpenSSL.  Its own curl takes libidn2 when the host has the development files, so one name of a directory would stand
-# for two programs.
-CMAKE_WORDS = ("-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_USE_OPENSSL=OFF", "-DCMAKE_DISABLE_FIND_PACKAGE_Libidn2=ON",
-               "-DBUILD_TESTING=OFF", "-DBUILD_CursesDialog=OFF", "-DBUILD_QtDialog=OFF")
 # The variables of the caller that would change the flags or the destination of the build.
 CMAKE_BUILD_VARIABLES = ("CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "DESTDIR")
 # The time limit of one step of the build, which takes approximately 40 minutes of one CPU.
 CMAKE_BUILD_TIMEOUT_S = proc.BUILD_S
-
-
-def cmake_patches() -> list[Path]:
-    """Return the patches of CMAKE_PATCHES in name sequence."""
-    return sorted(CMAKE_PATCHES.glob("*.patch"))
-
-
-def cmake_identity() -> str:
-    """Return the lines that name a build of CMake: each patch with its SHA-256, then the words of the configure.
-
-    crucible_cmake_build_problem() of cmake/CMakePin.cmake reads the lines of the patches in the stamp.
-    Complexity: linear in the size of the patches.
-    """
-    lines = [f"patch {patch.name} {sha256_of(patch)}\n" for patch in cmake_patches()]
-    return "".join([*lines, f"configure {' '.join(CMAKE_WORDS)}\n"])
 
 
 def apply_cmake_patches(source: Path) -> None:
@@ -1086,9 +1067,9 @@ def apply_cmake_patches(source: Path) -> None:
     """
     try:
         git.init(source)
-        for patch in cmake_patches():
-            print(f"setup install cmake: apply {patch.name}", file=sys.stderr)
-            git.run(source, "apply", str(patch), extra={"LC_ALL": "C"})
+        for patch in cmake_facts.patches():
+            print(f"setup install cmake: apply {os.path.basename(patch)}", file=sys.stderr)
+            git.run(source, "apply", patch, extra={"LC_ALL": "C"})
     except (git.GitError, git.NotIsolated) as error:
         raise InstallError(f"a patch of CMake does not apply, and nothing was installed: {error}", NOT_PINNED) from None
     shutil.rmtree(source / ".git")
@@ -1108,7 +1089,7 @@ def cmake_build(download_path: Path, staging: Path, pin: pin_table.Pin) -> Path:
     objects, out = staging / "build", staging / "out"
     objects.mkdir()
     environment = {name: value for name, value in proc.environment().items() if name not in CMAKE_BUILD_VARIABLES}
-    steps = ([str(top / "bootstrap"), "--generator=Ninja", f"--prefix={out}", "--", *CMAKE_WORDS], ["ninja"],
+    steps = ([str(top / "bootstrap"), "--generator=Ninja", f"--prefix={out}", "--", *cmake_facts.WORDS], ["ninja"],
              ["ninja", "install"])
     for words in steps:
         print(f"setup install cmake: {' '.join(words)}", file=sys.stderr)
@@ -1117,8 +1098,8 @@ def cmake_build(download_path: Path, staging: Path, pin: pin_table.Pin) -> Path:
 
 
 def cmake_stamp(pin: pin_table.Pin, slug: str, table: Pins) -> str:
-    """Return the stamp of CMake: the version and the SHA-256 of the source, and the lines of cmake_identity()."""
-    return version_stamp(pin, slug, table) + cmake_identity()
+    """Return the stamp of CMake: the version and the SHA-256 of the source, and the lines of cmake_facts.identity()."""
+    return version_stamp(pin, slug, table) + cmake_facts.identity()
 
 
 def cmake_stamp_matches(directory: Path, pin: pin_table.Pin, slug: str, table: Pins) -> str | None:
@@ -1237,8 +1218,8 @@ TOOLS: dict[str, Tool] = {
         verify_kit, unpack_tarball, kit_stamp, kit_stamp_matches, lambda directory: directory / "bin" / "tree-sitter",
         True),
     "cmake": Tool(
-        "cmake", "cmake", "cmake-", {"": "build"}, verify_cmake, cmake_build, cmake_stamp, cmake_stamp_matches,
-        lambda directory: directory / "bin", True, identity=cmake_identity),
+        "cmake", "cmake", cmake_facts.PREFIX, {"": cmake_facts.SLUG}, verify_cmake, cmake_build, cmake_stamp,
+        cmake_stamp_matches, lambda directory: directory / "bin", True, identity=cmake_facts.identity),
     "mold": Tool(
         "mold", "mold", "mold-", {"linux-x86_64": "x86_64", "linux-aarch64": "aarch64"},
         verify_mold, unpack_tarball, version_stamp, version_stamp_matches, lambda directory: directory / "bin", False),

@@ -35,11 +35,11 @@ Stale compiler
 
 Stale cmake
     The build runs the cmake that configured it, also after the pin of cmake
-    or a patch of utils/toolchain/cmake/patches/ changes.  The configure of
-    the tree refuses such a cmake (cmake/CMakePin.cmake).  The cmake of the
-    cache is stale when its stamp does not name the pin and each patch
-    (build_problem() of assay.setup.pins).  The configure of the gate then
-    takes the cmake of PATH.
+    or a patch of utils/toolchain/cmake/patches/ changes.  The rule tool-pins
+    refuses such a cmake.  The cmake of the cache is stale when its stamp does
+    not name the pin and each patch (build_problem() of assay.setup.pins).
+    The configure of the gate then takes the cmake of PATH, which the master
+    loop makes the pinned one (assay.setup.cmake_facts).
 
 Output
     When a compiler is stale, the command prints one line that names the

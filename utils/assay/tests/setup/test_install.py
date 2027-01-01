@@ -26,7 +26,8 @@ from unittest import mock
 
 from assay.core import cache, git
 from assay.core import pins as pin_table
-from assay.setup import install
+from assay.core.paths import GUARD, LOOP
+from assay.setup import cmake_facts, install
 
 KNOWN_ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 DAY = 86400.0
@@ -631,7 +632,7 @@ def cmake_cases(expect: Expect, work: Path) -> None:
     repository.mkdir()
     git.init(repository)
     root = repository / "tools"
-    with mock.patch.object(install, "CMAKE_PATCHES", good), environment(DESTDIR=str(work / "elsewhere")):
+    with mock.patch.object(cmake_facts, "PATCHES", str(good)), environment(DESTDIR=str(work / "elsewhere")):
         directory = install.install("cmake", root, copy_fetch, table)
         patch = good / "0001-change-the-version.patch"
         expect("an install of cmake applies the patch also inside a repository, builds the source and installs it, and "
@@ -641,7 +642,7 @@ def cmake_cases(expect: Expect, work: Path) -> None:
         expect("the stamp of cmake names the source, the patch with its SHA-256 and the words of the configure",
                (directory / install.STAMP).read_text()
                == f"9.9.9 {digest}\npatch {patch.name} {install.sha256_of(patch)}\n"
-                  f"configure {' '.join(install.CMAKE_WORDS)}\n")
+                  f"configure {' '.join(cmake_facts.WORDS)}\n")
         expect("the name of the directory of cmake holds the word build, and not the digest tag of the source",
                directory.name.startswith("cmake-9.9.9-build-") and not directory.name.endswith(digest[:16]))
         expect("a second install keeps the build", install.install("cmake", root, copy_fetch, table) == directory)
@@ -653,7 +654,7 @@ def cmake_cases(expect: Expect, work: Path) -> None:
         plain = write_stand_in(work / "plain", "9.9.9", "")
         expect("a cmake of the same version with no stamp is not of the install",
                install.program_problem("cmake", plain / "bin" / "cmake", table) is not None)
-    with mock.patch.object(install, "CMAKE_PATCHES", planted_patch(work / "changed", "9.9.8", "9.9.7")):
+    with mock.patch.object(cmake_facts, "PATCHES", str(planted_patch(work / "changed", "9.9.8", "9.9.7"))):
         tool = install.TOOLS["cmake"]
         expect("a change of a patch gives a new directory, and the old install is not of the pin any more",
                install.directory_of(tool, install.pin_of(tool, table), root, table) != directory
@@ -661,10 +662,48 @@ def cmake_cases(expect: Expect, work: Path) -> None:
         expect("an install refuses a build that gives a different version, with the status 2, and adds nothing",
                refused(lambda: install.install("cmake", root, copy_fetch, table), 2)
                and [child.name for child in root.iterdir()] == [directory.name])
-    with mock.patch.object(install, "CMAKE_PATCHES", planted_patch(work / "foreign", "1.0.0", "9.9.9")):
+    with mock.patch.object(cmake_facts, "PATCHES", str(planted_patch(work / "foreign", "1.0.0", "9.9.9"))):
         expect("an install refuses a patch that does not apply, with the status 2, and adds nothing",
                refused(lambda: install.install("cmake", root, copy_fetch, table), 2)
                and [child.name for child in root.iterdir()] == [directory.name])
+
+
+# Each master with words that print PATH of its process: a command of `loop heavy`, and a module of the tests.
+PATH_COMMANDS = {
+    "loop": (str(LOOP), "heavy", "-j", "1", "--", sys.executable, "-c", "import os; print('PATH', os.environ['PATH'])"),
+    "guard": (str(GUARD), "selftest", "tests.setup.test_install", "--print-path"),
+}
+
+
+def path_cases(expect: Expect, work: Path) -> None:
+    """Hold the place of the pinned CMake in PATH of the masters, with a planted tools directory."""
+    table = pin_table.load()
+    tool = install.TOOLS["cmake"]
+    tools = work / "cache" / "crucible" / "tools"
+    directory = install.directory_of(tool, install.pin_of(tool, table), tools, table)
+    expect("the small module of the masters gives the directory that the install gives",
+           cmake_facts.pinned_directory(str(tools)) == str(directory))
+
+    def preferred(*given: str) -> list[str]:
+        """Return the directories of PATH after the call of the masters, for the directories of a caller."""
+        with environment(XDG_CACHE_HOME=str(work / "cache"), PATH=os.pathsep.join(given)):
+            cmake_facts.prefer_pinned()
+            return os.environ["PATH"].split(os.pathsep)
+
+    pinned = str(directory / "bin")
+    expect("with no install, PATH stays", preferred("/usr/bin", "/bin") == ["/usr/bin", "/bin"])
+    write_stand_in(directory, "9.9.9", "a stamp\n")
+    wanted = [pinned, "/usr/bin", "/bin"]
+    expect("an install comes first, and the rest stays", preferred("/usr/bin", "/bin") == wanted)
+    expect("an install that PATH holds already comes first, one time",
+           preferred("/usr/bin", pinned, "/bin") == wanted and preferred(*wanted) == wanted)
+    with mock.patch.object(cmake_facts, "PINS", str(work / "absent.txt")):
+        expect("with no pin table, PATH stays", preferred("/usr/bin", "/bin") == ["/usr/bin", "/bin"])
+    for name, words in PATH_COMMANDS.items():
+        with environment(XDG_CACHE_HOME=str(work / "cache"), PATH=os.pathsep.join(wanted[1:])):
+            _, output = install.run_program([sys.executable, *words])
+        line = next((line for line in output.splitlines() if line.startswith("PATH ")), "")
+        expect(f"the master {name} puts the install first: {line}", line == f"PATH {os.pathsep.join(wanted)}")
 
 
 # ── The build of AFL++ ─────────────────────────────────────────────
@@ -712,11 +751,14 @@ def built_cases(expect: Expect, work: Path) -> None:
 
 
 def main(argv: list[str]) -> int:
-    """Run each case, and print one line for each.
+    """Run each case, and print one line for each.  With --print-path, print PATH of this process only (path_cases()).
 
     Returns:
         0 when each case holds, 1 when a case fails, 2 for a usage error
     """
+    if argv == ["--print-path"]:
+        print("PATH", os.environ["PATH"])
+        return 0
     if argv:
         print("usage: guard selftest tests.setup.test_install", file=sys.stderr)
         return 2
@@ -731,7 +773,7 @@ def main(argv: list[str]) -> int:
         work = Path(scratch)
         for group, cases in (("directories", directory_cases), ("checks", check_cases), ("wheels", wheel_cases),
                              ("tarballs", tarball_cases), ("sources", source_cases), ("pip", pip_cases),
-                             ("cmake", cmake_cases), ("built", built_cases)):
+                             ("cmake", cmake_cases), ("path", path_cases), ("built", built_cases)):
             (work / group).mkdir()
             cases(expect, work / group)
     if failures:

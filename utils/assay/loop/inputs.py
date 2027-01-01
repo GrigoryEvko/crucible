@@ -222,7 +222,7 @@ MODULE_DATA = {
     "assay.core.pins": ("utils/pins.txt",),
     "assay.oracle.runner": ("test/session_oracle/",),
     "assay.loop.evidence.items": ("utils/assay/loop/evidence/admitted-gates.txt",),
-    "assay.setup.install": ("utils/toolchain/cmake/patches/",),
+    "assay.setup.cmake_facts": ("utils/pins.txt", "utils/toolchain/cmake/patches/"),
 }
 # The fixture of the parse trees.  The tree cache holds a parse of the files of the tree.  A test with the fixture
 # then reads no input other than the files of its scope.

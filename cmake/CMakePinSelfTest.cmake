@@ -5,9 +5,9 @@
 # version with a message that gives the pin and the install command.  It must
 # reject a pin table that is absent, that has no row of cmake, that gives no
 # version X.Y.Z or that gives two versions.  The pin table of the tree must
-# give the version of the CMake that runs this test, and the stamp of that CMake
-# must name each patch of the tree.  The check of the build must reject a CMake
-# with no stamp and a stamp of different patches.  Two configures of a
+# give the version of the CMake that runs this test.  The check of the build
+# must reject a CMake with no stamp and a stamp of different patches, and its
+# message must give a command of the pinned CMake.  Two configures of a
 # scratch project that makes the call of the root CMakeLists.txt show the
 # whole path.  A pin of another version stops the configure with the message,
 # and a pin of the running version lets the configure complete.
@@ -83,7 +83,7 @@ string(REPLACE "." "\\." escaped_other "${other}")
 expect_refusal("a pin of another version" "${WORK}/other.txt" "${CMAKE_VERSION}"
                "CMake ${escaped_running} runs this configure, but .* pins CMake ${escaped_other}\\."
                "python3 .*/utils/bin/setup install cmake\n"
-               "setup install --print-bin cmake")
+               "python3 .*/utils/bin/loop heavy -- cmake --preset PRESET")
 expect_refusal("a version with a suffix" "${WORK}/running.txt" "${CMAKE_VERSION}-rc1" "pins CMake")
 expect_refusal("a version with one more digit" "${WORK}/running.txt" "${CMAKE_VERSION}0" "pins CMake")
 expect_refusal("an absent pin table" "${WORK}/absent.txt" "${CMAKE_VERSION}" "does not exist")
@@ -95,15 +95,15 @@ expect_refusal("a version that is not X.Y.Z" "${WORK}/short_version.txt" "${CMAK
 
 # Record a failure when the check of the build of PROGRAM against the list
 # PATCHES does not give the verdict WANTED, accepts or rejects.  A rejection must
-# give the install command.
+# give the command that configures with the pinned CMake.
 function(expect_build wanted label patches program)
   crucible_cmake_build_problem("${patches}" "${program}" problem)
   if(problem STREQUAL "")
     set(verdict accepts)
-  elseif(problem MATCHES "python3 .*/utils/bin/setup install cmake\n")
+  elseif(problem MATCHES "cmake --preset PRESET\n")
     set(verdict rejects)
   else()
-    set(verdict "rejects it with no install command")
+    set(verdict "rejects it with no command")
   endif()
   if(NOT verdict STREQUAL wanted)
     set(failures "${failures}\n  ${label}: the check ${verdict}, and not ${wanted}:\n${problem}" PARENT_SCOPE)
@@ -132,8 +132,6 @@ expect_build(rejects "an install with one patch of two" "${patch};${WORK}/patche
              "${WORK}/patched/bin/cmake")
 file(WRITE "${patch}" "changed\n")
 expect_build(rejects "an install with an older form of the patch" "${patch}" "${WORK}/patched/bin/cmake")
-file(GLOB tree_patches "${CMAKE_CURRENT_LIST_DIR}/../utils/toolchain/cmake/patches/*.patch")
-expect_build(accepts "the CMake that runs this test" "${tree_patches}" "${CMAKE_COMMAND}")
 
 # A scratch project that makes the call of the root CMakeLists.txt.
 file(MAKE_DIRECTORY "${WORK}/project")
