@@ -1,4 +1,4 @@
-"""The test of the stale compilers of a build directory (assay.loop.heal).
+"""The test of the stale compilers and the stale cmake of a build directory (assay.loop.heal).
 
 `guard selftest tests.loop.test_heal` runs the test.  Each case writes one
 line.  Exit 0 when each case holds, else 1.
@@ -20,10 +20,12 @@ import tempfile
 from pathlib import Path
 
 from assay.core import paths, proc, testing
+from assay.core import pins as pin_table
 from assay.loop import heal
 from assay.readers import cmake as cmake_reader
 from assay.readers import ninja as ninja_reader
 from assay.setup import gcc as patched_gcc
+from assay.setup import install
 
 NATIVE = "Toolchain-gcc16.cmake"
 CROSS = "Toolchain-gcc16-aarch64.cmake"
@@ -205,6 +207,41 @@ def cross_cases(expect: testing.Expect) -> None:
             )
 
 
+def cmake_cases(expect: testing.Expect) -> None:
+    """Hold the line of a stale cmake: a cmake with no stamp gives one, and a cmake with the stamp of the pin none."""
+    with tempfile.TemporaryDirectory(prefix="heal-cmake-") as work_text:
+        work = Path(work_text)
+        build = work / "build"
+        build.mkdir()
+        plain, pinned = work / "plain" / "bin" / "cmake", work / "pinned" / "bin" / "cmake"
+        for planted in (plain, pinned):
+            planted.parent.mkdir(parents=True)
+            planted.write_text("", encoding="utf-8")
+        table = pin_table.load()
+        pin = install.pin_of(install.TOOLS["cmake"], table)
+        stamp = work / "pinned" / install.STAMP
+        stamp.write_text(install.cmake_stamp(pin, "build", table), encoding="utf-8")
+        cmake_reader.plant(build, cache={"CMAKE_COMMAND": str(plain)})
+        command = [sys.executable, str(paths.REPO_ROOT / "utils" / "bin" / "loop"), "heal", str(build), "default"]
+        completed = proc.run(proc.Command(command, timeout_s=proc.TOOL_S))
+        expect(
+            f"a cache with a cmake that has no stamp gives a line that names it, and `loop heal` prints the line: "
+            f"{completed.out.strip()}",
+            completed.exit == 0
+            and completed.out.startswith("loop land: default: ")
+            and str(plain) in completed.out
+            and heal.FRESH_WORD in completed.out,
+        )
+        cmake_reader.plant(build, cache={"CMAKE_COMMAND": str(pinned)})
+        expect("a cache with a cmake of the pinned build gives no line", heal.cmake_line("default", build) == "")
+        stamp.write_text(stamp.read_text(encoding="utf-8").replace("patch ", "patch other-"), encoding="utf-8")
+        expect("a cmake with an older patch gives a line", str(pinned) in heal.cmake_line("default", build))
+        expect(
+            "a build directory with no reply of the cache gives no line of a cmake",
+            heal.cmake_line("default", work / "absent") == "",
+        )
+
+
 def mirror_cases(expect: testing.Expect) -> None:
     """Hold that the defaults of assay.setup.gcc are the defaults of the toolchain files of this tree."""
     cmake_directory = paths.REPO_ROOT / "cmake"
@@ -245,4 +282,4 @@ def mirror_cases(expect: testing.Expect) -> None:
 
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
-    return testing.run(__name__.removeprefix("assay."), argv, (native_cases, cross_cases, mirror_cases))
+    return testing.run(__name__.removeprefix("assay."), argv, (native_cases, cross_cases, cmake_cases, mirror_cases))

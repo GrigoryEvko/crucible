@@ -509,11 +509,16 @@ def send_files(line: Line, files: away_far.Files) -> tuple[dict[str, str], int]:
 
 
 def settings_digest(data: bytes) -> str:
-    """Return the digest of the entries of a CMake cache that a person or a preset can set.
+    """Return the digest of the entries of a CMake cache that a person or a preset can set, and of its cmake.
 
-    CMake writes its internal entries again at each configure, so they tell no change of the options.
+    CMake writes its internal entries again at each configure, so they tell no change of the options.  The entry
+    CMAKE_COMMAND is internal too, and the far build directory must take the cmake of the near one.
     """
-    kept = [line for line in data.splitlines() if line[:1] not in (b"", b"#", b"/") and b":INTERNAL=" not in line]
+    kept = [
+        line
+        for line in data.splitlines()
+        if line[:1] not in (b"", b"#", b"/") and (b":INTERNAL=" not in line or line.startswith(b"CMAKE_COMMAND:"))
+    ]
     return hashlib.sha256(b"\n".join(sorted(kept))).hexdigest()
 
 

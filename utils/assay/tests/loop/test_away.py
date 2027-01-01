@@ -735,6 +735,11 @@ def configure_cases(expect: testing.Expect) -> None:
         expect("an internal entry configures nothing", host.run(script.format(1)) == 0)
         near.write_text(f"OPTION:BOOL=OFF\n{rest}", encoding="utf-8")
         expect("a changed option configures it again", host.run(script.format(2)) == 0)
+        other = shutil.copy2(cmake, host.work / "other-cmake")
+        rest = f"CMAKE_COMMAND:INTERNAL={other}\n"
+        near.write_text(f"OPTION:BOOL=OFF\n{rest}", encoding="utf-8")
+        expect("a different cmake configures it again", host.run(script.format(3)) == 0)
+        cmake = str(other)
         Path(cmake).write_text("#!/bin/sh\necho no; exit 1\n", encoding="utf-8")
         near.write_text(f"OPTION:BOOL=MAYBE\n{rest}", encoding="utf-8")
         expect("a configure that fails there gives no verdict", host.run("true") is None)

@@ -1,4 +1,4 @@
-"""heal — tell when the cache of a build directory keeps a compiler that its toolchain file does not resolve.
+"""heal — tell when the cache of a build directory keeps a compiler or a cmake that the tree does not take any more.
 
 usage: loop heal BUILD_DIR NAME
 
@@ -33,10 +33,19 @@ Stale compiler
                       heals one time, and its configure then records it.
     A build directory with no reply of the cache gives no stale compiler.
 
+Stale cmake
+    The build runs the cmake that configured it, also after the pin of cmake
+    or a patch of utils/toolchain/cmake/patches/ changes.  The configure of
+    the tree refuses such a cmake (cmake/CMakePin.cmake).  The cmake of the
+    cache is stale when its stamp does not name the pin and each patch
+    (build_problem() of assay.setup.pins).  The configure of the gate then
+    takes the cmake of PATH.
+
 Output
     When a compiler is stale, the command prints one line that names the
     paths of the cache and of the toolchain file, with NAME, the name of
-    the configuration, at its start.  Else it prints nothing.  A RECORDED
+    the configuration, at its start.  When the cmake is stale, it prints one
+    such line with the path of the cmake.  Else it prints nothing.  A RECORDED
     compiler keeps the paths of the commands of the build, so Ninja would
     build no object again: the command then removes the log of Ninja
     (NINJA_LOG), and each object builds again.  The gate runs
@@ -57,6 +66,7 @@ from pathlib import Path, PurePosixPath
 
 from assay.readers import cmake as cmake_reader
 from assay.setup import gcc as patched_gcc
+from assay.setup import pins as cmake_pin
 
 # The toolchain files of the tree, each with the cross target of its compilers, or None for the compilers of the
 # host, and the cache entries of the compilers that the command compares (the stale compiler).
@@ -175,8 +185,22 @@ def heal_line(name: str, build: Path, stale: tuple[StaleCompiler, ...]) -> str:
     )
 
 
+def cmake_line(name: str, build: Path) -> str:
+    """Return the line that names the stale cmake of the build directory of a configuration, or an empty line."""
+    try:
+        entry = cmake_reader.cache(build).get(cmake_pin.CACHE_ENTRIES["cmake"])
+    except cmake_reader.CmakeError:
+        return ""
+    if entry is None or cmake_pin.build_problem(entry.value) is None:
+        return ""
+    return (
+        f"loop land: {name}: the cache of {build} names the cmake {entry.value}, which is not the build of the pin and "
+        f"of its patches, so the gate configures the build again with {FRESH_WORD} and the cmake of PATH"
+    )
+
+
 def main(argv: list[str]) -> int:
-    """Print the line of the stale compilers of a build directory, or nothing (the output).
+    """Print the line of the stale compilers and the line of the stale cmake of a build directory, or nothing.
 
     Args:
         argv: The words after `loop heal`
@@ -192,7 +216,7 @@ def main(argv: list[str]) -> int:
     stale = stale_compilers(build)
     if needs_rebuild(stale):
         (build / NINJA_LOG).unlink(missing_ok=True)
-    line = heal_line(args.name, build, stale)
-    if line:
-        print(line)
+    for line in (heal_line(args.name, build, stale), cmake_line(args.name, build)):
+        if line:
+            print(line)
     return 0
