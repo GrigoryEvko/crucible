@@ -303,7 +303,7 @@ using TraceOpView = ::fixy::ColumnsView<TraceRing::Entry, MetaIndex, ScopeHash, 
 // the tail of an op by its index in tails.
 struct GatheredOps {
     TraceOpColumns ops{};
-    ::fixy::HeapColumns<ScalarTail> tails{};
+    ::fixy::HeapColumnsOf<::fixy::HandedOn, ScalarTail> tails{};
 };
 
 // The ops that the detect stage holds, from the oldest op that a future
@@ -945,7 +945,7 @@ private:
         ::fixy::Option<Key> key{};
     };
 
-    ::fixy::HeapArray<Entry> entries_;
+    ::fixy::HeapArray<Entry, ::fixy::WithHolder> entries_;
     // The publish stage is the one writer of the count (the writer of a counter
     // of fixy/Mutation.h).  The token of the stage makes the proof, and one
     // thread at a time holds the token, so push and holds read the count with
@@ -2058,7 +2058,8 @@ private:
     // sweep, so it has the same chance to free a slot.  A key of a region that
     // the sweep released gives no value at a lookup, so no holder of a key
     // reads freed memory.
-    using RegionStore = ::fixy::SlotMap<RegionMemory, RegionStoreSlots, RegionStoreMember>;
+    // The map goes into its cell by a move, so its word is HandedOn.
+    using RegionStore = ::fixy::SlotMap<RegionMemory, RegionStoreSlots, RegionStoreMember, uint32_t, ::fixy::HandedOn>;
     ::fixy::handle::ProofCell<RegionStore, PublishStage> region_store_;
     // The key of the last published region, or none before the first publish.
     ::fixy::Option<RegionKey> last_published_{};
@@ -2074,7 +2075,7 @@ private:
     // region has one entry at most (RegionMemory::listing), so the list holds
     // at most the count of the slots of the store, which the constructor
     // allocates.
-    ::fixy::HeapArray<::fixy::Option<RegionKey>> swept_keys_;
+    ::fixy::HeapArray<::fixy::Option<RegionKey>, ::fixy::WithHolder> swept_keys_;
     uint32_t swept_count_ = 0;
 
     // What a sweep does with one region (find_sweep_step_).

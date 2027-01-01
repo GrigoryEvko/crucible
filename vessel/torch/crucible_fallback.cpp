@@ -1876,11 +1876,11 @@ struct BoundResult {
 // each op of depth zero, in order, the count of the values of the region, and
 // the tensors that the forward returns.  No two of them have one value.
 struct BoundSources {
-    ::fixy::HeapArray<SlotSource> sources{};
-    ::fixy::HeapArray<OpValues> ops{};
+    ::fixy::HeapArray<SlotSource, ::fixy::HandedOn> sources{};
+    ::fixy::HeapArray<OpValues, ::fixy::HandedOn> ops{};
     uint32_t count = 0;
     uint32_t value_count = 0;
-    ::fixy::HeapArray<BoundResult> results{};
+    ::fixy::HeapArray<BoundResult, ::fixy::HandedOn> results{};
 };
 
 // A tensor that the followed forward returned: the slot of its storage and
@@ -1996,8 +1996,8 @@ private:
         uint32_t older = kNoValue;
     };
 
-    ::fixy::HeapArray<uint32_t> newest_{};
-    ::fixy::HeapArray<Value> values_{};
+    ::fixy::HeapArray<uint32_t, ::fixy::WithHolder> newest_{};
+    ::fixy::HeapArray<Value, ::fixy::WithHolder> values_{};
     uint32_t count_ = 0;
 };
 
@@ -4217,7 +4217,7 @@ struct OpCall {
 
 // The kernels of a plan, which no call changes.
 struct ReplayKernels {
-    ::fixy::HeapArray<OpCall> calls{};
+    ::fixy::HeapArray<OpCall, ::fixy::UntilReplaced> calls{};
     // Each operator of the ops, one time (list_operators).
     ::fixy::HeapArray<PlanOperator, ::fixy::UntilReplaced> operators{};
     // The parameters and the buffers of the bound module at the prepare, in
@@ -4489,9 +4489,9 @@ static void settle_request(at::Tensor& made, bool asks) {
 // (OpValues::checked), because a later kernel can read that.  Linear in the ops and
 // the arguments of each.  The loop is a function of its own, so it shares its
 // registers with no other part of the call.
-[[nodiscard]] CRUCIBLE_NOINLINE static uint32_t run_kernels(::fixy::HeapArray<OpCall> const& calls,
-                                                            BoundSources const& sources, std::vector<at::Tensor>& table,
-                                                            ReplayResults& results) {
+[[nodiscard]] CRUCIBLE_NOINLINE static uint32_t
+run_kernels(::fixy::HeapArray<OpCall, ::fixy::UntilReplaced> const& calls, BoundSources const& sources,
+            std::vector<at::Tensor>& table, ReplayResults& results) {
     const c10::impl::ExcludeDispatchKeyGuard no_crucible{c10::DispatchKey::Crucible};
     const c10::DispatchKeySet cpu{c10::DispatchKey::CPU};
     const c10::DispatchKeySet no_key{};

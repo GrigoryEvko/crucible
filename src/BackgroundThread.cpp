@@ -352,15 +352,15 @@ using DroppedRegion = ::fixy::OneOf<BuiltRegion::Parts, PlanPacking, PlannedRegi
 // class, so the slots of the class bound the messages outside of the channels (count_slots_of
 // of foundation/alloc/Demand.h).
 struct DrainHand {
-    ::fixy::Option<::fixy::Box<BgTraceBatch>> made{};
+    ::fixy::Option<::fixy::Box<BgTraceBatch, ::fixy::HandedOn>> made{};
 };
 struct DetectHand {
-    ::fixy::Box<BgTraceBatch> batch;
-    ::fixy::Option<::fixy::Box<BgBuildWork>> made{};
+    ::fixy::Box<BgTraceBatch, ::fixy::WithHolder> batch;
+    ::fixy::Option<::fixy::Box<BgBuildWork, ::fixy::HandedOn>> made{};
 };
 struct BuildHand {
-    ::fixy::Box<BgBuildWork> work;
-    ::fixy::Option<::fixy::Box<BgGraphPublish>> made{};
+    ::fixy::Box<BgBuildWork, ::fixy::HandedOn> work;
+    ::fixy::Option<::fixy::Box<BgGraphPublish, ::fixy::HandedOn>> made{};
 };
 // The columns that the build stage makes from the rows of its work.  The chunks of the rows end
 // one by one while the columns fill, so the work and the columns stand at one time.
