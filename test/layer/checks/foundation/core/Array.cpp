@@ -615,13 +615,14 @@ static_assert(ArgumentsReadBeforeBuild<WideRecord, int const&, long const&, Unre
 
 // An element borrows no value that the door reads into its frame.  It can borrow an argument that the door
 // does not read, and an element of two words is built before its slot changes, so the door reads none.
+struct NumberBrand final {};
 struct NamesItsNumber {
     std::size_t number = 0;
     std::size_t count = 0;
-    Option<Ref<std::size_t const>> source{};
+    Option<Ref<std::size_t const, NumberBrand>> source{};
 };
 struct NamesItsNumberOnly {
-    Option<Ref<std::size_t const>> source{};
+    Option<Ref<std::size_t const, NumberBrand>> source{};
 };
 static_assert(!BorrowsNoReadArgument<NamesItsNumber, std::size_t const&>);
 static_assert(!BorrowsNoReadArgument<NamesItsNumber, int, std::size_t const&>);

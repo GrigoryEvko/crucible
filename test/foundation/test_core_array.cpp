@@ -331,33 +331,27 @@ void test_fixed_array_value_door_reads_a_part_of_the_old_element_first() {
 }
 [[nodiscard]] Built count_built(Built const& old) noexcept { return Built{.value = old.calls, .calls = old.value}; }
 
-// An element of three words that names an object of a type that it holds no part of.
-struct Named {
+// An element of more than two words that names objects of a type that it holds no part of.
+struct NamesBuilt {
     long first = 0;
-    long second = 0;
-    ::foundation::core::Option<::foundation::core::Ref<Built const>> source{};
+    ::foundation::core::View<Built const> sources{};
 };
 
 // The door copies only an argument of the type of the element or of a part of it.  So an element
 // keeps a borrow of each other argument, and that borrow names the object of the caller.
 void test_fixed_array_value_door_keeps_a_borrow_of_an_argument_of_the_caller() {
-    FixedArray<Named, 2> names{};
-    Built source{.value = 4, .calls = 1};
+    FixedArray<NamesBuilt, 2> names{};
+    FixedArray<Built, 2> sources{Built{.value = 4, .calls = 1}, Built{.value = 6, .calls = 1}};
     names.build_at(
         index<0>(),
-        [](Built const& given, long first) noexcept {
-            return Named{.first = first,
-                         .second = 0,
-                         .source =
-                             ::foundation::core::some(::foundation::core::erase_brand(::foundation::core::to(given)))};
+        [](FixedArray<Built, 2> const& given, long first) noexcept {
+            return NamesBuilt{.first = first, .sources = given.view()};
         },
-        source, 9L);
-    source.value = 5;
-    CRUCIBLE_TEST_ASSERT(kTest, names.at(index<0>()).first == 9);
-    CRUCIBLE_TEST_ASSERT(
-        kTest, names.at(index<0>()).source.is_some_and([](::foundation::core::Ref<Built const> held) noexcept {
-            return held->value == 5;
-        }));
+        sources, 9L);
+    sources.set(index<1>(), Built{.value = 5, .calls = 1});
+    NamesBuilt const& built = names.at(index<0>());
+    CRUCIBLE_TEST_ASSERT(kTest, built.first == 9 && built.sources.size() == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, built.sources.get(1).is_some_and([](auto held) noexcept { return held->value == 5; }));
 }
 
 // A const reference to an element, of the same slot or of another one, is an

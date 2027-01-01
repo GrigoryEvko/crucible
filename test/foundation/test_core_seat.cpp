@@ -16,6 +16,7 @@
 #include <fixy/check/Check.h>
 #include <foundation/Linear.h>
 #include <foundation/Quarantine.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
@@ -191,24 +192,27 @@ void a_payload_that_runs_no_code_has_no_turn(TestRunnerCtx const& test) {
     pass(test, "  a_payload_that_runs_no_code_has_no_turn: PASSED\n");
 }
 
-// A payload that names an object in the frame of the loop.  The object is no part of the payload, so
-// each step hands the borrow on.
+// A payload that names objects in the frame of the loop.  They are no part of the payload, so each step
+// hands the borrow on.
 struct Counting final {
-    core::Ref<std::uint32_t const> limit;
+    core::View<std::uint32_t const> limits;
     std::uint64_t count = 0;
 };
 
 void payload_with_a_borrow_of_the_frame(TestRunnerCtx const& test) {
-    std::uint32_t const limit = 3;
-    auto seat = core::mint_seat(Counting{.limit = core::erase_brand(core::to(limit)), .count = 0});
+    core::FixedArray<std::uint32_t, 2> const limits{1, 2};
+    auto seat = core::mint_seat(Counting{.limits = limits.view(), .count = 0});
     for (int turn = 0; turn < 5; ++turn) {
         seat.step([](Counting&& payload) noexcept {
-            return Counting{.limit = payload.limit,
-                            .count = payload.count < *payload.limit ? payload.count + 1 : payload.count};
+            return Counting{.limits = payload.limits,
+                            .count = payload.count < payload.limits.size() ? payload.count + 1 : payload.count};
         });
     }
     Counting const last = std::move(seat).take();
-    CRUCIBLE_TEST_ASSERT(test, last.count == 3 && *last.limit == 3);
+    std::uint32_t sum = 0;
+    for (std::uint32_t const limit : last.limits)
+        sum += limit;
+    CRUCIBLE_TEST_ASSERT(test, last.count == 2 && sum == 3);
     pass(test, "  payload_with_a_borrow_of_the_frame: PASSED\n");
 }
 

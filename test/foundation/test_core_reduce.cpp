@@ -120,12 +120,12 @@ void for_each_count(std::size_t limit, Body body) noexcept {
     }
 }
 
-// A row of the caller, and the best row of a part of the run.
+// A row of the caller, and the best row of a part of the run, as a View of one row.
 struct ScoredRow final {
     std::uint32_t score = 0;
 };
 struct BestRow final {
-    ::foundation::core::Option<::foundation::core::Ref<ScoredRow const>> row{};
+    View<ScoredRow const> row{};
     std::uint64_t count = 0;
 };
 
@@ -137,15 +137,14 @@ void test_value_names_an_object_of_the_caller() {
     ::foundation::core::FixedArray<BestRow, kRows> leaves{};
     for (::foundation::core::Index<kRows> const index : ::foundation::core::IndexRange<kRows>{})
         rows.set(index, ScoredRow{.score = static_cast<std::uint32_t>(index.raw() * 17 % 31)});
-    ::foundation::core::FixedArray<ScoredRow, kRows> const& kept = rows;
-    for (::foundation::core::Index<kRows> const index : ::foundation::core::IndexRange<kRows>{}) {
-        leaves.set(index, BestRow{.row = ::foundation::core::some(
-                                      ::foundation::core::erase_brand(::foundation::core::to(kept.at(index)))),
-                                  .count = 1});
-    }
+    View<ScoredRow const> const all{rows.view()};
+    for (::foundation::core::Index<kRows> const index : ::foundation::core::IndexRange<kRows>{})
+        leaves.set(index, BestRow{.row = all.window(index.raw(), 1).expect("the run holds the row"), .count = 1});
     auto const score_of = [](BestRow const& best) noexcept {
-        return best.row.match([](::foundation::core::Ref<ScoredRow const> row) noexcept { return row->score; },
-                              []() noexcept { return std::uint32_t{0}; });
+        std::uint32_t score = 0;
+        for (ScoredRow const& row : best.row)
+            score = row.score;
+        return score;
     };
     BestRow const best = ::foundation::core::reduce_by_tree(leaves.view(), [score_of](BestRow const& left,
                                                                                       BestRow const& right) noexcept {
@@ -153,7 +152,7 @@ void test_value_names_an_object_of_the_caller() {
                                             .count = left.count + right.count};
                          }).expect("the run has rows");
     // 17 * 20 = 340 = 10 * 31 + 30, and 30 is the highest remainder.
-    CRUCIBLE_TEST_ASSERT(kTest, best.count == kRows && score_of(best) == 30);
+    CRUCIBLE_TEST_ASSERT(kTest, best.count == kRows && best.row.size() == 1 && score_of(best) == 30);
 }
 
 // sum_by_tree, reduce_by_tree with an add, each count of lanes and the naive tree

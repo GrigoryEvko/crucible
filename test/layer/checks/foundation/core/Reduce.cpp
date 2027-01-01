@@ -54,16 +54,17 @@ static_assert(!TreeCombine<ThrowingCombine, int>);
 static_assert(!TreeCombine<WideningCombine, int>);
 
 // A value of a tree borrows no operand and no part of one.  It can name an object of another type.
+struct OperandBrand final {};
 struct KeepsOperand {
-    Option<Ref<KeepsOperand const>> left{};
+    Option<Ref<KeepsOperand const, OperandBrand>> left{};
     std::uint64_t sum = 0;
 };
 struct KeepsSumOfOperand {
-    Option<Ref<std::uint64_t const>> left{};
+    Option<Ref<std::uint64_t const, OperandBrand>> left{};
     std::uint64_t sum = 0;
 };
 struct NamesLeaf {
-    Option<Ref<SmallLeaf const>> leaf{};
+    Option<Ref<SmallLeaf const, OperandBrand>> leaf{};
     std::uint64_t score = 0;
 };
 struct FirstOperand {

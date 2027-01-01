@@ -173,9 +173,10 @@ static_assert(::foundation::core::StoresNoBorrowOutside<HandleSite>);
 // A Seat puts the next handle in the storage of the old one, so it asks that a handle borrows no part of a
 // handle (BorrowsNoPart of foundation/core/Choice.h).  The file of the site has static storage, so that walk
 // reads it as no borrow too.  A handle over a resource that names a part of itself is refused.
+struct CountBrand final {};
 struct WireOfItsOwnCount {
     int sent = 0;
-    ::fixy::Option<::fixy::Ref<int const>> named{};
+    ::fixy::Option<::fixy::Ref<int const, CountBrand>> named{};
 };
 using SelfNamingHead = SessionHandle<Send<int, End>, WireOfItsOwnCount, void, check::Enforced>;
 static_assert(::foundation::core::BorrowsNoPart<HandleSite, HandleSite>);
