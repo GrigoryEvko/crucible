@@ -304,6 +304,13 @@ STEPS = (
         preset=bench.DEFAULT_PRESET,
     ),
     Step(
+        "cold-wakes",
+        tiers.Tier.NIGHTLY,
+        ("loop", "cold-wakes"),
+        "times the first takes of 512 threads after a rest of 16 s on reserved cores, and keeps the rows",
+        preset=bench.DEFAULT_PRESET,
+    ),
+    Step(
         "fuzz",
         tiers.Tier.NIGHTLY,
         ("loop", "fuzz"),

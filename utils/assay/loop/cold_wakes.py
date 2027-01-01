@@ -1,12 +1,28 @@
-"""cold_wakes — time the first takes of a thread after a long rest, in one build or in two builds in turns (`loop cold-wakes`).
+"""cold_wakes — time the first takes of a thread after a long rest, for the commit of a tree or for two builds (`loop cold-wakes`).
 
-Usage
-    loop cold-wakes BUILD_DIR [--beside BUILD_DIR] [--runs N]
+usage: loop cold-wakes [--tree TREE] [--runs N] [--no-build] [--print]
+       loop cold-wakes BUILD_DIR [--beside BUILD_DIR] [--runs N]
 
-    The command runs bench_cold_wakes of the build N times on one claim of CORES reserved cores (`loop bench
-    --command`).  With --beside, it runs the program of a second build too, and the two builds take turns on the same
-    cores.  A run takes about a minute, so the eight runs of two builds need a quarter of an hour.  The nightly entry is
-    the place for it, and no landing runs it.
+Tree
+    python3 utils/bin/loop cold-wakes
+    python3 utils/bin/loop metrics --bench cold-wakes    # the last measurement beside the one of 7 days before
+
+    The first form builds bench_cold_wakes in the build of the preset bench, runs it N times and keeps the rows
+    (assay.loop.bench_rows).  It is a step of `loop nightly`, and no landing runs it.  The rows name the commit of HEAD
+    and the digest of PROGRAM_SOURCES.  The command keeps no row in these cases, and it prints the table all the same:
+      - The tree has a changed file, so no commit holds the measured code.
+      - --no-build takes the program that the build holds, and nothing tells the commit of that program.
+      - N is less than DEFAULT_RUNS, or the words hold --print.
+
+Two builds
+    The second form takes the program of each build as it is, prints the tables and keeps no row.  The two builds take
+    turns on the same cores.
+
+Cores
+    The runs go on one claim of CORES cores (`loop bench --command`): seven for the threads that sleep and one for the
+    memory helper.  A run takes about a minute, so the eight runs of a build need eight minutes.
+    A landing takes the memory of the host and its caches.  So when a session of the gate starts during the runs, the
+    command ends after the present run, and it prints no table and keeps no row.
 
 Turns
     The order is A B B A A B B A, and so on.  So each build has as many first places as the other one, and a slow change
@@ -20,27 +36,38 @@ Dropped runs
     nine tenths was three times as slow.  So each number is the median over the runs, and its range stands beside it.
 
 Rows
-    summary() gives one Row for each number of a build: the name of the takes, the kind (p50, p99, samples or
-    huge-frames), the unit, the median, the least and the most value over the runs that count, and the count of these
-    runs.  A time is in microseconds.
+    Each count of takes has the kinds p50 and p99, in microseconds: the median, the least and the most over the runs
+    that count.  The row fresh-frames has the kind huge, the share of the huge pages in percent.
 
 Exit status
-    0 when each build has each of its runs, 1 when a run failed or a build has too few runs that count, and 2 for wrong
-    words.
+    0 when each build has each of its runs, 1 when a build has too few runs that count, 2 for wrong words, and 4 when a
+    program does not build or fails, a landing came or the rows cannot be written.
+
+`guard selftest tests.loop.test_cold_wakes` does the test of the module.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import statistics
 import sys
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from assay.core import paths, proc
+from assay.core import cells as cell_record
+from assay.core import git, paths, proc
+from assay.core import report as check_report
+from assay.core.exit import ExitCode
+from assay.loop import bench, bench_program, bench_rows, database, heavy
+from assay.loop import history as loop_history
 
+NAME = "cold-wakes"
+TARGET = "bench_cold_wakes"
+# The sources that decide the work and the clock of the program.
+PROGRAM_SOURCES = ("bench/bench_cold_wakes.cpp", "bench/bench_alloc_cells_process.h")
+PROGRAM = bench_program.BenchProgram(NAME, TARGET, PROGRAM_SOURCES)
 # The cores of one claim: seven for the threads that sleep and one for the memory helper.
 CORES = 8
 DEFAULT_RUNS = 8
@@ -48,22 +75,21 @@ LEAST_HUGE_PERCENT = 50
 MOST_EXTRA_RUNS = 4
 # A run takes about a minute, and a loaded host makes the fresh frames slow.
 RUN_LIMIT_S = 300.0
-SUITE = "cold-wakes"
-PROGRAM = Path("bench") / "bench_cold_wakes"
-# The word with which the command starts itself on the cores of its claim.
+# The word with which the command starts itself on the cores of its claim, and the word in front of the commit and the
+# digest whose rows it keeps there.  The second one is absent when it keeps none, because a claim takes no empty word.
 INSIDE = "--inside-claim"
+KEEP = "--keep-rows-of"
 NANOSECONDS_OF_MICROSECOND = 1000.0
 
 
-class WakeError(Exception):
-    """A run that gives no values, with the reason."""
+class WakeError(bench_program.ProgramError):
+    """The runs give no values.  The text has the reason."""
 
 
 @dataclass(frozen=True, slots=True)
 class Takes:
     """The times of one count of takes in one run."""
 
-    samples: int
     p50_ns: int
     p99_ns: int
 
@@ -72,6 +98,7 @@ class Takes:
 class Run:
     """The values of one run of the program."""
 
+    threads: int
     huge_percent: int
     takes: dict[str, Takes]
 
@@ -82,16 +109,14 @@ class Run:
 
 
 @dataclass(frozen=True, slots=True)
-class Row:
-    """One number of a build over its runs (the rows)."""
+class Origin:
+    """The commit of the measured code, and the digest of the sources of the program.  The commit is "" for no kept row."""
 
-    name: str
-    kind: str
-    unit: str
-    median: float
-    least: float
-    most: float
-    runs: int
+    commit: str = ""
+    sources: str = ""
+
+
+# ── The runs ───────────────────────────────────────────────────────────────
 
 
 def parse_run(text: str) -> Run:
@@ -105,17 +130,15 @@ def parse_run(text: str) -> Run:
     """
     try:
         record = json.loads(text)
-        if record["suite"] != SUITE:
-            raise WakeError(f"the output is of the suite {record['suite']}, and not of {SUITE}")
-        takes = {
-            row["name"]: Takes(int(row["samples"]), int(row["p50_ns"]), int(row["p99_ns"])) for row in record["rows"]
-        }
-        percent = int(record["huge_frames_percent"])
+        if record["suite"] != NAME:
+            raise WakeError(f"the output is of the suite {record['suite']}, and not of {NAME}")
+        takes = {row["name"]: Takes(int(row["p50_ns"]), int(row["p99_ns"])) for row in record["rows"]}
+        run = Run(int(record["threads"]), int(record["huge_frames_percent"]), takes)
     except (ValueError, KeyError, TypeError) as problem:
         raise WakeError(f"the output of the program does not read: {problem!r}") from problem
     if not takes:
         raise WakeError("the output of the program has no row")
-    return Run(percent, takes)
+    return run
 
 
 def run_program(program: Path) -> Run:
@@ -148,24 +171,32 @@ def order_of_turns(builds: int, runs: int) -> list[int]:
 
 
 def line_of(program: Path, run: Run) -> str:
-    """Give the line that tells of one run."""
-    times = ", ".join(f"{name} {takes.p50_ns / NANOSECONDS_OF_MICROSECOND:.1f}" for name, takes in run.takes.items())
-    return f"{program}: {run.huge_percent} % huge frames, p50 in us: {times}{'' if run.counts else ', dropped'}"
+    """Give the line that tells of one run: the p50 and the p99 of each count of takes."""
+    times = ", ".join(
+        f"{name} {takes.p50_ns / NANOSECONDS_OF_MICROSECOND:.1f} {takes.p99_ns / NANOSECONDS_OF_MICROSECOND:.1f}"
+        for name, takes in run.takes.items()
+    )
+    return f"{program}: {run.huge_percent} % huge frames, p50 and p99 in us: {times}{'' if run.counts else ', dropped'}"
 
 
 def measure(
-    programs: Sequence[Path], runs: int, start: Callable[[Path], Run] = run_program, tell: Callable[[str], None] = print
+    programs: Sequence[Path],
+    runs: int,
+    stop: threading.Event,
+    start: Callable[[Path], Run] = run_program,
+    tell: Callable[[str], None] = check_report.write_line,
 ) -> list[list[Run]]:
     """Run the programs in turns, and give the runs that count for each one (the turns, the dropped runs).
 
     Args:
         programs: The program of each build
         runs: The count of the runs of each build
+        stop: The event that a landing sets (the cores)
         start: The function that runs a program one time
         tell: The function that takes one line for each run
 
     Raises:
-        WakeError: If a run fails
+        WakeError: If a run fails, or a landing came
     """
     counted: list[list[Run]] = [[] for _ in programs]
     extra = [0] * len(programs)
@@ -173,6 +204,8 @@ def measure(
     # A dropped run adds a turn at the end of the list, and the loop comes to it.
     for side in turns:
         found = start(programs[side])
+        if stop.is_set():
+            raise WakeError("a landing started during the runs, so they do not count.  Run the command again after it")
         tell(line_of(programs[side], found))
         if found.counts:
             counted[side].append(found)
@@ -182,71 +215,167 @@ def measure(
     return counted
 
 
-def row_of(name: str, kind: str, unit: str, values: Sequence[float]) -> Row:
-    """Give the row of one number over the runs.  Complexity: O(n log n) for the n runs."""
-    return Row(name, kind, unit, statistics.median(values), min(values), max(values), len(values))
+# ── The rows ───────────────────────────────────────────────────────────────
 
 
-def summary(runs: Sequence[Run]) -> list[Row]:
+def summary(runs: Sequence[Run]) -> list[database.BenchRow]:
     """Give the rows of a build over its runs that count (the rows).  Complexity: O(n log n) for the n runs.
 
     Args:
         runs: The runs that count, at least one
     """
-    rows: list[Row] = []
+    rows: list[database.BenchRow] = []
     for name in runs[0].takes:
         takes = [run.takes[name] for run in runs]
-        rows.append(row_of(name, "p50", "us", [one.p50_ns / NANOSECONDS_OF_MICROSECOND for one in takes]))
-        rows.append(row_of(name, "p99", "us", [one.p99_ns / NANOSECONDS_OF_MICROSECOND for one in takes]))
-        rows.append(row_of(name, "samples", "count", [float(one.samples) for one in takes]))
-        rows.append(row_of(name, "huge-frames", "percent", [float(run.huge_percent) for run in runs]))
+        for kind, times in (("p50", [one.p50_ns for one in takes]), ("p99", [one.p99_ns for one in takes])):
+            rows.append(bench_rows.summed(name, kind, "us", [time / NANOSECONDS_OF_MICROSECOND for time in times]))
+    rows.append(bench_rows.summed("fresh-frames", "huge", "percent", [float(run.huge_percent) for run in runs]))
     return rows
 
 
-def print_rows(program: Path, rows: Sequence[Row]) -> None:
+def print_rows(program: Path, rows: Sequence[database.BenchRow]) -> None:
     """Print the table of one build."""
-    print(f"{program}")
+    check_report.write_line(f"{program}")
     for row in rows:
         spread = f"({row.least:.1f} to {row.most:.1f}), {row.runs} runs"
-        print(f"  {row.name:18} {row.kind:12} {row.median:10.1f} {row.unit:8} {spread}")
+        check_report.write_line(f"  {row.name:18} {row.kind:6} {row.median:10.1f} {row.unit:8} {spread}")
 
 
 def warn(text: str) -> None:
     """Write one line of the command to the standard error."""
-    print(f"loop cold-wakes: {text}", file=sys.stderr)
+    check_report.write_line(f"loop {NAME}: {text}", is_error=True)
 
 
-def run_in_claim(programs: Sequence[Path], runs: int) -> int:
-    """Measure the programs on the cores of the claim, and print their tables."""
-    try:
-        counted = measure(programs, runs)
-    except WakeError as problem:
-        warn(str(problem))
-        return 1
+def run_in_claim(tree: Path, programs: Sequence[Path], runs: int, origin: Origin, work: Path | None = None) -> int:
+    """Measure the programs on the cores of the claim, print their tables, and keep the rows of a named commit.
+
+    Args:
+        tree: A tree of the repository whose landings end the runs
+        programs: The program of each build.  With a commit, it is one program
+        runs: The count of the runs of each build
+        origin: The commit whose rows the command keeps, and the digest of the sources
+        work: The work directory of the gate, or None for the one of this host
+
+    Raises:
+        WakeError: If a run fails, a landing came, or a program changed
+        database.DatabaseError: If the rows cannot be written
+        OSError: If a program does not read
+    """
+    moment, stop = loop_history.iso_now(), threading.Event()
+    digests = [cell_record.digest_of(program) for program in programs]
+    with heavy.gate_watch(tree, stop):
+        counted = measure(programs, runs, stop)
+    if [cell_record.digest_of(program) for program in programs] != digests:
+        raise WakeError("a program changed during the runs, so they do not count.  Run the command again")
     for program, found in zip(programs, counted, strict=True):
         if found:
             print_rows(program, summary(found))
     short = [str(program) for program, found in zip(programs, counted, strict=True) if len(found) < runs]
-    for program in short:
-        warn(f"the host gave {program} too few runs with whole blocks of frames.  Run it again with more free memory.")
-    return 1 if short else 0
+    for name in short:
+        warn(f"the host gave {name} too few runs with whole blocks of frames.  Run it again with more free memory.")
+    if short:
+        return ExitCode.FINDINGS
+    if origin.commit:
+        rows = summary(counted[0])
+        condition = f"a claim of {CORES} cores of loop bench, {counted[0][0].threads} threads"
+        bench_rows.keep(NAME, origin.commit, moment, condition, rows, work=work, program=origin.sources)
+        check_report.write_line(f"loop {NAME}: {len(rows)} rows of the commit {origin.commit} are kept")
+    return ExitCode.OK
+
+
+# ── The command ────────────────────────────────────────────────────────────
+
+
+def origin_of_tree(tree: Path, should_build: bool) -> Origin:
+    """Build the program of a tree, and give its commit and the digest of its sources (the tree).
+
+    Raises:
+        bench_program.ProgramError: If the program does not build, or the tree changed during the build
+        git.GitError: If git fails
+        proc.ToolFailed: If a step cannot start
+    """
+
+    def read() -> Origin:
+        """Give what the tree holds now."""
+        return Origin(bench_program.clean_commit(tree), bench_program.digest_of_sources(tree, PROGRAM_SOURCES))
+
+    before = read()
+    bench_program.built(PROGRAM, tree, should_build, heavy.is_host_step(tree))
+    if read() != before:
+        raise WakeError(f"the tree {tree} changed during the build.  Run the command again")
+    return before
 
 
 def parse(argv: list[str]) -> argparse.Namespace:
     """Read the words of the command.  Wrong words end the process with the status 2."""
-    parser = argparse.ArgumentParser(prog="loop cold-wakes", description="time the first takes after a long rest")
-    parser.add_argument("build", type=Path, metavar="BUILD_DIR", help="a build with the benches")
+    parser = argparse.ArgumentParser(prog=f"loop {NAME}", description="time the first takes after a long rest")
+    parser.add_argument("build", type=Path, nargs="?", metavar="BUILD_DIR", help="print the times of this build")
     parser.add_argument("--beside", type=Path, metavar="BUILD_DIR", help="a second build, in turns with the first one")
+    parser.add_argument("--tree", type=Path, default=paths.REPO_ROOT, metavar="TREE", help="the tree to build")
     parser.add_argument("--runs", type=int, default=DEFAULT_RUNS, metavar="N", help="the runs of each build that count")
-    parser.add_argument(INSIDE, action="store_true", dest="is_inside", help=argparse.SUPPRESS)
+    parser.add_argument("--no-build", dest="should_build", action="store_false", help="take the program of the build")
+    parser.add_argument("--print", dest="should_keep", action="store_false", help="print the rows and keep none")
+    parser.add_argument(INSIDE, dest="is_inside", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(KEEP, dest="origin", nargs=2, default=("", ""), help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
     if options.runs < 1:
         parser.error("--runs is at least 1")
+    if options.beside is not None and options.build is None:
+        parser.error("--beside needs a first build")
     return options
 
 
+def words_in_claim(tree: Path, builds: Sequence[Path], runs: int, origin: Origin) -> list[str]:
+    """Give the words with which the command starts itself on the cores of its claim.
+
+    Args:
+        tree: A tree of the repository whose landings end the runs
+        builds: The one or two builds
+        runs: The count of the runs of each build
+        origin: The commit whose rows the command keeps, or an empty one
+    """
+    words = [sys.executable, str(paths.LOOP), NAME, str(builds[0]), "--tree", str(tree), "--runs", str(runs)]
+    words += ["--beside", str(builds[1])] if len(builds) > 1 else []
+    words += [KEEP, origin.commit, origin.sources] if origin.commit else []
+    return [*words, INSIDE]
+
+
+def run_command(options: argparse.Namespace) -> int:
+    """Build the program of the tree when the words name no build, take the claim, and measure on its cores.
+
+    Raises:
+        bench_program.ProgramError: If a step cannot go on
+        database.DatabaseError: If the rows cannot be written
+        git.GitError: If git fails
+        OSError: If a program does not read
+        proc.ToolFailed: If a step cannot start
+    """
+    builds = [build.resolve() for build in (options.build, options.beside) if build is not None]
+    tree, origin = options.tree.resolve(), Origin()
+    if not builds:
+        found = origin_of_tree(tree, options.should_build)
+        if not (options.should_keep and options.should_build and options.runs >= DEFAULT_RUNS):
+            check_report.write_line(
+                f"loop {NAME}: no row is kept, because the options ask for a part or for a print alone"
+            )
+        elif not found.commit:
+            warn("the tree has a changed file, so no commit holds the measured code and no row is kept")
+        else:
+            origin = found
+        builds = [PROGRAM.path(tree).parents[1]]
+    programs = [build / "bench" / TARGET for build in builds]
+    for program in programs:
+        if not program.is_file():
+            warn(f"{program} does not exist.  Build the target {TARGET} first.")
+            return ExitCode.USAGE
+    if options.is_inside:
+        return run_in_claim(tree, programs, options.runs, Origin(*options.origin))
+    words = words_in_claim(tree, builds, options.runs, origin)
+    return bench.main(["--cores", str(CORES), "--command", "--", *words])
+
+
 def main(argv: list[str]) -> int:
-    """Run `loop cold-wakes`: take the claim, and then measure on its cores.
+    """Run `loop cold-wakes` (the docstring of the module gives the forms and the exit status).
 
     Args:
         argv: The words after `loop cold-wakes`
@@ -255,15 +384,8 @@ def main(argv: list[str]) -> int:
         The exit status
     """
     options = parse(argv)
-    programs = [build.resolve() / PROGRAM for build in (options.build, options.beside) if build is not None]
-    for program in programs:
-        if not program.is_file():
-            warn(f"{program} does not exist.  Build the target {PROGRAM.name} first.")
-            return 2
-    if options.is_inside:
-        return run_in_claim(programs, options.runs)
-    # The bench command has the claim of the cores, and its import is not cheap.
-    from assay.loop import bench
-
-    command = [sys.executable, str(paths.LOOP), "cold-wakes", *argv, INSIDE]
-    return bench.main(["--cores", str(CORES), "--command", "--", *command])
+    try:
+        return run_command(options)
+    except (bench_program.ProgramError, database.DatabaseError, git.GitError, proc.ToolFailed, OSError) as problem:
+        warn(str(problem))
+        return ExitCode.TOOL_FAILED
