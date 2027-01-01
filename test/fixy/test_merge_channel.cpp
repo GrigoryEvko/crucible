@@ -11,7 +11,7 @@
 //                     the consumer, alone and in a batch.
 //   lend_the_ends     A wait borrows each end, as the object of wait_for and of push_waiting, and
 //                     from a closure that holds a Ref of the end.
-//   lose_an_end       A producer or the consumer ends with no close, and the mint ends the
+//   lose_an_end       A producer or the consumer ends with no close, and its destructor ends the
 //                     process.
 //   race_the_end      Each producer is on a thread of its own and closes directly
 //                     after its last push.  The consumer receives from the start, so
@@ -344,8 +344,7 @@ struct ForgetfulHolder final {
     }
 };
 
-// The body returns while a thread with the lost end could still touch a lane, so the mint ends
-// the process.  The item in the lane of a lost consumer reaches nobody.
+// The item in the lane of a lost consumer would reach nobody.
 template <bool LosesTheConsumer>
 void lose_an_end() noexcept {
     using Shape = c::MergeOf<Item, c::LaneCells{4}, c::LaneCount{1}>;
@@ -496,9 +495,10 @@ void race_the_close(std::uint32_t producer_count) noexcept {
 
 int main() {
     // The children start while the test has one thread.
-    constexpr ::fixy::TextView kLost{"fatal invariant failed: channel.has_each_side_ended()"};
-    ::fixy::check::expect_dies(kTest, lose_an_end<false>, kLost);
-    ::fixy::check::expect_dies(kTest, lose_an_end<true>, kLost);
+    ::fixy::check::expect_dies(kTest, lose_an_end<false>,
+                               ::fixy::TextView{"a producer of a merge channel ended with no close"});
+    ::fixy::check::expect_dies(kTest, lose_an_end<true>,
+                               ::fixy::TextView{"the consumer of a merge channel ended with no close"});
     walk_the_end();
     hand_the_consumer_on();
     walk_the_batches();

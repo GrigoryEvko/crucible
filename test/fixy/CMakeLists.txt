@@ -6112,6 +6112,10 @@ fixy_test(test_chunk_loop_short_run)
 fixy_test(test_channel_farm)
 set_tests_properties(test_channel_farm PROPERTIES PROCESSORS 16)
 
+# Each end of a broadcast channel and of a merge channel, lost while the other side sleeps.
+fixy_test(test_lost_ends)
+set_tests_properties(test_lost_ends PROPERTIES PROCESSORS 2)
+
 # The parked merge channel with 64 producers of 10^6 items each, and the
 # consumer, in four races of a quarter of the items.  Only the tsan preset
 # builds it: there, a missing order of a lane, a wake or the ends of the

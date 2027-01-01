@@ -56,9 +56,9 @@ inline constexpr bool ends_only_at_its_close =
 static_assert(ends_only_at_its_close<Producer> && ends_only_at_its_close<Consumer>);
 static_assert(ends_only_at_its_close<BoxProducer> && ends_only_at_its_close<BoxConsumer>);
 
-// Each end holds the end of the inner channel and its channel.  A producer also holds its two
-// counts, and the consumer the count of the items.
-static_assert(sizeof(Producer) == 56 && sizeof(Consumer) == 24);
+// Each end holds the end of the inner channel and its channel.  A producer also holds the place of its
+// room, and the consumer the count of the items.
+static_assert(sizeof(Producer) == 48 && sizeof(Consumer) == 24);
 static_assert(sizeof(BoxProducer) == sizeof(Producer) && sizeof(BoxConsumer) == sizeof(Consumer));
 
 // A stage takes each end, as a pole whose doors take a context, and it reads the item of the end.

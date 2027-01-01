@@ -31,11 +31,13 @@
 //   hand to hand by move, and the next holder goes on in the same lane.
 //   The body takes each end by value, and the mint refuses a body that can only look at
 //   one (the end of a right of fixy/concurrent/SlotScope.h).  No rule sees an end that
-//   ends in a holder whose own && member returns early.  A lost producer keeps the count above
-//   zero, so the consumer gets no end.  A lost consumer stores no end, so the items in the
-//   lanes reach nobody, and a send into a full lane answers LaneFull for ever.  When the
-//   body then returns, the mint ends the process, because a thread with the lost end could
-//   still touch a lane.
+//   ends in a holder whose own && member returns early.  A lost producer would keep the count
+//   above zero, so the consumer would get no end.  A lost consumer would store no end, so the
+//   items in the lanes would reach nobody, and a send into a full lane would answer LaneFull for
+//   ever.  So the destructor of an end that did not close ends the process.
+//   A lost pool keeps the count above zero too, and no destructor ends the process for it.  The mint
+//   reads the count after the body, and it ends the process when an end or a pool did not close,
+//   because a thread with it could still touch a lane.
 //
 // End of the consumer
 //   The consumer can close before its producers.  After that close, a lane still takes the
@@ -171,6 +173,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/List.h>
 #include <foundation/core/OneOf.h>
@@ -227,6 +230,12 @@ struct CellOf<::foundation::core::Box<T>, Channel> final {
     using type = ::foundation::core::BoxCell<T, Channel>;
 };
 
+// The end of the process for a producer of each kind that is lost (the ends).
+[[noreturn]] CRUCIBLE_COLD inline void end_for_a_lost_producer_() noexcept {
+    ::foundation::core::fatal("a producer of a merge channel ended with no close, and its consumer would wait for "
+                              "ever");
+}
+
 }  // namespace detail::merge
 
 // A Box that a merge channel moves (the channel of Boxes).
@@ -275,7 +284,11 @@ public:
     MergeProducer& operator=(MergeProducer const&) = delete("a producer is the one right to push into its lane");
     [[nodiscard]] MergeProducer(MergeProducer&&) noexcept = default;
     MergeProducer& operator=(MergeProducer&&) = delete("a producer binds one channel for its life");
-    ~MergeProducer() = default;
+    // A producer that is lost ends the process here (the ends).
+    ~MergeProducer() {
+        if (channel_.is_bound()) [[unlikely]]
+            detail::merge::end_for_a_lost_producer_();
+    }
 
     // Pushes the item, or gives false when the lane is full.  A stage reads the pole of
     // a handle from this member and from try_pop, so the two have no ref-qualifier.
@@ -369,7 +382,11 @@ public:
     MergeBoxProducer& operator=(MergeBoxProducer const&) = delete("a producer is the one right to push into its lane");
     [[nodiscard]] MergeBoxProducer(MergeBoxProducer&&) noexcept = default;
     MergeBoxProducer& operator=(MergeBoxProducer&&) = delete("a producer binds one channel for its life");
-    ~MergeBoxProducer() = default;
+    // As in MergeProducer.
+    ~MergeBoxProducer() {
+        if (channel_.is_bound()) [[unlikely]]
+            detail::merge::end_for_a_lost_producer_();
+    }
 
     // Gives the Box to the lane.  The result is empty when the lane took it, and holds the
     // same Box when the lane was full.  A full lane copied no cell, so the open of the cell
@@ -448,7 +465,13 @@ public:
     MergeConsumer& operator=(MergeConsumer const&) = delete("a merge channel has one consumer");
     [[nodiscard]] constexpr MergeConsumer(MergeConsumer&&) noexcept = default;
     MergeConsumer& operator=(MergeConsumer&&) = delete("a consumer binds one channel for its life");
-    ~MergeConsumer() = default;
+    // A consumer that is lost ends the process here (the ends).
+    constexpr ~MergeConsumer() {
+        if (channel_.is_bound()) [[unlikely]] {
+            ::foundation::core::fatal("the consumer of a merge channel ended with no close, and its producers would "
+                                      "wait for ever");
+        }
+    }
 
     // The next item, or no value when a walk of the lanes finds none.  It tells an
     // empty ring from the end of the stream for no caller: try_receive does.

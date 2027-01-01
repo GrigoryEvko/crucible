@@ -36,6 +36,8 @@ static_assert(::foundation::transfer::Sendable<detail::LaneBlockCursor>
               && ::foundation::transfer::SendableBeside<BlockRing::lane_writer>);
 static_assert(!std::is_copy_constructible_v<BlockRing::lane_writer>
               && !std::is_default_constructible_v<BlockRing::lane_writer>);
+// A writer is its lane and its position, and no bytes become one.
+static_assert(sizeof(BlockRing::lane_writer) == 24 && !std::is_trivially_copyable_v<BlockRing::lane_writer>);
 static_assert(sizeof(BlockRing) == 3 * 64);
 
 // Each pop loads the address of the block and the cursor, and both stay in the first 8 bytes of

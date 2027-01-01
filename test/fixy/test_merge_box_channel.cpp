@@ -8,8 +8,8 @@
 //                    by lane, and those of one lane in the order of their pushes.
 //   wait_in_a_pool   A pool withdraws and comes back while a Box waits in a lane.  That Box and
 //                    the one of a later producer reach on_rest.
-//   lose_an_end      A producer or the consumer ends with no close, and the mint ends the
-//                    process before it touches a lane.
+//   lose_an_end      A producer or the consumer ends with no close, and its destructor ends the
+//                    process before the mint touches a lane.
 //   race_the_end     Each producer is on a thread of its own and gives each of its Boxes.  The
 //                    consumer gets each one, in the order of its producer.
 //   race_the_close   The consumer closes after some Boxes, and each producer sends until it
@@ -350,9 +350,10 @@ void race_the_close(std::uint32_t producer_count) noexcept {
 
 int main() {
     // The children start while the test has one thread.
-    ::fixy::check::expect_dies(kTest, lose_an_end<false>, ::fixy::TextView{"fatal invariant failed: has_ended()"});
+    ::fixy::check::expect_dies(kTest, lose_an_end<false>,
+                               ::fixy::TextView{"a producer of a merge channel ended with no close"});
     ::fixy::check::expect_dies(kTest, lose_an_end<true>,
-                               ::fixy::TextView{"fatal invariant failed: has_consumer_ended()"});
+                               ::fixy::TextView{"the consumer of a merge channel ended with no close"});
     walk_the_boxes();
     walk_the_rest();
     wait_in_a_pool();

@@ -127,12 +127,12 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
     using gone_ = typename detail::parked_merge::Answers<item_type>::gone;
     using full_ = typename detail::parked_merge::Answers<item_type>::full;
 
+    // The end of the inner channel.  A producer that is lost ends the process in its destructor.
     inner_end inner_;
+    // The channel, until a move or close() empties the binding.  It holds the counts of the waits.
     ::foundation::ChannelBinding<Channel> channel_;
-    // The channel is pinned and outlives each end, so a push needs no test of the binding.  The
-    // guard of a spent end is the position in inner_.
-    EventCount& items_;
-    EventCount& room_;
+    // The place of the count on which the producer waits for room.
+    typename Channel::room_index room_;
 
     // The key of the door through which only a producer ends.
     using key_ = ::foundation::algebra::grade_key<ParkedMergeProducer>;
@@ -156,8 +156,8 @@ public:
     using Tried = ::foundation::core::OneOf<ItemTaken, full_, gone_>;
 
     [[nodiscard]] ParkedMergeProducer(Channel& channel, ::foundation::BindingKey<Channel> key, inner_end&& inner,
-                                      EventCount& items, EventCount& room) noexcept
-        : inner_{std::move(inner)}, channel_{channel, key}, items_{items}, room_{room} {}
+                                      typename Channel::room_index room) noexcept
+        : inner_{std::move(inner)}, channel_{channel, key}, room_{room} {}
     ParkedMergeProducer(ParkedMergeProducer const&) = delete("a producer is the one right to push into its lane");
     ParkedMergeProducer&
     operator=(ParkedMergeProducer const&) = delete("a producer is the one right to push into its lane");
@@ -171,7 +171,7 @@ public:
     [[nodiscard]] CRUCIBLE_HOT bool try_push(Ctx const& ctx, item_type const& item) noexcept {
         if (!inner_.try_push(item)) [[unlikely]]
             return false;
-        items_.notify_one(ctx);
+        channel_->notify_items(key_{}, ctx);
         return true;
     }
 
@@ -182,7 +182,7 @@ public:
                                                                               item_type&& box) noexcept {
         ::foundation::core::Option<item_type> refused = inner_.try_push(std::move(box));
         if (refused.is_none()) [[likely]]
-            items_.notify_one(ctx);
+            channel_->notify_items(key_{}, ctx);
         return refused;
     }
 
@@ -193,7 +193,7 @@ public:
     [[nodiscard]] CRUCIBLE_HOT Tried try_send(Ctx const& ctx, item_type const& item) & noexcept {
         Tried answer = inner_.try_send(item);
         if (answer.template is<ItemTaken>()) [[likely]]
-            items_.notify_one(ctx);
+            channel_->notify_items(key_{}, ctx);
         return answer;
     }
     template <class Ctx>
@@ -201,7 +201,7 @@ public:
     [[nodiscard]] CRUCIBLE_HOT Tried try_send(Ctx const& ctx, item_type&& box) & noexcept {
         Tried answer = inner_.try_send(std::move(box));
         if (answer.template is<ItemTaken>()) [[likely]]
-            items_.notify_one(ctx);
+            channel_->notify_items(key_{}, ctx);
         return answer;
     }
 
@@ -283,9 +283,9 @@ private:
                 },
                 [](LaneFull) noexcept { return false; }, [](ConsumerGone) noexcept { return true; });
         };
-        bool const has_passed = wait_for_room_<Policy>(ctx, room_, condition, bound...);
+        bool const has_passed = channel_->template wait_for_room<Policy>(key_{}, ctx, room_, condition, bound...);
         if (is_taken) {
-            items_.notify_one(ctx);
+            channel_->notify_items(key_{}, ctx);
             return Tried{ItemTaken{}};
         }
         return has_passed ? Tried{LaneFull{}} : Tried{ConsumerGone{}};
@@ -309,28 +309,14 @@ private:
                            return true;
                        });
         };
-        bool const has_passed = wait_for_room_<Policy>(ctx, room_, condition, bound...);
+        bool const has_passed = channel_->template wait_for_room<Policy>(key_{}, ctx, room_, condition, bound...);
         if (pending.is_none()) {
-            items_.notify_one(ctx);
+            channel_->notify_items(key_{}, ctx);
             return Tried{ItemTaken{}};
         }
         item_type left = std::move(pending).expect("the test above found the Box");
         if (has_passed) return Tried{full_{std::move(left)}};
         return Tried{gone_{std::move(left)}};
-    }
-
-    // Waits on the room of a lane, and gives true when the deadline of bound passed.  The condition
-    // captures its producer, so the wait does not ask its captures (wait_unasked_ of
-    // fixy/concurrent/EventCount.h).
-    template <WaitPolicy Policy, class Ctx, class Condition, class... Bound>
-    [[nodiscard]] static bool wait_for_room_(Ctx const& ctx, EventCount& room, Condition& condition,
-                                             Bound const&... bound) noexcept {
-        if constexpr (sizeof...(Bound) == 0) {
-            detail::wait_unasked_<Policy>(ctx, room, condition);
-            return false;
-        } else {
-            return detail::wait_unasked_<Policy>(ctx, room, condition, bound...) == EventWaitEnd::deadline_passed;
-        }
     }
 };
 
@@ -482,6 +468,7 @@ public:
 
     // The ends, and what the body of the mint gets after the channel.
     using lane_index = typename inner_channel::lane_index;
+    using room_index = ::foundation::core::Index<most_lanes_>;
     template <Generation How>
     using producer_of = ParkedMergeProducer<ParkedMergeChannel, How, Brand>;
     using ProducerEnd = producer_of<Generation::first>;
@@ -508,8 +495,8 @@ public:
     // The scope calls it one time for a channel.  Complexity: linear in the lanes.
     [[nodiscard]] auto rights_of_each_slot(detail::slot_scope::ScopeKey const& key) noexcept {
         auto const wrap = [this](std::uint32_t lane, typename inner_channel::ProducerEnd producer) noexcept {
-            return ProducerEnd{*this, ::foundation::BindingKey<ParkedMergeChannel>{}, std::move(producer), items_,
-                               rooms_.at(room_of_(lane))};
+            return ProducerEnd{*this, ::foundation::BindingKey<ParkedMergeChannel>{}, std::move(producer),
+                               room_of_(lane)};
         };
         if constexpr (has_pool) {
             return ::foundation::core::Record<ConsumerEnd, Producers, PoolEnd>{
@@ -528,6 +515,30 @@ public:
     [[gnu::always_inline]] void notify_room(::foundation::algebra::grade_key<ConsumerEnd> const& /*key*/,
                                             Ctx const& ctx, lane_index lane) noexcept {
         rooms_.at(room_of_(lane.raw())).notify_one(ctx);
+    }
+
+    // Wakes the consumer, after a producer pushed an item.
+    template <Generation How, class Ctx>
+    [[gnu::always_inline]] void
+    notify_items(::foundation::algebra::grade_key<ParkedMergeProducer<ParkedMergeChannel, How, Brand>> const& /*key*/,
+                 Ctx const& ctx) noexcept {
+        items_.notify_one(ctx);
+    }
+
+    // Waits on the room of a lane, and gives true when the deadline of bound passed.  The condition
+    // captures its producer, so the wait does not ask its captures (wait_unasked_ of
+    // fixy/concurrent/EventCount.h).
+    template <WaitPolicy Policy, Generation How, class Ctx, class Condition, class... Bound>
+    [[nodiscard]] bool
+    wait_for_room(::foundation::algebra::grade_key<ParkedMergeProducer<ParkedMergeChannel, How, Brand>> const& /*key*/,
+                  Ctx const& ctx, room_index room, Condition& condition, Bound const&... bound) noexcept {
+        if constexpr (sizeof...(Bound) == 0) {
+            detail::wait_unasked_<Policy>(ctx, rooms_.at(room), condition);
+            return false;
+        } else {
+            return detail::wait_unasked_<Policy>(ctx, rooms_.at(room), condition, bound...)
+                == EventWaitEnd::deadline_passed;
+        }
     }
 
     // The steps of a close after the end of its side: the notify, and then the last touch.
@@ -561,9 +572,9 @@ public:
         using Joined = producer_of<next_generation(How)>;
         CRUCIBLE_TRY(producer, inner.open(nondet));
         static_cast<void>(live_ends_->fetch_add_acq_rel(1));
-        EventCount& room = rooms_.at(room_of_(producer.lane().raw()));
+        room_index const room = room_of_(producer.lane().raw());
         return ::foundation::core::Option<Joined>::some(
-            Joined{*this, ::foundation::BindingKey<ParkedMergeChannel>{}, std::move(producer), items_, room});
+            Joined{*this, ::foundation::BindingKey<ParkedMergeChannel>{}, std::move(producer), room});
     }
     // The count of the last touches answers here, because a producer that left the count of the
     // stream can still notify.  The consumer has a bit of its own there, so a consumer that closed
@@ -619,9 +630,8 @@ private:
     // What the consumer adds to live_ends_: one, and in a channel with a pool the top bit.
     static constexpr std::uint64_t consumer_weight_ = has_pool ? std::uint64_t{1} << 63 : 1;
 
-    [[nodiscard, gnu::always_inline]] static ::foundation::core::Index<most_lanes_>
-    room_of_(std::uint32_t lane) noexcept {
-        return ::foundation::core::Index<most_lanes_>::check(lane).expect("the channel has at most Most lanes");
+    [[nodiscard, gnu::always_inline]] static room_index room_of_(std::uint32_t lane) noexcept {
+        return room_index::check(lane).expect("the channel has at most Most lanes");
     }
     // The steps of a producer or of a pool after it left the count of the stream.  The last one
     // wakes a consumer that waits for the end.

@@ -10,8 +10,8 @@
 //                         The end of the stream ends a wait that takes no item.
 //   walk_the_refusals     A full lane and a consumer that is gone give the Box back.
 //   walk_a_gone_consumer  A send of a value names a consumer that is gone, also with a deadline.
-//   lose_an_end           A producer or the consumer ends with no close, and the mint ends the
-//                         process.
+//   lose_an_end           A producer or the consumer ends with no close, and the destructor of its
+//                         inner end ends the process.
 //
 // test_model_parked_merge searches the wakes.  test_merge_channel_race runs 64 producers.
 
@@ -356,12 +356,12 @@ void lose_an_end() noexcept {
 
 int main() {
     // The children start while the test has one thread.
-    constexpr ::fixy::TextView kLostValue{"fatal invariant failed: channel.has_each_side_ended()"};
-    constexpr ::fixy::TextView kLostBox{"fatal invariant failed: has_each_side_ended()"};
-    ::fixy::check::expect_dies(kTest, lose_an_end<Item, false>, kLostValue);
-    ::fixy::check::expect_dies(kTest, lose_an_end<Item, true>, kLostValue);
-    ::fixy::check::expect_dies(kTest, lose_an_end<Box, false>, kLostBox);
-    ::fixy::check::expect_dies(kTest, lose_an_end<Box, true>, kLostBox);
+    constexpr ::fixy::TextView kLostProducer{"a producer of a merge channel ended with no close"};
+    constexpr ::fixy::TextView kLostConsumer{"the consumer of a merge channel ended with no close"};
+    ::fixy::check::expect_dies(kTest, lose_an_end<Item, false>, kLostProducer);
+    ::fixy::check::expect_dies(kTest, lose_an_end<Item, true>, kLostConsumer);
+    ::fixy::check::expect_dies(kTest, lose_an_end<Box, false>, kLostProducer);
+    ::fixy::check::expect_dies(kTest, lose_an_end<Box, true>, kLostConsumer);
     walk_the_deadlines();
     walk_the_refusals();
     walk_a_gone_consumer();

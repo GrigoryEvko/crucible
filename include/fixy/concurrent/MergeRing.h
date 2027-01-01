@@ -268,7 +268,8 @@ template <RingValue T, LaneCells Cells, LaneCount Lanes, class Owner, LaneQuota 
 class MergeRing;
 
 // The brand of the Ref of the ring that each lease of a ring of the type Ring
-// holds (the lanes).
+// holds (the lanes), and of the Ref of a lane that its writer holds (the lane
+// block).
 template <class Ring>
 struct LeaseBrand final {};
 
@@ -280,8 +281,9 @@ namespace foundation::core {
 // private, and MergeRing of fixy/concurrent/MergeRing.h is its one friend.  The
 // invariant: the ring lends itself only to the leases that its claims make,
 // and the end of the ring ends the process while a lease holds a lane, so no
-// Ref of the ring outlives it.  A home owner row of utils/rule-table.txt keeps
-// this definition in this header.
+// Ref of the ring outlives it.  The ring lends a lane only to the one writer of
+// the lane, whose owner ends it before the ring (the lane block).  A home owner
+// row of utils/rule-table.txt keeps this definition in this header.
 class MergeRingRefDoor final : ::foundation::NoObject<MergeRingRefDoor> {
     template <::fixy::concurrent::RingValue T, ::fixy::concurrent::LaneCells Cells, ::fixy::concurrent::LaneCount Lanes,
               class Owner, ::fixy::concurrent::LaneQuota Quota>
@@ -465,13 +467,17 @@ public:
     template <class Named>
     class [[nodiscard]][[= ::foundation::linear::authority{}]][[= ::foundation::transfer::sendable{}]]
                        [[= ::foundation::transfer::not_shareable{}]] LaneWriter final {
-        // The lane, and the position of its producer, which a move and the end give away.
-        lane_type& lane_;
+        // The lane, and the position of its producer, which a move and the end give away.  The lane
+        // stands in a Ref.  The borrow checks read a bare reference in an end as a lane that the end
+        // owns, so an end that left a list would count as a borrow of the list.  The Ref holds a
+        // byte_seal, which refuses each byte route to the writer too.  A second one takes 8 bytes,
+        // because two empty members of one type have two addresses.
+        ::foundation::core::Ref<lane_type, LeaseBrand<MergeRing>> const lane_;
         typename lane_type::ring_type::ProducerPosition position_;
-        [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
         explicit LaneWriter(lane_type& lane) noexcept
-            : lane_{lane}, position_{lane.ring.open_producer(prove_lane_producer_())} {}
+            : lane_{::foundation::core::MergeRingRefDoor::lend_<LeaseBrand<MergeRing>>(lane)},
+              position_{lane.ring.open_producer(prove_lane_producer_())} {}
         friend class MergeRing;
 
         // Ends the process for an emptied writer (the lane block).
@@ -496,11 +502,11 @@ public:
         // The push and the batch push of a LaneLease, into the lane of the writer.
         [[nodiscard]] CRUCIBLE_HOT bool try_push(T const& item) noexcept {
             expect_position_();
-            return lane_.ring.try_push_proven(prove_lane_producer_(), position_, item);
+            return lane_->ring.try_push_proven(prove_lane_producer_(), position_, item);
         }
         [[nodiscard, gnu::hot]] std::size_t try_push_batch(::foundation::core::View<T const>& rest) noexcept {
             expect_position_();
-            std::size_t const count = lane_.ring.try_push_batch_proven(prove_lane_producer_(), position_, rest);
+            std::size_t const count = lane_->ring.try_push_batch_proven(prove_lane_producer_(), position_, rest);
             rest = rest.suffix_after(count);
             return count;
         }
