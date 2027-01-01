@@ -12,6 +12,8 @@
 // tsan preset runs the test, so two bodies at one time are a race of the plain state.  The
 // model program test/model/test_model_recall_gate.cpp searches the orders.
 
+#include <foundation/RecallGateTesting.h>
+#include <foundation/core/ClosedGates.h>
 #include <foundation/core/RecallGate.h>
 #include <foundation/core/RecallSlots.h>
 
@@ -36,8 +38,18 @@ namespace core = ::foundation::core;
 
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
-// The barrier of a test on one thread.
-void run_no_barrier() noexcept {}
+// The barrier of a test on one thread, which acts between the close of a gate and the last step.
+template <class Act>
+[[nodiscard]] constexpr ::foundation::TestGateBarrier<Act> settle_after(Act act) noexcept {
+    return ::foundation::TestGateBarrier<Act>{::foundation::effects::testing::test(), std::move(act)};
+}
+constexpr auto kNoBarrier = settle_after([]() noexcept {});
+
+// True when a recall holds the gate.  A gate that the question closes opens again at once.
+[[nodiscard]] bool has_recall(core::RecallGate<>& gate) noexcept {
+    return gate.try_close().match([](core::RecallGate<>::Closed /*closed*/) noexcept { return false; },
+                                  []() noexcept { return true; });
+}
 
 struct NameTag final {};
 using Name = core::Id<NameTag, std::uint32_t>;
@@ -52,19 +64,18 @@ void test_a_gate_lets_one_side_in() {
     std::uint32_t runs = 0;
     auto const count = [&runs]() noexcept { ++runs; };
     CRUCIBLE_TEST_ASSERT(kTest, gate.own(count) && runs == 1);
-    CRUCIBLE_TEST_ASSERT(kTest, gate.recall(run_no_barrier, count) && runs == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, gate.recall(kNoBarrier, count) && runs == 2);
     // The owner that comes during a recall finds a closed gate, and so does a second recall.
-    CRUCIBLE_TEST_ASSERT(kTest, gate.recall(
-                                    [&gate, &count]() noexcept {
-                                        CRUCIBLE_FATAL_INVARIANT(!gate.own(count));
-                                        CRUCIBLE_FATAL_INVARIANT(!gate.recall(run_no_barrier, count));
-                                        CRUCIBLE_FATAL_INVARIANT(gate.try_close().is_none());
-                                    },
-                                    count));
+    CRUCIBLE_TEST_ASSERT(kTest, gate.recall(settle_after([&gate, &count]() noexcept {
+                                                CRUCIBLE_FATAL_INVARIANT(!gate.own(count));
+                                                CRUCIBLE_FATAL_INVARIANT(!gate.recall(kNoBarrier, count));
+                                                CRUCIBLE_FATAL_INVARIANT(has_recall(gate));
+                                            }),
+                                            count));
     CRUCIBLE_TEST_ASSERT(kTest, runs == 3);
     // A recall that comes while the owner is inside does nothing, and opens the gate again.
     CRUCIBLE_TEST_ASSERT(
-        kTest, gate.own([&gate, &count]() noexcept { CRUCIBLE_FATAL_INVARIANT(!gate.recall(run_no_barrier, count)); }));
+        kTest, gate.own([&gate, &count]() noexcept { CRUCIBLE_FATAL_INVARIANT(!gate.recall(kNoBarrier, count)); }));
     CRUCIBLE_TEST_ASSERT(kTest, runs == 3 && gate.own(count) && runs == 4);
     ::fixy::check::pass(kTest, "a gate lets the owner or one recall in\n");
 }
@@ -74,23 +85,29 @@ void test_a_closed_gate_opens_at_its_end() {
     std::uint32_t runs = 0;
     auto const count = [&runs]() noexcept { ++runs; };
     {
-        auto const closed = gate.try_close();
-        CRUCIBLE_TEST_ASSERT(kTest, closed.is_some() && !gate.own(count));
+        auto const closed = gate.try_close().expect("no other recall runs");
+        CRUCIBLE_TEST_ASSERT(kTest, !gate.own(count));
     }
     CRUCIBLE_TEST_ASSERT(kTest, gate.own(count) && runs == 1);
-    CRUCIBLE_TEST_ASSERT(kTest, gate.try_close().expect("no other recall runs").recall(count) && runs == 2);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         kNoBarrier.settle(gate.try_close().expect("no other recall runs")).recall(count) && runs == 2);
     CRUCIBLE_TEST_ASSERT(kTest, gate.own(count) && runs == 3);
+    {
+        // The gate stays closed between its barrier and the last step.
+        auto settled = kNoBarrier.settle(gate.try_close().expect("no other recall runs"));
+        CRUCIBLE_TEST_ASSERT(kTest, !gate.own(count) && has_recall(gate));
+        CRUCIBLE_TEST_ASSERT(kTest, std::move(settled).recall(count) && runs == 4);
+    }
 
     // The closed gates of two owners.  The second owner is inside, so its body does not run.
     core::RecallGate<> second{};
     CRUCIBLE_TEST_ASSERT(kTest, second.own([&gate, &second, &count]() noexcept {
-        auto closed_first = gate.try_close();
-        auto closed_second = second.try_close();
-        run_no_barrier();
-        CRUCIBLE_FATAL_INVARIANT(std::move(closed_first).expect("no other recall runs").recall(count));
-        CRUCIBLE_FATAL_INVARIANT(!std::move(closed_second).expect("no other recall runs").recall(count));
+        auto [first_settled, second_settled] = kNoBarrier.settle(gate.try_close().expect("no other recall runs"),
+                                                                 second.try_close().expect("no other recall runs"));
+        CRUCIBLE_FATAL_INVARIANT(std::move(first_settled).recall(count));
+        CRUCIBLE_FATAL_INVARIANT(!std::move(second_settled).recall(count));
     }));
-    CRUCIBLE_TEST_ASSERT(kTest, runs == 4 && gate.own(count) && second.own(count) && runs == 6);
+    CRUCIBLE_TEST_ASSERT(kTest, runs == 5 && gate.own(count) && second.own(count) && runs == 7);
     ::fixy::check::pass(kTest, "a closed gate opens after its recall, and at its end\n");
 }
 
@@ -99,27 +116,26 @@ void test_a_gate_of_a_lost_thread_opens() {
     std::uint32_t runs = 0;
     auto const count = [&runs]() noexcept { ++runs; };
     // A recall that never ends its last step, as in the child of a fork beside it.
-    auto const lost_recall = gate.try_close();
-    CRUCIBLE_TEST_ASSERT(kTest, lost_recall.is_some() && !gate.own(count));
+    auto const lost_recall = gate.try_close().expect("no other recall runs");
+    CRUCIBLE_TEST_ASSERT(kTest, !gate.own(count));
     gate.open_after_fork();
     CRUCIBLE_TEST_ASSERT(kTest, gate.own(count) && runs == 1);
     // An owner that never leaves.
     CRUCIBLE_TEST_ASSERT(kTest, gate.own([&gate, &count]() noexcept {
-        CRUCIBLE_FATAL_INVARIANT(!gate.recall(run_no_barrier, count));
+        CRUCIBLE_FATAL_INVARIANT(!gate.recall(kNoBarrier, count));
         gate.open_after_fork();
-        CRUCIBLE_FATAL_INVARIANT(gate.recall(run_no_barrier, count));
+        CRUCIBLE_FATAL_INVARIANT(gate.recall(kNoBarrier, count));
     }));
     CRUCIBLE_TEST_ASSERT(kTest, runs == 2);
 
     // A recall whose gate the repair opened runs no body, because the owner can be inside again.
     Slots slots{};
-    CRUCIBLE_TEST_ASSERT(kTest, !slots.recall(
-                                    [&slots]() noexcept {
-                                        CRUCIBLE_FATAL_INVARIANT(slots.put(slot_of(0), Name{1}).is_some());
-                                        slots.open_after_fork();
-                                        CRUCIBLE_FATAL_INVARIANT(slots.put(slot_of(0), Name{1}).is_none());
-                                    },
-                                    [](Slots::Slot, Name) noexcept {}));
+    CRUCIBLE_TEST_ASSERT(kTest, !slots.recall(settle_after([&slots]() noexcept {
+                                                  CRUCIBLE_FATAL_INVARIANT(slots.put(slot_of(0), Name{1}).is_some());
+                                                  slots.open_after_fork();
+                                                  CRUCIBLE_FATAL_INVARIANT(slots.put(slot_of(0), Name{1}).is_none());
+                                              }),
+                                              [](Slots::Slot, Name) noexcept {}));
     CRUCIBLE_TEST_ASSERT(kTest, slots.take(slot_of(0)).expect("the slot is full") == Name{1});
     ::fixy::check::pass(kTest, "the repair of a child opens a gate that a lost thread held\n");
 }
@@ -133,18 +149,17 @@ void test_an_owner_takes_its_gate_back() {
     CRUCIBLE_TEST_ASSERT(kTest, !gate.take_back() && !gate.is_closed());
     // The owner comes while the recall waits for its barrier.  No other recall can close the gate before the
     // first one ends.
-    CRUCIBLE_TEST_ASSERT(kTest, !gate.recall(
-                                    [&gate, &use, &count_recall]() noexcept {
-                                        CRUCIBLE_FATAL_INVARIANT(gate.is_closed() && !gate.own(use));
-                                        CRUCIBLE_FATAL_INVARIANT(gate.take_back() && !gate.is_closed());
-                                        CRUCIBLE_FATAL_INVARIANT(gate.own(use) && !gate.take_back());
-                                        CRUCIBLE_FATAL_INVARIANT(gate.try_close().is_none());
-                                        CRUCIBLE_FATAL_INVARIANT(!gate.recall(run_no_barrier, count_recall));
-                                    },
-                                    count_recall));
+    CRUCIBLE_TEST_ASSERT(kTest, !gate.recall(settle_after([&gate, &use, &count_recall]() noexcept {
+                                                 CRUCIBLE_FATAL_INVARIANT(gate.is_closed() && !gate.own(use));
+                                                 CRUCIBLE_FATAL_INVARIANT(gate.take_back() && !gate.is_closed());
+                                                 CRUCIBLE_FATAL_INVARIANT(gate.own(use) && !gate.take_back());
+                                                 CRUCIBLE_FATAL_INVARIANT(has_recall(gate));
+                                                 CRUCIBLE_FATAL_INVARIANT(!gate.recall(kNoBarrier, count_recall));
+                                             }),
+                                             count_recall));
     CRUCIBLE_TEST_ASSERT(kTest, uses == 1 && recalls == 0);
     // The body of a recall runs, so the gate stays with it.
-    CRUCIBLE_TEST_ASSERT(kTest, gate.recall(run_no_barrier, [&gate, &use]() noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, gate.recall(kNoBarrier, [&gate, &use]() noexcept {
         CRUCIBLE_FATAL_INVARIANT(!gate.take_back() && gate.is_closed() && !gate.own(use));
     }));
     CRUCIBLE_TEST_ASSERT(kTest, gate.own(use) && uses == 2 && !gate.is_closed());
@@ -157,10 +172,10 @@ void test_a_child_forgets_a_recall_of_its_parent() {
     auto const use = [&uses]() noexcept { ++uses; };
     CRUCIBLE_TEST_ASSERT(kTest, !gate.forget_recall_after_fork());
     // The parent forked between the close of its recall and the body, and then in the middle of the body.
-    auto const lost_recall = gate.try_close();
-    CRUCIBLE_TEST_ASSERT(kTest, lost_recall.is_some() && !gate.forget_recall_after_fork() && gate.own(use));
+    auto const lost_recall = gate.try_close().expect("no other recall runs");
+    CRUCIBLE_TEST_ASSERT(kTest, !gate.forget_recall_after_fork() && gate.own(use));
     core::RecallGate<> second{};
-    CRUCIBLE_TEST_ASSERT(kTest, second.recall(run_no_barrier, [&second, &use]() noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, second.recall(kNoBarrier, [&second, &use]() noexcept {
         CRUCIBLE_FATAL_INVARIANT(second.forget_recall_after_fork() && second.own(use));
     }));
     CRUCIBLE_TEST_ASSERT(kTest, uses == 2);
@@ -180,9 +195,9 @@ void test_an_owner_that_another_word_tells() {
     // The mark of the owner stands during the question and during the body, and not after them.
     has_news = false;
     CRUCIBLE_TEST_ASSERT(kTest, gate.own_unless(ask, [&gate, &use]() noexcept {
-        CRUCIBLE_FATAL_INVARIANT(!gate.recall(run_no_barrier, use));
+        CRUCIBLE_FATAL_INVARIANT(!gate.recall(kNoBarrier, use));
     }));
-    CRUCIBLE_TEST_ASSERT(kTest, uses == 1 && gate.recall(run_no_barrier, use) && uses == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, uses == 1 && gate.recall(kNoBarrier, use) && uses == 2);
     ::fixy::check::pass(kTest, "an owner reads another word in place of the gate\n");
 }
 
@@ -199,15 +214,14 @@ void test_a_value_has_one_holder() {
     CRUCIBLE_TEST_ASSERT(kTest, slots.try_fill(slot_of(1), Name{1}) && !slots.try_fill(slot_of(1), Name{2}));
     CRUCIBLE_TEST_ASSERT(kTest, slots.put(slot_of(3), Name{3}).is_none());
     std::uint32_t recalled = 0;
-    CRUCIBLE_TEST_ASSERT(kTest, slots.recall(
-                                    [&slots]() noexcept {
-                                        CRUCIBLE_FATAL_INVARIANT(slots.take(slot_of(1)).is_none());
-                                        CRUCIBLE_FATAL_INVARIANT(slots.put(slot_of(2), Name{9}).is_some());
-                                    },
-                                    [&recalled](Slots::Slot slot, Name name) noexcept {
-                                        CRUCIBLE_FATAL_INVARIANT(slot.raw() == name.raw());
-                                        recalled += name.raw();
-                                    }));
+    CRUCIBLE_TEST_ASSERT(kTest, slots.recall(settle_after([&slots]() noexcept {
+                                                 CRUCIBLE_FATAL_INVARIANT(slots.take(slot_of(1)).is_none());
+                                                 CRUCIBLE_FATAL_INVARIANT(slots.put(slot_of(2), Name{9}).is_some());
+                                             }),
+                                             [&recalled](Slots::Slot slot, Name name) noexcept {
+                                                 CRUCIBLE_FATAL_INVARIANT(slot.raw() == name.raw());
+                                                 recalled += name.raw();
+                                             }));
     CRUCIBLE_TEST_ASSERT(kTest, recalled == 4 && slots.take(slot_of(1)).is_none() && slots.take(slot_of(3)).is_none());
     ::fixy::check::pass(kTest, "a value of a slot goes to the owner or to the recall\n");
 }
@@ -257,16 +271,108 @@ struct RecallThread {
         Shared& state = *shared;
         std::uint64_t bodies = 0;
         std::uint64_t values = 0;
-        auto const barrier = [this]() noexcept { process.run(); };
         while (!state.has_ended.load_acquire()) {
-            if (state.gate.recall(barrier, [&state]() noexcept { ++state.bodies; })) ++bodies;
+            if (state.gate.recall(process, [&state]() noexcept { ++state.bodies; })) ++bodies;
             static_cast<void>(
-                state.slots.recall(barrier, [&values](auto /*slot*/, Name /*name*/) noexcept { ++values; }));
+                state.slots.recall(process, [&values](auto /*slot*/, Name /*name*/) noexcept { ++values; }));
         }
         state.recall_bodies.store_release(bodies);
         state.recalled_values.store_release(values);
     }
 };
+
+// One walk over a list of gates runs one barrier, and it gives each gate with its value in the order
+// of the list.  An owner that is inside keeps its state.
+void test_one_barrier_serves_a_list_of_gates() {
+    core::RecallGate<> first{};
+    core::RecallGate<> second{};
+    core::RecallGate<> third{};
+    std::uint32_t runs = 0;
+    auto const count = [&runs]() noexcept { ++runs; };
+    std::uint32_t barriers = 0;
+    std::uint32_t order = 0;
+    CRUCIBLE_TEST_ASSERT(kTest, second.own([&]() noexcept {
+        core::ClosedGates<std::uint32_t, 3> gates{};
+        gates.append(1, first.try_close().expect("no other recall runs"));
+        gates.append(2, second.try_close().expect("no other recall runs"));
+        CRUCIBLE_FATAL_INVARIANT(gates.size() == 2 && !gates.is_full());
+        gates.append(3, third.try_close().expect("no other recall runs"));
+        CRUCIBLE_FATAL_INVARIANT(gates.is_full() && !first.own(count) && has_recall(third));
+        std::move(gates).settle_each(settle_after([&barriers, &first]() noexcept {
+                                         ++barriers;
+                                         CRUCIBLE_FATAL_INVARIANT(first.is_closed());
+                                     }),
+                                     [&](std::uint32_t name, core::SettledGate<core::RecallGate<>> settled) noexcept {
+                                         order = order * 10 + name;
+                                         // The third gate opens with no last step.
+                                         if (name == 3) return std::move(settled).open();
+                                         CRUCIBLE_FATAL_INVARIANT(std::move(settled).recall(count) == (name == 1));
+                                     });
+    }));
+    CRUCIBLE_TEST_ASSERT(kTest, barriers == 1 && order == 123 && runs == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, first.own(count) && second.own(count) && third.own(count) && runs == 4);
+    ::fixy::check::pass(kTest, "one barrier serves a list of gates\n");
+}
+
+// A list that runs no barrier opens its gates, also at its end.
+void test_a_list_with_no_barrier_opens_its_gates() {
+    core::RecallGate<> first{};
+    core::RecallGate<> second{};
+    std::uint32_t runs = 0;
+    auto const count = [&runs]() noexcept { ++runs; };
+    core::ClosedGates<std::uint32_t, 2> gates{};
+    gates.append(1, first.try_close().expect("no other recall runs"));
+    gates.append(2, second.try_close().expect("no other recall runs"));
+    CRUCIBLE_TEST_ASSERT(kTest, !first.own(count) && !second.own(count));
+    std::move(gates).open_each();
+    CRUCIBLE_TEST_ASSERT(kTest, first.own(count) && second.own(count) && runs == 2);
+    ::fixy::check::pass(kTest, "a list with no barrier opens its gates\n");
+}
+
+// The barrier of the process settles one closed gate or some of them.
+void test_the_process_barrier_settles(::foundation::os::ProcessBarrier process) {
+    core::RecallGate<> gate{};
+    core::RecallGate<> second{};
+    std::uint32_t runs = 0;
+    auto const count = [&runs]() noexcept { ++runs; };
+    CRUCIBLE_TEST_ASSERT(kTest, gate.recall(process, count) && runs == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, process.try_settle(gate.try_close().expect("no other recall runs"))
+                                        .expect("no filter refuses the barrier")
+                                        .recall(count)
+                                    && runs == 2);
+    {
+        auto [first_settled, second_settled] = process.settle(gate.try_close().expect("no other recall runs"),
+                                                              second.try_close().expect("no other recall runs"));
+        bool const has_run = std::move(first_settled).recall(count);
+        bool const has_run_second = std::move(second_settled).recall(count);
+        CRUCIBLE_TEST_ASSERT(kTest, has_run && has_run_second);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, runs == 4 && gate.own(count) && second.own(count) && runs == 6);
+    {
+        core::ClosedGates<std::uint32_t, 2> gates{};
+        gates.append(1, gate.try_close().expect("no other recall runs"));
+        gates.append(2, second.try_close().expect("no other recall runs"));
+        bool const has_run = std::move(gates).try_settle_each(
+            process, [&count](std::uint32_t, core::SettledGate<core::RecallGate<>> settled) noexcept {
+                CRUCIBLE_FATAL_INVARIANT(std::move(settled).recall(count));
+            });
+        CRUCIBLE_TEST_ASSERT(kTest, has_run && runs == 8);
+    }
+    ::fixy::check::pass(kTest, "the barrier of the process settles closed gates\n");
+}
+
+// The owner runs a fence, so the recall runs the same fence and no barrier of the process.
+void test_the_fence_of_the_processor_settles() {
+    core::RecallGate<core::ProcessorLight> gate{};
+    std::uint32_t runs = 0;
+    auto const count = [&runs]() noexcept { ++runs; };
+    CRUCIBLE_TEST_ASSERT(kTest, gate.own(count) && gate.recall(core::ProcessorFence{}, count) && runs == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, gate.own([&gate, &count]() noexcept {
+        CRUCIBLE_FATAL_INVARIANT(!gate.recall(core::ProcessorFence{}, count));
+    }));
+    CRUCIBLE_TEST_ASSERT(kTest, runs == 2 && gate.own(count));
+    ::fixy::check::pass(kTest, "the fence of the processor settles a gate whose owner runs it too\n");
+}
 
 // The owner runs a barrier of the compiler alone, so the recall needs the barrier of the
 // process.
@@ -299,8 +405,14 @@ int main() {
     test_a_child_forgets_a_recall_of_its_parent();
     test_an_owner_that_another_word_tells();
     test_a_value_has_one_holder();
+    test_the_fence_of_the_processor_settles();
+    test_one_barrier_serves_a_list_of_gates();
+    test_a_list_with_no_barrier_opens_its_gates();
     ::foundation::os::register_process_barrier().match(
-        [](::foundation::os::ProcessBarrier process) noexcept { test_an_owner_beside_a_recall(process); },
+        [](::foundation::os::ProcessBarrier process) noexcept {
+            test_the_process_barrier_settles(process);
+            test_an_owner_beside_a_recall(process);
+        },
         [](::foundation::os::Errno) noexcept {
             ::fixy::check::pass(kTest, "the host refuses the barrier of the process, so no two threads run\n");
         });

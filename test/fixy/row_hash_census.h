@@ -1593,7 +1593,23 @@ inline constexpr StatedZero kZeros[] = {
      "the policy of the owner side of a gate, which only a template argument names, never a value"},
     {^^::foundation::core::RecallGate,
      "the two marks between an owner thread and a recall: process state, never a value in a kernel signature"},
+    {^^::foundation::core::ProcessorLight,
+     "the policy of the owner side of a gate, which only a template argument names, never a value"},
+    {^^::foundation::core::ProcessorFence,
+     "the barrier of a recall that runs the fence of its processor: it holds no value and makes no claim"},
+    {^^::foundation::core::ClosedGates,
+     "the closed gates of one barrier, each with a value: process state in the frame of a walk, never a value in a "
+     "kernel signature"},
+    {^^::foundation::core::GateListDoor, "the door of a list to its closed gates: static members only, never a value"},
+    {^^::foundation::core::GateBarrierDoor,
+     "the door of a closed gate to its last step: static members only, never a value"},
+    {^^::foundation::TestGateBarrier,
+     "the barrier of a recall in a test, with the body that it runs: it exists for one call, never a value in a "
+     "kernel signature"},
     {^^::foundation::core::ClosedGate,
+     "the right to the barrier of one recall, which a thread holds for some instructions: process state, never a "
+     "value in a kernel signature"},
+    {^^::foundation::core::SettledGate,
      "the right to the last step of one recall, which a thread holds for some instructions: process state, never a "
      "value in a kernel signature"},
     {^^::foundation::core::RecallSlots,

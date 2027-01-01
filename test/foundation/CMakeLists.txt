@@ -8488,8 +8488,35 @@ foundation_neg_compile_test(neg_core_recall_gate_body_gives_a_value
   "no matching function for call to .foundation::core::RecallGate<>::own"
   "GateBody<Body>")
 foundation_neg_compile_test(neg_core_recall_gate_last_step_of_a_name
-  "passing .foundation::core::ClosedGate<foundation::core::RecallGate<> >. as .this. argument discards qualifiers"
-  "bool foundation::core::ClosedGate<Gate>::recall\\(Body&&\\) &&")
+  "passing .foundation::core::SettledGate<foundation::core::RecallGate<foundation::core::ProcessorLight> >. as .this. argument discards qualifiers"
+  "bool foundation::core::SettledGate<Gate>::recall\\(Body&&\\) &&")
+# The last step of a recall stands at the gate that comes back from a barrier, so no order of the
+# calls reaches it with no barrier behind the close.  One settled gate has one last step.
+foundation_neg_compile_test(neg_core_recall_gate_last_step_with_no_barrier
+  "use of deleted function .void foundation::core::ClosedGate<Gate>::recall\\(Body&&\\) &&"
+  "no barrier ran behind the close of this gate, so the owner can still be inside")
+foundation_neg_compile_test(neg_core_recall_gate_barrier_before_the_close
+  "neg_core_recall_gate_barrier_before_the_close\\.cpp:14:[0-9]+: error: use of deleted function .void foundation::core::ClosedGate<Gate>::recall\\(Body&&\\) &&"
+  "no barrier ran behind the close of this gate, so the owner can still be inside")
+foundation_neg_compile_test(neg_core_recall_gate_settled_gate_used_twice
+  "neg_core_recall_gate_settled_gate_used_twice\\.cpp:14:[0-9]+: error: a door that needs a full linear sum runs on a sum that each path shows empty"
+  "main: settled \\(foundation::core::SettledGate<foundation::core::RecallGate<")
+foundation_neg_compile_test(neg_core_recall_gate_settled_gate_dropped
+  "neg_core_recall_gate_settled_gate_dropped\\.cpp:12:[0-9]+: error: a linear sum can end with a payload that no consumer took"
+  "main: settled \\(foundation::core::SettledGate<foundation::core::RecallGate<")
+foundation_neg_compile_test(neg_core_recall_gate_callable_as_barrier
+  "no matching function for call to .foundation::core::RecallGate<>::recall\\("
+  "RecallBarrier<Barrier, foundation::core::RecallGate<")
+# A list of closed gates runs its barrier behind the last append, and it gives its gates away one time.
+foundation_neg_compile_test(neg_core_closed_gates_append_in_the_walk
+  "no matching function for call to .foundation::core::ClosedGates<int, 2>::try_settle_each\\("
+  "required for the satisfaction of .HoldsNoLinearValue<Callee>")
+foundation_neg_compile_test(neg_core_closed_gates_walked_twice
+  "neg_core_closed_gates_walked_twice\\.cpp:[0-9]+:[0-9]+: error: a door that needs a full linear sum runs on a sum that each path shows empty"
+  "main: gates \\(foundation::core::ClosedGates<int, 2")
+foundation_neg_compile_test(neg_core_closed_gates_callable_as_barrier
+  "no matching function for call to .foundation::core::ClosedGates<int, 2>::settle_each\\("
+  "is not derived from .const foundation::TestGateBarrier<Run>|mismatched types .const foundation::TestGateBarrier<Run>.")
 foundation_neg_compile_test(neg_core_recall_slots_of_a_raw_pointer
   "template constraint failure for .template<class T, long unsigned int Count, class Light, foundation::core::SlotSpread Spread>"
   "OtherValueHasOwnBits<T>. .with T = foundation::core::Option<int\\*>")

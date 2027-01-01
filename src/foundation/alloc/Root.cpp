@@ -25,6 +25,7 @@
 #include <foundation/core/Convert.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Format.h>
+#include <foundation/core/ClosedGates.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/RecallGate.h>
@@ -209,12 +210,13 @@ struct HeapStateDoor {
         return heap.gate_.try_close();
     }
 
-    // One visit of the purger to a heap at rest, whose gate the purger closed before the last barrier of the process (the
-    // visits).  An owner that is in a slow path keeps its heap, and the visit does not run.  Complexity: some loads for
-    // a visit that does not run, and else the bound of the visit.
-    [[nodiscard]] static VisitEnd visit(HeapState& heap, std::uint32_t epoch, ClosedGate closed) noexcept {
+    // One visit of the purger to a heap at rest, behind the barrier of its gate (the visits).  An owner that is in a slow
+    // path keeps its heap, and the visit does not run.  Complexity: some loads for a visit that does not run, and else
+    // the bound of the visit.
+    using SettledGate = core::SettledGate<core::RecallGate<>>;
+    [[nodiscard]] static VisitEnd visit(HeapState& heap, std::uint32_t epoch, SettledGate settled) noexcept {
         VisitEnd end = VisitEnd::not_run;
-        static_cast<void>(std::move(closed).recall([&heap, &end, epoch]() noexcept {
+        static_cast<void>(std::move(settled).recall([&heap, &end, epoch]() noexcept {
             // The thread can have looked since the question of rest_to_visit, and its slow paths do not read the
             // gate then.  Behind the barrier, the epoch tells each such look (own_unless of
             // foundation/core/RecallGate.h).
@@ -368,6 +370,13 @@ constexpr core::ByteCount kSmallestWindowBytes{std::size_t{1} << 30};
 }
 
 }  // namespace
+
+// The owner of a heap that looks at rest, beside its closed gate.  pad holds the bytes before the gate, so a list of both
+// has no padding.
+struct RestingHeap final {
+    ChunkOwner owner = ChunkOwner::none;
+    core::FixedArray<std::uint8_t, 6> pad{};
+};
 
 struct RootDoor {
     // The init of the root, on the thread that moved the state word to
@@ -850,24 +859,45 @@ struct RootDoor {
         end,
     };
 
-    // A heap that looks at rest, with its closed gate.  pad holds the bytes after the owner, so a list of these has no
-    // padding.
-    struct ClosedHeap final {
-        ChunkOwner owner;
-        core::FixedArray<std::uint8_t, 6> pad{};
-        HeapStateDoor::ClosedGate gate;
-    };
     // The most gates that the purger closes before one barrier of the process.  The barrier interrupts each CPU of the
     // program.  While memory is short, a busy thread can look at rest between two slow paths (the visits of
     // foundation/alloc/HeapState.h).  After the barrier, each such heap costs the purger some loads.
     static constexpr std::size_t kGatesOfBarrier = 64;
-    using ClosedHeaps = core::FixedList<ClosedHeap, kGatesOfBarrier>;
+    using ClosedHeaps = core::ClosedGates<RestingHeap, kGatesOfBarrier>;
 
-    // True after a barrier on each running thread of the process.  A host refuses it, and so does a filter that came
-    // after the first one.  Complexity: one system call.
-    [[nodiscard]] static bool has_run_barrier() noexcept {
-        return os::register_process_barrier().ok().is_some_and(
-            [](os::ProcessBarrier const& barrier) noexcept { return barrier.try_run().is_ok(); });
+    // Closes the gate of the heap into the list.  A heap whose gate does not close stays out of it.  Complexity: O(1).
+    static void close_heap(HeapState& heap, ChunkOwner owner, ClosedHeaps& closed) noexcept {
+        CRUCIBLE_LET_ELSE(gate, HeapStateDoor::try_close_gate(heap), );
+        closed.append(RestingHeap{.owner = owner}, std::move(gate));
+    }
+
+    // Closes the gate of each heap with that rest into the list, from the heap of the entry first on, until the list is
+    // full.  The result is the heap after the last one that it asked, or none at the end.  The closure of the walk holds
+    // the name of a heap and not the list, because a closure can use up a list that it holds by reference.
+    // Complexity: O(n) for n heaps.
+    [[nodiscard]] static ChunkOwner close_heaps_at_rest(AllocRoot& root, ChunkOwner first, std::uint32_t epoch,
+                                                        std::uint32_t rest, ClosedHeaps& closed) noexcept {
+        ChunkOwner next = first;
+        while (next != ChunkOwner::none && !closed.is_full()) {
+            ChunkOwner resting = ChunkOwner::none;
+            next = for_heaps_from(root, next, [&resting, epoch, rest](HeapState& heap, ChunkOwner owner) noexcept {
+                if (HeapStateDoor::rest_to_visit(heap, epoch) != rest) return true;
+                resting = owner;
+                return false;
+            });
+            if (resting == ChunkOwner::none) break;
+            close_heap(*root.heap_slots_.get()->view().at(HeapSlotVoucher::built_of(resting)), resting, closed);
+        }
+        return next;
+    }
+
+    // Runs one barrier on each running thread of the process, and then gives each heap of the list with its settled gate
+    // to body.  False with no call of body when the host refuses the barrier, or a filter that came after the first one.
+    // Complexity: one system call, and the calls of body.
+    template <class Body>
+    [[nodiscard]] CRUCIBLE_INLINE static bool has_settled_each(ClosedHeaps&& closed, Body const& body) noexcept {
+        CRUCIBLE_LET_ELSE(barrier, os::register_process_barrier(), (std::move(closed).open_each(), false));
+        return std::move(closed).try_settle_each(barrier, body);
     }
 
     // Visits heaps at rest until they gave each missing page (MemoryShortage of foundation/alloc/Purge.h), and makes the
@@ -892,14 +922,18 @@ struct RootDoor {
         std::uint32_t const epoch = root.host_source_.get()->told_epoch();
         std::uint32_t visits = 0;
         VisitsOfStep state = VisitsOfStep::go_on;
-        auto const visit = [&root, &step, &missing, &visits, epoch](ClosedHeap closed) noexcept {
-            if (visits == kVisitsOfStep) return VisitsOfStep::full;
-            HeapState& heap = *root.heap_slots_.get()->view().at(HeapSlotVoucher::built_of(closed.owner));
-            VisitEnd const end = HeapStateDoor::visit(heap, epoch, std::move(closed.gate));
+        auto const visit = [&root, &step, &missing, &visits, epoch](ChunkOwner owner,
+                                                                    HeapStateDoor::SettledGate settled) noexcept {
+            if (visits == kVisitsOfStep) {
+                std::move(settled).open();
+                return VisitsOfStep::full;
+            }
+            HeapState& heap = *root.heap_slots_.get()->view().at(HeapSlotVoucher::built_of(owner));
+            VisitEnd const end = HeapStateDoor::visit(heap, epoch, std::move(settled));
             // A heap with no visit has no box for a call, and it does not count, so stuck threads hold no flip.
             if (end == VisitEnd::not_run) return VisitsOfStep::go_on;
             step.progress = PurgeProgress::carried;
-            core::ElementCount const pages = offer_boxes_of_visit(root, closed.owner);
+            core::ElementCount const pages = offer_boxes_of_visit(root, owner);
             // A visit with no page makes no call, so it does not count.
             if (pages.raw() != 0) ++visits;
             HeapStateDoor::add_given_pages(heap, pages);
@@ -919,23 +953,18 @@ struct RootDoor {
             ChunkOwner next = root.last_built_.load_acquire();
             while (has_room() && next != ChunkOwner::none) {
                 ClosedHeaps closed{};
-                next = for_heaps_from(root, next, [&closed, epoch, rest](HeapState& heap, ChunkOwner owner) noexcept {
-                    if (HeapStateDoor::rest_to_visit(heap, epoch) != rest) return true;
-                    core::Option<HeapStateDoor::ClosedGate> gate = HeapStateDoor::try_close_gate(heap);
-                    if (gate.is_none()) return true;
-                    static_cast<void>(
-                        closed
-                            .append(ClosedHeap{.owner = owner,
-                                               .gate = std::move(gate).expect("the test above found a closed gate")})
-                            .expect("the walk ends at a full list"));
-                    return closed.size() != kGatesOfBarrier;
-                });
-                if (closed.size() == 0) break;
-                if (!has_run_barrier()) state = VisitsOfStep::end;
-                // The gate of a heap with no visit opens here.
-                std::move(closed).drain([&state, &visit](ClosedHeap heap) noexcept {
-                    if (state == VisitsOfStep::go_on) state = visit(std::move(heap));
-                });
+                next = close_heaps_at_rest(root, next, epoch, rest, closed);
+                if (closed.is_empty()) {
+                    std::move(closed).open_each();
+                    break;
+                }
+                bool const has_settled = has_settled_each(
+                    std::move(closed), [&state, &visit](RestingHeap heap, HeapStateDoor::SettledGate settled) noexcept {
+                        // The gate of a heap with no visit opens here.
+                        if (state != VisitsOfStep::go_on) return std::move(settled).open();
+                        state = visit(heap.owner, std::move(settled));
+                    });
+                if (!has_settled) state = VisitsOfStep::end;
             }
         }
         process_shortage.note_left(missing);

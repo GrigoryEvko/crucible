@@ -110,8 +110,9 @@ public:
     }
 
     // Complexity: one barrier, one exchange, and one load and one store for each slot.
-    template <RecallBarrier Barrier, class Body>
-        requires ::foundation::linear::LentNothrowCall<Body&, Slot, T>
+    template <class Barrier, class Body>
+        requires RecallBarrier<Barrier, RecallGate<Light, Spread>>
+              && ::foundation::linear::LentNothrowCall<Body&, Slot, T>
     [[nodiscard]] bool recall(Barrier const& barrier, Body&& body) noexcept {
         ::foundation::linear::lend_kept(body);
         return gate_.recall(barrier, [this, &body]() noexcept {

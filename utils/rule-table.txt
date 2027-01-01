@@ -559,6 +559,10 @@ home owner foundation::core::BrandedRefDoor include/foundation/core/Branded.h | 
 home owner foundation::core::ColumnRows include/foundation/core/Columns.h | the rows of one scope over the count of some columns: BrandedView befriends it, and its one definition builds the BrandedView of each column of one count, with the fresh brand of one call of with_rows
 home owner foundation::core::WalkRefDoor include/foundation/core/Walk.h | the door of the stage of a zip to the door of a Ref: RefDoor befriends it, and its one definition lends an element of a stage of the zip only to ZipStage
 home owner foundation::core::OneOfRefDoor include/foundation/core/OneOf.h | the door of a OneOf to the door of a Ref: RefDoor befriends it, and its one definition lends the active alternative only to OneOf
+home owner foundation::core::GateBarrierDoor include/foundation/core/RecallGate.h | the door of a closed gate to its last step: SettledGate befriends it, and its one definition makes a settled gate only for the three barriers that it names, each behind its own run with the closed gates that it took, and for the door of a list of gates
+home owner foundation::core::GateListDoor include/foundation/core/ClosedGates.h | the door of a list of closed gates: ClosedGate and GateBarrierDoor befriend it, and its one definition takes a gate into ClosedGates and settles it only behind the run of a named barrier after the append
+home owner foundation::os::ProcessBarrier include/foundation/os/ProcessBarrier.h | the barrier of the process: GateBarrierDoor befriends it, and its one definition settles a closed gate only behind a barrier on each running thread of the process
+home owner foundation::TestGateBarrier include/foundation/RecallGateTesting.h | the barrier of a test: GateBarrierDoor befriends this class template, and its one definition settles a closed gate behind the body of a test only for the Test context
 home owner foundation::core::WindowLoanRefDoor include/foundation/core/WindowStack.h | the door of a WindowLoan to the door of a Ref: RefDoor befriends it, and its one definition lends a stack only to WindowLoan, with the private brand of the loan
 home owner foundation::core::SlotMapRefDoor include/foundation/core/SlotMap.h | the door of a SlotMap to the door of a Ref: RefDoor befriends it, and its one definition lends the live value of a slot only to SlotMap
 home owner foundation::core::ImmortalRefDoor include/foundation/core/Immortal.h | the door of an Immortal to the door of a Ref: RefDoor befriends it, and its one definition lends the object of a filled holder only to Immortal
@@ -1876,6 +1880,9 @@ witness <foundation/core/StreamLines.h> private | foundation::core::StreamLines<
 # A closed gate comes only from the gate that it closed.  Its end opens that
 # gate, so a forged one would open it beside the recall that closed it.
 witness <foundation/core/RecallGate.h> private | foundation::core::ClosedGate<foundation::core::RecallGate<>> | foundation::core::ClosedGate<foundation::core::RecallGate<>>{forge::lvalue<foundation::core::RecallGate<>>()}
+# A settled gate comes only from a barrier that took the closed gate.  A forged one would run the last
+# step beside an owner that is still inside.
+witness <foundation/core/RecallGate.h> private | foundation::core::SettledGate<foundation::core::RecallGate<>> | foundation::core::SettledGate<foundation::core::RecallGate<>>{forge::rvalue<foundation::core::ClosedGate<foundation::core::RecallGate<>>>()}
 # A row, its index, its count, its steps, the offset of a view and a view of a
 # walk of rows come only from mint_strided_rows, so no number becomes a
 # position or an offset of a walk, and no pointer becomes a view of it.

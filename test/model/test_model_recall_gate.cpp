@@ -6,17 +6,21 @@
 // counts wrong.  The slots hold the number of a plain word.  Whoever gets a number writes
 // the word, so a number with two holders is a data race.
 //
-// The search has no barrier of the process.  Both sides of the fence are here a fence with
-// the sequentially consistent order, which gives the same promise.
+// The search has no barrier of the process.  Both sides of the fence are here the fence of the
+// processor (ProcessorLight and ProcessorFence), which gives the same promise.  A wrong form
+// leaves one of the two out.
 
 #include "Litmus.h"
 #include "Runtime.h"
 
 #include <fixy/Core.h>
+#include <foundation/RecallGateTesting.h>
 #include <foundation/core/AtomicWord.h>
+#include <foundation/core/ClosedGates.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/RecallGate.h>
 #include <foundation/core/RecallSlots.h>
+#include <foundation/effects/Effect.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -38,18 +42,24 @@ enum class Missing : std::uint8_t {
     heavy_side,
 };
 
-struct SearchedLight final {
-    static void run() noexcept { core::fence_seq_cst(); }
-};
 struct NoLight final {
     static void run() noexcept {}
 };
 template <Missing Side>
-using LightOf = std::conditional_t<Side == Missing::light_side, NoLight, SearchedLight>;
+using LightOf = std::conditional_t<Side == Missing::light_side, NoLight, core::ProcessorLight>;
 
+// The barrier of a recall.  ProcessorFence takes no gate whose owner runs no fence, so a wrong form needs the
+// barrier of a test.
+constexpr core::ProcessorFence kFence{};
 template <Missing Side>
-void run_barrier() noexcept {
-    if constexpr (Side != Missing::heavy_side) core::fence_seq_cst();
+[[nodiscard]] constexpr auto barrier_of() noexcept {
+    if constexpr (Side == Missing::nothing) {
+        return kFence;
+    } else {
+        return ::foundation::TestGateBarrier{::foundation::effects::testing::test(), []() noexcept {
+                                                 if constexpr (Side != Missing::heavy_side) core::fence_seq_cst();
+                                             }};
+    }
 }
 
 // The owner and a second thread count in one plain word.
@@ -64,14 +74,14 @@ void run_plain_state(model::Run run) noexcept {
             for (std::uint32_t use = 0; use < Uses; ++use)
                 owned += gate.own([&count]() noexcept { ++count; }) ? 1U : 0U;
         },
-        [&]() noexcept { recalled += gate.recall(run_barrier<Side>, [&count]() noexcept { ++count; }) ? 1U : 0U; });
+        [&]() noexcept { recalled += gate.recall(barrier_of<Side>(), [&count]() noexcept { ++count; }) ? 1U : 0U; });
     run.require(count == owned + recalled, "a body did not see the last change of the state");
 }
 
 // An owner that needs the state waits for the end of a recall, and then it uses the state.  So
 // each use of it runs one time, and the wait ends.
 void run_waiting_owner(model::Run run) noexcept {
-    core::RecallGate<SearchedLight> gate{};
+    core::RecallGate<core::ProcessorLight> gate{};
     std::uint32_t count = 0;
     std::uint32_t recalled = 0;
     run.threads(
@@ -83,20 +93,18 @@ void run_waiting_owner(model::Run run) noexcept {
                 }
             }
         },
-        [&]() noexcept {
-            recalled += gate.recall(run_barrier<Missing::nothing>, [&count]() noexcept { ++count; }) ? 1U : 0U;
-        });
+        [&]() noexcept { recalled += gate.recall(kFence, [&count]() noexcept { ++count; }) ? 1U : 0U; });
     run.require(count == 2 + recalled, "an owner that waited lost a use of the state");
 }
 
 // An owner that takes the gate back before it waits.  Each use runs, and a recall whose gate went back runs
 // no body.  Two threads recall, so a second recall can come between the take back and the end of the first one.
 void run_owner_that_takes_back(model::Run run) noexcept {
-    core::RecallGate<SearchedLight> gate{};
+    core::RecallGate<core::ProcessorLight> gate{};
     std::uint32_t count = 0;
     core::FixedArray<std::uint32_t, 2> recalled{};
     auto const recall = [&gate, &count, &recalled](::fixy::Index<2> thread) noexcept {
-        if (gate.recall(run_barrier<Missing::nothing>, [&count]() noexcept { ++count; })) recalled.set(thread, 1);
+        if (gate.recall(kFence, [&count]() noexcept { ++count; })) recalled.set(thread, 1);
     };
     run.threads(
         [&]() noexcept {
@@ -123,7 +131,7 @@ enum class Told : std::uint8_t {
 };
 template <Told Rules>
 void run_told_owner(model::Run run) noexcept {
-    core::RecallGate<SearchedLight> gate{};
+    core::RecallGate<core::ProcessorLight> gate{};
     core::Atomic<std::uint32_t> word{0};
     core::Atomic<std::uint32_t> learned{0};
     std::uint32_t count = 0;
@@ -148,7 +156,7 @@ void run_told_owner(model::Run run) noexcept {
         [&]() noexcept {
             if constexpr (Rules != Told::word_after_the_recall) word.store_release(1);
             bool const was_unknown = learned.load_acquire() == 0;
-            static_cast<void>(gate.recall(run_barrier<Missing::nothing>, [&]() noexcept {
+            static_cast<void>(gate.recall(kFence, [&]() noexcept {
                 bool const is_unknown = Rules == Told::old_answer ? was_unknown : learned.load_acquire() == 0;
                 if (!is_unknown) return;
                 ++count;
@@ -171,7 +179,7 @@ enum class LastUse : std::uint8_t {
 };
 template <std::uint32_t Flips, std::uint32_t Uses, LastUse Last>
 void run_resting_owner(model::Run run) noexcept {
-    core::RecallGate<SearchedLight> gate{};
+    core::RecallGate<core::ProcessorLight> gate{};
     core::Atomic<std::uint32_t> epoch{0};
     core::Atomic<std::uint32_t> looked{0};
     std::uint32_t count = 0;
@@ -200,7 +208,7 @@ void run_resting_owner(model::Run run) noexcept {
                 epoch.store_release(flip);
                 std::uint32_t const rest = looked.load_acquire();
                 if (flip - rest < 2) continue;
-                static_cast<void>(gate.recall(run_barrier<Missing::nothing>, [&]() noexcept {
+                static_cast<void>(gate.recall(kFence, [&]() noexcept {
                     if (looked.load_acquire() != rest) return;
                     ++count;
                     ++visited;
@@ -222,7 +230,7 @@ enum class RestCount : std::uint8_t {
 };
 template <RestCount Count>
 void run_owner_beside_quiet_flips(model::Run run) noexcept {
-    core::RecallGate<SearchedLight> gate{};
+    core::RecallGate<core::ProcessorLight> gate{};
     core::Atomic<std::uint32_t> told{0};
     core::Atomic<std::uint32_t> asked{0};
     core::Atomic<std::uint32_t> looked{0};
@@ -254,7 +262,7 @@ void run_owner_beside_quiet_flips(model::Run run) noexcept {
                 std::uint32_t const now = Count == RestCount::all_news ? told.load_acquire() : flip;
                 std::uint32_t const rest = looked.load_acquire();
                 if (now - rest < 2) continue;
-                static_cast<void>(gate.recall(run_barrier<Missing::nothing>, [&]() noexcept {
+                static_cast<void>(gate.recall(kFence, [&]() noexcept {
                     if (looked.load_acquire() != rest) return;
                     ++count;
                     ++visited;
@@ -276,7 +284,7 @@ enum class WholeTurn : std::uint8_t {
 };
 template <WholeTurn Form>
 void run_owner_after_a_whole_turn(model::Run run) noexcept {
-    core::RecallGate<SearchedLight> gate{};
+    core::RecallGate<core::ProcessorLight> gate{};
     core::Atomic<std::uint32_t> word{0};
     core::Atomic<std::uint32_t> looked{0};
     std::uint32_t seen = 0;
@@ -303,7 +311,7 @@ void run_owner_after_a_whole_turn(model::Run run) noexcept {
                 if (flip < 2) continue;
                 // The second of the news is the asked flip.
                 constexpr std::uint32_t kAsked = 1;
-                static_cast<void>(gate.recall(run_barrier<Missing::nothing>, [&]() noexcept {
+                static_cast<void>(gate.recall(kFence, [&]() noexcept {
                     if (looked.load_acquire() != 0) return;
                     if (Form == WholeTurn::leaves_the_state && seen == flip % 2) return;
                     if (Form == WholeTurn::reads_the_asked_count && seen == kAsked % 2) return;
@@ -331,14 +339,11 @@ enum class Repair : std::uint8_t {
 };
 template <ParentRecall Parent, Repair Form>
 void run_child_of_a_fork(model::Run run) noexcept {
-    using Gate = core::RecallGate<SearchedLight>;
+    using Gate = core::RecallGate<core::ProcessorLight>;
     Gate gate{};
     core::Atomic<std::uint32_t> live{0};
     std::uint32_t count = 0;
     std::uint32_t visited = 0;
-    // The recall of the parent has no last step here, and its end comes after each thread of the program.
-    core::Option<Gate::Closed> parent = core::none;
-    if constexpr (Parent == ParentRecall::closed_the_gate) parent = gate.try_close();
     auto const run_child = [&]() noexcept {
         run.threads(
             [&]() noexcept {
@@ -354,7 +359,7 @@ void run_child_of_a_fork(model::Run run) noexcept {
             },
             [&]() noexcept {
                 if (live.load_acquire() == 0) return;
-                static_cast<void>(gate.recall(run_barrier<Missing::nothing>, [&]() noexcept {
+                static_cast<void>(gate.recall(kFence, [&]() noexcept {
                     ++count;
                     ++visited;
                 }));
@@ -363,7 +368,11 @@ void run_child_of_a_fork(model::Run run) noexcept {
     };
     if constexpr (Parent == ParentRecall::ran_a_body) {
         // The child lives inside of the body, so it finds the mark of a body that runs.
-        run.require(gate.recall(run_barrier<Missing::nothing>, run_child), "the parent ran no body");
+        run.require(gate.recall(kFence, run_child), "the parent ran no body");
+    } else if constexpr (Parent == ParentRecall::closed_the_gate) {
+        // The recall of the parent has no last step here, and its end comes after each thread of the program.
+        Gate::Closed const parent = gate.try_close().expect("no other recall runs");
+        run_child();
     } else {
         run_child();
     }
@@ -371,17 +380,50 @@ void run_child_of_a_fork(model::Run run) noexcept {
 
 // Two threads recall one gate beside its owner.
 void run_two_recalls(model::Run run) noexcept {
-    core::RecallGate<SearchedLight> gate{};
+    core::RecallGate<core::ProcessorLight> gate{};
     std::uint32_t count = 0;
     std::uint32_t owned = 0;
     ::fixy::FixedArray<std::uint32_t, 2> recalled{};
     auto const recall = [&gate, &count]() noexcept {
-        return gate.recall(run_barrier<Missing::nothing>, [&count]() noexcept { ++count; }) ? 1U : 0U;
+        return gate.recall(kFence, [&count]() noexcept { ++count; }) ? 1U : 0U;
     };
     run.threads([&]() noexcept { owned += gate.own([&count]() noexcept { ++count; }) ? 1U : 0U; },
                 [&]() noexcept { recalled.set(::fixy::index<0>(), recall()); },
                 [&]() noexcept { recalled.set(::fixy::index<1>(), recall()); });
     run.require(count == owned + recalled.at(::fixy::index<0>()) + recalled.at(::fixy::index<1>()),
+                "a body did not see the last change of the state");
+}
+
+// One barrier for a list of closed gates.  The list holds the gates of the owners that no other recall holds, each with
+// the place of its owner.
+template <Missing Side = Missing::nothing>
+void run_list_of_gates(model::Run run) noexcept {
+    using Gate = core::RecallGate<LightOf<Side>>;
+    ::fixy::FixedArray<std::uint32_t, 2> counts{};
+    ::fixy::FixedArray<std::uint32_t, 2> uses{};
+    Gate first{};
+    Gate second{};
+    auto const use = [&counts, &uses](Gate& gate, ::fixy::Index<2> place) noexcept {
+        if (gate.own([&counts, place]() noexcept { counts.set(place, counts.at(place) + 1); }))
+            uses.set(place, uses.at(place) + 1);
+    };
+    std::uint32_t recalled = 0;
+    run.threads([&]() noexcept { use(first, ::fixy::index<0>()); }, [&]() noexcept { use(second, ::fixy::index<1>()); },
+                [&]() noexcept {
+                    core::ClosedGates<std::uint32_t, 2, Gate> gates{};
+                    gates.append(0, first.try_close().expect("one recall"));
+                    gates.append(1, second.try_close().expect("one recall"));
+                    std::move(gates).settle_each(
+                        barrier_of<Side>(),
+                        [&counts, &recalled](std::uint32_t owner, core::SettledGate<Gate> settled) noexcept {
+                            ::fixy::Index<2> const place = ::fixy::Index<2>::check(owner).expect("two owners");
+                            if (std::move(settled).recall(
+                                    [&counts, place]() noexcept { counts.set(place, counts.at(place) + 1); }))
+                                ++recalled;
+                        });
+                });
+    run.require(counts.at(::fixy::index<0>()) + counts.at(::fixy::index<1>())
+                    == uses.at(::fixy::index<0>()) + uses.at(::fixy::index<1>()) + recalled,
                 "a body did not see the last change of the state");
 }
 
@@ -400,14 +442,13 @@ void run_one_barrier(model::Run run) noexcept {
     std::uint32_t recalled = 0;
     run.threads([&]() noexcept { use(first, ::fixy::index<0>()); }, [&]() noexcept { use(second, ::fixy::index<1>()); },
                 [&]() noexcept {
-                    auto closed_first = first.try_close();
-                    auto closed_second = second.try_close();
-                    run_barrier<Side>();
+                    auto [first_settled, second_settled] = barrier_of<Side>().settle(
+                        first.try_close().expect("one recall"), second.try_close().expect("one recall"));
                     auto const count = [&counts](::fixy::Index<2> place) noexcept {
                         return [&counts, place]() noexcept { counts.set(place, counts.at(place) + 1); };
                     };
-                    if (std::move(closed_first).expect("one recall").recall(count(::fixy::index<0>()))) ++recalled;
-                    if (std::move(closed_second).expect("one recall").recall(count(::fixy::index<1>()))) ++recalled;
+                    if (std::move(first_settled).recall(count(::fixy::index<0>()))) ++recalled;
+                    if (std::move(second_settled).recall(count(::fixy::index<1>()))) ++recalled;
                 });
     run.require(counts.at(::fixy::index<0>()) + counts.at(::fixy::index<1>())
                     == uses.at(::fixy::index<0>()) + uses.at(::fixy::index<1>()) + recalled,
@@ -437,7 +478,7 @@ void run_owner_slot(model::Run run) noexcept {
             }
         },
         [&]() noexcept {
-            static_cast<void>(slots.recall(run_barrier<Side>, [&](auto /*slot*/, Name /*name*/) noexcept {
+            static_cast<void>(slots.recall(barrier_of<Side>(), [&](auto /*slot*/, Name /*name*/) noexcept {
                 ++word;
                 ++recalled;
             }));
@@ -463,7 +504,7 @@ void run_filled_slot(model::Run run) noexcept {
         [&]() noexcept {
             ++word;
             run.require(slots.try_fill(::fixy::index<0>(), Name{0}), "a new slot is full");
-            static_cast<void>(slots.recall(run_barrier<Side>, [&](auto /*slot*/, Name /*name*/) noexcept {
+            static_cast<void>(slots.recall(barrier_of<Side>(), [&](auto /*slot*/, Name /*name*/) noexcept {
                 ++word;
                 ++recalled;
             }));
@@ -533,11 +574,13 @@ int main() {
     expect_success("a plain state", run_plain_state<2>);
     expect_success("two recalls", run_two_recalls);
     expect_success("one barrier for two gates", run_one_barrier<>, kLimits);
+    expect_success("one barrier for a list of gates", run_list_of_gates<>, kLimits);
     expect_success("a slot of its owner", run_owner_slot<2>);
     expect_success("a slot of a filler", run_filled_slot<>);
     expect_failure("an owner with no light side", "a data race", run_plain_state<1, Missing::light_side>);
     expect_failure("a recall with no heavy side", "a data race", run_plain_state<1, Missing::heavy_side>);
     expect_failure("two gates with no barrier", "a data race", run_one_barrier<Missing::heavy_side>);
+    expect_failure("a list of gates with no barrier", "a data race", run_list_of_gates<Missing::heavy_side>);
     // The owner and the recall both hold the number, and the next lap of the owner writes its
     // word.
     expect_failure("a slot with no light side", "a data race", run_owner_slot<2, Missing::light_side>);

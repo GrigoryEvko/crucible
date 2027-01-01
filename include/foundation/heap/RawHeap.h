@@ -41,6 +41,7 @@
 
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
+#include <foundation/RecallGateTesting.h>
 #include <foundation/alloc/AmbientBlock.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/FreePages.h>
@@ -95,9 +96,9 @@ class RawHeapDoor final : ::foundation::NoObject<RawHeapDoor> {
 
     // Runs body while the gate of the heap is closed, as in the middle of a visit of the purger.
     template <class Body>
-    static void with_closed_gate_(HeapState& heap, Body const& body) noexcept {
+    static void with_closed_gate_(::foundation::effects::Test const& test, HeapState& heap, Body const& body) noexcept {
         // The thread of the heap calls it or waits for it, so no barrier is necessary.
-        bool const has_run = heap.gate_.recall([]() noexcept {}, body);
+        bool const has_run = heap.gate_.recall(::foundation::TestGateBarrier{test, []() noexcept {}}, body);
         CRUCIBLE_FATAL_INVARIANT(has_run);
     }
     [[nodiscard]] static bool has_filled_box_(HeapState const& heap) noexcept { return heap.has_filled_box_(); }
@@ -218,8 +219,7 @@ public:
     template <class Body>
     static void with_closed_gate(::foundation::effects::Test const& test, ::foundation::alloc::HeapState& heap,
                                  Body const& body) noexcept {
-        static_cast<void>(test);
-        ::foundation::alloc::detail::RawHeapDoor::with_closed_gate_(heap, body);
+        ::foundation::alloc::detail::RawHeapDoor::with_closed_gate_(test, heap, body);
     }
 
     // Takes the pages of the span out of the boxes of the heap, as a take of a block on them does.  The heap

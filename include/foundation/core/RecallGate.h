@@ -19,11 +19,19 @@
 //                       out.  False when the owner is inside own, or when another
 //                       recall runs, and body did not run
 //   gate.try_close()    the first step of a recall alone: a ClosedGate, or no value when
-//                       another recall runs.  Then the caller runs one barrier for all
-//                       the gates that it closed
-//   std::move(closed).recall(body)
+//                       another recall runs
+//   barrier.settle(std::move(closed))
+//                       the second step: runs the barrier, and gives the gate back as a
+//                       SettledGate.  One barrier can take some closed gates, and it gives
+//                       a Record of them back.  ClosedGates of foundation/core/ClosedGates.h
+//                       holds a number of gates that the run decides
+//   std::move(settled).recall(body)
 //                       the last step: runs body as recall does, and opens the gate.  A
-//                       ClosedGate that ends with no recall opens its gate too
+//                       ClosedGate that ends with no barrier opens its gate too
+//   std::move(settled).open()
+//                       opens the gate with no last step
+//   ProcessorFence      the barrier for a gate whose owner runs the same fence
+//                       (ProcessorLight), on a host that refuses the barrier of the process
 //   gate.open_after_fork()
 //                       opens the gate in a child of fork()
 //   gate.forget_recall_after_fork()
@@ -62,9 +70,21 @@
 //   CompilerBarrier, the owner runs only a barrier of the compiler, and barrier must
 //   return after each running thread of the process passed a full barrier, as
 //   ProcessBarrier::run does (foundation/os/ProcessBarrier.h).  On a host that refuses
-//   it, a caller gives a Light with a fence of the processor and a barrier of the same
-//   kind, or it recalls nothing.  No type proves that the caller of try_close ran the
-//   barrier before the last step.
+//   it, a caller takes the Light ProcessorLight and the barrier ProcessorFence, or it
+//   recalls nothing.
+//
+// Proof
+//   The types hold the order of the three steps.  A ClosedGate has no last step.  Only a
+//   barrier makes a SettledGate, and it makes it out of a ClosedGate that it takes, behind
+//   its run.  So a barrier from before the close proves nothing: no gate went through it.
+//   GateBarrierDoor names each barrier, and each one that does less than a full barrier on
+//   each running thread gives its reason at its class:
+//     os::ProcessBarrier     foundation/os/ProcessBarrier.h
+//     ProcessorFence         below, for a gate with ProcessorLight alone
+//     TestGateBarrier        foundation/RecallGateTesting.h, with the Test context
+//   Each build refuses a second last step of one SettledGate, and a SettledGate that ends with
+//   none.  The gate of the landings refuses a ClosedGate that goes to two barriers
+//   (use-after-move), and the second barrier ends the process.
 //
 // Fork
 //   The constructor is constexpr and the two marks of an open gate are zero, so a
@@ -79,14 +99,31 @@
 //   end the mark of the outer one.
 
 #include <foundation/Linear.h>
+#include <foundation/NoObject.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/AtomicWord.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Record.h>
 
 #include <concepts>
 #include <cstdint>
 #include <type_traits>
+#include <utility>
+
+namespace foundation::os {
+
+class ProcessBarrier;
+
+}  // namespace foundation::os
+
+namespace foundation {
+
+template <class Run>
+class TestGateBarrier;
+
+}  // namespace foundation
 
 namespace foundation::core {
 
@@ -95,19 +132,22 @@ struct CompilerBarrier final {
     CRUCIBLE_INLINE static void run() noexcept { __atomic_signal_fence(__ATOMIC_SEQ_CST); }
 };
 
+// The side of the owner when the recall runs a fence of its processor alone (ProcessorFence).
+struct ProcessorLight final {
+    CRUCIBLE_INLINE static void run() noexcept { fence_seq_cst(); }
+};
+
 // The side of the owner in the fence of a recall.
 template <class Light>
 concept RecallLight = requires {
     { Light::run() } noexcept -> std::same_as<void>;
 };
 
-// A body that takes nothing, gives nothing and throws nothing: the barrier of a recall,
-// and the use of the state behind a gate.
+// A body that takes nothing, gives nothing and throws nothing: the use of the state behind
+// a gate.
 template <class Body>
 concept GateBody =
     ::foundation::linear::LentNothrowCall<Body&> && std::is_void_v<::foundation::linear::lent_result_t<Body&>>;
-template <class Barrier>
-concept RecallBarrier = GateBody<Barrier const>;
 
 // A question about a word that tells of a recall (own_unless).
 template <class Question>
@@ -137,10 +177,14 @@ struct alignas(64) SpreadCell<T, SlotSpread::a_line_each> final {
 template <RecallLight Light = CompilerBarrier, SlotSpread Spread = SlotSpread::together>
 class RecallGate;
 
-// A gate that a recall closed, before its barrier.  It holds the one right to the last
+template <class Gate>
+class SettledGate;
+class GateListDoor;
+
+// A gate that a recall closed, before its barrier.  It holds the one right to the next
 // step, and it opens the gate when it ends.  The gate outlives it.
 template <class Gate>
-class [[nodiscard]] ClosedGate final {
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::scope_end_door{}]] ClosedGate final {
 public:
     ClosedGate(ClosedGate const&) = delete("one recall opens its gate one time");
     ClosedGate& operator=(ClosedGate const&) = delete("one recall opens its gate one time");
@@ -150,24 +194,124 @@ public:
         if (gate_ != nullptr) gate_->open_();
     }
 
-    // Runs body when the owner is out, and then opens the gate.  The caller ran a barrier
-    // on each thread of the process after the close.  False when the owner is inside, and
-    // body did not run.  A closed gate that moved holds no gate, so it gives false.
-    // Complexity: one load, one store and the cost of body.
-    template <GateBody Body>
-    [[nodiscard]] bool recall(Body&& body) && noexcept {
-        if (gate_ == nullptr) return false;
-        bool const has_run = gate_->run_and_open_(body);
-        gate_ = nullptr;
-        return has_run;
-    }
+    template <class Body>
+    void recall(Body&&) && = delete("no barrier ran behind the close of this gate, so the owner can still be inside: "
+                                    "give the closed gate to settle of a barrier, and recall the gate that comes back");
 
 private:
     friend Gate;
+    friend class SettledGate<Gate>;
+    friend class GateListDoor;
     explicit ClosedGate(Gate& gate) noexcept : gate_{__builtin_addressof(gate)} {}
 
     // Null after a move or after the last step.
     Gate* gate_;
+};
+
+// A closed gate behind its barrier.  It holds the one right to the last step, and only
+// GateBarrierDoor makes one.  It holds its gate, or none after the last step or a move.  So it
+// carries the annotation sum of foundation/Linear.h, and each build refuses a settled gate that
+// ends with no last step, and a last step of one that holds no gate.
+template <class Gate>
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::sum{}]] SettledGate final {
+public:
+    SettledGate(SettledGate const&) = delete("one recall opens its gate one time");
+    SettledGate& operator=(SettledGate const&) = delete("one recall opens its gate one time");
+    SettledGate(SettledGate&&) noexcept = default;
+    SettledGate& operator=(SettledGate&&) = delete("a settled gate keeps its gate for its life");
+    ~SettledGate() = default;
+
+    // Runs body when the owner is out, and then opens the gate.  False when the owner is
+    // inside, and body did not run.  A settled gate with no gate ends the process where the
+    // compiler does not know that it is empty.
+    // Complexity: one load, one store and the cost of body.
+    template <GateBody Body>
+    [[= ::foundation::linear::needs_full{}]] [[nodiscard]] bool recall(Body&& body) && noexcept {
+        CRUCIBLE_FATAL_INVARIANT(closed_.gate_ != nullptr);
+        bool const has_run = closed_.gate_->run_and_open_(body);
+        closed_.gate_ = nullptr;
+        return has_run;
+    }
+
+    // Opens the gate with no last step, for a caller that learns behind the barrier that it has
+    // no use for the state.  Complexity: one store.
+    [[= ::foundation::linear::needs_full{}]] void open() && noexcept {
+        CRUCIBLE_FATAL_INVARIANT(closed_.gate_ != nullptr);
+        closed_.gate_->open_();
+        closed_.gate_ = nullptr;
+    }
+
+private:
+    friend class GateBarrierDoor;
+    explicit SettledGate(ClosedGate<Gate>&& closed) noexcept : closed_{static_cast<ClosedGate<Gate>&&>(closed)} {
+        CRUCIBLE_FATAL_INVARIANT(closed_.gate_ != nullptr);
+    }
+
+    ClosedGate<Gate> closed_;
+};
+
+namespace detail {
+
+template <class... Gates>
+struct SettledGatesOf final {
+    using type = Record<SettledGate<Gates>...>;
+};
+template <class Gate>
+struct SettledGatesOf<Gate> final {
+    using type = SettledGate<Gate>;
+};
+
+}  // namespace detail
+
+// What a barrier gives back for the closed gates that it took: one settled gate, or a
+// Record of them in their order.
+template <class... Gates>
+using settled_gates_t = typename detail::SettledGatesOf<Gates...>::type;
+
+class ProcessorFence;
+
+// The one maker of a SettledGate.  Its maker is private, and each friend is a barrier or the
+// door of a list of gates.  The invariant: a friend calls it behind the run of a barrier, with
+// the closed gates that it took before that run.  A home owner row of utils/rule-table.txt keeps this definition in
+// this header.
+class GateBarrierDoor final : ::foundation::NoObject<GateBarrierDoor> {
+    friend class ::foundation::os::ProcessBarrier;
+    friend class ProcessorFence;
+    template <class Run>
+    friend class ::foundation::TestGateBarrier;
+    friend class GateListDoor;
+
+    template <class... Gates>
+        requires(sizeof...(Gates) > 0)
+    [[nodiscard]] static settled_gates_t<Gates...> settle_(ClosedGate<Gates>&&... closed) noexcept {
+        return settled_gates_t<Gates...>{SettledGate<Gates>{std::move(closed)}...};
+    }
+};
+
+// The fence of the processor as the barrier of a recall.  It orders the caller alone, so the
+// owner has to run the same fence in each use: settle takes only a gate with ProcessorLight.
+// Then each side stores its mark, runs the fence and reads the mark of the other, and at
+// least one of the two sees the other (fence_seq_cst of foundation/core/AtomicWord.h).  A
+// caller takes it on a host that refuses the barrier of the process, or for an owner that
+// is not hot.
+class ProcessorFence final {
+public:
+    static void run() noexcept { fence_seq_cst(); }
+
+    template <SlotSpread... Spreads>
+        requires(sizeof...(Spreads) > 0)
+    [[nodiscard]] settled_gates_t<RecallGate<ProcessorLight, Spreads>...>
+    settle(ClosedGate<RecallGate<ProcessorLight, Spreads>>&&... closed) const noexcept {
+        run();
+        return GateBarrierDoor::settle_(std::move(closed)...);
+    }
+};
+
+// A barrier of a recall of the gate: it takes the closed gate and gives it back behind its
+// run.  Only the friends of GateBarrierDoor can make the result.
+template <class Barrier, class Gate>
+concept RecallBarrier = requires(Barrier const& barrier, ClosedGate<Gate>&& closed) {
+    { barrier.settle(static_cast<ClosedGate<Gate>&&>(closed)) } noexcept -> std::same_as<SettledGate<Gate>>;
 };
 
 template <RecallLight Light, SlotSpread Spread>
@@ -224,11 +368,11 @@ public:
     [[nodiscard]] bool is_closed() const noexcept { return keeps_owner_out_(closed_.value.load_acquire()); }
 
     // Complexity: one exchange, one barrier and the cost of body.
-    template <RecallBarrier Barrier, GateBody Body>
+    template <class Barrier, GateBody Body>
+        requires RecallBarrier<Barrier, RecallGate>
     [[nodiscard]] bool recall(Barrier const& barrier, Body&& body) noexcept {
         if (!has_closed_()) return false;
-        ::foundation::linear::call_lent(barrier);
-        return run_and_open_(body);
+        return barrier.settle(Closed{*this}).recall(body);
     }
 
     [[nodiscard]] Option<Closed> try_close() noexcept {
@@ -251,6 +395,7 @@ public:
 
 private:
     friend Closed;
+    friend class SettledGate<RecallGate>;
 
     // The mark of the recalls.  Each mark from kClosed on keeps the owner out, so the owner tests it with
     // one compare.  Only the recall that closed the gate moves it to kOpen or to kRuns, and only the owner

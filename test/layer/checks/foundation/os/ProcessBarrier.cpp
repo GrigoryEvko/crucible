@@ -3,6 +3,7 @@
 #include <foundation/os/ProcessBarrier.h>
 
 #include <foundation/core/Choice.h>
+#include <foundation/core/RecallGate.h>
 #include <foundation/os/Errno.h>
 
 #include <type_traits>
@@ -22,5 +23,10 @@ static_assert(
     std::is_same_v<decltype(&ProcessBarrier::try_run),
                    ::foundation::core::Result<::foundation::core::Unit, Errno> (ProcessBarrier::*)() const noexcept>);
 static_assert(noexcept(register_process_barrier()));
+
+// The barrier settles a gate of each light side, because it reaches each thread of the process.
+static_assert(::foundation::core::RecallBarrier<ProcessBarrier, ::foundation::core::RecallGate<>>);
+static_assert(::foundation::core::RecallBarrier<ProcessBarrier,
+                                                ::foundation::core::RecallGate<::foundation::core::ProcessorLight>>);
 
 }  // namespace foundation::os::detail::process_barrier_self_test

@@ -7,6 +7,10 @@
 //                               registration
 //   barrier.run()               the barrier
 //   barrier.try_run()           the barrier, or the Errno of a filter that came later
+//   barrier.settle(std::move(closed)), barrier.try_settle(std::move(closed))
+//                               the same two for closed gates of foundation/core/RecallGate.h:
+//                               the barrier runs behind the close, and each gate comes back
+//                               with the last step of its recall
 //
 // Use
 //   It is the heavy side of a store-load order between two threads.  The light side is a
@@ -39,7 +43,10 @@
 
 #include <foundation/ByteSeal.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/RecallGate.h>
 #include <foundation/os/Errno.h>
+
+#include <utility>
 
 namespace foundation::os {
 
@@ -62,6 +69,25 @@ public:
     // process.
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, Errno> try_run() const noexcept;
     void run() const noexcept;
+
+    // Takes one closed gate or some of them, runs one barrier, and gives the gates back behind
+    // it.  A refused barrier settles no gate: the closed ones stay with the caller and open at
+    // their end.  Complexity: as run.
+    template <class... Gates>
+        requires(sizeof...(Gates) > 0)
+    [[nodiscard]] ::foundation::core::settled_gates_t<Gates...>
+    settle(::foundation::core::ClosedGate<Gates>&&... closed) const noexcept {
+        run();
+        return ::foundation::core::GateBarrierDoor::settle_(std::move(closed)...);
+    }
+    template <class... Gates>
+        requires(sizeof...(Gates) > 0)
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::settled_gates_t<Gates...>, Errno>
+    try_settle(::foundation::core::ClosedGate<Gates>&&... closed) const noexcept {
+        CRUCIBLE_TRY(ran, try_run());
+        static_cast<void>(ran);
+        return ::foundation::core::GateBarrierDoor::settle_(std::move(closed)...);
+    }
 
 private:
     constexpr ProcessBarrier() noexcept {}

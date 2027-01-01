@@ -1647,6 +1647,11 @@
       "constructor": "(?<!~)\\bSegmentRunCursor\\("
     },
     {
+      "name": "neg_witness_core_settledgate_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bSettledGate\\("
+    },
+    {
       "name": "neg_witness_core_sharedarena_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bSharedArena\\("
@@ -5134,6 +5139,10 @@
     },
     {
       "type": "foundation::core::ClosedGate<foundation::core::RecallGate<>>",
+      "header": "foundation/core/RecallGate.h"
+    },
+    {
+      "type": "foundation::core::SettledGate<foundation::core::RecallGate<>>",
       "header": "foundation/core/RecallGate.h"
     },
     {
