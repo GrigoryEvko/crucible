@@ -548,20 +548,72 @@ struct Rounds final {
 }
 
 // A take can pass the next limit just after a different thread armed it for a refused start.  That thread still
-// has the turn then, so it looks again.  Each round has one such take and no take after it, and the take is
-// then the one that nobody answered.  In each even round, the thread of that take counts the pauses up to the
-// refusal, which comes just before the arm.  In the next round, it takes at about that time.  The first round of a
-// child is an even one.
-void take_meets_a_refused_start(Rounds rounds) noexcept {
+// has the turn then, so it looks again.  The turn ends sooner than a whole take counts its bytes.  So one thread
+// waits for the count of the refusal, which comes just before the arm, and then it only counts the bytes of a take.
+// The pauses between the two move the count over the end of the turn.  No take comes after the count, so the bytes
+// stay past the limit when nobody looks again.  The distance of the two cores decides how often the count meets the
+// turn.  In an optimized build it seldom does, because the turn ends before the other thread sees the refusal.
+void count_of_a_take_meets_a_refused_start() noexcept {
+    constexpr std::uint32_t kRounds = 256;
+    constexpr std::uint32_t kMostPauses = 4;
+    constexpr ::fixy::ByteCount kTaken{kWideSpanBytes};
+    Meeting meeting{2};
+    ::fixy::Box<pages::HostChunkPurger> purger = own_the_purger();
+    ::fixy::thread::run_joined_raw_probe(
+        kSetter, kTest, "the threads share the helper of the process on purpose", ::fixy::thread::ThreadOptions{},
+        [&meeting, &purger] noexcept {
+            meeting.meet();
+            // The other thread limits the threads here.
+            meeting.meet();
+            for (std::uint32_t round = 0; round < kRounds; ++round) {
+                static_cast<void>(purger->trim(kTest));
+                pages::set_memory_helper(kSetter, MemoryHelper::on);
+                static_cast<void>(take_unread_span(kWideSpanBytes));
+                meeting.meet();
+                // The other thread looks at the limit here, and then it takes its bytes back.
+                meeting.meet();
+            }
+        },
+        [&meeting] noexcept {
+            // Both threads run after this meeting, so the limit refuses the helper alone.
+            meeting.meet();
+            CRUCIBLE_TEST_ASSERT(kTest, ::test_thread_limit::limit_threads_to_one());
+            std::uint64_t refused = count_refused_starts();
+            meeting.meet();
+            for (std::uint32_t round = 0; round < kRounds; ++round) {
+                present_round.store_release(round);
+                while (count_refused_starts() == refused)
+                    CRUCIBLE_SPIN_PAUSE;
+                spin_for(round % kMostPauses);
+                alloc::process_held_memory.note_mapped(kTaken);
+                meeting.meet();
+                bool const is_answered = !alloc::process_held_memory.is_past_limit();
+                if (!is_answered) report_state("nobody looked again after the count of a take");
+                CRUCIBLE_TEST_ASSERT(kTest, is_answered);
+                alloc::process_held_memory.note_returned(kTaken);
+                refused = count_refused_starts();
+                meeting.meet();
+            }
+        })
+        .expect("the host starts the two threads of the case");
+    CRUCIBLE_TEST_ASSERT(kTest, count_starts() == 0 && count_refused_starts() >= kRounds);
+}
+
+// The same with whole takes.  Each round has one take beside a refused start and no take after it.  In each even
+// round, the thread of that take counts the pauses up to the refusal.  In the next round, it takes at about that time.
+// The take seldom meets the turn, so these rounds hold the path of a whole take, and the case before finds a turn that
+// does not look again.
+void take_meets_a_refused_start() noexcept {
+    constexpr std::uint32_t kRounds = 100;
     // The take itself needs some pauses before it counts its bytes.
     constexpr std::uint32_t kMostLead = 128;
     Meeting meeting{2};
     ::fixy::Box<pages::HostChunkPurger> purger = own_the_purger();
-    auto const run_rounds = [&meeting, rounds](auto const& before_each) noexcept {
+    auto const run_rounds = [&meeting](auto const& before_each) noexcept {
         // Both threads run now, so the limit refuses the helper alone.
         meeting.meet();
         CRUCIBLE_TEST_ASSERT(kTest, ::test_thread_limit::limit_threads_to_one());
-        for (std::uint32_t round = rounds.first; round < rounds.end; ++round) {
+        for (std::uint32_t round = 0; round < kRounds; ++round) {
             before_each(round);
             alloc::NodeSpan const span = take_unread_span(kWideSpanBytes);
             // A take would clear a span that the other thread gave back in this round.
@@ -594,7 +646,7 @@ void take_meets_a_refused_start(Rounds rounds) noexcept {
         })
         .expect("the host starts the two threads of the case");
     CRUCIBLE_TEST_ASSERT(kTest, !alloc::process_held_memory.is_past_limit());
-    CRUCIBLE_TEST_ASSERT(kTest, count_starts() == 0 && count_refused_starts() >= rounds.end - rounds.first);
+    CRUCIBLE_TEST_ASSERT(kTest, count_starts() == 0 && count_refused_starts() >= kRounds);
 }
 
 // One thread turns the helper off, one turns it on, and one takes.  The take can pass the limit while the first
@@ -658,7 +710,7 @@ template <std::uint32_t kRounds, class Body>
 void run_case_side_by_side(core::TextView name, Body body) noexcept {
     constexpr std::uint32_t kChildren = 4;
     constexpr std::uint32_t kRoundsOfChild = kRounds / kChildren;
-    static_assert(kRoundsOfChild * kChildren == kRounds && kRoundsOfChild % 2 == 0);
+    static_assert(kRoundsOfChild * kChildren == kRounds);
     core::FixedList<fp::Child, kChildren> children{};
     for (std::uint32_t child = 0; child < kChildren; ++child) {
         Rounds const rounds{.first = child * kRoundsOfChild, .end = (child + 1) * kRoundsOfChild};
@@ -694,8 +746,8 @@ int main() {
              [] noexcept { helper_takes_the_policy_of_its_starter(os::kSchedBatch, core::TextView{"3"}); });
     run_case("helper_waits_for_a_purger_of_the_program", [] noexcept { helper_waits_for_a_purger_of_the_program(); });
     run_case("settings_meet_takes", [] noexcept { settings_meet_takes(); });
-    run_case_side_by_side<2000>("take_meets_a_refused_start",
-                                [](Rounds rounds) noexcept { take_meets_a_refused_start(rounds); });
+    run_case("count_of_a_take_meets_a_refused_start", [] noexcept { count_of_a_take_meets_a_refused_start(); });
+    run_case("take_meets_a_refused_start", [] noexcept { take_meets_a_refused_start(); });
     run_case_side_by_side<4000>("take_meets_the_join_of_off",
                                 [](Rounds rounds) noexcept { take_meets_the_join_of_off(rounds); });
     ::fixy::check::pass(kTest, "test_os_memory_helper: PASSED\n");
