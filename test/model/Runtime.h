@@ -171,7 +171,9 @@ struct Limits final {
     // spin waits.  So a wait that ends at its deadline missed its wake, and a program can
     // refuse that end.  False lets each deadline pass at each step.
     bool has_far_deadlines = false;
-    std::uint8_t pad_at_end = 0;
+    // True makes a block of the heap that is live at the end of an execution a failure, for a
+    // program that ends each of its owners.
+    bool refuses_lost_blocks = false;
 };
 
 using ReasonText = ::fixy::FixedText<256>;

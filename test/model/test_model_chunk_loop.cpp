@@ -5,6 +5,11 @@
 //                     of no item, and the end of the stream
 //   run_a_reader_that_closes
 //                     the reader closes before the end of a content, and the writer ends too
+//   run_a_close_inside_a_call
+//                     the same, and the end of a chunk comes inside one put_each
+//   run_a_close_between_contents
+//                     each chunk is the first part of a content, and the reader closes between two
+//                     contents
 //   run_with_no_join  the loop ends as soon as its look finds the end of each side, and no join
 //                     comes before that.  So the orders of the loop alone put each access of the two
 //                     threads before the end of the chunks
@@ -143,6 +148,76 @@ void run_a_reader_that_closes(model::Run run) noexcept {
     });
 }
 
+// The same with one call that makes five items, so the end of a chunk comes inside the call.
+template <Item Chunks>
+void run_a_close_inside_a_call(model::Run run) noexcept {
+    with_loop(run, [run](auto&, auto writer, auto reader) noexcept {
+        model::run_owning_threads(
+            run,
+            [run, own = std::move(writer)]() mutable noexcept {
+                WaitCtx const ctx{eff::testing::bg()};
+                bool is_put = true;
+                bool const is_passed = own.template write_content<ParkAtOnce>(
+                                              ctx,
+                                              [&is_put](auto& sink) noexcept {
+                                                  is_put = sink.put_each(5, [](std::size_t position) noexcept {
+                                                      return static_cast<Item>(position);
+                                                  });
+                                              })
+                                           .template is<cc::ContentPassed>();
+                // A reader that closes late lets the last chunk go.
+                run.require(is_put || !is_passed, "a content with a refused put is passed");
+                static_cast<void>(std::move(own).close(ctx));
+            },
+            [run, own = std::move(reader)]() mutable noexcept { read_some_and_close(run, std::move(own), Chunks); });
+    });
+}
+
+// The writer has contents of one item with no last one, so each chunk is the first part of a content.
+// The reader closes after some of them, and the next content finds no reader.
+template <Item Contents>
+void run_a_close_between_contents(model::Run run) noexcept {
+    with_loop(run, [run](auto&, auto writer, auto reader) noexcept {
+        model::run_owning_threads(
+            run,
+            [own = std::move(writer)]() mutable noexcept {
+                WaitCtx const ctx{eff::testing::bg()};
+                Item next = 0;
+                while (own.template write_content<ParkAtOnce>(
+                              ctx, [next](auto& sink) noexcept { static_cast<void>(sink.put(next)); })
+                           .template is<cc::ContentPassed>())
+                    ++next;
+                static_cast<void>(std::move(own).close(ctx));
+            },
+            [run, own = std::move(reader)]() mutable noexcept {
+                WaitCtx const ctx{eff::testing::bg()};
+                Item next = 0;
+                for (Item content = 0; content != Contents; ++content) {
+                    bool const is_whole = own.template read_content<ParkAtOnce>(
+                                                 ctx,
+                                                 [run, &next](Items part) noexcept {
+                                                     for (Item const item : part)
+                                                         run.require(item == next++, "an item is lost");
+                                                 })
+                                              .template is<cc::ContentWhole>();
+                    run.require(is_whole && next == content + 1, "a content of one item is whole");
+                }
+                static_cast<void>(std::move(own).close(ctx));
+            });
+    });
+}
+
+// A Box whose word nobody claims: the control of the check for a block that is live at the end.
+struct Loser final {
+    static void lose(::fixy::Box<Item> box) noexcept {
+        ::foundation::core::box_word_key<Loser> const key{};
+        static_cast<void>(std::move(box).release_to_word(key).seal(key));
+    }
+};
+void run_a_lost_block(model::Run /*run*/) noexcept {
+    Loser::lose(::fixy::mint_box<Item>(eff::testing::test().alloc, Item{1}));
+}
+
 // The owner of the ring of the programs with no join: it makes the proof of a side for one call.
 struct RingOwner final {
     template <class Proof>
@@ -223,6 +298,28 @@ void run_each_with_no_join(model::Run run) noexcept {
 int main() {
     if (model::is_part_run("orders")) {
         model::expect_orders("ChunkRing.h", "", run_each_with_no_join);
+        return 0;
+    }
+    // Each of these programs also ends each block that it takes.
+    constexpr model::Limits kOne{.preemptions = 1, .refuses_lost_blocks = true};
+    constexpr model::Limits kTwo{.preemptions = 2, .refuses_lost_blocks = true};
+    if (model::is_part_run("closes")) {
+        model::expect_failure("a lost block", "a block of the execution is live at its end", run_a_lost_block, kTwo);
+        model::expect_success("a reader that closes at once, inside a call", run_a_close_inside_a_call<0>, kTwo);
+        model::expect_success("a reader that closes after a part, inside a call", run_a_close_inside_a_call<1>, kOne);
+        model::expect_success("a reader that closes before each content", run_a_close_between_contents<0>, kTwo);
+        model::expect_success("a reader that closes after a content", run_a_close_between_contents<1>, kTwo);
+        model::expect_success("a reader that closes after two contents", run_a_close_between_contents<2>, kOne);
+        model::expect_success("a content of exactly the two chunks", run_contents<4>, kOne);
+        model::expect_success("a ring that ends with no join", run_each_with_no_join, {.refuses_lost_blocks = true});
+        return 0;
+    }
+    // Two minutes of one core on an EPYC 9754, green on 2027-01-01.
+    if (model::is_large_run()) {
+        constexpr model::Limits kThree{.preemptions = 3, .refuses_lost_blocks = true};
+        model::expect_success("a reader that closes after a part", run_a_reader_that_closes<1>, kThree);
+        model::expect_success("a reader that closes after a content", run_a_close_between_contents<1>, kThree);
+        model::expect_success("one content of 5 items in 2 chunks", run_contents<5>, kTwo);
         return 0;
     }
     model::expect_success("a ring that ends with no join", run_each_with_no_join);

@@ -154,7 +154,11 @@ public:
                 run_hook(hook);
         }
         if (probe_.is_passing()) fail_counted_spin_();
-        if (current_ == ::fixy::index<0>()) end_execution_();
+        if (current_ == ::fixy::index<0>()) {
+            if (limits_.refuses_lost_blocks && storage_.has_live_block())
+                fail("a block of the execution is live at its end");
+            end_execution_();
+        }
         set_state_(current_, State::ended);
         pass_turn_();
         ::fixy::unreachable();

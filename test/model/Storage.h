@@ -61,6 +61,13 @@ public:
         return BlockState::outside;
     }
 
+    // True when a block that the execution took has no release.  Complexity: linear in the blocks.
+    [[nodiscard]] bool has_live_block() const noexcept {
+        for (std::size_t place = 0; place < count_; ++place)
+            if (blocks_.at(index_of_(place)).state == BlockState::live) return true;
+        return false;
+    }
+
     // Releases the block that starts at address, and gives its size.  No value for an
     // address that starts no live block.
     [[nodiscard]] ::fixy::Option<std::size_t> release(Address address) noexcept {
