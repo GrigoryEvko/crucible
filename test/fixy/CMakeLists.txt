@@ -6102,6 +6102,9 @@ set_tests_properties(test_chunk_loop PROPERTIES PROCESSORS 2)
 # A content past the address space of its child goes through the loop.
 fixy_test(test_chunk_loop_memory)
 set_tests_properties(test_chunk_loop_memory PROPERTIES PROCESSORS 2)
+# A close of each side at each point, and items whose size divides neither a chunk nor a View.
+fixy_test(test_chunk_loop_closes)
+set_tests_properties(test_chunk_loop_closes PROPERTIES PROCESSORS 2)
 
 # The farm of a broadcast channel and a merge channel, with up to 15 workers.
 fixy_test(test_channel_farm)
