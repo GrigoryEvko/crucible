@@ -1222,9 +1222,12 @@ private:
             ::foundation::core::detail::view_of_array_(tasks);
         ::foundation::core::Alloc const alloc =
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx);
+        ::fixy::thread::detail::CallProcess const process{};
         CRUCIBLE_TRY(started,
                      ::fixy::thread::detail::start_thread_tasks(threads, ::fixy::thread::ThreadOptions{}, alloc));
         ::foundation::linear::call_lent(start_call);
+        // The start call can fork the process (the fork beside the threads of a call).
+        process.expect_at_a_join(threads.size());
         ::fixy::thread::detail::join_thread_tasks(threads, alloc);
         return started;
     }

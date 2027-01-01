@@ -266,6 +266,8 @@ start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions co
                    ::foundation::core::Alloc alloc) noexcept {
     if (options.guard_bytes == 0) return ::foundation::core::err(::foundation::os::Errno::einval);
     CRUCIBLE_TRY(policy, read_start_policy());
+    CRUCIBLE_TRY(armed, ::foundation::os::arm_fork_epoch());
+    static_cast<void>(armed);
     auto start_each = [tasks, &options, alloc](StartAttributes& attributes) noexcept -> int {
         OwnMaskDoor own_mask{};
         StarterMask starter_mask{own_mask, own_place, read_begin_cpus(options)};
@@ -315,6 +317,8 @@ run_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions cons
 start_thread_task(thread_task& task, ThreadOptions const& options) noexcept {
     if (options.guard_bytes == 0) return ::foundation::core::err(::foundation::os::Errno::einval);
     CRUCIBLE_TRY(policy, read_start_policy());
+    CRUCIBLE_TRY(armed, ::foundation::os::arm_fork_epoch());
+    static_cast<void>(armed);
     auto start_one = [&task, &options](StartAttributes& attributes) noexcept -> int {
         // One thread has no peer that can fail to start, so its gate is open.
         task.start_gate.restart(StartGate::run);
@@ -352,6 +356,15 @@ void join_thread_task(thread_task& task, ::foundation::core::Alloc alloc) noexce
                   .characters();
     ::foundation::core::fatal("the join of the thread {} of the thread door failed with the error {} of pthread_join",
                               name, code);
+}
+
+CallProcess::CallProcess() noexcept : epoch_{::foundation::os::current_fork_epoch()} {}
+
+void CallProcess::expect_at_a_join(std::size_t threads) const noexcept {
+    if (threads == 0 || ::foundation::os::current_fork_epoch() == epoch_) return;
+    ::foundation::core::fatal("a child of a fork came to the join of a thread door.  The threads of the call run only "
+                              "in the parent, so the child cannot wait for them.  End the child before the call "
+                              "returns: start a program in the continuation, or call _exit there");
 }
 
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>

@@ -103,7 +103,8 @@
 //   as a call with ThreadOptions does, and the end of the owner joins nothing there (the
 //   fork of fixy/os/OwnedThread.h).  A child of a fork in a body holds only the thread of that
 //   body.  The thread ends when the body returns, and the child ends with it, as on a new
-//   thread.
+//   thread.  A child of a fork in a continuation ends with the reason when the continuation
+//   returns (the fork beside the threads of a call of fixy/os/ThreadTasks.h).
 //
 // This header is in the layer X3_os of utils/rule-table.txt.  The bodies are in
 // src/fixy/os/ParkedThreads.cpp.

@@ -108,7 +108,8 @@
 //     A start that fails before the first thread runs is the error of the
 //     Result, with the error number of the call that failed: eagain when the
 //     process or the host has no resources for one more thread, enomem when the
-//     kernel refuses the memory of its alternate stack, eperm when
+//     kernel refuses the memory of its alternate stack or the C library has no
+//     room for the handlers of a fork, eperm when
 //     the caller has no permission for an option, einval for an option that
 //     is not valid, and the error of the read of the policy of the starter.
 //     No thread of the call runs then.  When a body or a
@@ -429,6 +430,21 @@
 //     errors: a first start that fails is the error of the call, and then the
 //     continuation does not run.
 //
+// Fork beside the threads of a call
+//     A continuation can fork the process, for example to start a program.
+//     The child holds only the thread that called fork, so the threads of the
+//     call do not run there, and the child has no value of a body.  A child
+//     that starts a program or ends with _exit in the continuation does so
+//     with no other effect of the door.  When the continuation returns in the
+//     child, the join ends the child with the reason, and the parent goes on
+//     and joins its threads.  The child ends also when each body had ended
+//     before the fork, so its end does not depend on the time of a body.  The
+//     run of a pipeline does the same for a fork in its start call
+//     (CallProcess).  A call with no thread has no join, and its child goes on.
+//     A child of _Fork or of a raw clone runs no handler of the C library, so
+//     the join does not see it, and it must not return (OwnerProcess of
+//     foundation/os/Fork.h).
+//
 // Thread for each right
 //     run_beside_rights is the counted form for threads that each hold one
 //     right, such as the right to arrive at a latch.  It takes a FixedList of
@@ -492,6 +508,7 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/Fork.h>
 #include <foundation/os/GuardedRegion.h>
 #include <foundation/os/SchedWords.h>
 #include <foundation/os/SleeperWord.h>
@@ -764,6 +781,24 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept;
 // the caller, with the tag (the wait of the caller).  A join that the C library
 // refuses ends the process.  Complexity: one post and one sleep.
 void join_thread_task(thread_task& task, ::foundation::core::Alloc alloc) noexcept;
+
+// The process of a call that runs code of its caller between the start of its threads and their
+// join, both in its own frame (the fork beside the threads of a call).  The call builds the object
+// before the start, and asks it before the join.  An OwnedThread has no use for it, because its
+// owner keeps the process of its start.
+//
+// The two bodies are in the source file, so each call of a door stays small.  Each one costs one
+// load.
+class CallProcess final {
+public:
+    CallProcess() noexcept;
+
+    // Ends a child of a fork that came after the constructor, when the call has a thread.
+    void expect_at_a_join(std::size_t threads) const noexcept;
+
+private:
+    ::foundation::os::ForkEpoch const epoch_;
+};
 
 // The options of the thread at a position, from 0, for a caller that starts each thread in a
 // call of its own, such as the seats of a pool.  Under OneCpuEach, the thread takes the CPU
@@ -1342,6 +1377,7 @@ run_beside_(Ctx const& ctx, Source& source, Body body, Continuation continuation
     using Beside = ::foundation::core::Result<Values, start_error_t<Body, Continuation>>;
     joined_frame_<Ctx, BodyCtx, Body> frame{.body = FrameSlot<Body>{static_cast<Body&&>(body)}, .ctx = &ctx};
     thread_task task{::foundation::core::ErasedCall::of<&joined_frame_<Ctx, BodyCtx, Body>::run>(frame)};
+    CallProcess const process{};
     CallThreads<Source> threads{};
     ::foundation::core::Alloc const alloc =
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx);
@@ -1372,6 +1408,7 @@ run_beside_(Ctx const& ctx, Source& source, Body body, Continuation continuation
     // The once door owns the continuation, calls it one time and ends it.
     if constexpr (std::is_void_v<::foundation::linear::once_result_t<Continuation>>) {
         ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
+        process.expect_at_a_join(1);
         threads.join_one(task, alloc);
         threads.give_back();
         if constexpr (std::same_as<Values, ::foundation::core::Unit>) {
@@ -1383,6 +1420,7 @@ run_beside_(Ctx const& ctx, Source& source, Body body, Continuation continuation
     } else {
         beside_result_t_<Continuation> continued =
             ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
+        process.expect_at_a_join(1);
         threads.join_one(task, alloc);
         threads.give_back();
         return Beside{Values{std::move(frame).take_value(), std::move(continued)}};
@@ -1680,6 +1718,7 @@ run_beside_each_(Ctx const& ctx, Source& source, ::foundation::core::Index<Bound
                   "run_beside_each: " CRUCIBLE_CHANNEL_OF_ANOTHER_BODY_REFUSAL);
     using Continued = ::foundation::core::Result<beside_result_t_<Continuation>, start_error_t<Continuation>>;
     counted_threads_<Body, holds_nothing_, Bound> frames{};
+    CallProcess const process{};
     CallThreads<Source> threads{};
     // The start keeps a test and an expect.  A fixture refuses the body with
     // the static_assert above, and GCC then goes on in this body with the
@@ -1702,11 +1741,13 @@ run_beside_each_(Ctx const& ctx, Source& source, ::foundation::core::Index<Bound
     }
     if constexpr (std::is_void_v<::foundation::linear::once_result_t<Continuation>>) {
         ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
+        process.expect_at_a_join(count.raw());
         frames.join(threads, count, alloc);
         return Continued{::foundation::core::Unit{}};
     } else {
         beside_result_t_<Continuation> continued =
             ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
+        process.expect_at_a_join(count.raw());
         frames.join(threads, count, alloc);
         return Continued{std::move(continued)};
     }
@@ -1731,6 +1772,7 @@ run_beside_rights_(Ctx const& ctx, Source& source, ::foundation::core::FixedList
     using Call = right_call_<Ctx, Body>;
     Call const call{.body = &body, .ctx = &ctx};
     counted_threads_<Call, right_slot_<Right>, Max + 1> frames{};
+    CallProcess const process{};
     CallThreads<Source> threads{};
     // The last right of the list goes first, so no right moves inside the list.
     for (std::size_t left = count.raw(); left != 0; --left) {
@@ -1750,11 +1792,13 @@ run_beside_rights_(Ctx const& ctx, Source& source, ::foundation::core::FixedList
     }
     if constexpr (std::is_void_v<::foundation::linear::once_result_t<Continuation>>) {
         ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
+        process.expect_at_a_join(count.raw());
         frames.join(threads, count, alloc);
         return Continued{::foundation::core::Unit{}};
     } else {
         beside_result_t_<Continuation> continued =
             ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
+        process.expect_at_a_join(count.raw());
         frames.join(threads, count, alloc);
         return Continued{std::move(continued)};
     }

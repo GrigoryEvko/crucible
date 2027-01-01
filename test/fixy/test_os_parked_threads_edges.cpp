@@ -4,6 +4,8 @@
 //
 //   body-fork           a body forks, and the child returns from the body
 //   owner-fork          the caller forks, and the child calls on its copy of the owner and ends it
+//   continuation-fork   a continuation or the start call of a pipeline forks, and the child exits
+//                       there or returns from it
 //   policy-answer       a body reads the answer of a join of the memory policy that an earlier
 //                       body made
 //   late-refusal        the start of a later seat fails, and the next call runs
@@ -20,6 +22,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/concurrent/Pipeline.h>
 #include <fixy/os/Args.h>
 #include <fixy/os/LocalMemoryPolicy.h>
 #include <fixy/os/Process.h>
@@ -163,9 +166,9 @@ void run_with_both(Case const& one) noexcept {
 // The runtime of ThreadSanitizer ends the last thread of such a child with an error of its own,
 // also on a new thread.
 #if defined(__SANITIZE_THREAD__)
-constexpr bool kEndsWithZero = false;
+constexpr bool kKeepsTheEnd = false;
 #else
-constexpr bool kEndsWithZero = true;
+constexpr bool kKeepsTheEnd = true;
 #endif
 
 // The child of a fork in a body returns from the body, and then it ends with the code 0, as the
@@ -178,7 +181,7 @@ void test_body_fork() noexcept {
             if (made != 0) child.store_release(made);
         }).expect("the source gives the body a thread");
         int const end = end_of_child(child.load_acquire());
-        CRUCIBLE_FATAL_INVARIANT(kEndsWithZero ? end == 0 : end != -1);
+        CRUCIBLE_FATAL_INVARIANT(kKeepsTheEnd ? end == 0 : end != -1);
         // The thread of the parent goes on.
         run_joined(kCtx, source, []() noexcept {}).expect("the source gives the body a thread");
     });
@@ -202,7 +205,7 @@ void test_body_fork() noexcept {
         CRUCIBLE_FATAL_INVARIANT(run_one() == kept);
         return child;
     }
-    for (std::uint32_t round = 0; kEndsWithZero && round < 3; ++round)
+    for (std::uint32_t round = 0; kKeepsTheEnd && round < 3; ++round)
         CRUCIBLE_FATAL_INVARIANT(run_one() != kept);
     return child;
 }
@@ -211,7 +214,136 @@ void test_owner_fork() noexcept {
     std::int32_t const child = fork_beside_an_owner();
     if (child == 0) fp::exit_now(kTest, 0);
     int const end = end_of_child(child);
-    CRUCIBLE_FATAL_INVARIANT(kEndsWithZero ? end == 0 : end != -1);
+    CRUCIBLE_FATAL_INVARIANT(kKeepsTheEnd ? end == 0 : end != -1);
+}
+
+// What the child of a fork in a continuation does there.
+enum class ChildAct : std::uint8_t {
+    exits,
+    returns,
+};
+
+// The child and the parent of a fork in a continuation.  The bodies of the call run until the
+// parent lets them end, so the child comes from a process whose threads run.
+struct ForkedContinuation {
+    Atomic<std::int32_t> child{0};
+    Atomic<bool> can_end{false};
+
+    void wait_for_the_end() const noexcept {
+        while (!can_end.load_acquire())
+            CRUCIBLE_SPIN_PAUSE;
+    }
+
+    void fork_here(ChildAct act) noexcept {
+        std::int32_t const made = fork_process();
+        if (made == 0) {
+            if (act == ChildAct::exits) fp::exit_now(kTest, 7);
+            return;
+        }
+        child.store_release(made);
+        can_end.store_release(true);
+    }
+
+    // A child that exits keeps its code, and a child that returns ends by the abort signal.
+    // The word of a wait holds the code in its second byte, and the signal in its low 7 bits.
+    void expect_end(ChildAct act) const noexcept {
+        int const end = end_of_child(child.load_acquire());
+        bool const is_right = act == ChildAct::exits ? end == (7 << 8) : (end & 0x7F) == int{os::kAbortSignal};
+        CRUCIBLE_FATAL_INVARIANT(kKeepsTheEnd ? is_right : end != -1);
+    }
+};
+
+// Forks in the continuation of a call of each form.  The second continuation gives a value.
+template <class Source>
+void fork_in_continuations(Source& source, ChildAct act) noexcept {
+    ForkedContinuation one{};
+    ::fixy::thread::run_beside(
+        kCtx, source, [&one]() noexcept { one.wait_for_the_end(); }, [&one, act]() noexcept { one.fork_here(act); })
+        .expect("the source gives the body a thread");
+    one.expect_end(act);
+
+    ForkedContinuation each{};
+    std::uint32_t const value =
+        ::fixy::thread::run_beside_each(
+            kCtx, source, ::fixy::thread::BesideCount<1>::check(std::size_t{1}).expect("one thread"),
+            [&each](::fixy::thread::BesideIndex) noexcept { each.wait_for_the_end(); },
+            [&each, act]() noexcept {
+                each.fork_here(act);
+                return std::uint32_t{5};
+            })
+            .expect("the source gives the body a thread");
+    CRUCIBLE_FATAL_INVARIANT(value == 5);
+    each.expect_end(act);
+}
+
+// A call with no thread has no join, so the child of a fork in its continuation goes on behind
+// the call, and there it exits.
+template <class Source>
+void fork_beside_no_thread(Source& source) noexcept {
+    ForkedContinuation none{};
+    ::fixy::thread::run_beside_each(
+        kCtx, source, ::fixy::thread::BesideCount<1>::check(std::size_t{0}).expect("no thread"),
+        [](::fixy::thread::BesideIndex) noexcept {}, [&none]() noexcept { none.fork_here(ChildAct::returns); })
+        .expect("the source starts no thread");
+    if (none.child.load_acquire() == 0) fp::exit_now(kTest, 7);
+    none.expect_end(ChildAct::exits);
+}
+
+// Two stages that do nothing.  Their working set is past each private cache, so the pipeline
+// starts a thread for each of them.
+struct ForkStageLink {};
+struct ForkStageEnd {
+    using channel_type = ForkStageLink;
+    static constexpr std::size_t per_call_working_set = std::size_t{64} << 20;
+    static constexpr std::size_t channel_capacity = 0;
+};
+struct ForkStageInput : ForkStageEnd {
+    [[nodiscard]] ::fixy::Option<int> try_pop() noexcept { return ::fixy::Option<int>::some(1); }
+};
+struct ForkStageOutput : ForkStageEnd {
+    [[nodiscard]] bool try_push(int const&) noexcept { return true; }
+};
+void run_empty_stage(ForkStageInput&&, ForkStageOutput&&) noexcept {}
+
+// Forks in the start call of a pipeline.  A pipeline that runs on its caller starts no thread,
+// so a child that returns there goes on, and behind the run it exits.
+void fork_in_a_start_call(ChildAct act) noexcept {
+    namespace cc = ::fixy::concurrent;
+    ::fixy::BgDrainCtx const bg{eff::testing::bg()};
+    auto const stage = [&bg]() noexcept {
+        return cc::mint_stage<&run_empty_stage>(bg, ForkStageInput{}, ForkStageOutput{});
+    };
+    auto pipeline = cc::mint_pipeline(bg, stage(), stage());
+    bool const has_threads = !pipeline.will_run_inline();
+    ForkedContinuation one{};
+    std::move(pipeline)
+        .run_avoiding(bg, ::fixy::AffinityMask{}, {}, [&one, act]() noexcept { one.fork_here(act); })
+        .expect("the test starts the threads of the stages");
+    if (one.child.load_acquire() == 0) fp::exit_now(kTest, 7);
+    one.expect_end(has_threads ? act : ChildAct::exits);
+}
+
+// The child of a fork in a continuation has no thread of the call.  A child that exits there
+// does so, and a child that returns ends with the reason.  The parent goes on in both cases.
+// All of it runs in a child of the test, which writes no core dump, as its own children.
+void test_continuation_fork() noexcept {
+    fp::ChildReport const report =
+        fp::spawn_child(kTest, []() noexcept {
+            run_with_both([](auto& source) noexcept {
+                fork_in_continuations(source, ChildAct::exits);
+                fork_in_continuations(source, ChildAct::returns);
+                fork_beside_no_thread(source);
+            });
+            fork_in_a_start_call(ChildAct::exits);
+            fork_in_a_start_call(ChildAct::returns);
+            fp::exit_now(kTest, 0);
+        }).and_then([](fp::Child child) noexcept {
+              return fp::wait_within(std::move(child), kChildLimit);
+          }).expect("the child door starts and collects a child");
+    bool const has_reason =
+        ::fixy::find(report.output(), ::fixy::TextView{"a child of a fork came to the join"}).is_some();
+    if (!report.is_exit_with(0)) ::fixy::report(::fixy::Sink::Err, "{}\n", report.output());
+    CRUCIBLE_FATAL_INVARIANT(report.is_exit_with(0) && has_reason);
 }
 
 // A join of the policy on a host with one node gives an answer, which the thread keeps.
@@ -523,6 +655,7 @@ void test_mix() noexcept {
 int main() {
     if (should_run("body-fork")) test_body_fork();
     if (should_run("owner-fork")) test_owner_fork();
+    if (should_run("continuation-fork")) test_continuation_fork();
     if (should_run("policy-answer")) test_policy_answer();
     if (should_run("late-refusal")) test_late_refusal();
     if (should_run("foreign-tail")) test_foreign_tail();
