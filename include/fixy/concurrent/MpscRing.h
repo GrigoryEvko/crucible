@@ -76,8 +76,10 @@
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
 
@@ -115,6 +117,17 @@ public:
     using owner_type = Owner;
     // The proof of the one consumer, which only Owner makes (the writers).
     using consumer_proof = ::fixy::SoleWriterProof<Owner, MpscConsumerRole>;
+    // The facts of the ring as a part that holds items (foundation/alloc/PlaceFacts.h).  A push of a
+    // full ring leaves its item with the producer, and no side holds an item back after its call.
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        return ::foundation::alloc::PlaceFacts{
+            .places = ::foundation::core::ElementCount{channel_capacity},
+            .starters = ::foundation::alloc::SideCount::many,
+            .order = ::foundation::alloc::EndOrder::first_in_first_out,
+            .when_full = ::foundation::alloc::FullAnswer::refuses,
+        };
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;
 
     static_assert(std::has_single_bit(Capacity), "fixy::concurrent::MpscRing<T, Capacity>: Capacity must be a power "
                                                  "of two.  The position-to-cell map is a bitwise AND with "

@@ -290,10 +290,13 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/SoleWriterProof.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Compare.h>
 #include <foundation/core/LoanKeyTrait.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/RingCells.h>
 #include <foundation/core/StreamLines.h>
@@ -393,6 +396,18 @@ public:
     static constexpr std::size_t most_items = room_;
     // The most items that one visit in place lends (the visit in place).
     static constexpr std::size_t visit_bound = visit_lines_ == 0 ? quarter_ : visit_lines_ * line_items_;
+    // The facts of the ring as a part that holds items (foundation/alloc/PlaceFacts.h).  A push of a
+    // full ring leaves its item with the producer.  The consumer holds back the items that a visit
+    // lends to its body, or the single pops of one line before the publish of them.
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        return ::foundation::alloc::PlaceFacts{
+            .places = ::foundation::core::ElementCount{most_items},
+            .order = ::foundation::alloc::EndOrder::first_in_first_out,
+            .when_full = ::foundation::alloc::FullAnswer::refuses,
+            .held_by_ender = ::foundation::core::ElementCount{::foundation::core::max(visit_bound, line_items)},
+        };
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;
     // The doors of the consumer that take the lines that they read: the single pops, the
     // batches and the visits (the lines that come back).
     static constexpr bool is_popped_line_taken = (sizeof(T) == 8 || sizeof(T) == 24)

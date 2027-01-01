@@ -4,8 +4,11 @@
 
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/CaptureStore.h>
+#include <foundation/core/Quantity.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace fixy::concurrent {
@@ -33,6 +36,23 @@ static_assert(!RingValue<LinearToken>);
 template <typename T>
 concept NamesLaneRingOf = requires { typename LaneRing<T, 4, LaneCount{2}, LanesOwner>; };
 static_assert(NamesLaneRingOf<std::uint64_t> && !NamesLaneRingOf<LinearToken>);
+
+// The facts of the ring as a part that holds items.  A ring of one lane has one producer.
+using ::foundation::alloc::PlaceFacts;
+using ::foundation::alloc::SideCount;
+using ::foundation::core::ElementCount;
+template <LaneCount Lanes>
+using WideRing = LaneRing<std::uint64_t, 64, Lanes, LanesOwner>;
+static_assert(::foundation::alloc::StatesPlaces<Ring>);
+static_assert(WideRing<LaneCount{3}>::place_facts()
+              == PlaceFacts{.places = ElementCount{std::size_t{192}},
+                            .starters = SideCount::many,
+                            .order = ::foundation::alloc::EndOrder::first_in_first_out,
+                            .held_by_ender = ElementCount{std::size_t{3 * 15}}});
+static_assert(WideRing<LaneCount{1}>::place_facts().starters == SideCount::one);
+// In the smallest lanes, the consumer holds back no more than the ring has (StatesPlaces).
+static_assert(::foundation::alloc::StatesPlaces<LaneRing<std::uint64_t, 1, LaneCount{1}, LanesOwner>>
+              && ::foundation::alloc::StatesPlaces<LaneRing<std::uint64_t, 1, LaneCount{3}, LanesOwner>>);
 
 }  // namespace detail::lane_ring_checks
 

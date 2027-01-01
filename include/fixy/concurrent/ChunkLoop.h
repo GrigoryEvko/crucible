@@ -576,20 +576,12 @@ public:
     static constexpr std::size_t chunk_items = ring_type_::chunk_items;
     static constexpr std::size_t chunk_bytes = sizeof(chunk_type);
 
-    // The facts of the loop as a part that holds contents (foundation/alloc/PlaceFacts.h).  The
-    // places count each chunk of the loop, also an empty one and one in the hand of a side.
+    // The facts of the ring of the loop (foundation/alloc/PlaceFacts.h), but a writer that finds
+    // no empty chunk waits for one.
     [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
-        using ::foundation::core::ElementCount;
-        return ::foundation::alloc::PlaceFacts{
-            .places = ElementCount{channel_capacity},
-            .starters = ::foundation::alloc::SideCount::one,
-            .enders = ::foundation::alloc::SideCount::one,
-            .order = ::foundation::alloc::EndOrder::first_in_first_out,
-            .when_full = ::foundation::alloc::FullAnswer::waits,
-            .held_by_starter = ElementCount{std::size_t{1}},
-            .held_by_ender = ElementCount{std::size_t{1}},
-            .in_hand = ::foundation::alloc::HandCount::in_places,
-        };
+        ::foundation::alloc::PlaceFacts facts = ring_type_::place_facts();
+        facts.when_full = ::foundation::alloc::FullAnswer::waits;
+        return facts;
     }
 
     // The ends, and what the body of the mint gets after the loop.

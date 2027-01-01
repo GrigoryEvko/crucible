@@ -105,11 +105,13 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
@@ -324,6 +326,21 @@ public:
     static constexpr std::size_t tail_interval = LaneCapacity / 4 == 0 ? 1
                                                : LaneCapacity / 4 > 64 ? 64
                                                                        : LaneCapacity / 4;
+    // The facts of the ring as a part that holds items (foundation/alloc/PlaceFacts.h).  A push of a
+    // full lane leaves its item with the producer.  The consumer holds back the pops of each lane
+    // before the publish of its tail.  The items of one lane end in their order, and the turn of the
+    // lanes orders the others.
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        using ::foundation::alloc::SideCount;
+        return ::foundation::alloc::PlaceFacts{
+            .places = ::foundation::core::ElementCount{channel_capacity},
+            .starters = lane_count == 1 ? SideCount::one : SideCount::many,
+            .order = ::foundation::alloc::EndOrder::first_in_first_out,
+            .when_full = ::foundation::alloc::FullAnswer::refuses,
+            .held_by_ender = ::foundation::core::ElementCount{(tail_interval - 1) * lane_count},
+        };
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;
 
     // Each lane is open and in the turn, and the turn starts at lane 0.
     LaneRing() noexcept { open_each_lane_(); }

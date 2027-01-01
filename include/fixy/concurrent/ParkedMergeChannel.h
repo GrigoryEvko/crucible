@@ -71,6 +71,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/algebra/Graded.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Index.h>
@@ -468,6 +469,14 @@ public:
     using row_payload = T;
     static constexpr ChannelForm channel_form = ChannelForm::merge;
     static constexpr std::size_t channel_capacity = inner_channel::channel_capacity;
+    // The facts of the channel inside (foundation/alloc/PlaceFacts.h), but a push of a full lane waits
+    // for room.  The push door that does not wait gives the item back.
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        ::foundation::alloc::PlaceFacts facts = inner_channel::place_facts();
+        facts.when_full = ::foundation::alloc::FullAnswer::waits;
+        return facts;
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = inner_channel::no_loss;
 
     // The ends, and what the body of the mint gets after the channel.
     using lane_index = typename inner_channel::lane_index;

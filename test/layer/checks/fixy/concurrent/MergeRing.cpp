@@ -4,8 +4,11 @@
 
 #include <foundation/Linear.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/CaptureStore.h>
+#include <foundation/core/Quantity.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -92,6 +95,22 @@ static_assert(is_a_proof_that_writes<BlockRing::lane_writer, BlockRing>());
 // so a count of cells, of lanes and a quota cannot swap.
 static_assert(!std::is_copy_constructible_v<Ring> && !std::is_move_constructible_v<Ring>);
 static_assert(!std::is_convertible_v<LaneCells, LaneQuota> && !std::is_convertible_v<LaneQuota, LaneCount>);
+
+// The facts of the ring as a part that holds items.  A ring whose constructor takes the count of its
+// lanes has facts only for a count of lanes, so its type alone states none.
+using MintedRing = MergeRing<std::uint64_t, LaneCells{8}, lanes_of_the_mint, MergeOwner, LaneQuota{3}>;
+static_assert(::foundation::alloc::StatesPlaces<Ring> && !::foundation::alloc::StatesPlaces<MintedRing>);
+// In the smallest lane, the consumer holds back no more than the ring has (StatesPlaces).
+static_assert(
+    ::foundation::alloc::StatesPlaces<MergeRing<std::uint64_t, LaneCells{1}, LaneCount{1}, MergeOwner, LaneQuota{1}>>);
+static_assert(Ring::place_facts()
+              == ::foundation::alloc::PlaceFacts{
+                  .places = ::foundation::core::ElementCount{std::size_t{32}},
+                  .starters = ::foundation::alloc::SideCount::many,
+                  .order = ::foundation::alloc::EndOrder::first_in_first_out,
+                  .held_by_ender = ::foundation::core::ElementCount{Ring::tail_interval - 1 + Ring::visit_bound}});
+static_assert(MintedRing::place_facts_of(LaneCount{4}).places == Ring::place_facts().places);
+static_assert(MintedRing::place_facts_of(LaneCount{1}).starters == ::foundation::alloc::SideCount::one);
 
 }  // namespace detail::merge_ring_checks
 

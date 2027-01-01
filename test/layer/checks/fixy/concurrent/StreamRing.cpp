@@ -3,10 +3,12 @@
 #include <fixy/concurrent/StreamRing.h>
 
 #include <fixy/Mutation.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/LendTable.h>
 #include <foundation/core/LoanKeyTrait.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/StreamLines.h>
 
 #include <cstddef>
@@ -107,5 +109,21 @@ using ::foundation::core::states_mark;
 static_assert(states_mark<Small::ConsumerPosition, ^^::foundation::core::loan_key_mark>
               && states_mark<Large::ConsumerPosition, ^^::foundation::core::loan_key_mark>
               && !states_mark<Small::ProducerPosition, ^^::foundation::core::loan_key_mark>);
+
+// The facts of the ring as a part that holds items.  It holds the items of one line past its
+// capacity, and the consumer holds back a visit or the pops of one line, whichever is more.
+template <class Ring>
+[[nodiscard]] consteval bool states_its_room() noexcept {
+    using ::foundation::core::ElementCount;
+    std::size_t const held = Ring::visit_bound < Ring::line_items ? Ring::line_items : Ring::visit_bound;
+    return ::foundation::alloc::StatesPlaces<Ring>
+        && Ring::place_facts()
+               == ::foundation::alloc::PlaceFacts{.places = ElementCount{Ring::channel_capacity + Ring::line_items},
+                                                  .order = ::foundation::alloc::EndOrder::first_in_first_out,
+                                                  .held_by_ender = ElementCount{held}};
+}
+static_assert(states_its_room<Small>() && states_its_room<Large>() && states_its_room<Counted>());
+// In the smallest ring, the consumer holds back no more than the ring has (StatesPlaces).
+static_assert(states_its_room<Ring<std::uint64_t, 1>>() && states_its_room<Ring<Wide<2>, 1>>());
 
 }  // namespace fixy::concurrent::detail::stream_ring_checks

@@ -2,9 +2,11 @@
 
 #include <fixy/concurrent/SpscRing.h>
 
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/LendTable.h>
 #include <foundation/core/LoanKeyTrait.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Scalar.h>
 
@@ -123,6 +125,14 @@ static_assert(is_visit_body<std::uint64_t&> && is_visit_body<Ring<std::uint64_t,
 static_assert(!is_visit_body<Plain&> && !is_visit_body<Plain::ConsumerPosition&>
               && !is_visit_body<Plain::DeferredPosition&> && !is_visit_body<HoldsPosition&>);
 static_assert(!is_visit_body<void*> && !is_visit_body<void* const&>);
+
+// The facts of the ring as a part that holds items.  A visit lends a quarter of the ring.
+using ::foundation::core::ElementCount;
+static_assert(::foundation::alloc::StatesPlaces<Ring<int, 64>> && ::foundation::alloc::StatesPlaces<Ring<int, 1>>);
+static_assert(Ring<int, 64>::place_facts()
+              == ::foundation::alloc::PlaceFacts{.places = ElementCount{std::size_t{64}},
+                                                 .order = ::foundation::alloc::EndOrder::first_in_first_out,
+                                                 .held_by_ender = ElementCount{std::size_t{16}}});
 
 }  // namespace detail::spsc_ring_checks
 

@@ -8,7 +8,7 @@
 //   FullAnswer           what a start does when no place is empty
 //   NoLoss               why a start with no empty place loses nothing
 //   HandCount            where a content counts while a side has it in hand
-//   MemoryBound         the most bytes of blocks of the heap, and of own pages
+//   MemoryBound          the most bytes of blocks of the heap, and of own pages
 //   PlaceFacts           the facts of a part
 //   StatesPlaces<Part>   a part that states its facts, with a bound of its places
 //   PartBound            the most contents of a part, and the most memory of it

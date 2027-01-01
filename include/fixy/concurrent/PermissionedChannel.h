@@ -226,7 +226,6 @@
 #include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/ChannelOwner.h>
 #include <foundation/core/Choice.h>
-#include <foundation/core/Compare.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Ref.h>
@@ -899,34 +898,6 @@ inline constexpr LaneCount lane_count_of_v = LaneCount{1};
 template <LaneCount Lanes>
 inline constexpr LaneCount lane_count_of_v<Lanes> = Lanes;
 
-// The facts of a channel of each form over its ring (foundation/alloc/PlaceFacts.h).
-//   - A ring can hold more items than its capacity (most_items of
-//     fixy/concurrent/WireRing.h).
-//   - Each push of a full ring refuses its item.
-//   - A consumer holds back the items that a visit lends to its body, the pops of one
-//     line of a StreamRing, and the pops of a lane before the publish of its tail.
-//   - Many consumers free their cells in no order.
-template <ChannelForm Form, class Ring, LaneCount Lanes>
-[[nodiscard]] consteval ::foundation::alloc::PlaceFacts place_facts_of_channel_() noexcept {
-    using ::foundation::alloc::EndOrder;
-    using ::foundation::alloc::SideCount;
-    using ::foundation::core::ElementCount;
-    std::size_t places = Ring::channel_capacity;
-    if constexpr (requires { Ring::most_items; }) places = Ring::most_items;
-    std::size_t held = 0;
-    if constexpr (requires { Ring::visit_bound; }) held = Ring::visit_bound;
-    if constexpr (requires { Ring::line_items; }) held = ::foundation::core::max(held, Ring::line_items);
-    if constexpr (Form == ChannelForm::lanes) held = (Ring::tail_interval - 1) * static_cast<std::size_t>(Lanes);
-    return ::foundation::alloc::PlaceFacts{
-        .places = ElementCount{places},
-        .starters = Form == ChannelForm::wire ? SideCount::one : SideCount::many,
-        .enders = Form == ChannelForm::pool ? SideCount::many : SideCount::one,
-        .order = Form == ChannelForm::pool ? EndOrder::none : EndOrder::first_in_first_out,
-        .when_full = ::foundation::alloc::FullAnswer::refuses,
-        .held_by_ender = ElementCount{::foundation::core::min(held, places)},
-    };
-}
-
 }  // namespace detail
 
 // True when the counts of the lanes fit the form: one count for the lanes form,
@@ -1479,12 +1450,11 @@ public:
     // more (most_items of fixy/concurrent/WireRing.h).
     static constexpr std::size_t channel_capacity = ring_type::channel_capacity;
     static constexpr LaneCount lane_count = detail::lane_count_of_v<Lanes...>;
-    // The facts of the channel as a part that holds items (foundation/alloc/PlaceFacts.h).
-    // A push that a full ring refuses leaves its item with the producer.
+    // The facts of the channel are those of its ring (foundation/alloc/PlaceFacts.h).
     [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
-        return detail::place_facts_of_channel_<Form, ring_type, lane_count>();
+        return ring_type::place_facts();
     }
-    static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;
+    static constexpr ::foundation::alloc::NoLoss no_loss = ring_type::no_loss;
     using row_discipline = typename parts::channel_discipline;
     using row_payload = T;
 

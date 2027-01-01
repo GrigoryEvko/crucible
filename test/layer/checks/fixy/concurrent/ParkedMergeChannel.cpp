@@ -8,6 +8,7 @@
 #include <foundation/EndProof.h>
 #include <foundation/Linear.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/OneOf.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Ctx.h>
@@ -37,6 +38,16 @@ using BoxItem = ::foundation::core::Box<Item>;
 using BoxChannel = ParkedMergeOf<BoxItem, LaneCells{64}, LaneCount{8}>::channel<CheckBrand>;
 using BoxProducer = BoxChannel::ProducerEnd;
 using BoxConsumer = BoxChannel::ConsumerEnd;
+
+// The channel has the facts of the merge channel inside, but a push of a full lane waits for room.
+template <class Channel>
+[[nodiscard]] consteval bool waits_with_the_facts_inside() noexcept {
+    ::foundation::alloc::PlaceFacts facts = Channel::inner_channel::place_facts();
+    facts.when_full = ::foundation::alloc::FullAnswer::waits;
+    return ::foundation::alloc::StatesPlaces<Channel> && Channel::place_facts() == facts;
+}
+static_assert(waits_with_the_facts_inside<CheckChannel>() && waits_with_the_facts_inside<BoxChannel>());
+static_assert(CheckChannel::place_facts().places.raw() == 64 * 8);
 
 // Each end is linear and owes a consume, the drop door does not end it, and a thread can own it.
 // Only an end that the caller gives up closes.  The close notifies, so it takes a context that

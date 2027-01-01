@@ -309,6 +309,7 @@
 
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Compare.h>
@@ -316,6 +317,7 @@
 #include <foundation/core/Frame.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/LoanKeyTrait.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/RingCells.h>
 #include <foundation/core/TypeWalk.h>
@@ -439,6 +441,18 @@ public:
     using consumer_proof = ::fixy::SoleWriterProof<Owner, SpscConsumerRole>;
     // The most items that one visit in place lends (the visit in place).
     static constexpr std::size_t visit_bound = Capacity / 4 == 0 ? 1 : Capacity / 4 > 256 ? 256 : Capacity / 4;
+    // The facts of the ring as a part that holds items (foundation/alloc/PlaceFacts.h).  A push of a
+    // full ring leaves its item with the producer.  The consumer holds back the items that a visit
+    // lends to its body.  An owner that defers the publish of its pops counts them in its own facts.
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        return ::foundation::alloc::PlaceFacts{
+            .places = ::foundation::core::ElementCount{most_items},
+            .order = ::foundation::alloc::EndOrder::first_in_first_out,
+            .when_full = ::foundation::alloc::FullAnswer::refuses,
+            .held_by_ender = ::foundation::core::ElementCount{visit_bound},
+        };
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;
     // The items of the last reload for one pause of a rest (the rest of a stream).
     static constexpr std::uint64_t items_for_a_pause = 8;
     // The most bytes of cells that one publish asks for: 16 lines (the lines ahead).

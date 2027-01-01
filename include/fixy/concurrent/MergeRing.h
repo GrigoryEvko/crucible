@@ -155,13 +155,16 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/AtomicBitSet.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Compare.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
@@ -369,6 +372,30 @@ public:
                                                                         : lane_capacity / 4;
     // The most items that one visit in place lends (the room).
     static constexpr std::size_t visit_bound = SpscRing<T, lane_capacity, Owner>::visit_bound;
+
+    // The facts of a ring of so many lanes as a part that holds items (foundation/alloc/
+    // PlaceFacts.h).  A push of a full lane leaves its item with the producer.  The consumer holds
+    // back the pops of a lane before the publish of its tail, and the items that a batch receive
+    // lends to its body.  The items of one lane end in their order.
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts_of(LaneCount lanes) noexcept {
+        using ::foundation::alloc::SideCount;
+        std::size_t const places = lane_capacity * static_cast<std::size_t>(lanes);
+        std::size_t const held = tail_interval - 1 + visit_bound;
+        return ::foundation::alloc::PlaceFacts{
+            .places = ::foundation::core::ElementCount{places},
+            .starters = lanes == LaneCount{1} ? SideCount::one : SideCount::many,
+            .order = ::foundation::alloc::EndOrder::first_in_first_out,
+            .when_full = ::foundation::alloc::FullAnswer::refuses,
+            .held_by_ender = ::foundation::core::ElementCount{::foundation::core::min(held, channel_capacity)},
+        };
+    }
+    // A ring whose constructor takes the count of its lanes states no facts of its type alone.
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept
+        requires(!has_lane_block)
+    {
+        return place_facts_of(Lanes);
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;
 
     // The lease of one lane of one ring (the lanes).  It names the ring and
     // the lane, so its pushes reach only that lane of that ring.  Only a claim

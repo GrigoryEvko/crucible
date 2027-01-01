@@ -4,8 +4,10 @@
 
 #include <fixy/os/Topology.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/CaptureStore.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 
@@ -81,5 +83,15 @@ constexpr CachePlace kSecond{::fixy::topology::L3Slot{std::uint16_t{1}}};
 static_assert(kFirst.is_apart_from(kSecond) && kSecond.is_apart_from(kFirst) && !kFirst.is_apart_from(kFirst));
 static_assert(!kFirst.is_apart_from(CachePlace{}) && !CachePlace{}.is_apart_from(kFirst));
 static_assert(!CachePlace{}.is_apart_from(CachePlace{}));
+
+// The facts of the ring as a part that holds chunks.  The places count a chunk in the hand of a side.
+using ::foundation::core::ElementCount;
+static_assert(::foundation::alloc::StatesPlaces<Ring>);
+static_assert(Ring::place_facts()
+              == ::foundation::alloc::PlaceFacts{.places = ElementCount{std::size_t{64}},
+                                                 .order = ::foundation::alloc::EndOrder::first_in_first_out,
+                                                 .held_by_starter = ElementCount{std::size_t{1}},
+                                                 .held_by_ender = ElementCount{std::size_t{1}},
+                                                 .in_hand = ::foundation::alloc::HandCount::in_places});
 
 }  // namespace fixy::concurrent::detail::chunk_ring_checks

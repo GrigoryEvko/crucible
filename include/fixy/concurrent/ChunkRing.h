@@ -78,6 +78,7 @@
 #include <foundation/Platform.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Bits.h>
@@ -85,6 +86,7 @@
 #include <foundation/core/LoanKeyTrait.h>
 #include <foundation/core/OneOf.h>
 #include <foundation/core/Owner.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/RingCells.h>
@@ -200,10 +202,27 @@ public:
     static constexpr std::size_t chunk_items = chunk_items_v<T, Bytes>;
     // The most items of one View that a read lends: 4 KiB of items, or one larger item.
     static constexpr std::size_t run_items = sizeof(T) < chunk_run_bytes ? chunk_run_bytes / sizeof(T) : 1;
-    using value_type = T;
+    using item_type = T;
     using chunk_type = Chunk<T, chunk_items>;
     using box_type = ::foundation::core::Box<chunk_type, ::foundation::core::HandedOn>;
+    // The content of a place is a chunk.
+    using value_type = box_type;
     static constexpr std::size_t channel_capacity = most_;
+    // The facts of the ring as a part that holds contents (foundation/alloc/PlaceFacts.h).  The
+    // places count each chunk of the ring, also an empty one and one in the hand of a side.  A
+    // writer that finds no empty chunk gives none away.
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        using ::foundation::core::ElementCount;
+        return ::foundation::alloc::PlaceFacts{
+            .places = ElementCount{channel_capacity},
+            .order = ::foundation::alloc::EndOrder::first_in_first_out,
+            .when_full = ::foundation::alloc::FullAnswer::refuses,
+            .held_by_starter = ElementCount{std::size_t{1}},
+            .held_by_ender = ElementCount{std::size_t{1}},
+            .in_hand = ::foundation::alloc::HandCount::in_places,
+        };
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;
     using row_discipline = ::fixy::row_discipline::chunk_ring;
     using row_payload = T;
     using owner_type = Owner;

@@ -47,10 +47,17 @@ struct Silent {
     using value_type = int;
     [[nodiscard]] static consteval PlaceFacts place_facts() noexcept { return PlaceFacts{.places = count_of(64)}; }
 };
+// A side that holds back more contents than the part has.
 struct Hoarding {
     using value_type = int;
     [[nodiscard]] static consteval PlaceFacts place_facts() noexcept {
         return PlaceFacts{.places = count_of(4), .when_full = FullAnswer::waits, .held_by_starter = count_of(5)};
+    }
+};
+struct HoardingAtTheEnd {
+    using value_type = int;
+    [[nodiscard]] static consteval PlaceFacts place_facts() noexcept {
+        return PlaceFacts{.places = count_of(4), .when_full = FullAnswer::waits, .held_by_ender = count_of(5)};
     }
 };
 struct Nameless {
@@ -65,7 +72,7 @@ using namespace place_facts_check;
 
 static_assert(StatesPlaces<Refusing> && StatesPlaces<Counting> && StatesPlaces<Waiting>);
 static_assert(!StatesPlaces<Unbounded> && !StatesPlaces<Silent> && !StatesPlaces<Hoarding> && !StatesPlaces<Nameless>);
-static_assert(!StatesPlaces<int>);
+static_assert(!StatesPlaces<HoardingAtTheEnd> && !StatesPlaces<int>);
 
 // The two kinds of a bound add apart, and the total has both.
 constexpr MemoryBound kHeap{.heap = core::ByteCount{std::size_t{96}}};

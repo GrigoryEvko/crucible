@@ -124,11 +124,13 @@
 #include <foundation/Pinned.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/OneOf.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 
@@ -255,6 +257,18 @@ public:
     static constexpr std::size_t channel_capacity = Capacity;
     using row_discipline = ::fixy::row_discipline::chase_lev_deque;
     using row_payload = T;
+    // The facts of the deque as a part that holds items (foundation/alloc/PlaceFacts.h).  The owner
+    // alone pushes.  The owner takes the newest item and each thief the oldest one, so the items end
+    // in no order.  A full deque gives the item back (the full push).
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        return ::foundation::alloc::PlaceFacts{
+            .places = ::foundation::core::ElementCount{channel_capacity},
+            .enders = ::foundation::alloc::SideCount::many,
+            .order = ::foundation::alloc::EndOrder::none,
+            .when_full = ::foundation::alloc::FullAnswer::refuses,
+        };
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;
 
     static_assert((Capacity & (Capacity - 1)) == 0, "Capacity must be a power of two");
     // The ABA-safety argument assumes top and bottom index distinct
