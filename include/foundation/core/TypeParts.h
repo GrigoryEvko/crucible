@@ -49,7 +49,7 @@
 
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
-#include <foundation/Transfer.h>
+#include <foundation/TransferMarks.h>
 #include <foundation/core/ByteMarks.h>
 #include <foundation/core/LoanKeyTrait.h>
 #include <foundation/core/Owner.h>

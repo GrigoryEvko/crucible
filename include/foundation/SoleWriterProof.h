@@ -23,7 +23,7 @@
 // in name: no value of it reaches another thread.
 
 #include <foundation/ByteSeal.h>
-#include <foundation/Transfer.h>
+#include <foundation/TransferMarks.h>
 
 namespace foundation {
 

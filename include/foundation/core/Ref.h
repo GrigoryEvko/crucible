@@ -149,13 +149,6 @@ concept RefTarget = std::is_object_v<T> && !std::is_array_v<T> && !std::is_volat
 template <RefTarget T, ::foundation::brand::IsBrand Brand = ::foundation::brand::DefaultBrand>
 class Ref;
 
-// The brand of a Ref that ref_of_static gives.  That door proves that its object is in
-// place from the start of the process, and that nothing ends it, so such a Ref never
-// dangles.  Only that door gives the brand.  A class can state it as its brand_type,
-// but the statement proves no static storage, because code can build a local object of
-// the class (BrandStatement::of_process).
-struct StaticStorageBrand final {};
-
 namespace detail {
 
 // The source of the widening constructor of a Ref<T, Brand>.  A Ref<From,

@@ -304,7 +304,7 @@
 //   no reference, which the rule quarantine counts.  Two borrows name an
 //   object of static storage, and the kind admits them:
 //     * a borrow type whose template arguments name StaticStorageBrand of
-//       foundation/core/Ref.h, such as the Ref of ref_of_static, whose door
+//       foundation/Brand.h, such as the Ref of ref_of_static, whose door
 //       proves the static storage of its object
 //     * a borrow in a const object whose constant initializer holds only
 //       addresses of objects of static storage, or no address, and whose
@@ -511,7 +511,7 @@ enum class BorrowReach : std::uint8_t {
     unstatic,
 };
 
-// True when TYPE is StaticStorageBrand of foundation/core/Ref.h, with or without a
+// True when TYPE is StaticStorageBrand of foundation/Brand.h, with or without a
 // const.
 bool is_static_brand(tree type) {
     static tree const brand = get_identifier("StaticStorageBrand");
