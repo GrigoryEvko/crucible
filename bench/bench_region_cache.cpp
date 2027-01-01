@@ -119,8 +119,19 @@ struct CacheRow {
                        fix.region(r).content_hash);
     }
 
+    // The three calls below write the cache or the leases, and these functions
+    // are cold code of the product by design.  A step that only calls them is
+    // cold code too.  The call of a noipa function can end its block, so the
+    // step around these calls stays in hot code.
+    //
     // Inserts region r of the fixture into the cache.
-    void insert(RegionIndex r) noexcept { cache.insert(held, origin_of(r), fix.regions.at(r)); }
+    [[gnu::noipa]] void insert(RegionIndex r) noexcept { cache.insert(held, origin_of(r), fix.regions.at(r)); }
+
+    // Takes the lease of region r that insert_offered offers to the cache.
+    [[gnu::noipa]] void offer(RegionIndex r) noexcept { held.hold_new(offered, origin_of(r), fix.regions.at(r)); }
+
+    // Offers the region of the lease to the cache beside the waited hashes.
+    [[gnu::noipa]] bool insert_offered() noexcept { return cache.insert_beside(held, offered, waited.view()); }
 };
 
 // Inserts the first Count regions of the fixture, from region 0.
@@ -261,13 +272,12 @@ int main() {
         // reads all 256 hashes.
         [] {
             auto home = make_cache_row([](CacheRow& row) noexcept {
-                auto is_kept = row.cache.insert_beside(row.held, row.offered, row.waited.view());
+                bool const is_kept = row.insert_offered();
                 bench::do_not_optimize(is_kept);
             });
             insert_first<RegionCache::CAP>(home->state);
             home->state.wait_for<RegionCache::CAP>();
-            home->state.held.hold_new(home->state.offered, origin_of(::fixy::index<8>()),
-                                      home->state.fix.regions.at(::fixy::index<8>()));
+            home->state.offer(::fixy::index<8>());
             return bench::run("insert_beside: refused (all 8 waited)", *home);
         }(),
 
@@ -275,8 +285,8 @@ int main() {
             auto home = make_cache_row([](CacheRow& row) noexcept {
                 const RegionIndex next = row.turn ? RegionIndex{::fixy::index<8>()} : RegionIndex{::fixy::index<9>()};
                 row.turn = !row.turn;
-                row.held.hold_new(row.offered, origin_of(next), row.fix.regions.at(next));
-                auto is_kept = row.cache.insert_beside(row.held, row.offered, row.waited.view());
+                row.offer(next);
+                bool const is_kept = row.insert_offered();
                 bench::do_not_optimize(is_kept);
             });
             insert_first<RegionCache::CAP>(home->state);

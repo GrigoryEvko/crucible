@@ -244,9 +244,9 @@ crucible_script_test(NAME vessel_inline_copies_self_test
 # bench_windows/probe_windows.cpp holds such a body and the same body with
 # its input sink.  The test reads the object of the probe with
 # bench_windows/check_windows.py, which must accept the first body and refuse
-# the second (the probe).  Two more rows come after a print: the row after
-# bench::print must be in hot code, and the control after a door of the cold
-# form must be in cold code (the placement).  The probe is the control of the
+# the second (the probe).  Three more rows come after a print: the two rows of
+# the harness must be in hot code, and the control that reads the clock in its
+# own function must be in cold code (the placement).  The probe is the control of the
 # scan of the windows of each bench, which only a bench preset builds
 # (bench/CMakeLists.txt).
 # The test needs the code of a Release build of x86-64 with no profile

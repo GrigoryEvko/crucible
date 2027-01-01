@@ -520,9 +520,13 @@ private:
         return t;
     }
 
+    // The three measures of the clock are hot functions of their own.  The first
+    // call of the timer can stand after a cold call, and their loops would then
+    // be cold code of the caller (Run::measure).
+    //
     // Correlate TSC vs the monotonic clock over 200 ms. Longer window dampens
     // transient frequency wobble at process start.
-    [[nodiscard]] static double calibrate_() noexcept {
+    [[nodiscard, gnu::noinline, gnu::hot]] static double calibrate_() noexcept {
         constexpr std::uint64_t kWindowNs = 200000000;
 
         (void)detail::read_monotonic_ns();
@@ -546,7 +550,7 @@ private:
     // least the return address of the last call, and the drain of the end
     // read waits for it.  So the overhead holds the drain of one store, and
     // its subtraction leaves no fixed cost of the fence in a short row.
-    [[nodiscard]] static uint64_t measure_overhead_() noexcept {
+    [[nodiscard, gnu::noinline, gnu::hot]] static uint64_t measure_overhead_() noexcept {
         uint64_t best = UINT64_MAX;
         std::uint64_t pending = 0;
         for (int i = 0; i < 10000; ++i) {
@@ -562,7 +566,7 @@ private:
 
     // The least positive difference of two reads of the TSC in a row.  A fence
     // between them takes longer than one step, and two steps would then read as one.
-    [[nodiscard]] static uint64_t measure_grain_() noexcept {
+    [[nodiscard, gnu::noinline, gnu::hot]] static uint64_t measure_grain_() noexcept {
         uint64_t best = UINT64_MAX;
         for (int i = 0; i < 10000; ++i) {
             const uint64_t t0 = rdtsc_with_no_fence();
@@ -5227,11 +5231,18 @@ public:
     // registers and the alignment of main, and a call of a cold function
     // before it moves the loops into main.cold.
     //
+    // The function is hot, because GCC also takes a function for cold when each
+    // call of it is in cold code.  A call of a cold function, such as the mint
+    // of a ring, makes each block that always runs after it cold.  The rows of a
+    // bench after such a call then got code for size, in each loop and in each
+    // body.  A function with the attribute keeps the code of a hot loop below
+    // each caller.
+    //
     // A home of a row takes the overload after this one, so its loop always
     // runs in a frame at a fixed page offset (the home of a row).
     template <typename Body>
         requires(!detail::is_row_home_v<std::remove_cvref_t<Body>>)
-    [[nodiscard, gnu::noinline]] Report measure(Body&& body) const {
+    [[nodiscard, gnu::noinline, gnu::hot]] Report measure(Body&& body) const {
         MeasureOpening opening = open_();
         const ::fixy::Option<::fixy::CpuIndex> pinned_cpu = opening.pin.cpu;
 

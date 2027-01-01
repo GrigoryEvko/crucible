@@ -12,13 +12,16 @@
 // timed loops: the loop of a row through run_with has the same instructions
 // as through run.
 //
-// Two more rows call a print before the row on each path.  run_after_print_row
+// Three more rows call a print before the row on each path.  run_after_print_row
 // prints through bench::print, a door of the harness that GCC cannot see into
-// (the print doors of bench/bench_harness.h), so its row stays in hot code.
-// run_after_cold_door_row prints through print_cold_form, a function of only a
-// call of report().  GCC takes that function for unlikely executed, so the row
-// after it is cold code.  The check must find each window of the first row in
-// hot code and a window of the second row in cold code (the placement).
+// (the print doors of bench/bench_harness.h).  The other two print through
+// print_cold_form, a function of only a call of report().  GCC takes that
+// function for unlikely executed, so the code after it is cold code.
+// run_after_cold_door_row is a row of the harness there, and Run::measure keeps
+// its loop in hot code.  run_own_clock_row times a loop in its own function with
+// the clock of the harness, so its loop is cold code.  The check must find each
+// window of the first two rows in hot code and a window of the third one in cold
+// code (the placement).
 //
 // The last row times a loop of stores between raw reads of the TSC, and its
 // end read has no store drain.  The check must refuse it (the drain).  The
@@ -90,10 +93,10 @@ struct ProbeState {
 
 // A door of the cold form: its body is only a call of the cold report(), so
 // GCC takes it for unlikely executed.  It is the form of bench::print with no
-// noipa, the control of the check.
+// noipa.
 [[gnu::noinline]] void print_cold_form(::fixy::Fmt<> const& text) noexcept { ::fixy::report(::fixy::Sink::Out, text); }
 
-// A row after the door of the cold form: the control of the placement.
+// A row of the harness after the door of the cold form.
 [[gnu::used, gnu::noinline]] bench::Report run_after_cold_door_row() {
     print_cold_form("the row after a door of the cold form\n");
     return bench::run("after cold door", [] {
@@ -101,6 +104,19 @@ struct ProbeState {
         std::uint64_t const value = probe_cell;
         bench::do_not_optimize(value);
     });
+}
+
+// A loop that its own function times after the door of the cold form: the
+// control of the placement.
+[[gnu::used, gnu::noinline]] std::uint64_t run_own_clock_row() {
+    print_cold_form("the loop after a door of the cold form\n");
+    std::uint64_t const started = bench::rdtsc_start();
+    for (std::uint64_t index = 0; index < 64; ++index) {
+        bench::mark_changed(probe_cell);
+        std::uint64_t const value = probe_cell;
+        bench::do_not_optimize(value);
+    }
+    return bench::rdtsc_end() - started;
 }
 
 }  // namespace

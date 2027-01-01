@@ -33,10 +33,11 @@ Counter
 Refusal
     The check refuses a window in two cases:
       - No loop of the window holds an instruction of its body.
-      - A path in the window goes from a loop with work to an empty loop,
-        and the two loops compare no common register.  The loop with work is
-        then a loop of the body, such as a scan, and it runs before the loop
-        of the calls, one time and not one time for each call.
+      - A path in the window goes from a loop with work to an empty loop, and
+        no loop with work in the window compares a register of the empty one.
+        The loop with work is then a loop of the body, such as a scan, and it
+        runs before the loop of the calls, one time and not one time for each
+        call.
     In each case the optimizer moved the work of the body out of the timed
     loop, because the body read a value that does not change in the loop
     and gave it no input sink.  A window can also hold a version of the
@@ -45,16 +46,19 @@ Refusal
     path goes from the loop with work to it.  For a test of a value that does
     not change, such as a ref that is not open, the loop with work goes to
     it after the test, and the two versions compare the count of the calls
-    in one register.  Neither case is a refusal.
+    in one register.  A body with a scan of its own has the same two versions,
+    and its scan compares other registers.  No such case is a refusal.
 
 Placement
     GCC compiles a function that it takes for unlikely executed as cold code:
     it optimizes the function for size, puts it in a section .text.unlikely,
     and does not split it into a hot part and a cold part.  A timed body there
     calls code that the optimizer did not inline, and a row measures that code
-    and not the code of the hot path.  This occurs when each path to a row
-    calls a cold function first, such as a print of a body of only a cold
-    call (the print doors of bench/bench_harness.h).  So the check also
+    and not the code of the hot path.  This occurs when each path to a loop
+    calls a cold function first, such as the mint of a ring.  Run::measure of
+    bench/bench_harness.h is hot, so a row of the harness keeps hot code there.
+    A loop that reads the clock in its own function does not, and a body that
+    only calls a cold function of the product is cold too.  So the check also
     refuses a window in these cases:
       - The window starts in cold code: the cold part of a function, a
         section .text.unlikely, or a start of its part at an address that is
@@ -100,10 +104,13 @@ Probe
     must add no instruction to the loop through run, so a row through
     run_with times no more code than through run.  Its row run_after_print_row
     calls bench::print before the row, and each of its windows must be in hot
-    code.  Its row run_after_cold_door_row calls a door of the cold form
-    before the row: a function of only a call of report(), which GCC takes
-    for unlikely executed.  The check must find a window of that row in cold
-    code, so the control fails when the check of the placement sees nothing.
+    code.  Its rows run_after_cold_door_row and run_own_clock_row call a door
+    of the cold form first: a function of only a call of report(), which GCC
+    takes for unlikely executed.  The first one is a row of the harness, and
+    each of its windows must be in hot code, because Run::measure is hot.  The
+    second one reads the clock in its own function.  The check must find a
+    window of it in cold code, so the control fails when the check of the
+    placement sees nothing.
     Its row run_undrained_row times a loop of stores between raw reads of the
     clock with no store drain.  The check must refuse each window of that row
     for the drain, so the control fails when the check of the drain sees
@@ -179,6 +186,7 @@ STATE_ROW = "run_state_row"
 WITH_ROW = "run_with_state_row"
 PRINT_ROW = "run_after_print_row"
 COLD_DOOR_ROW = "run_after_cold_door_row"
+OWN_CLOCK_ROW = "run_own_clock_row"
 UNDRAINED_ROW = "run_undrained_row"
 SKIP = 77
 # Placement: the alignment of the start of a function that GCC optimizes for speed, and the section of cold code.
@@ -356,8 +364,18 @@ def is_bench_code(name: str) -> bool:
 
 
 def is_timed_body(name: str) -> bool:
-    """True when a function is a closure of the bench unit, such as the body of a row (the placement)."""
-    return is_bench_code(name) and LAMBDA_MARK in name
+    """True when a function is a closure of the bench unit, such as the body of a row (the placement).
+
+    A closure in a template argument, such as the brand of a view, makes no closure of the function.  Complexity: linear
+    in the length of the name.
+    """
+    own, depth = "", 0
+    for character in qualified_name(name):
+        if character in "<>":
+            depth += 1 if character == "<" else -1
+        elif depth == 0:
+            own += character
+    return is_bench_code(name) and LAMBDA_MARK in own
 
 
 def cold_reason(part: Part) -> str | None:
@@ -523,9 +541,9 @@ def windows_of(code: Code, functions_at: dict[int, Code]) -> list[Window]:
         empty = [(loop, body) for loop, body in zip(loops, bodies, strict=True) if not loop.work]
         is_work_before_counter = any(
             reachable_inside(flow.successors, sorted(working_body), inside) & counter_body
-            for working, working_body in with_work
+            for _, working_body in with_work
             for counter, counter_body in empty
-            if not counter_body <= working_body and not working.compared & counter.compared
+            if not counter_body <= working_body and not any(other.compared & counter.compared for other, _ in with_work)
         )
         is_judged = is_bench_code(code.name)
         cold_callees = dict.fromkeys(
@@ -633,19 +651,25 @@ def state_row_problems(windows: list[Window]) -> list[str]:
 
 
 def placement_problems(windows: list[Window]) -> list[str]:
-    """Return the problems of the two rows of a print (the probe, the placement).
+    """Return the problems of the three rows of a print (the probe, the placement).
 
-    A problem is a missing row, a window after bench::print in cold code, or a control with no window in cold code.
+    A problem is a missing row, a window of the harness in cold code after bench::print or after a cold call, or a
+    control with no window in cold code.
     """
-    printed = [window for window in windows if PRINT_ROW in window.function]
-    control = [window for window in windows if COLD_DOOR_ROW in window.function]
-    if not printed or not control:
-        return [f"the probe has {len(printed)} windows of {PRINT_ROW} and {len(control)} of {COLD_DOOR_ROW}"]
+    found = {
+        row: [window for window in windows if row in window.function]
+        for row in (PRINT_ROW, COLD_DOOR_ROW, OWN_CLOCK_ROW)
+    }
+    if not all(found.values()):
+        return [f"the probe has {len(held)} windows of {row}" for row, held in found.items()]
     problems = [
-        f"a window after bench::print is in cold code:\n{shown_window(window)}" for window in printed if window.is_cold
+        f"a window of {row} is in cold code:\n{shown_window(window)}"
+        for row in (PRINT_ROW, COLD_DOOR_ROW)
+        for window in found[row]
+        if window.is_cold
     ]
-    if not any(window.is_cold for window in control):
-        problems.append(f"the check finds no window of {COLD_DOOR_ROW} in cold code, so the control shows no refusal")
+    if not any(window.is_cold for window in found[OWN_CLOCK_ROW]):
+        problems.append(f"the check finds no window of {OWN_CLOCK_ROW} in cold code, so the control shows no refusal")
     return problems
 
 
@@ -683,9 +707,9 @@ def check_probe(path: str) -> int:
         return 1
     print(
         f"check_windows: the probe passes: the check accepts the {len(kept)} windows of {KEPT_ROW}, and it refuses "
-        f"the {len(body_windows)} windows of the body of {LOST_ROW}.  The windows of {PRINT_ROW} are in hot code, the "
-        f"check finds the windows of {COLD_DOOR_ROW} in cold code, and it refuses the window of {UNDRAINED_ROW} for "
-        "its end read with no store drain"
+        f"the {len(body_windows)} windows of the body of {LOST_ROW}.  The windows of {PRINT_ROW} and {COLD_DOOR_ROW} "
+        f"are in hot code, the check finds the window of {OWN_CLOCK_ROW} in cold code, and it refuses the window of "
+        f"{UNDRAINED_ROW} for its end read with no store drain"
     )
     return 0
 
@@ -733,9 +757,10 @@ def check_scan(paths: list[str]) -> int:
         )
     if is_cold_seen:
         print(
-            "check_windows: a window in cold code follows a cold call on each path to its row.  Print through the "
-            "doors of the harness (the print doors of bench/bench_harness.h), load the facts of the host with "
-            "bench::load_host_facts(), and call no report() or other cold function before the rows"
+            "check_windows: a loop of the bench stands in cold code after a cold call, or the body of a row only calls "
+            "a cold function.  Take the clock through a Run of bench/bench_harness.h, whose loop is hot, or give the "
+            "function with the loop the attribute gnu::hot.  Call a cold function of the product through a noipa "
+            "function, as serialize_through_call of bench/bench_serialize.cpp does"
         )
     if is_undrained_seen:
         print(

@@ -68,10 +68,8 @@ static DagRef<RegionNode> synth_region(::fixy::BumpArena<DagArena>& dag_arena, u
 // The serialize of a region through a call that GCC cannot see into.  The
 // write of an image is cold code of the product by design (CRUCIBLE_COLD in
 // crucible/Serialize.h), so a direct call of serialize_region is a cold call.
-// After such a call in main, GCC takes the rows for cold code, and a timed
-// body of only such a call is cold code too (the print doors of
-// bench/bench_harness.h).  The call of a noipa function can end its block,
-// so the rows and the timed body around it stay in hot code.  A reborrow
+// A timed body of only such a call is cold code.  The call of a noipa function
+// can end its block, so the timed body around it stays in hot code.  A reborrow
 // lends the run of image to the serialize, and the run comes back to image,
 // so each call writes the same run.  The body holds the region through a
 // const borrow, so it writes no borrow of its frame into the region.
