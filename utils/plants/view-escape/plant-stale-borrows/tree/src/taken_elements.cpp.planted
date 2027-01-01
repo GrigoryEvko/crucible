@@ -3,6 +3,7 @@
 #include <foundation/PlantedStack.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/List.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 
 #include <utility>
@@ -108,6 +109,30 @@ int refused_by_a_full_list() noexcept {
     static_cast<void>(list.append(std::move(two)).expect("room"));
     auto const refused = list.append(std::move(three));
     return *view.begin() + static_cast<int>(refused.is_err());
+}
+
+struct Kept final {
+    Items owner{};
+    int mark = 0;
+};
+using KeptBox = fc::Box<Kept>;
+
+int element_out_of_a_box_ends(KeptBox box) noexcept {
+    View const view = box->owner.view();
+    Items one = std::move(box->owner);
+    List list{};
+    static_cast<void>(list.append(std::move(one)).expect("room"));
+    one = list.take_last().expect("one element");
+    static_cast<void>(take_items(std::move(one)));
+    return *view.begin();
+}
+
+int element_out_of_a_box_with_no_name_ends(KeptBox box) noexcept {
+    View const view = box->owner.view();
+    List list{};
+    static_cast<void>(list.append(std::move(box->owner)).expect("room"));
+    static_cast<void>(list.take_last().expect("one element"));
+    return *view.begin();
 }
 
 }  // namespace planted

@@ -349,7 +349,8 @@
 //     When different arguments can keep the owner too, the body of the callee tells the home
 //     (the homes of an owner).
 //     An owner that keeps the object behind its pointer, as a Box, comes on the way of the loan
-//     (add_keepers), so the end of the Box ends the loan.
+//     (add_keepers), so the end of the Box ends the loan.  When the object leaves the Box again,
+//     the Box goes out of the way (loan_without_keepers).
 //     An owner can also leave its wrapper, as the array leaves in take() of a class
 //     that holds it.  Then the result cannot hold the wrapper, but it can hold each
 //     owner of the route whose own pointers name a target.  The loan goes to the
@@ -414,7 +415,8 @@
 //     While the list has room, append() gives each loan of the owner the next position, and the list
 //     is its one home.  In a full list, the owner ends with the argument.  But when the result can store
 //     it, as the Full of a linear value does, the body tells the home.  take_last() takes each loan
-//     at the last position into the result, and it ends none of the others.
+//     at the last position into the result, and it ends none of the others.  When the result cannot
+//     hold the owner of a loan at the last position, the body of take_last() tells the end of it.
 //     Two paths with a different count join to no known count.  The same holds for two doors of the
 //     list in two arguments of one call, which the language does not order (forget_unordered).  Then
 //     the doors judge the list as each other object.
@@ -2129,7 +2131,9 @@ struct End {
     bool is_closure = false;
     bool is_own_bytes = false;  // a move or an assignment ends a borrow of the own bytes of the object
     bool is_body_only = false;  // only a body that the call reaches ends the borrow (a borrow by reference)
-    bool is_counted = false;  // the call ends no element with a known position in a list (the counted lists)
+    bool is_counted = false;  // the walk knows which element of a list the call takes out (the counted lists)
+    int leaving = 0;  // the position of that element, or 0 when the call takes none out
+    tree carrier = NULL_TREE;  // the type of the result that gets that element, or null
     AliasPair alias;  // the end holds only when these two parameters name one object
     Taking taking;
     TypeSet types;
@@ -6140,8 +6144,10 @@ private:
                 return is_own;
             }
             case EndKind::call:
-                // The last element goes out whole, and each other one stays (the counted lists).
-                if (end.is_counted && loan.position != 0) {
+                // The result carries the last element, with each loan whose owner it can hold, and each other
+                // element stays (the counted lists).
+                if (end.is_counted && loan.position != 0
+                    && (loan.position != end.leaving || is_inner_loan(loan, end.carrier))) {
                     return false;
                 }
                 end.types = loan.route;
@@ -6458,6 +6464,37 @@ private:
         }
     }
 
+    // The loan LOAN of the object of the class OBJECT at FROM, or of a part of it, when an owner leaves that object
+    // or the object leaves FROM.  Then an owner around FROM, as the Box that kept the object behind its pointer, is
+    // no more on the way of the loan, because its end does not end what the object owns.  An owner that the object
+    // itself can hold stays on the way, and a loan whose place only matches FROM keeps its way (fail closed).
+    // Complexity: the owners of each class around FROM, times the length of the way.
+    Loan loan_without_keepers(int loan, int from, tree object) const {
+        Loan made = loans_[loan];
+        if (object == NULL_TREE || !CLASS_TYPE_P(object) || places_.ancestor(made.place, places_.depth(from)) != from) {
+            return made;
+        }
+        const TypeSet& held = held_types(object, OutsideRuns::read, PartsOfBorrow::enter);
+        if (has_type(held, ~0U)) {
+            return made;
+        }
+        for (int around = places_.parent(from); around != kNoPlace; around = places_.parent(around)) {
+            tree const keeper = places_.type(around);
+            if (keeper == NULL_TREE || is_indirect_type(keeper)) {
+                continue;
+            }
+            for (const OwnerClass& owner : owner_classes(keeper)) {
+                if (has_type(held, owner.id)) {
+                    continue;
+                }
+                for (TypeSet* const owners : {&made.route, &made.direct}) {
+                    owners->erase(std::remove(owners->begin(), owners->end(), owner.id), owners->end());
+                }
+            }
+        }
+        return made;
+    }
+
     // The place that an object of the class OBJECT gets in HOME: the one object that an owner such as a Box has
     // behind its operator* (kOwnedIndex), or HOME itself.  So a move out through that operator finds the loan.
     int place_in(int home, tree object) {
@@ -6559,18 +6596,21 @@ private:
             bool const is_on_path = is_exact || is_sole || is_open;
             std::vector<int>& forms = (is_on_path ? moved : matched)[loan];
             int const split = homes.empty() ? -1 : split_of(loan);
+            Loan const leaving = loan_without_keepers(loan, from, object);
             for (const auto& [home, call] : homes) {
                 Loan at_home = loan_at_home(loan, split, place_at(place_in(home, object)), call);
                 at_home.is_moved = true;
                 at_home.is_carried = true;
                 at_home.position = 0;
+                at_home.route = leaving.route;
+                at_home.direct = leaving.direct;
                 add_keepers(at_home, home, object);
                 forms.push_back(add_moved_loan(std::move(at_home), loan, is_held, fresh));
             }
             if (!homes.empty()) {
                 continue;
             }
-            Loan made = loans_[index];
+            Loan made = leaving;
             if (result != NULL_TREE) {
                 made.place = is_inner_loan(made, result) ? to : kNoPlace;
             } else {
@@ -10137,6 +10177,8 @@ private:
         end.taking = taking_of_parameter(facts.callee, index, argument.held);
         end.taking.keeps_right = !argument.is_rvalue;
         end.is_counted = index == 0 && knows_which_leaves(facts.callee, place);
+        end.leaving = end.is_counted ? position_of_last(facts.callee, place) : 0;
+        end.carrier = gives_inner ? facts.result : NULL_TREE;
         is_rvalue_end_ = argument.is_rvalue;
         end_loans(place, end, argument.held, argument.through, result);
         is_rvalue_end_ = false;
@@ -10531,15 +10573,18 @@ private:
         std::size_t const count = loans_.size();
         std::vector<bool> const is_held = held_loans();
         for (std::size_t each = 0; each < count; ++each) {
-            if (!is_held[each] || !places_.holds(place, loans_[each].place)
-                || !is_inner_loan(loans_[each], facts.result)) {
+            if (!is_held[each] || !places_.holds(place, loans_[each].place)) {
                 continue;
             }
             int const loan = static_cast<int>(each);
+            Loan const leaving = loan_without_keepers(loan, place, element_class(argument.held));
+            if (!is_inner_loan(leaving, facts.result)) {
+                continue;
+            }
             if (is_counted && loans_[each].position != 0) {
                 // The count tells which element leaves, so the result is the one home of its owner.
                 if (loans_[each].position == last) {
-                    Loan taken = loans_[loan];
+                    Loan taken = leaving;
                     taken.place = holder;
                     taken.is_moved = true;
                     taken.position = 0;
@@ -10551,11 +10596,13 @@ private:
             if (loans_[each].homes.size() >= kMostHomes && loans_[each].homes.count(to_result) == 0) {
                 continue;
             }
-            Loan made = loans_[loan];
+            Loan made = leaving;
             if (known == kResultHome) {
                 made.place = holder;
             } else {
                 made = loan_at_home(loan, split_of(loan), holder, to_result);
+                made.route = leaving.route;
+                made.direct = leaving.direct;
             }
             made.position = 0;
             made.is_moved = true;
@@ -10563,7 +10610,7 @@ private:
             End end = make_end(EndKind::call, place);
             end.callee = facts.callee;
             end.taking = taking;
-            if (ends_loan(loans_[loan], place, end, argument.held)) {
+            if (ends_loan(leaving, place, end, argument.held)) {
                 end_loan(form, end);
             }
             given.emplace(loan, form);

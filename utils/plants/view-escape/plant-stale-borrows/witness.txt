@@ -1893,29 +1893,35 @@ error argument_references src/argument_references.cpp:43 | this use reads a borr
 error argument_references src/argument_references.cpp:46 | this use reads a borrow of box.value in an argument of the call after a call of planted::end_then_read_a_member with box
 
 # In the unit taken_elements an owner goes into a list by append(), and take_last() gives the last one out.
-# The element that left ends in a call (27), with the expression (36), as the last one of two (48), after a
-# second take (73), beside a new element in its old position (85), and in each pass of a loop (96).  clear()
-# ends the element that stayed (60), and a full list ends the owner that it refuses, also when the result of
-# the call stays in a name (110).  The list class is the planted header include/foundation/PlantedStack.h.
+# The element that left ends in a call (28), with the expression (37), as the last one of two (49), after a
+# second take (74), beside a new element in its old position (86), and in each pass of a loop (97).  clear()
+# ends the element that stayed (61), and a full list ends the owner that it refuses, also when the result of
+# the call stays in a name (111).  The owner can also come out of the object of a Box, and then it ends in a
+# call (127) or with the expression (135).  The list class is the planted header
+# include/foundation/PlantedStack.h.
 compile taken_elements src/taken_elements.cpp must-consume=on
 flag taken_elements -freflection
 exit taken_elements fail
-finding taken_elements view-escape stale-borrow src/taken_elements.cpp:27:13 | borrow of one in view after a call of planted::take_items with a temporary
-finding taken_elements view-escape stale-borrow src/taken_elements.cpp:36:13 | borrow of one in view after the end of the scope of a temporary
-finding taken_elements view-escape stale-borrow src/taken_elements.cpp:48:13 | borrow of two in view after a call of planted::take_items with a temporary
-finding taken_elements view-escape stale-borrow src/taken_elements.cpp:60:13 | borrow of one in view after a call of foundation::core::PlantedStack::clear with list
-finding taken_elements view-escape stale-borrow src/taken_elements.cpp:73:13 | borrow of one in view after a call of planted::take_items with a temporary
-finding taken_elements view-escape stale-borrow src/taken_elements.cpp:85:13 | borrow of one in view after a call of planted::take_items with a temporary
-finding taken_elements view-escape stale-borrow src/taken_elements.cpp:96:17 | borrow of one in view after the end of the scope of a temporary
-finding taken_elements view-escape stale-borrow src/taken_elements.cpp:110:13 | borrow of three in view after the end of the scope of a temporary
-error taken_elements src/taken_elements.cpp:27 | this use reads a borrow of one in view after a call of planted::take_items with a temporary
-error taken_elements src/taken_elements.cpp:36 | this use reads a borrow of one in view after the end of the scope of a temporary
-error taken_elements src/taken_elements.cpp:48 | this use reads a borrow of two in view after a call of planted::take_items with a temporary
-error taken_elements src/taken_elements.cpp:60 | this use reads a borrow of one in view after a call of foundation::core::PlantedStack::clear with list
-error taken_elements src/taken_elements.cpp:73 | this use reads a borrow of one in view after a call of planted::take_items with a temporary
-error taken_elements src/taken_elements.cpp:85 | this use reads a borrow of one in view after a call of planted::take_items with a temporary
-error taken_elements src/taken_elements.cpp:96 | this use reads a borrow of one in view after the end of the scope of a temporary
-error taken_elements src/taken_elements.cpp:110 | this use reads a borrow of three in view after the end of the scope of a temporary
+finding taken_elements view-escape stale-borrow src/taken_elements.cpp:28:13 | borrow of one in view after a call of planted::take_items with a temporary
+finding taken_elements view-escape stale-borrow src/taken_elements.cpp:37:13 | borrow of one in view after the end of the scope of a temporary
+finding taken_elements view-escape stale-borrow src/taken_elements.cpp:49:13 | borrow of two in view after a call of planted::take_items with a temporary
+finding taken_elements view-escape stale-borrow src/taken_elements.cpp:61:13 | borrow of one in view after a call of foundation::core::PlantedStack::clear with list
+finding taken_elements view-escape stale-borrow src/taken_elements.cpp:74:13 | borrow of one in view after a call of planted::take_items with a temporary
+finding taken_elements view-escape stale-borrow src/taken_elements.cpp:86:13 | borrow of one in view after a call of planted::take_items with a temporary
+finding taken_elements view-escape stale-borrow src/taken_elements.cpp:97:17 | borrow of one in view after the end of the scope of a temporary
+finding taken_elements view-escape stale-borrow src/taken_elements.cpp:111:13 | borrow of three in view after the end of the scope of a temporary
+finding taken_elements view-escape stale-borrow src/taken_elements.cpp:127:13 | borrow of box.owner in view after a call of planted::take_items with a temporary
+finding taken_elements view-escape stale-borrow src/taken_elements.cpp:135:13 | borrow of box.owner in view after the end of the scope of a temporary
+error taken_elements src/taken_elements.cpp:28 | this use reads a borrow of one in view after a call of planted::take_items with a temporary
+error taken_elements src/taken_elements.cpp:37 | this use reads a borrow of one in view after the end of the scope of a temporary
+error taken_elements src/taken_elements.cpp:49 | this use reads a borrow of two in view after a call of planted::take_items with a temporary
+error taken_elements src/taken_elements.cpp:61 | this use reads a borrow of one in view after a call of foundation::core::PlantedStack::clear with list
+error taken_elements src/taken_elements.cpp:74 | this use reads a borrow of one in view after a call of planted::take_items with a temporary
+error taken_elements src/taken_elements.cpp:86 | this use reads a borrow of one in view after a call of planted::take_items with a temporary
+error taken_elements src/taken_elements.cpp:97 | this use reads a borrow of one in view after the end of the scope of a temporary
+error taken_elements src/taken_elements.cpp:111 | this use reads a borrow of three in view after the end of the scope of a temporary
+error taken_elements src/taken_elements.cpp:127 | this use reads a borrow of box.owner in view after a call of planted::take_items with a temporary
+error taken_elements src/taken_elements.cpp:135 | this use reads a borrow of box.owner in view after the end of the scope of a temporary
 
 # In the unit positions a container of the standard library reads a range of its own elements while it writes
 # them (10), and a position after the call that ended its element (18).

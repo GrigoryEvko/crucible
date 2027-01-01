@@ -3,6 +3,7 @@
 #include <foundation/PlantedStack.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/List.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 
 #include <utility>
@@ -74,6 +75,31 @@ int one_path_appends(bool is_on) noexcept {
         static_cast<void>(list.take_last().expect("two elements"));
     }
     return *view.begin();
+}
+
+struct Kept final {
+    Items owner{};
+    int mark = 0;
+};
+using KeptBox = fc::Box<Kept>;
+
+int element_out_of_a_box_lives(KeptBox box) noexcept {
+    View const view = box->owner.view();
+    Items one = std::move(box->owner);
+    List list{};
+    static_cast<void>(list.append(std::move(one)).expect("room"));
+    one = list.take_last().expect("one element");
+    list.clear();
+    return *view.begin() + static_cast<int>(one.size());
+}
+
+int element_out_of_a_box_by_an_exchange_lives(KeptBox box, KeptBox other) noexcept {
+    View const view = box->owner.view();
+    List list{};
+    static_cast<void>(list.append(std::exchange(box->owner, Items{})).expect("room"));
+    Items const one = list.take_last().expect("one element");
+    box = std::move(other);
+    return *view.begin() + static_cast<int>(one.size());
 }
 
 }  // namespace planted
