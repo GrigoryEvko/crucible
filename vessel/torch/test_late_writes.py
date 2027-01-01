@@ -1181,6 +1181,10 @@ CASES: dict[str, Case] = {
     "silent register of a class in a pattern": Case(
         "class Rated(abc.ABC):\n    pass\ndef choose():\n    match config:\n        case Rated():\n            return 2.0\n"
         "    return 3.0", "choose()", "Rated.register(Config)"),
+    "silent register with a cache token of Python": Case(
+        "class Rated(abc.ABC):\n    pass\nget_token = abc.get_cache_token\nabc.get_cache_token = lambda: get_token()",
+        "2.0 if isinstance(config, Rated) else 3.0", "Rated.register(Config)", has_plan=False,
+        undo="setattr(abc, 'get_cache_token', get_token)"),
     "silent end of a memo of dicts": Case(
         "@functools.lru_cache\ndef recall(_key):\n    return {'scale': config.scale}\nrecall(0)\nconfig.scale = 5.0",
         "recall(0)['scale']", "recall.cache_clear()", has_plan=False),

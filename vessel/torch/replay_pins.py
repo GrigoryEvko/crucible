@@ -4404,6 +4404,16 @@ def touches(events: list[LogEvent], state: tuple[tuple[Any, ...], ...]) -> bool:
                for holder, key, *_ in events)
 
 
+# A builtin function with no argument and its value before the forward.  Each replay calls it and compares the value.
+type Probe = tuple[types.BuiltinFunctionType, Any]
+
+
+def _probe_of(ask: Callable[[], Any]) -> Probe | None:
+    """The probe of a fact that has no event.  None for a function of Python, such as one that the program put in the
+    place of a builtin one: a replay calls a probe where no Python code may run, so the module refuses it (is_probe)."""
+    return (ask, ask()) if type(ask) is types.BuiltinFunctionType else None
+
+
 class ReplayPins:
     """The Python state of a module that a replay skips, as it was at the prepare of its plan.
 
@@ -4656,12 +4666,12 @@ class ReplayPins:
         self.memos: tuple[dict, ...] = ()
         self.held_lists: tuple[HeldList, ...] = tuple(walk.lists.values())
         self.lists: tuple[tuple[list[Any], tuple[Any, ...]], ...] = ()
-        # The cache token of abc before the forward, each fact that a replay asks
-        # again (hold_library_names), the names that the traced forward read with no
+        # The cache token of abc before the forward (_probe_of), each fact that a replay
+        # asks again (hold_library_names), the names that the traced forward read with no
         # name in its code, and each name of a class or of a function that it can read
         # (_hold_names).
-        self.token = abc.get_cache_token()
-        self.probes: tuple[tuple[Any, Any], ...] = ()
+        self.token = _probe_of(abc.get_cache_token)
+        self.probes: tuple[Probe, ...] = ()
         self.read_names: frozenset[str] = frozenset()
         self.names_of: tuple[Any, ...] = ()
         # Each walked function: a change of its code, its defaults or its
@@ -4868,8 +4878,8 @@ class ReplayPins:
         ran, and in the names for each module and each class.
         """
         self.asked_attributes = frozenset(trace.attribute_names)
-        if trace.checks_abc:
-            self.probes += ((abc.get_cache_token, self.token),)
+        if trace.checks_abc and self.token is not None:
+            self.probes += (self.token,)
         # With no reader of names, or with a function that code of C calls with no event, the trace does not tell which
         # tensor the forward asked, so each one counts.  A held tensor with no place, such as a sparse one, then gives
         # no replay, also when the forward never asks it: no compare could tell a change of the answer.
@@ -5158,6 +5168,9 @@ class ReplayPins:
         if given:
             return Refusal(f"the forward gives the function {min(given)} to other code, which can call it with no "
                            f"event of a call", place_of_name(ran, min(given)))
+        if trace.checks_abc and self.token is None:
+            return Refusal("the forward asks for a class of abc, and abc.get_cache_token is no builtin function, so a "
+                           "replay cannot see a register() of a class")
         for state in self.unwatched:
             if state.reader in readers:
                 reader = state.reader

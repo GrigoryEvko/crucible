@@ -32,8 +32,8 @@
 //       objects is a flat tuple of an object, its class and its __dict__, or None, for each
 //       object.  The class stands in the place of a __dict__ that does not count, as the one
 //       of a class, whose names give events.  A replay compares the value
-//       of each probe too.  probes holds a pair of a function of C and the value of its
-//       call for each fact with no event.
+//       of each probe too.  probes holds a pair of a builtin function of CPython and the
+//       value of its call for each fact with no event.
 //       lists holds pairs of a list or a set and a tuple of its items, and a replay
 //       compares each item by identity.  It also holds pairs of an OrderedDict
 //       and a tuple of its keys in their order, because move_to_end changes the
@@ -552,8 +552,8 @@ enum class PinnedPart : uint8_t {
     // A flat tuple of an object, its class and its __dict__ for each object, with None for an
     // object that has none, and with the class again when it alone counts.
     objects,
-    // Each fact that has no event and no reference to compare, as a pair of a
-    // function of C and the value of its call with no argument.
+    // Each fact that has no event and no reference to compare, as a pair of a builtin
+    // function of CPython and the value of its call with no argument.
     probes,
     // Each list of plain values and each set that a forward can read, as a pair of it and a
     // tuple of its items, and each OrderedDict, as a pair of it and a tuple of its keys.
@@ -1295,10 +1295,11 @@ inline constinit PyObject* const no_dict = Py_None;
 }
 
 // True when a probe gives another value than at the prepare.  A probe is a pair of a
-// function of C and the value of its call with no argument, such as the cache token
-// of abc.  The call runs no Python code, so no plan ends inside of it.  The compare is
-// by identity, apart from two numbers of the class int, because the one of other objects
-// can run Python code.  An error of the call counts as another value, and it ends here.
+// builtin function of CPython (is_probe) and the value of its call with no argument, such as
+// the cache token of abc.  The call runs no Python code, so no plan ends inside of it.  The
+// compare is by identity, apart from two numbers of the class int, because the one of other
+// objects can run Python code.  An error of the call counts as another value, and it ends
+// here.
 [[nodiscard]] CRUCIBLE_COLD static bool gives_other_value(PyObject* probe) {
     PyObject* const expected = item_of(probe, 1);
     PyObject* const found = PyObject_CallNoArgs(item_of(probe, 0));
@@ -1799,6 +1800,14 @@ template <std::ptrdiff_t kCount>
         && is_tuple(item_of(item, 1));
 }
 
+// True when item is a pair of a builtin function of CPython and a value: one probe of a
+// prepare.  Each replay calls the function while it reads the pinned state
+// (gives_other_value).  A function of Python could run the collector there, which walks the
+// plans and opens the same state again.
+[[nodiscard]] static bool is_probe(PyObject* item) {
+    return is_tuple_with<2>(item) && PyCFunction_CheckExact(item_of(item, 0));
+}
+
 // The fields of a class.  The caller gives a class and no other object.
 [[nodiscard]] static PyTypeObject* fields_of_class(PyObject* cls) { return _PyType_CAST(cls); }
 
@@ -1848,7 +1857,7 @@ template <std::ptrdiff_t kCount>
         && is_tuple_of(part_of(item, PinnedPart::functions), is_function, "functions")
         && is_flat_tuple(part_of(item, PinnedPart::references), kReferenceItems, "references")
         && is_flat_tuple(part_of(item, PinnedPart::objects), kObjectItems, "objects")
-        && is_tuple_of(part_of(item, PinnedPart::probes), is_tuple_with<2>, "probes")
+        && is_tuple_of(part_of(item, PinnedPart::probes), is_probe, "probes")
         && is_tuple_of(part_of(item, PinnedPart::lists), is_list_pair, "lists");
 }
 

@@ -1689,6 +1689,12 @@ CASES = {
         "from crucible_native import _DispatchLib\nextension = _DispatchLib().replay_module()\n"
         "class Function:\n    __module__ = extension.__name__\n    def __call__(self):\n        return 2.0\n\n"
         "count = Function()\nmodel = Net()"),
+    # The module takes no function of Python as a probe, so the pins refuse the forward before the prepare.
+    "class of abc with a cache token of Python": state_refusal(
+        "return self.lin(x) * (2.0 if isinstance(self.config, Rated) else 3.0)",
+        "abc.get_cache_token is no builtin function",
+        "import abc\nclass Rated(abc.ABC):\n    pass\n\nget_token = abc.get_cache_token\n"
+        "abc.get_cache_token = lambda: get_token()\nmodel = Net()"),
     "mapping of the program": state_replay(
         "return self.lin(x) * self.config.get('scale', 3.0)",
         "import collections.abc\nclass Table(collections.abc.Mapping):\n    def __getitem__(self, key):\n"

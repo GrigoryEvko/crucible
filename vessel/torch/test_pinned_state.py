@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""The prepare of a region replay refuses a pinned state of another shape than the one that each replay reads.
+"""The prepare and the keep of a region replay refuse a pinned state of another shape than the one that each replay reads.
 
-The pins give the prepare a tuple of eight tuples (PinnedPart of
+The pins give the two entries a tuple of eight tuples (PinnedPart of
 replay_module.cpp).  Each replay then reads the references and the objects
-with no check of its own, so the prepare judges each part one time: its shape,
+with no check of its own, so the entry judges each part one time: its shape,
 and the types that the module reads.
 
     refused   each case with a wrong part raises a TypeError that names the
               part.  A cell in the place of its content, a count of items that
-              does not divide, and a part that is no tuple are such cases
+              does not divide, a part that is no tuple, and a probe that is no
+              builtin function are such cases
     taken     the right shape passes the judge, and the prepare then refuses
               the handle 0, which names no Vigil
 """
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import sys
 from collections import OrderedDict
+from collections.abc import Callable
 from pathlib import Path
 from types import CellType, FunctionType, ModuleType
 
@@ -36,9 +38,15 @@ def scale(value: float) -> float:
     return value * 2.0
 
 
+def give_limit() -> int:
+    """Return the limit of the recursion through a function of Python, whose call can run the collector."""
+    return sys.getrecursionlimit()
+
+
 # The parts of a right pinned state, in the order of PinnedPart.
 CELL = CellType(1)
 HOLDER = Holder()
+LIMIT = sys.getrecursionlimit()
 RIGHT = {
     "dicts": ({},),
     "globals": ((globals(), frozenset({"scale"})),),
@@ -47,7 +55,7 @@ RIGHT = {
     "references": (0, CELL, CELL.cell_contents, 0, Holder, Holder.__name__, 1, scale, scale.__qualname__, 3, scale,
                    scale.__doc__),
     "objects": (HOLDER, Holder, vars(HOLDER)),
-    "probes": ((int, 0),),
+    "probes": ((sys.getrecursionlimit, LIMIT),),
     "lists": (([1], (1,)), (OrderedDict(a=1, b=2), ("a", "b"))),
 }
 
@@ -65,8 +73,11 @@ WRONG = (
     ("a number in the place of the objects", "objects", 3),
     ("an object with no dict", "objects", (HOLDER, Holder)),
     ("one item too many", "objects", (HOLDER, Holder, vars(HOLDER), HOLDER)),
-    ("a list of probes", "probes", [(int, 0)]),
-    ("a probe with no value", "probes", ((int,),)),
+    ("a list of probes", "probes", [(sys.getrecursionlimit, LIMIT)]),
+    ("a probe with no value", "probes", ((sys.getrecursionlimit,),)),
+    ("a probe that is a function of Python", "probes", ((give_limit, LIMIT),)),
+    ("a second probe that is a function of Python", "probes", ((sys.getrecursionlimit, LIMIT), (give_limit, LIMIT))),
+    ("a probe that is a class", "probes", ((int, 0),)),
     ("a name of an object", "references", (0, HOLDER, "Holder")),
     ("a name of a class of C", "references", (1, int, "int")),
     ("a text of a class", "references", (3, Holder, Holder.__doc__)),
@@ -79,13 +90,18 @@ WRONG = (
 )
 
 
-def error_of_prepare(module: ModuleType, parts: dict[str, object]) -> BaseException | None:
-    """Return the error of a prepare with the pinned state of parts and no tensor, or None when it gives an outcome."""
+def error_of(call: Callable[[], object]) -> BaseException | None:
+    """Return the error of a call, or None when it gives a result."""
     try:
-        module.prepare(0, tuple(parts.values()), (), (), (), (None,), False)
+        call()
     except Exception as error:  # noqa: BLE001 - the test judges each error
         return error
     return None
+
+
+def error_of_prepare(module: ModuleType, parts: dict[str, object]) -> BaseException | None:
+    """Return the error of a prepare with the pinned state of parts and no tensor, or None when it gives an outcome."""
+    return error_of(lambda: module.prepare(0, tuple(parts.values()), (), (), (), (None,), False))
 
 
 def main() -> int:
@@ -96,9 +112,11 @@ def main() -> int:
     module = _DispatchLib().replay_module()
     problems = []
     for name, part, value in WRONG:
-        error = error_of_prepare(module, RIGHT | {part: value})
-        if type(error) is not TypeError or part not in str(error):
-            problems.append(f"{name}: the prepare gives {error!r}, not a TypeError that names the {part}")
+        parts = RIGHT | {part: value}
+        for entry, error in (("prepare", error_of_prepare(module, parts)),
+                             ("keep", error_of(lambda state=tuple(parts.values()): module.keep(0, state)))):
+            if type(error) is not TypeError or part not in str(error):
+                problems.append(f"{name}: the entry {entry} gives {error!r}, not a TypeError that names the {part}")
     error = error_of_prepare(module, RIGHT)
     if type(error) is not module.HandleStatusError:
         problems.append(f"the right shape: the prepare gives {error!r}, not the refusal of the handle 0")
