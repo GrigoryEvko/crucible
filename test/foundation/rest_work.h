@@ -110,8 +110,6 @@ inline void tell_period(TestRunnerCtx const& test) noexcept {
 
 // Lets the visits offer so many pages, as the memory helper does after a period.  No step returns a chunk or a span.
 [[nodiscard]] inline std::size_t offer_ready(TestRunnerCtx const& test, std::size_t wanted) noexcept {
-    // The thread of the heap took its last page faults just before, on another CPU.
-    settle_new_pages();
     std::size_t pages = 0;
     for (std::uint32_t steps = 0; steps < kMostSteps; ++steps) {
         alloc::PurgeStep step{};
