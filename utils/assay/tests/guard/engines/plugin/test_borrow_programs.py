@@ -417,11 +417,15 @@ class Writer:
                 f"Three const three{{{both}, view_of({other})}}; {view} = three.second;",
                 f"Three const three{{{both}, view_of({other})}}; Two const part = three; {view} = part.second;",
                 f"Two pair = {both}; turn_members(pair); {view} = pair.first;",
-                f"Two pair = {both}; auto const turn = [&pair]() noexcept {{ turn_members(pair); }}; turn(); "
-                f"{view} = pair.first;",
+                (
+                    f"Two pair = {both}; auto const turn = [&pair]() noexcept {{ turn_members(pair); }}; turn(); "
+                    f"{view} = pair.first;"
+                ),
                 f"Two pair = {both}; fc::swap(pair.first, pair.second); {view} = pair.first;",
-                f"auto const [pair, mark] = fc::Record<Two, std::uint32_t>{{{both}, 3U}}; "
-                f"static_cast<void>(mark); {view} = pair.second;",
+                (
+                    f"auto const [pair, mark] = fc::Record<Two, std::uint32_t>{{{both}, 3U}}; "
+                    f"static_cast<void>(mark); {view} = pair.second;"
+                ),
             )
         )
 
