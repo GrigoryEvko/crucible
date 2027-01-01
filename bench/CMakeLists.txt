@@ -208,6 +208,9 @@ crucible_bench_reference(bench_thread_scaling moodycamel-concurrentqueue CRUCIBL
 # The trip of a dialog against its limit, with a partner in the same L3 group and one in another group.  A claim of nine
 # cores holds a core of a second group.
 crucible_bench(bench_dialog CORES 9)
+# A large content between two threads: the loop of chunks beside whole blocks, with a reader in the same L3 group and one
+# in another group.
+crucible_bench(bench_chunk_loop CORES 9)
 # One producer and one consumer over a merge channel of one lane: the trips of bursts, and the two sides of a stream.
 crucible_bench(bench_merge_pair CORES 2)
 # Seven producers and one consumer over a merge channel, each on a core of one L3 group.
