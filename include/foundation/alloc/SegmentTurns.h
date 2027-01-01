@@ -6,10 +6,11 @@
 // zero and never wrap.  The class holds no row and calls no kernel.  It gives names of
 // segments, and its owner holds the memory.
 //
-//   SegmentTurns<Most>(alloc, live)
+//   SegmentTurns<Most>(alloc, live, late)
 //                          the turns of a buffer of at most live live turns, a power of
-//                          two.  The buffer has live + kSpareSegments segments, at most
-//                          Most of them.  Each one is free, and none has pages
+//                          two.  The buffer has provided_for(live) segments and late ones
+//                          after them, at most Most in all.  Each one is free, and none
+//                          has pages
 //   segment_count()        the count of the segments of the buffer
 //   ready_count()          the count of the free segments with pages, at one moment for
 //                          each word of the set
@@ -18,7 +19,11 @@
 //   enter(turn)            takes a free segment for the turn, and gives its name and
 //                          whether it has pages.  A segment with pages comes first, and
 //                          the lowest one of them, so a buffer that stays small uses the
-//                          same segments again and again
+//                          same segments again and again.  A turn without pages takes a
+//                          late segment first.  So the writer makes no page in a segment
+//                          that the keeper fills
+//   prepare_enter(turn)    asks the cache for the lines of that enter, and gives the
+//                          segment that it probably takes, as a hint
 //
 // A reader of a live turn, and the releaser
 //   segment_of(turn)       the segment that holds the turn
@@ -28,14 +33,29 @@
 //                          as at a reset: its segment is free, and it can lack pages
 //
 // The keeper, one thread at a time, such as the thread of the releaser
-//   provide_one(lead, fill)
+//   provide_one(lead, fill, from)
 //                          with fewer than lead ready segments, takes one without pages
 //                          and calls fill(segment), which gives true when the pages
-//                          stand.  True when the segment is ready then
+//                          stand.  True when the segment is ready then.  The lowest
+//                          segment from the position from on goes first, and then the
+//                          lowest one of all.  It takes no late segment
 //   give_back_one(keep, give)
-//                          with more than keep ready segments, takes one of them and
+//                          with more than keep ready segments, takes the highest one and
 //                          calls give(segment), which gives true when the pages went
 //                          back.  True when the segment has no pages then
+//   highest_ready()        the highest ready segment, or none
+//   give_back(segment, give)
+//                          the step of give_back_one for a segment by its name.  False
+//                          when it is not ready any more
+//   give_back_range(first, end, give)
+//                          takes the segments from first up to end when each one is free,
+//                          and calls give() one time, which gives true when the pages of
+//                          the range went back.  Each of them is cold then.  When one is
+//                          not free, or give() gives false, each one stays in its set
+//   give_back_cold(first, end, give)
+//                          takes each cold segment from first up to end, one after the
+//                          other, and calls give(segment).  A cold segment can hold some
+//                          pages, such as a part of a huge page of the segment before it
 //
 // Owner of a segment
 //   A free segment is in one of two sets.  Each page of a ready one stands, and a cold one
@@ -51,14 +71,15 @@
 //   The owner of the buffer tests its room before a write, and the turns rely on it:
 //   when the writer enters a turn, the turns before it from turn - live on are the only
 //   live ones.  The releaser leaves a turn before it publishes the release that gives
-//   the room of the turn to the writer.  So of the live + 2 segments, live ones at most
+//   the room of the turn to the writer.  So of live + 2 segments or more, live ones at most
 //   are in use at an enter, and the keeper holds one at most.  One free segment at least
-//   is in a set at each moment, and a take never waits for a different thread.
+//   is in a set at each moment, and a take never waits for a different thread.  A give-back
+//   of a range holds more, so it takes only a buffer with as many more late segments.
 //
 //   A search reads the ready set and then the cold one.  The keeper can move a segment
 //   from the cold set to the ready one between the two reads, and the search then finds
 //   nothing and starts again.  Each such miss needs a move of the keeper, and the keeper
-//   makes at most lead of them before its turns end.
+//   makes at most lead of them before its steps end.
 //
 // Table
 //   The segment of a turn stands in a table of 2 * live places, at the place turn modulo
@@ -76,8 +97,10 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/AtomicBitSet.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Compare.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/PowerOfTwo.h>
+#include <foundation/core/Ref.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -98,6 +121,9 @@ public:
     static constexpr std::size_t kSpareSegments = 2;
     static_assert(Most > kSpareSegments, "the turns need a segment for one live turn");
 
+    // The most segments of one give-back of a range.
+    static constexpr std::uint64_t kMostHeld = 64;
+
     // The largest count of live turns of the type.
     static constexpr std::size_t kMostLive = Most - kSpareSegments;
 
@@ -107,22 +133,31 @@ public:
         bool has_pages = false;
     };
 
-    // The allocation capability is for the table.  Complexity: O(live).
-    SegmentTurns(core::Alloc allocation, LiveTurns live) noexcept
+    // The segments that the keeper provides for live turns.  The segments after them are the late
+    // ones.
+    [[nodiscard]] static constexpr std::size_t provided_for(std::uint64_t live) noexcept {
+        return live + kSpareSegments;
+    }
+
+    // The allocation capability is for the table.  Complexity: O(live + late).
+    SegmentTurns(core::Alloc allocation, LiveTurns live, std::size_t late = 0) noexcept
         : live_{live},
+          count_{provided_for(live.value()) + late},
           table_{core::mint_heap_array(
               allocation,
               core::HeapCount<std::uint32_t>::expect_fits(2 * live.value(), "the table of the turns holds each place"),
               std::uint32_t{0})} {
-        CRUCIBLE_FATAL_INVARIANT(live.value() <= kMostLive);
+        CRUCIBLE_FATAL_INVARIANT(live.value() <= kMostLive && late <= Most - provided_for(live.value()));
         for (std::size_t position = 0; position < segment_count(); ++position)
             cold_.set(segment_at_(position));
     }
 
-    [[nodiscard]] std::size_t segment_count() const noexcept { return live_.value() + kSpareSegments; }
+    [[nodiscard]] std::size_t segment_count() const noexcept { return count_; }
 
-    // Complexity: O(Most / 64 + the count).
-    [[nodiscard]] std::size_t ready_count() const noexcept { return ready_.snapshot().size(); }
+    // The keeper asks for it at each of its steps.  Complexity: O(segment_count() / 64).
+    [[nodiscard]] std::size_t ready_count() const noexcept {
+        return ready_.count_before(core::Index<Most + 1>::check(count_).expect("a buffer has at most Most segments"));
+    }
 
     // The body is out of line, because a writer enters a turn one time for each segment.
     // Complexity: O(segment_count() / 64) for a search, and a search again for each
@@ -131,6 +166,17 @@ public:
         Entered const entered = take_();
         table_.set(place_of_(turn), static_cast<std::uint32_t>(entered.segment.raw()));
         return entered;
+    }
+
+    // Asks the cache for the lines that enter(turn) writes, for the writer some rows before that
+    // call.  It gives the lowest ready segment, which is the one that the enter takes when no thread
+    // changes the ready set in between.  So the answer is only a hint, and the writer owns nothing by
+    // it.  Complexity: O(Most / 64).
+    [[nodiscard]] core::Option<Segment> prepare_enter(std::uint64_t turn) const noexcept {
+        core::prefetch<core::PrefetchAccess::write, 3>(ready_);
+        core::prefetch<core::PrefetchAccess::write, 3>(
+            *table_.get(place_of_(turn)).expect("a turn has its place in the table"));
+        return ready_.lowest();
     }
 
     // The turn is live: the writer published a row of it, and the releaser did not leave
@@ -144,15 +190,20 @@ public:
     void leave(std::uint64_t turn) noexcept { ready_.set(segment_of(turn)); }
 
     // The same for a turn that the writer entered and did not write to its end.  The pages
-    // that its rows made stay, and a later fill makes the others.  O(1).
+    // that its rows made stay until the next take of the segment, and a later fill makes the
+    // others.  A give-back names ready segments only, so it does not give these pages back.  O(1).
     void leave_unfilled(std::uint64_t turn) noexcept { cold_.set(segment_of(turn)); }
 
-    // Complexity: O(Most / 64), and one call of fill.
+    // Complexity: O(segment_count() / 64), and one call of fill.
     template <class Fill>
         requires ::foundation::linear::LentNothrowCallTo<bool, Fill const&, Segment>
-    [[nodiscard]] bool provide_one(std::size_t lead, Fill const& fill) noexcept {
+    [[nodiscard]] bool provide_one(std::size_t lead, Fill const& fill, std::uint64_t from = 0) noexcept {
         if (ready_count() >= lead) return false;
-        for (Segment const segment : take_from_(cold_)) {
+        std::size_t const end = provided_for(live_.value());
+        std::size_t const first = core::min(from, std::uint64_t{end});
+        core::Option<Segment> found = take_from_(cold_, first, end);
+        if (found.is_none()) found = take_from_(cold_, 0, first);
+        for (Segment const segment : found) {
             bool const has_pages = ::foundation::linear::call_lent(fill, segment);
             (has_pages ? ready_ : cold_).set(segment);
             return has_pages;
@@ -161,19 +212,70 @@ public:
     }
 
     // The highest ready segments go first, so the low ones stay for the writer.
-    // Complexity: O(Most / 64 + the ready ones), and one call of give.
+    // Complexity: O(the count of the segments), and one call of give.
     template <class Give>
         requires ::foundation::linear::LentNothrowCallTo<bool, Give const&, Segment>
     [[nodiscard]] bool give_back_one(std::size_t keep, Give const& give) noexcept {
         if (ready_count() <= keep) return false;
+        for (Segment const highest : highest_ready())
+            return give_back(highest, give);
+        return false;
+    }
+
+    // The highest ready segment at one moment.  Complexity: O(the count of the segments).
+    [[nodiscard]] core::Option<Segment> highest_ready() const noexcept {
         for (std::size_t position = segment_count(); position-- > 0;) {
             Segment const segment = segment_at_(position);
-            if (!ready_.test(segment) || !ready_.take(segment)) continue;
-            bool const is_given = ::foundation::linear::call_lent(give, segment);
-            (is_given ? cold_ : ready_).set(segment);
-            return is_given;
+            if (ready_.test(segment)) return core::some(segment);
         }
-        return false;
+        return core::none;
+    }
+
+    // The writer can take the segment before the call does, and nothing goes back then.
+    // Complexity: O(1), and one call of give.
+    template <class Give>
+        requires ::foundation::linear::LentNothrowCallTo<bool, Give const&, Segment>
+    [[nodiscard]] bool give_back(Segment segment, Give const& give) noexcept {
+        if (!ready_.take(segment)) return false;
+        bool const is_given = ::foundation::linear::call_lent(give, segment);
+        (is_given ? cold_ : ready_).set(segment);
+        return is_given;
+    }
+
+    // The range has at most kMostHeld segments, and the buffer has one segment more than the live
+    // ones and the range (the room).  Complexity: O(end - first), and one call of give.
+    template <class Give>
+        requires ::foundation::linear::LentNothrowCallTo<bool, Give const&>
+    [[nodiscard]] bool give_back_range(std::uint64_t first, std::uint64_t end, Give const& give) noexcept {
+        CRUCIBLE_PRE(first < end && end - first <= kMostHeld && end <= segment_count());
+        CRUCIBLE_PRE(segment_count() > live_.value() + (end - first));
+        std::uint64_t was_ready = 0;
+        std::uint64_t taken = first;
+        for (; taken < end; ++taken) {
+            Segment const segment = segment_at_(taken);
+            if (ready_.take(segment))
+                was_ready |= std::uint64_t{1} << (taken - first);
+            else if (!cold_.take(segment))
+                break;
+        }
+        bool const is_given = taken == end && ::foundation::linear::call_lent(give);
+        for (std::uint64_t position = first; position < taken; ++position) {
+            bool const has_pages = !is_given && (was_ready >> (position - first) & 1) != 0;
+            (has_pages ? ready_ : cold_).set(segment_at_(position));
+        }
+        return is_given;
+    }
+
+    // Complexity: O(end - first), and one call of give for each segment that it takes.
+    template <class Give>
+        requires ::foundation::linear::LentNothrowCallTo<bool, Give const&, Segment>
+    void give_back_cold(std::uint64_t first, std::uint64_t end, Give const& give) noexcept {
+        for (std::uint64_t position = first; position < core::min(end, std::uint64_t{segment_count()}); ++position) {
+            Segment const segment = segment_at_(position);
+            if (!cold_.take(segment)) continue;
+            static_cast<void>(::foundation::linear::call_lent(give, segment));
+            cold_.set(segment);
+        }
     }
 
 private:
@@ -185,17 +287,21 @@ private:
 
     [[nodiscard]] std::size_t place_of_(std::uint64_t turn) const noexcept { return turn & (2 * live_.value() - 1); }
 
-    // Takes the lowest segment of a set.
-    [[nodiscard]] core::Option<Segment> take_from_(Set& set) noexcept {
-        return set.take_first_in(
-            segment_at_(0), core::Index<Most + 1>::check(segment_count()).expect("a buffer has at most Most segments"));
+    // Takes the lowest segment of a set in the positions from first up to end.
+    [[nodiscard]] static core::Option<Segment> take_from_(Set& set, std::size_t first, std::size_t end) noexcept {
+        if (first >= end) return core::none;
+        return set.take_first_in(segment_at_(first),
+                                 core::Index<Most + 1>::check(end).expect("a buffer has at most Most segments"));
     }
 
     [[nodiscard]] Entered take_() noexcept {
+        std::size_t const provided = provided_for(live_.value());
         for (;;) {
-            for (Segment const segment : take_from_(ready_))
+            for (Segment const segment : take_from_(ready_, 0, count_))
                 return {.segment = segment, .has_pages = true};
-            for (Segment const segment : take_from_(cold_))
+            for (Segment const segment : take_from_(cold_, provided, count_))
+                return {.segment = segment, .has_pages = false};
+            for (Segment const segment : take_from_(cold_, 0, provided))
                 return {.segment = segment, .has_pages = false};
             CRUCIBLE_SPIN_PAUSE;
         }
@@ -204,6 +310,7 @@ private:
     alignas(64) Set ready_{};
     alignas(64) Set cold_{};
     alignas(64) LiveTurns live_;
+    std::size_t count_ = 0;
     core::HeapArray<std::uint32_t, core::WithHolder> table_;
 };
 

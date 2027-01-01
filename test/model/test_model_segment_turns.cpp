@@ -13,6 +13,10 @@
 // race.  The table of the turns is plain memory too.  A place of it gets a second turn after
 // 2 * live turns, so one program enters more turns than that.
 //
+// Two parts of the turns have no program here.  leave_unfilled runs only at a reset, with the two ends
+// of the log on one thread.  prepare_enter changes no set and gives a hint.  The tells of the drain
+// stage are in test_model_park_word.cpp.
+//
 // A take that finds no segment searches again.  In the programs of a slow thread, the keeper
 // stays in its call of the kernel, and the reader stays behind its release, until the writer
 // ends.  So a take that waits for one of them has no end, and the checker names it.
@@ -55,11 +59,12 @@ enum class Missing : std::uint8_t {
     acquire_of_the_release,
 };
 
-// A buffer of Live live turns of Rows rows.
-template <std::size_t Live, std::size_t Rows, Missing Rule = Missing::nothing>
+// A buffer of Live live turns of Rows rows, with Late late segments.
+template <std::size_t Live, std::size_t Rows, Missing Rule = Missing::nothing, std::size_t Late = 0>
 class Buffer final {
 public:
-    using Turns = alloc::SegmentTurns<Live + 2>;
+    static constexpr std::size_t kSegments = Live + 2 + Late;
+    using Turns = alloc::SegmentTurns<kSegments>;
     using Segment = typename Turns::Segment;
 
     // The rows from zero up to last.  The counters hold the count of the published rows and of
@@ -117,19 +122,49 @@ public:
             // A look at the count, and then a write into a segment that the keeper does not own.
             if (turns_.ready_count() > keep) rows_.set(::fixy::index<0>(), 0);
         } else {
-            static_cast<void>(turns_.give_back_one(keep, [this](Segment segment) noexcept {
-                for (std::size_t offset = 0; offset < Rows; ++offset)
-                    rows_.set(place_at_(segment, offset), 0);
+            static_cast<void>(turns_.give_back_one(keep, [this](Segment segment) noexcept { return clear_(segment); }));
+        }
+    }
+
+    // The keeper empties each cold segment.
+    void give_back_cold() noexcept {
+        turns_.give_back_cold(0, kSegments, [this](Segment segment) noexcept { return clear_(segment); });
+    }
+
+    // The keeper empties the first Count segments in one call, when each one is free.
+    template <std::size_t Count>
+    void give_back_range() noexcept {
+        static_cast<void>(turns_.give_back_range(0, Count, [this]() noexcept {
+            for (std::size_t position = 0; position < Count; ++position)
+                static_cast<void>(clear_(Segment::check(position).expect("a range lies in the buffer")));
+            return true;
+        }));
+    }
+
+    // The keeper gives back the highest ready segment, whose unit is the first Count segments, as
+    // LogRows::give_back_step does.  When each segment of the unit is free, the whole unit goes back
+    // in one call.  Else each cold one goes back, and then the highest one alone.
+    template <std::size_t Count>
+    void give_back_highest() noexcept {
+        for (Segment const highest : turns_.highest_ready()) {
+            if (highest.raw() >= Count) return;
+            bool const is_whole_unit = turns_.give_back_range(0, Count, [this]() noexcept {
+                for (std::size_t position = 0; position < Count; ++position)
+                    static_cast<void>(clear_(Segment::check(position).expect("a unit lies in the buffer")));
                 return true;
-            }));
+            });
+            if (is_whole_unit) return;
+            auto const give = [this](Segment segment) noexcept { return clear_(segment); };
+            turns_.give_back_cold(0, Count, give);
+            static_cast<void>(turns_.give_back(highest, give));
         }
     }
 
     // True when each segment is free: the turns from next on enter each one, one after the
     // other.
     [[nodiscard]] bool is_whole(std::uint32_t next) noexcept {
-        ::fixy::FixedArray<bool, Live + 2> seen{};
-        for (std::uint32_t turn = next; turn < next + Live + 2; ++turn)
+        ::fixy::FixedArray<bool, kSegments> seen{};
+        for (std::uint32_t turn = next; turn < next + kSegments; ++turn)
             seen.set(turns_.enter(turn).segment, true);
         for (auto const segment : seen.indices()) {
             if (!seen.at(segment)) return false;
@@ -138,7 +173,7 @@ public:
     }
 
 private:
-    using RowPlace = ::fixy::Index<(Live + 2) * Rows>;
+    using RowPlace = ::fixy::Index<kSegments * Rows>;
 
     // The proof of the one thread that publishes a release.  The reader of the program is it.
     struct ReleaseRole final {};
@@ -149,6 +184,12 @@ private:
     }
     [[nodiscard]] RowPlace place_of_(std::uint32_t row) const noexcept {
         return place_at_(turns_.segment_of(row / Rows), row % Rows);
+    }
+    // Writes the rows of a segment that the keeper owns, as the kernel does when the pages go back.
+    [[nodiscard]] bool clear_(Segment segment) noexcept {
+        for (std::size_t offset = 0; offset < Rows; ++offset)
+            rows_.set(place_at_(segment, offset), 0);
+        return true;
     }
     // The release as the writer reads it.  The wrong form takes the read of the releaser, which
     // has no order, because the releaser reads its own stores.
@@ -162,9 +203,11 @@ private:
         if (row % Rows == Rows - 1) turns_.leave(row / Rows);
     }
 
-    Turns turns_{kAlloc, ::foundation::core::mint_power_of_two<alloc::LiveTurnsTag>(std::uint64_t{Live})
-                             .expect("the count of the live turns is a power of two")};
-    ::fixy::FixedArray<std::uint32_t, (Live + 2) * Rows> rows_{};
+    Turns turns_{kAlloc,
+                 ::foundation::core::mint_power_of_two<alloc::LiveTurnsTag>(std::uint64_t{Live})
+                     .expect("the count of the live turns is a power of two"),
+                 Late};
+    ::fixy::FixedArray<std::uint32_t, kSegments * Rows> rows_{};
     ::foundation::core::Atomic<std::uint32_t> published_{0};
     ::foundation::core::Atomic<std::uint32_t, Releaser> released_{0};
 };
@@ -197,6 +240,54 @@ void run_moves_beside_a_take(model::Run run) noexcept {
                     for (std::size_t lead = 1; lead <= Live + 2; ++lead)
                         buffer.provide(lead);
                 });
+}
+
+// A keeper that empties each cold segment while the writer takes one of them.
+template <std::size_t Live, std::uint32_t Last>
+void run_cold_give_back(model::Run run) noexcept {
+    Buffer<Live, 1> buffer{};
+    run.threads([&]() noexcept { buffer.write(Last); },
+                [&]() noexcept {
+                    for (std::uint32_t row = 0; row <= Last; ++row)
+                        buffer.read(run, row, row);
+                },
+                [&]() noexcept { buffer.give_back_cold(); });
+    run.require(buffer.is_whole(Last + 1), "a segment is lost");
+}
+
+// A writer that takes a late segment while the keeper provides the other ones, and a keeper that
+// empties a range of two segments in one call.  The buffer has two late segments, so segments stay
+// free while the keeper holds the range.
+template <std::uint32_t Last>
+void run_late_and_range(model::Run run) noexcept {
+    Buffer<1, 1, Missing::nothing, 2> buffer{};
+    run.threads([&]() noexcept { buffer.write(Last); },
+                [&]() noexcept {
+                    for (std::uint32_t row = 0; row <= Last; ++row)
+                        buffer.read(run, row, row);
+                },
+                [&]() noexcept {
+                    buffer.provide(2);
+                    buffer.template give_back_range<2>();
+                });
+    run.require(buffer.is_whole(Last + 1), "a segment is lost");
+}
+
+// A keeper that provides two segments and gives the highest one back with its unit, beside a writer
+// that can hold a segment of the unit.
+template <std::uint32_t Last>
+void run_unit_give_back(model::Run run) noexcept {
+    Buffer<1, 1, Missing::nothing, 2> buffer{};
+    run.threads([&]() noexcept { buffer.write(Last); },
+                [&]() noexcept {
+                    for (std::uint32_t row = 0; row <= Last; ++row)
+                        buffer.read(run, row, row);
+                },
+                [&]() noexcept {
+                    buffer.provide(2);
+                    buffer.template give_back_highest<2>();
+                });
+    run.require(buffer.is_whole(Last + 1), "a segment is lost");
 }
 
 // The keeper is the reader, as the publish stage of the background thread is: it provides and
@@ -258,7 +349,7 @@ constexpr ::fixy::TextView kQuestions{"or_word_: read-modify-write acq_rel: rele
                                       "and_word_: read-modify-write acq_rel: acquire\n"
                                       "test: load acquire: relaxed\n"
                                       "take_first_in: load acquire: relaxed\n"
-                                      "snapshot: load acquire: relaxed\n"};
+                                      "count_before: load acquire: relaxed\n"};
 
 constexpr model::Limits kOnePreemption{.preemptions = 1};
 constexpr model::Limits kTwoPreemptions{.executions = 100000000, .preemptions = 2};
@@ -275,6 +366,9 @@ int main() {
     expect_success("one live turn of one row", run_turns<1, 1, 1>, kOnePreemption);
     expect_success("a second turn in a place of the table", run_turns<1, 1, 2>, kOnePreemption);
     expect_success("a take beside a keeper that moves each free segment", run_moves_beside_a_take<1>);
+    expect_success("a keeper that empties the cold segments", run_cold_give_back<1, 1>, kOnePreemption);
+    expect_success("a late segment and a give-back of a range", run_late_and_range<1>, kOnePreemption);
+    expect_success("a give-back of the highest segment with its unit", run_unit_give_back<1>, kOnePreemption);
     expect_success("a reader that keeps the segments", run_reader_that_keeps<1, 1>);
     expect_success("a keeper that stays in the kernel", run_slow_keepers<1>);
     expect_success("a reader that stays behind its release", run_slow_reader<>);
@@ -292,6 +386,8 @@ int main() {
 
     expect_success("two live turns", run_turns<2, 1, 2>, kTwoPreemptions);
     expect_success("one live turn of two rows, two preemptions", run_turns<1, 2, 3>, kTwoPreemptions);
+    expect_success("a late segment and a give-back of a range, two preemptions", run_late_and_range<2>,
+                   kTwoPreemptions);
     expect_success("a reader that keeps the segments of two live turns", run_reader_that_keeps<2, 2>, kTwoPreemptions);
     return 0;
 }
