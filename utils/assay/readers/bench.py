@@ -94,6 +94,17 @@ Report
     them is over the bound of the harness (the indirect branches of
     bench/bench_harness.h).  A run with no such count leaves the three out.
 
+    The fields of the control beside the windows are optional for the same
+    reason (the control of bench/bench_harness.h).  control_readings counts the
+    readings, one before the first window and one after each.  slow_windows
+    counts the windows with a slow reading at one of their ends, and
+    slow_samples the samples of these windows.  core_ghz is the clock of the
+    core, and adds_per_cycle the independent adds that the core ran in one
+    cycle, each by the best reading.  slowest_chain and slowest_wide are the
+    times of the two parts of the slowest reading, as a factor of the best: the
+    first is over 1 for a lower clock, and only the second for other work on
+    the core.
+
 Rows
     The text of a report is one line, and it gives the percentiles in the
     columns p50, p90 and p99 (print_text() of bench/bench_harness.h).
@@ -148,6 +159,13 @@ OPTIONAL_NUMBERS = (
     "indirect_branches",
     "indirect_misses",
     "mispredicted_calls",
+    "control_readings",
+    "slow_windows",
+    "slow_samples",
+    "core_ghz",
+    "adds_per_cycle",
+    "slowest_chain",
+    "slowest_wide",
 )
 # The optional text field of the host profile of a run, and empty when the report does not give it (the report).
 HOST_PROFILE = "host_profile"
@@ -174,8 +192,8 @@ class BenchError(ValueError):
 class Report:
     """One report of a bench: its name, its samples, its percentiles, its variation, its wall time, its drift, its
     pause, the spread of its windows, the step of its clock, the steal of the cores of its claim, the kinds of its other threads, the
-    judgment of each of its windows, the host profile of its run, the end read of its samples and the timer tick of its
-    CPUs."""
+    judgment of each of its windows, the control beside them, the host profile of its run, the end read of its samples
+    and the timer tick of its CPUs."""
 
     name: str
     n: float
@@ -217,6 +235,13 @@ class Report:
     indirect_branches: float = 0.0
     indirect_misses: float = 0.0
     mispredicted_calls: float = 0.0
+    control_readings: float = 0.0
+    slow_windows: float = 0.0
+    slow_samples: float = 0.0
+    core_ghz: float = 0.0
+    adds_per_cycle: float = 0.0
+    slowest_chain: float = 0.0
+    slowest_wide: float = 0.0
     # The fields after the marker take a keyword only, so no list of numbers fills the text of the profile.
     _: KW_ONLY
     host_profile: str = ""

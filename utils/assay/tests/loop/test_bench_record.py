@@ -171,6 +171,19 @@ def judgment_cases(expect: testing.Expect) -> None:
         )
         and unmarked == bench_record.Judgment(()),
     )
+    control = {"control_readings": 41, "window_count": 40, "core_ghz": 2.2, "slowest_chain": 1.0}
+    slow = report(**control, slow_windows=12, slow_samples=300, slowest_wide=1.77)
+    marked = bench_record.judgment_of(0, (slow,), {224: 0.0}, 2.0)
+    unmarked = bench_record.judgment_of(0, (report(**control, slowest_wide=1.02),), {224: 0.0}, 2.0)
+    expect(
+        f"a report whose control was slow beside some windows gives a note, and one with no such window none: {marked}",
+        marked.reasons == ()
+        and marked.drops == {}
+        and len(marked.notes) == 1
+        and "slow at 12 of 40 windows, which hold 300 of its" in marked.notes[0]
+        and "up to 1.77 times" in marked.notes[0]
+        and unmarked == bench_record.Judgment(()),
+    )
     window_cases(expect)
 
 

@@ -2978,6 +2978,8 @@ inline constexpr std::uint32_t kClockAdds = 64;
 inline constexpr std::size_t kClockBatch = 256;
 inline constexpr std::size_t kClockSamples = 2048;
 inline constexpr std::size_t kClockNowSamples = 64;
+inline constexpr std::uint32_t kWideLines = 8;
+inline constexpr std::uint32_t kWideAdds = 8 * kWideLines;
 
 }  // namespace detail
 
@@ -2991,6 +2993,25 @@ namespace detail {
     asm volatile(".rept %c1\n\tadd $1, %0\n\t.endr" : "+r"(value) : "i"(kClockAdds));
 #else
     asm volatile(".rept %c1\n\tadd %0, %0, #1\n\t.endr" : "+r"(value) : "i"(kClockAdds));
+#endif
+}
+
+// kWideLines lines of eight adds, each add to a register of its own (the
+// control).  The adds of a line wait for no other add of it, so the core runs as
+// many in one cycle as it has units for them.
+[[gnu::always_inline]] inline void add_wide_() noexcept {
+#if defined(__x86_64__)
+    asm volatile(".rept %c0\n\tadd $1, %%rax\n\tadd $1, %%rcx\n\tadd $1, %%rdx\n\tadd $1, %%rsi\n\tadd $1, %%rdi\n\t"
+                 "add $1, %%r8\n\tadd $1, %%r9\n\tadd $1, %%r10\n\t.endr"
+                 :
+                 : "i"(kWideLines)
+                 : "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "cc");
+#else
+    asm volatile(".rept %c0\n\tadd x0, x0, #1\n\tadd x1, x1, #1\n\tadd x2, x2, #1\n\tadd x3, x3, #1\n\t"
+                 "add x4, x4, #1\n\tadd x5, x5, #1\n\tadd x6, x6, #1\n\tadd x7, x7, #1\n\t.endr"
+                 :
+                 : "i"(kWideLines)
+                 : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7");
 #endif
 }
 
@@ -3403,6 +3424,216 @@ struct WindowSpread {
     double const spread = count >= 2 && median > 0.0 ? (largest - smallest) / median : 0.0;
     return WindowSpread{.windows = count, .median = median, .spread = spread};
 }
+
+// ── Control ────────────────────────────────────────────────────
+//
+// A slow sample can come from the code or from the host.  Other work on the
+// second hardware thread of a core takes a part of its units, and the thread of
+// the bench still runs all the time.  So the pause check sees nothing, and under
+// a hypervisor the steal clock sees nothing.  On a loaded core of the bench VM
+// the same calls took 256 and 453 cycles, with the same instructions.
+//
+// The control is a fixed piece of code that touches no memory.  Run::measure
+// runs it before the first window and after each window, between two samples.
+// Each window then has a reading at its start and at its end, and no sample
+// holds one.  A reading has two parts:
+//   - The chain: kControlChains calls of the chain of dependent adds of
+//     CoreClock.  An add takes one cycle, so the chain gives the clock of the
+//     core.  Other work on the core does not change it.
+//   - The wide adds: kControlWides calls of adds that do not wait for each
+//     other.  They use each unit of the core for an add, so other work on the
+//     core makes them slower, up to two times.
+// Each part is the least of kControlRepeats repeats, so one interrupt changes no
+// reading.  A reading takes about 2 us.  A partner thread of a bench spins for
+// at least 10 us before it parks, so the control parks none.
+//
+// A reading is slow when one of its parts takes more than 1 /
+// kControlShareDivisor more time than the best one (is_slow_part).  A window is
+// slow when the reading at its start or at its end is slow.  The report counts
+// the slow windows and their samples, and it keeps each sample in its
+// percentiles.
+//
+// The best chain is the best one of the run, because two cores can have two
+// clocks.  The best wide adds are also the best ones of the process, as the adds
+// in one cycle.  So a run that is slow from its first window to its last one is
+// slow by a run before it.  A process that is slow in each run has no such run,
+// so the report gives the adds in one cycle too, and two processes compare by
+// them.
+//
+// A bench with a loop of its own calls read_control() beside its samples, and it
+// gives the readings to judge_control().
+
+// The calls of the two parts of one repeat, and the repeats of one reading.
+inline constexpr std::size_t kControlChains = 32;
+inline constexpr std::size_t kControlWides = 128;
+inline constexpr std::size_t kControlRepeats = 2;
+
+// The share of the best part that a part can take more, as a divisor: 20 is 5 %.
+// On a core with no other work less than 0.2 % of the readings are over it.
+inline constexpr std::uint32_t kControlShareDivisor = 20;
+
+// The most readings of a run: one before the first window, and one after each.
+inline constexpr std::size_t kMaxControls = kMaxWindows + 1;
+
+// One reading of the control: the least time of each part, in ticks of the TSC.
+struct ControlReading {
+    std::uint32_t chain = 0;
+    std::uint32_t wide = 0;
+};
+
+// Reads the control on the calling thread.  It is hot, so its loops keep the
+// code of a hot loop also beside a cold caller, and it stays out of line, so it
+// changes no code of its caller.
+[[nodiscard, gnu::noinline, gnu::hot]] inline ControlReading read_control() noexcept {
+    std::uint64_t const overhead = Timer::overhead_cycles();
+    auto const least_ticks = [overhead](auto part) noexcept {
+        std::uint64_t least = UINT64_MAX;
+        for (std::size_t repeat = 0; repeat < kControlRepeats; ++repeat) {
+            std::uint64_t const started = rdtsc_start();
+            part();
+            std::uint64_t const raw = rdtsc_end() - started;
+            least = ::fixy::min(least, raw > overhead ? raw - overhead : std::uint64_t{0});
+        }
+        return ::fixy::saturating_narrow<std::uint32_t>(least);
+    };
+    std::uint64_t value = 0;
+    std::uint32_t const chain = least_ticks([&value]() noexcept {
+        for (std::size_t call = 0; call < kControlChains; ++call)
+            detail::add_chain_(value);
+    });
+    do_not_optimize(value);
+    std::uint32_t const wide = least_ticks([]() noexcept {
+        for (std::size_t call = 0; call < kControlWides; ++call)
+            detail::add_wide_();
+    });
+    return ControlReading{.chain = chain, .wide = wide};
+}
+
+// What judges the readings of a run beside themselves: the time of one tick of
+// the TSC in nanoseconds, the step of the TSC in ticks (Timer), and the most adds
+// in one cycle that an earlier run of the process read, or zero for none.
+struct ControlScale {
+    double ns_per_tick = 0.0;
+    std::uint64_t grain_ticks = 0;
+    double best_adds_per_cycle = 0.0;
+};
+
+// The control of one run, judged.
+struct Control {
+    std::size_t readings = 0;
+    std::size_t slow_windows = 0;
+    std::size_t slow_samples = 0;
+    // The clock of the core by the best chain, in GHz, or zero with no
+    // calibration of the TSC.
+    double core_ghz = 0.0;
+    // The adds in one cycle of the core by the best wide adds of the run.
+    double adds_per_cycle = 0.0;
+    // The time of the slowest chain and of the slowest wide adds of the run, as a
+    // factor of the best one.
+    double slowest_chain = 0.0;
+    double slowest_wide = 0.0;
+};
+
+// True when a part of a reading took more time than its share over the best one
+// (the control).  Two steps of the TSC are always allowed, because the best part
+// and this one can each stand one step away from their time.
+[[nodiscard]] constexpr bool is_slow_part(double ticks, double best, std::uint64_t grain_ticks) noexcept {
+    double const allowed = ::fixy::max(best / double{kControlShareDivisor}, 2.0 * static_cast<double>(grain_ticks));
+    return ticks > best + allowed;
+}
+
+// The adds in one cycle of the core of wide adds beside a chain, or zero for a
+// part with no time.
+[[nodiscard]] constexpr double adds_per_cycle_of(double chain_ticks, double wide_ticks) noexcept {
+    if (!(chain_ticks > 0.0) || !(wide_ticks > 0.0)) return 0.0;
+    double const chain_adds = static_cast<double>(kControlChains) * double{detail::kClockAdds};
+    double const wide_adds = static_cast<double>(kControlWides) * double{detail::kWideAdds};
+    return wide_adds / wide_ticks * (chain_ticks / chain_adds);
+}
+
+// Judges the readings of a run (the control).  readings holds the reading before
+// the first window and the reading after each window, and ends holds the count of
+// the samples at the end of each window.  A window with no two readings is not
+// judged.  Complexity: linear in the readings.
+[[nodiscard]] constexpr Control judge_control(::fixy::View<ControlReading const> readings,
+                                              ::fixy::View<std::size_t const> ends,
+                                              ControlScale const& scale) noexcept {
+    if (readings.size() == 0) return Control{};
+    std::uint32_t best_chain = UINT32_MAX;
+    std::uint32_t best_wide = UINT32_MAX;
+    std::uint32_t last_chain = 0;
+    std::uint32_t last_wide = 0;
+    for (ControlReading const& reading : readings) {
+        best_chain = ::fixy::min(best_chain, reading.chain);
+        best_wide = ::fixy::min(best_wide, reading.wide);
+        last_chain = ::fixy::max(last_chain, reading.chain);
+        last_wide = ::fixy::max(last_wide, reading.wide);
+    }
+    double const chain = best_chain;
+    double wide = best_wide;
+    Control judged{.readings = readings.size(), .adds_per_cycle = adds_per_cycle_of(chain, wide)};
+    if (chain > 0.0 && scale.ns_per_tick > 0.0) {
+        double const chain_adds = static_cast<double>(kControlChains) * double{detail::kClockAdds};
+        judged.core_ghz = chain_adds / (chain * scale.ns_per_tick);
+    }
+    // The wide adds that this clock gives at the best share of the process.
+    if (judged.adds_per_cycle > 0.0 && scale.best_adds_per_cycle > judged.adds_per_cycle)
+        wide *= judged.adds_per_cycle / scale.best_adds_per_cycle;
+    judged.slowest_chain = chain > 0.0 ? last_chain / chain : 0.0;
+    judged.slowest_wide = wide > 0.0 ? last_wide / wide : 0.0;
+
+    auto const is_slow_at = [&](std::size_t place) noexcept {
+        for (auto const reading : readings.get(place))
+            return is_slow_part(reading->chain, chain, scale.grain_ticks)
+                || is_slow_part(reading->wide, wide, scale.grain_ticks);
+        return false;
+    };
+    std::size_t begin = 0;
+    std::size_t window = 0;
+    for (std::size_t const end : ends) {
+        if (window + 1 < readings.size() && (is_slow_at(window) || is_slow_at(window + 1))) {
+            judged.slow_windows += 1;
+            judged.slow_samples += end > begin ? end - begin : 0;
+        }
+        begin = end;
+        ++window;
+    }
+    return judged;
+}
+
+// The control that a test plants in place of each reading of a run
+// (Run::control_for_test): the same fast reading at each place, and wide adds of
+// twice the time at the place slow_reading.  kNoPlantedReading names no place.  A
+// plant is a value and no borrow, as each plant of a Run.
+inline constexpr std::uint32_t kNoPlantedReading = UINT32_MAX;
+struct PlantedControl {
+    std::uint32_t slow_reading = kNoPlantedReading;
+
+    [[nodiscard]] constexpr ControlReading reading_at(std::size_t place) const noexcept {
+        constexpr ControlReading kFast{.chain = 1500, .wide = 1500};
+        return place == slow_reading ? ControlReading{.chain = kFast.chain, .wide = 2 * kFast.wide} : kFast;
+    }
+};
+
+namespace detail {
+
+// Judges the readings of a run on this host, and keeps the most adds in one cycle
+// of the runs of the process (the control).
+[[nodiscard]] inline Control judge_control_of_process(::fixy::View<ControlReading const> readings,
+                                                      ::fixy::View<std::size_t const> ends) noexcept {
+    // The adds in one cycle, in thousandths, because the largest value of an
+    // atomic needs an integer.
+    static constinit ::fixy::Atomic<std::uint32_t> best_milli_adds{std::uint32_t{0}};
+    Control const judged = judge_control(readings, ends,
+                                         ControlScale{.ns_per_tick = Timer::ns_per_cycle(),
+                                                      .grain_ticks = Timer::grain_cycles(),
+                                                      .best_adds_per_cycle = best_milli_adds.load_acquire() / 1000.0});
+    static_cast<void>(
+        best_milli_adds.fetch_max_acq_rel(::fixy::saturating_narrow<std::uint32_t>(judged.adds_per_cycle * 1000.0)));
+    return judged;
+}
+
+}  // namespace detail
 
 // ── Report ────────────────────────────────────────────────────────
 
@@ -3839,6 +4070,10 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
     ::fixy::HeapArray<std::uint64_t> window_lost_ns{};
     ::fixy::HeapArray<std::uint64_t> window_steal_ns{};
 
+    // The control beside the windows of the run, with no reading for a report
+    // that no Run made (the control).
+    Control control{};
+
     // True when the windows judged the report and it has the clean windows
     // that its percentiles of the clean windows need.
     [[nodiscard]] bool has_clean_windows() const noexcept {
@@ -3971,6 +4206,9 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
         if (freq_start_hz > 0) {
             ::fixy::report(Sink::Out, "  @{}GHz", Fixed<2>{static_cast<double>(freq_start_hz) / 1e9});
         }
+        if (control.core_ghz > 0.0) {
+            ::fixy::report(Sink::Out, "  core={}GHz", Fixed<2>{control.core_ghz});
+        }
         ::fixy::report(Sink::Out, "  n={}", pct.n);
         if (pinned_cpu_count > 1) {
             ::fixy::report(Sink::Out, "  cpus={}", pinned_cpu_count);
@@ -4003,6 +4241,11 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
         } else if (pause.has_steal()) {
             ::fixy::report(Sink::Out, "  [steal {} ticks on {} of {} cores]", pause.steal_ticks, pause.stolen_cores,
                            pause.steal_cores);
+        }
+        if (control.slow_windows > 0) {
+            ::fixy::report(Sink::Out, "  [slow host in {} of {} windows: clock 1/{}, share of the core 1/{}]",
+                           control.slow_windows, window_count, Fixed<2>{control.slowest_chain},
+                           Fixed<2>{control.slowest_wide});
         }
         ::fixy::report(Sink::Out, "\n");
         if (pause.is_over_bound()) print_pause_();
@@ -4084,6 +4327,14 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
                        Fixed<3>{clean_pct.max});
         ::fixy::report(Sink::Out, ",\"window_rule\":\"{}\",\"steal_unknown_windows\":{}", window_rule_text(window_rule),
                        steal_unknown_windows);
+        if (control.readings > 0) {
+            ::fixy::report(Sink::Out,
+                           ",\"control_readings\":{},\"slow_windows\":{},\"slow_samples\":{},\"core_ghz\":{},"
+                           "\"adds_per_cycle\":{},\"slowest_chain\":{},\"slowest_wide\":{}",
+                           control.readings, control.slow_windows, control.slow_samples, Fixed<4>{control.core_ghz},
+                           Fixed<3>{control.adds_per_cycle}, Fixed<3>{control.slowest_chain},
+                           Fixed<3>{control.slowest_wide});
+        }
         for (IndirectBranches const& counted : counted_branches())
             ::fixy::report(Sink::Out, ",\"indirect_branches\":{},\"indirect_misses\":{},\"mispredicted_calls\":{}",
                            counted.retired, counted.mispredicted, has_mispredicted_calls() ? 1 : 0);
@@ -4768,6 +5019,16 @@ public:
         return *this;
     }
 
+    // A door for a test of the control.  The report judges the planted readings in
+    // place of the readings of the host (PlantedControl), so a loaded host changes
+    // no result of the test.  A Run with no plant judges the readings of the host.
+    [[nodiscard("builder chain result is discarded — did you forget .measure(...)?")]]
+    Run& control_for_test(::fixy::TestRunnerCtx const& test, PlantedControl control) noexcept {
+        static_cast<void>(test);
+        planted_control_ = ::fixy::some(control);
+        return *this;
+    }
+
     // Cap the Run's total wall time. `ms=0` disables the cap (fall
     // back to the raw samples_ × batch iteration count). Default
     // budget is 10 seconds per Run — enough for stable p99.9 on any
@@ -5046,6 +5307,10 @@ private:
         bool reads_clock = false;
         ::fixy::FixedList<ClockSteal, kStealCores> clock_steal_last{};
         ::fixy::FixedList<std::uint64_t, kMaxWindows> steal_ns{};
+        // The control before the first window and after each window that ended
+        // (the control).  It stands on the heap, as the losses of the watched
+        // threads do, so the frame of the sampled loop stays small.
+        ::fixy::HeapArray<ControlReading> controls{};
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
         ::fixy::Option<::fixy::Ref<::crucible::perf::SenseHub const>> hub{};
         // SchedSwitch — see detail::senses_instance() docblock for cost
@@ -5119,6 +5384,10 @@ private:
             detail::has_steal_clock(window.pause_files) && window.pause_before.value().others.size() > 1;
         if (window.reads_clock) detail::read_clock_steals(window.pause_files, 0, window.clock_steal_last);
         window.indirect_counters = detail::open_indirect_counters();
+        window.controls =
+            ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc,
+                                    ::fixy::HeapCount<ControlReading>::constant<kMaxControls>(), ControlReading{});
+        window.controls.set(0, read_control());
         window.indirect_before = detail::read_indirect_branches(window.indirect_counters);
         window.clock_last = detail::read_window_clock();
         window.start_ns = detail::read_monotonic_ns();
@@ -5183,6 +5452,8 @@ private:
                 window.steal_ns.append(largest_steal_between(window.clock_steal_last.view(), now.view())));
             window.clock_steal_last = now;
         }
+        // The control after the window, and before the next one (the control).
+        window.controls.set(::fixy::strict_add(closed, std::size_t{1}), read_control());
     }
 
     // The judgment of each window, into the report (the judgment of each
@@ -5294,6 +5565,21 @@ private:
         r.clean_pct = Percentiles::compute(clean);
     }
 
+    // The control beside the windows of the run (the control).  A planted control
+    // gives each reading, and it changes no best value of the process.
+    [[nodiscard]] Control judge_controls_(SampleWindow const& window) const noexcept {
+        std::size_t const count = window.ends.size() + 1;
+        for (PlantedControl const& planted : planted_control_) {
+            ::fixy::FixedList<ControlReading, kMaxControls> readings{};
+            for (std::size_t place = 0; place < count; ++place)
+                static_cast<void>(readings.append(planted.reading_at(place)));
+            return judge_control(readings.view(), window.ends.view(),
+                                 ControlScale{.ns_per_tick = Timer::ns_per_cycle(), .grain_ticks = 1});
+        }
+        return detail::judge_control_of_process(
+            window.controls.view().window(0, count).expect("each window that ended has a reading"), window.ends.view());
+    }
+
     // Ends the measurement and builds its report from the samples that the
     // sampled loop filled.
     [[nodiscard, gnu::noinline]] Report close_(MeasureOpening opening, SampleWindow const& window,
@@ -5389,6 +5675,7 @@ private:
         // The judgment of each window reads the samples in the order of the
         // loop, so it comes before the sort of all the samples.
         judge_windows_(window, pause_after.value(), loop_order, r);
+        r.control = judge_controls_(window);
         r.pct = Percentiles::compute(ns_samples);
         r.samples = std::move(ns_samples);
 
@@ -5516,6 +5803,10 @@ private:
     // The steal that a test plants in place of the steal clock
     // (steal_for_test), or none.
     ::fixy::Option<PlantedSteal> planted_steal_{};
+
+    // The control that a test plants in place of each reading
+    // (control_for_test), or none.
+    ::fixy::Option<PlantedControl> planted_control_{};
 
     // CRUCIBLE_BENCH_HARDENING=production|cloud_vm|dev_quiet|none —
     // applies the named profile to every Run that doesn't call

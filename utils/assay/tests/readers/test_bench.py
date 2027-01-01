@@ -131,6 +131,18 @@ def read_cases(expect: testing.Expect) -> None:
         and (first.indirect_branches, first.indirect_misses, first.mispredicted_calls) == (1000.0, 670.0, 1.0)
         and (second.indirect_branches, second.indirect_misses, second.mispredicted_calls) == (0.0, 0.0, 0.0),
     )
+    control = {"control_readings": 41, "slow_windows": 2, "slow_samples": 50, "core_ghz": 2.2, "adds_per_cycle": 3.9}
+    held = json.dumps([dict(REPORT, **control, slowest_chain=1.0, slowest_wide=1.8), REPORT])
+    first, second = bench_reader.reports(f"{bench_reader.MARKER}\n{held}\n") or (None, None)
+    expect(
+        "a report gives the control beside its windows, and a report of an older build gives zeros",
+        first is not None
+        and second is not None
+        and (first.control_readings, first.slow_windows, first.slow_samples) == (41.0, 2.0, 50.0)
+        and (first.core_ghz, first.adds_per_cycle) == (2.2, 3.9)
+        and (first.slowest_chain, first.slowest_wide) == (1.0, 1.8)
+        and (second.control_readings, second.slow_windows, second.core_ghz) == (0.0, 0.0, 0.0),
+    )
 
 
 def refusal_cases(expect: testing.Expect) -> None:

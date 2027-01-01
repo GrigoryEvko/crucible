@@ -432,7 +432,19 @@ def judgment_of(
         for report in reports
         if report.mispredicted_calls > 0 and report.indirect_branches > 0
     ]
+    notes += [slow_host_text(report) for report in reports if report.slow_windows > 0]
     return Judgment(tuple(reasons), tuple(notes), drops)
+
+
+def slow_host_text(report: bench_reader.Report) -> str:
+    """Return the note of a report whose control was slow beside some of its windows: the windows, their samples, and
+    how much slower the clock and the share of the core were (the judgment)."""
+    return (
+        f"the control beside the report {report.name} was slow at {report.slow_windows:.0f} of "
+        f"{report.window_count:.0f} windows, which hold {report.slow_samples:.0f} of its {report.n:.0f} samples: the "
+        f"clock of the core took up to {report.slowest_chain:.2f} times as long and its share of the core up to "
+        f"{report.slowest_wide:.2f} times, so a slow time there comes from the host"
+    )
 
 
 def seen_steal_text(report: bench_reader.Report) -> str:

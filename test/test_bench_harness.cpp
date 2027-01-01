@@ -2608,6 +2608,96 @@ void test_late_park_counts_the_thread_parked() {
     CHECK(late.window_rule == bench::WindowRule::None && !late.is_window_judged);
 }
 
+// The judgment of planted readings of the control.  Four windows of 10, 20, 30 and
+// 40 samples have five readings.  A reading with a slow part makes the window
+// before it and the window after it slow, and the report counts their samples.
+void test_control_judges_planted_readings() {
+    using Readings = ::fixy::FixedArray<bench::ControlReading, 5>;
+    constexpr bench::ControlReading kFast{.chain = 1000, .wide = 2000};
+    const ::fixy::FixedArray<std::size_t, 4> ends{10, 30, 60, 100};
+    const auto judge = [&ends](Readings const& readings,
+                               bench::ControlScale scale = {.ns_per_tick = 0.5, .grain_ticks = 1}) {
+        return bench::judge_control(readings.view(), ends.view(), scale);
+    };
+
+    const bench::Control quiet = judge(Readings{kFast, kFast, kFast, kFast, kFast});
+    CHECK(quiet.readings == 5u && quiet.slow_windows == 0u && quiet.slow_samples == 0u);
+    // The chain has 2048 adds in 500 ns, and the wide adds are 8192 in 2000 ticks
+    // of 2.048 cycles.
+    CHECK(quiet.core_ghz > 4.095 && quiet.core_ghz < 4.097);
+    CHECK(quiet.adds_per_cycle > 1.99 && quiet.adds_per_cycle < 2.01);
+    CHECK(quiet.slowest_chain > 0.999 && quiet.slowest_chain < 1.001);
+
+    // Other work on the core at the reading 2: only the wide adds are slow.
+    const bench::Control neighbour =
+        judge(Readings{kFast, kFast, bench::ControlReading{.chain = 1000, .wide = 3900}, kFast, kFast});
+    CHECK(neighbour.slow_windows == 2u && neighbour.slow_samples == 50u);
+    CHECK(neighbour.slowest_wide > 1.94 && neighbour.slowest_wide < 1.96 && neighbour.slowest_chain < 1.001);
+
+    // A lower clock at the first reading makes only the first window slow.
+    const bench::Control clock =
+        judge(Readings{bench::ControlReading{.chain = 1100, .wide = 2200}, kFast, kFast, kFast, kFast});
+    CHECK(clock.slow_windows == 1u && clock.slow_samples == 10u);
+    CHECK(clock.slowest_chain > 1.09 && clock.slowest_chain < 1.11);
+
+    // A part at the bound of 5 % is not slow, and a part over it is.
+    const Readings at_bound{kFast, kFast, kFast, kFast, bench::ControlReading{.chain = 1050, .wide = 2100}};
+    CHECK(judge(at_bound).slow_windows == 0u);
+    const Readings over_bound{kFast, kFast, kFast, kFast, bench::ControlReading{.chain = 1051, .wide = 2000}};
+    CHECK(judge(over_bound).slow_windows == 1u);
+    // A TSC with a coarse step allows two steps.
+    CHECK(judge(over_bound, bench::ControlScale{.grain_ticks = 40}).slow_windows == 0u);
+
+    // A run that is slow from its first reading to its last one has no better
+    // reading of its own.  An earlier run of the process with two times the adds in
+    // one cycle makes each of its windows slow.
+    const bench::Control slow_run =
+        judge(Readings{kFast, kFast, kFast, kFast, kFast},
+              bench::ControlScale{.ns_per_tick = 0.5, .grain_ticks = 1, .best_adds_per_cycle = 4.0});
+    CHECK(slow_run.slow_windows == 4u && slow_run.slow_samples == 100u);
+    CHECK(slow_run.slowest_wide > 1.99 && slow_run.slowest_wide < 2.01);
+
+    const bench::Control none = bench::judge_control(::fixy::View<const bench::ControlReading>{},
+                                                     ::fixy::View<const std::size_t>{}, bench::ControlScale{});
+    CHECK(none.readings == 0u && none.slow_windows == 0u);
+}
+
+// A Run reads the control before its first window and after each window.  A
+// planted slow reading at the place 2 makes the windows 1 and 2 of its report slow,
+// and a plant with no slow reading makes none.
+void test_planted_slow_control_marks_its_windows() {
+    const auto measure = [](bench::PlantedControl planted) {
+        return bench::Run("planted control")
+            .samples(500)
+            .warmup(1)
+            .batch(1)
+            .control_for_test(kTest, planted)
+            .measure([]() noexcept {});
+    };
+    const bench::Report slow = measure(bench::PlantedControl{.slow_reading = 2});
+    CHECK(slow.window_count >= bench::kWindows && slow.control.readings == slow.window_count + 1);
+    CHECK(slow.control.slow_windows == 2u);
+    CHECK(slow.control.slow_samples > 0u && slow.control.slow_samples < slow.pct.n);
+    CHECK(slow.control.slowest_wide > 1.99 && slow.control.slowest_wide < 2.01);
+
+    const bench::Report first = measure(bench::PlantedControl{.slow_reading = 0});
+    CHECK(first.control.slow_windows == 1u);
+
+    const bench::Report quiet = measure(bench::PlantedControl{});
+    CHECK(quiet.control.slow_windows == 0u && quiet.control.slow_samples == 0u);
+}
+
+// A Run with no plant reads the control on the host: each window has its two
+// readings, and the report gives a clock of the core and the adds in one cycle.
+void test_run_reads_the_control_of_the_host() {
+    const bench::Report report =
+        bench::Run("control of the host").samples(500).warmup(1).batch(1).measure([]() noexcept {});
+    CHECK(report.control.readings == report.window_count + 1);
+    CHECK(report.control.core_ghz > 0.1 && report.control.core_ghz < 20.0);
+    CHECK(report.control.adds_per_cycle > 0.5 && report.control.adds_per_cycle < 16.0);
+    CHECK(report.control.slow_windows <= report.window_count);
+}
+
 }  // namespace
 
 int main() {
@@ -2658,6 +2748,9 @@ int main() {
     test_steal_windows_judge_the_window_and_the_next();
     test_planted_steal_judges_parked_windows();
     test_late_park_counts_the_thread_parked();
+    test_control_judges_planted_readings();
+    test_planted_slow_control_marks_its_windows();
+    test_run_reads_the_control_of_the_host();
     test_processor_of_stat();
     test_environment_values();
     test_texts_of_reports();
