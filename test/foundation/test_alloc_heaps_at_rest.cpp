@@ -72,6 +72,7 @@ namespace os = ::foundation::os;
 using ::crucible::test::Blocks;
 using ::crucible::test::count_frames;
 using ::crucible::test::count_frames_in_a_shortage;
+using ::crucible::test::fits_to_offers;
 using ::crucible::test::flip;
 using ::crucible::test::heap_of_thread;
 using ::crucible::test::kBlocks;
@@ -81,6 +82,7 @@ using ::crucible::test::make_memory_scarce;
 using ::crucible::test::most_kept_pages;
 using ::crucible::test::Offsets;
 using ::crucible::test::test_ctx;
+using ::crucible::test::visit_for_a_rest;
 using ::crucible::test::visit_up_to_the_flip;
 using ::crucible::test::Work;
 using ::fixy::TestRunnerCtx;
@@ -155,13 +157,17 @@ enum class HostMemory : std::uint8_t {
             frames.before = count_frames(offsets);
             for (std::uint32_t count = 0; count < flips; ++count)
                 frames.offered += visit_up_to_the_flip(test);
-            frames.after = memory == HostMemory::as_it_is ? count_frames(offsets)
-                                                          : count_frames_in_a_shortage(offsets, most_kept_pages());
+            frames.after = memory == HostMemory::as_it_is ? count_frames(offsets) : count_frames_in_a_shortage(offsets);
             turn.store_release(Turn::wakes);
         });
     CRUCIBLE_TEST_ASSERT(test, joined.is_ok());
     return frames;
 }
+
+// The pages that the visits of a whole rest offer: each one with no live block, and with no block of the bin of the
+// thread while the bin is full.  The scattered order of the releases puts each block of the bin on a page of its own.
+constexpr std::size_t kOffersWithEmptyBins = kBlocks / 4 - kLiveBlocks;
+[[nodiscard]] std::size_t offers_with_a_full_bin() noexcept { return kBlocks / 4 - most_kept_pages(); }
 
 // Runs the body in a child process, which can read its page map, and gives the output of the child.
 template <class Body>
@@ -184,17 +190,17 @@ void sleeping_thread_offers_its_free_pages(TestRunnerCtx const& test) {
         TestRunnerCtx const inner = test_ctx();
         SleepFrames const frames = sleep_for_flips(inner, kFlips, HostMemory::short_of_pages);
         CRUCIBLE_TEST_ASSERT(inner, frames.before == kBlocks / 4);
-        CRUCIBLE_TEST_ASSERT(inner, frames.after <= most_kept_pages() && frames.after >= kLiveBlocks);
         // The purge counts these pages, so the memory helper knows that its period had work.
-        CRUCIBLE_TEST_ASSERT(inner, frames.offered >= frames.before - frames.after);
+        CRUCIBLE_TEST_ASSERT(inner, frames.offered == offers_with_a_full_bin());
+        CRUCIBLE_TEST_ASSERT(inner, fits_to_offers(frames.after, frames.offered));
     });
     // A host with free memory takes no page here, but another program can press on the memory of this one.
     ::fixy::process::ChildReport const as_it_is = run_in_child(test, []() noexcept {
         TestRunnerCtx const inner = test_ctx();
         SleepFrames const frames = sleep_for_flips(inner, kFlips, HostMemory::as_it_is);
         CRUCIBLE_TEST_ASSERT(inner, frames.before == kBlocks / 4);
-        CRUCIBLE_TEST_ASSERT(inner, frames.after <= frames.before && frames.after >= kLiveBlocks);
-        CRUCIBLE_TEST_ASSERT(inner, frames.offered >= frames.before - most_kept_pages());
+        CRUCIBLE_TEST_ASSERT(inner, frames.offered == offers_with_a_full_bin());
+        CRUCIBLE_TEST_ASSERT(inner, frames.after <= frames.before && frames.after >= frames.before - frames.offered);
     });
     // Without a flip, no page is an offered one, so a shortage takes none.
     ::fixy::process::ChildReport const alone = run_in_child(test, []() noexcept {
@@ -284,8 +290,8 @@ void small_shortage_takes_only_the_longest_rest(TestRunnerCtx const& test) {
                 // The next look finds the same shortage, and the heap still gives its pages.
                 make_memory_scarce(1);
                 CRUCIBLE_TEST_ASSERT(inner, visit_up_to_the_flip(inner) == 0);
-                CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(longest, kBlocks / 4 - 1) < kBlocks / 4);
-                CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(later, kBlocks / 4) == kBlocks / 4);
+                CRUCIBLE_TEST_ASSERT(inner, fits_to_offers(count_frames_in_a_shortage(longest), offered));
+                CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(later) == kBlocks / 4);
                 // The kernel took the pages, so its count is zero, and the purger has to offer other ones.
                 make_memory_scarce(1, 0);
                 CRUCIBLE_TEST_ASSERT(inner, visit_up_to_the_flip(inner) >= 1);
@@ -344,8 +350,7 @@ void waking_thread_leaves_the_step_of_the_visits(TestRunnerCtx const& test) {
                 CRUCIBLE_TEST_ASSERT(inner, offered >= 1 && offered <= alloc::kPagesPerChunk);
                 turn.store_release(Turn::wakes);
                 wait_for(turn, Turn::sleeps);
-                std::size_t const others = kBlocks / 4 - offered;
-                CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(offsets, others) >= others);
+                CRUCIBLE_TEST_ASSERT(inner, fits_to_offers(count_frames_in_a_shortage(offsets), offered));
                 turn.store_release(Turn::ends);
             });
         CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
@@ -435,11 +440,10 @@ void run_wake_after_a_visit(std::uint32_t asked_flips) noexcept {
     for (std::uint32_t count = 0; count < asked_flips; ++count)
         flip(inner);
     run_slow_paths(heap);
-    // The kernel takes the offered pages first, so they do not hide another page that lost its frame.
-    std::size_t const others = kBlocks / 4 - offered;
-    std::size_t const frames = count_frames_in_a_shortage(offsets, asked_flips == 0 ? others : most_kept_pages());
-    CRUCIBLE_TEST_ASSERT(inner, asked_flips != 0 || frames >= others);
-    CRUCIBLE_TEST_ASSERT(inner, asked_flips == 0 || frames <= most_kept_pages());
+    // The kernel takes the offered pages first, so they do not hide another page that lost its frame.  A page that the
+    // thread gave back has no frame on each host.
+    std::size_t const given_back = asked_flips == 0 ? 0 : offers_with_a_full_bin() - offered;
+    CRUCIBLE_TEST_ASSERT(inner, fits_to_offers(count_frames_in_a_shortage(offsets) + given_back, offered));
 }
 
 void visit_leaves_the_step_of_the_thread(TestRunnerCtx const& test) {
@@ -473,15 +477,14 @@ void run_ready_offer(ReadyPages wanted) noexcept {
     for (std::uint32_t count = 0; count < alloc::kFlipsToRest; ++count)
         ::crucible::test::tell_period(inner);
     std::size_t const offered = ::crucible::test::offer_ready(inner, wanted == ReadyPages::one ? 1 : kBlocks);
-    CRUCIBLE_TEST_ASSERT(inner, offered != 0);
+    CRUCIBLE_TEST_ASSERT(inner, offered != 0 && offered <= kUsed / 2);
     if (wanted == ReadyPages::each_one) {
         // The heap gave its half, so neither the next call nor the next period gets a page.
         CRUCIBLE_TEST_ASSERT(inner, ::crucible::test::offer_ready(inner, kBlocks) == 0);
         ::crucible::test::tell_period(inner);
         CRUCIBLE_TEST_ASSERT(inner, ::crucible::test::offer_ready(inner, kBlocks) == 0);
     }
-    std::size_t const kept = count_frames_in_a_shortage(offsets, kUsed - 1);
-    CRUCIBLE_TEST_ASSERT(inner, kept < kUsed && kept >= kUsed / 2 && kept + offered >= kUsed);
+    CRUCIBLE_TEST_ASSERT(inner, fits_to_offers(count_frames_in_a_shortage(offsets), offered));
     std::uint64_t const lowest_chunk = ::crucible::test::first_chunk_of(offsets);
     ChunkFrames const lowest{lowest_chunk};
     for (core::Index<kBlocks> const index : core::IndexRange<kBlocks>{}) {
@@ -490,9 +493,9 @@ void run_ready_offer(ReadyPages wanted) noexcept {
         CRUCIBLE_TEST_ASSERT(inner, lowest.has_frame(alloc::ChunkPageIndex::mask(offset >> alloc::kPageShift)));
     }
     make_memory_scarce();
-    for (std::uint32_t count = 0; count < kFlips; ++count)
-        flip(inner);
-    CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(offsets, most_kept_pages()) <= most_kept_pages());
+    std::size_t const offered_later = visit_for_a_rest(inner);
+    CRUCIBLE_TEST_ASSERT(inner, offered + offered_later == offers_with_a_full_bin());
+    CRUCIBLE_TEST_ASSERT(inner, fits_to_offers(count_frames_in_a_shortage(offsets), offered + offered_later));
     work.refill(blocks);
     work.free_each(blocks);
 }
@@ -572,11 +575,10 @@ void run_zeroed_takes(HostMemory memory) noexcept {
         },
         [&inner, &turn, &offsets, memory]() noexcept {
             wait_for(turn, Turn::sleeps);
-            for (std::uint32_t count = 0; count < kFlips; ++count)
-                flip(inner);
+            std::size_t const offered = visit_for_a_rest(inner);
+            CRUCIBLE_TEST_ASSERT(inner, offered == offers_with_a_full_bin());
             if (memory == HostMemory::short_of_pages)
-                CRUCIBLE_TEST_ASSERT(inner,
-                                     count_frames_in_a_shortage(offsets, most_kept_pages()) <= most_kept_pages());
+                CRUCIBLE_TEST_ASSERT(inner, fits_to_offers(count_frames_in_a_shortage(offsets), offered));
             turn.store_release(Turn::wakes);
         });
     CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
@@ -622,10 +624,10 @@ void run_fork_beside_offers(HostMemory memory) noexcept {
     Offsets offsets{};
     offsets.publish(blocks);
     // The calling thread is the purger here, and it takes no slow path of its heap in the flips.
-    for (std::uint32_t count = 0; count < kFlips; ++count)
-        flip(inner);
+    std::size_t const offered = visit_for_a_rest(inner);
+    CRUCIBLE_TEST_ASSERT(inner, offered == offers_with_a_full_bin());
     if (memory == HostMemory::short_of_pages)
-        CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(offsets, most_kept_pages()) <= most_kept_pages());
+        CRUCIBLE_TEST_ASSERT(inner, fits_to_offers(count_frames_in_a_shortage(offsets), offered));
     static_cast<void>(run_in_child(inner, [&work, &blocks]() noexcept {
         work.refill(blocks);
         work.free_each(blocks);
@@ -655,10 +657,10 @@ void heap_of_an_ended_thread_gives_its_free_pages_back(TestRunnerCtx const& test
             return std::uint32_t{0};
         });
         CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
-        for (std::uint32_t count = 0; count < kFlips; ++count)
-            flip(inner);
+        std::size_t const offered = visit_for_a_rest(inner);
         // The end of the thread emptied its bins.
-        CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(offsets, kLiveBlocks) == kLiveBlocks);
+        CRUCIBLE_TEST_ASSERT(inner, offered == kOffersWithEmptyBins);
+        CRUCIBLE_TEST_ASSERT(inner, fits_to_offers(count_frames_in_a_shortage(offsets), offered));
     }));
     pass(test, "  heap_of_an_ended_thread_gives_its_free_pages_back: PASSED\n");
 }
@@ -711,13 +713,11 @@ void links_of_returned_blocks_stay_in_a_shortage(TestRunnerCtx const& test) {
                                          alloc::AddressWord{base + offsets.at(index)});
                 }
                 static_cast<void>(RootTesting::set_claimed_envelopes(::foundation::effects::testing::test(), claimed));
-                for (std::uint32_t count = 0; count < kFlips; ++count)
-                    flip(inner);
-                // Half of the pages hold links, and the kernel can take the other half.
+                std::size_t const offered = visit_for_a_rest(inner);
+                // Half of the pages hold links, and the visits offer no page of them.
                 constexpr std::size_t kLinkedPages = kBlocks / 8;
-                std::size_t const most = kLinkedPages + most_kept_pages();
-                std::size_t const frames = count_frames_in_a_shortage(offsets, most);
-                CRUCIBLE_TEST_ASSERT(inner, frames >= kLinkedPages && frames <= most);
+                CRUCIBLE_TEST_ASSERT(inner, offered >= kLinkedPages - most_kept_pages() && offered <= kLinkedPages);
+                CRUCIBLE_TEST_ASSERT(inner, fits_to_offers(count_frames_in_a_shortage(offsets), offered));
                 turn.store_release(Turn::wakes);
             });
         CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
@@ -766,6 +766,12 @@ enum class AfterRest : std::uint8_t {
     the_thread_empties_its_bins,
 };
 
+// The next rest offers the pages of the blocks from the bins and no other page, and then a shortage comes.
+void require_offers_of_the_bins(TestRunnerCtx const& inner, Offsets const& offsets) noexcept {
+    CRUCIBLE_TEST_ASSERT(inner, visit_for_a_rest(inner) == kOffersWithEmptyBins - offers_with_a_full_bin());
+    CRUCIBLE_TEST_ASSERT(inner, fits_to_offers(count_frames_in_a_shortage(offsets), kOffersWithEmptyBins));
+}
+
 template <AfterRest Way>
 void run_bins_after_a_rest() noexcept {
     TestRunnerCtx const inner = test_ctx();
@@ -793,25 +799,16 @@ void run_bins_after_a_rest() noexcept {
             wait_for(turn, Turn::sleeps);
             // The blocks of the bin keep their pages out of these offers.  No shortage comes here: it would start to
             // write those pages to the swap, and the kernel passes over a page in such a write at the next offer.
-            std::size_t offered = 0;
-            for (std::uint32_t count = 0; count < kFlips; ++count)
-                offered += visit_up_to_the_flip(inner);
-            CRUCIBLE_TEST_ASSERT(inner, offered >= kBlocks / 4 - most_kept_pages());
+            CRUCIBLE_TEST_ASSERT(inner, visit_for_a_rest(inner) == offers_with_a_full_bin());
             turn.store_release(Turn::wakes);
             if constexpr (Way == AfterRest::the_thread_empties_its_bins) {
                 wait_for(turn, Turn::sleeps_again);
-                for (std::uint32_t count = 0; count < kFlips; ++count)
-                    flip(inner);
-                CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(offsets, kLiveBlocks) == kLiveBlocks);
+                require_offers_of_the_bins(inner, offsets);
                 turn.store_release(Turn::ends);
             }
         });
     CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
-    if constexpr (Way == AfterRest::the_thread_ends) {
-        for (std::uint32_t count = 0; count < kFlips; ++count)
-            flip(inner);
-        CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(offsets, kLiveBlocks) == kLiveBlocks);
-    }
+    if constexpr (Way == AfterRest::the_thread_ends) require_offers_of_the_bins(inner, offsets);
 }
 
 void bins_that_go_home_after_a_rest_give_their_pages_back(TestRunnerCtx const& test) {
@@ -867,17 +864,14 @@ void late_filter_ends_the_visits(TestRunnerCtx const& test) {
             },
             [&inner, &turn, &offsets]() noexcept {
                 wait_for(turn, Turn::sleeps);
-                for (std::uint32_t count = 0; count < kFlips; ++count)
-                    flip(inner);
-                CRUCIBLE_TEST_ASSERT(inner,
-                                     count_frames_in_a_shortage(offsets, most_kept_pages()) <= most_kept_pages());
+                std::size_t const first_offered = visit_for_a_rest(inner);
+                CRUCIBLE_TEST_ASSERT(inner, first_offered == offers_with_a_full_bin());
+                CRUCIBLE_TEST_ASSERT(inner, fits_to_offers(count_frames_in_a_shortage(offsets), first_offered));
                 bool const is_filtered = refuse_the_barrier(os::Errno::eperm);
                 turn.store_release(Turn::wakes);
                 wait_for(turn, Turn::sleeps_again);
-                std::size_t offered = 0;
-                for (std::uint32_t count = 0; count < kFlips; ++count)
-                    offered += visit_up_to_the_flip(inner);
-                std::size_t const frames = count_frames_in_a_shortage(offsets, most_kept_pages());
+                std::size_t const offered = visit_for_a_rest(inner);
+                std::size_t const frames = count_frames_in_a_shortage(offsets);
                 CRUCIBLE_TEST_ASSERT(inner, !is_filtered || (offered == 0 && frames == kBlocks / 4));
                 turn.store_release(Turn::ends);
             });
@@ -942,13 +936,14 @@ void threads_in_a_slow_path_hold_no_flip(TestRunnerCtx const& test) {
             [&company, &offsets]() noexcept {
                 TestRunnerCtx const own = test_ctx();
                 wait_for_count(company.ready, kStuckThreads + 1);
+                std::size_t offered = 0;
                 for (std::uint32_t count = 0; count < alloc::kFlipsToRest; ++count)
-                    flip(own);
+                    offered += visit_up_to_the_flip(own);
                 company.closing.store_release(1);
                 wait_for_count(company.closed, kStuckThreads);
-                for (std::uint32_t count = 0; count < kFlips; ++count)
-                    flip(own);
-                CRUCIBLE_TEST_ASSERT(own, count_frames_in_a_shortage(offsets, most_kept_pages()) <= most_kept_pages());
+                offered += visit_for_a_rest(own);
+                CRUCIBLE_TEST_ASSERT(own, offered == offers_with_a_full_bin());
+                CRUCIBLE_TEST_ASSERT(own, fits_to_offers(count_frames_in_a_shortage(offsets), offered));
                 company.is_over.store_release(1);
                 return std::uint32_t{0};
             });

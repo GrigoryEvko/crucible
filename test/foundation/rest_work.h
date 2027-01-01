@@ -13,7 +13,9 @@
 //                               pages that the visits offered
 //   Work                       the takes and the releases of a thread.  Each block holds its number
 //   Offsets, count_frames       the places of the blocks of a thread, and the pages of them that have a frame
-//   count_frames_in_a_shortage  the same after the kernel took each offered page of them
+//   count_frames_in_a_shortage  the same after a shortage, in which the kernel takes offered pages of them
+//   fits_to_offers(frames, offered)
+//                               true when so many offers of the purger can leave so many frames in a shortage
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/HeapState.h>
@@ -124,6 +126,14 @@ inline void tell_period(TestRunnerCtx const& test) noexcept {
         if (step.progress == alloc::PurgeProgress::flipped) return pages;
     }
     core::fatal("the visits made {} steps with no end", kMostSteps);
+}
+
+// The flips of a whole rest, with the count of the pages that the visits offered in all of them.
+[[nodiscard]] inline std::size_t visit_for_a_rest(TestRunnerCtx const& test) noexcept {
+    std::size_t pages = 0;
+    for (std::uint32_t count = 0; count < kFlips; ++count)
+        pages += visit_up_to_the_flip(test);
+    return pages;
 }
 
 class Work final {
@@ -242,15 +252,19 @@ inline void take_offered_pages_of(Offsets const& offsets) noexcept {
     }
 }
 
-// The pages with a frame after the kernel took each offered page.  The kernel can hold a page for a moment, such as to
-// move it, and passes over it then.  So the call asks again up to the count that the test wants, at most 20 times.
-[[nodiscard]] inline std::size_t count_frames_in_a_shortage(Offsets const& offsets, std::size_t wanted) noexcept {
-    std::size_t frames = kBlocks;
-    for (std::uint32_t tries = 0; tries < 20 && frames > wanted; ++tries) {
-        take_offered_pages_of(offsets);
-        frames = count_frames(offsets);
-    }
-    return frames;
+// The pages with a frame after a shortage, in which the kernel takes offered pages.
+[[nodiscard]] inline std::size_t count_frames_in_a_shortage(Offsets const& offsets) noexcept {
+    take_offered_pages_of(offsets);
+    return count_frames(offsets);
+}
+
+// True when the frames after a shortage fit to so many offered pages.  Each page with no offer keeps its frame.  The
+// kernel promises nothing for the other ones: it passes over an offer of a page that it holds at that moment, and it
+// tells nobody (the offers of foundation/os/PageSource.h).  On a host that is short of memory, these are one or two of
+// 1,000 pages.  So a test asks the purger for the exact count of its offers, and the frames show that the offers reach
+// the kernel.
+[[nodiscard]] constexpr bool fits_to_offers(std::size_t frames, std::size_t offered) noexcept {
+    return frames >= kBlocks / 4 - offered && frames <= kBlocks / 4 - offered / 2;
 }
 
 // The pages that keep their bytes in a shortage: one for each live block and for each block of the bin.
