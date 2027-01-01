@@ -5429,6 +5429,18 @@ foundation_neg_compile_test(neg_core_arena_kept_ref_after_an_assignment
 foundation_neg_compile_test(neg_core_arena_kept_ref_after_its_end
   "neg_core_arena_kept_ref_after_its_end\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of last in late"
   "after the end of the scope of last")
+foundation_neg_compile_test(neg_core_arena_kept_view_past_its_scope
+  "neg_core_arena_kept_view_past_its_scope\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of last in words"
+  "after the end of the scope of last")
+foundation_neg_compile_test(neg_core_arena_kept_view_through_the_star
+  "neg_core_arena_kept_view_through_the_star\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of last in words"
+  "after the end of the scope of last")
+foundation_neg_compile_test(neg_core_arena_kept_view_past_an_assignment
+  "neg_core_arena_kept_view_past_an_assignment\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of last in words"
+  "after an assignment of last")
+foundation_neg_compile_test(neg_core_arena_kept_view_past_a_call
+  "neg_core_arena_kept_view_past_a_call\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of last in words"
+  "after a call of .*end_share with last")
 foundation_neg_compile_test(neg_core_kept_slot_ref_after_its_arena
   "neg_core_kept_slot_ref_after_its_arena\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of nodes in late"
   "after the end of the scope of nodes")

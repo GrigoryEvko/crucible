@@ -467,7 +467,7 @@ that the axis does not apply to the row.
 | `mint_run_address(foundation::core::View<T0_0, T0_1>, std::size_t)` | `include/foundation/core/DataAddress.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_scan_grain_range` | `include/foundation/core/Reduce.h` | Y | Y | Y | Y | token | · | HS14: 4 |
 | `mint_seat` | `include/foundation/core/Seat.h` | Y | Y | Y | Y | token | · | HS14: 8 |
-| `mint_shared_arena` | `include/foundation/core/SharedArena.h` | Y | - | Y | Y | token | · | HS14: 12 |
+| `mint_shared_arena` | `include/foundation/core/SharedArena.h` | Y | - | Y | Y | token | · | HS14: 16 |
 | `mint_slot_map` | `include/foundation/core/SlotMap.h` | Y | - | Y | Y | token | · | HS14: 22 |
 | `mint_small_list` | `include/foundation/core/SmallList.h` | Y | Y | Y | Y | token | · | HS14: 25 |
 | `mint_sole_writer` | `include/foundation/core/Atomic.h` | Y | - | Y | Y | token | · | HS14: 10 |

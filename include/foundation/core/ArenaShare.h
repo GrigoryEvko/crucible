@@ -32,8 +32,8 @@
 //   BumpArena releases the share of each filled slot (foundation/core/BumpArena.h).  A slot in a
 //   different place would keep its share for ever, so only such an object holds one (KeptSlot).
 //   A Ref out of ref() or observe() is a borrow.  It holds no share, so it is good while the
-//   ArenaKept, or the arena of the slot, lives.  Known limit: the compiler does not refuse a View
-//   that the program takes through a temporary Ref and reads after the end of the share.
+//   ArenaKept, or the arena of the slot, lives.  A View of a part of the object is good for the
+//   same time, also when the program takes it through a temporary Ref.
 //
 // Count
 //   The count of an arena has 64 bits.  A thread that takes one share each nanosecond needs more
