@@ -625,6 +625,9 @@ crucible_bench(bench_concurrent_saturation)
 crucible_bench(bench_pipeline_dispatch)
 # The program and the five threads of the pipeline of its Vigil, each on a core of its own.
 crucible_bench(bench_pipeline_load CORES 6)
+# The same program and pipeline in one L3 group, and then with the pipeline in another group.  A claim of 14 cores out
+# of two groups of eight has at least six in each group, so the program finds five cores on each side.
+crucible_bench(bench_record_pace CORES 14)
 # The measuring thread and the eight threads of the largest parallel arm, each
 # on a core of its own.
 crucible_bench(bench_no_regression CORES 9)

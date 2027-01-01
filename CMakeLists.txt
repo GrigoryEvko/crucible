@@ -2019,6 +2019,8 @@ if(NOT CRUCIBLE_BENCH AND NOT CRUCIBLE_SYNTAX_ONLY AND CMAKE_BUILD_TYPE STREQUAL
   crucible_speed_program(bench_worker_pool 9)
   # The bench fails when the pipeline loses one op of its first two programs.
   crucible_speed_program(bench_pipeline_load 6 CRUCIBLE_LOAD_LADDER=0)
+  # With six cores, the program stands in the L3 group of the stages.
+  crucible_speed_program(bench_record_pace 6 CRUCIBLE_PACE_BESIDE_MAIN=1)
   crucible_speed_program(bench_merge_pair 2)
   crucible_speed_program(bench_merge_many 8)
   crucible_write_speed_programs()
