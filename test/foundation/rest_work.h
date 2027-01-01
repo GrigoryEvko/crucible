@@ -82,8 +82,6 @@ inline void make_memory_scarce(std::uint64_t missing = kManyPages, std::uint64_t
 // The steps of the purger up to the next flip, with the count of the pages that its visits offered.
 [[nodiscard]] inline std::size_t visit_up_to_the_flip(TestRunnerCtx const& test,
                                                       alloc::FlipNews news = alloc::FlipNews::heaps_too) noexcept {
-    // The thread of the heap took its last page faults just before, on another CPU.
-    settle_new_pages();
     std::size_t pages = 0;
     bool has_flipped = false;
     for (std::uint32_t steps = 0; !has_flipped; ++steps) {
@@ -242,13 +240,14 @@ inline constexpr std::size_t kMostChunks = 8;
     return frames;
 }
 
-// Lets the kernel take each offered page of the chunks of the blocks.
+// Lets the kernel take offered pages of the chunks of the blocks.
 inline void take_offered_pages_of(Offsets const& offsets) noexcept {
+    settle_new_pages();
     auto const base = static_cast<std::uint64_t>(alloc::alloc_root_.window(alloc::kHostWindow).base());
     std::uint64_t const first_chunk = first_chunk_of(offsets);
     for (std::uint64_t chunk = first_chunk; chunk < first_chunk + kMostChunks; ++chunk) {
         if (alloc::is_guard_chunk(alloc::ChunkIndex{core::wrapping_narrow<std::uint32_t>(chunk)})) continue;
-        take_offered_pages(base + (chunk << alloc::kChunkShift), std::uint64_t{1} << alloc::kChunkShift);
+        press_on_pages(base + (chunk << alloc::kChunkShift), std::uint64_t{1} << alloc::kChunkShift);
     }
 }
 

@@ -3,10 +3,12 @@
 // A shortage of memory for some pages of a test.
 //
 //   settle_new_pages()                 the kernel puts each page of the host into its lists, so the next offer from any
-//                                      CPU finds the page
-//   take_offered_pages(first, bytes)   the kernel takes each offered page of the range (the offers of
-//                                      foundation/os/PageSource.h).  Each other page keeps its bytes: it stays, or it
-//                                      goes to the swap
+//                                      CPU finds the page.  The call waits for each CPU of the host, which takes long on
+//                                      a busy one, so no loop makes it
+//   press_on_pages(first, bytes)       the kernel takes the offered pages of the range that stand in its lists (the
+//                                      offers of foundation/os/PageSource.h).  Each other page keeps its bytes: it stays,
+//                                      or it goes to the swap
+//   take_offered_pages(first, bytes)   both calls
 //
 // The kernel holds the last pages that a CPU took in a small batch of that CPU, and an offer from another CPU passes over
 // them.  An offered page waits in such a batch too.  A bind that moves pages empties the batches of each CPU first.
@@ -34,9 +36,13 @@ inline void settle_new_pages() noexcept {
         ::syscall(SYS_mbind, bound_page, sizeof bound_page, MPOL_DEFAULT, nullptr, 0UL, MPOL_MF_MOVE) == 0);
 }
 
+inline void press_on_pages(std::uint64_t first, std::uint64_t bytes) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(::syscall(SYS_madvise, first, bytes, MADV_PAGEOUT) == 0);
+}
+
 inline void take_offered_pages(std::uint64_t first, std::uint64_t bytes) noexcept {
     settle_new_pages();
-    CRUCIBLE_FATAL_INVARIANT(::syscall(SYS_madvise, first, bytes, MADV_PAGEOUT) == 0);
+    press_on_pages(first, bytes);
 }
 
 }  // namespace crucible::test
