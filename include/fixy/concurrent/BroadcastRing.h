@@ -195,6 +195,15 @@ struct BroadcastWalk final {
     WalkFound found = WalkFound::slowest;
 };
 
+// The count of one consumer of the class Ring, in the last word of its line (the place of a
+// count).  It stands beside the ring, because a channel puts the brand of its mint into the type
+// of its ring, and a named class inside the ring would then hold a member with that brand.
+template <class Ring>
+struct CountAtLineEnd final {
+    ::foundation::core::FixedArray<std::uint8_t, 56> const words_before{};
+    ::foundation::core::Atomic<StreamCount, ::fixy::SoleWriterProof<Ring, BroadcastConsumerRole>> count{};
+};
+
 }  // namespace detail
 
 // Capacity is a power of two and at most 2^32 cells (WideStepBound of fixy/Mutation.h).
@@ -239,14 +248,9 @@ private:
     using cell_index = ::foundation::core::Index<Capacity>;
     using cursor_writer_ = ::fixy::SoleWriterProof<BroadcastRing, BroadcastProducerRole>;
     using line_writer_ = ::fixy::SoleWriterProof<BroadcastRing, BroadcastConsumerRole>;
-    // The count of one consumer, on a line of its own, in the last word of the line (the place of
-    // a count).
-    struct CountAtLineEnd_ final {
-        ::foundation::core::FixedArray<std::uint8_t, 56> const words_before{};
-        ::foundation::core::Atomic<StreamCount, line_writer_> count{};
-    };
-    using count_line_ = ::foundation::core::CacheLine<CountAtLineEnd_>;
-    static_assert(sizeof(CountAtLineEnd_) == 64 && sizeof(count_line_) == 64,
+    // The count of one consumer, on a line of its own.
+    using count_line_ = ::foundation::core::CacheLine<detail::CountAtLineEnd<BroadcastRing>>;
+    static_assert(sizeof(detail::CountAtLineEnd<BroadcastRing>) == 64 && sizeof(count_line_) == 64,
                   "fixy::concurrent::BroadcastRing: the count of a consumer is the last word of its one line.");
 
     // A count that no consumer reaches (the limit of the count): the count of an emptied
