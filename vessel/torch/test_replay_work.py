@@ -14,9 +14,15 @@ of this tree gives nearly all of it.
 The counter counts user instructions, so another program on the host changes no count.  A count more than TOLERANCE over
 its row is red.  A count under it prints the row to write, and the change that gained it writes it.
 
+Python keeps the methods of the classes in a cache, and the addresses of the process give each method its place.  In about
+one process of eleven, two methods of a call have one place, and each call pays about 750 instructions more.  The other
+rows are differences, so this work leaves them.  The row call is a whole call.  So a count over its row is taken again in
+fresh processes, and the least one counts.
+
 Usage:
     python test_replay_work.py
     python test_replay_work.py --time       also print the time of each row, for the third column of the record
+    python test_replay_work.py --call       print only the count of the row call, as a fresh process of the test does
 
 Exit 0 when each check passes, 1 otherwise.  A host with no counter of instructions checks only the form of the record.
 """
@@ -25,6 +31,7 @@ from __future__ import annotations
 
 import os
 import statistics
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -45,11 +52,14 @@ from crucible_native import CrucibleNative, ReplayFollow, ReplayOutcome  # noqa:
 torch.set_num_threads(1)
 
 RECORD = VESSEL / "replay_work.txt"
-# The part of a row by which a count can pass it.  Five runs of one build differ by less than one instruction.
+# The part of a row by which a count can pass it.  The counts of one process differ by at most 1.1 % for the row call,
+# and by less than 0.2 % for a large model.
 TOLERANCE = 0.02
-# The parts of the small and of the large model, and the calls of one count.
+# The parts of the small and of the large model, the calls of one count, and the counts of one model.
 FEW, MANY = 16, 144
-CALLS = 100
+CALLS, COUNTS = 100, 3
+# The most fresh processes that count the row call again.
+MOST_PROCESSES = 5
 # The calls before the plan of a model is proved.
 WARM_CALLS = 40
 # A sampled follow runs the forward, so no counted call is one.
@@ -122,6 +132,10 @@ class Views(nn.Module):
 def cost_of_call(model: nn.Module, times: bool) -> float | None:
     """Return the user instructions or the nanoseconds of one replayed call, or None on a host with no counter.
 
+    Work beside the calls, such as a collection of Python, only adds to a count, so the least count is the one of the
+    calls.  Other counters can share the hardware of this one.  The host then gives no exact count, and the calls of that
+    count ran all the same.
+
     Raises:
         RuntimeError: A counted call did not replay
     """
@@ -131,34 +145,54 @@ def cost_of_call(model: nn.Module, times: bool) -> float | None:
             model(torch.rand(4))
             ctx.flush()
         source = torch.rand(4)
-        replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+        before = ctx.replay_outcomes[ReplayOutcome.DONE]
+        runs = 0
+
+        def run_calls() -> None:
+            """Run the calls of one count or of one time."""
+            nonlocal runs
+            runs += 1
+            for _ in range(CALLS):
+                model(source)
 
         def count_once() -> int | None:
             """Count the instructions of the calls."""
             descriptor = meter.open_instruction_counter(own=True)
             if descriptor is None:
                 return None
-            for _ in range(CALLS):
-                model(source)
+            run_calls()
             return meter.read_instruction_counter(descriptor)
 
         def time_once() -> int:
             """Take the time of the calls."""
             start = time.perf_counter_ns()
-            for _ in range(CALLS):
-                model(source)
+            run_calls()
             return time.perf_counter_ns() - start
 
-        rounds = 0
         if times:
-            values = [time_once() for _ in range(200)]
-            total, rounds = statistics.median(values), len(values)
+            total = statistics.median(time_once() for _ in range(200))
         else:
-            total, counts = meter.stable_count(count_once)
-            rounds = len(counts)
-        if ctx.replay_outcomes[ReplayOutcome.DONE] - replays != rounds * CALLS:
+            total = min((count for count in (count_once() for _ in range(COUNTS)) if count is not None), default=None)
+        if ctx.replay_outcomes[ReplayOutcome.DONE] - before != runs * CALLS:
             raise RuntimeError(f"{type(model).__name__}: a counted call did not replay")
     return None if total is None else total / CALLS
+
+
+def count_call_in_process() -> float | None:
+    """Return the count of the row call in a fresh process, or None when its host gives no count."""
+    command = [sys.executable, "-E", "-B", str(Path(__file__).resolve()), "--call"]
+    answer = subprocess.run(command, capture_output=True, text=True, check=True).stdout.splitlines()[-1]
+    return None if answer == "None" else float(answer)
+
+
+def least_count(first: float | None, limit: float, count_again: Callable[[], float | None]) -> float | None:
+    """Return a count that is at most the limit, or the least one of first and of MOST_PROCESSES more counts."""
+    for _ in range(MOST_PROCESSES):
+        if first is None or first <= limit:
+            break
+        more = count_again()
+        first = first if more is None else min(first, more)
+    return first
 
 
 def cost_of_more(make_model: Callable[[int], nn.Module], times: bool) -> float | None:
@@ -222,11 +256,31 @@ def judge_compare() -> list[str]:
         [] if missing else ["a record with other rows is no problem"])
 
 
+def judge_least_count() -> list[str]:
+    """Count again with made counts: only a count over the limit is taken again, and the first one below it ends that."""
+    problems = []
+    for given, wanted, takes in (((100.0,), 100.0, 0), ((None,), None, 0), ((110.0, 100.0), 100.0, 1),
+                                 ((110.0, None, 109.0, 99.0), 99.0, 3), ((110.0, *[108.0] * 9), 108.0, MOST_PROCESSES)):
+        later = iter(given[1:])
+        left = len(given) - 1
+        found = least_count(given[0], 102.0, lambda: next(later))
+        taken = left - len(list(later))
+        if (found, taken) != (wanted, takes):
+            problems.append(f"the counts {given} give {found} after {taken} more, not {wanted} after {takes}")
+    return problems
+
+
 def main() -> int:
     """Count, compare and report."""
-    problems = judge_compare()
-    counts = measure_rows()
-    found, notes = compare(read_record(RECORD.read_text()), counts)
+    if "--call" in sys.argv[1:]:
+        print(cost_of_call(Views(1), times=False))
+        return 0
+    problems = judge_compare() + judge_least_count()
+    rows, counts = read_record(RECORD.read_text()), measure_rows()
+    if "call" in rows:
+        limit = rows["call"].instructions * (1 + TOLERANCE)
+        counts["call"] = least_count(counts["call"], limit, count_call_in_process)
+    found, notes = compare(rows, counts)
     problems += found
     for name, count in counts.items():
         print(f"{name}: " + ("no counter on this host" if count is None else f"{count:,.1f} instructions"))
