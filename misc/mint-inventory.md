@@ -252,7 +252,7 @@ that the axis does not apply to the row.
 | `mint_chase_lev_ends` | `include/fixy/concurrent/ChaseLevDeque.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_chase_lev_stealer` | `include/fixy/concurrent/ChaseLevDeque.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_chunk_loop` | `include/fixy/concurrent/ChunkLoop.h` | Y | - | Y | Y | token | · | HS14: 12 |
-| `mint_completion` | `include/fixy/concurrent/Completion.h` | Y | - | Y | Y | token | · | HS14: 16 |
+| `mint_completion` | `include/fixy/concurrent/Completion.h` | Y | - | Y | Y | token | · | HS14: 24 |
 | `mint_count_latch` | `include/fixy/concurrent/CountLatch.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_fenced_fence` | `include/fixy/concurrent/AsymmetricFence.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_held_spsc_split(T0_2, T0_3&& ...)` | `include/fixy/concurrent/SpscEnds.h` | Y | - | Y | Y | token | · | HS14: 28 |
@@ -438,8 +438,8 @@ that the axis does not apply to the row.
 | `mint_frame_partition` | `include/foundation/core/ArenaFrame.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_grain_range` | `include/foundation/core/Reduce.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_grow_text` | `include/foundation/core/Grow.h` | Y | Y | Y | · | token | · | HS14: 8 |
-| `mint_heap_array(T0_2, foundation::core::HeapCount<T0_0, T0_1>, std::type_identity_t<T0_0>&)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 83 |
-| `mint_heap_array(T0_2, foundation::core::HeapCount<T0_0, T0_1>, std::type_identity_t<T0_0>&, foundation::core::TakeNote&)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 83 |
+| `mint_heap_array(T0_2, foundation::core::HeapCount<T0_0, T0_1>, std::type_identity_t<T0_0>&)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 86 |
+| `mint_heap_array(T0_2, foundation::core::HeapCount<T0_0, T0_1>, std::type_identity_t<T0_0>&, foundation::core::TakeNote&)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 86 |
 | `mint_heap_array_copy(T0_2, const foundation::core::HeapArray<T0_0, T0_3, T0_1>&)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_heap_array_copy(T0_2, std::type_identity_t<foundation::core::View<const T0_0, 18446744073709551615> >)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_heap_array_with` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 13 |
@@ -467,7 +467,7 @@ that the axis does not apply to the row.
 | `mint_seat` | `include/foundation/core/Seat.h` | Y | Y | Y | Y | token | · | HS14: 8 |
 | `mint_shared_arena` | `include/foundation/core/SharedArena.h` | Y | - | Y | Y | token | · | HS14: 12 |
 | `mint_slot_map` | `include/foundation/core/SlotMap.h` | Y | - | Y | Y | token | · | HS14: 22 |
-| `mint_small_list` | `include/foundation/core/SmallList.h` | Y | Y | Y | Y | token | · | HS14: 24 |
+| `mint_small_list` | `include/foundation/core/SmallList.h` | Y | Y | Y | Y | token | · | HS14: 25 |
 | `mint_sole_writer` | `include/foundation/core/Atomic.h` | Y | - | Y | Y | token | · | HS14: 10 |
 | `mint_static_text` | `include/foundation/core/BuildText.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_static_text(const char*)` | `include/foundation/core/Text.h` | Y | Y | Y | · | token | · | HS14: 3 |

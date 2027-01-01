@@ -89,6 +89,48 @@ static_assert(!Holds<::foundation::core::Record<::foundation::core::View<std::ui
 static_assert(!Holds<::foundation::core::SmallList<std::uint32_t, 4>> && !Holds<::foundation::core::FixedList<Words, 2>>
               && !Holds<::foundation::core::FixedArray<Words, 2>> && Holds<::foundation::core::FixedArray<Token, 2>>);
 
+// A start that the outside can refuse takes the same held objects.  It gives the completion, or the
+// source and the held object, and no filler (the request that does not start).
+using Answer = StartAnswer<Cell>;
+struct SubmitsWords final {
+    Answer operator()(Words& /*held*/, Filler filler) const noexcept {
+        return ::foundation::core::err(std::move(filler));
+    }
+};
+template <class Held, class Submit>
+concept TryStarts = requires(Source source, Held held, Submit&& submit) {
+    {
+        std::move(source).try_start(std::move(held), static_cast<Submit&&>(submit))
+    } -> std::same_as<::foundation::core::Result<Cell::Completion<Held>, ::foundation::core::Record<Source, Held>>>;
+};
+static_assert(std::same_as<Answer, ::foundation::core::Result<::foundation::core::Unit, Filler>>);
+static_assert(TryStarts<Words, SubmitsWords> && TryStarts<Words, SubmitsWords&> && !TryStarts<Token, SubmitsWords>);
+
+// The body takes the filler by value, throws nothing, answers with a StartAnswer, and keeps no borrow
+// of the held object in an object of its caller.
+struct SubmitsAndCanThrow final {
+    Answer operator()(Words& /*held*/, Filler filler) const { return ::foundation::core::err(std::move(filler)); }
+};
+struct SubmitsWithABool final {
+    bool operator()(Words& /*held*/, Filler filler) const noexcept;
+};
+struct SubmitsAndKeeps final {
+    ::foundation::core::View<std::uint32_t const>& kept;
+    Answer operator()(Words& held, Filler filler) const noexcept {
+        kept = held.view();
+        return ::foundation::core::err(std::move(filler));
+    }
+};
+static_assert(!TryStarts<Words, SubmitsAndCanThrow> && !TryStarts<Words, SubmitsWithABool>
+              && !TryStarts<Words, SubmitsAndKeeps>);
+
+// A completion and a filler together give no held object: only the end of the request does.
+template <class Right>
+concept GivesHeldObjectEarly = requires(Right right, Filler filler) { std::move(right).take_back(std::move(filler)); }
+                            || requires(Right right, Filler filler) { std::move(right).forget(std::move(filler)); }
+                            || requires(Right right) { std::move(right).take(); };
+static_assert(!GivesHeldObjectEarly<Completion>);
+
 // The body, which holds the cell and the rights, calls no door that writes the cell.
 template <class Right>
 concept OpensTheCell = requires(Cell& cell, Right const& right) { cell.open_request(right); };

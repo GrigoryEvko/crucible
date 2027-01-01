@@ -7838,6 +7838,32 @@ fixy_neg_compile_test(neg_completion_buffer_read_while_it_runs
 fixy_neg_compile_test(neg_completion_dropped
   "a linear sum can end with a payload that no consumer took: .*forgotten .foundation::core::Option<fixy::concurrent::RequestCompletion<"
   "neg_completion_dropped\\.cpp:[0-9]+:[0-9]+: error")
+# No right takes the buffer out of a request that runs, and only the body that starts a request says
+# that the outside refused it.
+fixy_neg_compile_test(neg_completion_buffer_back_while_it_runs
+  "class fixy::concurrent::RequestCompletion<.* has no member named .take_back."
+  "neg_completion_buffer_back_while_it_runs\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_completion_started_request_dropped
+  "no matching function for call to .foundation::core::Result<fixy::concurrent::RequestCompletion<.*::err\\("
+  "required for the satisfaction of .DroppablePayload<T>. .with T = fixy::concurrent::RequestCompletion<")
+fixy_neg_compile_test(neg_completion_start_holds_a_view
+  "use of deleted function .void fixy::concurrent::CompletionSource<Cell>::try_start\\(Held, Submit&&\\) &&"
+  "a request holds an owner that does not copy, that holds no borrow, and whose elements stand behind a pointer")
+fixy_neg_compile_test(neg_completion_start_holds_elements_inside
+  "use of deleted function .void fixy::concurrent::CompletionSource<Cell>::try_start\\(Held, Submit&&\\) &&"
+  "a request holds an owner that does not copy, that holds no borrow, and whose elements stand behind a pointer")
+fixy_neg_compile_test(neg_completion_start_keeps_the_view
+  "use of deleted function .void fixy::concurrent::CompletionSource<Cell>::try_start\\(Held, Submit&&\\) &&"
+  "no capture of it can keep a borrow of the held object after the call")
+fixy_neg_compile_test(neg_completion_start_keeps_the_view_in_an_object
+  "use of deleted function .void fixy::concurrent::CompletionSource<Cell>::try_start\\(Held, Submit&&\\) &&"
+  "no capture of it can keep a borrow of the held object after the call")
+fixy_neg_compile_test(neg_completion_start_gives_a_bool
+  "use of deleted function .void fixy::concurrent::CompletionSource<Cell>::try_start\\(Held, Submit&&\\) &&"
+  "it gives a StartAnswer: a Unit when the outside took the request, or the filler when the outside refused")
+fixy_neg_compile_test(neg_completion_start_gives_no_answer
+  "use of deleted function .void fixy::concurrent::CompletionSource<Cell>::try_start\\(Held, Submit&&\\) &&"
+  "it gives a StartAnswer: a Unit when the outside took the request, or the filler when the outside refused")
 fixy_neg_compile_test(neg_completion_wait_ctx_cannot_park
   "no matching function for call to .fixy::concurrent::RequestCompletion<.*::wait\\("
   "CtxFitsWaitPolicy")

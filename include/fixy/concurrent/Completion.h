@@ -14,6 +14,7 @@
 // Rights of a request
 //   source      The right to start the one request of the cell.  hold(held) takes what the
 //               request uses, such as the owner of a buffer, and it gives the two other rights.
+//               try_start does the same for an outside that can refuse the request.
 //   completion  The right to the end of the request.  It owns what the request uses, so the
 //               caller has no owner and no token of the buffer before the end.  wait(ctx) gives
 //               the value of the end and the held object back together.
@@ -38,7 +39,8 @@
 //   The second fact also refuses an OwnedRegion, a LocalBox, a ViewMut and a
 //   SharedPermissionGuard, which borrow their storage or their pool.  The borrow rule ends no older
 //   View of a region at hold, because a region owns no storage.
-//   The caller takes the address of the buffer for the request before hold, as a number.
+//   The caller takes the address of the buffer for the request before hold, as a number, or from the
+//   loan of try_start.
 //
 // Older View
 //   The caller can have a View that it took before the request started.  The borrow rule ends each
@@ -50,10 +52,23 @@
 //     - The owner moves into a temporary Record at hold.  Give the Record a name first.
 //
 // Request that does not start
-//   The outside can refuse a request, such as a submission queue that is full.  No end comes
-//   then.  take_back(filler) of the completion takes the two rights and gives the held object.
-//   No type tells if the request started.  A caller that started it and still has the filler gets
-//   the buffer back while the request runs.
+//   From hold on, the request counts as started, and the held object comes back only with its end.
+//   The outside can refuse a request, such as a submission queue that is full.  No end comes then.
+//   So a caller of such an outside starts with try_start(held, submit).  It calls submit(held,
+//   filler) one time.  The body takes the address of the buffer from held, and it asks the outside
+//   to start the request.  Its result is the answer of the outside:
+//     - A Unit when the outside took the request.  The body gave the filler away before that, and
+//       try_start gives the completion.
+//     - The filler when the outside refused.  try_start then gives the source and the held object
+//       back, and the caller can start a next time.
+//   So no right takes a buffer out of a request that runs.
+//   The end can come before the body returns, from another thread.  The cell is pending before the
+//   call, so the completion finds that end.
+//   The held object is a loan for the call.  The door refuses a body that can keep a borrow of it
+//   in an object of the caller (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
+//   No type sees if the answer is right.  A body that gives the filler back although the outside
+//   took the request gets the buffer back while the request runs.  So take the answer only from the
+//   call that starts the request.
 //
 // Order
 //   The word of the cell holds idle, pending or full.  The filler writes the value, and
@@ -121,6 +136,7 @@
 #include <foundation/algebra/Graded.h>
 #include <foundation/alloc/Outbox.h>
 #include <foundation/core/CallRef.h>
+#include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Record.h>
@@ -202,6 +218,12 @@ public:
     constexpr void give_to_request() noexcept {
         void (*const outside)(Held&) noexcept = [](Held& /*held*/) noexcept {};
         outside(held_);
+    }
+
+    // Calls the body that starts the request, with the held object on loan for this one call.
+    template <class Submit, class Filler>
+    [[nodiscard]] constexpr auto start_by(Submit& submit, Filler filler) noexcept {
+        return ::foundation::linear::call_lent(submit, held_, std::move(filler));
     }
 
     [[nodiscard]] constexpr Held take() && noexcept { return std::move(held_); }
@@ -433,14 +455,20 @@ public:
         value_type value = std::move(end_).take();
         return Answer{Ended{std::move(value), std::move(held_).take()}};
     }
-
-    // Takes back the held object of a request that did not start (the request that does not
-    // start).  The filler is the one of this cell, so no end can come.
-    [[nodiscard]] Held take_back(CompletionFiller<Cell>&& filler) && noexcept {
-        static_cast<void>(std::move(end_).forget(std::move(filler)));
-        return std::move(held_).take();
-    }
 };
+
+// The answer of the outside to the start of a request: a Unit when it took the request, or the filler
+// when it refused (the request that does not start).
+template <CellOfARequest Cell>
+using StartAnswer = ::foundation::core::Result<::foundation::core::Unit, CompletionFiller<Cell>>;
+
+// A body that starts a request.  It takes the held object by a loan and the filler by value, it gives
+// the answer of the outside, and it stores no borrow outside of the call.
+template <class Submit, class Cell, class Held>
+concept SubmitsRequest =
+    CellOfARequest<Cell> && ::foundation::linear::LentNothrowCall<Submit&, Held&, CompletionFiller<Cell>>
+    && std::same_as<::foundation::linear::lent_result_t<Submit&, Held&, CompletionFiller<Cell>>, StartAnswer<Cell>>
+    && ::foundation::core::StoresNoBorrowOutside<Submit>;
 
 // The right to start the one request of a cell (the rights of a request).
 template <CellOfARequest Cell>
@@ -487,6 +515,41 @@ public:
         "CompletionSource::hold: the held object keeps elements in its own bytes, as a SmallList and a FixedList do.  "
         "They move with the completion, and the request writes to their old place.  Give an owner whose elements stand "
         "behind a pointer, such as a HeapArray");
+
+    // Calls submit(held, filler) one time, which asks the outside to start the request.  Gives the
+    // completion when the outside took it, or the source and the held object when it refused (the
+    // request that does not start).
+    template <HeldByRequest Held, class Submit>
+        requires SubmitsRequest<Submit, Cell, Held>
+    [[nodiscard]] auto try_start(Held held, Submit&& submit) && noexcept {
+        using Completion = typename Cell::template Completion<Held>;
+        using NotStarted = ::foundation::core::Record<CompletionSource, Held>;
+        using Started = ::foundation::core::Result<Completion, NotStarted>;
+        detail::completion::RequestHold<Held> own{std::move(held)};
+        auto [end, filler] = cell_->open_request(*this, ::foundation::algebra::grade_key<CompletionSource>{});
+        ::foundation::core::Option<CompletionFiller<Cell>> refused = own.start_by(submit, std::move(filler)).err();
+        own.give_to_request();
+        if (refused.is_none()) [[likely]] {
+            cell_.unbind();
+            return Started{Completion{std::move(end), std::move(own)}};
+        }
+        static_cast<void>(std::move(end).forget(std::move(refused).expect("the test for no filler returned")));
+        return Started{::foundation::core::err(NotStarted{std::move(*this), std::move(own).take()})};
+    }
+
+    // The refusals of try_start, one for the held object and one for the body.
+    template <class Held, class Submit>
+        requires(!HeldByRequest<Held>)
+    void try_start(Held held, Submit&& submit) && = delete(
+        "CompletionSource::try_start: a request holds an owner that does not copy, that holds no borrow, and whose "
+        "elements stand behind a pointer, such as a HeapArray, or a Unit for a request with no buffer");
+    template <HeldByRequest Held, class Submit>
+        requires(!SubmitsRequest<Submit, Cell, Held>)
+    void try_start(Held held, Submit&& submit) && = delete(
+        "CompletionSource::try_start: the body does not start a request.  It is noexcept, it takes the held object by a "
+        "reference and the filler by value, and it gives a StartAnswer: a Unit when the outside took the request, or "
+        "the filler when the outside refused.  It holds no linear value, and no capture of it can keep a borrow of the "
+        "held object after the call");
 
     // Ends a source with no request, on a path that starts none.
     auto start_none() && noexcept -> ::foundation::EndProof<CompletionSource> {

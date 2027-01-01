@@ -9,7 +9,10 @@
 //                           report and of the buffer.  One policy parks at once and one spins, so
 //                           the runs take both paths of the wait.
 //   poll_for_a_thread       The same with try_take in a loop, for a caller that must not block.
-//   refuse_the_request      The outside refuses the request.  take_back gives the held object.
+//   end_inside_of_the_start The thread writes and fills before the body of try_start returns.
+//   start_after_a_refusal   The outside refuses the request, and the source and the buffer come back.  The
+//                           second try starts it.
+//   give_up_after_a_refusal The caller takes its buffer after a refusal and starts nothing.
 //   start_no_request        The body starts no request.
 //   lose_a_completion       A holder loses the completion, and the process ends before the buffer.
 //   lose_a_filler           The outside loses the filler while the waiter waits, and the process ends.
@@ -91,6 +94,26 @@ struct BufferTag final {
     for (std::uint32_t const word : buffer.view())
         found += word == mark ? 1 : 0;
     return found == 4;
+}
+
+// The answer of an outside to the start of a request with this filler.
+template <class Filler>
+using Answer = ::fixy::Result<::fixy::Unit, Filler>;
+
+// The completion of a request that the outside took.
+template <class Completion, class NotStarted>
+[[nodiscard]] Completion expect_started(::fixy::Result<Completion, NotStarted> answer) noexcept {
+    return std::move(answer).match(
+        [](Completion completion) noexcept { return completion; },
+        [](NotStarted) noexcept -> Completion { ::fixy::fatal("the outside refused the request"); });
+}
+
+// The source and the buffer of a request that the outside refused.
+template <class Completion, class NotStarted>
+[[nodiscard]] NotStarted expect_refused(::fixy::Result<Completion, NotStarted> answer) noexcept {
+    return std::move(answer).match(
+        [](Completion) noexcept -> NotStarted { ::fixy::fatal("the outside took the request"); },
+        [](NotStarted not_started) noexcept { return not_started; });
 }
 
 void end_before_the_wait() noexcept {
@@ -179,6 +202,32 @@ void wait_for_a_thread(std::uint32_t mark) noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, is_whole);
 }
 
+// The body of the start waits until the cell is full.  So the whole request, with its end, lies inside of the call of
+// the start, and the completion finds an end that came before it.
+template <class Policy>
+void end_inside_of_the_start(std::uint32_t mark) noexcept {
+    WorkerCtx const ctx{eff::testing::bg()};
+    bool const is_whole = c::mint_completion<Policy, Report>([&ctx, mark](auto& cell, auto source) noexcept {
+        auto submit = [&ctx, &cell, mark](auto& held, auto filler) noexcept -> Answer<decltype(filler)> {
+            auto outside = [mark, request = OutsideWrite{held},
+                            own_filler = std::move(filler)](auto const& own_ctx) mutable noexcept {
+                request.write_each_word(mark);
+                static_cast<void>(std::move(own_filler).fill(own_ctx, Report::of(mark)));
+            };
+            run_two_sides(ctx, std::move(outside), [&cell]() noexcept {
+                while (!cell.is_full())
+                    CRUCIBLE_SPIN_PAUSE;
+            });
+            return ::fixy::Unit{};
+        };
+        auto completion = expect_started(std::move(source).try_start(buffer_of(0U), submit));
+        CRUCIBLE_TEST_ASSERT(kTest, cell.is_full());
+        auto [report, own_buffer] = std::move(completion).wait(ctx);
+        return report.is_of(mark) && is_buffer_of(own_buffer, mark);
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, is_whole);
+}
+
 void poll_for_a_thread(std::uint32_t mark) noexcept {
     WorkerCtx const ctx{eff::testing::bg()};
     bool const is_whole = c::mint_completion<ParkAtOnce, Report>([&ctx, mark](auto& /*cell*/, auto source) noexcept {
@@ -216,13 +265,49 @@ void poll_for_a_thread(std::uint32_t mark) noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, is_whole);
 }
 
-void refuse_the_request() noexcept {
+// An outside on the thread of the caller.  It refuses each request while it has no room, and it keeps the filler of
+// the request that it took.
+struct SmallQueue final {
+    std::uint32_t room = 0;
+    std::uint32_t asked = 0;
+    c::FillerPlace<std::uint32_t> filler{};
+};
+
+void start_after_a_refusal() noexcept {
+    WorkerCtx const ctx{eff::testing::bg()};
+    SmallQueue queue{};
+    std::uint32_t const got = c::mint_completion<ParkAtOnce, std::uint32_t>([&](auto& cell, auto source) noexcept {
+        auto submit = [&cell, &queue](auto& held, auto filler) noexcept -> Answer<decltype(filler)> {
+            CRUCIBLE_TEST_ASSERT(kTest, !cell.has_no_open_request() && is_buffer_of(held, 9U));
+            ++queue.asked;
+            if (queue.room == 0) return ::fixy::err(std::move(filler));
+            --queue.room;
+            queue.filler.put(std::move(filler));
+            return ::fixy::Unit{};
+        };
+        auto [same_source, same_buffer] = expect_refused(std::move(source).try_start(buffer_of(9U), submit));
+        CRUCIBLE_TEST_ASSERT(kTest, cell.has_no_open_request() && is_buffer_of(same_buffer, 9U));
+        queue.room = 1;
+        auto completion = expect_started(std::move(same_source).try_start(std::move(same_buffer), submit));
+        CRUCIBLE_TEST_ASSERT(kTest, !cell.has_no_open_request() && !queue.filler.is_empty());
+        queue.filler.fill(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), 5U);
+        auto [value, own_buffer] = std::move(completion).wait(ctx);
+        CRUCIBLE_TEST_ASSERT(kTest, is_buffer_of(own_buffer, 9U));
+        return value;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, got == 5U && queue.asked == 2);
+}
+
+// The caller gives the request up after a refusal.  It gets its buffer and ends the source.
+void give_up_after_a_refusal() noexcept {
     auto const own_buffer = c::mint_completion<ParkAtOnce, std::uint32_t>([](auto& cell, auto source) noexcept {
-        auto [completion, filler] = std::move(source).hold(buffer_of(9U));
-        CRUCIBLE_TEST_ASSERT(kTest, !cell.has_no_open_request());
-        auto kept = std::move(completion).take_back(std::move(filler));
+        auto refuse = [](auto& /*held*/, auto filler) noexcept -> Answer<decltype(filler)> {
+            return ::fixy::err(std::move(filler));
+        };
+        auto [same_source, same_buffer] = expect_refused(std::move(source).try_start(buffer_of(9U), refuse));
         CRUCIBLE_TEST_ASSERT(kTest, cell.has_no_open_request());
-        return kept;
+        static_cast<void>(std::move(same_source).start_none());
+        return std::move(same_buffer);
     });
     CRUCIBLE_TEST_ASSERT(kTest, is_buffer_of(own_buffer, 9U));
 }
@@ -369,7 +454,8 @@ void lose_a_filler() noexcept {
 int main() {
     end_before_the_wait();
     end_with_a_loan_of_the_process();
-    refuse_the_request();
+    start_after_a_refusal();
+    give_up_after_a_refusal();
     start_no_request();
     ::fixy::check::expect_dies(kTest, lose_a_completion, "fatal invariant failed: !end_.is_open()");
     ::fixy::check::expect_dies(kTest, lose_a_filler, "fatal invariant failed: !cell_.is_bound()");
@@ -380,6 +466,7 @@ int main() {
     for (std::uint32_t turn = 0; turn < kTurns; ++turn) {
         wait_for_a_thread<ParkAtOnce>(2 * turn + 1);
         wait_for_a_thread<LongSpin>(2 * turn + 1);
+        end_inside_of_the_start<ParkAtOnce>(2 * turn + 1);
         poll_for_a_thread(2 * turn + 1);
     }
     ::fixy::check::pass(kTest, "test_completion: PASSED\n");
