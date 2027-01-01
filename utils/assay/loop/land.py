@@ -1072,6 +1072,17 @@ FIXED_LEAD = (
 QUARANTINE_LEDGER = "utils/ledgers/quarantine.txt"
 ADMIT_KINDS = ("region", "opted-out")
 ADMIT_CELLS = 5
+# The files whose rows the composition compares between two commits: the ledgers of the cells, the known gaps and the
+# ledger of the rule quarantine.
+JUDGED_FILES = (
+    *(rule_ledger.shown_path(rule_id) for rule_id in sorted(cell_budgets.RULES)),
+    gaps.GAPS_FILE,
+    QUARANTINE_LEDGER,
+)
+# The full name of a commit, and the most commits and texts of JUDGED_FILES that the process keeps.
+COMMIT_NAME = re.compile(r"[0-9a-f]{40}")
+KEPT_COMMITS = 64
+KEPT_TEXTS = 16
 # The files of the code of the writer of the witness fixtures, which the merge compares with this copy (the merge).
 WITNESS_WRITER = (
     "utils/assay/loop/derive/witness_fixtures.py",
@@ -2024,7 +2035,7 @@ def compose(
         git.run(scratch, "read-tree", head)
         if request.paths:
             git.run(scratch, "--work-tree", str(root), "add", "-A", "--", *request.paths)
-        before_patches = git.write_tree(scratch)
+        before_patches = git.write_tree(scratch) if request.patches else ""
         merged: list[str] = []
         built: list[str] = []
         is_summed = False
@@ -2038,8 +2049,7 @@ def compose(
             merged += result.merged
             built += result.built
             is_summed = is_summed or result.is_summed
-        after_patches = git.write_tree(scratch)
-        patched = git.tree_changes(scratch, before_patches, after_patches)
+        patched = git.tree_changes(scratch, before_patches, git.write_tree(scratch)) if request.patches else ()
         shared = list(dict.fromkeys([*edited_paths(request), *patched]))
         overlap = sorted(set(shared) & own)
         if overlap:
@@ -2103,6 +2113,52 @@ def compose_link(queued: Queued, parent: str, since: str) -> Link:
     return replace(link, owner_rows=owner_rows(queued.root, parent, link.commit))
 
 
+@functools.lru_cache(maxsize=KEPT_COMMITS)
+def kept_entries(repository: Path, commit: str) -> dict[str, git.TreeEntry]:
+    """Return the entry of each file of JUDGED_FILES that a commit holds.  `commit` is the full name of the commit.
+
+    The full name never names a different tree, so the process keeps the answer.  The parent of a link is the commit of
+    the link before it, and each commit of a batch is read one time.
+
+    Raises:
+        git.GitError: If git cannot read the commit
+    """
+    return git.tree_entries(repository, commit, JUDGED_FILES)
+
+
+@functools.lru_cache(maxsize=KEPT_TEXTS)
+def kept_text(repository: Path, name: str) -> bytes | None:
+    """Return the content of a blob by the name of its object, or None for an object that is no blob.
+
+    Raises:
+        git.GitError: If git cannot read the object
+    """
+    return git.blobs(repository, [name])[0]
+
+
+def judged_entry(repository: Path, revision: str, path: str) -> git.TreeEntry | None:
+    """Return the entry of a file of JUDGED_FILES in a commit, or None when the commit has no such file.
+
+    A revision that is no full name of a commit, such as HEAD, can move, so its answer is not kept.
+
+    Raises:
+        git.GitError: If git cannot read the commit
+    """
+    if COMMIT_NAME.fullmatch(revision):
+        return kept_entries(repository, revision).get(path)
+    return git.tree_entry(repository, revision, path)
+
+
+def judged_text(repository: Path, revision: str, path: str) -> bytes | None:
+    """Return the content of a file of JUDGED_FILES in a commit, or None when the commit has no such file.
+
+    Raises:
+        git.GitError: If git cannot read the commit
+    """
+    entry = judged_entry(repository, revision, path)
+    return None if entry is None else kept_text(repository, entry.name)
+
+
 def cell_ledger(repository: Path, revision: str, rule_id: str) -> rule_ledger.Ledger:
     """Return the ledger of a rule of the cells in a commit, with no row for a commit with no file.
 
@@ -2114,14 +2170,14 @@ def cell_ledger(repository: Path, revision: str, rule_id: str) -> rule_ledger.Le
         git.GitError: If git cannot read the commit
     """
     path = rule_ledger.shown_path(rule_id)
-    entry = git.tree_entry(repository, revision, path)
+    entry = judged_entry(repository, revision, path)
     if entry is None:
         return rule_ledger.Ledger(rule_id, rule_registry.Policy.BASELINE, "")
     if entry.mode != git.PLAIN_FILE_MODE:
         raise rule_ledger.LedgerError(
             f"{path} has the mode {entry.mode}, and a ledger is a plain file with the mode {git.PLAIN_FILE_MODE}"
         )
-    return cell_budgets.parsed_ledger(rule_id, (git.show(repository, revision, path) or b"").decode("utf-8"))
+    return cell_budgets.parsed_ledger(rule_id, (kept_text(repository, entry.name) or b"").decode("utf-8"))
 
 
 def repair_lines(repository: Path, parent: str, commit: str, rule_id: str, problem: str) -> list[str]:
@@ -2134,7 +2190,9 @@ def repair_lines(repository: Path, parent: str, commit: str, rule_id: str, probl
         git.GitError: If git cannot read a commit
     """
     path, mark = rule_ledger.shown_path(rule_id), f"{cell_budgets.NOT_COMPARED} {rule_id}:"
-    texts = [(git.show(repository, revision, path) or b"").decode("utf-8", "replace") for revision in (parent, commit)]
+    texts = [
+        (judged_text(repository, revision, path) or b"").decode("utf-8", "replace") for revision in (parent, commit)
+    ]
     # A dictionary keeps the sequence of the lines.  ascii() shows a character that a terminal hides.
     old, new = (
         dict.fromkeys(line if line.isprintable() else ascii(line) for line in text.split("\n") if line.strip())
@@ -2170,7 +2228,7 @@ def gaps_of(repository: Path, revision: str) -> dict[str, gaps.Gap]:
         ValueError: If the list is not UTF-8 or does not read
         git.GitError: If git cannot read the commit
     """
-    data = git.show(repository, revision, gaps.GAPS_FILE)
+    data = judged_text(repository, revision, gaps.GAPS_FILE)
     return {} if data is None else gaps.parse(rows_grammar.decode(data, gaps.GAPS_FILE))
 
 
@@ -2403,7 +2461,8 @@ def merged_copy(
 def synced_paths(root: Path, branch: str, request: Request, update: Update) -> list[str]:
     """Give the index and the working tree the landed copy of each path of an update, and return the warnings.
 
-    The index and the working tree give the rules.  Complexity: a constant number of git calls for each path.
+    The index and the working tree give the rules.  Complexity: linear in the paths, with a constant number of git calls
+    and those of each path that merges.
     """
     target = update.index_commit
     tip = git.resolve(root, branch) if branch else None
@@ -2412,12 +2471,14 @@ def synced_paths(root: Path, branch: str, request: Request, update: Update) -> l
     paths = list(update.index_paths)
     index = git.index_entries(root, paths)
     copies = working_names(root, paths)
+    landed = git.tree_entries(root, target, paths)
+    based = git.tree_entries(root, update.base, paths) if update.base else {}
     entries: list[tuple[git.TreeEntry | None, str]] = []
     warnings: list[str] = []
     for path in paths:
-        wanted = git.tree_entry(root, target, path)
+        wanted = landed.get(path)
         before = index.get(path)
-        at_base = git.tree_entry(root, update.base, path) if update.base else None
+        at_base = based.get(path)
         copy = copies.get(path)
         entries.append((wanted, path))
         if copy is None and ((root / path).is_symlink() or (root / path).exists()):
@@ -2656,7 +2717,7 @@ def admitted_rows(repository: Path, base: str, commit: str) -> tuple[str, ...]:
     Raises:
         git.GitError: If git cannot read a commit
     """
-    texts = [git.show(repository, revision, QUARANTINE_LEDGER) for revision in (base, commit)]
+    texts = [judged_text(repository, revision, QUARANTINE_LEDGER) for revision in (base, commit)]
     if texts[1] is None or texts[0] == texts[1]:
         return ()
     before, after = (opt_out_rows(None if text is None else text.decode("utf-8", "replace")) for text in texts)

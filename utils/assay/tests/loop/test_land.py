@@ -61,6 +61,7 @@ earlier copy of that file land in one batch, and in two batches.
 import contextlib
 import fcntl
 import functools
+import itertools
 import json
 import os
 import signal
@@ -4925,6 +4926,43 @@ def owner_row_cases(expect: testing.Expect) -> None:
         expect("the landed ledger holds the words", git.show(root, "HEAD", memory) == raised.encode())
 
 
+def judged_file_cases(expect: testing.Expect) -> None:
+    """Hold the reads of the judged files: one of each commit and of each text, and a name that moves is read again."""
+    memory = rule_ledger.shown_path(cell_budgets.MEMORY_RULE)
+    texts = [cell_ledger_text("alloc-memory", {"a/1t": (size, cell_budgets.MEASURED_REASON)}) for size in (8192, 4096)]
+    with tempfile.TemporaryDirectory(prefix="land-judged-") as work_text:
+        root = Path(work_text) / "repo"
+        planted_repository(root)
+        (root / memory).parent.mkdir(parents=True, exist_ok=True)
+        (root / memory).write_text(texts[0], encoding="utf-8")
+        commits = [git.commit_all(root, "Add the ledger")]
+        for number in range(4):
+            (root / "r1.txt").write_text(f"{number}\n", encoding="utf-8")
+            commits.append(git.commit_all(root, f"Change r1 {number}"))
+        asked: list[str] = []
+        plain = git.run_any_exit
+
+        def noted(where: Path, *words: str, **named: object) -> proc.Completed:
+            """Run a git command, and keep its first word."""
+            asked.append(words[0])
+            return plain(where, *words, **named)  # type: ignore[arg-type]
+
+        with mock.patch.object(git, "run_any_exit", noted):
+            rows = [
+                (*land.owner_rows(root, parent, commit), *land.admitted_rows(root, parent, commit))
+                for parent, commit in itertools.pairwise(commits)
+            ]
+        expect(
+            f"the links of a chain read each commit one time and the one text of its ledger one time: {asked}",
+            sorted(asked) == ["cat-file", *["ls-tree"] * len(commits)] and not any(rows),
+        )
+        before = land.judged_text(root, "HEAD", memory)
+        (root / memory).write_text(texts[1], encoding="utf-8")
+        git.commit_all(root, "Lower the row")
+        after = land.judged_text(root, "HEAD", memory)
+        expect("HEAD gives the text of its new commit", [before, after] == [text.encode() for text in texts])
+
+
 def copied_words_cases(expect: testing.Expect) -> None:
     """Hold the words of the owner: words that a ledger of the cells ever held raise and remove no row again."""
     gate_reason, words = cell_budgets.MEASURED_REASON, "the owner, 2026-12-24: one page | for a table"
@@ -5682,6 +5720,7 @@ def main(argv: list[str]) -> int:
             linked_ledger_cases,
             heavy_lock_cases,
             process_cases,
+            judged_file_cases,
         ),
         is_lock_test=True,
     )

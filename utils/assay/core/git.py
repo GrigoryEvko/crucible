@@ -24,7 +24,7 @@ The kinds of the functions
     READS_NEITHER with a second kind.
 
 The objects
-    write_tree(), hash_object(), commit_tree(), tree_entry(),
+    write_tree(), hash_object(), commit_tree(), tree_entry(), tree_entries(),
     index_object(), set_index_entry(), tree_changes(), index_changes() and
     index_patch() write the objects of a commit.  `loop land` calls them in
     a scratch repository that shares the object store of the repository.
@@ -111,8 +111,8 @@ GITLINK_MODE = "160000"
 READS_HISTORY = frozenset({
     "added_commit", "archive", "blobs", "change_base", "changed_files", "commit_subject", "composed_tree",
     "has_no_change", "head", "index_changes", "index_patch", "is_ancestor", "is_clean", "is_index_clean", "message_of", "parent", "patch", "quiet_diff",
-    "replaced_commit", "resolve", "short_name", "show", "status", "symbolic_head", "tree_changes", "tree_entry",
-    "work_changes",
+    "replaced_commit", "resolve", "short_name", "show", "status", "symbolic_head", "tree_changes", "tree_entries",
+    "tree_entry", "work_changes",
 })
 READS_NAMES = frozenset({
     "change_base", "changed_files", "has_no_change", "listed_files", "listed_paths", "new_files", "tracked_files",
@@ -180,11 +180,17 @@ def run(root: Path, *arguments: str, stdin: bytes = b"", extra: Mapping[str, str
 def init(root: Path) -> None:
     """Make a repository in root, and refuse to go on unless git resolves root itself.
 
+    When root had no `.git` and the init made one, git resolves root, because each later command has the environment of
+    the init.  Else the function asks git.
+
     Raises:
         GitError: If git fails
         NotIsolated: If git resolves a repository outside root
     """
+    is_new = not os.path.lexists(root / ".git")
     run(root, "init", "-q")
+    if is_new and (root / ".git" / "HEAD").is_file():
+        return
     resolved = run(root, "rev-parse", "--absolute-git-dir").decode().strip()
     if Path(resolved).resolve() != (root / ".git").resolve():
         raise NotIsolated(f"the fixture repository {root} resolves to {resolved}; the self-test stops before it "
@@ -497,12 +503,25 @@ def tree_entry(root: Path, revision: str, path: str) -> TreeEntry | None:
     Raises:
         GitError: If the revision names no tree, or git fails
     """
-    entry = run(root, "ls-tree", "-z", revision, "--", path).decode("utf-8", "surrogateescape").rstrip("\0")
-    if not entry:
-        return None
-    meta, _ = entry.split("\t", 1)
-    mode, kind, name = meta.split(" ")
-    return TreeEntry(mode, kind, name)
+    return tree_entries(root, revision, [path]).get(path)
+
+
+def tree_entries(root: Path, revision: str, paths: Sequence[str]) -> dict[str, TreeEntry]:
+    """Return the entry of each path that the tree of a revision holds, with one git command.
+
+    Raises:
+        GitError: If the revision names no tree, or git fails
+
+    Complexity: linear in the paths.
+    """
+    found: dict[str, TreeEntry] = {}
+    if not paths:
+        return found
+    for line in null_separated(run(root, "ls-tree", "-z", revision, "--", *paths)):
+        meta, path = line.split("\t", 1)
+        mode, kind, name = meta.split(" ")
+        found[path] = TreeEntry(mode, kind, name)
+    return found
 
 
 def index_object(root: Path, path: str) -> str:
@@ -687,7 +706,8 @@ def borrowing_repository(root: Path) -> Iterator[Path]:
     with tempfile.TemporaryDirectory(prefix="assay-borrow-") as work:
         scratch = Path(work)
         init(scratch)
-        run(scratch, "config", "gc.auto", "0")
+        with open(scratch / ".git" / "config", "a", encoding="utf-8") as settings:
+            settings.write("[gc]\n\tauto = 0\n")
         objects = scratch / ".git" / "objects"
         shutil.rmtree(objects)
         objects.symlink_to(shared / "objects", target_is_directory=True)

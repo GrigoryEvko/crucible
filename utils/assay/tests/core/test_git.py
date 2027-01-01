@@ -75,6 +75,12 @@ def object_cases(expect: Callable[[str, bool], None]) -> None:
             and git.blobs(root, [entry.name]) == [b"two\n"]
             and git.tree_entry(root, second, "none.txt") is None,
         )
+        expect(
+            "tree_entries gives the entry of each path that the tree holds, and nothing for no path",
+            entry is not None
+            and git.tree_entries(root, second, ["sub/b.txt", "none.txt"]) == {"sub/b.txt": entry}
+            and git.tree_entries(root, second, []) == {},
+        )
         expect("status gives the commit and no changed file", git.status(root) == git.Status(second, 0))
         (root / "sub" / "b.txt").write_text("changed\n")
         (root / "new.txt").write_text("new\n")
