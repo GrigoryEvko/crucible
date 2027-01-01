@@ -429,18 +429,27 @@ void periods_come_with_a_limit() noexcept {
 void process_ends_in_the_middle_of_an_answer() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::enter_inner_group());
     start_the_helper();
-    auto const make_leaver = []() noexcept {
-        return []() noexcept {
+    constexpr std::uint32_t kLeavers = 4;
+    Shared shared{};
+    auto const make_leaver = [&shared]() noexcept {
+        return [&shared]() noexcept {
             Blocks blocks{};
             Work work{heap_of_thread()};
             work.fill(blocks);
             work.free_most(blocks);
+            // A thread that starts after the end of another one takes its heap over, and the process then holds fewer bytes
+            // than a start of the helper needs.  So each thread stays until all of them have a heap.
+            static_cast<void>(shared.resting.fetch_add_acq_rel(1));
+            while (shared.resting.load_acquire() < kLeavers)
+                sleep_for(kMillisecond);
             return std::uint32_t{0};
         };
     };
     auto const joined = ::fixy::thread::run_joined(kSetter, ::fixy::thread::ThreadOptions{}, make_leaver(),
                                                    make_leaver(), make_leaver(), make_leaver());
-    CRUCIBLE_TEST_ASSERT(kTest, joined.is_ok() && pages::has_memory_helper());
+    CRUCIBLE_TEST_ASSERT(kTest, joined.is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, alloc::process_held_memory.held() > pages::kHelperStartBytes);
+    CRUCIBLE_TEST_ASSERT(kTest, pages::has_memory_helper());
     CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::limit_group(GroupLevel::inner, kRoom));
     CRUCIBLE_TEST_ASSERT(kTest, wait_until([]() noexcept {
                              test_limited_group::touch_fresh_bytes(kBytesPastALimit, LastWrite::before_shortage);
