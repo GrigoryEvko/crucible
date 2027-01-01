@@ -5,7 +5,8 @@
 //     alone.  Each time the group hits its limit, and the helper finds the shortage.  So it watches both levels.
 //   - Then both groups have a limit.  Threads free most of their blocks and sleep, the helper offers pages, and each
 //     block that a thread takes or keeps has its bytes.  Another thread turns the helper off and on again, 40 times or
-//     more, until 20 of these stops came in the middle of an answer to a hit.  Each stop ends the helper.
+//     more, until 20 of these stops came in the middle of an answer to a hit.  Each stop ends the helper.  A build with
+//     AddressSanitizer needs half of both counts.
 //   - The helper of a program that states no setting offers the pages of threads that slept before its start.
 //   - In a program with no limit, such a helper tells the heaps of no period, so no thread pays for the news.  A limit
 //     that comes later still gets its answer at the first hit.  With a limit from the start, the heaps hear of periods.
@@ -77,9 +78,14 @@ constexpr std::uint32_t kSleepers = 8;
 // The stops of a case: at least so many, and then more until enough of them came in a shortage.  The kernel can hold the
 // taker for up to two seconds when its group is far over the limit, and no stop meets a shortage in that time.  So a
 // fixed count of stops promises nothing.  On a full CPU, a stop takes up to 0.6 s, so the most stops end in the time of a
-// case.
+// case.  AddressSanitizer makes each stop slower, so its build has half as many.
+#if defined(__SANITIZE_ADDRESS__)
+constexpr std::uint32_t kLeastStops = 20;
+constexpr std::uint32_t kStopsInAShortage = 10;
+#else
 constexpr std::uint32_t kLeastStops = 40;
 constexpr std::uint32_t kStopsInAShortage = 20;
+#endif
 constexpr std::uint32_t kMostStops = 120;
 // The room of a group, and the memory that one round of a taker writes, which is more than that.
 constexpr std::uint64_t kRoom = std::uint64_t{6} << 20;
@@ -361,7 +367,7 @@ void run_beside_automatic_helper(Prepare const& prepare, Body const& body) noexc
 }
 
 // Limits the inner group to its present use, and takes memory until the helper offered half of the free pages of the
-// sleepers.
+// sleepers.  Then it ends the limit.
 void find_the_offers_at_a_limit(HelperStart start) noexcept {
     // On a busy host, the kernel would move the free pages to the swap before the helper comes.
     CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::take_swap_from_group(GroupLevel::inner));
@@ -371,6 +377,8 @@ void find_the_offers_at_a_limit(HelperStart start) noexcept {
         return test_limited_group::count_offered_pages(GroupLevel::inner) >= kFreePages / 2;
     };
     CRUCIBLE_TEST_ASSERT(kTest, start == HelperStart::has_one_core || wait_until(has_offers));
+    // The sleepers take their blocks again after this, and at the limit each of them would sleep at its writes.
+    CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::open_group(GroupLevel::inner));
 }
 
 // With no hit of a limit, the helper offers no page.  At the limit, it offers the free pages of the sleepers to the kernel.
@@ -407,7 +415,7 @@ void limit_that_comes_later_gets_its_answer() noexcept {
             sleep_for(kLongestSleep);
         CRUCIBLE_TEST_ASSERT(kTest, count_told_periods() == 0);
         find_the_offers_at_a_limit(start);
-        CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::open_group(GroupLevel::inner) && hears_of_periods(start));
+        CRUCIBLE_TEST_ASSERT(kTest, hears_of_periods(start));
     };
     run_beside_automatic_helper([]() noexcept {}, rest_and_meet_a_limit);
 }
