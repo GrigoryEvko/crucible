@@ -39,8 +39,20 @@ STATUS_FOLDER = Path("/dev/shm")
 # and a small count then also stops the reads that a compile needs.
 FILE_THREADS = 128
 # The words that start the near process in a control group of its own.  The gate and its tests are in a different one,
-# so the near process gets a CPU also beside more tests than CPUs.  It needs less than two CPUs.
-SCOPE_WORDS = ("systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", "CPUWeight=1000", "--")
+# so the near process gets a CPU also beside more tests than CPUs.  It needs less than two CPUs.  The group stands in the
+# root slice of the user manager.  Without that slice, it stands in app.slice.  Under memory pressure, systemd-oomd can
+# end each group of app.slice, and the end of this process ends the landing.
+SCOPE_WORDS = (
+    "systemd-run",
+    "--user",
+    "--scope",
+    "--quiet",
+    "--collect",
+    "--slice=-.slice",
+    "-p",
+    "CPUWeight=1000",
+    "--",
+)
 # The end of the name of the file with the count of the compiles on the near host, and the seconds between two writes
 # of it (the load).
 LOAD_SUFFIX = ".running"

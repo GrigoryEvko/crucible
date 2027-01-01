@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Self
 from unittest import mock
 
-from assay.core import jobserver, meter, paths, testing
+from assay.core import jobserver, meter, paths, proc, testing
 from assay.guard.engines.plugin import runner as plugin_runner
 from assay.loop import database, desk, farm, farm_near, gate, heavy, machine, metrics
 from assay.readers import sections
@@ -245,6 +245,21 @@ def start_cases(expect: testing.Expect) -> None:
         ):
             lost = compiled(tree, handed, compile_words(tree, "a.cpp", "a.o"))
         expect(f"a far host that does not answer leaves each compile here: {lines[-1]}", lost is None)
+
+
+def scope_cases(expect: testing.Expect) -> None:
+    """Hold the control group of the near process: directly below the user manager, where systemd-oomd ends no group."""
+    words = farm_near.scope_words()
+    if not words:
+        expect("this host starts no scope, so the near process stays in the group of its caller", True)
+        return
+    shown = 'cat "/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)/cpu.weight" /proc/self/cgroup'
+    weight, group = proc.run(proc.Command([*words, "sh", "-c", shown], timeout_s=proc.QUICK_S)).out.split()
+    parent = Path(group.removeprefix("0::")).parent.name
+    expect(
+        f"the near process has the weight 1000 in a group directly below the user manager: {weight} in {parent}",
+        weight == "1000" and parent == f"user@{os.getuid()}.service",
+    )
 
 
 def error_cases(expect: testing.Expect) -> None:
@@ -647,5 +662,5 @@ def main(argv: list[str]) -> int:
     inputs = (*replies, input_cases, start_cases, error_cases, report_cases, plugin_cases, round_cases, order_cases)
     # The other cases change the priority of this process, so its case comes first.
     places = (priority_cases, load_cases, place_cases, wait_cases)
-    groups = (*places, *inputs, preload_cases, known_cost_cases, code_cases, gate_cases)
+    groups = (*places, *inputs, scope_cases, preload_cases, known_cost_cases, code_cases, gate_cases)
     return testing.run(__name__.removeprefix("assay."), argv, groups)
