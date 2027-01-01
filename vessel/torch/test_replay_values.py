@@ -70,6 +70,13 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         replay reads the live bytes, so it sees the write also
                         for a parameter that tracks no version: one of
                         inference mode, and one that got new data outside of it
+    table               a buffer keeps its object, and one fact of it changes:
+                        its storage, its offset, its strides, its sizes, its
+                        rank, its element type, a value bit, its gradient state,
+                        its tangent, or that it shares its bytes up to a write.
+                        Each one gives BINDING.  A replay also reads the buffer
+                        in a list, as two arguments of one op, beside a view
+                        with its sizes, and when the forward returns it
     number              a Python number that changes after the recording and
                         before the verified forward.  The replay takes the
                         number of the verified forward
@@ -90,6 +97,8 @@ the prepare that refuses it.  A refused forward runs eagerly.
     release             a replay frees each tensor after its last op.  An op with
                         two results gives each one to the op that reads it, and
                         a result that no op reads goes right away
+    life of weights     a plan holds each weight, and it gives them back with
+                        the model and with the session
     text and device     a gelu with none and with tanh, a division with a
                         rounding and with none, positions that the forward
                         makes on a device, and a clamp with one of its two
@@ -141,8 +150,10 @@ Exit 0 when each check passes, 1 otherwise.
 from __future__ import annotations
 
 import contextlib
+import gc
 import logging
 import sys
+import weakref
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -852,6 +863,90 @@ def fill_kept(model: Net) -> None:
     model.lin.kept = torch.ones(2, WIDTH)
 
 
+def make_net_with_table(compute: Compute) -> Net:
+    """Make the module with a buffer that has the first rows of a longer storage, and that is no view of a tensor."""
+    net = Net(compute)
+    numbers = torch.randn((WIDTH + 1) * WIDTH)
+    net.lin.register_buffer("table", torch.empty(0).set_(numbers, 0, (WIDTH, WIDTH), (WIDTH, 1)))
+    return net
+
+
+def make_net_with_complex_table(compute: Compute) -> Net:
+    """Make the module with a complex buffer."""
+    net = Net(compute)
+    net.lin.register_buffer("table", torch.randn(WIDTH, WIDTH, dtype=torch.complex64))
+    return net
+
+
+def make_net_with_made_table(compute: Compute) -> Net:
+    """Make the module with a buffer that an op with a gradient function gave."""
+    net = Net(compute)
+    with torch.enable_grad():
+        net.lin.register_buffer("table", torch.randn(WIDTH, WIDTH).requires_grad_() * 2.0)
+    return net
+
+
+def give_table(make_data: Callable[[torch.Tensor], torch.Tensor]) -> Callable[[Net], None]:
+    """Return a change that gives the table other data, which make_data makes of its data."""
+    def change(model: Net) -> None:
+        """Give the table the data."""
+        model.lin.table.data = make_data(model.lin.table.data)
+    return change
+
+
+def view_table(sizes: tuple[int, ...], strides: tuple[int, ...], offset: int = 0) -> Callable[[Net], None]:
+    """Return a change that gives the table another view of its own storage."""
+    return give_table(lambda data: data.as_strided(sizes, strides, offset))
+
+
+def ask_gradient_of_table(model: Net) -> None:
+    """Make the table require a gradient."""
+    model.lin.table.requires_grad_()
+
+
+def cut_table_from_graph(model: Net) -> None:
+    """Take the gradient function of the table away, and make the table require a gradient as before."""
+    model.lin.table.detach_().requires_grad_()
+
+
+def give_table_a_tangent(model: Net) -> None:
+    """Write a tensor with a tangent into the table in place."""
+    model.lin.table.copy_(forward_ad.make_dual(torch.randn(WIDTH, WIDTH), torch.randn(WIDTH, WIDTH)))
+
+
+def share_table_for_a_write(model: Net) -> None:
+    """Make a lazy clone of the table, so the next write into one of the two copies the bytes first."""
+    LOG.clone = torch._lazy_clone(model.lin.table)
+
+
+def read_table(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read the table, of any sizes and of any element type, and its gradient state."""
+    scale = (3.0 if lin.table.requires_grad else 2.0) + (0.0 if lin.table.is_leaf else 1.0)
+    return torch.tanh(source * lin.table.sum().real) * scale
+
+
+def join_to_table(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read the table two times in a list, on each side of the argument."""
+    return torch.cat([lin.table, source, lin.table]).tanh() * 2.0
+
+
+def read_alias_of_table(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read a view with the sizes and the strides of the table, and the table before and after it."""
+    first = source @ lin.table
+    alias = lin.table.view(WIDTH, WIDTH)
+    return torch.tanh(first + source @ alias) + source @ lin.table
+
+
+def square_table(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read the table as two arguments of one op."""
+    return (source @ (lin.table @ lin.table)).tanh()
+
+
+def return_table_beside(lin: nn.Module, source: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the table beside a tensor that an op made of it."""
+    return lin.table, torch.tanh(source @ lin.table) * 2.0
+
+
 def make_with_empty(shape: tuple[int, ...]) -> tuple[tuple[torch.Tensor, ...], tuple[torch.Tensor, ...]]:
     """Return two random inputs, each with a second argument of no element."""
     return (torch.randn(shape), torch.zeros(0, WIDTH)), (torch.randn(shape), torch.zeros(0, WIDTH))
@@ -1374,6 +1469,26 @@ CASES = {
     "write into a parameter": Case(read_bias, change=triple_bias),
     "write into a parameter of inference mode": Case(read_bias, change=triple_bias, make_model=make_in_inference),
     "write into a moved parameter": Case(read_bias, change=triple_bias, make_model=make_moved),
+    **{f"table with {title}": Case(read_table, make_model=make_model, change=change, outcome=ReplayOutcome.BINDING)
+       for title, make_model, change in (
+           ("another storage", make_net_with_table, give_table(torch.clone)),
+           ("another offset", make_net_with_table, view_table((WIDTH, WIDTH), (WIDTH, 1), WIDTH)),
+           ("other strides", make_net_with_table, view_table((WIDTH, WIDTH), (1, WIDTH))),
+           ("fewer rows", make_net_with_table, view_table((WIDTH // 2, WIDTH), (WIDTH, 1))),
+           ("no axis", make_net_with_table, view_table((), ())),
+           ("another element type", make_net_with_table, give_table(lambda data: data.view(torch.int32))),
+           ("the negative bit", make_net_with_table, give_table(torch._neg_view)),
+           ("the conjugate bit", make_net_with_complex_table, give_table(torch.conj)),
+           ("a gradient", make_net_with_table, ask_gradient_of_table),
+           ("no gradient function", make_net_with_made_table, cut_table_from_graph),
+           ("a tangent", make_net_with_table, give_table_a_tangent),
+           ("a lazy clone", make_net_with_table, share_table_for_a_write))},
+    "table with other numbers": Case(read_table, make_model=make_net_with_table,
+                                     change=lambda model: model.lin.table.mul_(3.0)),
+    "table in a list": Case(join_to_table, make_model=make_net_with_table),
+    "table and a view with its sizes": Case(read_alias_of_table, make_model=make_net_with_table),
+    "table as two arguments": Case(square_table, make_model=make_net_with_table),
+    "table in the result": Case(return_table_beside, make_model=make_net_with_table),
     "number changed after the recording": Case(scale_by_knob, make_inputs=make_zero_warm, change_early=triple_knob),
     "count of a nonzero": Case(scale_by_count, prepare=ReplayOutcome.DYNAMIC_SHAPE),
     "count of a unique": Case(scale_by_unique, prepare=ReplayOutcome.DYNAMIC_SHAPE),
@@ -1609,6 +1724,38 @@ def judge_new_empty_buffer() -> list[str]:
         [f"the calls {wrong} are wrong"] if wrong else [])
 
 
+def judge_life_of_weights() -> list[str]:
+    """Replay a model whose ops read one weight many times, and look at the life and at the use count of the weights.
+
+    A plan holds each weight, so the count is more than 1 as long as the plan lives, and code of PyTorch that asks for a
+    count of 1 never gets one.  The weights of a dropped model end with the next collection, also inside of the session.
+    The end of a session gives the count of before back.
+    """
+    problems = []
+    for drops_model in (True, False):
+        torch.manual_seed(SEED)
+        model = make_net_with_table(read_alias_of_table).eval()
+        before = model.lin.table._use_count()
+        with CrucibleNative() as ctx, torch.no_grad():
+            ctx.enable_region_replay(model)
+            for _ in range(MAX_ITERATIONS):
+                model(torch.randn(4, WIDTH))
+                ctx.flush()
+            if ctx.replay_outcomes[ReplayOutcome.DONE] == 0:
+                problems.append("no call replays")
+            if model.lin.table._use_count() <= max(before, 1):
+                problems.append("the plan holds no reference of the table")
+            weights = [weakref.ref(weight) for weight in (*model.parameters(), *model.buffers())]
+            if drops_model:
+                del model
+                gc.collect()
+                living = sum(weight() is not None for weight in weights)
+                problems += [f"{living} weights live after the model"] if living else []
+        if not drops_model and model.lin.table._use_count() != before:
+            problems.append(f"the table has {model.lin.table._use_count()} uses after the session, and {before} before it")
+    return problems
+
+
 def main() -> int:
     """Run each case and report."""
     problems = []
@@ -1621,6 +1768,7 @@ def main() -> int:
             problems.append(f"{name}: a call of the forward raises {error}")
     problems += [f"loop in inference mode: {line}" for line in judge_inference_loop()]
     problems += [f"new empty buffer: {line}" for line in judge_new_empty_buffer()]
+    problems += [f"life of the weights: {line}" for line in judge_life_of_weights()]
     for line in problems:
         print(f"  FAIL: {line}")
     if problems:

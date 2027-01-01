@@ -154,6 +154,49 @@ inline constexpr uint32_t kTensorKindCount = static_cast<uint32_t>(TensorKind::O
         || kind == TensorKind::WrappedNumber;
 }
 
+// The bits of the gradient state of a tensor.  A tensor with no autograd metadata, as each
+// result of an op under no_grad, has none of them.
+namespace grad_state {
+inline constexpr uint8_t REQUIRES_GRAD = 1 << 0;
+inline constexpr uint8_t HAS_GRAD_FN = 1 << 1;
+// A tangent of forward-mode differentiation, as the result of
+// torch.autograd.forward_ad.make_dual holds one.  A replay calls the kernels at the CPU key
+// and computes no tangent.
+inline constexpr uint8_t HAS_TANGENT = 1 << 2;
+
+// The bits of the facts that hold.  Few tensors have one, so each bit has a branch.
+[[nodiscard]] CRUCIBLE_INLINE constexpr uint8_t bits_of(bool requires_grad, bool has_grad_fn,
+                                                        bool has_tangent) noexcept {
+    uint8_t bits = 0;
+    if (requires_grad) bits = REQUIRES_GRAD;
+    if (has_grad_fn) bits |= HAS_GRAD_FN;
+    if (has_tangent) bits |= HAS_TANGENT;
+    return bits;
+}
+}  // namespace grad_state
+
+// The access of a prefetch for a read.
+inline constexpr ::foundation::core::PrefetchAccess kPrefetchRead = ::foundation::core::PrefetchAccess::read;
+
+// The facts of a tensor of a supported kind beside its sizes and its strides: the address of
+// its storage, the word of its key set, its storage offset, the bits of its gradient state,
+// its rank, and its element type and its device as the integers of their PyTorch enums.  The
+// key set holds the kind, the negative and the conjugate bit, and the layout.  So two reads of
+// one tensor with equal facts, equal sizes and equal strides find it in one state
+// (with_tensor_facts).
+struct TensorFacts {
+    ::fixy::AddressKey storage = ::fixy::AddressKey::of_null();
+    uint64_t keys = 0;
+    int64_t storage_offset = 0;
+    uint32_t grad_bits = 0;
+    uint8_t ndim = 0;
+    int8_t dtype = 0;
+    int8_t device_type = 0;
+    int8_t device_index = 0;
+
+    [[nodiscard]] bool operator==(TensorFacts const&) const noexcept = default;
+};
+
 // Counts one refusal of a tensor of the kind, for the C entry
 // crucible_dispatch_tensor_refusal_entry.  crucible_fallback.cpp holds the
 // counts of the process.  Cold: a refused tensor is rare, and its op runs
@@ -256,6 +299,16 @@ inline constexpr c10::DispatchKeySet kInferenceAbsentKeys = c10::autograd_dispat
     if (!keys.has_any(kInferenceAbsentKeys)) [[unlikely]]
         return TensorKind::DenseInference;
     return TensorKind::Dense;
+}
+
+// The bits of the gradient state of a defined tensor (grad_state), from one read of its
+// autograd metadata.  The qualified name calls the inline accessor of the metadata with no
+// look into the table of its class.
+[[nodiscard]] CRUCIBLE_INLINE uint8_t gradient_bits_of(at::Tensor const& tensor) noexcept {
+    torch::autograd::AutogradMeta const* const meta = torch::autograd::impl::get_autograd_meta(tensor);
+    if (meta == nullptr) return 0;
+    return grad_state::bits_of(meta->torch::autograd::AutogradMeta::requires_grad(), meta->grad_fn_.defined(),
+                               meta->fw_grad_ != nullptr && !meta->fw_grad_->empty());
 }
 
 // The proof that the record path can read a tensor: a tensor of a supported
@@ -367,11 +420,10 @@ public:
         if (impl_().autograd_meta() == nullptr) return nullptr;
         return torch::autograd::impl::get_autograd_meta(*tensor_);
     }
-    // True when the tensor holds a tangent of forward-mode differentiation, as
-    // the result of torch.autograd.forward_ad.make_dual does.
-    [[nodiscard]] bool has_tangent() const noexcept {
-        torch::autograd::AutogradMeta const* const meta = autograd_meta();
-        return meta != nullptr && meta->fw_grad_ != nullptr && !meta->fw_grad_->empty();
+    // The bits of the gradient state of a defined tensor (grad_state).
+    [[nodiscard]] uint8_t gradient_bits() const noexcept {
+        CRUCIBLE_PRE(is_defined());
+        return gradient_bits_of(*tensor_);
     }
     [[nodiscard]] torch::autograd::Node* grad_fn() const noexcept {
         if (impl_().autograd_meta() == nullptr) return nullptr;
@@ -435,6 +487,60 @@ private:
     if (!is_supported_kind(kind)) [[unlikely]]
         return Minted{::fixy::err(kind)};
     return Minted{SupportedTensor{tensor, kind}};
+}
+
+// Gives body(facts, sizes, strides) for a defined tensor, or false for one with symbolic sizes
+// and for one whose storage is not dense (kind_of_storage).
+//
+// A replay compares the tensors that its plan holds on each call, and this door reads each
+// field one time and mints no proof.  A tensor of a supported kind has facts.  A later read of
+// it with equal facts tells a supported kind too: the key set, the element type and the rank
+// are equal, and the storage is dense again.  The one call into PyTorch comes first, so no
+// other read lives across it.  The views live as long as the tensor keeps its shape.
+template <class Body>
+[[nodiscard]] CRUCIBLE_INLINE bool with_tensor_facts(at::Tensor const& tensor, Body&& body) noexcept {
+    const uint8_t grad_bits = gradient_bits_of(tensor);
+    c10::TensorImpl const& impl = *tensor.unsafeGetTensorImpl();
+    if (impl.has_symbolic_sizes_strides() || kind_of_storage(impl) != TensorKind::Dense) [[unlikely]]
+        return false;
+    c10::StorageImpl const& storage = *impl.unsafe_storage().unsafeGetStorageImpl();
+    const c10::IntArrayRef sizes = impl.sizes_default();
+    const c10::IntArrayRef strides = impl.strides_default();
+    return body(TensorFacts{.storage = ::fixy::mint_address_key(storage.data_ptr().get()),
+                            .keys = impl.key_set().raw_repr(),
+                            .storage_offset = impl.storage_offset_default(),
+                            .grad_bits = grad_bits,
+                            .ndim = ::fixy::saturating_narrow<uint8_t>(sizes.size()),
+                            .dtype = static_cast<int8_t>(tensor.scalar_type()),
+                            .device_type = static_cast<int8_t>(storage.device_type()),
+                            .device_index = storage.device().index()},
+                ::fixy::mint_foreign_view(sizes.data(), ::fixy::ElementCount{sizes.size()}),
+                ::fixy::mint_foreign_view(strides.data(), ::fixy::ElementCount{strides.size()}));
+}
+
+// Asks the cache for the TensorImpl of a defined tensor, whose three lines the mint and the
+// reads of the place of the tensor take.
+CRUCIBLE_INLINE void prefetch_tensor(at::Tensor const& tensor) noexcept {
+    c10::TensorImpl const& impl = *tensor.unsafeGetTensorImpl();
+    ::fixy::prefetch<kPrefetchRead, 3>(impl);
+    ::fixy::prefetch_byte<kPrefetchRead, 3, 64>(impl);
+    ::fixy::prefetch_byte<kPrefetchRead, 3, sizeof(c10::TensorImpl) - 1>(impl);
+}
+
+// Asks the cache for the lines of the storage and of the autograd metadata of a defined tensor
+// that the same reads take.  The addresses stand in the TensorImpl, so the caller asks for
+// that one first (prefetch_tensor).  The bytes name the fields from the gradient function to
+// the request for a gradient.  With another order of the fields the reads only wait longer.
+CRUCIBLE_INLINE void prefetch_tensor_parts(at::Tensor const& tensor) noexcept {
+    if (c10::StorageImpl const* const storage = tensor.unsafeGetTensorImpl()->unsafe_storage().unsafeGetStorageImpl()) {
+        ::fixy::prefetch<kPrefetchRead, 3>(*storage);
+        ::fixy::prefetch_byte<kPrefetchRead, 3, 64>(*storage);
+    }
+    if (torch::autograd::AutogradMeta const* const meta = torch::autograd::impl::get_autograd_meta(tensor)) {
+        ::fixy::prefetch_byte<kPrefetchRead, 3, 48>(*meta);
+        ::fixy::prefetch_byte<kPrefetchRead, 3, 64>(*meta);
+        ::fixy::prefetch_byte<kPrefetchRead, 3, 128>(*meta);
+    }
 }
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

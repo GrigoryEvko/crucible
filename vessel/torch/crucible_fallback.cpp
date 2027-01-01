@@ -1769,9 +1769,9 @@ inline constexpr uint32_t kTagNone = 3;
 // the strides, the storage offset, the element type, the device and the
 // layout, each as the integer of its PyTorch enum, the negative and the
 // conjugate bit as the bits of crucible::meta_flags, and the gradient state as
-// the bits of grad_bits.  The check reads them from the TensorImpl with no
-// record of the tensor.  Python reads the gradient state with no op, as
-// x.requires_grad does, so a forward can branch on it.
+// the bits of grad_state (tensor_kind.h).  The check reads them from the
+// TensorImpl with no record of the tensor.  Python reads the gradient state with
+// no op, as x.requires_grad does, so a forward can branch on it.
 //
 // PlaceScalars holds each field but the lanes.
 struct PlaceScalars {
@@ -1794,15 +1794,6 @@ struct TensorPlace {
     PlaceLanes strides{};
     PlaceScalars scalars{};
 };
-
-// The bits of PlaceScalars::grad_bits.  A tensor with no gradient state, as each
-// result of an op under no_grad, has none of them.
-namespace grad_state {
-inline constexpr uint8_t REQUIRES_GRAD = 1 << 0;
-inline constexpr uint8_t HAS_GRAD_FN = 1 << 1;
-// A replay calls the kernels at the CPU key and computes no tangent.
-inline constexpr uint8_t HAS_TANGENT = 1 << 2;
-}  // namespace grad_state
 
 // The source of the tensor of an external slot at each call: the tensor at
 // position in the block of the call.  A position below n_bound is a tensor that
@@ -2672,6 +2663,32 @@ element_bindings_of(DecodedArguments const& decoded) noexcept {
     return bindings;
 }
 
+// No position among the bound tensors of a plan (take_bound_sources).
+inline constexpr uint32_t kNoPosition = UINT32_MAX;
+
+// The position of the bound tensor of each input of one op, or kNoPosition for an input that
+// is no bound tensor.
+using InputPositions = ::fixy::FixedArray<uint32_t, kReplayMaxTensors>;
+
+// The bindings of the op at an index whose input is no bound tensor.  put(binding, position)
+// puts the bound tensor at a position into the place of each other binding.  ops holds the
+// positions of each op.  Linear in the bindings.
+template <class Binding, class Put>
+[[nodiscard]] static ::fixy::FixedList<Binding, kReplayMaxTensors>
+place_bound_tensors(::fixy::FixedList<Binding, kReplayMaxTensors> const& bindings,
+                    ::fixy::HeapArray<InputPositions> const& ops, std::size_t index, Put&& put) {
+    InputPositions const& inputs = *ops.get(index).expect("each op of the region has its inputs");
+    ::fixy::FixedList<Binding, kReplayMaxTensors> others{};
+    for (Binding const& binding : bindings.view()) {
+        const uint32_t position = inputs.at(tensor_index(binding.input));
+        if (position == kNoPosition)
+            append_below_cap(others, binding);
+        else
+            put(binding, position);
+    }
+    return others;
+}
+
 // True when an output of the op is the value of the input at input: the slot
 // and the view of the two are equal.  Linear in the outputs.
 [[nodiscard]] static bool has_output_of_input(RecordedOp const& op, uint32_t input) noexcept {
@@ -2754,10 +2771,111 @@ static void fill_place_lanes(PlaceLanes& lanes, ::fixy::View<int64_t const> run)
     scalars.ndim = tensor.rank();
     scalars.value_bits = static_cast<uint8_t>((tensor.is_neg() ? crucible::meta_flags::IS_NEG : 0)
                                               | (tensor.is_conj() ? crucible::meta_flags::IS_CONJ : 0));
-    scalars.grad_bits = static_cast<uint8_t>((tensor.requires_grad() ? grad_state::REQUIRES_GRAD : 0)
-                                             | (tensor.grad_fn() != nullptr ? grad_state::HAS_GRAD_FN : 0)
-                                             | (tensor.has_tangent() ? grad_state::HAS_TANGENT : 0));
+    scalars.grad_bits = tensor.gradient_bits();
     return scalars;
+}
+
+// One tensor that the program holds and that a plan reads: its position among the bound
+// tensors, its facts at the prepare (with_tensor_facts), and in the lanes its sizes and right
+// after them its strides.  Each other lane holds zero.  Each call compares the tensor with its
+// row (holds_each_row).
+inline constexpr uint32_t kRowLanes = 2 * crucible::kMaxTensorNDim;
+struct alignas(64) BoundRow {
+    TensorFacts facts{};
+    uint32_t position = 0;
+    uint32_t pad0 = 0;
+    ::fixy::FixedArray<int64_t, kRowLanes> lanes{};
+    ::fixy::FixedArray<uint64_t, 3> pad1{};
+};
+
+// The checked lane of a row.  The rank of a tensor with facts is at most kMaxTensorNDim.
+[[nodiscard]] CRUCIBLE_INLINE static ::fixy::Index<kRowLanes> row_lane(uint32_t lane) noexcept {
+    return ::fixy::Index<kRowLanes>::check(lane).expect("a lane below twice the rank cap");
+}
+
+// The row of each bound tensor at the positions, in their order.  with_facts(position, body)
+// gives body the facts, the sizes and the strides of the tensor at a position, and false for a
+// tensor with no facts.  Each source of a plan has facts.  Linear in the positions and the ranks.
+template <class WithFacts>
+[[nodiscard]] static ::fixy::HeapArray<BoundRow>
+build_rows(::fixy::HeapArray<uint32_t> const& positions, ::foundation::effects::Alloc alloc, WithFacts&& with_facts) {
+    return ::fixy::mint_heap_array_with<BoundRow>(
+        alloc, ::fixy::HeapCount<BoundRow>::expect_fits(positions.size(), "the rows of a plan fit a layout"),
+        [&positions, &with_facts](std::size_t index) noexcept {
+            BoundRow row{.position = *positions.get(index).expect("a position for each row")};
+            const bool has_facts =
+                with_facts(row.position, [&row](TensorFacts const& facts, ::fixy::View<int64_t const> sizes,
+                                                ::fixy::View<int64_t const> strides) noexcept {
+                    row.facts = facts;
+                    uint32_t lane = 0;
+                    for (const int64_t size : sizes)
+                        row.lanes.set(row_lane(lane++), size);
+                    for (const int64_t stride : strides)
+                        row.lanes.set(row_lane(lane++), stride);
+                    return true;
+                });
+            CRUCIBLE_FATAL_INVARIANT(has_facts);
+            return row;
+        });
+}
+
+// True when a row holds the facts, the sizes and the strides of its tensor of now.  The rank
+// is one of the facts, so the two name the same lanes.  Most tensors have one axis or two, so
+// the loops take one extent at a time.  Linear in the rank.
+[[nodiscard]] CRUCIBLE_INLINE static bool holds_row(BoundRow const& row, TensorFacts const& facts,
+                                                    ::fixy::View<int64_t const> sizes,
+                                                    ::fixy::View<int64_t const> strides) noexcept {
+    if (!(facts == row.facts)) return false;
+    uint32_t lane = 0;
+#pragma GCC novector
+    for (const int64_t size : sizes)
+        if (row.lanes.at(row_lane(lane++)) != size) return false;
+#pragma GCC novector
+    for (const int64_t stride : strides)
+        if (row.lanes.at(row_lane(lane++)) != stride) return false;
+    return true;
+}
+
+// The rows between the ask for the memory of a row and its turn, and the most rows of a plan
+// that asks for nothing (holds_each_row).
+inline constexpr std::size_t kRowsAhead = 4;
+inline constexpr std::size_t kFewRows = 32;
+
+// True when each bound tensor of a plan has the facts of its row.  with_facts is the one of
+// build_rows.
+//
+// A row names a tensor, and the tensor names its storage and its autograd metadata.  The
+// kernels of a large model leave none of them in the cache.  So ask_tensor(position) asks the
+// cache for the tensor of a row, and ask_parts(position), which reads the tensor, asks for the
+// objects that it names.  Each has kRowsAhead rows of time to come.  A model with few weights
+// has small kernels, which leave them in the cache, so its walk asks for nothing.  Linear in
+// the rows and the ranks.
+template <class AskTensor, class AskParts, class WithFacts>
+[[nodiscard]] static bool holds_each_row(::fixy::HeapArray<BoundRow> const& rows, AskTensor&& ask_tensor,
+                                         AskParts&& ask_parts, WithFacts&& with_facts) noexcept {
+    const bool is_large = rows.size() > kFewRows;
+    for (std::size_t index = 0; is_large && index < 2 * kRowsAhead; ++index)
+        for (auto const early : rows.get(index))
+            ask_tensor(early->position);
+    for (std::size_t index = 0; is_large && index < kRowsAhead; ++index)
+        for (auto const early : rows.get(index))
+            ask_parts(early->position);
+    std::size_t index = 0;
+    for (BoundRow const& row : rows) {
+        if (is_large) {
+            for (auto const later : rows.get(index + 2 * kRowsAhead))
+                ask_tensor(later->position);
+            for (auto const next : rows.get(index + kRowsAhead))
+                ask_parts(next->position);
+        }
+        if (!with_facts(row.position, [&row](TensorFacts const& facts, ::fixy::View<int64_t const> sizes,
+                                             ::fixy::View<int64_t const> strides) noexcept {
+                return holds_row(row, facts, sizes, strides);
+            }))
+            return false;
+        ++index;
+    }
+    return true;
 }
 
 // The facts of one tensor of a call that the binding of a source reads: the
@@ -2841,6 +2959,113 @@ static void list_released_values(CopiedRegion const& region, BoundSources& sourc
         sources.ops.set(op_index, values);
         ++op_index;
     }
+}
+
+// The positions of the bound tensors that take_bound_sources took, in the order of their
+// values.  positions holds one for each value, or kNoPosition.  Linear in the values.
+[[nodiscard]] static ::fixy::HeapArray<uint32_t> list_taken_positions(::fixy::HeapArray<uint32_t> const& positions,
+                                                                      ::foundation::effects::Alloc alloc) noexcept {
+    uint32_t count = 0;
+    for (uint32_t const position : positions)
+        count += position == kNoPosition ? 0 : 1;
+    ::fixy::HeapArray<uint32_t> taken =
+        ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint32_t>::of_width(count), kNoPosition);
+    uint32_t row = 0;
+    for (uint32_t const position : positions) {
+        if (position == kNoPosition) continue;
+        taken.set(row, position);
+        ++row;
+    }
+    return taken;
+}
+
+// The position of the bound tensor of each input of each op, from the position of each value
+// (take_bound_sources).  Linear in the inputs.
+[[nodiscard]] static ::fixy::HeapArray<InputPositions>
+list_input_positions(CopiedRegion const& region, ::fixy::HeapArray<OpValues> const& ops,
+                     ::fixy::HeapArray<uint32_t> const& positions, ::foundation::effects::Alloc alloc) noexcept {
+    return ::fixy::mint_heap_array_with<InputPositions>(
+        alloc, ::fixy::HeapCount<InputPositions>::expect_fits(ops.size(), "the inputs of the ops fit a layout"),
+        [&region, &ops, &positions](std::size_t index) noexcept {
+            const RecordedOp op = region.ops.op_of(*region.ops.heads().get(index).expect("an op of the region"));
+            OpValues const& values = *ops.get(index).expect("each op of the region has its values");
+            InputPositions inputs{};
+            for (uint32_t input = 0; input < op.num_inputs; ++input) {
+                const uint32_t value = values.inputs.at(tensor_index(input));
+                inputs.set(tensor_index(input), is_wrapped_input(op, input)
+                                                    ? kNoPosition
+                                                    : *positions.get(value).expect("a value of the region"));
+            }
+            return inputs;
+        });
+}
+
+// The bound tensors of a plan that no call puts into the table of the values
+// (take_bound_sources): the position of the one of each input of each op, and the positions of
+// all of them, each one time.
+struct BoundPlaces {
+    ::fixy::HeapArray<InputPositions> inputs{};
+    ::fixy::HeapArray<uint32_t> taken{};
+};
+
+// Takes each bound tensor that the forward does not return out of the sources of a plan, and
+// gives their places.  The plan holds these tensors in the arguments of its ops (build_calls),
+// so a call puts none of them into the table of the values.  sources keeps the tensor
+// arguments of the forward and the bound tensors that it returned (bind_results).
+//
+// An op can make the value of a bound tensor too, such as a view of a weight with the view of
+// the weight.  The two tensors name the same bytes in the same way (RegionValues), so an op
+// after it can read either one.  The table takes the one that the op made, and the last op of
+// the value releases it.  No op releases the value of another bound tensor.  Linear in the
+// sources, the values and the tensors of the ops.
+[[nodiscard]] static BoundPlaces take_bound_sources(CopiedRegion const& region, uint32_t n_bound, BoundSources& sources,
+                                                    ::foundation::effects::Alloc alloc) noexcept {
+    const auto value_count = ::fixy::HeapCount<uint8_t>::of_width(sources.value_count);
+    ::fixy::HeapArray<uint8_t> is_returned = ::fixy::mint_heap_array(alloc, value_count, uint8_t{0});
+    for (BoundResult const& result : sources.results)
+        is_returned.set(result.value, uint8_t{1});
+    ::fixy::HeapArray<uint32_t> positions =
+        ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint32_t>::of_width(sources.value_count), kNoPosition);
+    uint32_t n_kept = 0;
+    for (uint32_t index = 0; index < sources.count; ++index) {
+        const SlotSource source = *sources.sources.get(index).expect("a source below the count");
+        const bool is_kept =
+            source.position >= n_bound || *is_returned.get(source.value).expect("a value of the region") != 0;
+        if (!is_kept) {
+            positions.set(source.value, source.position);
+            continue;
+        }
+        sources.sources.set(n_kept, source);
+        ++n_kept;
+    }
+    sources.count = n_kept;
+    // The first array has a place for each input of the region.
+    ::fixy::HeapArray<SlotSource> kept = ::fixy::mint_heap_array_with<SlotSource>(
+        alloc, ::fixy::HeapCount<SlotSource>::of_width(n_kept), [&sources](std::size_t index) noexcept {
+            return *sources.sources.get(index).expect("a source below the count");
+        });
+    sources.sources = std::move(kept);
+    ::fixy::HeapArray<uint8_t> is_made = ::fixy::mint_heap_array(alloc, value_count, uint8_t{0});
+    std::size_t op_index = 0;
+    for (OpHead const& head : region.ops.heads()) {
+        OpValues const& values = *sources.ops.get(op_index).expect("each op of the region has its values");
+        for (uint32_t output = 0; output < head.num_outputs; ++output)
+            is_made.set(values.outputs.at(tensor_index(output)), uint8_t{1});
+        ++op_index;
+    }
+    for (op_index = 0; op_index < sources.ops.size(); ++op_index) {
+        OpValues values = *sources.ops.get(op_index).expect("each op of the region has its values");
+        OpValueList released{};
+        for (uint32_t const value : values.released.view()) {
+            const bool is_bound = *positions.get(value).expect("a value of the region") != kNoPosition;
+            if (!is_bound || *is_made.get(value).expect("a value of the region") != 0)
+                append_below_cap(released, value);
+        }
+        values.released = released;
+        sources.ops.set(op_index, values);
+    }
+    return {.inputs = list_input_positions(region, sources.ops, positions, alloc),
+            .taken = list_taken_positions(positions, alloc)};
 }
 
 // The record of the tensor with no element at a position of an op, with the storage that
@@ -3835,16 +4060,17 @@ struct BoxedArguments {
 };
 
 // The kernel of one op of depth zero: its operator handle, the boxed
-// arguments built one time for a plan, with each scalar argument in its place
-// and an empty value in the place of each tensor argument, the place of each
-// tensor argument, and the count of the outputs.  A call copies the stack and
-// puts the tensor of each input in its place.  The values of the inputs and
-// the outputs stand in the sources of the plan (OpValues).  An operator handle
-// has no empty value, so the handle has no initializer: build_calls gives it.
+// arguments built one time for a plan, with each scalar argument and each bound
+// tensor in its place (take_bound_sources) and an empty value in the place of each
+// other tensor argument, the place of each of these others, and the count of the
+// outputs.  A call copies the stack and puts the tensor of each input in its place.
+// The values of the inputs and the outputs stand in the sources of the plan
+// (OpValues).  An operator handle has no empty value, so the handle has no
+// initializer: build_calls gives it.
 //
-// elements holds the place of each tensor in a list, and it is empty for an op
-// with no list of tensors.  gives_list is true for an op whose result is one
-// list of tensors.
+// elements holds the place of each tensor in a list that is no bound tensor, and it
+// is empty for an op with no list of tensors.  gives_list is true for an op whose
+// result is one list of tensors.
 struct OpCall {
     c10::OperatorHandle handle;
     torch::jit::Stack stack{};
@@ -3862,9 +4088,13 @@ struct OpCall {
 struct ReplayKernels {
     ::fixy::HeapArray<OpCall> calls{};
     // The parameters and the buffers of the bound module at the prepare, in
-    // the order of their positions.  A call checks the place and the storage
-    // of each one, so a parameter whose data moved gives BINDING.
+    // the order of their positions.
     std::vector<at::Tensor> bound{};
+    // The row of each bound tensor that an op reads or that the forward asked for a fact, in
+    // the order of the first reads.  A call compares each one (holds_row), so a parameter
+    // whose data moved gives BINDING.  A bound tensor that the forward returned has a source
+    // in the place of a row (take_bound_sources).
+    ::fixy::HeapArray<BoundRow> rows{};
 };
 
 // True when the schema returns count tensors and no other value.  A list of
@@ -3975,14 +4205,17 @@ struct ReplayKernels {
                                  });
 }
 
-// The kernels of the ops of a region that check_calls took.  Linear in the ops and
-// the arguments of each.
+// The kernels of the ops of a region that check_calls took.  inputs holds the position among
+// bound of the bound tensor of each input (list_input_positions).  Linear in the ops and the
+// arguments of each.
 [[nodiscard]] static ::fixy::HeapArray<OpCall> build_calls(CopiedRegion const& region,
+                                                           ::fixy::HeapArray<InputPositions> const& inputs,
+                                                           std::span<at::Tensor const> bound,
                                                            ::foundation::effects::Alloc alloc) {
     CopiedOps const& ops = region.ops;
     return ::fixy::mint_heap_array_with<OpCall>(
         alloc, ::fixy::HeapCount<OpCall>::expect_fits(ops.size(), "the calls of the ops of a region fit a layout"),
-        [&ops](std::size_t index) noexcept {
+        [&ops, &inputs, bound](std::size_t index) noexcept {
             const RecordedOp op = ops.op_of(*ops.heads().get(index).expect("an op of the region"));
             const std::optional<c10::OperatorHandle> handle = operator_of_hash(op.schema_hash);
             CRUCIBLE_FATAL_INVARIANT(handle.has_value());
@@ -3991,15 +4224,25 @@ struct ReplayKernels {
             const bool is_built = read_shapes(handle->schema(), shapes) && decode_arguments(op, shapes.view(), decoded);
             CRUCIBLE_FATAL_INVARIANT(is_built);
             // A tensor takes an empty value in the stack, and a list of tensors
-            // a list of empty ones.  The bindings put the tensors of each call
-            // there.
+            // a list of empty ones.  Then each bound tensor goes to its place, and
+            // the bindings put the other tensors of each call there.
             BoxedArguments boxed{};
             push_arguments(op, decoded, boxed);
+            const ::fixy::FixedList<TensorBinding, kReplayMaxTensors> tensors =
+                place_bound_tensors(tensor_bindings_of(decoded), inputs, index,
+                                    [&boxed, bound](TensorBinding const& binding, uint32_t position) {
+                                        boxed.values[binding.position] = bound[position];
+                                    });
+            const ::fixy::FixedList<ElementBinding, kReplayMaxTensors> elements =
+                place_bound_tensors(element_bindings_of(decoded), inputs, index,
+                                    [&boxed, bound](ElementBinding const& binding, uint32_t position) {
+                                        boxed.values[binding.position].toList().set(binding.element, bound[position]);
+                                    });
             return OpCall{
                 .handle = *handle,
                 .stack = std::move(boxed.values),
-                .tensors = tensor_bindings_of(decoded),
-                .elements = element_bindings_of(decoded),
+                .tensors = tensors,
+                .elements = elements,
                 .num_outputs = op.num_outputs,
                 .gives_list = returns_tensor_list(handle->schema()),
                 .state = kernel_state_of(KernelFacts{
@@ -4010,6 +4253,15 @@ struct ReplayKernels {
                 .places = places_of_kernels(*handle),
                 .kernels = read_kernels(places_of_kernels(*handle))};
         });
+}
+
+// True when each bound tensor of a plan has the facts of its row (holds_each_row).
+[[nodiscard]] static bool holds_bound_tensors(::fixy::HeapArray<BoundRow> const& rows,
+                                              std::span<at::Tensor const> bound) noexcept {
+    return holds_each_row(
+        rows, [bound](uint32_t position) noexcept { prefetch_tensor(bound[position]); },
+        [bound](uint32_t position) noexcept { prefetch_tensor_parts(bound[position]); },
+        [bound](uint32_t position, auto&& body) noexcept { return with_tensor_facts(bound[position], body); });
 }
 
 // The table takes the tensor of each source of a call, and true, when each
@@ -4256,7 +4508,12 @@ static void drop_plan(PlanPlace place) noexcept {
         [&region, &block, alloc, &plan]() -> uint32_t {
             plan.n_bound = block.n_bound();
             plan.n_args = block.n_tensors() - block.n_bound();
-            plan.kernels.calls = build_calls(region, alloc);
+            const BoundPlaces places = take_bound_sources(region, plan.n_bound, plan.sources, alloc);
+            plan.kernels.calls = build_calls(region, places.inputs, block.bound, alloc);
+            plan.kernels.rows =
+                build_rows(places.taken, alloc, [bound = block.bound](uint32_t position, auto&& body) noexcept {
+                    return with_tensor_facts(bound[position], body);
+                });
             return CRUCIBLE_REPLAY_DONE;
         });
 }
@@ -4377,7 +4634,8 @@ void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept {
     // The tensor of each value of the call (RegionValues).  It ends with the
     // call on each path, so the plan holds no tensor of a call.
     std::vector<at::Tensor> table(plan.sources.value_count);
-    if (!bind_call_sources(table, sources, CallTensors{.bound = plan.kernels.bound, .args = args}))
+    if (!holds_bound_tensors(plan.kernels.rows, plan.kernels.bound)
+        || !bind_call_sources(table, sources, CallTensors{.bound = plan.kernels.bound, .args = args}))
         return CRUCIBLE_REPLAY_BINDING;
     return run_on_inputs(
         plan.warm_inputs.empty(), use,
