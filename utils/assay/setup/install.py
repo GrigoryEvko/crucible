@@ -1050,12 +1050,13 @@ def built_stamp_problem(directory: Path, wanted: str, names: str) -> str | None:
 # The patches of CMake, which the install applies in name sequence.  The head of each one gives its cause.
 CMAKE_PATCHES = REPO_ROOT / "utils" / "toolchain" / "cmake" / "patches"
 # The words of the configure of CMake.  No command of the tree downloads through cmake or ctest, so the build needs no
-# OpenSSL.
-CMAKE_WORDS = ("-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_USE_OPENSSL=OFF", "-DBUILD_TESTING=OFF",
-               "-DBUILD_CursesDialog=OFF", "-DBUILD_QtDialog=OFF")
+# OpenSSL.  Its own curl takes libidn2 when the host has the development files, so one name of a directory would stand
+# for two programs.
+CMAKE_WORDS = ("-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_USE_OPENSSL=OFF", "-DCMAKE_DISABLE_FIND_PACKAGE_Libidn2=ON",
+               "-DBUILD_TESTING=OFF", "-DBUILD_CursesDialog=OFF", "-DBUILD_QtDialog=OFF")
 # The variables of the caller that would change the flags or the destination of the build.
 CMAKE_BUILD_VARIABLES = ("CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "DESTDIR")
-# The time limit of one step of the build, which takes approximately 25 minutes of one CPU.
+# The time limit of one step of the build, which takes approximately 40 minutes of one CPU.
 CMAKE_BUILD_TIMEOUT_S = proc.BUILD_S
 
 

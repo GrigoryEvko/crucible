@@ -6,7 +6,7 @@
 # install directory.  Its key is the name of that directory, which carries the
 # pinned version and a digest of the pin and the patches, the machine and the
 # system of the job, and the hash of the install module.  A cache miss builds
-# CMake from its source, which takes approximately 25 minutes of one CPU.  The
+# CMake from its source, which takes approximately 40 minutes of one CPU.  The
 # step that saves the cache runs at once after the install, so a job that fails
 # after it still keeps the install.
 #
