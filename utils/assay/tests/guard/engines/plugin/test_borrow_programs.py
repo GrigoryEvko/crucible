@@ -7,6 +7,8 @@ Programs
     Each file holds PROGRAMS functions with a fixed seed.  A program has two owners, a list, a scratch owner and two
     Views.  Each step moves an owner into a home, ends one, or takes a View, and the last lines read each View.  A
     program has no branch, so the static answer and the run must agree.
+    One step moves an owner into a Box and reads it by a plain reference.  Beside the read, the same call ends this Box,
+    ends a different Box, or writes the object.
 
 Model
     The model knows the storage of each owner and of each View, so it tells if a read is stale.  A step uses only an
@@ -365,6 +367,36 @@ template <class Owner>
     }
     return sum;
 }
+template <class Owner>
+[[maybe_unused, nodiscard]] fc::Box<Owner> make_box() noexcept {
+    return fc::mint_box<Owner>(eff::testing::test().alloc, make<Owner>());
+}
+template <class First, class Second>
+[[maybe_unused]] void run_last_first(First first, Second second) noexcept {
+    second();
+    first();
+}
+template <class First, class Second>
+[[maybe_unused]] void run_in_order(First first, Second second) noexcept {
+    first();
+    second();
+}
+template <class Owner>
+[[maybe_unused, nodiscard]] std::uint32_t end_box_and_look(Owner const& object, fc::Box<Owner>& box) noexcept {
+    box = make_box<Owner>();
+    return sum_of(view_of(object));
+}
+template <class Owner>
+[[maybe_unused, nodiscard]] std::uint32_t look_and_end_box(Owner const& object, fc::Box<Owner>& box) noexcept {
+    std::uint32_t const sum = sum_of(view_of(object));
+    box = make_box<Owner>();
+    return sum;
+}
+template <class Owner>
+[[maybe_unused, nodiscard]] std::uint32_t write_box_and_look(Owner& object, fc::Box<Owner>& box) noexcept {
+    *box = make<Owner>();
+    return sum_of(view_of(object));
+}
 }  // namespace
 
 """
@@ -657,6 +689,7 @@ class Writer:
                 lambda: self.stash(name),
                 lambda: self.closure(name, view),
                 lambda: self.give_both(name, view),
+                lambda: self.look_behind_box(name),
             ]
             if model.views.get(view) is not None:
                 steps.append(lambda: self.loop(name, view))
@@ -904,6 +937,47 @@ class Writer:
             )
         )
         self.lines.append(f"{{ {form} }}")
+
+    def look_behind_box(self, name: str) -> None:
+        """Move the owner into a Box and read it by a plain reference, beside an event on this Box or on a different one.
+
+        The event ends the Box, ends the spare Box, or writes the object.  The storage of the object is a block of its
+        own in the model.  Only a guessed program reads first and ends the Box in the same call.
+        """
+        event = self.source.choice(("end", "spare", "write"))
+        is_read_first = self.is_guessed and self.source.random() < 0.3
+        target = "spare" if event == "spare" else "box"
+        change = "*box = make<O>();" if event == "write" else f"{target} = make_box<O>();"
+        look = "sink += sum_of(view_of(object));"
+        order = "run_in_order" if is_read_first else "run_last_first"
+        door = {"write": "write_box_and_look"}.get(event, "look_and_end_box" if is_read_first else "end_box_and_look")
+        form = self.source.choice(
+            (
+                f"{order}([&object, &sink]() noexcept {{ {look} }}, [&{target}]() noexcept {{ {change} }});",
+                (
+                    f"{order}([at = &object, &sink]() noexcept {{ sink += sum_of(view_of(*at)); }}, "
+                    f"[&{target}]() noexcept {{ {change} }});"
+                ),
+                (
+                    f"auto const both = [&object, &{target}, &sink]() noexcept "
+                    f"{{ {f'{look} {change}' if is_read_first else f'{change} {look}'} }}; both();"
+                ),
+                f"sink += {door}(object, {target});",
+                f"sink += {door}(*box, {target});",
+                f"{look} {change}" if is_read_first else f"{change} {look}",
+            )
+        )
+        self.lines.append(
+            f"{{ auto box = fc::mint_box<O>(eff::testing::test().alloc, std::move({name})); auto spare = make_box<O>(); "
+            f"O& object = *box; static_cast<void>(spare); static_cast<void>(object); {form} }}"
+        )
+        self.model.make("box")
+        self.model.views["object"] = self.model.names["box"]
+        if event == "end" and not is_read_first:
+            self.model.end("box")
+        self.model.read("object")
+        self.model.end("box")
+        self.model.end(name)
 
 
 def write_program(name: str, source: random.Random, is_guessed: bool = False) -> Program:

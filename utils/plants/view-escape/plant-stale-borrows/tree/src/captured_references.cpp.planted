@@ -1,0 +1,84 @@
+// A closure captures a plain reference or a pointer to the object that a Box owns, or to a member of it.
+// A different argument of the same call, or the closure itself, can end the Box before the read.
+#include <foundation/core/Ref.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Word {
+    int value = 0;
+    int mark = 0;
+};
+
+using Box = fc::Box<Word>;
+
+struct Held {
+    Box box;
+    int count = 0;
+};
+
+template <class First, class Second>
+void run_in_turn(First first, Second second) noexcept {
+    second();
+    first();
+}
+
+template <class Body>
+void end_then_run(Body body, Box& box, Box other) noexcept {
+    box = std::move(other);
+    body();
+}
+
+int other_closure_ends(Box box, Box other) noexcept {
+    int sum = 0;
+    Word& word = *box;
+    run_in_turn([&word, &sum]() noexcept { sum += word.value; },
+                [&box, &other]() noexcept { box = std::move(other); });
+    return sum;
+}
+
+int member_of_the_object(Box box, Box other) noexcept {
+    int sum = 0;
+    int& value = box->value;
+    run_in_turn([&value, &sum]() noexcept { sum += value; }, [&box, &other]() noexcept { box = std::move(other); });
+    return sum;
+}
+
+int pointer_by_a_value(Box box, Box other) noexcept {
+    int sum = 0;
+    Word* const word = &*box;
+    run_in_turn([word, &sum]() noexcept { sum += word->value; },
+                [&box, &other]() noexcept { box = std::move(other); });
+    return sum;
+}
+
+int callee_ends_its_parameter(Box box, Box other) noexcept {
+    int sum = 0;
+    Word& word = *box;
+    end_then_run([&word, &sum]() noexcept { sum += word.value; }, box, std::move(other));
+    return sum;
+}
+
+int holder_of_the_box_ends(Held held, Held other) noexcept {
+    int sum = 0;
+    Word& word = *held.box;
+    run_in_turn([&word, &sum]() noexcept { sum += word.value; },
+                [&held, &other]() noexcept { held = std::move(other); });
+    return sum;
+}
+
+int one_closure_has_both(Box box, Box other) noexcept {
+    int sum = 0;
+    Word& word = *box;
+    auto const body = [&word, &box, &other, &sum]() noexcept {
+        box = std::move(other);
+        sum += word.value;
+    };
+    body();
+    return sum;
+}
+
+}  // namespace planted

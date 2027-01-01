@@ -633,6 +633,19 @@ finding implicit_members lifetime-twin unmarked-store src/implicit_members.cpp:3
 finding implicit_members lifetime-twin unmarked-store src/implicit_members.cpp:37:33 | planted::turn_rows() parameter 2 into parameter 1
 finding implicit_members quarantine std-entity src/implicit_members.cpp:37:61 | std::swap
 
+# In the unit captured_references a closure captures a plain reference to the object of a Box.  The other
+# argument of the call writes the object, ends a different Box, or reads the Box, and a closure that captures
+# the Box itself reads its new object.
+compile captured_references src/captured_references.cpp must-consume=on
+flag captured_references -freflection
+exit captured_references pass
+
+# In the unit argument_references a call gets a plain reference to the object of a Box and a Box beside it,
+# and the callee writes the object, reads the Box, or ends a different Box.
+compile argument_references src/argument_references.cpp must-consume=on
+flag argument_references -freflection
+exit argument_references pass
+
 # In the unit positions a container of the standard library gets positions of its own elements.
 compile positions src/positions.cpp must-consume=on
 flag positions -freflection

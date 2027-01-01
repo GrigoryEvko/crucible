@@ -752,8 +752,8 @@ error linear_moves src/linear_moves.cpp:82 | this use reads a borrow of items in
 compile holders src/holders.cpp
 flag holders -freflection
 exit holders fail
-finding holders view-escape stale-borrow src/holders.cpp:28:21 | borrow of box in a closure of foundation::core::WindowStack::with_window after a call of a closure that captures box
-error holders src/holders.cpp:28 | this use reads a borrow of box in a closure of foundation::core::WindowStack::with_window after a call of a closure that captures box
+finding holders view-escape stale-borrow src/holders.cpp:28:21 | borrow of box in held after a call of a closure that captures box
+error holders src/holders.cpp:28 | this use reads a borrow of box in held after a call of a closure that captures box
 
 compile takes src/takes.cpp
 flag takes -freflection
@@ -1855,6 +1855,42 @@ finding split_homes view-escape stale-borrow src/split_homes.cpp:64:13 | borrow 
 error split_homes src/split_homes.cpp:44 | this use reads a borrow of first in view after a call of planted::put_in_order with first
 error split_homes src/split_homes.cpp:53 | this use reads a borrow of first in view after an assignment of first
 error split_homes src/split_homes.cpp:64 | this use reads a borrow of first in view after the end of the scope of pack
+
+# In the unit captured_references a closure holds a plain reference or a pointer to the object of a Box, and
+# the Box ends before the closure reads it.  The other closure of the call ends the Box while the first one
+# reads the object (38), a member of it (46), or a pointer to it (53).  The callee ends its own parameter
+# (61), the holder of the Box gets a new value (68), and one closure captures both (80).
+compile captured_references src/captured_references.cpp must-consume=on
+flag captured_references -freflection
+exit captured_references fail
+finding captured_references view-escape stale-borrow src/captured_references.cpp:38:16 | borrow of box in an argument of the call after a call of a closure that captures box
+finding captured_references view-escape stale-borrow src/captured_references.cpp:46:16 | borrow of box.value in an argument of the call after a call of a closure that captures box
+finding captured_references quarantine raw-pointer-object src/captured_references.cpp:52:17 | word
+finding captured_references view-escape stale-borrow src/captured_references.cpp:53:16 | borrow of box in an argument of the call after a call of a closure that captures box
+finding captured_references view-escape stale-borrow src/captured_references.cpp:61:17 | borrow of box in an argument of the call after a call of planted::end_then_run with box
+finding captured_references view-escape stale-borrow src/captured_references.cpp:68:16 | borrow of held.box in an argument of the call after a call of a closure that captures held
+finding captured_references view-escape stale-borrow src/captured_references.cpp:80:9 | borrow of box in a closure argument after a call of a closure that captures box
+error captured_references src/captured_references.cpp:38 | this use reads a borrow of box in an argument of the call after a call of a closure that captures box
+error captured_references src/captured_references.cpp:46 | this use reads a borrow of box.value in an argument of the call after a call of a closure that captures box
+error captured_references src/captured_references.cpp:53 | this use reads a borrow of box in an argument of the call after a call of a closure that captures box
+error captured_references src/captured_references.cpp:61 | this use reads a borrow of box in an argument of the call after a call of planted::end_then_run with box
+error captured_references src/captured_references.cpp:68 | this use reads a borrow of held.box in an argument of the call after a call of a closure that captures held
+error captured_references src/captured_references.cpp:80 | this use reads a borrow of box in a closure argument after a call of a closure that captures box
+
+# In the unit argument_references a call gets the object of a Box by a plain reference and the Box beside it,
+# and the callee ends the Box before it reads the object.  The argument is a named reference (35), a const
+# one (40), the object with no name (43), and a member of it (46).
+compile argument_references src/argument_references.cpp must-consume=on
+flag argument_references -freflection
+exit argument_references fail
+finding argument_references view-escape stale-borrow src/argument_references.cpp:35:25 | borrow of box in word after a call of planted::end_then_read with box
+finding argument_references view-escape stale-borrow src/argument_references.cpp:40:37 | borrow of box in word after a call of planted::end_then_read_a_const_one with box
+finding argument_references view-escape stale-borrow src/argument_references.cpp:43:79 | borrow of box in an argument of the call after a call of planted::end_then_read with box
+finding argument_references view-escape stale-borrow src/argument_references.cpp:46:34 | borrow of box.value in an argument of the call after a call of planted::end_then_read_a_member with box
+error argument_references src/argument_references.cpp:35 | this use reads a borrow of box in word after a call of planted::end_then_read with box
+error argument_references src/argument_references.cpp:40 | this use reads a borrow of box in word after a call of planted::end_then_read_a_const_one with box
+error argument_references src/argument_references.cpp:43 | this use reads a borrow of box in an argument of the call after a call of planted::end_then_read with box
+error argument_references src/argument_references.cpp:46 | this use reads a borrow of box.value in an argument of the call after a call of planted::end_then_read_a_member with box
 
 # In the unit positions a container of the standard library reads a range of its own elements while it writes
 # them (10), and a position after the call that ended its element (18).

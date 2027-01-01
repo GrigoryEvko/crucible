@@ -1,0 +1,74 @@
+// A closure captures a plain reference to the object that a Box owns, and the other argument of the call
+// ends no storage of it: it writes the object, it ends a different Box, or it names the same Box.
+#include <foundation/core/Ref.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Word {
+    int value = 0;
+    int mark = 0;
+};
+
+using Box = fc::Box<Word>;
+
+template <class First, class Second>
+void run_in_turn(First first, Second second) noexcept {
+    second();
+    first();
+}
+
+template <class Body>
+int look_then_run(Body body, Box& box) noexcept {
+    int const mark = box->mark;
+    body();
+    return mark;
+}
+
+int both_write_the_object(Box box) noexcept {
+    int sum = 0;
+    Word& word = *box;
+    run_in_turn([&word, &sum]() noexcept { sum += word.value; }, [&word]() noexcept { word.value = 3; });
+    return sum;
+}
+
+int write_through_the_box(Box box) noexcept {
+    int sum = 0;
+    Word& word = *box;
+    run_in_turn([&word, &sum]() noexcept { sum += word.value; }, [&box]() noexcept { box->value = 3; });
+    return sum;
+}
+
+int new_value_of_the_object(Box box) noexcept {
+    int sum = 0;
+    Word& word = *box;
+    run_in_turn([&word, &sum]() noexcept { sum += word.value; }, [&box]() noexcept { *box = Word{3, 4}; });
+    return sum;
+}
+
+int different_box_ends(Box box, Box other, Box third) noexcept {
+    int sum = 0;
+    Word& word = *box;
+    run_in_turn([&word, &sum]() noexcept { sum += word.value; },
+                [&other, &third]() noexcept { other = std::move(third); });
+    return sum;
+}
+
+int callee_reads_its_parameter(Box box) noexcept {
+    int sum = 0;
+    Word& word = *box;
+    int const mark = look_then_run([&word, &sum]() noexcept { sum += word.value; }, box);
+    return sum + mark;
+}
+
+int both_name_the_box(Box box, Box other) noexcept {
+    int sum = 0;
+    run_in_turn([&box, &sum]() noexcept { sum += box->value; },
+                [&box, &other]() noexcept { box = std::move(other); });
+    return sum;
+}
+
+}  // namespace planted

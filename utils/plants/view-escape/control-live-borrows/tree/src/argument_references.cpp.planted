@@ -1,0 +1,46 @@
+// A call gets a plain reference to the object that a Box owns, and a Box beside it.  The body of the callee
+// ends no storage of the object: it writes the object, it reads the Box, or the other Box ends.
+#include <foundation/core/Ref.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Word {
+    int value = 0;
+    int mark = 0;
+};
+
+using Box = fc::Box<Word>;
+
+int write_then_read(Word& word, Box& box) noexcept {
+    box->value = 3;
+    *box = Word{3, 4};
+    return word.value;
+}
+
+int read_both(Word& word, Box const& box) noexcept { return word.value + box->mark; }
+
+int end_then_read(Word& word, Box& box, Box other) noexcept {
+    box = std::move(other);
+    return word.value;
+}
+
+int box_gets_a_new_value(Box box) noexcept {
+    Word& word = *box;
+    return write_then_read(word, box);
+}
+
+int box_is_read(Box box) noexcept {
+    Word& word = *box;
+    return read_both(word, box);
+}
+
+int different_box_ends(Box box, Box other, Box third) noexcept {
+    Word& word = *box;
+    return end_then_read(word, other, std::move(third));
+}
+
+}  // namespace planted

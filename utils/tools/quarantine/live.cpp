@@ -283,6 +283,12 @@
 //     classes that can both write the same types at one place name two parts of one run,
 //     as the halves of a ViewMut, so they judge no pair.  A Ref of the owner is no such
 //     part, and it ends the borrow.
+//     A plain reference or a pointer that can write is a second name of its object, and no
+//     borrow.  But a reference to an object that an owner keeps behind its own pointer, as the
+//     object of a Box or a member of it, borrows this owner (is_behind_owner).  So such a
+//     reference counts in an argument and in a capture, beside an argument, a closure or a
+//     capture of the same closure that can end the owner.  The units captured_references of
+//     the plant plant-stale-borrows and of the control control-live-borrows pin these forms.
 //     A member function of a container of the standard library that takes a position of its own
 //     element by a value, as erase(), reads the position before it ends the element, by the
 //     contract of the container.  So such a call is no use.
@@ -9099,6 +9105,14 @@ private:
         if (is_indirect_type(argument.parameter)) {
             for (int place : argument.places) {
                 out.push_back(Binding{place, -1, argument.is_write, false});
+                // A plain reference to an object behind an owner borrows this owner, as a capture of it does.
+                if (argument.is_named && !owner_types_of(place).empty()) {
+                    Loan behind;
+                    behind.place = place;
+                    behind.named = place;
+                    behind.is_unique = argument.is_write;
+                    out.push_back(Binding{place, add_loan(std::move(behind)), argument.is_write, false});
+                }
             }
             for (int loan : argument.loans) {
                 if (loans_[loan].place != kNoPlace) {
@@ -9197,11 +9211,27 @@ private:
         }
     }
 
+    // True when an owner between the object at OUTER and the one at INNER keeps INNER behind a pointer of its
+    // own, as a Box keeps its object (owner_route).  Then a plain reference to INNER borrows this owner, and it
+    // is no second name of OUTER.  Complexity: linear in the depth of INNER.
+    bool is_behind_owner(int inner, int outer) const {
+        if (!places_.holds(outer, inner)) {
+            return false;
+        }
+        for (int step = inner; places_.depth(step) > places_.depth(outer); step = places_.parent(step)) {
+            if (places_.owner_route(step) != nullptr) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // True when the callee can end an object through END and then read it through BORROW.
     // A borrow class, such as a View, a Ref or a walk, is a borrow also when its argument
     // can write: the callee takes the walk by an rvalue reference, or the View comes from
     // an owner that is not const.  A reference that can write is only a second name of the
-    // object, so it is no borrow here.  Two borrow classes that can write the same types at
+    // object, so it is no borrow here, but for a reference to an object that an owner in the
+    // object of END keeps behind its pointer (is_behind_owner).  Two borrow classes that can write the same types at
     // one place name two parts of one run, as the halves of a ViewMut, or one whole object,
     // so neither one ends the other.  A Ref of the owner names a different place or a
     // different type, so it ends the borrow.  HELD is the class of the argument of BORROW.
@@ -9216,6 +9246,9 @@ private:
             return true;
         }
         const Loan& read = loans_[borrow.loan];
+        if (is_behind_owner(read.place, end.place)) {
+            return true;
+        }
         if (!read.is_class_borrow || (read.is_guess && can_hold_object(places_.type(end.place), held))) {
             return false;
         }
@@ -9275,7 +9308,8 @@ private:
     }
 
     // The closure CLOSURE captures an object by a unique reference and holds a borrow
-    // of it that no capture gives, as a copy of a View.  Its body can end the object
+    // of it: a borrow that no capture gives, as a copy of a View, or a captured reference to an
+    // object behind an owner in it (is_behind_owner).  Its body can end the object
     // through the capture and then read the borrow.  Only an end of the object by the
     // body judges the use, as for the twin with two parameters, because the body
     // that lends or moves the object is the body that reads the borrow.  Complexity:
@@ -9286,13 +9320,15 @@ private:
         }
         unsigned const own = closure_id_of(closure);
         for (int held : closure.loans) {
-            if (loans_[held].place == kNoPlace || loans_[held].source == LoanSource::capture) {
+            if (loans_[held].place == kNoPlace) {
                 continue;
             }
+            bool const is_captured = loans_[held].source == LoanSource::capture;
             for (int writer : closure.loans) {
                 const Loan& capture = loans_[writer];
                 if (capture.source != LoanSource::capture || capture.closure != own || capture.place == kNoPlace
-                    || !capture.is_unique || !places_.overlaps(loans_[held].place, capture.place)) {
+                    || !capture.is_unique || !places_.overlaps(loans_[held].place, capture.place)
+                    || (is_captured && !is_behind_owner(loans_[held].place, capture.place))) {
                     continue;
                 }
                 End end = make_end(EndKind::call, capture.place);

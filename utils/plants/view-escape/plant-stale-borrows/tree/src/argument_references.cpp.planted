@@ -1,0 +1,49 @@
+// A call gets a plain reference to the object that a Box owns, and the Box beside it.  The body of the
+// callee ends the Box and then reads through the reference.
+#include <foundation/core/Ref.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Word {
+    int value = 0;
+    int mark = 0;
+};
+
+using Box = fc::Box<Word>;
+
+int end_then_read(Word& word, Box& box, Box other) noexcept {
+    box = std::move(other);
+    return word.value;
+}
+
+int end_then_read_a_const_one(Word const& word, Box& box, Box other) noexcept {
+    box = std::move(other);
+    return word.value;
+}
+
+int end_then_read_a_member(int& value, Box& box, Box other) noexcept {
+    box = std::move(other);
+    return value;
+}
+
+int plain_reference(Box box, Box other) noexcept {
+    Word& word = *box;
+    return end_then_read(word, box, std::move(other));
+}
+
+int const_reference(Box box, Box other) noexcept {
+    Word const& word = *box;
+    return end_then_read_a_const_one(word, box, std::move(other));
+}
+
+int reference_with_no_name(Box box, Box other) noexcept { return end_then_read(*box, box, std::move(other)); }
+
+int member_of_the_object(Box box, Box other) noexcept {
+    return end_then_read_a_member(box->value, box, std::move(other));
+}
+
+}  // namespace planted
