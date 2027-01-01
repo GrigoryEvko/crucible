@@ -795,9 +795,9 @@ void answer_hit(Ctx const& ctx, LimitWatch& watch) noexcept {
 }
 
 // Offers the pages that are missing of the ready ones, after a period (the ready pages of fixy/os/MemoryHelper.h).  It
-// returns no memory of the sources, so the budget does not hear of it.  While another purger of the host lives, it
-// offers nothing.  Complexity: two clocks while the program rests, and else the reads of missing_ready_pages and the
-// visits of the heaps that did not give yet.
+// returns no memory of the sources, so the budget does not hear of it.  Another purger of the host keeps its claim, and
+// while it is inside of a step, the offer waits for the next period.  Complexity: two clocks while the program rests, and
+// else the reads of missing_ready_pages and the visits of the heaps that did not give yet.
 template <class Ctx>
 void offer_ready_pages(Ctx const& ctx, LimitWatch const& watch, RestMeter& rest) noexcept {
     if (!watch.needs_news_of_periods()) return;
@@ -806,12 +806,12 @@ void offer_ready_pages(Ctx const& ctx, LimitWatch const& watch, RestMeter& rest)
     if (rest.has_settled()) return;
     std::uint64_t missing = watch.missing_ready_pages(ctx);
     while (missing != 0 && memory_helper_cell.thread.run() == MemoryHelperRun::runs) {
-        alloc::PurgeStep step{.progress = alloc::PurgeProgress::flipped};
-        bool const has_purger = with_host_chunk_purger(ctx, [&ctx, &step, missing](HostChunkPurger& purger) noexcept {
-            step = purger.offer_ready(ctx, core::ElementCount{missing});
-        });
-        // The end of another purger is no run of a thread that the meter has to see, so the helper looks again.
-        if (!has_purger || step.census.offered_pages.raw() != 0) rest.note_change();
+        core::Option<alloc::PurgeStep> offered = try_offer_ready_(core::ElementCount{missing});
+        bool const has_turn = offered.is_some();
+        alloc::PurgeStep const step =
+            std::move(offered).value_or(alloc::PurgeStep{.progress = alloc::PurgeProgress::flipped});
+        // The end of a step of another purger is no run of a thread that the meter has to see, so the helper looks again.
+        if (!has_turn || step.census.offered_pages.raw() != 0) rest.note_change();
         if (step.progress == alloc::PurgeProgress::flipped) return;
         missing = core::saturating_sub(missing, std::uint64_t{step.census.offered_pages.raw()});
     }

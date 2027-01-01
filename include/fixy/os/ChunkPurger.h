@@ -99,7 +99,8 @@
 //   Each step, each call for the boxes and each news takes the turn for its time, and
 //   the door of the purge wants the proof of it (HostPurgeTurnProof).  So at a hit of a
 //   limit, the memory helper makes steps between two steps of a purger that another
-//   thread holds (try_step_at_hit_), and it asks that thread for nothing.  The purger
+//   thread holds (try_step_at_hit_), and it asks that thread for nothing.  The pages that
+//   stand ready before a hit come in the same way (try_offer_ready_).  The purger
 //   keeps its period.  A step that finds the turn taken does not wait: purge gives no
 //   value, step gives a carried one with no page, and time_to_next_step is then kBoxWait.
 //   Only the end of a purger waits for the turn, at most for one step of the helper.
@@ -203,6 +204,9 @@ void free_purger_claim_of_lost_thread_() noexcept;
 // One step of the purge at a hit of a limit, whoever holds the claim, with the news for each heap.  No value while
 // another thread is inside of a step.  Only the memory helper calls it (the turn of a step).
 [[nodiscard]] ::foundation::core::Option<::foundation::alloc::PurgeStep> try_step_at_hit_() noexcept;
+// The same for the step that offers so many pages of heaps at rest before a hit (offer_ready of the purger).
+[[nodiscard]] ::foundation::core::Option<::foundation::alloc::PurgeStep>
+try_offer_ready_(::foundation::core::ElementCount pages) noexcept;
 
 // The door that makes a claim (below).
 struct PurgerClaimDoor;
@@ -282,6 +286,8 @@ using HostPurgeTurnProof = ::foundation::SoleWriterProof<HostChunkPurgeDoor, Hos
 class foundation::alloc::HostChunkPurgeDoor final : ::foundation::NoObject<HostChunkPurgeDoor> {
     friend class ::fixy::pages::HostChunkPurger;
     friend ::foundation::core::Option<PurgeStep> fixy::pages::detail::try_step_at_hit_() noexcept;
+    friend ::foundation::core::Option<PurgeStep>
+    fixy::pages::detail::try_offer_ready_(::foundation::core::ElementCount pages) noexcept;
 
     // Runs body with the turn.  False with no call of body while another thread has it.  Complexity: one
     // compare-and-swap and one store beside body.

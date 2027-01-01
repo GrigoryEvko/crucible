@@ -11,7 +11,8 @@
 //     also while another purger of the host lives and waits out its period.
 //   - In a program with no limit, such a helper tells the heaps of no period, so no thread pays for the news, and it
 //     offers no page.  A limit that comes later still gets its answer at the first hit.  With a limit from the start, the
-//     heaps hear of periods, and some pages of sleeping threads stand offered before any hit.
+//     heaps hear of periods, and some pages of sleeping threads stand offered before any hit, also while another purger of
+//     the host lives.
 //   - The process ends while the helper answers a hit.
 //   - The same stops with no limit.  A build with ThreadSanitizer runs only this case, because the helper gets no table
 //     of descriptors there and watches nothing.
@@ -451,6 +452,12 @@ void set_a_far_limit() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::limit_group(GroupLevel::inner, kFarAbove));
 }
 
+// The same with no swap, because the kernel does not count the offer of a page that it moved to the swap.
+void set_a_far_limit_with_no_swap() noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::take_swap_from_group(GroupLevel::inner));
+    set_a_far_limit();
+}
+
 // The group has a limit before the helper starts, far above its use.  So the heaps hear of periods before the first hit.
 void periods_come_with_a_limit() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::enter_own_view());
@@ -491,12 +498,29 @@ void ready_pages_stand_before_a_hit() noexcept {
         work.free_each(blocks);
         CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::count_hits(GroupLevel::inner) == 0 && !is_memory_short());
     };
-    auto const set_a_limit_with_no_swap = []() noexcept {
-        // The kernel does not count the offer of a page that it moved to the swap.
-        CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::take_swap_from_group(GroupLevel::inner));
-        set_a_far_limit();
+    run_beside_automatic_helper([]() noexcept { set_a_far_limit_with_no_swap(); }, count_the_pages);
+}
+
+// The pages stand ready also while another purger of the host lives, which takes a step in each millisecond and tells the
+// heaps of its flips.
+void ready_pages_stand_beside_another_purger() noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::enter_own_view());
+    bool const has_huge_heaps = pages::read_thp_mode(kTest).ok().is_some_and(
+        [](pages::ThpMode mode) noexcept { return mode == pages::ThpMode::always; });
+    auto const purge_and_count = [has_huge_heaps](HelperStart start) noexcept {
+        ::fixy::Box<pages::HostChunkPurger> purger = pages::mint_host_chunk_purger(kTest, os::Nanoseconds{kMillisecond})
+                                                         .expect("the helper holds the purger only for a step");
+        auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(kTest);
+        auto const has_ready_pages = [&purger, &clock]() noexcept {
+            auto const now = clock.read(kTest.cap().nondet).expect("the kernel gives a reading of CLOCK_MONOTONIC");
+            static_cast<void>(purger->purge(kTest, now));
+            return test_limited_group::count_offered_pages(GroupLevel::inner) >= kFreePages / 8;
+        };
+        bool const wants_pages = start == HelperStart::started && !has_huge_heaps;
+        CRUCIBLE_TEST_ASSERT(kTest, !wants_pages || wait_until(has_ready_pages));
+        CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::count_hits(GroupLevel::inner) == 0);
     };
-    run_beside_automatic_helper(set_a_limit_with_no_swap, count_the_pages);
+    run_beside_automatic_helper([]() noexcept { set_a_far_limit_with_no_swap(); }, purge_and_count);
 }
 
 // Four threads end and leave heaps with live blocks and many free pages, 16 MiB in total, so a helper runs.  The first
@@ -567,7 +591,9 @@ template <class Body>
         && is_held_in_own_groups("limit_that_comes_later_gets_its_answer",
                                  [] noexcept { limit_that_comes_later_gets_its_answer(); })
         && is_held_in_own_groups("periods_come_with_a_limit", [] noexcept { periods_come_with_a_limit(); })
-        && is_held_in_own_groups("ready_pages_stand_before_a_hit", [] noexcept { ready_pages_stand_before_a_hit(); });
+        && is_held_in_own_groups("ready_pages_stand_before_a_hit", [] noexcept { ready_pages_stand_before_a_hit(); })
+        && is_held_in_own_groups("ready_pages_stand_beside_another_purger",
+                                 [] noexcept { ready_pages_stand_beside_another_purger(); });
     for (std::uint32_t round = 0; round < 3 && has_passed; ++round) {
         has_passed = is_held_in_own_groups("process_ends_in_the_middle_of_an_answer",
                                            [] noexcept { process_ends_in_the_middle_of_an_answer(); });

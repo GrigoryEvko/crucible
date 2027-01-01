@@ -132,14 +132,13 @@
 //     - The host gives each map huge pages, which is the mode "always" of transparent huge pages.  An offer of a part
 //       of a huge page splits it.  The heaps never ask for huge pages themselves, so they have none in the other
 //       modes.  The helper reads the mode only before an offer.
-//     - Another purger of the host lives, such as the publish stage of a pipeline.
 //
 // Another purger
 //   The helper claims the purger of the host only for the time of a step (one purger of
 //   fixy/os/ChunkPurger.h), so a pipeline that starts later gets it.  While that purger lives, the helper
-//   sleeps, looks for the claim each two decay times and returns nothing.  So with MemoryHelper::on, the free
-//   memory of a program at rest goes back within four decay times after the end of that purger, also when no
-//   thread takes memory then.
+//   sleeps and looks for the claim each two decay times.  It then gives pages only for a limit, because the answer
+//   to a hit and the ready pages need no claim.  So with MemoryHelper::on, the free memory of a program at rest
+//   goes back within four decay times after the end of that purger, also when no thread takes memory then.
 //
 // Thread
 //   The helper has no hook of its end, no alternate signal stack and no heap (the memory helper of

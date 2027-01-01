@@ -62,6 +62,17 @@ void detail::free_purger_claim_of_lost_thread_() noexcept {
     return step;
 }
 
+::foundation::core::Option<::foundation::alloc::PurgeStep>
+detail::try_offer_ready_(::foundation::core::ElementCount pages) noexcept {
+    using Door = ::foundation::alloc::HostChunkPurgeDoor;
+    using Stepped = ::foundation::core::Option<::foundation::alloc::PurgeStep>;
+    Stepped step{};
+    static_cast<void>(Door::try_run_with_([&step, pages](::foundation::alloc::HostPurgeTurnProof const& turn) noexcept {
+        step = Stepped::some(Door::offer_ready_(turn, pages));
+    }));
+    return step;
+}
+
 ::foundation::core::Option<HostPurgerClaim> detail::PurgerClaimDoor::try_take() noexcept {
     std::uint64_t const number = purger_claim_cell.numbers.fetch_add_acq_rel(1) + 1;
     if (purger_claim_cell.holder.cas_acq_rel(std::uint64_t{0}, number).is_err()) return ::foundation::core::none;
