@@ -60,17 +60,14 @@ template <class Writer, class... Sizes>
 void write_and_close(model::Run run, Writer writer, Sizes... sizes) noexcept {
     WaitCtx const ctx{eff::testing::bg()};
     Item next = 0;
-    auto const write = [run, &ctx, &writer, &next](Item size) noexcept {
-        bool const is_passed = writer
-                                   .template write_content<ParkAtOnce>(ctx,
-                                                                       [&next, size](auto& sink) noexcept {
-                                                                           for (Item put = 0; put != size; ++put)
-                                                                               if (sink.put(next)) ++next;
-                                                                       })
-                                   .template is<cc::ContentPassed>();
+    auto const write = [run, &ctx, &next](Writer& to, Item size) noexcept {
+        bool const is_passed = to.template write_content<ParkAtOnce>(ctx, [&next, size](auto& sink) noexcept {
+                                     for (Item put = 0; put != size; ++put)
+                                         if (sink.put(next)) ++next;
+                                 }).template is<cc::ContentPassed>();
         run.require(is_passed, "the reader stays to the end");
     };
-    (write(sizes), ...);
+    (write(writer, sizes), ...);
     static_cast<void>(std::move(writer).close(ctx));
 }
 
@@ -157,14 +154,12 @@ void run_a_close_inside_a_call(model::Run run) noexcept {
             [run, own = std::move(writer)]() mutable noexcept {
                 WaitCtx const ctx{eff::testing::bg()};
                 bool is_put = true;
+                auto const item_at = [](std::size_t position) noexcept {
+                    return ::fixy::narrow<Item>(position).expect("a content of the program has five items");
+                };
                 bool const is_passed =
-                    own.template write_content<ParkAtOnce>(ctx,
-                                                           [&is_put](auto& sink) noexcept {
-                                                               is_put =
-                                                                   sink.put_each(5, [](std::size_t position) noexcept {
-                                                                       return static_cast<Item>(position);
-                                                                   });
-                                                           })
+                    own.template write_content<ParkAtOnce>(
+                           ctx, [&is_put, item_at](auto& sink) noexcept { is_put = sink.put_each(5, item_at); })
                         .template is<cc::ContentPassed>();
                 // A reader that closes late lets the last chunk go.
                 run.require(is_put || !is_passed, "a content with a refused put is passed");
