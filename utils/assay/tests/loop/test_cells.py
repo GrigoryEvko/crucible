@@ -20,6 +20,7 @@ import signal
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from functools import partial
@@ -742,6 +743,16 @@ def limit_cases(expect: testing.Expect) -> None:
         expect("a run that passes its limit is a failure", bool(slow.failure) and not slow.values)
         gone = cells.run_cell(build / "gone", cells.Cell("slow/1KiB/1KiB/1t", 1, 4096, 1), SUITE)
         expect("a program that does not start is a failure", bool(gone.failure))
+        stop = threading.Event()
+        stopper = threading.Timer(0.5, stop.set)
+        stopper.start()
+        began = time.monotonic()
+        ended = cells.run_cell(build / SUITE.program, cells.Cell("slow/1KiB/1KiB/1t", 1, 4096, 1), SUITE, stop)
+        stopper.join()
+        expect(
+            f"a run ends soon after the event of its caller: {ended.failure!r}",
+            ended.failure == cells.STOPPED and time.monotonic() - began < cells.LIMIT_FLOOR_S / 2,
+        )
 
 
 def room_cases(expect: testing.Expect) -> None:

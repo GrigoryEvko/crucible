@@ -167,6 +167,8 @@ LAST_CACHE = Path("/sys/devices/system/cpu/cpu0/cache/index3/size")
 LARGE_PAGES = Path("/sys/kernel/mm/transparent_hugepage/enabled")
 # The exit code of the program for a cell that the host cannot run.
 SKIPPED = 77
+# The failure of a run that a stop of the command ended or kept from its start.
+STOPPED = "the command stopped"
 # The part of the available memory that the cells of one moment can take, and the room of a host that gives no count.
 MEMORY_SHARE = 0.5
 UNKNOWN_GB = 1.0
@@ -374,20 +376,38 @@ def wait_for_calm() -> None:
         before = now
 
 
-def run_cell(program: Path, cell: Cell, suite: cell_record.Suite) -> Outcome:
+def run_until(command: proc.Command, stop: threading.Event) -> proc.Completed | None:
+    """Run a command, and return its result, or stop its process group and return None when the event is set.
+
+    Raises:
+        proc.ToolFailed: If the command cannot start, or it runs past its limit
+    """
+    running = proc.start(command)
+    while (done := running.poll(heavy.WAIT_S)) is None:
+        if stop.is_set():
+            running.stop()
+            return None
+    return done
+
+
+def run_cell(program: Path, cell: Cell, suite: cell_record.Suite, stop: threading.Event | None = None) -> Outcome:
     """Run one cell of a suite one time, and give its state, with the pages of a compaction beside a measured run (a
     run).
+
+    With an event, the run ends within heavy.WAIT_S of its set, and its outcome is a failure with STOPPED.
 
     Raises:
         OSError: If the counters of the kernel cannot be read
     """
     limit = max(LIMIT_FLOOR_S, LIMIT_FACTOR * cell.seconds)
-    words = [*FIXED_ADDRESSES, str(program), "--cell", cell.name, "--counts"]
+    command = proc.Command([*FIXED_ADDRESSES, str(program), "--cell", cell.name, "--counts"], timeout_s=limit)
     before = compacted_pages()
     try:
-        done = proc.run(proc.Command(words, timeout_s=limit))
+        done = proc.run(command) if stop is None else run_until(command, stop)
     except proc.ToolFailed as problem:
         return Outcome(cell.name, failure=str(problem))
+    if done is None:
+        return Outcome(cell.name, failure=STOPPED)
     pages, lines = compacted_pages() - before, error_lines(done)
     if done.exit == SKIPPED:
         return Outcome(cell.name, skip=lines[-1] if lines else "the program gives no reason")
@@ -637,7 +657,7 @@ def measure(
             """Run one cell when the room has its memory and a slot, unless the command stops."""
             with room.held(cell.size), held_slots(client, cell.threads):
                 if stop.is_set():
-                    return Outcome(cell.name, failure="the command stopped")
+                    return Outcome(cell.name, failure=STOPPED)
                 return run_cell(program, cell, suite)
 
         try:
