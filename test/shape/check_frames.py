@@ -5,7 +5,7 @@ usage: check_frames.py BUILD_DIR SOURCE_ROOT
 Rows
     Each row of FRAMES names a source, a part of the name of a function in
     the object of that source, and the frame that the function builds.  The
-    first three kinds read the entry block, and the other two read each
+    first four kinds read the entry block, and the other two read each
     instruction:
       lean    no save of a register (the saves) and no realignment of the
               stack.  A push of rbp for the frame pointer is part of a lean
@@ -13,6 +13,8 @@ Rows
       heavy   at least one save of a register or one realignment of the
               stack.
       moved   at least one save of a register by a mov.
+      few     at most MOST_SAVES saves of a register, and no realignment of
+              the stack.
       leaf    no call.  A function that keeps an array in its frame calls
               __stack_chk_fail after the test of its canary, so no array
               stands in the frame of a leaf.
@@ -30,11 +32,13 @@ Rows
               each replay op saves registers for the copy that it does not
               run.
     built     built_frame_probe of test/shape/hot_frames.cpp, one call of
-              Vigil::dispatch_built_op, moves registers to the stack at its
-              entry.  The door of a kernel builds the entry of the op in its
-              slot and replays it from there, and that takes more registers
-              than the caller-saved ones.  The row is no control.  When the door
-              builds a lean frame, the row becomes a lean row.
+              Vigil::dispatch_built_op, saves at most two registers at its
+              entry.  Each replayed op pays them.  The record of an op takes
+              five callee-saved registers.  In the preset release, on a host
+              with AVX-512, each save stands behind the branch to the record,
+              so the entry saves none.  At the level x86-64-v3, GCC saves two
+              of them at the entry.  When both save none, the row becomes a
+              lean row.
     meta      meta_read_probe of test/shape/hot_frames.cpp, one read_meta of
               crucible/Serialize.h, is a leaf.  The descriptor comes from its
               image without a copy of the fields.  A copy goes through the
@@ -100,6 +104,9 @@ READERS = frozenset({"cmp", "test", "push"})
 LEAN = "lean"
 HEAVY = "heavy"
 MOVED = "moved"
+FEW = "few"
+# The most saves of the entry block of a few row.
+MOST_SAVES = 2
 LEAF = "leaf"
 CALLING = "calling"
 
@@ -117,7 +124,7 @@ class FrameRow:
 HOT_FRAMES = "test/shape/hot_frames.cpp"
 FRAMES = (
     FrameRow(HOT_FRAMES, "crucible::shape::dispatch_frame_probe", LEAN, "a call of Vigil::dispatch_op"),
-    FrameRow(HOT_FRAMES, "crucible::shape::built_frame_probe", MOVED, "a call of Vigil::dispatch_built_op"),
+    FrameRow(HOT_FRAMES, "crucible::shape::built_frame_probe", FEW, "a call of Vigil::dispatch_built_op"),
     FrameRow(HOT_FRAMES, "crucible::shape::saved_frame_control", HEAVY, "five values live across a call, the control"),
     FrameRow(HOT_FRAMES, "crucible::shape::two_arm_control", MOVED, "a save that one arm does not share, the control"),
     FrameRow(HOT_FRAMES, "crucible::shape::meta_read_probe", LEAF, "a call of read_meta"),
@@ -206,7 +213,10 @@ def frame_problems(row: FrameRow, name: str, block: list) -> list[str]:
             return []
         problem = f"{name}, {row.claim}, saves no register and does not realign the stack in its entry block"
         return [f"{problem}, so the control does not hold"]
-    return [f"{name}, {row.claim}, saves a register in its entry block: {item}" for item in pushed + moved] + [
+    saves = pushed + moved
+    if row.frame == FEW and len(saves) <= MOST_SAVES:
+        saves = []
+    return [f"{name}, {row.claim}, saves a register in its entry block: {item}" for item in saves] + [
         f"{name}, {row.claim}, realigns the stack in its entry block: {item}" for item in aligns
     ]
 
