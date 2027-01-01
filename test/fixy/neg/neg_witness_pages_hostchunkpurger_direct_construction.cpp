@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::pages::HostChunkPurger{forge::rvalue<foundation::permissions::SingletonClaim<fixy::pages::HostChunkPurgerTag>>(), forge::rvalue<foundation::os::Nanoseconds>()};
+    [[maybe_unused]] auto forged = fixy::pages::HostChunkPurger{forge::rvalue<fixy::pages::HostPurgerClaim>(), forge::rvalue<foundation::os::Nanoseconds>()};
     return 0;
 }

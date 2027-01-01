@@ -78,8 +78,8 @@
 //   foundation/alloc/Purge.h, which makes the proof of the one purger of the
 //   host.  HostChunkPurge befriends only HostChunkPurgeDoor, whose one
 //   definition below reaches the purge only for the purger, so no other code
-//   purges the host source.  The purger holds the singleton claim of
-//   HostChunkPurgerTag: a second mint gives no value while a purger lives,
+//   purges the host source.  The purger holds the one claim of the process
+//   (HostPurgerClaim): a second mint gives no value while a purger lives,
 //   and the end of the purger frees the claim for the next mint.  The purger
 //   does not move, so the mint builds it in a Box, and one thread at a time
 //   holds the Box.  The home row of HostChunkPurgeDoor in
@@ -87,6 +87,14 @@
 //   A purger ends with no word to the memory helper (fixy/os/MemoryHelper.h),
 //   which looks for the claim itself.  So free memory goes back within four
 //   decay times after the end of a purger.
+//
+// Fork
+//   A child has only the thread that called fork.  So the purger of another
+//   thread, such as the one of a pipeline, works no more in the child.  The
+//   claim keeps the thread that used the purger last, and the child hook of the
+//   memory helper frees the claim of a thread that the child does not have.  A
+//   purger whose claim is free, or belongs to a later purger, purges nothing, and
+//   its end frees nothing.  A purger of the thread that forked keeps its claim.
 //
 // Context
 //   A step gives its ranges back with one process_madvise, and a range that this
@@ -109,15 +117,17 @@
 #include <fixy/os/GrantKey.h>
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
+#include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/alloc/Purge.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
+#include <foundation/core/Values.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/PageSource.h>
-#include <foundation/permissions/SingletonClaim.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -142,9 +152,67 @@ inline constexpr ::foundation::os::Nanoseconds kBoxWait{std::uint64_t{1000000}};
 // A reading of CLOCK_MONOTONIC in nanoseconds.
 using MonotonicReading = ::fixy::MonotonicClockBytes<std::uint64_t>;
 
-// The tag of the one purger of the host of the process (the singleton
-// claim).
-struct HostChunkPurgerTag final {};
+namespace detail {
+
+// The state of the claim of the one purger of the host.  Each purger has a number of its own, from 1.
+struct PurgerClaimCell {
+    // The number of the purger that holds the claim, or zero for a free claim.
+    ::foundation::core::Atomic<std::uint64_t> holder{std::uint64_t{0}};
+    // The thread that used that purger last, and the number of that purger.  The thread stands before its
+    // number, so a fork between the two writes finds a number that is no holder.
+    ::foundation::core::Atomic<::foundation::core::ThreadIdentity> user{::foundation::core::ThreadIdentity::no_thread};
+    ::foundation::core::Atomic<std::uint64_t> used{std::uint64_t{0}};
+    // The count of the numbers.
+    ::foundation::core::Atomic<std::uint64_t> numbers{std::uint64_t{0}};
+};
+
+CRUCIBLE_PROCESS_WIDE inline constinit PurgerClaimCell purger_claim_cell{};
+
+// Frees the claim in a child of a fork, unless the calling thread used the purger last.  The child hook of
+// the memory helper calls it, on the one thread of the child (the fork).
+void free_purger_claim_of_lost_thread_() noexcept;
+
+// The door that makes a claim (below).
+struct PurgerClaimDoor;
+
+}  // namespace detail
+
+// The claim of the one purger of the host of the process (one purger).  It moves into its purger and does not
+// copy, and its end frees it for the next one.
+class [[nodiscard]] HostPurgerClaim final {
+public:
+    HostPurgerClaim(HostPurgerClaim&& other) noexcept
+        : number_{::foundation::core::exchange(other.number_, std::uint64_t{0})} {}
+    HostPurgerClaim(HostPurgerClaim const&) = delete("a claim names the one purger of the host");
+    HostPurgerClaim& operator=(HostPurgerClaim const&) = delete("a claim names the one purger of the host");
+    HostPurgerClaim& operator=(HostPurgerClaim&&) =
+        delete("an assignment would end the claim of the target in the middle of the life of its purger");
+
+    ~HostPurgerClaim();
+
+    // True while the claim holds, with a note of the calling thread as the one that uses the purger.  False in a
+    // child whose fork left the thread of the purger out (the fork).
+    [[nodiscard]] bool try_use() const noexcept;
+
+private:
+    friend struct detail::PurgerClaimDoor;
+
+    explicit HostPurgerClaim(std::uint64_t number) noexcept : number_{number} {}
+
+    static void note_user_(std::uint64_t number) noexcept;
+
+    std::uint64_t number_ = 0;
+};
+
+namespace detail {
+
+// The door that makes a claim.  No object of it exists.
+struct PurgerClaimDoor final : ::foundation::NoObject<PurgerClaimDoor> {
+    // The claim, or no value while another purger holds it.  Complexity: two atomic changes.
+    [[nodiscard]] static ::foundation::core::Option<HostPurgerClaim> try_take() noexcept;
+};
+
+}  // namespace detail
 
 // A context that purges: its row admits the two calls of a step.
 template <class Ctx>
@@ -220,12 +288,12 @@ public:
     }
 
     // One step of the purge of the host source, with no look at the period.  The
-    // caller lets a decay time pass after each step that flips.  Complexity: one
-    // bounded step.
+    // caller lets a decay time pass after each step that flips.  A purger that lost
+    // its claim gives a flip with no page (the fork).  Complexity: one bounded step.
     template <class Ctx>
         requires CtxPurgesChunks<Ctx>
     [[nodiscard]] ::foundation::alloc::PurgeStep step(Ctx const& /*ctx*/) noexcept {
-        return ::foundation::alloc::HostChunkPurgeDoor::purge_();
+        return step_();
     }
 
     // The time from now to the next work of purge, a step or a look at the
@@ -257,14 +325,14 @@ private:
         requires CtxPurgesChunks<Ctx> && PurgerBody<Body>
     friend bool with_host_chunk_purger(Ctx const& ctx, Body const& body) noexcept;
 
-    HostChunkPurger(::foundation::permissions::SingletonClaim<HostChunkPurgerTag>&& claim,
-                    ::foundation::os::Nanoseconds decay) noexcept
-        : claim_{static_cast<::foundation::permissions::SingletonClaim<HostChunkPurgerTag>&&>(claim)}, decay_{decay} {}
+    HostChunkPurger(HostPurgerClaim&& claim, ::foundation::os::Nanoseconds decay) noexcept
+        : claim_{static_cast<HostPurgerClaim&&>(claim)}, decay_{decay} {}
 
-    // The bodies of purge and trim, which take no context
+    // The bodies of purge, step and trim, which take no context
     // (src/fixy/os/ChunkPurger.cpp), so each caller shares one body.
     [[nodiscard]] ::foundation::core::Option<::foundation::alloc::PurgeStep>
     purge_at_(MonotonicReading const& now) noexcept;
+    [[nodiscard]] ::foundation::alloc::PurgeStep step_() noexcept;
     [[nodiscard]] ::foundation::alloc::PurgeCensus trim_() noexcept;
 
     // One look at the boxes, and the time to the next one (the boxes).
@@ -272,7 +340,7 @@ private:
 
     // The claim of the one purger of the host, which the end of the purger
     // frees.
-    ::foundation::permissions::SingletonClaim<HostChunkPurgerTag> const claim_;
+    HostPurgerClaim const claim_;
     ::foundation::os::Nanoseconds decay_{std::uint64_t{0}};
     // The reading at the start of the period, after the first call.
     ::foundation::core::Option<MonotonicReading> period_start_{};
@@ -296,12 +364,10 @@ template <class Ctx>
 mint_host_chunk_purger(Ctx const& ctx, ::foundation::os::Nanoseconds decay) noexcept {
     namespace eff = ::foundation::effects;
     using Minted = ::foundation::core::Option<::foundation::core::Box<HostChunkPurger>>;
-    CRUCIBLE_LET_ELSE(claim, ::foundation::permissions::mint_singleton_claim<HostChunkPurgerTag>(), Minted{});
+    CRUCIBLE_LET_ELSE(claim, detail::PurgerClaimDoor::try_take(), Minted{});
     return Minted::some(::foundation::core::mint_box_built<HostChunkPurger>(
-        eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx), [&claim, decay]() noexcept {
-            return HostChunkPurger{static_cast<::foundation::permissions::SingletonClaim<HostChunkPurgerTag>&&>(claim),
-                                   decay};
-        }));
+        eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx),
+        [&claim, decay]() noexcept { return HostChunkPurger{static_cast<HostPurgerClaim&&>(claim), decay}; }));
 }
 
 // Runs body with the purger of the host in the frame of the call, so it takes no block (one
@@ -309,9 +375,8 @@ mint_host_chunk_purger(Ctx const& ctx, ::foundation::os::Nanoseconds decay) noex
 template <class Ctx, class Body>
     requires CtxPurgesChunks<Ctx> && PurgerBody<Body>
 [[nodiscard]] bool with_host_chunk_purger(Ctx const& /*ctx*/, Body const& body) noexcept {
-    CRUCIBLE_LET_ELSE(claim, ::foundation::permissions::mint_singleton_claim<HostChunkPurgerTag>(), false);
-    HostChunkPurger purger{static_cast<::foundation::permissions::SingletonClaim<HostChunkPurgerTag>&&>(claim),
-                           kHostChunkDecay};
+    CRUCIBLE_LET_ELSE(claim, detail::PurgerClaimDoor::try_take(), false);
+    HostChunkPurger purger{static_cast<HostPurgerClaim&&>(claim), kHostChunkDecay};
     ::foundation::linear::call_lent(body, purger);
     return true;
 }

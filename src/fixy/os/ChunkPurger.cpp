@@ -6,6 +6,7 @@
 #include <fixy/os/ChunkPurger.h>
 
 #include <foundation/alloc/Purge.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/os/PageSource.h>
 
@@ -41,13 +42,54 @@ namespace {
 
 }  // namespace
 
+void detail::free_purger_claim_of_lost_thread_() noexcept {
+    PurgerClaimCell& cell = purger_claim_cell;
+    std::uint64_t const holder = cell.holder.load_acquire();
+    bool const is_mine =
+        cell.used.load_acquire() == holder && cell.user.load_acquire() == ::foundation::core::calling_thread_identity();
+    if (!is_mine) cell.holder.store_release(0);
+}
+
+::foundation::core::Option<HostPurgerClaim> detail::PurgerClaimDoor::try_take() noexcept {
+    std::uint64_t const number = purger_claim_cell.numbers.fetch_add_acq_rel(1) + 1;
+    if (purger_claim_cell.holder.cas_acq_rel(std::uint64_t{0}, number).is_err()) return ::foundation::core::none;
+    HostPurgerClaim::note_user_(number);
+    return ::foundation::core::some(HostPurgerClaim{number});
+}
+
+HostPurgerClaim::~HostPurgerClaim() {
+    if (number_ != 0) static_cast<void>(detail::purger_claim_cell.holder.cas_acq_rel(number_, std::uint64_t{0}));
+}
+
+bool HostPurgerClaim::try_use() const noexcept {
+    if (detail::purger_claim_cell.holder.load_acquire() != number_) return false;
+    note_user_(number_);
+    return true;
+}
+
+// A pipeline asks for its purger after each message, so a thread that used it last writes nothing.
+void HostPurgerClaim::note_user_(std::uint64_t number) noexcept {
+    detail::PurgerClaimCell& cell = detail::purger_claim_cell;
+    ::foundation::core::ThreadIdentity const caller = ::foundation::core::calling_thread_identity();
+    if (cell.used.load_acquire() == number && cell.user.load_acquire() == caller) return;
+    cell.user.store_release(caller);
+    cell.used.store_release(number);
+}
+
 HostChunkPurger::~HostChunkPurger() {
-    if (box_start_.is_some()) ::foundation::alloc::HostChunkPurgeDoor::close_boxes_();
+    if (box_start_.is_some() && claim_.try_use()) ::foundation::alloc::HostChunkPurgeDoor::close_boxes_();
+}
+
+::foundation::alloc::PurgeStep HostChunkPurger::step_() noexcept {
+    if (!claim_.try_use())
+        return ::foundation::alloc::PurgeStep{.progress = ::foundation::alloc::PurgeProgress::flipped};
+    return ::foundation::alloc::HostChunkPurgeDoor::purge_();
 }
 
 ::foundation::core::Option<::foundation::alloc::PurgeStep>
 HostChunkPurger::purge_at_(MonotonicReading const& now) noexcept {
     using Stepped = ::foundation::core::Option<::foundation::alloc::PurgeStep>;
+    if (!claim_.try_use()) return Stepped{};
     if (period_start_.is_none()) {
         period_start_ = ::foundation::core::Option<MonotonicReading>::some(now);
         return Stepped{};
@@ -99,7 +141,7 @@ void HostChunkPurger::serve_boxes_(MonotonicReading const& now) noexcept {
     ::foundation::alloc::PurgeCensus total{};
     std::uint32_t flips = 0;
     while (flips < 2) {
-        ::foundation::alloc::PurgeStep const step = ::foundation::alloc::HostChunkPurgeDoor::purge_();
+        ::foundation::alloc::PurgeStep const step = step_();
         total = ::foundation::alloc::add_census(total, step.census);
         if (step.progress == ::foundation::alloc::PurgeProgress::flipped) ++flips;
     }

@@ -2653,8 +2653,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::pages::ThpDefragOfText,
      "the validator of the text of the compaction setting of the THP: it has a static check only, no object of it "
      "exists, and it is never a value"},
-    {^^::fixy::pages::HostChunkPurgerTag,
-     "the tag of the singleton claim of the purger of the host: it holds no value and makes no claim"},
+    {^^::fixy::pages::HostPurgerClaim,
+     "the claim of the one purger of the host: a number in its purger, never a value in a kernel signature"},
     {^^::fixy::pages::HostChunkPurger,
      "the one purger of the host source of the process: a pinned owner of a claim in a Box, and it is never a "
      "template argument of a kernel signature"},

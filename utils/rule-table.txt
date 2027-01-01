@@ -902,9 +902,11 @@ witness <fixy/os/ClockPlant.h> deleted | foundation::os::VdsoClockPlantDoor | fo
 witness <foundation/os/SignalWords.h> private | foundation::os::SignalKey | foundation::os::SignalKey{}
 witness <fixy/os/SignalTesting.h> deleted | foundation::os::SignalTestDoor | foundation::os::SignalTestDoor{}
 witness <fixy/os/ChunkSourceTesting.h> deleted | foundation::alloc::ChunkSourceTestingDoor | foundation::alloc::ChunkSourceTestingDoor{}
-# The purger of the host comes only from its mint, which takes the singleton
-# claim of the purger, and only its door makes the proof of the one purger.
-witness <fixy/os/ChunkPurger.h> private | fixy::pages::HostChunkPurger | fixy::pages::HostChunkPurger{forge::rvalue<foundation::permissions::SingletonClaim<fixy::pages::HostChunkPurgerTag>>(), forge::rvalue<foundation::os::Nanoseconds>()}
+# The purger of the host comes only from its mint, which takes the claim of the
+# one purger, and only its door makes the proof of the one purger.  Only try_take
+# makes a claim.
+witness <fixy/os/ChunkPurger.h> private | fixy::pages::HostChunkPurger | fixy::pages::HostChunkPurger{forge::rvalue<fixy::pages::HostPurgerClaim>(), forge::rvalue<foundation::os::Nanoseconds>()}
+witness <fixy/os/ChunkPurger.h> private | fixy::pages::HostPurgerClaim | fixy::pages::HostPurgerClaim{forge::rvalue<std::uint64_t>()}
 witness <fixy/os/ChunkPurger.h> deleted | foundation::alloc::HostChunkPurgeDoor | foundation::alloc::HostChunkPurgeDoor{}
 witness <foundation/alloc/Purge.h> deleted | foundation::alloc::HostChunkPurge | foundation::alloc::HostChunkPurge{}
 # The key of a sleep in the allocator comes only from the turn of a refused take and
