@@ -433,6 +433,7 @@ def judgment_of(
         if report.mispredicted_calls > 0 and report.indirect_branches > 0
     ]
     notes += [slow_host_text(report) for report in reports if report.slow_windows > 0]
+    notes += [slow_memory_text(report) for report in reports if report.slow_memory_windows > 0]
     return Judgment(tuple(reasons), tuple(notes), drops)
 
 
@@ -444,6 +445,17 @@ def slow_host_text(report: bench_reader.Report) -> str:
         f"{report.window_count:.0f} windows, which hold {report.slow_samples:.0f} of its {report.n:.0f} samples: the "
         f"clock of the core took up to {report.slowest_chain:.2f} times as long and its share of the core up to "
         f"{report.slowest_wide:.2f} times, so a slow time there comes from the host"
+    )
+
+
+def slow_memory_text(report: bench_reader.Report) -> str:
+    """Return the note of a report whose memory reads were slow beside some of its windows: the windows, their samples,
+    and how much slower a read was (the judgment).  The other threads of the bench can be the cause too."""
+    return (
+        f"the memory beside the report {report.name} was slow at {report.slow_memory_windows:.0f} of "
+        f"{report.window_count:.0f} windows, which hold {report.slow_memory_samples:.0f} of its {report.n:.0f} "
+        f"samples: a read took up to {report.slowest_memory:.1f} times as long, so other work on the L3 cache or the "
+        "memory, of the host or of the bench itself, is in their time"
     )
 
 

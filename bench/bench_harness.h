@@ -3015,6 +3015,22 @@ namespace detail {
 #endif
 }
 
+// One cache line of the memory part of the control, which names the line after it.
+struct alignas(64) ControlLine {
+    std::uint64_t next = 0;
+    ::fixy::FixedArray<std::uint64_t, 7> pad_after_next{};
+};
+
+// Writes a line back and drops it from each cache, so the next load of it goes to
+// the memory.
+[[gnu::always_inline]] inline void flush_line_(ControlLine const& line) noexcept {
+#if defined(__x86_64__)
+    asm volatile("clflush %0" : : "m"(line));
+#else
+    asm volatile("dc civac, %0" : : "r"(&line), "m"(line));
+#endif
+}
+
 }  // namespace detail
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
@@ -3433,40 +3449,59 @@ struct WindowSpread {
 // a hypervisor the steal clock sees nothing.  On a loaded core of the bench VM
 // the same calls took 256 and 453 cycles, with the same instructions.
 //
-// The control is a fixed piece of code that touches no memory.  Run::measure
-// runs it before the first window and after each window, between two samples.
-// Each window then has a reading at its start and at its end, and no sample
-// holds one.  A reading has two parts:
+// Work on a core that shares the L3 cache makes each cache miss slower, also with
+// a core of its own for each thread.  Five cores that fill memory in the L3 group
+// of a bench made one read of the L3 cache 20 times slower there.
+//
+// The control is a fixed piece of code.  Run::measure runs it before the first
+// window and after each window, between two samples.  Each window then has a
+// reading at its start and at its end, and no sample holds one.  A reading has
+// three parts, and the first two touch no memory:
 //   - The chain: kControlChains calls of the chain of dependent adds of
 //     CoreClock.  An add takes one cycle, so the chain gives the clock of the
 //     core.  Other work on the core does not change it.
 //   - The wide adds: kControlWides calls of adds that do not wait for each
 //     other.  They use each unit of the core for an add, so other work on the
 //     core makes them slower, up to two times.
+//   - The memory reads: kControlLines loads, each of a line that the control
+//     flushed before, and each after the load before it.  The lines stand in the
+//     frame of the control, and they are in the cache again after the reads.
 // Each part is the least of kControlRepeats repeats, so one interrupt changes no
-// reading.  A reading takes about 2 us.  A partner thread of a bench spins for
+// reading.  A reading takes about 5 us.  A partner thread of a bench spins for
 // at least 10 us before it parks, so the control parks none.
 //
-// A reading is slow when one of its parts takes more than 1 /
-// kControlShareDivisor more time than the best one (is_slow_part).  A window is
-// slow when the reading at its start or at its end is slow.  The report counts
+// The adds of a reading are slow when one of the first two parts takes more than
+// 1 / kControlShareDivisor more time than the best one (is_slow_part).  A window
+// is slow when the adds at its start or at its end are slow.  The report counts
 // the slow windows and their samples, and it keeps each sample in its
 // percentiles.
+//
+// The time of a memory read changes from one to the next, also on a quiet host.
+// So its reference is the median of a run and not the best reading, and a window
+// takes the mean of its two readings.  A window has slow memory when that mean is
+// more than kControlMemoryFactor times the least median of a run of the process.
+// The report counts these windows apart, because the other threads of a bench can
+// make them too.
 //
 // The best chain is the best one of the run, because two cores can have two
 // clocks.  The best wide adds are also the best ones of the process, as the adds
 // in one cycle.  So a run that is slow from its first window to its last one is
 // slow by a run before it.  A process that is slow in each run has no such run,
-// so the report gives the adds in one cycle too, and two processes compare by
-// them.
+// so the report gives the adds in one cycle and the time of a memory read too,
+// and two processes compare by them.
 //
 // A bench with a loop of its own calls read_control() beside its samples, and it
 // gives the readings to judge_control().
 
-// The calls of the two parts of one repeat, and the repeats of one reading.
+// The calls of the parts of one repeat, and the repeats of one reading.
 inline constexpr std::size_t kControlChains = 32;
 inline constexpr std::size_t kControlWides = 128;
+inline constexpr std::size_t kControlLines = 8;
 inline constexpr std::size_t kControlRepeats = 2;
+
+// How many times the reference the memory reads of a window can take.  On a quiet
+// host less than 0.1 % of the windows are over it.
+inline constexpr double kControlMemoryFactor = 1.4;
 
 // The share of the best part that a part can take more, as a divisor: 20 is 5 %.
 // On a core with no other work less than 0.2 % of the readings are over it.
@@ -3479,6 +3514,7 @@ inline constexpr std::size_t kMaxControls = kMaxWindows + 1;
 struct ControlReading {
     std::uint32_t chain = 0;
     std::uint32_t wide = 0;
+    std::uint32_t memory = 0;
 };
 
 // Reads the control on the calling thread.  It is hot, so its loops keep the
@@ -3486,9 +3522,10 @@ struct ControlReading {
 // changes no code of its caller.
 [[nodiscard, gnu::noinline, gnu::hot]] inline ControlReading read_control() noexcept {
     std::uint64_t const overhead = Timer::overhead_cycles();
-    auto const least_ticks = [overhead](auto part) noexcept {
+    auto const least_ticks = [overhead](auto part, auto prepare) noexcept {
         std::uint64_t least = UINT64_MAX;
         for (std::size_t repeat = 0; repeat < kControlRepeats; ++repeat) {
+            prepare();
             std::uint64_t const started = rdtsc_start();
             part();
             std::uint64_t const raw = rdtsc_end() - started;
@@ -3496,26 +3533,55 @@ struct ControlReading {
         }
         return ::fixy::saturating_narrow<std::uint32_t>(least);
     };
+    auto const nothing = []() noexcept {};
     std::uint64_t value = 0;
-    std::uint32_t const chain = least_ticks([&value]() noexcept {
-        for (std::size_t call = 0; call < kControlChains; ++call)
-            detail::add_chain_(value);
-    });
+    std::uint32_t const chain = least_ticks(
+        [&value]() noexcept {
+            for (std::size_t call = 0; call < kControlChains; ++call)
+                detail::add_chain_(value);
+        },
+        nothing);
     do_not_optimize(value);
-    std::uint32_t const wide = least_ticks([]() noexcept {
-        for (std::size_t call = 0; call < kControlWides; ++call)
-            detail::add_wide_();
-    });
-    return ControlReading{.chain = chain, .wide = wide};
+    std::uint32_t const wide = least_ticks(
+        []() noexcept {
+            for (std::size_t call = 0; call < kControlWides; ++call)
+                detail::add_wide_();
+        },
+        nothing);
+
+    // The steps between the lines go up by five and down by three, so no
+    // prefetcher of a constant step loads a line before its turn.
+    using Lines = ::fixy::FixedArray<detail::ControlLine, kControlLines>;
+    Lines lines{detail::ControlLine{.next = 5}, detail::ControlLine{.next = 6}, detail::ControlLine{.next = 7},
+                detail::ControlLine{.next = 0}, detail::ControlLine{.next = 1}, detail::ControlLine{.next = 2},
+                detail::ControlLine{.next = 3}, detail::ControlLine{.next = 4}};
+    std::uint64_t at = 0;
+    std::uint32_t const memory = least_ticks(
+        [&lines, &at]() noexcept {
+            for (std::size_t load = 0; load < kControlLines; ++load)
+                at = lines.at(::fixy::Index<kControlLines>::mask(at)).next;
+        },
+        [&lines]() noexcept {
+            // The end read waits until each line is out of the caches.
+            for (detail::ControlLine const& line : lines)
+                detail::flush_line_(line);
+            keep_in_memory(lines);
+            static_cast<void>(rdtsc_end());
+        });
+    do_not_optimize(at);
+    return ControlReading{.chain = chain, .wide = wide, .memory = memory};
 }
 
 // What judges the readings of a run beside themselves: the time of one tick of
-// the TSC in nanoseconds, the step of the TSC in ticks (Timer), and the most adds
-// in one cycle that an earlier run of the process read, or zero for none.
+// the TSC in nanoseconds, the step of the TSC in ticks (Timer), the most adds in
+// one cycle that an earlier run of the process read, and the least median of the
+// memory reads of such a run in ticks.  Zero stands for no earlier run.
 struct ControlScale {
     double ns_per_tick = 0.0;
     std::uint64_t grain_ticks = 0;
     double best_adds_per_cycle = 0.0;
+    std::uint32_t best_memory_ticks = 0;
+    std::uint32_t pad_after_ticks = 0;
 };
 
 // The control of one run, judged.
@@ -3532,7 +3598,31 @@ struct Control {
     // factor of the best one.
     double slowest_chain = 0.0;
     double slowest_wide = 0.0;
+    // The windows with slow memory and their samples, the median time of one
+    // memory read in nanoseconds, and the slowest window as a factor of the
+    // reference.
+    std::size_t slow_memory_windows = 0;
+    std::size_t slow_memory_samples = 0;
+    double memory_ns = 0.0;
+    double slowest_memory = 0.0;
 };
+
+// The median of the memory reads of a run in ticks: the lower one of the two
+// middle values of an even count, or zero for no reading.  Complexity: quadratic
+// in the readings.
+[[nodiscard]] constexpr std::uint32_t median_memory_ticks(::fixy::View<ControlReading const> readings) noexcept {
+    for (ControlReading const& reading : readings) {
+        std::size_t below = 0;
+        std::size_t not_above = 0;
+        for (ControlReading const& other : readings) {
+            below += other.memory < reading.memory ? std::size_t{1} : std::size_t{0};
+            not_above += other.memory <= reading.memory ? std::size_t{1} : std::size_t{0};
+        }
+        std::size_t const rank = (readings.size() - 1) / 2;
+        if (below <= rank && rank < not_above) return reading.memory;
+    }
+    return 0;
+}
 
 // True when a part of a reading took more time than its share over the best one
 // (the control).  Two steps of the TSC are always allowed, because the best part
@@ -3581,19 +3671,33 @@ struct Control {
         wide *= judged.adds_per_cycle / scale.best_adds_per_cycle;
     judged.slowest_chain = chain > 0.0 ? last_chain / chain : 0.0;
     judged.slowest_wide = wide > 0.0 ? last_wide / wide : 0.0;
+    std::uint32_t const median = median_memory_ticks(readings);
+    bool const has_better_run = scale.best_memory_ticks > 0 && scale.best_memory_ticks < median;
+    double const memory = has_better_run ? scale.best_memory_ticks : median;
+    judged.memory_ns = median * scale.ns_per_tick / static_cast<double>(kControlLines);
 
-    auto const is_slow_at = [&](std::size_t place) noexcept {
-        for (auto const reading : readings.get(place))
-            return is_slow_part(reading->chain, chain, scale.grain_ticks)
-                || is_slow_part(reading->wide, wide, scale.grain_ticks);
-        return false;
+    auto const is_slow = [&](ControlReading const& reading) noexcept {
+        return is_slow_part(reading.chain, chain, scale.grain_ticks)
+            || is_slow_part(reading.wide, wide, scale.grain_ticks);
     };
     std::size_t begin = 0;
     std::size_t window = 0;
     for (std::size_t const end : ends) {
-        if (window + 1 < readings.size() && (is_slow_at(window) || is_slow_at(window + 1))) {
-            judged.slow_windows += 1;
-            judged.slow_samples += end > begin ? end - begin : 0;
+        std::size_t const samples = end > begin ? end - begin : 0;
+        for (auto const early : readings.get(window)) {
+            for (auto const late : readings.get(window + 1)) {
+                if (is_slow(*early) || is_slow(*late)) {
+                    judged.slow_windows += 1;
+                    judged.slow_samples += samples;
+                }
+                double const mean = early->memory * 0.5 + late->memory * 0.5;
+                double const factor = memory > 0.0 ? mean / memory : 0.0;
+                judged.slowest_memory = ::fixy::max(judged.slowest_memory, factor);
+                if (factor > kControlMemoryFactor) {
+                    judged.slow_memory_windows += 1;
+                    judged.slow_memory_samples += samples;
+                }
+            }
         }
         begin = end;
         ++window;
@@ -3602,32 +3706,40 @@ struct Control {
 }
 
 // The control that a test plants in place of each reading of a run
-// (Run::control_for_test): the same fast reading at each place, and wide adds of
-// twice the time at the place slow_reading.  kNoPlantedReading names no place.  A
-// plant is a value and no borrow, as each plant of a Run.
+// (Run::control_for_test): the same fast reading at each place, wide adds of twice
+// the time at the place slow_reading, and memory reads of four times the time at
+// the place slow_memory.  kNoPlantedReading names no place.  A plant is a value and
+// no borrow, as each plant of a Run.
 inline constexpr std::uint32_t kNoPlantedReading = UINT32_MAX;
 struct PlantedControl {
     std::uint32_t slow_reading = kNoPlantedReading;
+    std::uint32_t slow_memory = kNoPlantedReading;
 
     [[nodiscard]] constexpr ControlReading reading_at(std::size_t place) const noexcept {
-        constexpr ControlReading kFast{.chain = 1500, .wide = 1500};
-        return place == slow_reading ? ControlReading{.chain = kFast.chain, .wide = 2 * kFast.wide} : kFast;
+        return ControlReading{.chain = 1500,
+                              .wide = place == slow_reading ? 3000U : 1500U,
+                              .memory = place == slow_memory ? 8000U : 2000U};
     }
 };
 
 namespace detail {
 
 // Judges the readings of a run on this host, and keeps the most adds in one cycle
-// of the runs of the process (the control).
+// and the least median of the memory reads of the runs of the process (the
+// control).
 [[nodiscard]] inline Control judge_control_of_process(::fixy::View<ControlReading const> readings,
                                                       ::fixy::View<std::size_t const> ends) noexcept {
     // The adds in one cycle, in thousandths, because the largest value of an
     // atomic needs an integer.
     static constinit ::fixy::Atomic<std::uint32_t> best_milli_adds{std::uint32_t{0}};
+    static constinit ::fixy::Atomic<std::uint32_t> best_memory{std::uint32_t{UINT32_MAX}};
+    std::uint32_t const memory = median_memory_ticks(readings);
+    std::uint32_t const before = memory > 0 ? best_memory.fetch_min_acq_rel(memory) : best_memory.load_acquire();
     Control const judged = judge_control(readings, ends,
                                          ControlScale{.ns_per_tick = Timer::ns_per_cycle(),
                                                       .grain_ticks = Timer::grain_cycles(),
-                                                      .best_adds_per_cycle = best_milli_adds.load_acquire() / 1000.0});
+                                                      .best_adds_per_cycle = best_milli_adds.load_acquire() / 1000.0,
+                                                      .best_memory_ticks = before == UINT32_MAX ? 0U : before});
     static_cast<void>(
         best_milli_adds.fetch_max_acq_rel(::fixy::saturating_narrow<std::uint32_t>(judged.adds_per_cycle * 1000.0)));
     return judged;
@@ -4247,6 +4359,10 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
                            control.slow_windows, window_count, Fixed<2>{control.slowest_chain},
                            Fixed<2>{control.slowest_wide});
         }
+        if (control.slow_memory_windows > 0) {
+            ::fixy::report(Sink::Out, "  [slow memory in {} of {} windows: a read took up to {} times as long]",
+                           control.slow_memory_windows, window_count, Fixed<1>{control.slowest_memory});
+        }
         ::fixy::report(Sink::Out, "\n");
         if (pause.is_over_bound()) print_pause_();
         if (is_window_judged) {
@@ -4334,6 +4450,11 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
                            control.readings, control.slow_windows, control.slow_samples, Fixed<4>{control.core_ghz},
                            Fixed<3>{control.adds_per_cycle}, Fixed<3>{control.slowest_chain},
                            Fixed<3>{control.slowest_wide});
+            ::fixy::report(Sink::Out,
+                           ",\"slow_memory_windows\":{},\"slow_memory_samples\":{},\"memory_ns\":{},"
+                           "\"slowest_memory\":{}",
+                           control.slow_memory_windows, control.slow_memory_samples, Fixed<1>{control.memory_ns},
+                           Fixed<3>{control.slowest_memory});
         }
         for (IndirectBranches const& counted : counted_branches())
             ::fixy::report(Sink::Out, ",\"indirect_branches\":{},\"indirect_misses\":{},\"mispredicted_calls\":{}",

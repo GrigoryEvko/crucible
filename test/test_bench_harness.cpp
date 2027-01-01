@@ -2657,6 +2657,28 @@ void test_control_judges_planted_readings() {
     CHECK(slow_run.slow_windows == 4u && slow_run.slow_samples == 100u);
     CHECK(slow_run.slowest_wide > 1.99 && slow_run.slowest_wide < 2.01);
 
+    // Memory reads of 800, 1000, 1100, 4000 and 1200 ticks have the median 1100, so
+    // each window with the reading 3 has a mean of over 1.4 times the median.  Eight
+    // reads in 1100 ticks of 0.5 ns take 68.75 ns each.
+    constexpr auto kMemory = [](std::uint32_t ticks) {
+        return bench::ControlReading{.chain = 1000, .wide = 2000, .memory = ticks};
+    };
+    const Readings slow_reads{kMemory(800), kMemory(1000), kMemory(1100), kMemory(4000), kMemory(1200)};
+    CHECK(bench::median_memory_ticks(slow_reads.view()) == 1100u);
+    const bench::Control reads = judge(slow_reads);
+    CHECK(reads.slow_windows == 0u && reads.slow_memory_windows == 2u && reads.slow_memory_samples == 70u);
+    CHECK(reads.memory_ns > 68.7 && reads.memory_ns < 68.8);
+    CHECK(reads.slowest_memory > 2.36 && reads.slowest_memory < 2.37);
+    // One slow reading beside a quiet one is not over the bound of the mean.
+    const Readings one_read{kMemory(1000), kMemory(1000), kMemory(1700), kMemory(1000), kMemory(1000)};
+    CHECK(judge(one_read).slow_memory_windows == 0u);
+    // An earlier run with a median of 500 ticks makes each window slow.
+    const Readings even{kMemory(1000), kMemory(1000), kMemory(1000), kMemory(1000), kMemory(1000)};
+    CHECK(judge(even).slow_memory_windows == 0u);
+    CHECK(judge(even, bench::ControlScale{.ns_per_tick = 0.5, .grain_ticks = 1, .best_memory_ticks = 500})
+              .slow_memory_windows
+          == 4u);
+
     const bench::Control none = bench::judge_control(::fixy::View<const bench::ControlReading>{},
                                                      ::fixy::View<const std::size_t>{}, bench::ControlScale{});
     CHECK(none.readings == 0u && none.slow_windows == 0u);
@@ -2683,8 +2705,13 @@ void test_planted_slow_control_marks_its_windows() {
     const bench::Report first = measure(bench::PlantedControl{.slow_reading = 0});
     CHECK(first.control.slow_windows == 1u);
 
+    const bench::Report memory = measure(bench::PlantedControl{.slow_memory = 2});
+    CHECK(memory.control.slow_memory_windows == 2u && memory.control.slow_windows == 0u);
+    CHECK(memory.control.slow_memory_samples > 0u && memory.control.slow_memory_samples < memory.pct.n);
+
     const bench::Report quiet = measure(bench::PlantedControl{});
     CHECK(quiet.control.slow_windows == 0u && quiet.control.slow_samples == 0u);
+    CHECK(quiet.control.slow_memory_windows == 0u);
 }
 
 // A Run with no plant reads the control on the host: each window has its two
@@ -2696,6 +2723,7 @@ void test_run_reads_the_control_of_the_host() {
     CHECK(report.control.core_ghz > 0.1 && report.control.core_ghz < 20.0);
     CHECK(report.control.adds_per_cycle > 0.5 && report.control.adds_per_cycle < 16.0);
     CHECK(report.control.slow_windows <= report.window_count);
+    CHECK(report.control.memory_ns > 1.0 && report.control.memory_ns < 100000.0);
 }
 
 }  // namespace

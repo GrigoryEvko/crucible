@@ -184,6 +184,16 @@ def judgment_cases(expect: testing.Expect) -> None:
         and "up to 1.77 times" in marked.notes[0]
         and unmarked == bench_record.Judgment(()),
     )
+    beside = report(**control, slow_memory_windows=9, slow_memory_samples=200, memory_ns=110, slowest_memory=4.6)
+    marked = bench_record.judgment_of(0, (beside,), {224: 0.0}, 2.0)
+    expect(
+        f"a report with slow memory beside some windows gives a note of its own and stays valid: {marked}",
+        marked.reasons == ()
+        and marked.drops == {}
+        and len(marked.notes) == 1
+        and "slow at 9 of 40 windows, which hold 200 of its" in marked.notes[0]
+        and "up to 4.6 times" in marked.notes[0],
+    )
     window_cases(expect)
 
 

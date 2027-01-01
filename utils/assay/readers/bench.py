@@ -103,7 +103,10 @@ Report
     cycle, each by the best reading.  slowest_chain and slowest_wide are the
     times of the two parts of the slowest reading, as a factor of the best: the
     first is over 1 for a lower clock, and only the second for other work on
-    the core.
+    the core.  memory_ns is the median time of one read of the memory beside the
+    windows.  slow_memory_windows counts the windows with slow memory reads,
+    slow_memory_samples their samples, and slowest_memory is the slowest window
+    as a factor of the reference.
 
 Rows
     The text of a report is one line, and it gives the percentiles in the
@@ -166,6 +169,10 @@ OPTIONAL_NUMBERS = (
     "adds_per_cycle",
     "slowest_chain",
     "slowest_wide",
+    "slow_memory_windows",
+    "slow_memory_samples",
+    "memory_ns",
+    "slowest_memory",
 )
 # The optional text field of the host profile of a run, and empty when the report does not give it (the report).
 HOST_PROFILE = "host_profile"
@@ -242,6 +249,10 @@ class Report:
     adds_per_cycle: float = 0.0
     slowest_chain: float = 0.0
     slowest_wide: float = 0.0
+    slow_memory_windows: float = 0.0
+    slow_memory_samples: float = 0.0
+    memory_ns: float = 0.0
+    slowest_memory: float = 0.0
     # The fields after the marker take a keyword only, so no list of numbers fills the text of the profile.
     _: KW_ONLY
     host_profile: str = ""
