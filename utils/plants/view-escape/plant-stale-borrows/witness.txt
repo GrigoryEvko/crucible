@@ -1751,7 +1751,8 @@ error orders src/orders.cpp:88 | this use reads a borrow of items in a closure a
 # (68).  The old value of the target of a move ends in the callee (76).  The second pass of a loop
 # reads after the first one ended the new home (86).  A callee also ends the new home itself (107),
 # or it swaps two times (116), and a loop swaps in each pass (127).  An owner that ended stays ended
-# after more calls than the walk follows (142).
+# after more calls than the walk follows (142).  The paths of a loop ask different questions after it,
+# and the owner of one path ends (173).
 compile owner_swaps src/owner_swaps.cpp must-consume=on
 flag owner_swaps -freflection
 exit owner_swaps fail
@@ -1765,6 +1766,7 @@ finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:107:12 | borrow
 finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:116:12 | borrow of first in view after a call of planted::swap_two_times with first
 finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:127:12 | borrow of first in view after an assignment of second
 finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:142:12 | borrow of second in view after a call of planted::swap_and_end with second
+finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:173:12 | borrow of first in view after the end of the scope of one
 error owner_swaps src/owner_swaps.cpp:38 | this use reads a borrow of first in view after an assignment of second
 error owner_swaps src/owner_swaps.cpp:48 | this use reads a borrow of first in view after an assignment of first
 error owner_swaps src/owner_swaps.cpp:58 | this use reads a borrow of first in view after the end of the scope of inner
@@ -1775,6 +1777,7 @@ error owner_swaps src/owner_swaps.cpp:107 | this use reads a borrow of second in
 error owner_swaps src/owner_swaps.cpp:116 | this use reads a borrow of first in view after a call of planted::swap_two_times with first
 error owner_swaps src/owner_swaps.cpp:127 | this use reads a borrow of first in view after an assignment of second
 error owner_swaps src/owner_swaps.cpp:142 | this use reads a borrow of second in view after a call of planted::swap_and_end with second
+error owner_swaps src/owner_swaps.cpp:173 | this use reads a borrow of first in view after the end of the scope of one
 
 # In the unit kept_owners the owner goes into a Box (33) or into one of two arguments (44), and each
 # home ends.  The body of a loop ends the owner of the View that the loop reads (50).  A callee takes

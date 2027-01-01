@@ -142,4 +142,35 @@ unsigned long many_calls_after_the_end() noexcept {
     return view.size();
 }
 
+// The body of a template comes after the walk of its caller, so each call asks a question.
+template <class Owner>
+Owner give_back(Owner owner) noexcept {
+    return owner;
+}
+
+template <class Owner>
+void put_in_one(Owner& one, Owner& two, Owner given, bool is_first) noexcept {
+    if (is_first) {
+        one = std::move(given);
+    } else {
+        two = std::move(given);
+    }
+}
+
+unsigned long questions_after_a_loop() noexcept {
+    Items first{};
+    Items second{};
+    View const view = first.view();
+    for (int turn = 0; turn < 1; ++turn) {
+        swap_owners(first, second);
+    }
+    {
+        Items one{};
+        Items two{};
+        put_in_one(one, two, std::move(second), true);
+    }
+    first = give_back(std::move(first));
+    return view.size();
+}
+
 }  // namespace planted

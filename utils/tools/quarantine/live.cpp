@@ -12687,21 +12687,20 @@ void judge_alias_calls(std::map<AliasPair, AliasLines>& facts) {
     alias_calls.clear();
 }
 
-// True when the homes with the questions ONE and OTHER are of two paths that join: one of them has each
-// question of the other one, and each question more is of a different call.  On one path, a later call
-// replaces the form that it finds, so a form with fewer questions stays only on a path without that call,
-// as the paths of a loop with one pass and with two.  Complexity: linear in the questions, times their count.
+// True when the homes with the questions ONE and OTHER are of two paths that join, as the paths of a loop
+// with one pass and with two.  A call on one path replaces the form that it finds by forms with different
+// homes for its question, so two forms of one path differ in the home of a common question.  Two paths
+// can also ask different questions after the join, because the owner is at a different place on each one.
+// Complexity: the product of the two counts of questions.
 bool are_of_two_paths(const std::set<HomeCall>& one, const std::set<HomeCall>& other) {
-    const std::set<HomeCall>& few = one.size() < other.size() ? one : other;
-    const std::set<HomeCall>& many = one.size() < other.size() ? other : one;
-    if (few.size() == many.size() || !std::includes(many.begin(), many.end(), few.begin(), few.end())) {
-        return false;
-    }
-    return std::all_of(many.begin(), many.end(), [&](const HomeCall& call) {
-        return few.count(call) != 0 || std::none_of(few.begin(), few.end(), [&](const HomeCall& known) {
-                   return known.key == call.key && known.callee == call.callee;
-               });
-    });
+    auto const has_same_homes = [](const std::set<HomeCall>& from, const std::set<HomeCall>& to) {
+        return std::all_of(from.begin(), from.end(), [&](const HomeCall& call) {
+            return to.count(call) != 0 || std::none_of(to.begin(), to.end(), [&](const HomeCall& known) {
+                       return known.key == call.key && known.callee == call.callee;
+                   });
+        });
+    };
+    return one != other && has_same_homes(one, other) && has_same_homes(other, one);
 }
 
 // The end that makes USE stale, with its text, or an empty text (the homes of an owner).  The
