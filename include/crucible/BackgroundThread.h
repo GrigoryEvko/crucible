@@ -2382,46 +2382,63 @@ public:
         uint64_t tails = 0;
     };
 
-    // The sum of what the producer gave so far.
+    // The sum of what the producer gave so far, with each op that a full buffer refused.  So the growth
+    // over an iteration is the size of the iteration, also when it lost an op.
     [[nodiscard]] BufferUse buffer_use() const noexcept {
         const auto ring = ring_->owner_view();
         const MetaLogConsumerView log = meta_log_->owner_view();
-        return BufferUse{.ops = ring->total_produced(),
-                         .records = log->total_produced().raw(),
-                         .tails = ::fixy::bit_cast<uint64_t>(log->tails_produced())};
+        return BufferUse{.ops = ring->total_produced() + ring->drops() + log->refused_ops() + log->refused_tails(),
+                         .records = log->total_produced().raw() + log->refused_records(),
+                         .tails = ::fixy::bit_cast<uint64_t>(log->tails_produced()) + log->refused_tails()};
     }
 
     // One part in so many of a buffer can wait for a pipeline that keeps pace with the program.
     static constexpr uint64_t KEPT_PACE_PART = 8;
+    // The iterations of a program that repeats one iteration, which the log must hold at one time so that
+    // the pipeline gets on.  The detect stage finds the first boundary at an op of the third one, because a
+    // boundary needs two equal iterations before it, and the stage holds these two up to then.
+    static constexpr uint64_t ITERATIONS_HELD = 3;
 
-    // True when the recording takes an iteration of that size.  Each of the three buffers has room for
-    // it, or the stages give the room of that buffer back while the ops come.  Only the producer calls
-    // it, so the room can only grow after the call.
+    // The room of the three buffers for an iteration of that size (crucible/RoomWait.h).  Only the
+    // producer calls it, and only the producer takes room, so the answer whole stays true while the
+    // iteration comes.  A segment of the log is no second limit.  The log has more segments than its records
+    // can fill and the keeper can hold, so the writer gets one each time (foundation/alloc/SegmentTurns.h).
     //
-    // An iteration that is larger than a buffer never has its room.  The ring and the tails are
-    // almost empty at each time while the pipeline keeps pace (KEPT_PACE_PART).  The log is not: it
-    // holds the records of each iteration up to the copy of the build stage.  The detect stage
-    // also holds an iteration that it cuts only at an op of the next one.  So the records that wait tell
-    // nothing.  The log gives them back when the pipeline is at most one iteration behind, as the ops
-    // tell that no stage is through with.  An idle pipeline waits for the next op, so the
-    // recording then always takes the iteration.
-    //
-    // This answer looks at the past, so a pipeline that falls behind in the iteration can still refuse
-    // ops of it.
-    [[nodiscard]] bool can_take_iteration(BufferUse const& needed) const noexcept {
+    // A buffer with less room gives an answer for itself, and the smallest answer counts:
+    //   - The ring and the tails are empty when the pipeline is through with each op.  So an iteration
+    //     that one of them can hold waits for that.  A larger one never has its room, and it goes at the
+    //     pace of the stages while the buffer is almost empty (KEPT_PACE_PART).
+    //   - The log still holds the records of some iterations then, because the detect stage waits for an
+    //     op that ends them.  A program that repeats an iteration of at most one part in ITERATIONS_HELD
+    //     of the log finds its room at the latest then.  Each other one can only go at the pace of the
+    //     stages: a larger iteration while they are at most one iteration behind, and an iteration of a
+    //     program that repeats nothing when they are through with each op.
+    [[nodiscard]] IterationRoom room_for_iteration(BufferUse const& needed) const noexcept {
         const auto ring = ring_->owner_view();
         const MetaLogConsumerView log = meta_log_->owner_view();
+        // The publish stage gives the records back before it counts the ops, so the count comes first here.
+        const uint64_t open_ops = ::fixy::saturating_sub(ring->total_produced(), count_processed_ring_ops());
         const uint64_t waiting_ops = ring->size().peek();
         const uint64_t waiting_records = log->size().peek();
         const uint64_t waiting_tails = ::fixy::strict_sub(::fixy::bit_cast<uint64_t>(log->tails_produced()),
                                                           ::fixy::bit_cast<uint64_t>(log->tails_released()));
-        const uint64_t open_ops = ::fixy::saturating_sub(ring->total_produced(), count_processed_ring_ops());
-        const bool has_slots =
-            needed.ops <= TraceRing::CAPACITY - waiting_ops || waiting_ops <= TraceRing::CAPACITY / KEPT_PACE_PART;
-        const bool has_places = needed.records <= log->capacity() - waiting_records || open_ops <= needed.ops;
-        const bool has_tails = needed.tails <= MetaLog::TAIL_CAPACITY - waiting_tails
-                            || waiting_tails <= MetaLog::TAIL_CAPACITY / KEPT_PACE_PART;
-        return has_slots && has_places && has_tails;
+        const auto room_of = [](uint64_t places, uint64_t capacity, uint64_t waiting, bool can_pace) noexcept {
+            if (places <= capacity - waiting) return IterationRoom::whole;
+            return can_pace ? IterationRoom::at_pace : IterationRoom::none;
+        };
+        const auto room_of_lap = [&room_of](uint64_t places, uint64_t capacity, uint64_t waiting) noexcept {
+            return room_of(places, capacity, waiting, places > capacity && waiting <= capacity / KEPT_PACE_PART);
+        };
+        const bool is_large = needed.records > log->capacity() / ITERATIONS_HELD;
+        const IterationRoom slots = room_of_lap(needed.ops, TraceRing::CAPACITY, waiting_ops);
+        const IterationRoom tails = room_of_lap(needed.tails, MetaLog::TAIL_CAPACITY, waiting_tails);
+        const IterationRoom records = room_of(needed.records, log->capacity(), waiting_records,
+                                              open_ops == 0 || (is_large && open_ops <= needed.ops));
+        const auto has = [slots, tails, records](IterationRoom room) noexcept {
+            return slots == room || tails == room || records == room;
+        };
+        if (has(IterationRoom::none)) return IterationRoom::none;
+        return has(IterationRoom::at_pace) ? IterationRoom::at_pace : IterationRoom::whole;
     }
 
     // True when the marks of the next forwards of the producer go over no mark that a region

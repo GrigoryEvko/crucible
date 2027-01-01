@@ -7,6 +7,7 @@
 //   RecordRoom::told(count)                      the last position that a stage told
 //   RecordRoom::forget()                        the program waits no more
 //   RoomEnd                                      how a wait ended
+//   IterationRoom                                the room for a whole iteration, with no wait
 //
 // The record of an op needs a slot of the trace ring, and for some ops records and a tail of the
 // metadata log (try_record of crucible/ValidatedOp.h).  A forward needs places for its marks
@@ -82,6 +83,19 @@ enum class RoomEnd : uint8_t {
     limit_passed,
     // No stage of this process gives room back.
     no_pipeline,
+};
+
+// The room that the buffers have for a whole iteration, for a program that does not wait
+// (BackgroundThread::room_for_iteration).
+enum class IterationRoom : uint8_t {
+    // A buffer has no room, and the stages are behind.  The program can ask again at its next iteration.
+    none,
+    // Each buffer has room for the iteration now.  Only the program takes room, so no buffer refuses an
+    // op of an iteration of that size, at any speed of the stages.
+    whole,
+    // A buffer has no room, and the stages give it back only while new ops come.  So the iteration finds
+    // its room only while the stages keep pace, and a buffer can refuse an op of it.
+    at_pace,
 };
 
 // The room that one more op needs in a buffer: the count that a stage moves when it gives places back, the

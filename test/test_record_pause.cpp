@@ -38,6 +38,7 @@ namespace fp = ::fixy::process;
 using crucible::BackgroundThread;
 using crucible::FullBuffer;
 using crucible::IterationDetector;
+using crucible::IterationRoom;
 using crucible::MetaIndex;
 using crucible::MetaLog;
 using crucible::RecordAnswer;
@@ -94,6 +95,11 @@ struct Program final {
     uint32_t ops_of_iteration = 0;
     uint32_t iterations = 0;
 };
+
+// The most times that a program runs its iterations until it meets a full buffer.  A drain stage that gets
+// little time takes BATCH_SIZE ops at each pop, and the channels then hold more ops in their messages.  Each
+// of the three channels holds at most four laps of the ring, and 20 laps are more than that and the ring.
+constexpr uint32_t kMostTurns = 4;
 
 // The ops pass the ring and each channel behind it.
 constexpr Program kFillsTheRing{
@@ -158,13 +164,16 @@ decltype(auto) with_op(Program const& program, MostRecords const& records, uint3
 }
 
 // Records the op, and waits at each full buffer.  Gives the count of the waits for the buffer that the
-// program fills.
+// program fills.  Only such a wait opens the gate.  The stages before the gate give the room of each other
+// buffer back.
 [[nodiscard]] uint32_t record_with_waits(Program const& program, TraceRig& rig, Gate& gate, BackgroundThread const& bt,
                                          ValidatedOp const& op, ScalarTail const& tail) {
     uint32_t waits = 0;
     const auto wait = [&](FullBuffer full) {
-        if (full == program.fills) ++waits;
-        gate.is_open.store_release(true);
+        if (full == program.fills) {
+            ++waits;
+            gate.is_open.store_release(true);
+        }
         CRUCIBLE_TEST_ASSERT(kTest, bt.wait_for_room(startup(), full, uint32_t{program.inputs} + program.outputs,
                                                      deadline_after(kLongTime))
                                         == RoomEnd::has_room);
@@ -187,14 +196,17 @@ void test_no_op_is_lost(Program const& program, ::fixy::TextView name) {
                     return record_with_waits(program, rig, gate, bt, op, tail);
                 });
         };
-        for (uint32_t iteration = 0; iteration < program.iterations; ++iteration)
+        uint32_t iterations = 0;
+        while (iterations < program.iterations || (waits == 0 && iterations < kMostTurns * program.iterations)) {
             run_ops(program.ops_of_iteration);
+            ++iterations;
+        }
         run_ops(IterationDetector::K);
         CRUCIBLE_TEST_ASSERT(kTest, waits > 0 && "the program met no full buffer of its kind");
         CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
-        const uint64_t ops = uint64_t{program.iterations} * program.ops_of_iteration + IterationDetector::K;
+        const uint64_t ops = uint64_t{iterations} * program.ops_of_iteration + IterationDetector::K;
         CRUCIBLE_TEST_ASSERT(kTest, bt.total_processed.load_acquire() == ops);
-        CRUCIBLE_TEST_ASSERT(kTest, bt.works_built() + bt.works_repeated() == program.iterations - 1);
+        CRUCIBLE_TEST_ASSERT(kTest, bt.works_built() + bt.works_repeated() == iterations - 1);
         CRUCIBLE_TEST_ASSERT(kTest, bt.boundary_sources.past_the_log() == 0);
         static_cast<void>(std::move(running).stop());
         ::fixy::check::pass(kTest, "  test_no_op_is_lost, {}: PASSED ({} waits)\n", name, waits);
@@ -240,43 +252,102 @@ void test_no_forward_is_lost() {
     });
 }
 
+// An iteration of the most records for each op.  The smallest log holds three of them and not four.
+constexpr Program kThirdOfTheLog{.fills = FullBuffer::log_records,
+                                 .inputs = crucible::kMaxOpInputs,
+                                 .outputs = crucible::kMaxOpOutputs,
+                                 .ops_of_iteration = 300,
+                                 .iterations = 16};
+constexpr uint64_t kRecordsOfAThird = uint64_t{kThirdOfTheLog.ops_of_iteration} * crucible::kMaxOpRecords;
+constexpr BackgroundThread::BufferUse kSizeOfAThird{.ops = kThirdOfTheLog.ops_of_iteration,
+                                                    .records = kRecordsOfAThird};
+static_assert(3 * kRecordsOfAThird <= MetaLog::MIN_CAPACITY && 4 * kRecordsOfAThird > MetaLog::MIN_CAPACITY);
+
+// Records one iteration of a third of the log with no wait.  A refused op fails the test, and the text names
+// the buffer and its state.
+void record_with_no_wait(MostRecords const& records, TraceRig& rig, BackgroundThread const& bt) {
+    bt.note_mark(IterationDetector::MarkKind::iteration_entry, rig.ring_total_produced());
+    for (uint32_t place = 0; place < kThirdOfTheLog.ops_of_iteration; ++place) {
+        const RecordAnswer answer = with_op(kThirdOfTheLog, records, place, [&rig](ValidatedOp const& op) noexcept {
+            return rig.try_record_op(op, ScalarTail{});
+        });
+        if (answer.is_err()) {
+            const uint32_t full =
+                answer.match([](::fixy::Unit) noexcept { return 0u; },
+                             [](FullBuffer buffer) noexcept { return static_cast<uint32_t>(buffer); });
+            ::fixy::report(::fixy::Sink::Err,
+                           "buffer {} refused op {}: {} ops in the ring, {} of {} records in the log, {} of {} ops "
+                           "processed\n",
+                           full, place, rig.ring_size().peek(), rig.log_view()->size().peek(),
+                           rig.log_view()->capacity(), bt.total_processed.load_acquire(), rig.ring_total_produced());
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, answer.is_ok() && "a buffer refused an op of an iteration that it took");
+    }
+}
+
 // A session that permits no pause asks before each iteration if the recording can take it.  The publish
 // stage stands at the first region, so the log keeps the records after it, but the ring is empty each time.
-// An iteration with an answer of true finds room for each op, and the others stay out.
+// An iteration with its whole room loses no op, and the others stay out.
 void test_a_full_log_takes_no_iteration() {
-    constexpr uint32_t kOps = 300;
-    constexpr uint32_t kIterations = 16;
-    constexpr Program kLarge{.fills = FullBuffer::log_records,
-                             .inputs = crucible::kMaxOpInputs,
-                             .outputs = crucible::kMaxOpOutputs,
-                             .ops_of_iteration = kOps,
-                             .iterations = kIterations};
-    constexpr uint64_t kRecords = uint64_t{kOps} * crucible::kMaxOpRecords;
-    static_assert(3 * kRecords <= MetaLog::MIN_CAPACITY && 4 * kRecords > MetaLog::MIN_CAPACITY);
-    with_gated_pipeline([&kLarge](TraceRig& rig, Gate& gate, BackgroundThread const& bt, auto stopped) noexcept {
+    with_gated_pipeline([](TraceRig& rig, Gate& gate, BackgroundThread const& bt, auto stopped) noexcept {
         auto running = std::move(stopped).start(startup());
         const MostRecords records = make_records();
         uint32_t taken = 0;
-        for (uint32_t iteration = 0; iteration < kIterations; ++iteration) {
+        for (uint32_t iteration = 0; iteration < kThirdOfTheLog.iterations; ++iteration) {
             while (rig.ring_size().peek() != 0)
                 Gate::pause_a_moment();
-            if (!bt.can_take_iteration({.ops = kOps, .records = kRecords, .tails = 0})) continue;
+            const IterationRoom room = bt.room_for_iteration(kSizeOfAThird);
+            CRUCIBLE_TEST_ASSERT(kTest, room != IterationRoom::at_pace);
+            if (room == IterationRoom::none) continue;
             ++taken;
-            bt.note_mark(IterationDetector::MarkKind::iteration_entry, rig.ring_total_produced());
-            for (uint32_t place = 0; place < kOps; ++place) {
-                const bool is_recorded = with_op(kLarge, records, place, [&rig](ValidatedOp const& op) noexcept {
-                    return rig.try_record_op(op, ScalarTail{}).is_ok();
-                });
-                CRUCIBLE_TEST_ASSERT(kTest, is_recorded && "a buffer refused an op of an iteration that it took");
-            }
+            record_with_no_wait(records, rig, bt);
         }
         // The log holds three iterations.  The stages can give some records back before the first region, but
         // none after it.
-        CRUCIBLE_TEST_ASSERT(kTest, taken >= 3 && taken < kIterations);
+        CRUCIBLE_TEST_ASSERT(kTest, taken >= 3 && taken < kThirdOfTheLog.iterations);
         gate.is_open.store_release(true);
         CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
         static_cast<void>(std::move(running).stop());
         ::fixy::check::pass(kTest, "  test_a_full_log_takes_no_iteration: PASSED\n");
+    });
+}
+
+// The detect stage holds the first two iterations, because it finds the first boundary at an op of the third.  Then
+// the stages stop, and the log takes the third one.  The stages are one iteration behind, and the log has no room
+// for the next one.  So the answer must be none, also when the stages were fast up to then.  A program that
+// repeats its iteration then finds its whole room each time that the stages are through with each op.
+void test_the_room_of_an_iteration_holds() {
+    with_gated_pipeline([](TraceRig& rig, Gate& gate, BackgroundThread const& bt, auto stopped) noexcept {
+        gate.is_open.store_release(true);
+        const MostRecords records = make_records();
+        const auto record_one = [&rig, &bt, &records]() {
+            CRUCIBLE_TEST_ASSERT(kTest, bt.room_for_iteration(kSizeOfAThird) == IterationRoom::whole);
+            record_with_no_wait(records, rig, bt);
+        };
+        auto running = std::move(stopped).start(startup());
+        record_one();
+        record_one();
+        CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+        auto stopped_again = std::move(running).stop();
+        record_one();
+        CRUCIBLE_TEST_ASSERT(kTest, bt.room_for_iteration(kSizeOfAThird) == IterationRoom::none);
+
+        // A larger iteration never finds its room, so it goes at the pace of the stages.  They are as many ops
+        // behind as one iteration has.
+        constexpr uint64_t kHalf = MetaLog::MIN_CAPACITY / 2;
+        constexpr uint64_t kOps = kSizeOfAThird.ops;
+        CRUCIBLE_TEST_ASSERT(kTest, bt.room_for_iteration({.ops = kOps, .records = kHalf}) == IterationRoom::at_pace);
+        CRUCIBLE_TEST_ASSERT(kTest, bt.room_for_iteration({.ops = kOps - 1, .records = kHalf}) == IterationRoom::none);
+        CRUCIBLE_TEST_ASSERT(kTest, bt.room_for_iteration({.ops = TraceRing::CAPACITY}) == IterationRoom::none);
+        CRUCIBLE_TEST_ASSERT(kTest, bt.room_for_iteration({.ops = TraceRing::CAPACITY + 1}) == IterationRoom::at_pace);
+
+        auto running_again = std::move(stopped_again).start(startup());
+        for (uint32_t iteration = 0; iteration < kThirdOfTheLog.iterations; ++iteration) {
+            CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+            record_one();
+        }
+        static_cast<void>(std::move(running_again).stop());
+        ::fixy::check::pass(kTest, "  test_the_room_of_an_iteration_holds: PASSED\n");
     });
 }
 
@@ -510,6 +581,7 @@ int main() {
     test_no_op_is_lost(kFillsTheTails, "a full ring of tails");
     test_no_forward_is_lost();
     test_a_full_log_takes_no_iteration();
+    test_the_room_of_an_iteration_holds();
     test_an_unread_exit_keeps_its_place();
     test_a_forward_with_no_op_waits_for_nothing();
     test_a_wait_with_no_pipeline_ends();

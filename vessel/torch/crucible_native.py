@@ -605,6 +605,12 @@ def recording_pause_ms_of(value: str | None) -> int:
 
     A pause is ASCII decimal digits of a number that fits 64 bits, and 0
     permits no pause.  Each other value gives PRESET_RECORDING_PAUSE_MS.
+
+    With the preset, the program waits for room, and the recording loses no
+    op.  With 0, the recording leaves out a whole iteration when it has no
+    room for one (iterations_left_out).  It can also lose single ops in some
+    cases, which recording_pause_ms of vessel_api.h lists.  A lost iteration
+    gives no region, and its ops run eagerly with the right result.
     """
     if not value or not value.isascii() or not value.isdigit():
         return PRESET_RECORDING_PAUSE_MS

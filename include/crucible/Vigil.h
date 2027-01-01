@@ -770,11 +770,16 @@ public:
     // setting permits no pause (Config::longest_pause) can be faster than the
     // pipeline.  Its full buffers would then refuse some ops of each iteration, and
     // no iteration would stay whole.  So the mark of a forward or of a step looks
-    // for the room of a whole iteration (BackgroundThread::can_take_iteration).
+    // for the room of a whole iteration (BackgroundThread::room_for_iteration).
     // With less room and a pipeline that is behind, the front end gives none of the
     // ops up to the next mark, and the pipeline works through its queue in that
-    // time.  The iterations before and after it stay whole.  A program that gives
-    // no mark loses single ops.
+    // time.  The iterations before and after it stay whole.
+    //
+    // A buffer can still refuse a single op in these places: in a program that gives no
+    // mark, in an iteration that is larger than the one before it, in one that finds its
+    // room only while the stages keep pace (IterationRoom::at_pace), and in one in which
+    // the Vigil waits for the start of a region that it has.  No region holds the
+    // iteration of a refused op.
     //
     // The answer lets a front end save the cost of an op that nobody needs.  It is no duty: an op of an
     // iteration that stays out gets no entry at the Vigil (take_entry_marks).

@@ -187,7 +187,7 @@ void Vigil::settle_left_out_() noexcept {
                       .tails = ::fixy::strict_sub(use.tails, use_at_start_.tails)};
     use_at_start_ = use;
     const bool needs_ops = is_replaying || pending_region_.has_region() || pending_activation_.is_held();
-    const bool is_taken = needs_ops || bg.can_take_iteration(last_size_);
+    const bool is_taken = needs_ops || bg.room_for_iteration(last_size_) != IterationRoom::none;
     is_size_whole_ = is_taken && !is_replaying;
     if (is_taken) return;
     pending_entry_.leave_out();

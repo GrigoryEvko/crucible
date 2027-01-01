@@ -300,8 +300,15 @@ enum {
 //                        until the background gives room, so the recording
 //                        loses no op.  0 permits no pause.  The recording then
 //                        leaves out a whole iteration when it has no room for
-//                        one.  It still loses single ops of an iteration that is
-//                        larger than a buffer, and of one with no mark
+//                        one.  It still can lose single ops in these cases, and
+//                        no region holds the iteration of a lost op:
+//                          - a program with no mark of an iteration
+//                          - a program that repeats no iteration
+//                          - an iteration that is larger than the one before it
+//                          - an iteration of more than 65,536 ops, or with more
+//                            records than a third of the metadata log
+//                          - the iteration in which a finished region waits for
+//                            the point where its replay starts
 //   host_profiles        the absolute path of the directory of the host
 //                        profiles, with its zero, or null or an empty text for
 //                        no directory.  The first Vigil of the process reads
