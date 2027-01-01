@@ -80,13 +80,6 @@ class LogRows final {
     static_assert(MostRows % SegmentRows == 0 && MostRun <= MostRows);
 
 public:
-    // The parts of one step of the provisioner, each with a call of the kernel of its own.  The
-    // build stage faults in the memory of its first region at the same time, and the two threads
-    // slow each other while the kernel gives small pages.  With parts, the first region builds in
-    // less time than with one call for a whole segment.  Each call costs also for pages that stand,
-    // so the parts are few.
-    static constexpr uint64_t kPartsOfStep = 4;
-
     // The last rows of a turn in which the writer prepares its step into the next one, and the slots
     // there that it asks for: the rows of one usual op (stop_in_turn_).
     static constexpr uint64_t kApproachRows = ::fixy::min(uint64_t{64}, SegmentRows / 4);
@@ -263,8 +256,7 @@ public:
     // One step toward lead free segments with pages: makes the pages of one segment resident.
     // False when no work is left, or when the kernel made no page.  A refusal with an Errno adds
     // one to refusals.  A kernel below 5.14 has no such call and adds nothing.
-    // The step takes the pages in parts (kPartsOfStep).  The segments from the position first on
-    // come before the lower ones.
+    // The segments from the position first on come before the lower ones.
     template <class Count>
     [[nodiscard]] bool provide_step(std::size_t lead, Count& refusals,
                                     ::foundation::alloc::RingSegments first) noexcept {
@@ -350,23 +342,19 @@ private:
         return cursor.entered_end;
     }
 
-    // Makes the pages of a segment that the calling thread took, in parts.  True when each page
-    // stands.  A refusal with an Errno adds one to refusals.
+    // Makes the pages of a segment that the calling thread took, with one call of the kernel.  True when
+    // each page stands.  A refusal with an Errno adds one to refusals.
     template <class Count>
     [[nodiscard]] bool make_pages_(Segment segment, Count& refusals) noexcept {
-        for (uint64_t part = 0; part < kPartsOfStep; ++part) {
-            bool const has_pages = ring_.populate_segment_part(segment.raw(), part, kPartsOfStep)
-                                       .match(
-                                           [](::foundation::os::PopulateKind kind) noexcept {
-                                               return kind != ::foundation::os::PopulateKind::deferred;
-                                           },
-                                           [&refusals](::foundation::os::Errno /*refusal*/) noexcept {
-                                               static_cast<void>(refusals.bump());
-                                               return false;
-                                           });
-            if (!has_pages) return false;
-        }
-        return true;
+        return ring_.populate_segment(segment.raw())
+            .match(
+                [](::foundation::os::PopulateKind kind) noexcept {
+                    return kind != ::foundation::os::PopulateKind::deferred;
+                },
+                [&refusals](::foundation::os::Errno /*refusal*/) noexcept {
+                    static_cast<void>(refusals.bump());
+                    return false;
+                });
     }
 
     // Keeps the answer of the kernel about the pages of a segment that got its first ones.  A segment

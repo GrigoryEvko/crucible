@@ -628,7 +628,7 @@ public:
     // when they are more, up to half of the log.  The step writes no slot, so it runs beside
     // the producer.  True when it made a segment resident.  So a caller that
     // reads a stop between two steps waits for at most one segment, about 0.35 ms.
-    // Complexity: one load of the head, and at most LogRows::kPartsOfStep calls of the kernel.
+    // Complexity: one load of the head, and at most one call of the kernel.
     //
     // A step of a thread with other work wants at most RECORD_READY segments and the lead.  The
     // thread takes the other steps when it has no work.
