@@ -448,21 +448,30 @@ void test_a_wait_with_no_pipeline_ends() {
 // A stop comes while the program is about to wait at a full ring.  The stages end their work, which gives
 // some room, and then the pipeline ends.  So a later wait of the program has no room to come, and it ends with
 // the pipeline, long before its deadline.
+//
+// The ops before the first wait tell nothing about the stop.  The ring and the channels behind it hold them, and
+// these hold the more ops, the slower the program is (kMostTurns).
 void test_a_wait_ends_with_the_pipeline() {
+    constexpr uint32_t kMostHeld = kMostTurns * kFillsTheRing.iterations * kFillsTheRing.ops_of_iteration;
     with_gated_pipeline([](TraceRig& rig, Gate& gate, BackgroundThread const& bt, auto stopped) noexcept {
         auto running = std::move(stopped).start(startup());
         const MostRecords records = make_records();
         uint32_t waits = 0;
+        uint32_t op_count = 0;
+        uint32_t ops_at_the_stop = 0;
         RoomEnd end = RoomEnd::has_room;
         const auto wait = [&](FullBuffer full) {
             if (waits++ == 0) {
+                ops_at_the_stop = op_count;
                 bt.signal_stop();
                 gate.is_open.store_release(true);
             }
             end = bt.wait_for_room(startup(), full, 0, deadline_after(kLongTime));
         };
-        for (uint32_t op_count = 0; end == RoomEnd::has_room; ++op_count) {
-            CRUCIBLE_TEST_ASSERT(kTest, op_count < 8 * TraceRing::CAPACITY && "the pipeline takes ops after its stop");
+        for (; end == RoomEnd::has_room; ++op_count) {
+            CRUCIBLE_TEST_ASSERT(kTest, (waits > 0 || op_count < kMostHeld) && "the ring never fills at a closed gate");
+            CRUCIBLE_TEST_ASSERT(kTest, (waits == 0 || op_count - ops_at_the_stop < 2 * TraceRing::CAPACITY)
+                                            && "the pipeline takes ops after its stop");
             with_op(kFillsTheRing, records, op_count % kFillsTheRing.ops_of_iteration, [&](ValidatedOp const& op) {
                 rig.try_record_op(op, ScalarTail{}).match([](::fixy::Unit) noexcept {}, wait);
             });
