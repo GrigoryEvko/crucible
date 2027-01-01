@@ -611,3 +611,8 @@ exit owner_swaps pass
 compile kept_owners src/kept_owners.cpp must-consume=on
 flag kept_owners -freflection
 exit kept_owners pass
+
+# In the unit many_owners five calls get six owners by a reference and end none, and a View of one lives.
+compile many_owners src/many_owners.cpp must-consume=on
+flag many_owners -freflection
+exit many_owners pass

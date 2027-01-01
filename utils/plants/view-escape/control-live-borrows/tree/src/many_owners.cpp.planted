@@ -1,0 +1,33 @@
+// Five calls get six owners by a reference and end none of them, so the View of one of them lives.  The
+// unit builds the body of the callee after the body of the caller.
+#include <foundation/core/Array.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+template <typename Owner>
+unsigned long count_all(Owner& one, Owner& two, Owner& three, Owner& four, Owner& five, Owner& six) noexcept {
+    return one.size() + two.size() + three.size() + four.size() + five.size() + six.size();
+}
+
+unsigned long five_calls() noexcept {
+    Items one{};
+    Items two{};
+    Items three{};
+    Items four{};
+    Items five{};
+    Items six{};
+    View const view = one.view();
+    unsigned long count = count_all(one, two, three, four, five, six);
+    count += count_all(one, two, three, four, five, six);
+    count += count_all(one, two, three, four, five, six);
+    count += count_all(one, two, three, four, five, six);
+    count += count_all(one, two, three, four, five, six);
+    return count + view.size();
+}
+
+}  // namespace planted
