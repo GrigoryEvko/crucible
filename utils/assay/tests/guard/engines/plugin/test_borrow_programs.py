@@ -9,6 +9,8 @@ Programs
     program has no branch, so the static answer and the run must agree.
     An owner enters a place (PLACES), such as a member or an object of a Box, out of a name or out of the list.  A View
     can start there.  Then the owner leaves the place, to a name or to the list, and the place ends.
+    A row of steps stores a View in a holder by a call.  A later call gets this holder and a second one, and it stores the
+    View there or only reads it.  Then the program reads the second holder.
     One step moves an owner into a Box and reads it by a plain reference.  Beside the read, the same call ends this Box,
     ends a different Box, or writes the object.
 
@@ -82,7 +84,9 @@ REGION_PROGRAMS = 30
 # The maximum of the list of each program, and the share of the steps that run a row of its doors.
 LIST_MAXIMUM = 2
 LIST_SHARE = 0.15
-# The share of the steps of such a row that move an owner through a place.
+# The share of the steps that run a row of two holders.
+HOLDER_SHARE = 0.1
+# The share of the steps of a row of the list that move an owner through a place.
 PLACE_SHARE = 0.25
 # Each place that an owner can enter and leave: the declaration of the place `place` with the owner OWNER in it, and the
 # object inside of it, or none when no name reaches it.  The walk follows an owner through a place of PLACES to the end.
@@ -169,6 +173,8 @@ STEPS = (
     "owner from the list in a place",
     "owner from a place to the list",
     "View in a place",
+    "second holder gets the View",
+    "second holder gets nothing",
     "two owners: loop",
     "two owners: swap_times",
     "two owners: swap_and_end",
@@ -246,6 +252,21 @@ struct Snap final {
     View view{};
     std::uint32_t count = 0;
 };
+struct Keeper final {
+    View view{};
+    void keep(View given) noexcept { view = given; }
+};
+struct Taker final {
+    View view{};
+    std::uint32_t sum = 0;
+    void take_from(Keeper const& keeper) noexcept { view = keeper.view; }
+    void add_from(Keeper const& keeper) noexcept { sum += static_cast<std::uint32_t>(keeper.view.size()); }
+};
+[[maybe_unused]] void hand_over(Keeper const& keeper, Taker& taker) noexcept { taker.view = keeper.view; }
+[[maybe_unused]] void look_at_both(Keeper const& keeper, Taker& taker) noexcept {
+    static_cast<void>(keeper);
+    static_cast<void>(taker);
+}
 struct Two {
     View first{};
     View second{};
@@ -651,6 +672,7 @@ class Writer:
         self.model = Model()
         self.lines: list[str] = []
         self.used: set[str] = set()
+        self.has_holders = False
         for name in ("one", "two"):
             self.model.make(name)
             self.lines.append(f"{name} = make<O>();")
@@ -758,6 +780,9 @@ class Writer:
             return
         if source.random() < LIST_SHARE:
             self.run_list()
+            return
+        if source.random() < HOLDER_SHARE:
+            self.run_holders()
             return
         steps: list[tuple[str, Callable[[], None]]] = [
             ("new owner", self.new_owner),
@@ -1123,6 +1148,42 @@ class Writer:
                 self.append(self.source.choice(full))
             else:
                 self.new_owner()
+
+    def run_holders(self) -> None:
+        """Add a row of calls with two holders: the first one gets a View, and a later call stores it in the second one or not.
+
+        An owner can get a new value between two calls and before the last line, which reads the second holder.  A call
+        that gets a holder with a stale View is a use for the plugin.  So before the call the first holder then gets a
+        View again, and the second one an empty value.
+        """
+        model, source = self.model, self.source
+        if not self.has_holders:
+            self.has_holders = True
+            self.lines.append("Keeper keeper{}; Taker taker{};")
+        for _ in range(source.randint(1, 3)):
+            full = [name for name in ("one", "two") if model.names[name] is not None]
+            if not full:
+                self.fill("one")
+                full = ["one"]
+            kept = model.views.get("keeper")
+            if kept is None or kept in model.ended or source.random() < 0.3:
+                owner = source.choice(full)
+                self.lines.append(f"keeper = Keeper{{}}; keeper.keep(view_of({owner}));")
+                model.views["keeper"] = model.names[owner]
+            is_stored = source.random() < 0.5
+            self.use("second holder gets the View" if is_stored else "second holder gets nothing")
+            if is_stored or source.random() < 0.6 or model.views.get("taker") in model.ended:
+                self.lines.append("taker = Taker{};")
+                model.views["taker"] = None
+            if is_stored:
+                self.lines.append(source.choice(("taker.take_from(keeper);", "hand_over(keeper, taker);")))
+                model.views["taker"] = model.views["keeper"]
+            else:
+                self.lines.append(source.choice(("taker.add_from(keeper);", "look_at_both(keeper, taker);")))
+            if source.random() < 0.5:
+                self.new_owner()
+        self.lines.append("sink += sum_of(taker.view) + taker.sum;")
+        model.read("taker")
 
     def take_last(self, name: str) -> None:
         """Move the last element of the list to a name."""
