@@ -109,8 +109,11 @@ public:
 
     // Runs body in each execution up to the first failure.
     [[nodiscard]] Explored search(Limits limits, BodyRef const& body) noexcept {
+        if (!limits.part.is_whole()
+            && (limits.part.index >= limits.part.count || limits.preemptions == Limits::kNoBound))
+            ::fixy::fatal("a part of a search has an index below its count, and a bound of the preemptions");
         prepare_(limits);
-        search_ = Search{limits.part};
+        search_ = Search{};
         probe_.start_search();
         Explored explored{};
         do {
@@ -131,9 +134,11 @@ public:
         return explored;
     }
 
-    // Runs the one execution of choices, and keeps its steps for print_steps.
+    // Runs the one execution of choices, and keeps its steps for print_steps.  The choices name
+    // each turn, so the part of the search changes nothing.
     [[nodiscard]] ::fixy::Option<Failure> replay(Limits limits, ::fixy::TextView choices,
                                                  BodyRef const& body) noexcept {
+        limits.part = SearchPart{};
         prepare_(limits);
         ProbeText const text = split_probe(choices);
         aim_(text.choices, text.pause);
@@ -501,7 +506,7 @@ private:
 
     // The next execution runs choices, and it probes the pause with the number pause.
     void aim_(::fixy::TextView choices, std::uint32_t pause) noexcept {
-        search_ = Search{limits_.part};
+        search_ = Search{};
         if (!search_.take(choices)) ::fixy::fatal("the replay text of a model test holds no list of choices");
         probe_.aim(pause);
     }
@@ -525,6 +530,7 @@ private:
         stuck_pauses_ = 0;
         empty_pauses_ = 0;
         preemptions_ = 0;
+        places_ = 0;
         stepped_ = ::fixy::index<0>();
         last_step_ = step_count_ + kSteps;
         has_failed_ = false;
@@ -562,8 +568,10 @@ private:
     [[nodiscard]] std::uint32_t choose_(std::size_t count) noexcept {
         for (std::uint32_t const choice : search_.choose(::fixy::saturating_narrow<std::uint32_t>(count)))
             return choice;
-        fail("the execution has too many choices, or the replay text or the part of the search is from a different "
-             "program");
+        fail_with_no_choice_();
+    }
+    [[noreturn]] void fail_with_no_choice_() noexcept {
+        fail("the execution has too many choices, or the replay text is from a different program");
     }
     // The entry of list that the search chooses.  A list is empty only for a
     // covered operation that has no young message to read.
@@ -683,6 +691,10 @@ private:
         // The thread of the last step can go on, so each other thread preempts it.
         bool const can_go_on = threads_.at(stepped_).state == State::ready;
         if (can_go_on && preemptions_ == limits_.preemptions) return stepped_;
+        if (can_go_on && ready.size() != 1 && !is_place_of_part_()) {
+            keep_turn_(ready.view());
+            return stepped_;
+        }
         std::uint32_t const choice = choose_(ready.size());
         cover_(ready.view().prefix_up_to(choice));
         ThreadIndex const next = *ready.view().get(choice).expect("a choice of the list");
@@ -690,6 +702,23 @@ private:
         stepped_ = next;
         if (threads_.at(next).state == State::sleeping) end_sleep_(next);
         return next;
+    }
+
+    // True when the part of the search takes a first preemption at this place (SearchPart of
+    // Runtime.h).  The places behind the first preemption belong to each part.
+    [[nodiscard]] bool is_place_of_part_() noexcept {
+        if (limits_.part.is_whole() || preemptions_ != 0) return true;
+        return places_++ % limits_.part.count == limits_.part.index;
+    }
+    // The thread of the last step goes on, and the text of the choices names it.  A search with a
+    // bound covers no thread, so that thread is one of ready.
+    void keep_turn_(::fixy::View<ThreadIndex const> ready) noexcept {
+        std::uint32_t choice = 0;
+        for (ThreadIndex const thread : ready) {
+            if (thread == stepped_) break;
+            ++choice;
+        }
+        if (choice == ready.size() || !search_.keep(choice)) fail_with_no_choice_();
     }
 
     // The search took each of threads at this point before.
@@ -873,7 +902,7 @@ private:
                            .order = operation.order});
     }
 
-    Search search_{SearchPart{}};
+    Search search_{};
     SpinProbe probe_{};
     Memory memory_{};
     Races races_{};
@@ -895,6 +924,8 @@ private:
     std::uint32_t empty_pauses_ = 0;
     // The preemptions of the execution, and the thread of its last step.
     std::uint32_t preemptions_ = 0;
+    // The places for a first preemption that the execution had (SearchPart of Runtime.h).
+    std::uint32_t places_ = 0;
     ThreadIndex stepped_ = ::fixy::index<0>();
     ThreadIndex current_ = ::fixy::index<0>();
     bool is_running_ = false;

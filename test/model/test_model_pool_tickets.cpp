@@ -85,8 +85,7 @@ constexpr ::fixy::FixedArray<cc::WorkerPlace, kWorkers> kPlaces{};
 template <Missing Rule>
 class Hall final {
 public:
-    // A pool whose members share a CPU, and one whose members have a CPU each.  This is the first
-    // choice of each program, and the two halves of a search have nearly the same size.
+    // A pool whose members share a CPU, and one whose members have a CPU each.
     explicit Hall(model::Run run) noexcept
         : cpus_{run.pick(2) == 0 ? MemberCpus::shared : MemberCpus::one_each},
           roster_{kPlaces.view(), model::pick_spin_budget(run)} {}
@@ -237,7 +236,7 @@ int main() {
         check_large_programs();
         return 0;
     }
-    // The one long search splits by its first choice, the CPUs of the members.
+    // The one long search runs in parts.
     if (is_part_run("two_calls")) {
         model::Limits limits = kOnePreemption;
         limits.part = model::search_part_of_run();

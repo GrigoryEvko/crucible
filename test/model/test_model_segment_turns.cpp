@@ -266,7 +266,7 @@ constexpr model::Limits kTwoPreemptions{.executions = 100000000, .preemptions = 
 }  // namespace
 
 int main() {
-    // The one long search splits by the thread of its first step.
+    // The one long search runs in parts.
     if (is_part_run("two_rows")) {
         expect_success("one live turn of two rows", run_turns<1, 2, 3>,
                        {.preemptions = 1, .part = model::search_part_of_run()});

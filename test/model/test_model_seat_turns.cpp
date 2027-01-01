@@ -389,7 +389,7 @@ void run_copy(model::Run run) noexcept {
 
 int main() {
     // The searches of two calls and of three threads are too long with no bound.  The three long
-    // ones split by the thread of their first step.
+    // ones also run in parts.
     model::Limits const one_preemption{.preemptions = 1, .part = model::search_part_of_run()};
     if (is_part_run("calls")) {
         expect_success("two calls beside the end of the thread", run_calls<2>, one_preemption);

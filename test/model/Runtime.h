@@ -143,6 +143,23 @@
 
 namespace crucible::test::model {
 
+// A part of a search with a bound of the preemptions.  A search that takes too long for one
+// test splits into count parts, each in a test of its own.
+//
+// A place of an execution is a turn at which the thread of the last step can go on and a
+// different thread can go too.  The places have the numbers 0, 1, 2 and so on.  The part
+// index takes the executions whose first preemption is at a place with the rest index after
+// the division by count.  Each part also takes the executions with no preemption.  So the
+// parts together take each execution of the whole search, for each count, and they have
+// nearly the same size.
+struct SearchPart final {
+    std::uint16_t index = 0;
+    // The count 0 is the whole search.
+    std::uint16_t count = 0;
+
+    [[nodiscard]] constexpr bool is_whole() const noexcept { return count == 0; }
+};
+
 // The bounds of a search.  An explore that meets one of them ends the process,
 // because its answer would hold for a part of the executions only.
 struct Limits final {
@@ -174,7 +191,8 @@ struct Limits final {
     // True makes a block of the heap that is live at the end of an execution a failure, for a
     // program that ends each of its owners.
     bool refuses_lost_blocks = false;
-    // The part of the search that runs (test/model/Search.h).
+    // The part of the search that runs.  It needs a bound of the preemptions, because a search
+    // with no bound leaves out the executions that are equal to one before.
     SearchPart part{};
 };
 

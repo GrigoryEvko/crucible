@@ -275,7 +275,7 @@ int main() {
         model::expect_success("the answer to a Box after a wait", run_an_answer<Box, Door::waiting, 2>);
         return 0;
     }
-    // The one long search splits by the thread of its first step.
+    // The one long search runs in parts.
     if (model::is_part_run("two_items")) {
         model::expect_success("one producer, two items", run_one_producer<2>,
                               {.preemptions = 2, .part = model::search_part_of_run()});

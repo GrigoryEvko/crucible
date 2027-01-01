@@ -16,7 +16,7 @@ Command
 
         python3 utils/bin/loop heavy -j 8 -- python3 test/model/check_model_mutants.py build-tsan .
 
-    The script runs each test and each part of a test.  The 60 rows take less
+    The script runs each test and each part of a test.  The 61 rows take less
     than two minutes with 8 workers on the build host (2026-12-31, AMD EPYC
     9655).  A NUMBER runs one row, and the report of a run names the
     number of each row.  No test of a preset runs the script.
@@ -407,22 +407,28 @@ MUTANTS = (
         "",
     ),
     Mutant(
-        "each part of a search begins with the first alternative",
-        "Search.h",
-        "(is_first ? part_.index : 0U)",
-        "(0U)",
+        "each part of a search takes the places of the first part",
+        "Engine.h",
+        "% limits_.part.count == limits_.part.index;",
+        "% limits_.part.count == 0;",
     ),
     Mutant(
-        "a part of a search goes on to the next alternative of its first choice",
-        "Search.h",
-        "part_.is_whole() ? 0 : 1;",
-        "0;",
+        "a part of a search also asks for the places of the later preemptions",
+        "Engine.h",
+        "if (limits_.part.is_whole() || preemptions_ != 0) return true;",
+        "if (limits_.part.is_whole()) return true;",
     ),
     Mutant(
-        "a part of a search takes a program with a different count of alternatives",
-        "Search.h",
-        "        if (is_first && !part_.is_whole() && count != part_.count) return ::fixy::none;\n",
+        "a part of a search leaves a turn out of the text of the choices",
+        "Engine.h",
+        "            keep_turn_(ready.view());\n",
         "",
+    ),
+    Mutant(
+        "the search varies a turn that belongs to a different part",
+        "Search.h",
+        "(choice + 1U));\n        return true;",
+        "(choice + 2U));\n        return true;",
     ),
 )
 

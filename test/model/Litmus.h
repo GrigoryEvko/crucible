@@ -53,9 +53,9 @@ struct Cell final {
     return ::fixy::os::args().get(1).value_or(::fixy::CText{""}).view() == part;
 }
 
-// The part of the search of a program (SearchPart of test/model/Search.h).  The two arguments
-// behind the name of a part are the alternative of the first choice and the count of the
-// alternatives.  With no such arguments, the program runs the whole search.
+// The part of the search of a program (SearchPart of test/model/Runtime.h).  The two arguments
+// behind the name of a part are the index and the count.  With no such arguments, the program
+// runs the whole search.
 [[nodiscard]] inline SearchPart search_part_of_run() noexcept {
     auto const number_at = [](std::size_t place) noexcept {
         return ::fixy::parse<std::uint16_t>(::fixy::os::args().get(place).value_or(::fixy::CText{"0"}).view())

@@ -499,6 +499,17 @@ void run_three_preemptions(model::Run run) noexcept {
         });
 }
 
+// The second thread sees 2 only when it preempts the first one behind its second step.
+void run_late_preemption(model::Run run) noexcept {
+    Cell count{};
+    run.threads(
+        [&]() noexcept {
+            for (int step = 0; step < 3; ++step)
+                static_cast<void>(count.add<relaxed>(1));
+        },
+        [&]() noexcept { run.require(count.add<relaxed>(1) != 2, "a thread ran behind the second step"); });
+}
+
 // A second group of threads starts after the end of the first one, so its plain
 // accesses are in order with the first group.
 void run_two_groups(model::Run run) noexcept {
@@ -579,24 +590,34 @@ void check_failures() noexcept {
                    {.idle_pauses = 3});
 }
 
-// The parts of a search take each execution of the whole search one time.  The first choice of
-// this program is the thread of the first step.  The failure needs the first thread there, so
-// only the part of that thread finds it.
+// The parts of a search take each execution with a preemption one time, and each part takes the
+// executions with no preemption (SearchPart of Runtime.h).  The first preemption of the first
+// failure is at the place 0, behind the first step of the first thread, so only the part 0 finds
+// it.  The one of the second failure is at the place 1, so only the part 1 finds it.  Its choices
+// name the turn at the place 0, which the part 1 does not vary, because a run with no part gives
+// the failure again.
 void check_parts() noexcept {
-    std::uint64_t const whole =
-        model::explore("the whole search", {.preemptions = 2}, run_three_preemptions).executions;
-    std::uint64_t parts = 0;
-    for (std::uint16_t index = 0; index < 2; ++index) {
-        model::SearchPart const part{.index = index, .count = 2};
-        parts += model::explore("a part of it", {.preemptions = 2, .part = part}, run_three_preemptions).executions;
-        bool const has_failure =
-            model::search({.preemptions = 3, .part = part}, run_three_preemptions).failure.is_some();
-        if (has_failure != (index == 0))
-            ::fixy::fatal("the part {} of a search took the lists of a different part", index);
+    auto const count_of = [](model::Limits limits) noexcept {
+        return model::explore("the size of a search", limits, run_three_preemptions).executions;
+    };
+    std::uint64_t const whole = count_of({.preemptions = 2});
+    std::uint64_t const with_none = count_of({.preemptions = 0});
+    for (std::uint16_t count = 1; count <= 4; ++count) {
+        std::uint64_t parts = 0;
+        for (std::uint16_t index = 0; index < count; ++index)
+            parts += count_of({.preemptions = 2, .part = {.index = index, .count = count}});
+        std::uint64_t const expected = whole + (count - 1U) * with_none;
+        if (parts != expected)
+            ::fixy::fatal("{} parts of a search have {} executions in place of {}", count, parts, expected);
     }
-    if (parts != whole) ::fixy::fatal("the parts of a search have {} executions, and the search has {}", parts, whole);
-    expect_failure("a part of a different count", "the execution has too many choices", run_three_preemptions,
-                   {.preemptions = 2, .part = {.index = 0, .count = 3}});
+    expect_failure("the part with three preemptions", "the threads took turns", run_three_preemptions,
+                   {.preemptions = 3, .part = {.index = 0, .count = 2}});
+    model::explore("the part with no failure", {.preemptions = 3, .part = {.index = 1, .count = 2}},
+                   run_three_preemptions);
+    expect_failure("the part with a late preemption", "a thread ran behind the second step", run_late_preemption,
+                   {.preemptions = 1, .part = {.index = 1, .count = 2}});
+    model::explore("the part with no late preemption", {.preemptions = 1, .part = {.index = 0, .count = 2}},
+                   run_late_preemption);
 }
 
 }  // namespace

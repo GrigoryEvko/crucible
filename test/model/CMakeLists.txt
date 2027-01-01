@@ -71,9 +71,9 @@ endforeach()
 # that does not end comes to the limit too.  A busy host can double the CPU time, so a
 # search of more than about 3 seconds splits.  Each further argument is the name of a part
 # of the program, which runs as the test NAME_PART (is_part_run of Litmus.h).  The argument
-# PART=COUNT splits the one search of a part: the tests NAME_PART_0 up to COUNT - 1 each
-# take one alternative of its first choice (search_part_of_run of Litmus.h).  The program
-# refuses a COUNT that is not the count of its alternatives.
+# PART=COUNT splits the searches of a part, which have a bound of the preemptions.  It runs
+# as the tests NAME_PART_0 up to COUNT - 1, and together they take each execution
+# (SearchPart of Runtime.h).
 function(model_test name)
   add_executable(${name} ${name}.cpp)
   target_link_libraries(${name} PRIVATE crucible_model_program crucible_model crucible_model_wraps
@@ -114,7 +114,7 @@ model_test(test_model_park_word orders)
 model_test(test_model_park_barrier drain)
 model_test(test_model_nap_word orders)
 model_test(test_model_sleeper_word orders)
-model_test(test_model_seat_turns calls=2 threads=3 ends owner=3 short)
+model_test(test_model_seat_turns calls=3 threads=3 ends owner=3 short)
 model_test(test_model_spsc_ring)
 model_test(test_model_merge_channel orders)
 model_test(test_model_parked_merge ends no-join answers box_answers two_items=2)
