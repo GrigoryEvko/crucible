@@ -1,0 +1,28 @@
+# The work of our own code in one replayed call.
+#
+# test_replay_work.py counts the instructions of each row, and a count of more is red.  A change that makes a count
+# smaller writes the smaller number here.  No test compares the time.  It is the median of three runs of
+# `test_replay_work.py --time` with one compute thread, on a reserved core of an EPYC 9754 that had its L3 group alone.
+#
+# NAME | INSTRUCTIONS | NANOSECONDS | TEXT
+asked weight | 199 | 21 | a weight whose sizes the forward asks and that no op reads
+read weight | 175 | 21 | a weight of its own for an op, less an op that reads the one weight of the model
+op | 1731 | 188 | an op that makes a view, with its kernel
+call | 24801 | 4564 | the whole call of a model with one view and one other op
+
+# The parts of one replayed call of three models, in instructions and in nanoseconds, on the same core.  No test
+# counts them.  They tell where the time of a large model goes: its kernels leave nothing of a plan in the cache.
+#
+#                                    three linear layers,   two encoder layers,    GPT-2, 12 layers of 768, 32 tokens,
+#                                    6 weights, 5 ops       24 weights, 2 ops      148 weights, 516 ops
+#   the kernels of PyTorch           136,014     24,363     1,743,537   300,446    430,819,053   134,950,816
+#   Python around the entry           18,157      3,477        18,210     5,500         17,788        70,546
+#   take the results of the ops        2,337        458           671       184        203,400       159,514
+#   put the arguments of the ops         942        217         1,286       303        102,776       161,073
+#   find and bind the tensors          1,486        202         4,326       583         28,169        25,790
+#   the plan is current                  311         92           774       232         62,368        77,005
+#   into the library                     621        172           492       202         22,595        18,639
+#   take the result                      685        211           775       332          4,565         4,178
+#   make the answer                      279        101           279       192            279         3,777
+#   the arguments                        367         81           537       142          5,957         1,473
+#   the dispatch state                   161         52           161        62            161           692
