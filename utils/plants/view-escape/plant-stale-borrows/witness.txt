@@ -2132,6 +2132,32 @@ error chain_numbers src/chain_numbers.cpp:129 | this use reads a borrow of items
 error chain_numbers src/chain_numbers.cpp:138 | this use reads a borrow of items in second after an assignment of items
 error chain_numbers src/chain_numbers.cpp:170 | this use reads a borrow of items in second after an assignment of items
 
+# In the unit bound_calls a door hides a function with its object.  A member function ends the owner in the object,
+# by a direct call (49) and in a callee (57), and so do a function with the frame of an ErasedCall (65, 73) and an
+# object with one call operator (81).  A member function keeps the View that it gets (90), in a callee (99) and out of
+# a holder (125), and a closure reads the View after the member function (107).
+compile bound_calls src/bound_calls.cpp must-consume=on
+flag bound_calls -freflection
+exit bound_calls fail
+finding bound_calls view-escape stale-borrow src/bound_calls.cpp:49:12 | borrow of renewer.items in view after a call of a closure that captures renewer
+finding bound_calls view-escape stale-borrow src/bound_calls.cpp:57:12 | borrow of renewer.items in view after a call of a closure that captures renewer
+finding bound_calls view-escape stale-borrow src/bound_calls.cpp:65:12 | borrow of renewer.items in view after a call of a closure that captures renewer
+finding bound_calls view-escape stale-borrow src/bound_calls.cpp:73:12 | borrow of renewer.items in view after a call of a closure that captures renewer
+finding bound_calls view-escape stale-borrow src/bound_calls.cpp:81:12 | borrow of renewer.items in view after a call of a closure that captures renewer
+finding bound_calls view-escape stale-borrow src/bound_calls.cpp:90:12 | borrow of items in keeper after an assignment of items
+finding bound_calls view-escape stale-borrow src/bound_calls.cpp:99:12 | borrow of items in keeper after an assignment of items
+finding bound_calls view-escape stale-borrow src/bound_calls.cpp:107:16 | borrow of renewer.items in a closure argument after a call of a closure that captures renewer
+finding bound_calls view-escape stale-borrow src/bound_calls.cpp:125:12 | borrow of items in keeper after an assignment of items
+error bound_calls src/bound_calls.cpp:49 | this use reads a borrow of renewer.items in view after a call of a closure that captures renewer
+error bound_calls src/bound_calls.cpp:57 | this use reads a borrow of renewer.items in view after a call of a closure that captures renewer
+error bound_calls src/bound_calls.cpp:65 | this use reads a borrow of renewer.items in view after a call of a closure that captures renewer
+error bound_calls src/bound_calls.cpp:73 | this use reads a borrow of renewer.items in view after a call of a closure that captures renewer
+error bound_calls src/bound_calls.cpp:81 | this use reads a borrow of renewer.items in view after a call of a closure that captures renewer
+error bound_calls src/bound_calls.cpp:90 | this use reads a borrow of items in keeper after an assignment of items
+error bound_calls src/bound_calls.cpp:99 | this use reads a borrow of items in keeper after an assignment of items
+error bound_calls src/bound_calls.cpp:107 | this use reads a borrow of renewer.items in a closure argument after a call of a closure that captures renewer
+error bound_calls src/bound_calls.cpp:125 | this use reads a borrow of items in keeper after an assignment of items
+
 # In the unit positions a container of the standard library reads a range of its own elements while it writes
 # them (10), and a position after the call that ended its element (18).
 compile positions src/positions.cpp must-consume=on

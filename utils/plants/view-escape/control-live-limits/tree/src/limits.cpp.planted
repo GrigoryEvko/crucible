@@ -234,39 +234,18 @@ void store_through_a_tie(View& out) noexcept {
     std::tie(out) = std::tuple<View>{local.view()};
 }
 
-// A known limit: an erased call of an object that is no closure.  The call changes its own
-// object, and the walk reads no body for it: a call of an object with a call operator, of a
-// member function that bind() names, and of a function with its frame.
+// A known limit: an erased call of an object with two call operators.  The door names the object and
+// no function, so no fact tells which operator the call runs.
 struct Renewer {
     Items items{};
-    void renew() noexcept { items = Items{}; }
     void operator()() noexcept { items = Items{}; }
+    void operator()(int count) noexcept { static_cast<void>(count); }
 };
 
-using Job = fc::CallRef<void() noexcept>;
-
-unsigned long view_past_an_erased_call_of_an_object() noexcept {
+unsigned long view_past_an_erased_call_of_an_overload() noexcept {
     Renewer renewer{};
     View const view = renewer.items.view();
-    Job const job{renewer};
-    job();
-    return view.size();
-}
-
-unsigned long view_past_an_erased_call_of_a_member() noexcept {
-    Renewer renewer{};
-    View const view = renewer.items.view();
-    Job const job = Job::bind<&Renewer::renew>(renewer);
-    job();
-    return view.size();
-}
-
-void renew_frame(Renewer& frame) noexcept { frame.renew(); }
-
-unsigned long view_past_an_erased_call_of_a_frame() noexcept {
-    Renewer renewer{};
-    View const view = renewer.items.view();
-    fc::ErasedCall const job = fc::ErasedCall::of<&renew_frame>(renewer);
+    fc::CallRef<void() noexcept> const job{renewer};
     job();
     return view.size();
 }

@@ -21,9 +21,8 @@
 //     a call that takes the object by a reference gives (add_capture_loans).  A
 //     class that states calls_erased{} of foundation/core/TypeParts.h, such as a
 //     CallRef, holds the loans of the closure behind it, and each call that gets it
-//     can run the closure.  An erased call of an object that is no closure ends no
-//     loan of that object, a known limit that the control control-live-limits pins
-//     (fail open).
+//     can run the closure.  A function that a door binds to an object is such a
+//     closure too (the bound calls).
 //
 // Places
 //     A place is a root and a path.  The root is a local, a parameter or the slot
@@ -411,6 +410,20 @@
 //     judges it in its place (fail closed).
 //     The units owner_swaps and split_homes of the plant plant-stale-borrows, and the units
 //     owner_swaps and many_owners of the control control-live-borrows, pin these forms.
+//
+// Bound calls
+//     A door can hide a function with its object: bind<&Member>(object) of a CallRef, of<&run>(frame)
+//     of an ErasedCall, and a CallRef of an object with one call operator.  Such a call is a closure
+//     that captures the object by a reference and gives its arguments to the function.  So the result
+//     of the door has the loan of that capture (add_bound_loan), and each call that gets the result can
+//     run the function.  The record of parameter 0 of the function tells what the body does to the
+//     object, and at the end of the unit it is the record of the capture (adopt_bound_calls).
+//     A door counts by its form and by no name: it gives a class with the mark calls_erased{}, it takes
+//     one reference, and one of its template arguments is a function.
+//     A borrow that only such a call brings has no other finding.  So a chain of stores gives one only
+//     when each call of the chain is known to store the borrow (reaches_holder).
+//     Limits (fail open): a function with no body in the unit, an object whose call operator is a
+//     template or has overloads, and a call out of an array of calls.
 //
 // Counted lists
 //     take_last() gives one owner out of a list, and no type tells which one.  The count of the
@@ -1721,6 +1734,7 @@ struct StaleUse {
     Taking lender;  // the parameter that gets the lent object
     StoreCall store;  // the first call that stores the borrow in a local, when the loan has one (the stores)
     std::set<StoreCall> carriers;  // each later call that carried the borrow on into the holder
+    bool is_bound = false;  // only a bound function brings the borrow (the bound calls)
     location_t stored_at = UNKNOWN_LOCATION;  // the place of the first call, for the text
     // The homes of the owner, the one of ENDS first, or none when the walk knows the one home.
     std::vector<HomeOfLoan> homes;
@@ -1990,6 +2004,14 @@ std::unordered_set<unsigned> read_functions;
 // The functions that the code takes as a value (the hidden moves).
 void note_function_value(tree function);
 tree function_value(tree node);
+
+// The closure that stands for a function which a door binds to an object, and its one capture (the bound
+// calls).  No DECL_UID and no TYPE_UID of a unit has the bit.
+constexpr unsigned kBoundCall = 1U << 30;
+constexpr unsigned kBoundObject = 1;
+
+// The DECL_UID of each function that a door of the unit binds to an object.
+std::set<unsigned> bound_functions;
 // The deleted functions that a taking names.  A call of one is an error of its own,
 // so it runs no code.
 std::unordered_set<unsigned> deleted_functions;
@@ -2138,6 +2160,20 @@ struct Loan {
                                is_of_many, is_carried, position, static_cast<unsigned>(location));
     }
 };
+
+// True for a store of a bound function into its object.  The high half of the key of a capture is the closure, with a
+// bit of its own (capture_key).
+bool is_bound_store(const StoreCall& call) {
+    unsigned const closure = static_cast<unsigned>(call.holder >> 32) & ~(1U << 31);
+    return call.callee == kNoCallee && call.source >= 0 && (closure & kBoundCall) != 0;
+}
+
+// True for a loan that only a bound function brings: the capture of its object, and a loan that a bound function stores
+// (the bound calls).
+bool is_of_bound_call(const Loan& loan) {
+    return (loan.closure & kBoundCall) != 0 || is_bound_store(loan.store)
+        || std::any_of(loan.carriers.begin(), loan.carriers.end(), is_bound_store);
+}
 
 // How a transfer takes the object at its source (the transfer).
 enum class MoveKind : std::uint8_t {
@@ -2761,6 +2797,46 @@ tree value_of_argument(tree node) {
     return object != NULL_TREE && TREE_CODE(object) == TARGET_EXPR ? object : node;
 }
 
+// The one call operator of the class TYPE, or null for a closure, a template and overloads.
+tree sole_call_operator(tree type) {
+    if (type == NULL_TREE || !CLASS_TYPE_P(type) || !COMPLETE_TYPE_P(type) || is_closure_type(type)) {
+        return NULL_TREE;
+    }
+    tree found = NULL_TREE;
+    int count = 0;
+    for (ovl_iterator door(get_class_binding_direct(type, ovl_op_identifier(false, CALL_EXPR))); door; ++door) {
+        found = *door;
+        ++count;
+    }
+    return count == 1 && TREE_CODE(found) == FUNCTION_DECL ? found : NULL_TREE;
+}
+
+// The function that a call of CALLEE binds to the object of its one reference, or null (the bound calls).
+// Complexity: linear in the template arguments of CALLEE and in the call operators of the object.
+tree bound_function(tree callee) {
+    if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL || DECL_LANG_SPECIFIC(callee) == nullptr
+        || DECL_TEMPLATE_INFO(callee) == NULL_TREE) {
+        return NULL_TREE;
+    }
+    tree const result = DECL_CONSTRUCTOR_P(callee) ? DECL_CONTEXT(callee) : TREE_TYPE(TREE_TYPE(callee));
+    tree const parameter = FUNCTION_FIRST_USER_PARMTYPE(callee);
+    if (!is_erased_call_class(element_class(result)) || parameter == NULL_TREE || parameter == void_list_node
+        || TREE_CODE(TREE_VALUE(parameter)) != REFERENCE_TYPE || TREE_CHAIN(parameter) != void_list_node) {
+        return NULL_TREE;
+    }
+    tree const arguments = INNERMOST_TEMPLATE_ARGS(DECL_TI_ARGS(callee));
+    tree found = NULL_TREE;
+    for (int index = 0; index < TREE_VEC_LENGTH(arguments); ++index) {
+        tree const argument = TREE_VEC_ELT(arguments, index);
+        tree const function = TYPE_P(argument) ? NULL_TREE : function_value(strip_value(argument));
+        if (function != NULL_TREE && found != NULL_TREE) {
+            return NULL_TREE;
+        }
+        found = function != NULL_TREE ? function : found;
+    }
+    return found != NULL_TREE ? found : sole_call_operator(element_class(TREE_TYPE(TREE_VALUE(parameter))));
+}
+
 // The walk of one body (the order).  Complexity: the statements of the body, times
 // two for each loop around them, times the loans of the body.
 class LiveWalk {
@@ -3045,9 +3121,10 @@ private:
 
     // Takes the later calls from the loan MADE when the body has kMostChainedLoans loans with a later call.  Then the
     // loan counts with its first call alone (fail closed).  With no such bound, a body with many calls gives one loan
-    // for each combination of them.
+    // for each combination of them.  A loan that only a bound function brings keeps its calls, because each condition
+    // of it must hold (the bound calls).
     void bound_chain(Loan& made) const {
-        if (chained_loans_ >= kMostChainedLoans) {
+        if (!made.carriers.empty() && chained_loans_ >= kMostChainedLoans && !is_of_bound_call(made)) {
             made.carriers.clear();
         }
     }
@@ -4337,7 +4414,40 @@ private:
                 add_indices(found, loans_of_copy(place_of_pointee(argument)));
             }
         }
+        add_bound_loan(call, callee, found);
         return with_member(found, NULL_TREE);
+    }
+
+    // Adds to FOUND the loan of the object that the call CALL of the door CALLEE binds to a function (the
+    // bound calls).  The object is the last argument, because a constructor has its own object before it.
+    void add_bound_loan(tree call, tree callee, std::vector<int>& found) {
+        tree const function = bound_function(callee);
+        tree const given = function != NULL_TREE ? argument_at(call, argument_count(call) - 1) : NULL_TREE;
+        int const place = given != NULL_TREE ? place_of_pointee(given) : kNoPlace;
+        if (place == kNoPlace) {
+            return;
+        }
+        std::vector<int> parameters;
+        add_parameters_of(given, parameters);
+        for (int const parameter : parameters) {
+            visit_effects(parameter, [](Effect& effect) {
+                effect.all.is_captured = true;
+                effect.inner.is_captured = true;
+            });
+        }
+        bound_functions.insert(DECL_UID(function));
+        // The capture is the one borrow of the object.  The result names its target with no type, so a plain
+        // borrow would end at each call whose body ends an object of some class.
+        found.erase(std::remove_if(found.begin(), found.end(), [&](int lent) { return loans_[lent].place == place; }),
+                    found.end());
+        Loan loan;
+        loan.place = place;
+        loan.named = place;
+        loan.is_unique = !is_const_target(TREE_VALUE(TYPE_ARG_TYPES(TREE_TYPE(function))));
+        loan.source = LoanSource::capture;
+        loan.closure = DECL_UID(function) | kBoundCall;
+        loan.field = kBoundObject;
+        add_index(found, add_loan(std::move(loan)));
     }
 
     // True when the argument at INDEX is the object of a member function CALLEE that is no
@@ -6915,6 +7025,7 @@ private:
         use.borrow = "borrow of " + places_.text(loans_[loan].named) + " in " + name;
         use.store = loans_[loan].store;
         use.carriers = loans_[loan].carriers;
+        use.is_bound = is_of_bound_call(loans_[loan]);
         use.stored_at = loans_[loan].stored_at;
         add_homes(use, loan, ends);
         use.pair = loans_[loan].pair;
@@ -6929,6 +7040,7 @@ private:
             alias.location = location_;
             alias.store = loans_[loan].store;
             alias.carriers = loans_[loan].carriers;
+            alias.is_bound = is_of_bound_call(loans_[loan]);
             alias.pair = loans_[loan].pair;
             alias.alias = end.alias;
             alias.ends.push_back(std::move(judged));
@@ -11597,7 +11709,8 @@ private:
     // The local at the root of PLACE gets the loans LENT, with the call CALL as their
     // condition (give_stored_loans).  A loan that an earlier call stored gets CALL as one
     // more condition.  Past kMostCarriers it gets none, so the loan counts more often
-    // (fail closed).
+    // (fail closed).  A loan that only a bound function brings ends there, and past
+    // kMostChainedLoans too, because each condition of it must hold (the bound calls).
     static constexpr std::size_t kMostCarriers = 4;
     void add_stored_loans(int place, const std::vector<int>& lent, const StoreCall& call) {
         std::vector<int> made;
@@ -11610,8 +11723,15 @@ private:
             if (stored.store.source < 0) {
                 stored.store = call;
                 stored.stored_at = location_;
-            } else if (!(stored.store == call) && stored.carriers.size() < kMostCarriers) {
-                stored.carriers.insert(call);
+            } else if (!(stored.store == call) && stored.carriers.count(call) == 0) {
+                bool const has_room = stored.carriers.size() < kMostCarriers;
+                bool const is_bound = is_of_bound_call(stored) || is_bound_store(call);
+                if (is_bound && (!has_room || chained_loans_ >= kMostChainedLoans)) {
+                    continue;
+                }
+                if (has_room) {
+                    stored.carriers.insert(call);
+                }
             }
             add_index(made, add_derived_loan(std::move(stored), loan));
         }
@@ -13627,12 +13747,17 @@ bool can_store_again(const StoreCall& call) {
 
 // True when no call stored the borrow of USE, or when the first call stores it, by the fixed point WITH_MARK of
 // the unit, and each later call can carry it on into its holder (the stores).  The later calls only take a
-// finding away, so each one that carry.cpp cannot prove to store nothing keeps it (fail closed).  Complexity:
-// linear in the carriers, apart from the bodies that can_carry() asks.
+// finding away, so each one that carry.cpp cannot prove to store nothing keeps it (fail closed).  A borrow that
+// only a bound function brings has no such finding without them.  So each later call must be known to store it
+// there (the bound calls).  Complexity: linear in the carriers, apart from the bodies that can_carry() asks.
 bool reaches_holder(const StaleUse& use, const std::set<StoredPair>& with_mark) {
+    auto const is_known = [&with_mark](const StoreCall& call) {
+        return store_answer(call, with_mark) != StoreAnswer::none;
+    };
     return use.store.source < 0
-        || (store_answer(use.store, with_mark) != StoreAnswer::none
-            && std::all_of(use.carriers.begin(), use.carriers.end(), can_store_again));
+        || (is_known(use.store)
+            && (use.is_bound ? std::all_of(use.carriers.begin(), use.carriers.end(), is_known)
+                             : std::all_of(use.carriers.begin(), use.carriers.end(), can_store_again)));
 }
 
 // True when USE needs no fact of a callee, or when FACTS have it (the order in a body).
@@ -13662,7 +13787,36 @@ std::set<OrderPair> close_orders(const std::set<StoredPair>& with_mark) {
     return facts;
 }
 
+// The record of parameter 0 of each bound function becomes the record of the capture of the closure that
+// stands for it (the bound calls).  Each other parameter of the function is an argument of that closure.
+// Complexity: linear in the records of the bound functions.
+void adopt_bound_calls() {
+    for (unsigned const function : bound_functions) {
+        auto const known = unit_effects.find(static_cast<std::uint64_t>(function) << 32);
+        if (known == unit_effects.end()) {
+            continue;
+        }
+        Effect adopted = known->second;
+        Stores stores;
+        for (int const source : adopted.stores.sources) {
+            if (source > 0) {
+                stores.add_source(kFromArgument, adopted.stores.objects.count(source) != 0);
+            }
+        }
+        for (StoreStep step : adopted.stores.steps) {
+            if (step.source > 0) {
+                step.source = kFromArgument;
+                stores.steps.insert(std::move(step));
+            }
+        }
+        adopted.stores = std::move(stores);
+        unit_effects.emplace(capture_key(function | kBoundCall, kBoundObject), std::move(adopted));
+    }
+    bound_functions.clear();
+}
+
 void finish_live_borrows() {
+    adopt_bound_calls();
     close_homes();
     auto const is_of_call = [](const auto& record) { return record.store.source >= 0; };
     bool const has_store = std::any_of(stale_uses.begin(), stale_uses.end(), is_of_call)

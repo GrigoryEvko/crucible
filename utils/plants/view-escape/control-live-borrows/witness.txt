@@ -668,6 +668,13 @@ flag carried_stores -freflection
 exit carried_stores pass
 finding carried_stores quarantine compiler-builtin src/carried_stores.cpp:68:41 | __atomic_fetch_add
 
+# In the unit bound_calls a door hides a function with its object.  The function only reads the object, the read comes
+# before the call, nothing runs the call, or the kept View has a living owner.  An object binds its own member
+# function.  A later call gets a holder of a View beside the call of a frame, and the frame gets no View.
+compile bound_calls src/bound_calls.cpp must-consume=on
+flag bound_calls -freflection
+exit bound_calls pass
+
 # In the unit positions a container of the standard library gets positions of its own elements.
 compile positions src/positions.cpp must-consume=on
 flag positions -freflection

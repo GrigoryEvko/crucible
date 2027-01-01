@@ -31,9 +31,8 @@
 # local in an object that outlives it.  A line for one of them means that the walk
 # follows the name now, so the function goes into plant-stored-borrows.
 # The last functions pin changes that no closure at the call shows: an erased call of an
-# object with a call operator (253), of a member function (261) and of a function with its
-# frame (271), and a callee that takes its own View of an object beside a closure that
-# captures the object (281).
+# object with two call operators (250), and a callee that takes its own View of an object
+# beside a closure that captures the object (260).
 
 compile limits src/limits.cpp
 flag limits -freflection

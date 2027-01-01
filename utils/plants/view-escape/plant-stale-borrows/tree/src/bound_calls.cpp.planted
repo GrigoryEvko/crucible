@@ -1,0 +1,128 @@
+// A door hides a function with the object that it gets: a member function of a CallRef, a function with the frame
+// of an ErasedCall, and an object with one call operator.  The call ends an owner in the object, or it keeps a
+// View that it gets, and then the caller reads the View.
+#include <foundation/core/Array.h>
+#include <foundation/core/CallRef.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+using Job = fc::CallRef<void() noexcept>;
+using Keep = fc::CallRef<void(View) noexcept>;
+
+struct Renewer {
+    Items items{};
+    void renew() noexcept { items = Items{}; }
+    void operator()() noexcept { items = Items{}; }
+};
+
+struct Keeper {
+    View kept{};
+    void keep(View view) noexcept { kept = view; }
+};
+
+void renew_frame(Renewer& frame) noexcept { frame.renew(); }
+
+void run(Job const& job) noexcept { job(); }
+
+void run_frame(fc::ErasedCall const& job) noexcept { job(); }
+
+void give(Keep const& keep, Items const& items) noexcept { keep(items.view()); }
+
+template <class First, class Second>
+void run_in_turn(First const& first, Second const& second) noexcept {
+    second();
+    first();
+}
+
+unsigned long member_function_ends() noexcept {
+    Renewer renewer{};
+    View const view = renewer.items.view();
+    Job const job = Job::bind<&Renewer::renew>(renewer);
+    job();
+    return view.size();
+}
+
+unsigned long member_function_ends_in_a_callee() noexcept {
+    Renewer renewer{};
+    View const view = renewer.items.view();
+    Job const job = Job::bind<&Renewer::renew>(renewer);
+    run(job);
+    return view.size();
+}
+
+unsigned long function_with_its_frame_ends() noexcept {
+    Renewer renewer{};
+    View const view = renewer.items.view();
+    fc::ErasedCall const job = fc::ErasedCall::of<&renew_frame>(renewer);
+    job();
+    return view.size();
+}
+
+unsigned long function_with_its_frame_ends_in_a_callee() noexcept {
+    Renewer renewer{};
+    View const view = renewer.items.view();
+    fc::ErasedCall const job = fc::ErasedCall::of<&renew_frame>(renewer);
+    run_frame(job);
+    return view.size();
+}
+
+unsigned long object_with_a_call_operator_ends() noexcept {
+    Renewer renewer{};
+    View const view = renewer.items.view();
+    Job const job{renewer};
+    job();
+    return view.size();
+}
+
+unsigned long member_function_keeps_a_view() noexcept {
+    Items items{};
+    Keeper keeper{};
+    Keep const keep = Keep::bind<&Keeper::keep>(keeper);
+    keep(items.view());
+    items = Items{};
+    return keeper.kept.size();
+}
+
+unsigned long member_function_keeps_a_view_in_a_callee() noexcept {
+    Items items{};
+    Keeper keeper{};
+    Keep const keep = Keep::bind<&Keeper::keep>(keeper);
+    give(keep, items);
+    items = Items{};
+    return keeper.kept.size();
+}
+
+unsigned long closure_reads_after_the_member_function() noexcept {
+    Renewer renewer{};
+    unsigned long sum = 0;
+    View const view = renewer.items.view();
+    Job const job = Job::bind<&Renewer::renew>(renewer);
+    run_in_turn([&sum, view]() noexcept { sum += view.size(); }, job);
+    return sum;
+}
+
+struct Holder {
+    View view{};
+    void start(Items const& items) noexcept { view = items.view(); }
+    void give(Keep const& keep) const noexcept { keep(view); }
+};
+
+unsigned long member_function_keeps_the_view_of_a_holder() noexcept {
+    Items items{};
+    Keeper keeper{};
+    Holder holder{};
+    holder.start(items);
+    Keep const keep = Keep::bind<&Keeper::keep>(keeper);
+    holder.give(keep);
+    items = Items{};
+    return keeper.kept.size();
+}
+
+}  // namespace planted
