@@ -753,7 +753,8 @@ set_tests_properties(patched_gcc_probe_self_test PROPERTIES LABELS "ci_guard;one
 # programs of a build and the walk to the ctest of a run, and it runs the
 # check of a scratch build under the ctest of this build.  The test of the
 # install plants each kind of install against utils/assay/setup/install.py,
-# and it installs a planted tool with no network.
+# and it installs a planted tool with no network.  The test of the compiler
+# setup plants the inputs of the key that CI gives its cache of the compiler.
 crucible_script_test(NAME cmake_pin_configure_self_test
   COMMAND ${CMAKE_COMMAND} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/cmake_pin_configure_self_test
           -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM} -P ${CMAKE_SOURCE_DIR}/cmake/CMakePinSelfTest.cmake)
@@ -763,10 +764,12 @@ crucible_script_test(NAME assay_setup_test_pins
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.setup.test_pins)
 crucible_script_test(NAME assay_setup_test_install
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.setup.test_install)
+crucible_script_test(NAME assay_setup_test_gcc
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.setup.test_gcc)
 crucible_script_test(NAME assay_setup_test_sail_x86
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.setup.test_sail_x86)
 set_tests_properties(cmake_pin_configure_self_test assay_core_test_pins assay_setup_test_pins
-  assay_setup_test_install assay_setup_test_sail_x86 PROPERTIES LABELS "ci_guard")
+  assay_setup_test_install assay_setup_test_gcc assay_setup_test_sail_x86 PROPERTIES LABELS "ci_guard")
 set_tests_properties(assay_setup_test_pins PROPERTIES
   ENVIRONMENT "ASSAY_TEST_CMAKE=${CMAKE_COMMAND};ASSAY_TEST_CTEST=${CMAKE_CTEST_COMMAND};ASSAY_TEST_NINJA=${CMAKE_MAKE_PROGRAM}")
 

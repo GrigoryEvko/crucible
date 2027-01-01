@@ -20,9 +20,14 @@ usage: setup gcc PREFIX [JOBS] [--target TRIPLET] [--work DIR] [--time-limit SEC
 
 Local development and CI use this command.  It downloads the commit of the pin
 gcc of utils/pins.txt, and it applies each file of utils/toolchain/gcc/patches/
-in name sequence.  Then it builds GCC with the configuration of CONFIGURE.  CI
-keys its cache of the install on the pin, the patches and this file.  A change
-of one of them then builds the compiler again.
+in name sequence.  Then it builds GCC with the configuration of CONFIGURE.
+
+Key of an install
+    With --print-key, the command prints a digest of each input of an install:
+    the pin gcc, the pins of the packages of the cross targets, the patches
+    and this module.  CI names its cache of the install with that key.  A
+    change of one input builds the compiler again, and a change of a
+    different pin does not.
 
 With no --work, the source tree and the object tree go in a temporary directory
 below TMPDIR, or below /tmp when TMPDIR is not set.  The command deletes that
@@ -92,6 +97,7 @@ Exit status: 0 when the compiler is installed, 1 when a step fails, 2 on a
 usage error.
 """
 
+import hashlib
 import os
 import shutil
 import tempfile
@@ -361,6 +367,31 @@ def source_key(pin: pin_table.Pin, applied: list[Path]) -> str:
     return "".join([f"{pin.commit}\n", *(f"{patch.name} {install.sha256_of(patch)}\n" for patch in applied)])
 
 
+def install_key(table: tuple[pin_table.Pin, ...], applied: list[Path]) -> str:
+    """Return the digest of the inputs of an install (the key of an install).
+
+    The line of a pin and its text do not count, because they do not change the compiler.
+
+    Args:
+        table: The pin table
+        applied: The patches, in the sequence of their application
+
+    Raises:
+        BuildError: If the table has no pin gcc
+    """
+    from assay.setup import install
+
+    used = sorted((pin for pin in table if pin.name == PIN_NAME or pin.name in CROSS_PINS),
+                  key=lambda pin: (pin.name, pin.platform))
+    if all(pin.name != PIN_NAME for pin in used):
+        raise BuildError(f"{pin_table.PINS_PATH} has no pin {PIN_NAME}")
+    lines = [
+        *(f"{pin.name} {pin.via} {pin.version} {pin.source} {pin.digest} {pin.commit} {pin.platform}" for pin in used),
+        *(f"{path.name} {install.sha256_of(path)}" for path in (*applied, Path(__file__))),
+    ]
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
 def has_marker(path: Path, text: str) -> bool:
     """Return True when the file holds the text and nothing more.  A file that cannot be read holds no text."""
     try:
@@ -571,7 +602,8 @@ def main(argv: list[str]) -> int:
     from assay.core import cli
 
     parser = cli.parser("setup gcc", "build the patched GCC from the pinned commit and the patches")
-    parser.add_argument("prefix", metavar="PREFIX", help="the install prefix; the compiler is PREFIX/usr/bin/g++-16p")
+    parser.add_argument("prefix", metavar="PREFIX", nargs="?", default="",
+                        help="the install prefix; the compiler is PREFIX/usr/bin/g++-16p")
     parser.add_argument("jobs", metavar="JOBS", nargs="?", default=None, help="the number of make jobs")
     parser.add_argument("--target", metavar="TRIPLET", default=None,
                         help=f"build a cross compiler for TRIPLET: {', '.join(sorted(CROSS_TARGETS))}")
@@ -580,7 +612,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--time-limit", metavar="SECONDS", type=float, default=None,
                         help="stop the build after SECONDS; a second run with the same --work continues it")
     parser.add_argument("--dry-run", action="store_true", help="do the checks and print each command, run none")
+    parser.add_argument("--print-key", action="store_true",
+                        help="print the digest of the inputs of an install, and build nothing")
     options = parser.parse_args(argv)
+    if options.print_key:
+        check_report.write_line(install_key(pin_table.load(), patches()))
+        return 0
     if not options.prefix:
         parser.error("give the install prefix")
     jobs = default_jobs() if options.jobs is None else options.jobs

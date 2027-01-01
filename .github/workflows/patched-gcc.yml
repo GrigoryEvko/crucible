@@ -8,10 +8,11 @@
 #
 # `setup gcc` (utils/assay/setup/gcc.py) builds the compiler from the commit of
 # the pin gcc of utils/pins.txt and utils/toolchain/gcc/patches/.  The cache key
-# is a hash of the pin table, the patches and the module, so a change to one of
-# them builds the compiler again.  A change of another pin of the table builds
-# it again too.  A cache hit skips the build, and the job then takes
-# approximately one minute.
+# is the key of an install of that module (`setup gcc --print-key`): a digest of
+# the pin gcc, the pins of the packages of the cross targets, the patches and
+# the module.  So a change of one of them builds the compiler again, and a
+# change of a different pin does not.  A build takes approximately four hours.
+# A cache hit skips it, and the job then takes approximately one minute.
 #
 # BILLING: the same rules as the billing block in ci.yml.  Standard runners
 # only, no cache limit change, no upload-artifact.  The install is
@@ -37,9 +38,6 @@ on:
 permissions:
   contents: read
 
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-
 jobs:
   build:
     name: patched GCC ${{ matrix.arch }}
@@ -59,8 +57,14 @@ jobs:
     outputs:
       key: ${{ steps.key.outputs.key }}
     steps:
+      # The image of Fedora can hold an older zstd than the repository.  A later
+      # install then brings only the newer libzstd, the program zstd refuses it,
+      # and each save of a cache fails with no more than a warning.
+      # Python computes the cache key.
       - name: Bootstrap cache tooling
-        run: dnf install -y --setopt=install_weak_deps=False tar zstd
+        run: |
+          dnf install -y --setopt=install_weak_deps=False tar zstd python3
+          dnf upgrade -y --setopt=install_weak_deps=False zstd libzstd
 
       - name: Checkout
         uses: actions/checkout@v5
@@ -71,11 +75,13 @@ jobs:
       # arch.  The consumers append the arch.
       - name: Compute the cache key
         id: key
-        run: echo "key=patched-gcc-fedora44-${{ hashFiles('utils/pins.txt', 'utils/toolchain/gcc/patches/*.patch', 'utils/assay/setup/gcc.py') }}" >> "$GITHUB_OUTPUT"
+        run: |
+          digest="$(python3 utils/bin/setup gcc --print-key)"
+          echo "key=patched-gcc-fedora44-$digest" >> "$GITHUB_OUTPUT"
 
       - name: Look up the cached install
         id: cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: /opt/crucible-gcc
           key: ${{ steps.key.outputs.key }}-${{ matrix.arch }}
@@ -85,7 +91,7 @@ jobs:
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         run: >
           dnf install -y --setopt=install_weak_deps=False
-          gcc-c++ make flex git tar diffutils findutils gawk file perl python3
+          gcc-c++ make flex git tar diffutils findutils gawk file perl
           gmp-devel mpfr-devel libmpc-devel isl-devel zlib-devel libzstd-devel
 
       - name: Build and install the patched GCC
@@ -103,7 +109,17 @@ jobs:
 
       - name: Save the install
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: /opt/crucible-gcc
           key: ${{ steps.key.outputs.key }}-${{ matrix.arch }}
+
+      # A save that fails is only a warning, and each later run then builds the
+      # compiler again.  This step turns it into an error.
+      - name: Make sure that the cache holds the install
+        uses: actions/cache/restore@v5
+        with:
+          path: /opt/crucible-gcc
+          key: ${{ steps.key.outputs.key }}-${{ matrix.arch }}
+          lookup-only: true
+          fail-on-cache-miss: true
