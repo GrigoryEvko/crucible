@@ -645,8 +645,11 @@ int main() {
                               run_an_event_count_of_the_caller<false>);
         return 0;
     }
-    model::expect_success("two pools with a join each", run_two_pools<0>, {.preemptions = 1});
-    model::expect_success("two pools with a join and an item each", run_two_pools<1>, {.preemptions = 0});
+    if (model::is_part_run("two_pools")) {
+        model::expect_success("two pools with a join each", run_two_pools<0>, {.preemptions = 1});
+        model::expect_success("two pools with a join and an item each", run_two_pools<1>, {.preemptions = 0});
+        return 0;
+    }
     model::expect_success("a lane that changes its owner", run_a_join_into_a_used_lane<Item>, {.preemptions = 1});
     model::expect_success("a producer that waits in the second lane", run_a_wait_in_the_second_lane,
                           {.preemptions = 1});

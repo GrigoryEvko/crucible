@@ -38,6 +38,7 @@ using model::expect_failure;
 using model::expect_orders;
 using model::expect_success;
 using model::is_large_run;
+using model::is_part_run;
 
 constexpr ::foundation::effects::Alloc kAlloc = ::foundation::effects::testing::test().alloc;
 
@@ -265,8 +266,13 @@ constexpr model::Limits kTwoPreemptions{.executions = 100000000, .preemptions = 
 }  // namespace
 
 int main() {
+    // The one long search splits by the thread of its first step.
+    if (is_part_run("two_rows")) {
+        expect_success("one live turn of two rows", run_turns<1, 2, 3>,
+                       {.preemptions = 1, .part = model::search_part_of_run()});
+        return 0;
+    }
     expect_success("one live turn of one row", run_turns<1, 1, 1>, kOnePreemption);
-    expect_success("one live turn of two rows", run_turns<1, 2, 3>, kOnePreemption);
     expect_success("a second turn in a place of the table", run_turns<1, 1, 2>, kOnePreemption);
     expect_success("a take beside a keeper that moves each free segment", run_moves_beside_a_take<1>);
     expect_success("a reader that keeps the segments", run_reader_that_keeps<1, 1>);

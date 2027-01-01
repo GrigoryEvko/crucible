@@ -257,6 +257,9 @@ int main() {
     if (model::is_part_run("ends")) {
         model::expect_success("two producers, one item each", run_two_producers, {.preemptions = 1});
         model::expect_success("a consumer that closes", run_a_consumer_that_closes);
+        return 0;
+    }
+    if (model::is_part_run("no-join")) {
         model::expect_success("a channel that ends with no join", run_with_no_join, {.preemptions = 2});
         return 0;
     }
@@ -264,12 +267,20 @@ int main() {
         model::expect_success("the answer to a push of a value", run_an_answer<Item, Door::push, 1>);
         model::expect_success("the answer to a send of a value", run_an_answer<Item, Door::send, 1>);
         model::expect_success("the answer to a value after a wait", run_an_answer<Item, Door::waiting, 2>);
+        return 0;
+    }
+    if (model::is_part_run("box_answers")) {
         model::expect_success("the answer to a push of a Box", run_an_answer<Box, Door::push, 1>);
         model::expect_success("the answer to a send of a Box", run_an_answer<Box, Door::send, 1>);
         model::expect_success("the answer to a Box after a wait", run_an_answer<Box, Door::waiting, 2>);
         return 0;
     }
-    model::expect_success("one producer, two items", run_one_producer<2>, {.preemptions = 2});
+    // The one long search splits by the thread of its first step.
+    if (model::is_part_run("two_items")) {
+        model::expect_success("one producer, two items", run_one_producer<2>,
+                              {.preemptions = 2, .part = model::search_part_of_run()});
+        return 0;
+    }
     // The consumer waits for the item 2 while the producer waits for the room of the item 3.
     model::expect_success("one producer, three items", run_one_producer<3>, {.preemptions = 1});
     return 0;
