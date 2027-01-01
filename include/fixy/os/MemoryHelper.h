@@ -114,6 +114,8 @@
 //   offered before the first hit (detail::LimitMeter::kReady).  After each period, the helper reads the pages of the
 //   level of the process and offers the ones that are missing.  When the kernel took some at a hit, the answer to that
 //   hit offers more.  The programs of one group count the same pages, so they keep one amount together.
+//   While the whole program rests, its heaps can give nothing new.  So after three periods with no run of another
+//   thread, no hit and no offer, the helper reads two clocks in a period and nothing else (detail::RestMeter).
 //   Eight programs that took memory at the same moment ended this one in 19 of 36 runs with no ready page, and in one
 //   of 36 runs with them.  Sixteen such programs can still end it.
 //   The pages come from the threads that slept longest, and from the upper half of the heap of each one (the visits
@@ -490,6 +492,36 @@ private:
     std::uint64_t pause_left_ = 0;
     bool has_reading_ = false;
     std::uint8_t padding_[7]{};
+};
+
+// The periods in a row in which nothing changed the pages that the heaps can offer (the ready pages).  It reads no clock.
+// A heap comes to rest some periods after the last look of its thread, so the count goes on for these periods.
+class RestMeter final {
+public:
+    static constexpr std::uint32_t kPeriodsToSettle = 3;
+    // The least CPU time of the other threads that counts as a change, in nanoseconds.  The helper reads the time of the
+    // process and its own time one after the other, and that distance is less.  Shorter runs add up to a change.
+    static constexpr std::uint64_t kLeastRun = 20000;
+
+    // Takes the CPU time of the other threads of the process after a period.
+    constexpr void pass_period(::foundation::os::Nanoseconds others) noexcept {
+        if (::foundation::core::saturating_sub(others, others_).raw() >= kLeastRun) {
+            others_ = others;
+            note_change();
+        } else {
+            periods_ = ::foundation::core::min(kPeriodsToSettle, periods_ + 1);
+        }
+    }
+    // Takes a hit of a limit, or an offer of the helper.
+    constexpr void note_change() noexcept { periods_ = 0; }
+
+    // True when the heaps have no page for the helper, up to the next change.
+    [[nodiscard]] constexpr bool has_settled() const noexcept { return periods_ == kPeriodsToSettle; }
+
+private:
+    ::foundation::os::Nanoseconds others_{std::uint64_t{0}};
+    std::uint32_t periods_ = 0;
+    std::uint8_t padding_[4]{};
 };
 
 // The turn.  waited tells the owner that a thread sleeps on the word.

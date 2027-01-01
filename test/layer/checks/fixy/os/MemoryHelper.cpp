@@ -1,6 +1,7 @@
 // The compile-time checks of fixy/os/MemoryHelper.h.
 
 #include <fixy/os/MemoryHelper.h>
+#include <foundation/alloc/HeapState.h>
 #include <foundation/core/Quantity.h>
 
 #include <cstddef>
@@ -104,6 +105,28 @@ static_assert(LimitMeter::kFirstAnswer < LimitMeter::kFirstReserve);
 static_assert(missing_ready(0, 0) == 64 && missing_ready(63, 40) == 24 && missing_ready(64, 0) == 0);
 static_assert(missing_ready(0, 64) == 0 && missing_ready(0, 300) == 0);
 static_assert(LimitMeter::kFirstAnswer < LimitMeter::kReady && LimitMeter::kReady < LimitMeter::kFirstReserve);
+
+// A program rests after three periods with no change.  A run of another thread, a hit and an offer start the count
+// again.  Runs that are each too short for a change add up to one.
+[[nodiscard]] consteval bool settles_with_the_program() {
+    RestMeter rest{};
+    std::uint64_t others = 5 * RestMeter::kLeastRun;
+    auto const pass = [&rest, &others](std::uint32_t periods, std::uint64_t run) {
+        for (std::uint32_t count = 0; count < periods; ++count) {
+            others += run;
+            rest.pass_period(::foundation::os::Nanoseconds{others});
+        }
+        return rest.has_settled();
+    };
+    bool is_right = !pass(1, 0) && !pass(2, 0) && pass(1, 0) && pass(9, 0);
+    is_right = is_right && !pass(1, RestMeter::kLeastRun) && !pass(2, 0) && pass(1, 0);
+    rest.note_change();
+    is_right = is_right && !rest.has_settled() && !pass(2, 0) && pass(1, 0);
+    return is_right && pass(3, RestMeter::kLeastRun / 4) && !pass(1, RestMeter::kLeastRun / 4);
+}
+static_assert(settles_with_the_program());
+// A heap that looked in the last period with a run comes to rest before the count ends.
+static_assert(RestMeter::kPeriodsToSettle > ::foundation::alloc::kFlipsToRest);
 
 }  // namespace
 

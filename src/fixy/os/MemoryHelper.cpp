@@ -544,10 +544,11 @@ template <class Ctx>
     return true;
 }
 
-// The CPU time of the process, or zero when the kernel does not tell it.  The process then counts as one that rests.
-template <class Ctx>
+// The CPU time of the process or of the helper, or zero when the kernel does not tell it.  The process then counts as one
+// that rests.
+template <::fixy::ClockSource_v Source, class Ctx>
 [[nodiscard]] os::Nanoseconds read_cpu_time(Ctx const& ctx) noexcept {
-    return ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::ProcessCpu>(ctx)
+    return ::fixy::time::mint_clock_reader<Source>(ctx)
         .read(eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx))
         .match([](auto reading) noexcept { return os::Nanoseconds{std::move(reading).consume()}; },
                [](os::Errno) noexcept { return os::Nanoseconds{std::uint64_t{0}}; });
@@ -558,7 +559,7 @@ template <class Ctx>
 template <class Ctx>
 [[nodiscard]] TurnEnd take_turn(Ctx const& ctx, os::Nanoseconds elapsed) noexcept {
     ReturnRule const rule = is_automatic() ? ReturnRule::by_budget : ReturnRule::whole_generation;
-    return run_turn(memory_helper_cell.budget, rule, read_cpu_time(ctx), elapsed,
+    return run_turn(memory_helper_cell.budget, rule, read_cpu_time<::fixy::ClockSource_v::ProcessCpu>(ctx), elapsed,
                     [&ctx](alloc::FlipNews news) noexcept {
                         return take_step(ctx, alloc::process_shortage.is_over() ? news : alloc::FlipNews::heaps_too);
                     });
@@ -775,15 +776,22 @@ void answer_hit(Ctx const& ctx, LimitWatch& watch) noexcept {
 
 // Offers the pages that are missing of the ready ones, after a period (the ready pages of fixy/os/MemoryHelper.h).  It
 // returns no memory of the sources, so the budget does not hear of it.  While another purger of the host lives, it
-// offers nothing.  Complexity: the reads of missing_ready_pages, and the visits of the heaps that did not give yet.
+// offers nothing.  Complexity: two clocks while the program rests, and else the reads of missing_ready_pages and the
+// visits of the heaps that did not give yet.
 template <class Ctx>
-void offer_ready_pages(Ctx const& ctx, LimitWatch const& watch) noexcept {
+void offer_ready_pages(Ctx const& ctx, LimitWatch const& watch, RestMeter& rest) noexcept {
+    if (!watch.needs_news_of_periods()) return;
+    os::Nanoseconds const whole = read_cpu_time<::fixy::ClockSource_v::ProcessCpu>(ctx);
+    rest.pass_period(core::saturating_sub(whole, read_cpu_time<::fixy::ClockSource_v::ThreadCpu>(ctx)));
+    if (rest.has_settled()) return;
     std::uint64_t missing = watch.missing_ready_pages(ctx);
     while (missing != 0 && memory_helper_cell.thread.run() == MemoryHelperRun::runs) {
         alloc::PurgeStep step{.progress = alloc::PurgeProgress::flipped};
-        static_cast<void>(with_host_chunk_purger(ctx, [&ctx, &step, missing](HostChunkPurger& purger) noexcept {
+        bool const has_purger = with_host_chunk_purger(ctx, [&ctx, &step, missing](HostChunkPurger& purger) noexcept {
             step = purger.offer_ready(ctx, core::ElementCount{missing});
-        }));
+        });
+        // The end of another purger is no run of a thread that the meter has to see, so the helper looks again.
+        if (!has_purger || step.census.offered_pages.raw() != 0) rest.note_change();
         if (step.progress == alloc::PurgeProgress::flipped) return;
         missing = core::saturating_sub(missing, std::uint64_t{step.census.offered_pages.raw()});
     }
@@ -797,6 +805,7 @@ void run_periods(Ctx const& ctx) noexcept {
     // of the program, which need the descriptors of the program, so it takes no table of its own (the first thread).
     bool can_start_watch = memory_helper_cell.watch.load_acquire() == FirstThreadWatch::hook;
     LimitWatch watch{};
+    RestMeter rest{};
     // With one core, the helper ends before its first period, and it lets no take start a next one (the cores).
     if (is_automatic()) static_cast<void>(settle_cores());
     if (!is_wanted() && try_end(kHelperStartBytes)) return;
@@ -807,7 +816,10 @@ void run_periods(Ctx const& ctx) noexcept {
             if (try_end(next_start_bytes())) return;
             continue;
         }
-        if (slept == PeriodEnd::hit) answer_hit(ctx, watch);
+        if (slept == PeriodEnd::hit) {
+            answer_hit(ctx, watch);
+            rest.note_change();
+        }
         if (slept == PeriodEnd::over) {
             // The scheduler fixes the deadline of a thread when it wakes, with the slice that it slept with.  So the
             // helper sleeps with the slice of the host, and an answer to a hit has the CPU for the visit of a heap.
@@ -815,7 +827,7 @@ void run_periods(Ctx const& ctx) noexcept {
             pace.note(take_turn(ctx, sleep));
             take_slice(kHostSlice);
             // A thread that wakes waits for the visit of its heap, so this visit has the slice of the host too.
-            offer_ready_pages(ctx, watch);
+            offer_ready_pages(ctx, watch, rest);
         }
         look_at_first_thread(ctx);
         // The one read of the held bytes in a turn, because a take writes them.

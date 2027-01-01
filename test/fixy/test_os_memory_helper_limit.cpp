@@ -341,8 +341,9 @@ void run_beside_automatic_helper(Prepare const& prepare, Body const& body) noexc
             work.fill(blocks);
             work.free_most(blocks);
             static_cast<void>(shared.resting.fetch_add_acq_rel(1));
+            // The sleeps are long, so the helper finds whole periods with no run of a thread.
             while (shared.is_over.load_acquire() == 0)
-                sleep_for(kMillisecond);
+                sleep_for(kLongestSleep);
             work.refill(blocks);
             work.free_each(blocks);
             return std::uint32_t{0};
@@ -438,8 +439,9 @@ void periods_come_with_a_limit() noexcept {
 }
 
 // The group has such a limit too.  After some periods, pages of the upper half of each heap stand offered, and no hit
-// brought them.  More periods bring no page of the lower halves.  On a host that gives each map huge pages, no page
-// stands offered.
+// brought them.  More periods bring no page of the lower halves, and the helper stops looking while each thread sleeps.
+// Then one more thread fills its heap, frees most of it and sleeps, and its pages come too.  On a host that gives each
+// map huge pages, no page stands offered.
 void ready_pages_stand_before_a_hit() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::enter_own_view());
     bool const has_huge_heaps = pages::read_thp_mode(kTest).ok().is_some_and(
@@ -453,6 +455,17 @@ void ready_pages_stand_before_a_hit() noexcept {
         std::uint64_t const ready = count_ready();
         core::report(core::Sink::Err, "{} of {} free pages stand ready\n", ready, kFreePages);
         CRUCIBLE_TEST_ASSERT(kTest, has_pages == wants_pages && ready <= (wants_pages ? kFreePages * 5 / 8 : 0));
+        Blocks blocks{};
+        Work work{heap_of_thread()};
+        work.fill(blocks);
+        work.free_most(blocks);
+        // The heap of this thread is as large as the one of each sleeper.
+        std::uint64_t const wanted = ready + kFreePages / kThreads / 4;
+        bool const has_more =
+            wants_pages && wait_until([&count_ready, wanted]() noexcept { return count_ready() >= wanted; });
+        CRUCIBLE_TEST_ASSERT(kTest, has_more == wants_pages);
+        work.refill(blocks);
+        work.free_each(blocks);
         CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::count_hits(GroupLevel::inner) == 0 && !is_memory_short());
     };
     auto const set_a_limit_with_no_swap = []() noexcept {
