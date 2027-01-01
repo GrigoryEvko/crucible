@@ -154,7 +154,10 @@ decltype(auto) with_op(Program const& program, MostRecords const& records, uint3
     entry.shape_hash = crucible::ShapeHash{0x470};
     entry.num_inputs = program.inputs;
     entry.num_outputs = program.outputs;
-    return crucible::test::with_synthetic_op(entry, records, uint32_t{program.inputs} + program.outputs, body);
+    // The op keeps a copy of the whole array, which costs more than the record of an op with no records.
+    const uint32_t count = uint32_t{program.inputs} + program.outputs;
+    if (count == 0) return crucible::test::with_synthetic_op(entry, ::fixy::FixedArray<TensorMeta, 1>{}, 0, body);
+    return crucible::test::with_synthetic_op(entry, records, count, body);
 }
 
 [[nodiscard]] ScalarTail tail_of(Program const& program) {
@@ -244,7 +247,7 @@ void test_no_forward_is_lost() {
         CRUCIBLE_TEST_ASSERT(kTest, waits > 0 && "the queue of the marks did not fill");
         // The last exit has no op after it, so the detect stage takes it at the end of a batch.
         while (bt.iterations_completed.get() != kForwards - 1)
-            CRUCIBLE_SPIN_PAUSE;
+            Gate::pause_a_moment();
         CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
         static_cast<void>(std::move(running).stop());
         CRUCIBLE_TEST_ASSERT(kTest, bt.works_built() + bt.works_repeated() == kForwards - 1);

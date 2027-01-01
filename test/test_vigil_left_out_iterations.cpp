@@ -22,6 +22,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/Process.h>
+#include <fixy/os/Time.h>
 #include <foundation/effects/Effect.h>
 
 #include "test_harness.h"
@@ -54,6 +55,12 @@ enum class Marks : uint8_t {
     Vigil::Config config{};
     config.longest_pause = longest_pause;
     return crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, std::move(config));
+}
+
+// A wait for a stage sleeps, so it costs no instructions, also on a host where the stage gets little time.
+void pause_a_moment() noexcept {
+    constexpr uint64_t kPollNanos = 100000;
+    static_cast<void>(::fixy::time::mint_bounded_sleep<kPollNanos>(kTest).sleep_for(kPollNanos));
 }
 
 // Gives some ops to the Vigil as a front end does.  The family and the place give the hash of an op.
@@ -137,7 +144,7 @@ void test_a_fast_program_loses_no_op() {
     CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
     // The last exit has no op after it, so the detect stage can take it after the flush.
     while (vigil.bg_iterations_completed() != whole_pairs)
-        CRUCIBLE_SPIN_PAUSE;
+        pause_a_moment();
     ::fixy::check::pass(kTest, "  test_a_fast_program_loses_no_op: PASSED ({} of {} pairs, {} forwards left out)\n",
                         whole_pairs, kIterations, vigil.record_pauses().left_out);
 }
@@ -211,7 +218,7 @@ void test_no_region_holds_a_part_of_a_step(PartInRing part) {
     Vigil vigil = make_vigil(RecordPauses::Time{0});
     auto const wait_for_room = [&vigil]() noexcept {
         while (vigil.ring_size().peek() > TraceRing::CAPACITY / 16)
-            CRUCIBLE_SPIN_PAUSE;
+            pause_a_moment();
     };
     auto const check_newest_region = [&vigil, ops_of_the_first, ops_of_the_second]() noexcept {
         uint32_t const ops =
