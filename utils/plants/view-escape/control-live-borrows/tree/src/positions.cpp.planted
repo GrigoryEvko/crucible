@@ -1,0 +1,34 @@
+// A container of the standard library takes positions of its own elements by a value.  Its contract reads
+// each position before the element ends, also when a name of a structured binding has the position.
+#include <algorithm>
+#include <vector>
+
+namespace planted {
+
+int erase_one() noexcept {
+    std::vector<int> words(4, 7);
+    words.erase(words.begin());
+    return words.front();
+}
+
+int erase_a_range() noexcept {
+    std::vector<int> words(4, 7);
+    auto const first = words.begin() + 1;
+    words.erase(first, words.end());
+    return words.front();
+}
+
+int erase_a_range_of_a_binding() noexcept {
+    std::vector<int> words(4, 7);
+    auto const [first, last] = std::ranges::unique(words);
+    words.erase(first, last);
+    return words.front();
+}
+
+int insert_at_a_position() noexcept {
+    std::vector<int> words(4, 7);
+    words.insert(words.begin(), 9);
+    return words.front();
+}
+
+}  // namespace planted

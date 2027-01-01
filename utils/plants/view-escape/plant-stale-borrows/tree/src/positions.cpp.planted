@@ -1,0 +1,21 @@
+// A container of the standard library reads a range while it writes its own elements, so a range of the
+// container itself ends under the read.  A position is also dead after the call that got it.
+#include <algorithm>
+#include <vector>
+
+namespace planted {
+
+int insert_its_own_range() noexcept {
+    std::vector<int> words(4, 7);
+    words.insert(words.begin(), words.begin(), words.end());
+    return words.front();
+}
+
+int position_after_the_insert() noexcept {
+    std::vector<int> words(4, 7);
+    auto const place = words.begin();
+    words.insert(place, 9);
+    return *place;
+}
+
+}  // namespace planted

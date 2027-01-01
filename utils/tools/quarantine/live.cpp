@@ -9123,11 +9123,11 @@ private:
         }
     }
 
-    // True when the first parameter of the member function CALLEE, of the type PARAMETER, is a position of its
-    // container of the standard library, as the one of erase() is.  The contract of the container reads the
+    // True when the argument at INDEX of the member function CALLEE, of the type PARAMETER, is a position of its
+    // container of the standard library, as each one of erase() is.  The contract of the container reads the
     // position before the element ends.  The function must declare the iterator of the container.  A range that
     // a template takes is no such position, because the container reads it while it writes.
-    static bool is_own_position(tree callee, tree parameter) {
+    static bool is_own_position(tree callee, int index, tree parameter) {
         tree const container =
             callee != NULL_TREE && DECL_OBJECT_MEMBER_FUNCTION_P(callee) ? DECL_CONTEXT(callee) : NULL_TREE;
         if (container == NULL_TREE || parameter == NULL_TREE || is_indirect_type(parameter)
@@ -9136,7 +9136,10 @@ private:
         }
         if (DECL_TEMPLATE_INFO(callee) != NULL_TREE) {
             tree const general = DECL_TEMPLATE_RESULT(most_general_template(DECL_TI_TEMPLATE(callee)));
-            tree const declared = TREE_CHAIN(TYPE_ARG_TYPES(TREE_TYPE(general)));
+            tree declared = TYPE_ARG_TYPES(TREE_TYPE(general));
+            for (int at = 0; at < index && declared != NULL_TREE; ++at) {
+                declared = TREE_CHAIN(declared);
+            }
             if (declared == NULL_TREE || TREE_CODE(TREE_VALUE(declared)) == TEMPLATE_TYPE_PARM) {
                 return false;
             }
@@ -9243,7 +9246,8 @@ private:
                     check_inner_captures(arguments[lender], lender, callee);
                     continue;
                 }
-                bool const is_position = writer == 0 && lender == 1 && is_own_position(callee, arguments[1].parameter);
+                bool const is_position =
+                    writer == 0 && is_own_position(callee, static_cast<int>(lender), arguments[lender].parameter);
                 for (const Binding& borrow : bindings[lender]) {
                     for (const Binding& end : bindings[writer]) {
                         if (!is_position && is_read_beside(borrow, arguments[lender].held, end)

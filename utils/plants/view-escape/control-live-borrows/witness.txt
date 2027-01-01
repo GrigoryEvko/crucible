@@ -632,3 +632,32 @@ finding implicit_members quarantine opted-out src/implicit_members.cpp:26:16 | r
 finding implicit_members lifetime-twin unmarked-store src/implicit_members.cpp:37:21 | planted::turn_rows() parameter 1 into parameter 2
 finding implicit_members lifetime-twin unmarked-store src/implicit_members.cpp:37:33 | planted::turn_rows() parameter 2 into parameter 1
 finding implicit_members quarantine std-entity src/implicit_members.cpp:37:61 | std::swap
+
+# In the unit positions a container of the standard library gets positions of its own elements.
+compile positions src/positions.cpp must-consume=on
+flag positions -freflection
+exit positions pass
+finding positions quarantine std-object src/positions.cpp:9:22 | std::vector
+finding positions quarantine std-entity src/positions.cpp:10:16 | std::vector::erase
+finding positions quarantine std-entity src/positions.cpp:10:28 | std::vector::begin
+finding positions quarantine std-entity src/positions.cpp:11:23 | std::vector::front
+finding positions quarantine std-object src/positions.cpp:15:22 | std::vector
+finding positions quarantine std-object src/positions.cpp:16:16 | __gnu_cxx::__normal_iterator
+finding positions quarantine std-entity src/positions.cpp:16:35 | std::vector::begin
+finding positions quarantine std-entity src/positions.cpp:16:40 | __gnu_cxx::__normal_iterator::operator+
+finding positions quarantine std-entity src/positions.cpp:17:16 | std::vector::erase
+finding positions quarantine std-entity src/positions.cpp:17:33 | std::vector::end
+finding positions quarantine std-entity src/positions.cpp:18:23 | std::vector::front
+finding positions quarantine std-object src/positions.cpp:22:22 | std::vector
+finding positions quarantine std-entity src/positions.cpp:23:16 | std::ranges::subrange
+finding positions quarantine std-object src/positions.cpp:23:16 | std::ranges::subrange
+finding positions quarantine std-entity src/positions.cpp:23:17 | std::ranges::get
+finding positions quarantine std-entity src/positions.cpp:23:24 | std::ranges::get
+finding positions quarantine std-entity src/positions.cpp:23:51 | std::ranges::__unique_fn::operator()
+finding positions quarantine std-entity src/positions.cpp:23:51 | std::ranges::unique
+finding positions quarantine std-entity src/positions.cpp:24:16 | std::vector::erase
+finding positions quarantine std-entity src/positions.cpp:25:23 | std::vector::front
+finding positions quarantine std-object src/positions.cpp:29:22 | std::vector
+finding positions quarantine std-entity src/positions.cpp:30:17 | std::vector::insert
+finding positions quarantine std-entity src/positions.cpp:30:29 | std::vector::begin
+finding positions quarantine std-entity src/positions.cpp:31:23 | std::vector::front
