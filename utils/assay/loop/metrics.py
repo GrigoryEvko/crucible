@@ -1,6 +1,7 @@
 """loop metrics — the times of each landed commit in the tree of main, and the command that joins them.
 
 usage: loop metrics OUTPUT [--revision REVISION]
+       loop metrics --bench SUITE [--before DATE] [--all] [--revision REVISION]
 
 Files
     FOLDER in the tree holds one small database of SQLite for each landed round of the gate that ran a job:
@@ -16,6 +17,11 @@ Files
         machines        the CPUs, the memory and the kernel of each host
     The other tables are those of assay.loop.database: the round, its requests, its steps and its notes.  So the
     history stays when a host goes away, and it moves with the repository.
+
+Measurements of the benches
+    A command such as `loop beside` measures a bench outside of a landing (assay.loop.bench_rows).  The file of a round
+    also holds each such measurement that the host kept after the end of the landed round before it, up to the end of
+    the round itself, in the tables bench_runs and bench_rows.  `loop metrics --bench SUITE` compares two of them.
 
     A file never changes after its commit, because git keeps each version of a file.  No build and no test reads the
     folder, and the farm does not send it to a second host (SKIPPED_FOLDERS of assay.loop.farm).
@@ -51,11 +57,14 @@ Join
 """
 
 import argparse
+import bisect
+import calendar
 import contextlib
 import itertools
 import os
 import sqlite3
 import sys
+import time
 from collections.abc import Container, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,10 +82,12 @@ PAGE_BYTES = 1024
 # The tables whose first column is the number of a round, and those whose first column is the number of a run.
 ROUND_TABLES = ("requests", "configurations", "steps", "notes", "focus", "memory_use", "host_use")
 RUN_TABLES = ("memory_samples",)
+# The measurements of the benches, which name no run of the gate (the measurements of the benches).
+BENCH_TABLES = ("bench_runs", "bench_rows")
 # The kills of a round have a number of their own as the first column, and the number of the run as the second one.
 KILLS = "kills"
 # What a file takes from the schema of the gate.  The jobs and the names have a smaller form (SCHEMA).
-KEPT_TABLES = frozenset({"rounds", *ROUND_TABLES, *RUN_TABLES, KILLS, "machines", "run_machines"})
+KEPT_TABLES = frozenset({"rounds", *ROUND_TABLES, *RUN_TABLES, *BENCH_TABLES, KILLS, "machines", "run_machines"})
 SCHEMA = """
 CREATE TABLE names (id INTEGER PRIMARY KEY, name TEXT NOT NULL) STRICT;
 CREATE TABLE classes (
@@ -239,11 +250,38 @@ def copy_jobs(part: sqlite3.Connection, run: int, numbers: dict[str, int]) -> No
     part.execute("DROP TABLE number_of")
 
 
-def image_of(work: Path, landed: Landed, numbers: dict[str, int]) -> bytes:
+def has_table(connection: sqlite3.Connection, schema: str, table: str) -> bool:
+    """Tell if a database of a connection, such as main or an attached one, has a table."""
+    found = connection.execute(f"SELECT 1 FROM {schema}.sqlite_schema WHERE type = 'table' AND name = ?", (table,))
+    return found.fetchone() is not None
+
+
+def copy_bench_runs(part: sqlite3.Connection, since: str, until: str) -> None:
+    """Copy the measurements of the benches that the attached database `gate` kept after `since`, up to `until`.
+
+    Each measurement comes with its rows and its host.  A gate that no writer with these tables opened has none.
+    Complexity: linear in the copied rows.
+    """
+    if not has_table(part, "gate", "bench_runs"):
+        return
+    window = {"since": since, "until": until}
+    chosen = "FROM gate.bench_runs WHERE kept > :since AND kept <= :until"
+    for table, condition in (
+        ("machines", f"id IN (SELECT machine {chosen})"),
+        ("bench_runs", f"id IN (SELECT id {chosen})"),
+        ("bench_rows", f"bench_run IN (SELECT id {chosen})"),
+    ):
+        columns = ", ".join(columns_of(part, table))
+        query = f"INSERT OR IGNORE INTO main.{table} ({columns}) SELECT {columns} FROM gate.{table} WHERE {condition}"
+        part.execute(query, window)
+
+
+def image_of(work: Path, landed: Landed, numbers: dict[str, int], since: str = "") -> bytes:
     """Return the bytes of the file of one round, and add its new names to the numbers of its day.
 
     The path of the logs stays out, and the notes give the home directory as ~, because the repository names no path of
-    a person.  Complexity: linear in the jobs of the round.
+    a person.  `since` is the end of the landed round before this one, or "" for the first one (the measurements of the
+    benches).  Complexity: linear in the jobs of the round.
 
     A different process can replace a damaged database after the caller read its rounds.  The function then refuses the
     copy, because a file with no job would take the path of the round for good.
@@ -270,6 +308,7 @@ def image_of(work: Path, landed: Landed, numbers: dict[str, int]) -> bytes:
             copy_rows(part, table, "run = ?", landed.run)
         part.execute(f"UPDATE main.{KILLS} SET problem = replace(problem, ?, '~')", (str(Path.home()),))
         copy_rows(part, "machines", "id IN (SELECT machine FROM gate.run_machines WHERE run = ?)", landed.run)
+        copy_bench_runs(part, since, landed.time)
         copy_jobs(part, landed.run, numbers)
         part.execute("COMMIT")
         wanted = part.execute("SELECT count(*) FROM gate.jobs WHERE run = ?", (landed.run,)).fetchone()[0]
@@ -296,14 +335,36 @@ def missing_files(root: Path, work: Path, revision: str) -> dict[str, bytes]:
     """
     held = file_names(root, revision)
     known = frozenset(held)
-    missing = [item for item in held_rounds(root, landed_rounds(work)) if item.path not in known]
+    landed = held_rounds(root, landed_rounds(work))
+    ends = ("", *sorted(item.time for item in landed))
+    missing = [item for item in landed if item.path not in known]
     files: dict[str, bytes] = {}
     for day, rounds in itertools.groupby(sorted(missing, key=lambda item: item.path), lambda item: day_of(item.path)):
         earlier = [f"{revision}:{name}" for name in held if day_of(name) == day]
         numbers = names_of(image or b"" for image in git.blobs(root, earlier)) if earlier else {}
         for item in rounds:
-            files[item.path] = image_of(work, item, numbers)
+            files[item.path] = image_of(work, item, numbers, ends[bisect.bisect_left(ends, item.time) - 1])
     return files
+
+
+def add_bench_runs(whole: sqlite3.Connection, equal: str) -> None:
+    """Add the measurements of the benches of the attached database `part`, with numbers after those of the others.
+
+    `equal` is the condition that two rows `old` and `new` of machines hold the same facts.
+    """
+    last = whole.execute("SELECT coalesce(max(id), 0) FROM main.bench_runs").fetchone()[0]
+    rest = ", ".join(name for name in columns_of(whole, "bench_runs") if name not in ("id", "machine"))
+    whole.execute(
+        f"INSERT INTO main.bench_runs (id, machine, {rest}) SELECT run.id + ?, new.id, {rest} "
+        "FROM part.bench_runs AS run JOIN part.machines AS old ON old.id = run.machine "
+        f"JOIN main.machines AS new ON {equal}",
+        (last,),
+    )
+    first, *others = columns_of(whole, "bench_rows")
+    rest = ", ".join(others)
+    whole.execute(
+        f"INSERT INTO main.bench_rows ({first}, {rest}) SELECT {first} + ?, {rest} FROM part.bench_rows", (last,)
+    )
 
 
 def add_part(whole: sqlite3.Connection, image: bytes, names: dict[int, str], number: int) -> None:
@@ -353,6 +414,8 @@ def add_part(whole: sqlite3.Connection, image: bytes, names: dict[int, str], num
             (number,),
         )
         whole.execute("DROP TABLE number_of")
+        if has_table(whole, "part", "bench_runs"):
+            add_bench_runs(whole, equal)
         whole.execute("COMMIT")
     except BaseException:
         if whole.in_transaction:
@@ -380,6 +443,16 @@ def name_landed_commits(whole: sqlite3.Connection, held: Container[str]) -> None
     whole.executemany("UPDATE rounds SET final = ? WHERE id = ?", named)
 
 
+def day_images(root: Path, revision: str) -> Iterator[list[bytes]]:
+    """Give the bytes of each file of a revision, one day at a time, in the sequence of the landings.
+
+    Raises:
+        git.GitError: If the revision names no commit, or git fails
+    """
+    for _, day in itertools.groupby(file_names(root, revision), day_of):
+        yield [image or b"" for image in git.blobs(root, [f"{revision}:{name}" for name in day])]
+
+
 def join(root: Path, revision: str, output: Path) -> tuple[int, int]:
     """Write one database with each file of a revision, and return its rounds and its jobs.
 
@@ -395,16 +468,14 @@ def join(root: Path, revision: str, output: Path) -> tuple[int, int]:
     """
     if git.resolve(root, revision) is None:
         raise git.GitError(f"the repository has no revision {revision}")
-    every = file_names(root, revision)
-    if not every:
+    if not file_names(root, revision):
         raise git.GitError(f"the revision {revision} holds no file in {FOLDER}/")
     staging = output.absolute().with_name(f".{output.name}.{os.getpid()}")
     numbers = itertools.count(1)
     try:
         with contextlib.closing(sqlite3.connect(f"{staging.as_uri()}?mode=rwc", uri=True, autocommit=True)) as whole:
             database.write_schema(whole)
-            for _, day in itertools.groupby(every, day_of):
-                images = [image or b"" for image in git.blobs(root, [f"{revision}:{name}" for name in day])]
+            for images in day_images(root, revision):
                 names = {number: name for name, number in names_of(images).items()}
                 for image in images:
                     add_part(whole, image, names, next(numbers))
@@ -416,12 +487,51 @@ def join(root: Path, revision: str, output: Path) -> tuple[int, int]:
         staging.unlink(missing_ok=True)
 
 
+def seconds_of(text: str) -> int:
+    """Return the start of a day in UTC, such as 2026-12-30, in seconds since 1970.
+
+    Raises:
+        ValueError: If the text is no date
+    """
+    return calendar.timegm(time.strptime(text, "%Y-%m-%d"))
+
+
+def print_compare(options: argparse.Namespace) -> int:
+    """Print the compare of two measurements of a suite (assay.loop.bench_rows)."""
+    from assay.loop import bench_rows
+
+    try:
+        lines = bench_rows.compare(paths.REPO_ROOT, options.revision, options.bench, options.before, options.is_every)
+    except (bench_rows.BenchRowsError, git.GitError) as problem:
+        print(f"loop metrics: {problem}", file=sys.stderr)
+        return ExitCode.TOOL_FAILED
+    if not lines:
+        print(
+            f"loop metrics: {options.revision} holds no commit with a measurement of {options.bench}", file=sys.stderr
+        )
+        return ExitCode.FINDINGS
+    print("\n".join(lines))
+    return ExitCode.OK
+
+
 def main(argv: list[str]) -> int:
-    """Join the files of a revision into one database, and print its counts."""
-    parser = argparse.ArgumentParser(prog="loop metrics", description="join the times of each landed commit")
-    parser.add_argument("output", type=Path, metavar="OUTPUT", help="the database to write")
+    """Join the files of a revision into one database and print its counts, or compare two measurements of a suite."""
+    parser = argparse.ArgumentParser(
+        prog="loop metrics",
+        description="join the times of each landed commit, or compare two measurements of a suite of benches",
+    )
+    parser.add_argument("output", type=Path, metavar="OUTPUT", nargs="?", help="the database to write")
     parser.add_argument("--revision", default="HEAD", help="the revision that holds the files (preset: HEAD)")
+    parser.add_argument("--bench", metavar="SUITE", help="compare two measurements of this suite, such as beside")
+    parser.add_argument(
+        "--before", type=seconds_of, metavar="DATE", help="with --bench: the earlier commit stands before this day"
+    )
+    parser.add_argument("--all", dest="is_every", action="store_true", help="with --bench: print the level rows too")
     options = parser.parse_args(argv)
+    if (options.output is None) == (options.bench is None):
+        parser.error("give one of OUTPUT and --bench SUITE")
+    if options.bench is not None:
+        return print_compare(options)
     try:
         rounds, jobs = join(paths.REPO_ROOT, options.revision, options.output)
     except (git.GitError, KeyError, OSError, sqlite3.Error, ValueError) as problem:

@@ -260,6 +260,66 @@ def day_cases(expect: testing.Expect, work: Path, root: Path) -> None:
     expect(f"the names stay right after the database of the gate starts again: {rows}", rows == wanted)
 
 
+def bench_cases(expect: testing.Expect, work: Path, root: Path) -> None:
+    """Hold which file carries a measurement of the benches, and its rows in the joined database."""
+
+    def keep(suite: str, second: int, host: machine.Machine = NEAR) -> None:
+        """Write one measurement that the host kept in a second of the minute of the rounds."""
+        run = database.BenchRun(suite, f"start {second}", "d" * 40, "jemalloc 5", "8 cores")
+        rows = [database.BenchRow("cell", kind, "us", second, 1.0, 99.0, 5) for kind in ("p50", "p99")]
+        database.add_bench_run(work, run, host, rows, f"2026-12-26T20:00:{second:02d}Z")
+
+    def without_benches(image: bytes | None) -> bytes:
+        """Return a file as a tool with no such tables writes it."""
+        with metrics.database_of(image or b"") as part:
+            for table in metrics.BENCH_TABLES:
+                part.execute(f"DROP TABLE {table}")
+            return part.serialize()
+
+    def suites_of(revision: str) -> list[list[str]]:
+        """Return the suites of the measurements of each file of a revision."""
+        found = []
+        for (image,) in ([item] for day in metrics.day_images(root, revision) for item in day):
+            with metrics.database_of(image) as part:
+                has_table = metrics.has_table(part, "main", "bench_runs")
+                query = "SELECT suite FROM bench_runs ORDER BY time"
+                found.append([name for (name,) in part.execute(query)] if has_table else ["no table"])
+        return found
+
+    for run in (10, 20, 30):
+        add_round(work, root, run, (job("test_a"),), (OLD, FAR))
+    add_round(work, root, 25, (job("test_a"),), landed=False)
+    for suite, second in (("before", 5), ("edge", 20), ("inside", 24), ("later", 35)):
+        keep(suite, second, FAR if suite == "edge" else NEAR)
+    top = files_of(work, root)
+    expect(
+        f"a file carries what the host kept since the landed round before it: {suites_of(top)}",
+        suites_of(top) == [["before"], ["edge"], ["inside"]],
+    )
+    add_round(work, root, 40, (job("test_a"),), (OLD, FAR))
+    top = files_of(work, root, top)
+    expect("the next landing carries the last one", suites_of(top) == [["before"], ["edge"], ["inside"], ["later"]])
+    first = metrics.file_names(root, top)[0]
+    top = git.replaced_commit(root, top, {first: without_benches(git.show(root, top, first))})
+    output = work / "all.sqlite"
+    metrics.join(root, top, output)
+    wanted = [
+        (suite, "d" * 40, host, kernel, "jemalloc 5", "8 cores", "cell", kind, "us", second, 1.0, 99.0, 5)
+        for suite, second, host, kernel in (
+            ("edge", 20.0, "far", "1.0"),
+            ("inside", 24.0, "near", "1.0"),
+            ("later", 35.0, "near", "1.0"),
+        )
+        for kind in ("p50", "p99")
+    ]
+    query = (
+        "SELECT suite, commit_id, host, kernel, versions, condition, name, kind, unit, median, least, most, runs "
+        "FROM bench_values ORDER BY suite, kind"
+    )
+    found = read(output, query)
+    expect(f"the join gives each number with its host, and takes a file with no such table: {found}", found == wanted)
+
+
 def source_cases(expect: testing.Expect, work: Path, root: Path) -> None:
     """Hold a database that a different process replaces, and the rounds of a different repository."""
     add_round(work, root, 1, (job("test_a"),))
@@ -311,7 +371,8 @@ def main(argv: list[str]) -> int:
 
     def in_scratch(expect: testing.Expect) -> None:
         """Run the groups."""
-        for group in (file_cases, join_cases, commit_cases, day_cases, source_cases, failure_cases):
+        groups = (file_cases, join_cases, commit_cases, day_cases, bench_cases, source_cases, failure_cases)
+        for group in groups:
             with git.scratch_repository({"a.txt": b"a\n"}) as root, tempfile.TemporaryDirectory(prefix="work-") as work:
                 git.commit_all(root, "The first commit")
                 group(expect, Path(work), root)

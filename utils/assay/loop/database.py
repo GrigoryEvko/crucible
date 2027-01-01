@@ -30,7 +30,13 @@ Tables
     machines        one row for each host and each set of its facts (assay.loop.machine)
     run_machines    the row of machines of each host of a run.  A host can have more than one row, because a new kernel
                     or a different count of its CPUs gives a new one
-    memory_samples the memory of a run in each second (assay.loop.memory_use)
+    bench_runs      one row for each measurement of a suite of benches that no landing makes, such as `loop beside`: the
+                    suite, the start, the whole commit of the measured code, the row of machines of its host, the
+                    versions of the references, and how the run held the host.  A run names no gate run
+    bench_rows      the numbers of each such measurement: a name, a kind and a unit, with the median, the least and the
+                    most over its runs.  A number that is no time, such as the share of huge pages, is a row of its own
+                    kind.  The view bench_values gives each number with its commit and its host
+    memory_samples  the memory of a run in each second (assay.loop.memory_use)
     kills           the kills for lack of memory (assay.loop.gate)
     suite_rounds, suite_left_out, full_round, landings, landing_files
                     the state of the full rounds (assay.loop.suite)
@@ -178,7 +184,24 @@ CREATE TABLE IF NOT EXISTS costs (
     configuration INTEGER NOT NULL, kind TEXT NOT NULL, name INTEGER NOT NULL, run INTEGER NOT NULL,
     wall_ms INTEGER NOT NULL, cpu_ms INTEGER NOT NULL, peak_kb INTEGER NOT NULL,
     PRIMARY KEY (configuration, kind, name)) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS bench_runs (
+    id INTEGER PRIMARY KEY, suite TEXT NOT NULL, time TEXT NOT NULL, kept TEXT NOT NULL, commit_id TEXT NOT NULL,
+    machine INTEGER NOT NULL, versions TEXT NOT NULL, condition TEXT NOT NULL,
+    UNIQUE (suite, time, commit_id)) STRICT;
+CREATE TABLE IF NOT EXISTS bench_rows (
+    bench_run INTEGER NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, unit TEXT NOT NULL, median REAL NOT NULL,
+    least REAL NOT NULL, most REAL NOT NULL, runs INTEGER NOT NULL,
+    PRIMARY KEY (bench_run, name, kind)) STRICT, WITHOUT ROWID;
+CREATE VIEW IF NOT EXISTS bench_values AS
+    SELECT suite, time, commit_id, machines.host, machines.cpu_model, machines.cores, machines.kernel, versions,
+        condition, name, kind, unit, median, least, most, runs
+    FROM bench_rows JOIN bench_runs ON bench_runs.id = bench_rows.bench_run
+    JOIN machines ON machines.id = bench_runs.machine;
 """
+BENCH_RUN_COLUMNS = ("suite", "time", "commit_id", "versions", "condition")
+BENCH_ROW_COLUMNS = ("name", "kind", "unit", "median", "least", "most", "runs")
+# The letters of the whole name of a commit.
+COMMIT_LETTERS = 40
 
 
 class DatabaseError(OSError):
@@ -211,6 +234,40 @@ class Job:
         """Tell if the cost of the job holds for its next run.  A job with an error or a signal can end early."""
         has_cost = self.cpu_seconds is not None and self.peak_kb is not None
         return has_cost and self.result == WHOLE_RESULTS[self.kind]
+
+
+@dataclass(frozen=True, slots=True)
+class BenchRun:
+    """One measurement of a suite of benches: one commit, in one hold of the host.
+
+    Two sides of one comparison, such as main and a branch that run in turns, are two runs with the same `suite` and
+    `time` and a different commit.
+
+    Attributes:
+        suite: The name of the suite, such as beside
+        time: The start of the measurement in UTC, as ISO 8601 text
+        commit_id: The whole name of the commit whose code the run measured
+        versions: The name and the version of each reference, such as "jemalloc 5.4.0, mimalloc 3.7.0"
+        condition: How the run held the host, such as "quiet host, 16 cells at one time"
+    """
+
+    suite: str
+    time: str
+    commit_id: str
+    versions: str
+    condition: str
+
+
+class BenchRow(NamedTuple):
+    """One number of a measurement: its name, its kind, its unit, and its median, least and most value over `runs`."""
+
+    name: str
+    kind: str
+    unit: str
+    median: float
+    least: float
+    most: float
+    runs: int
 
 
 class Cost(NamedTuple):
@@ -593,6 +650,40 @@ def job_costs(work: Path, *kinds: str) -> dict[tuple[str, str], Cost]:
             (configuration, name): Cost(wall_ms / 1000, cpu_ms / 1000, peak_kb)
             for configuration, name, wall_ms, cpu_ms, peak_kb in connection.execute(query, kinds)
         }
+
+
+# ── The measurements of the benches ────────────────────────────────────────
+
+
+def add_bench_run(work: Path, run: BenchRun, machine: Machine, rows: Sequence[BenchRow], kept: str) -> None:
+    """Write one measurement of a suite of benches with its numbers.
+
+    The repository holds these rows too (assay.loop.metrics), so no text of them names a tree, a path of a home
+    directory, an address or a user.
+
+    Args:
+        work: The work directory of the gate
+        run: The measurement
+        machine: The facts of the host that measured
+        rows: The numbers, with one row for each name and kind
+        kept: The time of this call in UTC, as ISO 8601 text.  It decides which landing carries the rows
+
+    Raises:
+        DatabaseError: As opened(), or if the database holds a measurement with this suite, time and commit
+        ValueError: If the commit is no whole name, or there is no row
+    """
+    if len(run.commit_id) != COMMIT_LETTERS or not rows:
+        raise ValueError(f"a measurement has the whole name of a commit and one row or more: {run}")
+    columns, marks = ", ".join(FACT_TYPES), ", ".join("?" * len(FACT_TYPES))
+    facts = tuple(map(_stored, astuple(machine)))
+    with writing(work) as connection:
+        connection.execute(f"INSERT OR IGNORE INTO machines ({columns}) VALUES ({marks})", facts)
+        number = connection.execute(
+            f"INSERT INTO bench_runs (kept, machine, {', '.join(BENCH_RUN_COLUMNS)}) SELECT ?, id, ?, ?, ?, ?, ? "
+            f"FROM machines WHERE ({columns}) = ({marks})",
+            (kept, *map(_stored, astuple(run)), *facts),
+        ).lastrowid
+        insert(connection, "bench_rows", ("bench_run", *BENCH_ROW_COLUMNS), ((number, *row) for row in rows))
 
 
 # ── The kills for lack of memory ───────────────────────────────────────────
