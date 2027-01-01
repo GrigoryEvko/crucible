@@ -462,6 +462,8 @@ crucible_test(test_background_thread_fork)
 # preset, a release before the copy races the write of the producer into a
 # copied slot and stops the test.
 crucible_test(test_background_thread_copy_before_release)
+# The detect stage lets go of ops before their records fill the metadata log.
+crucible_test(test_background_thread_held_records)
 # The detect stage pairs each tail of the log with its op, and a tail out of
 # order ends the process.
 crucible_test(test_background_thread_scalar_tails)

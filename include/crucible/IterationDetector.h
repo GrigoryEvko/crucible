@@ -700,6 +700,23 @@ struct IterationDetector {
         return ::fixy::max(oldest, oldest_in_reach);
     }
 
+    // The oldest held mark after the op at first, as an absolute index of check(), or none.
+    // It is the start of the next iteration that a caller can still hold whole, when the
+    // caller has no room for the ops before it.  A mark at the next op or past it names no op
+    // that the caller holds.  O(MARKS_HELD).
+    [[nodiscard]] ::fixy::Option<uint64_t> oldest_mark_after(uint64_t first) const noexcept {
+        uint64_t oldest = pos_;
+        const auto bound_by = [first, &oldest](MarkTrack const& track) noexcept {
+            for (uint32_t age = 0; age < track.count(); ++age) {
+                const uint64_t mark = track.at_age(age);
+                if (mark > first) oldest = ::fixy::min(oldest, mark);
+            }
+        };
+        bound_by(forward_marks_);
+        bound_by(iteration_marks_);
+        return oldest < pos_ ? ::fixy::Option<uint64_t>::some(oldest) : ::fixy::none;
+    }
+
     // Clears everything, the refuted periods and the facts of the marks
     // included.
     void reset() {

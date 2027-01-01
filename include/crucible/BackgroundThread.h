@@ -1833,10 +1833,39 @@ private:
         void skip_op(DetectStage const& stage, MetaLogConsumerView log, TraceRing::Entry const& entry,
                      MetaIndex meta_start) noexcept;
 
+        // The records of the log from the floor of the stage up to its cursor.  The log
+        // keeps them for the stage, also when each other stage is through with its work.
+        // O(1).
+        [[nodiscard]] uint64_t held_records(DetectStage const& stage) const noexcept {
+            return ::fixy::strict_sub(meta_cursor.raw(), meta_floor(stage).raw());
+        }
+
+        // The most records that the stage holds.  They leave room in the log for the
+        // records of one op.  So the record path always finds room for its next op when the
+        // pipeline is through with each op before it, and a wait for that room ends.  The
+        // log counts its room from the oldest held record to the newest one, so the
+        // bound follows from its capacity alone.
+        [[nodiscard]] static uint64_t most_held_records(MetaLogConsumerView log) noexcept {
+            return ::fixy::saturating_sub(log->capacity(), uint64_t{kMaxOpRecords});
+        }
+
         // The detect stage calls this after each op.  It drops the held ops
         // before IterationDetector::oldest_claimable(), because no future
-        // work can hold them.
-        void drop_unclaimable_ops(DetectStage const& stage) noexcept;
+        // work can hold them.  Then it lets go of more ops while the held records pass
+        // most_held_records (drop_ops_past_the_log).
+        void drop_unclaimable_ops(DetectStage const& stage, MetaLogConsumerView log) noexcept;
+
+        // Drops the oldest held ops until at most most_records records stay.  Each drop goes
+        // to the next mark, where a later iteration starts, and with no later mark it takes
+        // the older half of the ops.  So an iteration that the log can hold stays whole
+        // where a mark tells its start.  The log also gets much room at one time, and
+        // the program does not wait for each op of an iteration that never fits.
+        // Complexity: at most MARKS_HELD drops of each kind of mark, and then O(log ops) drops.
+        void drop_ops_past_the_log(DetectStage const& stage, uint64_t most_records) noexcept;
+
+        // Drops the held ops of an iteration that gives no work, up to the last ops_past ops,
+        // which begin the next iteration.
+        void give_up_cut(DetectStage const& stage, uint32_t ops_past) noexcept;
     };
 
     // The state of the detect stage (DetectState).
@@ -1882,11 +1911,19 @@ public:
             return count_of_(*this, source).get();
         }
 
+        // One more boundary whose iteration gives no region, because the metadata log cannot
+        // hold its records (DetectState::drop_unclaimable_ops).  The detect stage calls it.
+        void bump_past_the_log() noexcept { (void)past_the_log_.bump(); }
+
+        // The count of these boundaries, with an acquire read.
+        [[nodiscard]] uint32_t past_the_log() const noexcept { return past_the_log_.get(); }
+
     private:
         using Count = ::fixy::AtomicMonotonic<uint32_t>;
         Count periodicity_ = ::fixy::mint_atomic_monotonic<uint32_t>(0);
         Count forward_marks_ = ::fixy::mint_atomic_monotonic<uint32_t>(0);
         Count iteration_marks_ = ::fixy::mint_atomic_monotonic<uint32_t>(0);
+        Count past_the_log_ = ::fixy::mint_atomic_monotonic<uint32_t>(0);
     };
     BoundarySources boundary_sources{};
 

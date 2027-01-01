@@ -975,10 +975,26 @@ GatheredOps PendingOps::gather(::foundation::effects::Alloc alloc) noexcept {
     return GatheredOps{.ops = std::move(columns), .tails = std::move(tails)};
 }
 
-void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& /*stage*/) noexcept {
+void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& stage, MetaLogConsumerView log) noexcept {
     const uint64_t first_held = ::fixy::strict_sub(detector.pos_, pending_ops.size());
     const uint64_t oldest_claimable = detector.oldest_claimable();
     if (oldest_claimable > first_held) pending_ops.drop_oldest(oldest_claimable - first_held);
+    if (held_records(stage) > most_held_records(log)) [[unlikely]]
+        drop_ops_past_the_log(stage, most_held_records(log));
+}
+
+void BackgroundThread::DetectState::drop_ops_past_the_log(DetectStage const& stage, uint64_t most_records) noexcept {
+    while (held_records(stage) > most_records) {
+        const uint64_t held = pending_ops.size();
+        const uint64_t first_held = ::fixy::strict_sub(detector.pos_, held);
+        pending_ops.drop_oldest(detector.oldest_mark_after(first_held)
+                                    .match([first_held](uint64_t mark) noexcept { return mark - first_held; },
+                                           [held]() noexcept { return held - held / 2; }));
+    }
+}
+
+void BackgroundThread::DetectState::give_up_cut(DetectStage const& /*stage*/, uint32_t ops_past) noexcept {
+    pending_ops.drop_oldest(::fixy::saturating_sub(pending_ops.size(), uint64_t{ops_past}));
 }
 
 uint32_t BackgroundThread::DetectState::count_rows_of_cut(DetectStage const& /*stage*/,
@@ -1028,7 +1044,7 @@ void BackgroundThread::DetectState::skip_op(DetectStage const& stage, MetaLogCon
                                             TraceRing::Entry const& entry, MetaIndex meta_start) noexcept {
     static_cast<void>(take_records(stage, entry, meta_start));
     static_cast<void>(take_tail(stage, log));
-    drop_unclaimable_ops(stage);
+    drop_unclaimable_ops(stage, log);
 }
 
 // The detect stage reads the request before the op at its point, because the
@@ -1501,7 +1517,9 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         // The iteration that the detector reports, with ops_past held ops after
         // it, goes to the build stage, with the marker that the stage keeps.  The cut
         // comes when the works in flight leave room for its rows.  An empty iteration
-        // gives no work, and the marker stays.
+        // gives no work, and the marker stays.  An iteration whose first ops the stage let go
+        // gives no work either, because the log cannot hold its records
+        // (DetectState::drop_unclaimable_ops), and a region of its other ops is no iteration.
         const auto push_iteration = [&stage, &detect_park, &ctx, alloc,
                                      can_spin](ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
                                                BoundarySources& sources, DetectState& state, MadeWork& made,
@@ -1510,6 +1528,11 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
             (void)iterations.bump();
             sources.bump(state.detector.boundary_source());
             const uint32_t work_rows = state.count_rows_of_cut(stage, ops_past);
+            if (work_rows != state.detector.last_completed_len) [[unlikely]] {
+                state.give_up_cut(stage, ops_past);
+                sources.bump_past_the_log();
+                return;
+            }
             if (work_rows != 0) {
                 detail::bg_pipeline::wait_for_room(ctx, detect_park, std::as_const(in_flight), stage, work_rows,
                                                    can_spin);
@@ -1544,7 +1567,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
                 if (state.detector.check(alloc, entry.schema_hash, entry.shape_hash))
                     push_iteration(reset, iterations, sources, state, made, in_flight, kept, output,
                                    IterationDetector::K);
-                state.drop_unclaimable_ops(stage);
+                state.drop_unclaimable_ops(stage, log);
             }
             // The columns hold at most BATCH_SIZE rows, so the count fits 32
             // bits.
@@ -1578,7 +1601,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         // gap.  The stage drops them here and not at its next op, so the commit marker of
         // this batch releases their records.  A full log refuses the records of the next
         // op, and that op can come late.
-        detect.drop_unclaimable_ops(stage);
+        detect.drop_unclaimable_ops(stage, log);
 
         // The snapshot goes out before the commit marker, so a flush that
         // reads the marker reads this snapshot or a later one.
