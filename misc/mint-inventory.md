@@ -56,7 +56,7 @@ that the axis does not apply to the row.
 | `mint_boxed_vigil` | `include/crucible/Vigil.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_checked_meta_run` | `include/crucible/MetaLog.h` | Y | Y | Y | Y | token | · | HS14: 5 |
 | `mint_dag_node` | `include/crucible/MerkleDag.h` | Y | - | Y | Y | token | · | HS14: 12 |
-| `mint_ffi_entry` | `include/crucible/TraceRing.h` | Y | Y | Y | · | token | · | HS14: 16 |
+| `mint_ffi_entry` | `include/crucible/TraceRing.h` | Y | Y | Y | · | token | · | HS14: 19 |
 | `mint_meta_run` | `include/crucible/MetaLog.h` | Y | Y | Y | Y | token | · | HS14: 12 |
 | `mint_metalog_consumer_session` | `include/crucible/MetaLogSession.h` | Y | Y | Y | Y | ctx | Y | HS14: 4 |
 | `mint_metalog_producer_session` | `include/crucible/MetaLogSession.h` | Y | Y | Y | Y | ctx | Y | HS14: 4 |
@@ -64,9 +64,9 @@ that the axis does not apply to the row.
 | `mint_published_run` | `include/crucible/MetaLog.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_synthetic_data_ptr` | `include/crucible/TensorMeta.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_tensor_shape` | `include/crucible/TensorMeta.h` | Y | Y | Y | Y | token | · | HS14: 2 |
-| `mint_validated_op(crucible::TraceRing::ValidatedEntry)` | `include/crucible/ValidatedOp.h` | Y | Y | Y | · | token | · | HS14: 14 |
-| `mint_validated_op(crucible::TraceRing::ValidatedEntry, crucible::SealedRecords<T0_0>&)` | `include/crucible/ValidatedOp.h` | Y | Y | Y | Y | token | · | HS14: 14 |
-| `mint_validated_op(crucible::TraceRing::ValidatedEntry, foundation::core::ViewMut<crucible::TensorMeta, T0_0, T0_1>&&)` | `include/crucible/ValidatedOp.h` | Y | Y | Y | Y | token | · | HS14: 14 |
+| `mint_validated_op(crucible::TraceRing::ValidatedEntry)` | `include/crucible/ValidatedOp.h` | Y | Y | Y | · | token | · | HS14: 17 |
+| `mint_validated_op(crucible::TraceRing::ValidatedEntry, crucible::SealedRecords<T0_0>&)` | `include/crucible/ValidatedOp.h` | Y | Y | Y | Y | token | · | HS14: 17 |
+| `mint_validated_op(crucible::TraceRing::ValidatedEntry, foundation::core::ViewMut<crucible::TensorMeta, T0_0, T0_1>&&)` | `include/crucible/ValidatedOp.h` | Y | Y | Y | Y | token | · | HS14: 17 |
 | `mint_vigil` | `include/crucible/Vigil.h` | Y | - | Y | Y | ctx | Y | HS14: 15 |
 | `mint_vigil_with_deadline_watchdog(const T0_0&, crucible::Vigil::Config&&, const foundation::os::RootSetRef&, crucible::warden::Policy)` | `include/crucible/Vigil.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
 | `mint_vigil_with_deadline_watchdog(const T0_0&, crucible::Vigil::Config&&, const foundation::os::RootSetRef&, crucible::warden::Policy, const crucible::warden::ThreadFolder&)` | `include/crucible/Vigil.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
@@ -442,7 +442,7 @@ that the axis does not apply to the row.
 | `mint_heap_array(T0_2, foundation::core::HeapCount<T0_0, T0_1>, std::type_identity_t<T0_0>&, foundation::core::TakeNote&)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 83 |
 | `mint_heap_array_copy(T0_2, const foundation::core::HeapArray<T0_0, T0_3, T0_1>&)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_heap_array_copy(T0_2, std::type_identity_t<foundation::core::View<const T0_0, 18446744073709551615> >)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 2 |
-| `mint_heap_array_with` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 12 |
+| `mint_heap_array_with` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 13 |
 | `mint_heap_array_written` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 5 |
 | `mint_heap_array_zeroed` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_heap_bit_set` | `include/foundation/core/BitSet.h` | Y | - | Y | Y | token | · | HS14: 6 |
@@ -454,8 +454,8 @@ that the axis does not apply to the row.
 | `mint_keyed` | `include/foundation/core/Keyed.h` | Y | Y | Y | Y | token | · | HS14: 146 |
 | `mint_marked_address` | `include/foundation/core/MarkedAddress.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_masked_array` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 25 |
-| `mint_member_slot_map(T0_5, foundation::core::Quantity<foundation::core::unit::Element, unsigned int>)` | `include/foundation/core/SlotMap.h` | Y | - | Y | Y | token | · | HS14: 5 |
-| `mint_member_slot_map(T0_5, foundation::core::Quantity<foundation::core::unit::Element, unsigned int>, foundation::core::TakeNote&)` | `include/foundation/core/SlotMap.h` | Y | - | Y | Y | token | · | HS14: 5 |
+| `mint_member_slot_map(T0_5, foundation::core::Quantity<foundation::core::unit::Element, unsigned int>)` | `include/foundation/core/SlotMap.h` | Y | - | Y | Y | token | · | HS14: 6 |
+| `mint_member_slot_map(T0_5, foundation::core::Quantity<foundation::core::unit::Element, unsigned int>, foundation::core::TakeNote&)` | `include/foundation/core/SlotMap.h` | Y | - | Y | Y | token | · | HS14: 6 |
 | `mint_node_lease` | `include/foundation/core/IntrusiveMpscQueue.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_partition_plan` | `include/foundation/core/ArenaFrame.h` | Y | - | Y | Y | token | · | HS14: 5 |
 | `mint_power_of_two` | `include/foundation/core/PowerOfTwo.h` | Y | Y | Y | Y | token | · | HS14: 2 |
@@ -464,7 +464,7 @@ that the axis does not apply to the row.
 | `mint_run_address(const foundation::core::ViewMut<T0_0, T0_1, T0_2>&, std::size_t)` | `include/foundation/core/DataAddress.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_run_address(foundation::core::View<T0_0, T0_1>, std::size_t)` | `include/foundation/core/DataAddress.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_scan_grain_range` | `include/foundation/core/Reduce.h` | Y | Y | Y | Y | token | · | HS14: 4 |
-| `mint_seat` | `include/foundation/core/Seat.h` | Y | Y | Y | Y | token | · | HS14: 7 |
+| `mint_seat` | `include/foundation/core/Seat.h` | Y | Y | Y | Y | token | · | HS14: 8 |
 | `mint_shared_arena` | `include/foundation/core/SharedArena.h` | Y | - | Y | Y | token | · | HS14: 12 |
 | `mint_slot_map` | `include/foundation/core/SlotMap.h` | Y | - | Y | Y | token | · | HS14: 22 |
 | `mint_small_list` | `include/foundation/core/SmallList.h` | Y | Y | Y | Y | token | · | HS14: 24 |
