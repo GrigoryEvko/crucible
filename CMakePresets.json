@@ -316,6 +316,15 @@
       "execution": { "jobs": "", "timeout": 300 }
     },
     {
+      "name": "bench",
+      "configurePreset": "bench",
+      "displayName": "The tests of the release build with the benches, with no guard_plugin and no guard_artifacts. The two guards do not judge the sweep bench_fp_sweep, which no build of the gate compiles, so no ledger counts it. It compares fixy/fp with two foreign C libraries, and no product links it. It calls the detail functions that it compares, and it links the assembly of GMP. The two guards judge each other bench in the preset bench-fuzz",
+      "vendor": { "crucible": { "tier": "nightly" } },
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "name": "^guard_(plugin|artifacts)$" } },
+      "execution": { "jobs": "", "timeout": 300 }
+    },
+    {
       "name": "pgo",
       "configurePreset": "pgo",
       "output": { "outputOnFailure": true },

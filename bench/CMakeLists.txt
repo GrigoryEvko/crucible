@@ -789,10 +789,11 @@ set_tests_properties(bench_memory_check PROPERTIES
 # sets CRUCIBLE_FP_SWEEP, so the gate builds no MPFR and no sweep: bench-fuzz
 # leaves it off.  The sweep is no bench: it measures no time, and `loop bench`
 # does not list it.  Its tests with the label fp_sweep are tests of the build
-# of the nightly preset bench, so the nightly entry runs them in its `loop
-# test` of that build, each time that an input of a test changes: those of
-# exp, log and erf, and on x86_64 those of fp::fma with no fused multiply-add
-# (bench/fp_sweep_fma.h).
+# of the nightly preset bench, so the nightly entry runs them in the test
+# preset bench: those of exp, log and erf, and on x86_64 those of fp::fma with
+# no fused multiply-add (bench/fp_sweep_fma.h).  That test preset leaves out
+# guard_plugin and guard_artifacts, because no build of the gate compiles the
+# sweep, and no ledger counts its findings.
 #
 # The sweep reads the library core_math_reference above.  GMP
 # and MPFR build with their configure scripts into the build directory, MPFR
