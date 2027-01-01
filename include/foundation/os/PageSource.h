@@ -179,10 +179,13 @@
 //   offer, and a read does not.  The resident bytes of the process and the charge of its cgroup fall
 //   when the kernel takes the page.  Before that, the page counts as LazyFree in smaps_rollup, as
 //   MemAvailable of the host, and as inactive_file of the cgroup.
-//   The kernel passes over two kinds of pages, which keep their frames, and its answer does not tell so.
-//   The first kind is a page that a parent and a child of a fork share.  The second kind is one of the
-//   last pages that another processor took: it keeps at most 31 of them in a batch of its own until its
-//   next page faults.
+//   The kernel passes over three kinds of pages, and its answer does not tell so.  Such a page keeps its
+//   bytes as a page with no offer, and a later shortage writes it to the swap.
+//     - A page that a parent and a child of a fork share
+//     - One of the last pages that another processor took.  It keeps at most 31 of them in a batch of its
+//       own until its next page faults
+//     - A page that is off the lists of the kernel at that moment, because a shortage of the host looks at
+//       it.  In a cgroup at its limit, these were one or two of 1,000 pages.
 //
 // Fallbacks
 //   A request that cannot fail stays a request that cannot fail.  Each call
