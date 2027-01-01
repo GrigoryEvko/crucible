@@ -374,7 +374,8 @@
 //     A call can also move an owner that it gets by a reference into the object of a different
 //     argument, as swap() does.  Then the loans get a form at each such object and one at the
 //     old place (Exchange).  The form at a different object has only the ends from before the
-//     call, and the ends in the body of an owner that stays.
+//     call, and the ends in the body of an owner that stays.  The forms multiply with each such
+//     call, so a loan with kMostExchanges questions gets no place there (fail open).
 //     Limits: no fact tells which element of a list a door gives out.  So after take_last() the
 //     end of the list and the end of the element both have to come before the use (fail
 //     open).  A body that keeps the owner on one path and ends it on a path that the program
@@ -5494,6 +5495,10 @@ private:
     // The most questions of one loan.  An owner that goes through more calls has a home that the
     // walk does not know (fail open).
     static constexpr std::size_t kMostHomes = 8;
+    // The same for a call that gets the owner by a reference and can move it.  Such a call has a home for
+    // each argument that can keep the owner, so the forms grow faster than for a result.  Past this number
+    // the owner has no known home, and one loan with no place stands for all its forms (lose_home).
+    static constexpr std::size_t kMostExchanges = 5;
 
     // The number of the split of the loan LOAN at the call in hand.  A loop comes to a call again
     // with a value that a new pass made at the site of LOAN.  When no name holds a form of the
@@ -9717,6 +9722,30 @@ private:
         return true;
     }
 
+    // The owners of the splits LOST have no known home: one loan with no place takes the place of the forms of
+    // each one, and no end meets it (fail open).  Complexity: linear in the loans of the names.
+    void lose_homes(const std::set<int>& lost) {
+        if (lost.empty()) {
+            return;
+        }
+        for (auto& [local, loans] : state_.loans) {
+            std::vector<int> kept;
+            for (int const loan : loans) {
+                if (lost.count(loans_[loan].split) == 0) {
+                    add_index(kept, loan);
+                    continue;
+                }
+                Loan none = loans_[loan];
+                none.place = kNoPlace;
+                none.split = -1;
+                none.homes.clear();
+                none.is_moved = true;
+                add_index(kept, add_loan(std::move(none)));
+            }
+            loans = std::move(kept);
+        }
+    }
+
     // After the call took each argument, each loan of MADE has one form in its old place, with the ends of
     // the call, and one form at each keeper, with the ends from before the call.  An end in the body of an
     // owner that stays in its place ends the second form too.  Complexity: linear in the loans of the names.
@@ -9731,12 +9760,22 @@ private:
         if (made.before.empty()) {
             return;
         }
+        std::set<int> lost;
+        for (const auto& [loan, ends] : made.before) {
+            if (loans_[loan].homes.size() >= kMostExchanges && loans_[loan].homes.count(stays) == 0) {
+                lost.insert(loans_[loan].split);
+            }
+        }
+        lose_homes(lost);
         End inner = made.end;
         inner.taking.is_inner = true;
         std::vector<bool> const is_held = held_loans();
         std::set<int> fresh;
         std::map<int, std::vector<int>> forms;
         for (const auto& [loan, ends] : made.before) {
+            if (lost.count(loans_[loan].split) != 0) {
+                continue;
+            }
             int const split = split_of(loan);
             int const old_place = loans_[loan].place;
             std::vector<int>& of_loan = forms[loan];
