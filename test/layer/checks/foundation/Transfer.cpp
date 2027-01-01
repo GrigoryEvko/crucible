@@ -405,6 +405,11 @@ struct LongBesideCount {
     ReadMostly reads{};
 };
 static_assert(first_synchronized_refusal(^^LongBesideCount) == ^^long);
+// A goal of a property is a node in the region with the number of the property, so each
+// property has a region of its own.
+static_assert(static_cast<unsigned char>(Property::SendOwned) + 1 == ::foundation::core::detail::walk_region_room);
+static_assert(static_cast<unsigned char>(::foundation::core::detail::WalkRegion::fourth) + 1
+              == ::foundation::core::detail::walk_region_room);
 // The walk engine lists no scalar and no vector type, so the walk judges each of them before
 // the list.  Two plain writes of a vector race too.
 using FourLanes = float __attribute__((vector_size(16)));
@@ -413,6 +418,8 @@ struct HoldsLanes {
     FourLanes lanes{};
 };
 static_assert(!Synchronized<HoldsLanes> && !Synchronized<HoldsLanes[2]>);
+static_assert(!Sendable<HoldsLanes> && !Shareable<HoldsLanes> && !SendableBeside<HoldsLanes>);
+static_assert(!SendableOwned<HoldsLanes> && !SendableOwned<HoldsLanes[2]> && !SendableOwned<FourLanes>);
 static_assert(Synchronized<::foundation::core::Atomic<int>[2][3]> && !Synchronized<int[2][3]>);
 
 // An empty base, such as the Pinned mark of a class that does not move, holds

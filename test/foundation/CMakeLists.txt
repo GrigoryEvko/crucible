@@ -7159,6 +7159,10 @@ foundation_neg_compile_test(neg_closure_index_of_a_call_at_escaping_door
 foundation_neg_compile_test(neg_transfer_lends_no_wait_outside_the_base
   "a_class_outside_the_base_states_lends_no_wait"
   "non-constant condition for static assertion")
+# The list of the walk engine drops a vector type, and the walk judges it before the list.
+foundation_neg_compile_test(neg_transfer_vector_member_is_not_sendable
+  "static assertion failed"
+  "foundation::transfer::Property::Send. .with T = .unnamed.::LaneBatch.. evaluated to .false.")
 foundation_neg_compile_test(neg_transfer_statement_outside_its_seal
   "a_statement_of_transfer_facts_stands_outside_its_seal"
   "foundation::transfer::detail::statement_of"

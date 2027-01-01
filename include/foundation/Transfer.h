@@ -61,7 +61,8 @@
 //        pointer to a member hold each property.  A pointer to a function
 //        names code, which no thread writes.
 //     3. A pointer to an object holds no property.  The walk cannot see who
-//        else holds the object.
+//        else holds the object.  A type that no rule names, such as a vector
+//        type, holds no property either.
 //     4. An array holds a property when its element holds it.
 //     5. A class or a union that states a property holds it or not as it
 //        states (the annotations).  A class that states thread_bound{} is not
@@ -437,8 +438,9 @@
 //     that ask the properties, and the concepts.  The parts of a class
 //     (foundation/core/TypeParts.h) and the walk engine
 //     (foundation/core/TypeWalk.h) include the marks alone, so this header
-//     stands above them.  The walk of the shared write is a predicate of that
-//     engine (SharedWriteRefusal).
+//     stands above them.  The walk of the four properties and the one of the
+//     shared write are predicates of that engine (TransferRefusal and
+//     SharedWriteRefusal).
 //
 // What the walk cannot see, stated rather than implied: a value behind type
 // erasure, and a capture of a lambda on a compiler that shows no field of a
@@ -1760,40 +1762,6 @@ struct ReferenceAnswer {
         && std::meta::dealias(std::meta::remove_cv(brand.type)) == ^^::foundation::core::StaticStorageBrand;
 }
 
-// Puts the goals of the object of the process on the list, for SendableBeside and for
-// SendableOwned.  False when the object refuses.  A const target is an object that no
-// thread writes, so two threads can read it, and each part of it holds the property
-// too.  A target that is not const is one that two threads can write, and each value in
-// a cell of it holds the property.  open is the list of first_refusal_in.
-[[nodiscard]] consteval bool push_process_object(::foundation::reflect::TypeNode target, Property property,
-                                                 GoalList& pending, GoalList& open) {
-    if (!target.was_const) return is_shared_writable(target.type, property, open);
-    pending.push(Goal{target.type, Property::Share});
-    pending.push(Goal{target.type, property});
-    return true;
-}
-
-// Puts the goal of each type argument of a specialization that rule 8 reads on
-// the list: a reference argument through rule 1, and each other type argument
-// as a tag goal of the same property.  The type of a value argument names no
-// state of an object, so it asks nothing.  False when a reference argument
-// refuses.  open is the list of first_refusal_in.
-[[nodiscard]] consteval bool push_arguments(std::meta::info specialization, Property property, GoalList& pending,
-                                            GoalList& open) {
-    namespace refl = ::foundation::reflect;
-    for (const refl::TypeNode& argument : refl::argument_components_of(refl::TypeNode{specialization, true})) {
-        if (argument.is_value_argument) continue;
-        if (argument.was_reference) {
-            const ReferenceAnswer answer = answer_reference(argument, property, open);
-            if (answer.is_refused) return false;
-            if (answer.has_next) pending.push(answer.next);
-            continue;
-        }
-        pending.push(Goal{argument.type, property, Reach::Tag});
-    }
-    return true;
-}
-
 // What a walk of first_reached_class keeps of the const on the way to a class.
 enum class ConstPaths : unsigned char {
     // Nothing: each goal has the property Send.
@@ -2035,176 +2003,235 @@ consteval void check_sendable_statement(std::meta::info type) {
     static_cast<void>(std::meta::extract<bool>(std::meta::substitute(^^sendable_statement_refusal, arguments)));
 }
 
-[[nodiscard]] consteval std::meta::info first_refusal_in(std::meta::info root, Property property, GoalList& open) {
-    namespace refl = ::foundation::reflect;
-    const std::meta::info declared_root = std::meta::dealias(root);
-    detail::GoalList pending;
-    // Rule 1, a reference at the root.  Each part below the root is bare, and
-    // its node tells whether it was a reference.
-    if (std::meta::is_reference_type(declared_root)) {
-        const detail::ReferenceAnswer answer =
-            detail::answer_reference(refl::node_reached_indirectly(declared_root), property, open);
-        if (answer.is_refused) return declared_root;
-        if (answer.has_next) pending.push(answer.next);
-    } else {
-        pending.push(detail::Goal{declared_root, property});
-    }
-    detail::GoalList visited;
-    while (!pending.is_empty()) {
-        const detail::Goal goal = pending.pop();
-        const std::meta::info bare = refl::bare_type(goal.type);
+// The predicate of the four properties on the walk engine of foundation/core/TypeWalk.h (the
+// rules).  A hit is the first type that refuses, in the order of the engine, and refused
+// names it.
+//
+// A node is a goal.  Its region is the property, and each property has a region.  may_read is
+// true for a goal of a part, and false for a goal of a tag or of a base subobject (Reach).
+// The engine then reads a class again when a part comes after a tag, because only a part asks
+// for the member classes of a family (rule 9), and only a part that is declared and not
+// defined asks for a statement.  So the rule itself asks whether the class is complete.
+//
+// The list of the engine takes no scalar and no vector type, so lists_refused judges each
+// type that is no class before the list (rules 2, 3 and 4).
+class TransferRefusal {
+public:
+    using Walk = ::foundation::core::detail::TypeWalk;
+    using Node = ::foundation::core::detail::WalkNode;
+    using Region = ::foundation::core::detail::WalkRegion;
+
+    // open is the list of first_refusal_in.
+    consteval explicit TransferRefusal(GoalList& open) noexcept : open_{&open} {}
+
+    [[nodiscard]] consteval std::meta::info refused() const noexcept { return refused_; }
+
+    // Judges the type of the goal when it is no class, and lists it when it is one.  True when
+    // the type refuses.
+    [[nodiscard]] consteval bool lists_refused(Walk& walk, Goal goal) {
+        std::meta::info bare = ::foundation::reflect::bare_type(goal.type);
+        // Rule 4.
+        if (std::meta::is_array_type(bare)) {
+            bare = ::foundation::reflect::bare_type(std::meta::remove_all_extents(bare));
+            goal.reach = Reach::Part;
+        }
+        if (is_class_or_union(bare)) {
+            walk.push(Node{bare, std::meta::info{}, region_of_(goal.property), goal.reach == Reach::Part});
+            return false;
+        }
         // Rule 2.
         if (std::meta::is_arithmetic_type(bare) || std::meta::is_enum_type(bare)
             || std::meta::is_null_pointer_type(bare) || std::meta::is_member_pointer_type(bare)
             || std::meta::is_function_type(bare) || std::meta::is_void_type(bare)) {
-            continue;
+            return false;
         }
-        if (std::meta::is_pointer_type(bare)) {
-            if (std::meta::is_function_type(std::meta::remove_pointer(bare))) continue;
-            // Rule 3.
-            return bare;
+        if (std::meta::is_pointer_type(bare) && std::meta::is_function_type(std::meta::remove_pointer(bare))) {
+            return false;
         }
-        // Rule 4.
-        if (std::meta::is_array_type(bare)) {
-            pending.push(detail::Goal{refl::bare_type(std::meta::remove_all_extents(bare)), goal.property});
-            continue;
+        // Rule 3, and each type that no rule names, such as a vector type.
+        return refuse_(bare);
+    }
+
+    // Lists the goal that rule 1 asks of a reference to the node.  True when the reference
+    // refuses, and then holder answers for it.
+    [[nodiscard]] consteval bool refuses_reference(Walk& walk, ::foundation::reflect::TypeNode const& target,
+                                                   Property property, std::meta::info holder) {
+        const ReferenceAnswer answer = answer_reference(target, property, *open_);
+        if (answer.is_refused) return refuse_(holder);
+        return answer.has_next && lists_refused(walk, answer.next);
+    }
+
+    [[nodiscard]] consteval bool visit(Walk& walk, Node const& node) { return (*this)(walk, node); }
+
+    // The rule of one class.  It is an operator for the analysis of the walk units, as the one
+    // of SharedWriteRefusal is.
+    [[nodiscard]] consteval bool operator()(Walk& walk, Node const& node) {
+        const std::meta::info type = node.type;
+        const Property property = property_of_(node.region);
+        if (!std::meta::is_complete_type(type)) return node.may_read && !is_stated(type, property) && refuse_(type);
+        // Rule 9, before each statement of the class, because no statement of a base tells of
+        // its member classes.
+        if (node.may_read && states_a_family(type)) {
+            for (const ::foundation::reflect::TypeNode& member : ::foundation::core::detail::family_members_of_(type)) {
+                if (lists_refused(walk, Goal{member.type, property})) return true;
+            }
         }
-        if (!detail::is_class_or_union(bare)) return bare;
-        if (!std::meta::is_complete_type(bare)) {
-            if (goal.reach == detail::Reach::Tag || detail::is_stated(bare, goal.property)) continue;
-            return bare;
-        }
-        // The verdict of a complete class does not depend on how the walk
-        // reaches it, and the verdict of an incomplete class does.  So only a
-        // complete class enters the list, and a goal of an incomplete tag
-        // answers no goal of a part.
-        const detail::GoalList::Left left = visited.enter(goal);
-        if (left == detail::GoalList::Left::Nothing) continue;
-        // Rule 9, before each statement of the class, because no statement of a base
-        // tells of its member classes.
-        detail::push_family_members(detail::Goal{bare, goal.property, goal.reach}, pending);
-        if (left == detail::GoalList::Left::Family) continue;
         // Rule 5.  A class of one owner thread moves to no other thread.
-        const detail::StatedMarks marks{bare};
-        if (marks.has(detail::refusing_annotation(goal.property))) return bare;
-        if (goal.property != Property::Share && marks.has(^^thread_bound)) return bare;
+        const StatedMarks marks{type};
+        if (marks.has(refusing_annotation(property))) return refuse_(type);
+        if (property != Property::Share && marks.has(^^thread_bound)) return refuse_(type);
         // A cell of a payload holds each property when its payload moves.
         if (marks.has(^^payload_cell)) {
-            const std::meta::info payload = detail::payload_of_cell(bare);
-            if (payload == std::meta::info{}) return bare;
-            const Property moved = goal.property == Property::Share ? Property::Send : goal.property;
-            pending.push(detail::Goal{payload, moved, detail::Reach::Part});
-            continue;
+            const std::meta::info payload = payload_of_cell(type);
+            if (payload == std::meta::info{}) return refuse_(type);
+            return lists_refused(walk, Goal{payload, property == Property::Share ? Property::Send : property});
         }
-        // A statement of the shared write states the read of two threads too,
-        // and the check reads it (the annotations).
-        if (goal.property == Property::Share && marks.has(^^synchronized)) {
-            detail::check_synchronized_statement(bare, open);
-            continue;
+        // A statement of the shared write states the read of two threads too, and the check
+        // reads it (the annotations).
+        if (property == Property::Share && marks.has(^^synchronized)) {
+            check_synchronized_statement(type, *open_);
+            return false;
         }
-        if (marks.has(detail::stating_annotation(goal.property))) {
-            // A statement of sendable{} moves no part that belongs to one owner
-            // thread, and the check of the statement reads each part.
-            if (goal.property != Property::Share) detail::check_sendable_statement(bare);
-            continue;
+        if (marks.has(stating_annotation(property))) {
+            // A statement of sendable{} moves no part that belongs to one owner thread, and the
+            // check of the statement reads each part.
+            if (property != Property::Share) check_sendable_statement(type);
+            return false;
         }
-        const bool is_specialization = std::meta::has_template_arguments(bare);
-        // Rule 1, a class that refers to the object of its target, the type
-        // that its statement names or else its first type argument
-        // (borrow_target_of).
-        if (marks.has(^^refers)) {
-            const detail::BorrowTarget target = detail::borrow_target_of(bare);
-            if (!target.is_found) return bare;
-            const bool asks_its_life = goal.property == Property::SendBeside || goal.property == Property::SendOwned;
-            if (asks_its_life && marks.has(^^names_one_object) && detail::lends_from_process(bare)) {
-                if (!detail::push_process_object(target.node, goal.property, pending, open)) return bare;
-                continue;
-            }
-            const detail::ReferenceAnswer answer = detail::answer_reference(target.node, goal.property, open);
-            if (answer.is_refused) return bare;
-            if (answer.has_next) pending.push(answer.next);
-            continue;
+        if (marks.has(^^refers)) return refuses_borrow_(walk, type, property, marks);
+        if (marks.has(^^refers_unique)) return refuses_one_writer_(walk, type, property);
+        if (marks.has(^^refers_deep)) return refuses_deep_borrow_(walk, type, property);
+        // Rule 6.  A class of the base holds an object of each argument that it owns, and no
+        // value of its other arguments.  Outside the base the mark gives nothing, and rule 8
+        // reads the members.
+        const OwnedArguments owned = marks.owned();
+        if (owned.is_stated() && ::foundation::reflect::is_class_of_the_base_(type)) {
+            return refuses_owned_(walk, type, property, owned);
         }
-        // Rule 1, a class that is the one writer of the object of its target.
-        // A value moves with its target, and a read through a reference to
-        // const of it can still write the target.
-        if (marks.has(^^refers_unique)) {
-            const detail::BorrowTarget borrowed = detail::borrow_target_of(bare);
-            if (!borrowed.is_found) return bare;
-            const std::meta::info target = borrowed.node.type;
-            // The target can end before the value (the value that outlives
-            // its sender).
-            if (goal.property == Property::SendOwned) return bare;
-            // Beside its sender, the target is also the sender's (the value
-            // beside its sender), so it falls to the shared write below.
-            if (goal.property == Property::Send) {
-                pending.push(detail::Goal{target, Property::Send});
-                continue;
-            }
-            const Property moved = goal.property == Property::SendBeside ? Property::SendBeside : Property::Send;
-            if (!detail::is_shared_writable(target, moved, open)) return bare;
-            continue;
+        return refuses_parts_(walk, type, property);
+    }
+
+    // Rule 7.  A class whose state reflection does not show holds state that the walk cannot
+    // read.
+    consteval void on_unreadable(Node const& node) { refused_ = node.type; }
+
+private:
+    [[nodiscard]] consteval bool refuse_(std::meta::info type) {
+        refused_ = type;
+        return true;
+    }
+
+    // The region of a property has its number.  The check file pins the two enumerations.
+    [[nodiscard]] static consteval Region region_of_(Property property) {
+        return Region{static_cast<unsigned char>(property)};
+    }
+    [[nodiscard]] static consteval Property property_of_(Region region) {
+        return Property{static_cast<unsigned char>(region)};
+    }
+
+    // Rule 1, a class that refers to the object of its target, the type that its statement
+    // names or else its first type argument (borrow_target_of).
+    [[nodiscard]] consteval bool refuses_borrow_(Walk& walk, std::meta::info type, Property property,
+                                                 StatedMarks const& marks) {
+        const BorrowTarget target = borrow_target_of(type);
+        if (!target.is_found) return refuse_(type);
+        const bool asks_its_life = property == Property::SendBeside || property == Property::SendOwned;
+        if (!asks_its_life || !marks.has(^^names_one_object) || !lends_from_process(type)) {
+            return refuses_reference(walk, target.node, property, type);
         }
-        // Rule 1, a class that refers to the object of its target, and that
-        // gives only const access to it through a const object.  The target
-        // is the type that the statement names, or else the first type
-        // argument.  A copy of a const object would give a writer, so such a
-        // class refuses, unless its statement names a const target.
-        if (marks.has(^^refers_deep)) {
-            const detail::BorrowTarget borrowed = detail::borrow_target_of(bare);
-            if (!borrowed.is_found) return bare;
-            const refl::TypeNode target = borrowed.node;
-            const bool copies_from_const =
-                std::meta::is_copy_constructible_type(bare) || std::meta::is_copy_assignable_type(bare);
-            if (copies_from_const && !(borrowed.is_stated && target.was_const)) return bare;
-            if (goal.property == Property::Share) {
-                pending.push(detail::Goal{target.type, Property::Share});
-                continue;
-            }
-            const detail::ReferenceAnswer answer = detail::answer_reference(target, goal.property, open);
-            if (answer.is_refused) return bare;
-            if (answer.has_next) pending.push(answer.next);
-            continue;
+        // The object of the process.  A target that is not const is one that two threads can
+        // write, and each value in a cell of it holds the property.  A const target is an object
+        // that no thread writes, so two threads can read it, and each part of it holds the
+        // property too.
+        if (!target.node.was_const) return !is_shared_writable(target.node.type, property, *open_) && refuse_(type);
+        return lists_refused(walk, Goal{target.node.type, Property::Share})
+            || lists_refused(walk, Goal{target.node.type, property});
+    }
+
+    // Rule 1, a class that is the one writer of the object of its target.  A value moves with its
+    // target, and a read through a reference to const of it can still write the target.
+    [[nodiscard]] consteval bool refuses_one_writer_(Walk& walk, std::meta::info type, Property property) {
+        const BorrowTarget borrowed = borrow_target_of(type);
+        // The target can end before the value (the value that outlives its sender).
+        if (!borrowed.is_found || property == Property::SendOwned) return refuse_(type);
+        if (property == Property::Send) return lists_refused(walk, Goal{borrowed.node.type, Property::Send});
+        // Beside its sender, the target is also the sender's (the value beside its sender).
+        const Property moved = property == Property::SendBeside ? Property::SendBeside : Property::Send;
+        return !is_shared_writable(borrowed.node.type, moved, *open_) && refuse_(type);
+    }
+
+    // Rule 1, a class that refers to the object of its target, and that gives only const access
+    // to it through a const object.  A copy of a const object would give a writer, so such a class
+    // refuses, unless its statement names a const target.
+    [[nodiscard]] consteval bool refuses_deep_borrow_(Walk& walk, std::meta::info type, Property property) {
+        const BorrowTarget borrowed = borrow_target_of(type);
+        if (!borrowed.is_found) return refuse_(type);
+        const bool copies_from_const =
+            std::meta::is_copy_constructible_type(type) || std::meta::is_copy_assignable_type(type);
+        if (copies_from_const && !(borrowed.is_stated && borrowed.node.was_const)) return refuse_(type);
+        if (property == Property::Share) return lists_refused(walk, Goal{borrowed.node.type, Property::Share});
+        return refuses_reference(walk, borrowed.node, property, type);
+    }
+
+    // Rule 6.
+    [[nodiscard]] consteval bool refuses_owned_(Walk& walk, std::meta::info type, Property property,
+                                                OwnedArguments owned) {
+        if (!std::meta::has_template_arguments(type)) return refuse_(type);
+        for (const ::foundation::reflect::TypeNode& argument : owned_argument_nodes(type, owned)) {
+            const bool is_refused = argument.was_reference ? refuses_reference(walk, argument, property, type)
+                                                           : lists_refused(walk, Goal{argument.type, property});
+            if (is_refused) return true;
         }
-        // Rule 6.  A class of the base holds an object of each argument that
-        // it owns, and no value of its other arguments.  Outside the base the
-        // mark gives nothing, and rule 8 reads the members.
-        const detail::OwnedArguments owned = marks.owned();
-        if (owned.is_stated() && refl::is_class_of_the_base_(bare)) {
-            if (!is_specialization) return bare;
-            for (const refl::TypeNode& argument : detail::owned_argument_nodes(bare, owned)) {
-                if (!argument.was_reference) {
-                    pending.push(detail::Goal{argument.type, goal.property, detail::Reach::Part});
-                    continue;
-                }
-                const detail::ReferenceAnswer answer = detail::answer_reference(argument, goal.property, open);
-                if (answer.is_refused) return bare;
-                if (answer.has_next) pending.push(answer.next);
-            }
-            continue;
-        }
-        // Rule 7.  Only a class that shows no part can hold a state that the
-        // walk cannot read.
-        const refl::TypeNodeList parts = refl::member_components_of(refl::TypeNode{bare, true});
-        if (parts.empty() && refl::holds_unreadable_state(refl::TypeNode{bare, true})) return bare;
-        // Rule 8.  A member that is a reference is not held by value, and its
-        // node is its target.
+        return false;
+    }
+
+    // Rules 7 and 8.  A member that is a reference is not held by value, and its node is its
+    // target.  The type of a value argument names no state of an object, so it asks nothing.
+    [[nodiscard]] consteval bool refuses_parts_(Walk& walk, std::meta::info type, Property property) {
+        namespace refl = ::foundation::reflect;
+        const refl::TypeNodeList parts = walk.direct_parts(Node{type, std::meta::info{}, region_of_(property), true});
         for (const refl::TypeNode& part : parts) {
             if (!part.is_held_by_value) {
-                const detail::ReferenceAnswer answer = detail::answer_reference(part, goal.property, open);
-                if (answer.is_refused) return bare;
-                if (answer.has_next) pending.push(answer.next);
+                if (refuses_reference(walk, part, property, type)) return true;
                 continue;
             }
-            if (goal.property == Property::Share && part.is_mutable
-                && !detail::is_shared_writable(part.type, Property::Send, open)) {
-                return bare;
+            if (property == Property::Share && part.is_mutable
+                && !is_shared_writable(part.type, Property::Send, *open_)) {
+                return refuse_(type);
             }
-            pending.push(detail::Goal{part.type, goal.property, detail::reach_of(part)});
+            if (lists_refused(walk, Goal{part.type, property, reach_of(part)})) return true;
         }
-        if (is_specialization && !detail::push_arguments(bare, goal.property, pending, open)) return bare;
+        if (!std::meta::has_template_arguments(type)) return false;
+        for (const refl::TypeNode& argument : refl::argument_components_of(refl::TypeNode{type, true})) {
+            if (argument.is_value_argument) continue;
+            const bool is_refused = argument.was_reference
+                                      ? refuses_reference(walk, argument, property, type)
+                                      : lists_refused(walk, Goal{argument.type, property, Reach::Tag});
+            if (is_refused) return true;
+        }
+        return false;
     }
-    return std::meta::info{};
+
+    GoalList* open_ = nullptr;
+    std::meta::info refused_{};
+};
+
+// One walk of TransferRefusal from the root.  Each part below the root is bare, and its node
+// tells whether it was a reference, so only the root can be one here (rule 1).  Complexity:
+// linear in the number of distinct goals, times the scan of the list.
+[[nodiscard]] consteval std::meta::info first_refusal_in(std::meta::info root, Property property, GoalList& open) {
+    namespace engine = ::foundation::core::detail;
+    const std::meta::info declared_root = std::meta::dealias(root);
+    TransferRefusal predicate{open};
+    engine::TypeWalk walk{declared_root, engine::unread_class_rule_v<TransferRefusal>};
+    const bool is_refused =
+        std::meta::is_reference_type(declared_root)
+            ? predicate.refuses_reference(walk, ::foundation::reflect::node_reached_indirectly(declared_root), property,
+                                          declared_root)
+            : predicate.lists_refused(walk, Goal{declared_root, property});
+    if (!is_refused && !engine::drain_walk_(walk, predicate)) return std::meta::info{};
+    // A walk that stopped at the bound of the engine names no part, and it gives no property.
+    return predicate.refused() == std::meta::info{} ? declared_root : predicate.refused();
 }
 
 }  // namespace detail
