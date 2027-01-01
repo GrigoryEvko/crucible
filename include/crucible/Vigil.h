@@ -2601,6 +2601,10 @@ private:
     // this one.  The body is in src/VigilForwards.cpp.
     void settle_left_out_() noexcept;
 
+    // Notes a gap before the next op of the trace ring, in the place of ops that the recording left out.
+    // No iteration reaches over it (IterationDetector::note_gap).  The body is in src/VigilForwards.cpp.
+    void note_left_out_gap_(VigilFgCtx const& fg) noexcept;
+
     // The first change of a lease after the take is the lease of the taken
     // region: the lease of the cache for a stale region, or the lease of
     // taken_.

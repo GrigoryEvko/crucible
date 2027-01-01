@@ -87,8 +87,18 @@ void Vigil::mark_forward_entry(VigilFgCtx const& fg, IterationDetector::ModelNum
     const bool ends_a_loop = !is_after_exit && is_first && !has_iteration_marks_;
     if (ends_a_loop) bg_.shared().request_mark(ring_total_produced());
     if (is_after_exit || ends_a_loop) take_region_of_model_(fg, model);
-    // The mark of a step decides for each forward inside of its iteration.
-    if (!has_iteration_marks_ || is_after_exit) settle_left_out_();
+    // The mark of a step decides for each forward inside of its iteration.  After more exits than the
+    // iteration before had, the forward can belong to a loop with no marks, such as an evaluation, so the
+    // entry decides again.
+    if (!has_iteration_marks_ || is_after_exit) {
+        const bool was_left_out = is_left_out();
+        settle_left_out_();
+        // The forward can also be a late part of the same iteration, as in a loop whose steps have different
+        // counts of forwards.  When the answer changes there, the ring holds only one part of the iteration.
+        // The gap between the two parts keeps the one in the ring out of each region.  Without step marks each
+        // forward is a whole iteration, and the stream has no gap.
+        if (has_iteration_marks_ && was_left_out != is_left_out()) note_left_out_gap_(fg);
+    }
     forward_start_ = ring_total_produced();
     forward_first_record_ = meta_log_total_produced();
     is_forward_recorded_ = !replay_.context().is_compiled() && !is_left_out();
@@ -156,6 +166,11 @@ void Vigil::mark_iteration_entry(VigilFgCtx const& /*fg*/) noexcept {
     is_between_forwards_ = false;
     replay_.resume();
     settle_left_out_();
+}
+
+void Vigil::note_left_out_gap_(VigilFgCtx const& fg) noexcept {
+    ring_.producer_side().with_end(producer_claim_.prove_sole_writer<RecordProducerRole>(fg),
+                                   [](TraceRing::Producer& ring) noexcept { TraceRing::note_gap(ring); });
 }
 
 void Vigil::settle_left_out_() noexcept {

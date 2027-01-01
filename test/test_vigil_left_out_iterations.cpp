@@ -8,6 +8,8 @@
 //     recording took gives an iteration.
 //   - An iteration that is larger than a buffer never fits.  The recording takes it while the pipeline keeps
 //     pace with the program.
+//   - The recording can take one part of a step and leave the other one out, and no region holds the part.  So an
+//     evaluation with no step marks comes in after a step that stays out.
 //   - A Vigil that permits a pause leaves nothing out.
 
 #include <crucible/IterationDetector.h>
@@ -186,6 +188,92 @@ void test_an_idle_pipeline_with_a_full_log_takes_the_iteration() {
     ::fixy::check::pass(kTest, "  test_an_idle_pipeline_with_a_full_log_takes_the_iteration: PASSED\n");
 }
 
+// The part of the second step of a turn that the ring holds.
+enum class PartInRing : uint8_t {
+    last_forward,
+    first_forwards,
+};
+
+// A loop with two steps in each turn, as the one of two networks: one step has one forward, and the next one
+// has three.  The third forward is one more than the step before had, so the recording decides again at its
+// entry.  After some turns the stages are behind, and a step right before a decision fills the ring.  A wait
+// before the decision gives the room back.  So the recording leaves the second step out at its mark and takes
+// its last forward, or it takes the step and leaves out its last forward.  Each region holds the ops of whole
+// steps all the same: of one step, or of one turn.
+void test_no_region_holds_a_part_of_a_step(PartInRing part) {
+    constexpr uint32_t kOpsOfTheLast = 3000;
+    constexpr uint32_t kMostTurns = 30;
+    constexpr uint32_t kParts = 8;
+    bool const has_last = part == PartInRing::last_forward;
+    uint32_t const ops_of_the_first = has_last ? 60000 : 5000;
+    uint32_t const ops_of_a_forward = has_last ? 20000 : 30000;
+    uint32_t const ops_of_the_second = 2 * ops_of_a_forward + kOpsOfTheLast;
+    Vigil vigil = make_vigil(RecordPauses::Time{0});
+    auto const wait_for_room = [&vigil]() noexcept {
+        while (vigil.ring_size().peek() > TraceRing::CAPACITY / 16)
+            CRUCIBLE_SPIN_PAUSE;
+    };
+    auto const check_newest_region = [&vigil, ops_of_the_first, ops_of_the_second]() noexcept {
+        uint32_t const ops =
+            vigil
+                .with_active_region(vigil.mint_producer_context(),
+                                    [](crucible::RegionNode const& region) noexcept { return region.num_ops(); })
+                .value_or(0);
+        bool const is_whole = ops == 0 || ops == ops_of_the_first || ops == ops_of_the_second
+                           || ops == ops_of_the_first + ops_of_the_second;
+        if (!is_whole) ::fixy::report(::fixy::Sink::Err, "a region holds {} ops\n", ops);
+        CRUCIBLE_TEST_ASSERT(kTest, is_whole && "a region holds a part of a step");
+    };
+    uint32_t parts = 0;
+    for (uint32_t turn = 0; turn < kMostTurns && parts < kParts; ++turn) {
+        wait_for_room();
+        vigil.mark_iteration_entry(vigil.mint_producer_context());
+        static_cast<void>(run_iteration(vigil, Marks::forward, IterationDetector::ModelNumber{1}, ops_of_the_first, 1));
+        if (!has_last) wait_for_room();
+        vigil.mark_iteration_entry(vigil.mint_producer_context());
+        bool const is_start_in = vigil.can_hold_ops();
+        static_cast<void>(run_iteration(vigil, Marks::forward, IterationDetector::ModelNumber{2}, ops_of_a_forward, 2));
+        static_cast<void>(run_iteration(vigil, Marks::forward, IterationDetector::ModelNumber{3}, ops_of_a_forward, 3));
+        if (has_last) wait_for_room();
+        bool const is_last_in =
+            run_iteration(vigil, Marks::forward, IterationDetector::ModelNumber{4}, kOpsOfTheLast, 4);
+        parts += is_last_in == has_last && is_start_in != has_last ? 1 : 0;
+        check_newest_region();
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
+    check_newest_region();
+    ::fixy::check::pass(kTest, "  test_no_region_holds_a_part_of_a_step: PASSED ({} steps with one part in the ring)\n",
+                        parts);
+}
+
+// The last step of a training stays out, and an evaluation with no step marks follows.  No mark comes that could
+// end the step, so its forwards must come in again by themselves, each one whole.
+void test_an_evaluation_after_a_step_that_stays_out_comes_in() {
+    // A tenth of a step in the ring is enough to leave the next one out.
+    constexpr uint32_t kOps = 60000;
+    constexpr uint32_t kOpsOfTheEvaluation = 500;
+    constexpr uint32_t kMostSteps = 400;
+    Vigil vigil = make_vigil(RecordPauses::Time{0});
+    bool is_out = false;
+    for (uint32_t step = 0; step < kMostSteps && !is_out; ++step) {
+        vigil.mark_iteration_entry(vigil.mint_producer_context());
+        is_out = vigil.is_left_out();
+        // Each step is another one, so no region comes, and the recording goes on.
+        static_cast<void>(run_iteration(vigil, Marks::forward, IterationDetector::ModelNumber{1}, kOps, 100 + step));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, is_out && "the pipeline kept pace, so the test shows nothing");
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
+    uint32_t forwards_in = 0;
+    for (uint32_t forward = 0; forward < 8; ++forward) {
+        bool const is_in =
+            run_iteration(vigil, Marks::forward, IterationDetector::ModelNumber{2}, kOpsOfTheEvaluation, 2);
+        forwards_in += is_in ? 1 : 0;
+        CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok() && has_lost_nothing(vigil));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, forwards_in >= 6 && "the evaluation stays out");
+    ::fixy::check::pass(kTest, "  test_an_evaluation_after_a_step_that_stays_out_comes_in: PASSED\n");
+}
+
 void test_a_vigil_that_can_pause_leaves_nothing_out() {
     constexpr uint32_t kOps = 20000;
     Vigil vigil = make_vigil(RecordPauses::kPresetLongest);
@@ -206,6 +294,9 @@ int main() {
     test_an_idle_pipeline_takes_a_large_iteration();
     test_an_idle_pipeline_with_a_full_log_takes_the_iteration();
     test_a_vigil_that_can_pause_leaves_nothing_out();
+    test_no_region_holds_a_part_of_a_step(PartInRing::last_forward);
+    test_no_region_holds_a_part_of_a_step(PartInRing::first_forwards);
+    test_an_evaluation_after_a_step_that_stays_out_comes_in();
     ::fixy::check::pass(kTest, "test_vigil_left_out_iterations: all tests passed\n");
     return 0;
 }
