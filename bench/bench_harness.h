@@ -88,6 +88,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Directory.h>
 #include <foundation/os/File.h>
+#include <foundation/os/PageSource.h>
 #include <foundation/os/PathText.h>
 #include <foundation/reflect/Mix.h>
 
@@ -2032,6 +2033,76 @@ with_planted_switches(::fixy::Side<Role, PauseReading> const& reading_side, Volu
             .is_err())
         return ::fixy::none;
     return schedstat_of_text(text.view());
+}
+
+// The private memory of the process by its memory node, in pages of 4 KiB: the
+// pages on the node of the measuring thread, and the pages on each other node.
+struct NodePages {
+    std::uint64_t near = 0;
+    std::uint64_t far = 0;
+};
+
+// The bytes of /proc/self/numa_maps that the harness reads, at most.
+inline constexpr std::size_t kNumaMapsBytes = std::size_t{1} << 18;
+
+// The pages of the text of a numa_maps file of procfs, or none for a text whose
+// last line is cut.  Each line names one range of the process with words such as
+// "N1=6 kernelpagesize_kB=4", which are six pages of 4 KiB on node 1.  A range
+// with a word "file=" does not count: its pages are in the cache of the files of
+// the host, so another program can have put them there, and no policy of this
+// process moves them.  Complexity: linear in the text.
+[[nodiscard]] inline ::fixy::Option<NodePages> node_pages_of_text(::fixy::TextView maps,
+                                                                  std::uint64_t near_node) noexcept {
+    namespace topology = crucible::warden::detail;
+    constexpr std::uint64_t kCountedKib = 4;
+    NodePages pages{};
+    ::fixy::TextView rest = maps;
+    while (rest.size() != 0) {
+        std::size_t const end = ::fixy::find(rest, '\n').value_or(rest.size());
+        if (end == rest.size()) return ::fixy::none;
+        ::fixy::TextView line = topology::text_prefix(rest, end);
+        rest = topology::text_suffix(rest, end + 1);
+        NodePages range{};
+        std::uint64_t page_kib = kCountedKib;
+        bool is_file = false;
+        while (line.size() != 0) {
+            std::size_t const blank = ::fixy::find(line, ' ').value_or(line.size());
+            ::fixy::TextView const word = topology::text_prefix(line, blank);
+            line = topology::text_suffix(line, blank + 1);
+            is_file = is_file || ::fixy::starts_with(word, ::fixy::TextView{"file="});
+            std::size_t const equals = ::fixy::find(word, '=').value_or(word.size());
+            std::uint64_t const value = leading_number(topology::text_suffix(word, equals + 1)).value_or(0);
+            if (::fixy::starts_with(word, ::fixy::TextView{"kernelpagesize_kB="})) page_kib = value;
+            if (!::fixy::starts_with(word, ::fixy::TextView{"N"})) continue;
+            for (std::uint64_t const node : leading_number(topology::text_suffix(word, 1))) {
+                if (node == near_node) {
+                    range.near = ::fixy::saturating_add(range.near, value);
+                } else {
+                    range.far = ::fixy::saturating_add(range.far, value);
+                }
+            }
+        }
+        if (is_file) continue;
+        pages.near = ::fixy::saturating_add(pages.near, ::fixy::saturating_mul(range.near, page_kib) / kCountedKib);
+        pages.far = ::fixy::saturating_add(pages.far, ::fixy::saturating_mul(range.far, page_kib) / kCountedKib);
+    }
+    return ::fixy::some(pages);
+}
+
+// The pages of this process, or none when the kernel has no memory nodes or its
+// text is longer than kNumaMapsBytes.  The kernel walks each page of the process
+// for this text, so a bench reads it one time, after its last row.
+[[nodiscard, gnu::noinline, gnu::cold]] inline ::fixy::Option<NodePages> read_node_pages() noexcept {
+    ::fixy::FixedText<kNumaMapsBytes> text{};
+    if (::foundation::os::read_file(::bench::detail::file_reads.io, ::bench::detail::file_reads.block,
+                                    "/proc/self/numa_maps", text)
+            .is_err())
+        return ::fixy::none;
+    return ::foundation::os::current_node().match(
+        [&text](::foundation::os::NumaNodeId node) noexcept {
+            return node_pages_of_text(text.view(), std::uint64_t{node.raw()});
+        },
+        [](::foundation::os::Errno) noexcept -> ::fixy::Option<NodePages> { return ::fixy::none; });
 }
 
 // The frequency in Hz of the text of a scaling_cur_freq file of sysfs, which
@@ -4397,9 +4468,10 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
     // three decimals, the variation and the spread with five, the wall time
     // with none, each count and each flag as an integer, the host profile of
     // the run as a string (detail::host_profile_text), the end read of the
-    // samples as a string (kEndReadText), and the BPF counters when BPF is
+    // samples as a string (kEndReadText), the pages of the process by their
+    // memory node when the kernel gave them, and the BPF counters when BPF is
     // attached.  It is noipa, as print_text() is.
-    [[gnu::noipa]] void print_json() const noexcept {
+    [[gnu::noipa]] void print_json(::fixy::Option<detail::NodePages> const& pages) const noexcept {
         using ::fixy::Fixed;
         using ::fixy::Sink;
         const detail::JsonName json_name = detail::json_name_of(name.view());
@@ -4468,6 +4540,8 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
         // The text of the host profile needs no escape (detail::host_profile_text).
         const detail::HostProfileText host_profile = detail::host_profile_text();
         ::fixy::report(Sink::Out, ",\"host_profile\":\"{}\",\"end_read\":\"{}\"", host_profile.view(), kEndReadText);
+        for (detail::NodePages const& counted : pages)
+            ::fixy::report(Sink::Out, ",\"near_pages\":{},\"far_pages\":{}", counted.near, counted.far);
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
         print_bpf_json_();
 #endif
@@ -6534,16 +6608,18 @@ template <typename State, typename Body>
 // utils/assay/readers/bench.py reads the text after the last such line, so a
 // bench calls this last.  A bench that prints more between the text and the
 // JSON, such as a bench::compare block, calls emit_reports_text, then its
-// prints, then this.
+// prints, then this.  Each report holds the pages of the process at this moment
+// by their memory node, so memory that a row gave back is not in the count.
 [[gnu::noipa]] inline void emit_reports_json(::fixy::View<const Report> reports, JsonTail tail) noexcept {
     using ::fixy::Sink;
     if (tail == JsonTail::Off) return;
+    ::fixy::Option<detail::NodePages> const pages = detail::read_node_pages();
     ::fixy::report(Sink::Out, "\n=== json ===\n[\n");
     std::size_t written = 0;
     for (Report const& report : reports) {
         ++written;
         ::fixy::report(Sink::Out, "  ");
-        report.print_json();
+        report.print_json(pages);
         ::fixy::report(Sink::Out, "{}\n", written < reports.size() ? ::fixy::TextView{","} : ::fixy::TextView{});
     }
     ::fixy::report(Sink::Out, "]\n");

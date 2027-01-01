@@ -1895,6 +1895,35 @@ void test_steal_ticks_of_planted_stat() {
     CHECK(bench::detail::run_state_of_status(::fixy::TextView{"Name:\tx\n"}) == bench::ThreadRunState::Unread);
 }
 
+// The ranges of a planted numa_maps of a process: pages of a file, private pages on two
+// nodes, a range with no page, a stack, and one huge page of 2 MiB on node 1.
+constexpr ::fixy::TextView kPlantedNumaMaps{
+    "5604245a9000 prefer (many):1 file=/usr/bin/cat mapped=6 active=0 N0=6 kernelpagesize_kB=4\n"
+    "56042b4f2000 prefer (many):1 heap anon=9 dirty=9 active=0 N0=2 N1=7 kernelpagesize_kB=4\n"
+    "7f6c3b2ae000 prefer (many):1\n"
+    "7f6c3c000000 bind:1 huge anon=1 dirty=1 N1=1 kernelpagesize_kB=2048\n"
+    "7fff6e2d4000 prefer (many):1 stack anon=5 dirty=5 active=0 N1=5 kernelpagesize_kB=4\n"};
+
+// The pages of each node count in units of 4 KiB, and the pages of a file count for no node.
+// A text that is cut gives none.  The node 1 is no node 11.  The pages of this process read on
+// each kernel with memory nodes, and the process holds some private pages.
+void test_node_pages_of_planted_maps() {
+    bench::detail::NodePages const from_one =
+        bench::detail::node_pages_of_text(kPlantedNumaMaps, 1).value_or(bench::detail::NodePages{});
+    CHECK(from_one.near == 7u + 512u + 5u && from_one.far == 2u);
+    bench::detail::NodePages const from_zero =
+        bench::detail::node_pages_of_text(kPlantedNumaMaps, 0).value_or(bench::detail::NodePages{});
+    CHECK(from_zero.near == 2u && from_zero.far == 7u + 512u + 5u);
+    bench::detail::NodePages const from_eleven =
+        bench::detail::node_pages_of_text(::fixy::TextView{"1000 default anon=4 N1=1 N11=3 kernelpagesize_kB=4\n"}, 11)
+            .value_or(bench::detail::NodePages{});
+    CHECK(from_eleven.near == 3u && from_eleven.far == 1u);
+    CHECK(bench::detail::node_pages_of_text(::fixy::TextView{"1000 default anon=4 N1=4"}, 1).is_none());
+    CHECK(bench::detail::node_pages_of_text(::fixy::TextView{}, 1).is_some());
+    for (bench::detail::NodePages const& own : bench::detail::read_node_pages())
+        CHECK(own.near + own.far > 0u);
+}
+
 // The steal reader of the pause check reads the line of the first CPU of the
 // affinity of the test from the real /proc/stat, which it holds open.  Each
 // online CPU has a line, so the reading holds one entry for that CPU, and a
@@ -2761,6 +2790,7 @@ int main() {
     test_pause_between_planted_readings();
     test_pause_of_other_threads_between_planted_readings();
     test_steal_ticks_of_planted_stat();
+    test_node_pages_of_planted_maps();
     test_core_steals_read_the_real_stat();
     test_thread_delays_read_the_calling_thread();
     test_pause_between_counts_steal();
