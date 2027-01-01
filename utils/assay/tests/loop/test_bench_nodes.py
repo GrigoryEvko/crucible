@@ -9,7 +9,7 @@ memory node and with no numactl.
 
 import os
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -17,6 +17,7 @@ from pathlib import Path
 from assay.core import testing
 from assay.loop import bench, bench_compare, bench_nodes, bench_record
 from assay.readers import bench as bench_reader
+from assay.readers import elf
 
 REPORT = bench_reader.Report("row", 100.0, 10.0, 12.0, 20.0, 0.1, 1e6, 0.0)
 NEAR = bench_nodes.NearMemory(1, "/usr/bin/numactl")
@@ -105,6 +106,52 @@ def placement_cases(expect: testing.Expect) -> None:
     expect("a change of slot 0 keeps the policy", later.near == NEAR and later.command(("bench",))[-3:-1] == NEAR.words)
 
 
+def planted_program(path: Path, symbols: Sequence[elf.PlantedSymbol]) -> Path:
+    """Write a planted program with a table of symbols, and return its path."""
+    table, strings = elf.symbol_table(symbols)
+    sections = (
+        elf.Planted(".text", b"\xc3"),
+        elf.Planted(".symtab", table, kind=elf.SHT_SYMTAB, link=3, entry_size=elf.SYMBOL_SIZE),
+        elf.Planted(".strtab", strings, kind=elf.SHT_STRTAB),
+    )
+    path.write_bytes(elf.make_file(sections))
+    return path
+
+
+def program_cases(expect: testing.Expect) -> None:
+    """Hold that a program with mimalloc runs with the policy of huge pages, and each other one with the usual policy."""
+    take, other = bench_nodes.HUGE_PAGE_ALLOCATOR, "je_malloc"
+    reserved = bench.Reserved((224, 226), "partition", "bench.slice")
+    near = bench.placement_on((226, 224), reserved, "/usr/bin/taskset", near=NEAR)
+    none = bench.placement_on((226, 224), reserved, "/usr/bin/taskset")
+    with tempfile.TemporaryDirectory(prefix="bench-nodes-") as text:
+        root = Path(text)
+        script = root / "script"
+        script.write_text(f"#!/bin/sh\n# {take}\n", encoding="ascii")
+        linked = planted_program(root / "linked", [elf.PlantedSymbol(take, kind=elf.STT_FUNC, section=1)])
+        for title, program, policy in (
+            ("a program that links mimalloc", linked, bench_nodes.HUGE_PAGE_POLICY),
+            (
+                "a program that links another allocator",
+                planted_program(root / "other", [elf.PlantedSymbol(other, kind=elf.STT_FUNC, section=1)]),
+                bench_nodes.POLICY,
+            ),
+            (
+                "a program that only names the function of a library",
+                planted_program(root / "named", [elf.PlantedSymbol(take)]),
+                bench_nodes.POLICY,
+            ),
+            ("a script with the name in its text", script, bench_nodes.POLICY),
+            ("a program that does not stand there", root / "absent", bench_nodes.POLICY),
+        ):
+            placed = near.for_program(program)
+            words = placed.command(("bench",))[-3:]
+            expect(f"{title} runs with {policy}: {words}", words == (NEAR.program, f"--{policy}=1", "bench"))
+            expect(f"the record of {title} names it: {placed.memory}", placed.memory == policy)
+            expect(f"{title} keeps the cores", placed.prefix[:-2] == near.prefix[:-2] and placed.order == near.order)
+        expect("a run with no policy gets none for mimalloc", none.for_program(linked) == none)
+
+
 def note_cases(expect: testing.Expect) -> None:
     """Hold the note of a run with pages on a far node."""
     far = replace(REPORT, near_pages=900.0, far_pages=100.0)
@@ -143,5 +190,5 @@ def own_cases(expect: testing.Expect) -> None:
 
 def main(argv: list[str]) -> int:
     """Run each group of cases, and return 0 when each case holds."""
-    groups = (node_cases, policy_cases, placement_cases, note_cases, record_cases, own_cases)
+    groups = (node_cases, policy_cases, placement_cases, program_cases, note_cases, record_cases, own_cases)
     return testing.run(__name__.removeprefix("assay."), argv, groups)

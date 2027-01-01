@@ -177,8 +177,7 @@ enum class PageForm : std::uint8_t {
                                                              : ::foundation::os::ReserveAlignment::page)
                 .expect("the host gives a reservation of the output");
         if (form == PageForm::Huge) {
-            bench::do_not_optimize(
-                reservation.advise_huge(reservation.whole(), ::foundation::os::Placement::unknown()));
+            bench::do_not_optimize(reservation.advise_huge(reservation.whole(), bench::placement_of_this_thread()));
         }
         ::foundation::os::CommittedRange const committed =
             reservation.commit(reservation.whole()).expect("the host commits the pages of the output");

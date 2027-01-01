@@ -374,6 +374,16 @@ template <typename T>
     }
 }
 
+// The placement on the memory node of the calling thread, or the unknown one on
+// a host that names no node.  A bench that asks for huge pages gives it to
+// Reservation::advise_huge, so no huge page of it comes from a far node (the
+// policy of one node of foundation/os/PageSource.h).
+[[nodiscard]] inline ::foundation::os::Placement placement_of_this_thread() noexcept {
+    return ::foundation::os::current_node().match(
+        [](::foundation::os::NumaNodeId node) noexcept { return ::foundation::os::Placement::on_node(node); },
+        [](::foundation::os::Errno) noexcept { return ::foundation::os::Placement::unknown(); });
+}
+
 // The input sink of an object in memory (the sink).  The operand is the bytes
 // of the object, as for a class in the form of do_not_optimize() that is not
 // const.

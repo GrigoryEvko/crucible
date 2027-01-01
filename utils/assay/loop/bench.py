@@ -787,7 +787,15 @@ class Placement:
     @property
     def memory(self) -> str:
         """Return the name of the memory policy of the run, for its record and for the settings of its speed."""
-        return bench_nodes.NO_POLICY if self.near is None else bench_nodes.POLICY
+        return bench_nodes.NO_POLICY if self.near is None else self.near.policy
+
+    def for_program(self, program: Path) -> Placement:
+        """Return the placement with the memory policy of a program (near_for() of assay.loop.bench_nodes)."""
+        near = bench_nodes.near_for(self.near, program)
+        if near is None or self.near is None or near == self.near:
+            return self
+        # The words of the policy are the last ones of the prefix (placement_on()).
+        return dataclasses.replace(self, prefix=(*self.prefix[: -len(self.near.words)], *near.words), near=near)
 
     def command(self, words: tuple[str, ...]) -> tuple[str, ...]:
         """Return the words that run a program and its arguments on the cores of the placement."""
@@ -2546,7 +2554,10 @@ def announce(where: Placement) -> None:
     elif reserved.cpus:
         warn(f"the reserved cpus {listed} hold no full SMT group: the SMT sibling of a core can run other work")
     if where.near is not None:
-        log(f"the run prefers the memory of node{where.near.node}, the node of its cores ({bench_nodes.POLICY})")
+        log(
+            f"the run prefers the memory of node{where.near.node}, the node of its cores ({bench_nodes.POLICY}, or "
+            f"{bench_nodes.HUGE_PAGE_POLICY} for a program with mimalloc)"
+        )
     if not where.cores:
         warn(
             "the host reserves no cpu, and CRUCIBLE_BENCH_CORE is not set: each bench runs with no pin, and its "
@@ -2684,6 +2695,7 @@ def run_placed(
         The record of the run, with the exit status of the program
     """
     environment = {**proc.environment(), bench_reader.JSON_VARIABLE: "1"}
+    where = where.for_program(program)
     if where.claim is not None:
         where.claim.write_holder(" ".join(words))
     clock_before = clock.read(where.cores) if clock is not None else None

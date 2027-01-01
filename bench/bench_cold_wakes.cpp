@@ -292,7 +292,7 @@ void run_sleeper(Times& times, Misses& misses, Plan const& plan, std::size_t thr
 [[nodiscard]] std::uint64_t make_fresh_frames(std::size_t bytes) noexcept {
     os::Reservation reservation = os::reserve(ByteCount{bytes}, os::ReserveAlignment::huge_page)
                                       .expect("the host gives the addresses of the fresh frames");
-    bench::do_not_optimize(reservation.advise_huge(reservation.whole(), os::Placement::unknown()));
+    bench::do_not_optimize(reservation.advise_huge(reservation.whole(), bench::placement_of_this_thread()));
     os::CommittedRange const committed =
         reservation.commit(reservation.whole()).expect("the host commits the fresh frames");
     static_cast<void>(reservation.populate(committed).expect("the host gives the fresh frames"));

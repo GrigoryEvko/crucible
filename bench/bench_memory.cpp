@@ -469,8 +469,7 @@ public:
                                       ::foundation::os::ReserveAlignment::huge_page)
                 .expect("the host gives a reservation of the blocks");
         if (pages == PageSize::Huge) {
-            bench::do_not_optimize(
-                reservation.advise_huge(reservation.whole(), ::foundation::os::Placement::unknown()));
+            bench::do_not_optimize(reservation.advise_huge(reservation.whole(), bench::placement_of_this_thread()));
         }
         ::foundation::os::CommittedRange const source = commit_part(reservation, 0, source_held);
         ::foundation::os::CommittedRange const target = commit_part(reservation, kBlockDistance, target_held);

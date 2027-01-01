@@ -18,6 +18,21 @@ Policy
       bind                gives no far page.  But when the bound node is full, the kernel ends a process, and it can
                           choose each process of the host with memory on that node
 
+Huge pages
+    POLICY is wrong for memory with the advice for huge pages (MADV_HUGEPAGE).  When the near node has no free huge page,
+    the kernel takes one of the far node.  With each other policy, it takes base pages of the near node
+    (alloc_pages_mpol() of mm/mempolicy.c).  So a program whose allocator gives the advice runs with HUGE_PAGE_POLICY,
+    and near_for() reads the symbols of the program to tell it.  Each allocator of such a program gets the same policy.
+    The price is a burst of far base pages, and the note of a run with far pages shows it.
+
+    One run of each allocator in bench_alloc_memory, with its calls counted by strace, gives these allocators:
+      with the advice   mimalloc 3.7.0, for its arenas of 1 GiB
+      with none         jemalloc 5.4.0, snmalloc 0.7.6, glibc 2.43 and the base, whose spans also bind themselves
+
+    A bench that gives the advice by its own call names the node of its thread there (Reservation::advise_huge() of
+    foundation/os/PageSource.h), so the policy of its range stands above the one of the process.
+
+No policy
     A run has no policy in these cases:
       - The host has one memory node.
       - The cores of the run stand on more than one node, as those of a scale run can.
@@ -27,7 +42,7 @@ Benches with a placement of their own
     Such a bench states its placement with a call of its own, and the call wins over the policy of the run:
       bench_alloc_cells and bench_alloc_memory
           stay_on_one_node() of bench/bench_alloc_cells_process.h sets a policy of the thread, which replaces the one of
-          the process
+          the process.  It is HUGE_PAGE_POLICY too, because the cells compare mimalloc
       bench_alloc_scaling
           The rows with a NodeSpan bind their range to a node (Placement::on_node() of foundation/os/PageSource.h), and
           the policy of a range stands above the one of the process.
@@ -49,15 +64,20 @@ Record
 import functools
 import shutil
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from assay.core import proc
 from assay.loop import machine
 from assay.readers import bench as bench_reader
+from assay.readers import elf
 
 PROGRAM = "numactl"
 POLICY = "preferred-many"
+# The policy of a program with an allocator that gives the advice for huge pages, and the function that tells such a
+# program: the take of mimalloc (the huge pages).
+HUGE_PAGE_POLICY = "preferred"
+HUGE_PAGE_ALLOCATOR = "mi_malloc"
 # The name of a run with no policy in the settings of the speeds of the cores.
 NO_POLICY = "first-touch"
 # The file with the memory nodes of a host, beside the directory of its CPUs, and the limit of a try of the policy.
@@ -67,15 +87,37 @@ TRY_S = 10.0
 
 @dataclass(frozen=True, slots=True)
 class NearMemory:
-    """The policy of a run: the memory node of its cores, and the path of numactl."""
+    """The policy of a run: the memory node of its cores, the path of numactl, and the name of the policy."""
 
     node: int
     program: str
+    policy: str = POLICY
 
     @property
     def words(self) -> tuple[str, ...]:
         """Return the words that start a program with the policy."""
-        return (self.program, f"--{POLICY}={self.node}")
+        return (self.program, f"--{self.policy}={self.node}")
+
+
+def asks_for_huge_pages(program: Path) -> bool:
+    """Tell if a program holds an allocator that gives the advice for huge pages (the huge pages).
+
+    A script and a file that does not read hold none.  Complexity: one read of the symbols of the program.
+    """
+    try:
+        if not elf.is_elf(program):
+            return False
+        with elf.mapped(program) as member:
+            return any(symbol.name == HUGE_PAGE_ALLOCATOR and symbol.is_defined for symbol in member.symbols())
+    except OSError, elf.ElfError:
+        return False
+
+
+def near_for(near: NearMemory | None, program: Path) -> NearMemory | None:
+    """Return the policy of a run for its program, or None for a run with no policy (the huge pages)."""
+    if near is None or not asks_for_huge_pages(program):
+        return near
+    return replace(near, policy=HUGE_PAGE_POLICY)
 
 
 def node_of(cores: Sequence[int], cpu_root: Path) -> int | None:
