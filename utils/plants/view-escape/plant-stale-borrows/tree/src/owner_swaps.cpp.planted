@@ -127,4 +127,19 @@ unsigned long swaps_in_a_loop() noexcept {
     return view.size();
 }
 
+unsigned long many_calls_after_the_end() noexcept {
+    Items first{};
+    Items second{};
+    Items third{};
+    View const view = second.view();
+    swap_and_end(first, second);
+    swap_owners(first, second);
+    swap_two_times(first, second);
+    turn_three(first, second, third);
+    swap_owners(second, third);
+    swap_two_times(third, first);
+    swap_and_end(second, third);
+    return view.size();
+}
+
 }  // namespace planted

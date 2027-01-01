@@ -377,7 +377,8 @@
 //     argument, as swap() does.  Then the loans get a form at each such object and one at the
 //     old place (Exchange).  The form at a different object has only the ends from before the
 //     call, and the ends in the body of an owner that stays.  The forms multiply with each such
-//     call, so a loan with kMostExchanges questions gets no place there (fail open).
+//     call, so a loan with kMostExchanges questions gets no place there.  It keeps the ends that
+//     it has, and no later end meets it (fail open).
 //     After such a move in a body, the owner of one parameter can stand in the object of a
 //     different one, as a guest (FlowState::guests).  The body keeps no order of these events,
 //     so an end of the object there counts for each guest (fail closed).
@@ -5563,7 +5564,7 @@ private:
     static constexpr std::size_t kMostHomes = 8;
     // The same for a call that gets the owner by a reference and can move it.  Such a call has a home for
     // each argument that can keep the owner, so the forms grow faster than for a result.  Past this number
-    // the owner has no known home, and one loan with no place stands for all its forms (lose_home).
+    // the owner has no known home, and its forms get no later end (lose_homes).
     static constexpr std::size_t kMostExchanges = 5;
 
     // The number of the split of the loan LOAN at the call in hand.  A loop comes to a call again
@@ -9823,12 +9824,15 @@ private:
         return true;
     }
 
-    // The owners of the splits LOST have no known home: one loan with no place takes the place of the forms of
-    // each one, and no end meets it (fail open).  Complexity: linear in the loans of the names.
+    // The owners of the splits LOST have no known home from here on: each form of them keeps its questions and
+    // the ends that it has, but it has no place, so no later end meets it (fail open).  Complexity: linear in
+    // the loans of the names.
     void lose_homes(const std::set<int>& lost) {
         if (lost.empty()) {
             return;
         }
+        std::vector<bool> const is_held = held_loans();
+        std::set<int> fresh;
         for (auto& [local, loans] : state_.loans) {
             std::vector<int> kept;
             for (int const loan : loans) {
@@ -9838,10 +9842,10 @@ private:
                 }
                 Loan none = loans_[loan];
                 none.place = kNoPlace;
-                none.split = -1;
-                none.homes.clear();
                 none.is_moved = true;
-                add_index(kept, add_loan(std::move(none)));
+                auto const ended = state_.ended.find(loan);
+                std::vector<int> const ends = ended != state_.ended.end() ? ended->second : std::vector<int>{};
+                add_index(kept, add_form(std::move(none), ends, is_held, fresh));
             }
             loans = std::move(kept);
         }
