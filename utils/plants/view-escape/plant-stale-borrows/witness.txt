@@ -1822,3 +1822,20 @@ error order_escapes src/order_escapes.cpp:147 | this use reads a borrow of items
 error order_escapes src/order_escapes.cpp:153 | this use reads a borrow of items in an argument of the call after a call of planted::ends_by_a_ref with items
 error order_escapes src/order_escapes.cpp:159 | this use reads a borrow of items in an argument of the call after a call of planted::ends_by_a_closure with items
 error order_escapes src/order_escapes.cpp:165 | this use reads a borrow of items in an argument of the call after a call of planted::reads_in_a_destructor with items
+
+# In the unit member_names a second name of an object with two Views comes before a write that gives one
+# member the View of the other one: a name of the object before a store (35) and before a call (45), a name
+# of a member (55), a capture of a member (65), and the two cells of a union (72).
+compile member_names src/member_names.cpp must-consume=on
+flag member_names -freflection
+exit member_names fail
+finding member_names view-escape stale-borrow src/member_names.cpp:35:13 | borrow of one in name after an assignment of one
+finding member_names view-escape stale-borrow src/member_names.cpp:45:13 | borrow of one in name after an assignment of one
+finding member_names view-escape stale-borrow src/member_names.cpp:55:25 | borrow of one in second after an assignment of one
+finding member_names view-escape stale-borrow src/member_names.cpp:65:16 | borrow of one in read after an assignment of one
+finding member_names view-escape stale-borrow src/member_names.cpp:72:13 | borrow of one in cell after an assignment of one
+error member_names src/member_names.cpp:35 | this use reads a borrow of one in name after an assignment of one
+error member_names src/member_names.cpp:45 | this use reads a borrow of one in name after an assignment of one
+error member_names src/member_names.cpp:55 | this use reads a borrow of one in second after an assignment of one
+error member_names src/member_names.cpp:65 | this use reads a borrow of one in read after an assignment of one
+error member_names src/member_names.cpp:72 | this use reads a borrow of one in cell after an assignment of one

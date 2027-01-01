@@ -1,0 +1,75 @@
+// A second name of an object with two borrows, made before a write gives one member the borrow of the
+// other one: a name of the object, a name of a member, a capture of a member, and the cells of a union.
+#include <foundation/core/Array.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Two {
+    View first{};
+    View second{};
+};
+
+union Cell {
+    View first;
+    View second;
+};
+
+void turn(Two& two) noexcept {
+    View const kept = two.first;
+    two.first = two.second;
+    two.second = kept;
+}
+
+int name_of_the_object_before_a_store() noexcept {
+    Items one{};
+    Items const other{};
+    Two two{one.view(), other.view()};
+    Two const& name = two;
+    two.second = two.first;
+    one = Items{};
+    return *name.second.begin();
+}
+
+int name_of_the_object_before_a_call() noexcept {
+    Items one{};
+    Items const other{};
+    Two two{one.view(), other.view()};
+    Two const& name = two;
+    turn(two);
+    one = Items{};
+    return *name.second.begin();
+}
+
+int name_of_a_member_before_a_store() noexcept {
+    Items one{};
+    Items const other{};
+    Two two{one.view(), other.view()};
+    View const& second = two.second;
+    two.second = two.first;
+    one = Items{};
+    return *second.begin();
+}
+
+int captured_member_before_a_call() noexcept {
+    Items one{};
+    Items const other{};
+    Two two{one.view(), other.view()};
+    auto const read = [&second = two.second]() noexcept { return *second.begin(); };
+    turn(two);
+    one = Items{};
+    return read();
+}
+
+int other_cell_of_a_union() noexcept {
+    Items one{};
+    Cell cell{.first = one.view()};
+    one = Items{};
+    return *cell.second.begin();
+}
+
+}  // namespace planted
