@@ -166,20 +166,7 @@ template <std::size_t MaxWorkers>
 [[nodiscard]] ::fixy::thread::ThreadOptions seat_options(WorkerPlan<MaxWorkers> const& /*plan*/,
                                                          ::fixy::thread::ThreadOptions const& options,
                                                          std::uint32_t seat) noexcept {
-    ::fixy::thread::ThreadOptions one = options;
-    one.placement = ::fixy::thread::ThreadPlacement::SharedMask;
-    std::uint16_t const count = options.affinity.popcount();
-    if (options.placement != ::fixy::thread::ThreadPlacement::OneCpuEach || count == 0) return options;
-    std::uint32_t const position = seat % count;
-    std::uint32_t at = 0;
-    for (::foundation::algebra::lattices::CpuIndex const cpu : options.affinity) {
-        if (at == position) {
-            one.affinity = ::foundation::algebra::lattices::mask_of_cpu(cpu).expect("a CPU of a mask has a mask");
-            return one;
-        }
-        ++at;
-    }
-    ::foundation::core::unreachable();
+    return ::fixy::thread::detail::options_of_thread(options, seat);
 }
 
 // The options of the thread of seat k of a plan of a host: the mask of worker k of the

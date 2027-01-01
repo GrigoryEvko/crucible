@@ -37,7 +37,7 @@
 //   door with_fp_scope opens a scope, and it ends the scope when its body
 //   returns.  So scopes nest by calls, and no reference to a scope leaves its
 //   frame.  A scope is a frame of the register (FpRegisterFrame), which holds
-//   the one write of the base as a private member.
+//   the one write of the control of the base as a private member.
 //   Each scope takes a new epoch, which is unique in the process, and the
 //   thread keeps the epoch of its innermost scope in a thread-local slot.  So
 //   the compare is_innermost_fp_scope(epoch) tells that the calling thread is
@@ -451,7 +451,7 @@ private:
     }
 
     // Writes the word to the register of the calling thread.  It is the one
-    // write of the register in the tree, so each write of the base has a frame,
+    // write of the control in the tree, so each write of the base has a frame,
     // and the epoch of the innermost frame names the control that the register
     // holds.
     CRUCIBLE_INLINE static void write_(FpControlWord word) noexcept {
@@ -606,6 +606,27 @@ CRUCIBLE_INLINE void run_in_fp_control(FpControlWord control, Body const& body, 
     if constexpr (::foundation::has_test_oracles) {
         CRUCIBLE_FATAL_INVARIANT(FpControlWord::read().has_same_control(control));
     }
+}
+
+// Clears the sticky exception flags of the calling thread, between two bodies of different
+// callers on one thread (fixy/os/ParkedThreads.h).  The control stays as it is.  On x86_64 it
+// clears the flags of MXCSR and of the x87 status word, because fetestexcept of the C library
+// reads both.  On aarch64 it clears FPSR.  It writes only when a flag is set.  Complexity: two
+// reads of the processor, and at most two writes.
+CRUCIBLE_INLINE void clear_fp_exception_flags() noexcept {
+#if defined(__x86_64__)
+    std::uint32_t const word = __builtin_ia32_stmxcsr();
+    std::uint32_t const flags = word & core::wrapping_narrow<std::uint32_t>(detail::kMxcsrFlags);
+    if (flags != 0) __builtin_ia32_ldmxcsr(word & ~flags);
+    // The flags of the x87 status word stand in the same six bits.
+    std::uint16_t status = 0;
+    asm volatile("fnstsw %0" : "=a"(status));
+    if ((status & detail::kMxcsrFlags) != 0) asm volatile("fnclex");
+#else
+    std::uint64_t status = 0;
+    asm volatile("mrs %0, fpsr" : "=r"(status));
+    if (status != 0) asm volatile("msr fpsr, %0" : : "r"(std::uint64_t{0}) : "memory");
+#endif
 }
 
 // A body that is no closure of the base binds to this overload, so the refusal gives

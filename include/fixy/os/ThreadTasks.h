@@ -223,6 +223,15 @@
 //     body.  A thread of a real-time policy has no slack, and the call changes
 //     nothing for it.
 //
+// Threads of a call
+//     A door takes ThreadOptions, and each thread of the call starts and ends in the call.
+//     It can also take the owner of some parked threads, ParkedThreads of
+//     fixy/os/ParkedThreads.h.  The threads then stay for the next call, and a call of
+//     bodies that wait on each other starts no thread.  The doors are the same:
+//     run_joined, run_beside, run_beside_each, run_beside_rights and
+//     mint_permission_fork of fixy/concurrent/PermissionFork.h.  That header says what a
+//     body finds on such a thread, and why the caller names the owner.
+//
 // Owned thread
 //     start_thread_task starts the thread of one task, and join_thread_task
 //     joins it later through the handle in the task.  The two are the door
@@ -616,6 +625,22 @@ widen_to_starter(::foundation::algebra::lattices::AffinityMask const& now, Threa
     return now == place.cpus ? place.allowed : now;
 }
 
+// A count of the seats of one owner of parked threads (fixy/os/ParkedThreads.h): at least
+// one, and at most one for each CPU that a mask can name.
+template <std::size_t Max>
+concept ParkedCount = Max >= 1 && Max <= ::foundation::algebra::lattices::cpu_capacity;
+
+// An owner of threads that stay between the calls, which a door takes in place of its options.
+// It names the threads of one call, and the most bodies of one call.  ParkedThreads of
+// fixy/os/ParkedThreads.h is the one of the base.
+template <typename Owner>
+concept KeepsThreads = requires { typename Owner::CallThreads; } && ParkedCount<Owner::most_bodies>;
+
+// The reason of a call whose type states more bodies than the owner has seats.
+#define CRUCIBLE_MORE_BODIES_THAN_SEATS_REFUSAL                                                                   \
+    "this call has more bodies than its ParkedThreads has seats, so it would start new threads each time.  Give " \
+    "mint_parked_threads<Max> a Max of at least the count of the bodies (the seats of fixy/os/ParkedThreads.h)"
+
 // How a new thread takes its scheduling policy (the scheduling policy).
 enum class StartPolicy : std::uint8_t {
     // The policy and the priority of the starter.
@@ -739,6 +764,12 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept;
 // the caller, with the tag (the wait of the caller).  A join that the C library
 // refuses ends the process.  Complexity: one post and one sleep.
 void join_thread_task(thread_task& task, ::foundation::core::Alloc alloc) noexcept;
+
+// The options of the thread at a position, from 0, for a caller that starts each thread in a
+// call of its own, such as the seats of a pool.  Under OneCpuEach, the thread takes the CPU
+// of its position in the mask, modulo the count of the CPUs.  Each other option stays as it
+// is.  Complexity: linear in the CPUs of the mask.
+[[nodiscard]] ThreadOptions options_of_thread(ThreadOptions const& options, std::uint32_t position) noexcept;
 
 // Gives the calling thread a name, through prctl(PR_SET_NAME).  The type
 // holds the bound of the name, and the name is in the memory of the caller,
@@ -1029,6 +1060,71 @@ using joined_values_t = typename detail::joined_values_<Ctx, Site, std::index_se
 
 namespace detail {
 
+// The threads of a call with ThreadOptions, which start and end in the call.
+class NewThreads final {
+public:
+    [[nodiscard]] CRUCIBLE_INLINE static ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+    start(::foundation::core::View<thread_task> tasks, ThreadOptions const& options,
+          ::foundation::core::Alloc alloc) noexcept {
+        return start_thread_tasks(tasks, options, alloc);
+    }
+    [[nodiscard]] CRUCIBLE_INLINE static ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+    start_one(thread_task& task, ThreadOptions const& options, ::foundation::core::Alloc /*alloc*/) noexcept {
+        // The task names the name of the options, which live until the join.
+        task.name = &options.name;
+        return start_thread_task(task, options);
+    }
+    CRUCIBLE_INLINE static void join(::foundation::core::View<thread_task> tasks,
+                                     ::foundation::core::Alloc alloc) noexcept {
+        join_thread_tasks(tasks, alloc);
+    }
+    CRUCIBLE_INLINE static void join_one(thread_task& task, ::foundation::core::Alloc alloc) noexcept {
+        join_thread_task(task, alloc);
+    }
+    // The step behind each join, for the threads that go back to an owner.
+    CRUCIBLE_INLINE static void give_back() noexcept {}
+};
+
+// The threads of one call, in the frame of its door (the threads of a call).  Source is
+// what the caller gave to the door: ThreadOptions const for new threads, or the owner of
+// some parked threads, which names its class (fixy/os/ParkedThreads.h).  Each class has the
+// doors of NewThreads but start_one, which only new threads have.  A start that fails runs no
+// task.
+template <typename Source>
+struct call_threads_ {
+    using type = typename Source::CallThreads;
+};
+template <>
+struct call_threads_<ThreadOptions const> {
+    using type = NewThreads;
+};
+template <typename Source>
+using CallThreads = typename call_threads_<Source>::type;
+
+// Runs each task on a thread of the source, and returns after the last one ended.
+template <typename Source>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+run_tasks_on_(::foundation::core::View<thread_task> tasks, Source& source, ::foundation::core::Alloc alloc) noexcept {
+    if constexpr (std::same_as<Source, ThreadOptions const>) {
+        return run_thread_tasks(tasks, source, alloc);
+    } else {
+        CallThreads<Source> threads{};
+        CRUCIBLE_TRY(started, threads.start(tasks, source, alloc));
+        threads.join(tasks, alloc);
+        threads.give_back();
+        return started;
+    }
+}
+
+// The same for the owner of some parked threads, which keep their CPUs from call to call.
+template <typename... Bodies, typename Source, std::size_t... Is>
+    requires(!std::same_as<Source, ThreadOptions const>)
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+run_tasks_of_bodies_(::foundation::core::View<thread_task> tasks, Source& source, ::foundation::core::Alloc alloc,
+                     std::index_sequence<Is...> /*order*/) noexcept {
+    return run_tasks_on_(tasks, source, alloc);
+}
+
 // Runs the task of each body.  Only a call whose bodies talk holds places (the
 // threads that talk).
 template <typename... Bodies, std::size_t... Is>
@@ -1047,10 +1143,9 @@ run_tasks_of_bodies_(::foundation::core::View<thread_task> tasks, ThreadOptions 
 // Each body is a parameter by value, so each body is an object of this frame,
 // also when the caller moves one object two times.  Each body then moves into
 // a frame slot, and its thread takes it out (the bodies by move).
-template <typename Ctx, typename Site, std::size_t... Is, typename... Bodies>
+template <typename Ctx, typename Site, typename Source, std::size_t... Is, typename... Bodies>
 [[nodiscard]] ::foundation::core::Result<joined_values_t<Ctx, Site, Bodies...>, start_error_t<Bodies...>>
-run_joined_(Ctx const& ctx, ThreadOptions const& options, std::index_sequence<Is...> /*order*/,
-            Bodies... bodies) noexcept {
+run_joined_(Ctx const& ctx, Source& source, std::index_sequence<Is...> /*order*/, Bodies... bodies) noexcept {
     ::foundation::core::Record<joined_frame_<Ctx, body_context_t<Ctx, Site, Is>, Bodies>...> frames{
         joined_frame_<Ctx, body_context_t<Ctx, Site, Is>, Bodies>{
             .body = FrameSlot<Bodies>{static_cast<Bodies&&>(bodies)}, .ctx = &ctx}...};
@@ -1061,7 +1156,7 @@ run_joined_(Ctx const& ctx, ThreadOptions const& options, std::index_sequence<Is
     using Joined = ::foundation::core::Result<Values, start_error_t<Bodies...>>;
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const started =
         run_tasks_of_bodies_<Bodies...>(
-            ::foundation::core::detail::view_of_array_(tasks), options,
+            ::foundation::core::detail::view_of_array_(tasks), source,
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
             std::index_sequence_for<Bodies...>{});
     for (::foundation::os::Errno const error : started.err()) {
@@ -1238,21 +1333,30 @@ namespace detail {
 // run_beside with the body and the continuation by value, so each is an
 // object of this frame.  The body then moves into a frame slot, and its thread
 // takes it out (the bodies by move).
-template <typename Ctx, typename Site, typename Body, typename Continuation>
+template <typename Ctx, typename Site, typename Source, typename Body, typename Continuation>
 [[nodiscard]] ::foundation::core::Result<beside_values_t<Ctx, Site, Body, Continuation>,
                                          start_error_t<Body, Continuation>>
-run_beside_(Ctx const& ctx, ThreadOptions const& options, Body body, Continuation continuation) noexcept {
+run_beside_(Ctx const& ctx, Source& source, Body body, Continuation continuation) noexcept {
     using BodyCtx = body_context_t<Ctx, Site, 0>;
     using Values = beside_values_t<Ctx, Site, Body, Continuation>;
     using Beside = ::foundation::core::Result<Values, start_error_t<Body, Continuation>>;
     joined_frame_<Ctx, BodyCtx, Body> frame{.body = FrameSlot<Body>{static_cast<Body&&>(body)}, .ctx = &ctx};
-    // The task names the name of the options, which live until the join.
-    thread_task task{::foundation::core::ErasedCall::of<&joined_frame_<Ctx, BodyCtx, Body>::run>(frame), &options.name};
+    thread_task task{::foundation::core::ErasedCall::of<&joined_frame_<Ctx, BodyCtx, Body>::run>(frame)};
+    CallThreads<Source> threads{};
+    ::foundation::core::Alloc const alloc =
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx);
     // The start keeps a test and an expect.  The refusal gives the body and
     // the continuation back, and the join takes the task, each in this frame.
     // An arm of a match would move the two through its captures.
-    ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
-        start_thread_task(task, options);
+    // An owner of parked threads holds tasks of its own class, so a task by reference reads as
+    // a store into the owner.  It takes the task as a View, as the doors of more bodies do.
+    ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started = [&]() noexcept {
+        if constexpr (std::same_as<CallThreads<Source>, NewThreads>) {
+            return threads.start_one(task, source, alloc);
+        } else {
+            return threads.start(::foundation::core::detail::view_of_object_(task), source, alloc);
+        }
+    }();
     if (started.is_err()) {
         ::foundation::os::Errno const error = std::move(started).err().expect("a refused start holds its error");
         // No thread ran, so the slot still holds the body (the errors).
@@ -1265,12 +1369,11 @@ run_beside_(Ctx const& ctx, ThreadOptions const& options, Body body, Continuatio
             return Beside{::foundation::core::err(error)};
         }
     }
-    ::foundation::core::Alloc const alloc =
-        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx);
     // The once door owns the continuation, calls it one time and ends it.
     if constexpr (std::is_void_v<::foundation::linear::once_result_t<Continuation>>) {
         ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
-        join_thread_task(task, alloc);
+        threads.join_one(task, alloc);
+        threads.give_back();
         if constexpr (std::same_as<Values, ::foundation::core::Unit>) {
             std::move(frame.body).expect_taken("the thread of the body took it");
             return Beside{::foundation::core::Unit{}};
@@ -1280,7 +1383,8 @@ run_beside_(Ctx const& ctx, ThreadOptions const& options, Body body, Continuatio
     } else {
         beside_result_t_<Continuation> continued =
             ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
-        join_thread_task(task, alloc);
+        threads.join_one(task, alloc);
+        threads.give_back();
         return Beside{Values{std::move(frame).take_value(), std::move(continued)}};
     }
 }
@@ -1522,9 +1626,10 @@ public:
     // takes.  The count is an index of the bound, so the prefix of the run of Bound
     // tasks holds them with no check.  A task does not copy, so the loop writes the
     // work of each task.
-    template <auto Run>
+    template <auto Run, typename Threads, typename Source>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    start(Shared const& shared, Slot count, ThreadOptions const& options, ::foundation::core::Alloc alloc) noexcept {
+    start(Threads& threads, Shared const& shared, Slot count, Source& source,
+          ::foundation::core::Alloc alloc) noexcept {
         for (Slot const slot : ::foundation::core::IndexRange<Bound>{}) {
             if (slot.raw() >= count.raw()) break;
             Frame& frame = frame_view_().at(slot);
@@ -1532,12 +1637,14 @@ public:
             frame.index = BesideIndex{::foundation::core::wrapping_narrow<std::uint32_t>(slot.raw())};
             task_view_().at(slot).work = ::foundation::core::ErasedCall::of<Run>(frame);
         }
-        return start_thread_tasks(task_view_().prefix(count), options, alloc);
+        return threads.start(task_view_().prefix(count), source, alloc);
     }
 
     // Joins the thread of each of the first count slots.
-    void join(Slot count, ::foundation::core::Alloc alloc) noexcept {
-        join_thread_tasks(task_view_().prefix(count), alloc);
+    template <typename Threads>
+    void join(Threads& threads, Slot count, ::foundation::core::Alloc alloc) noexcept {
+        threads.join(task_view_().prefix(count), alloc);
+        threads.give_back();
     }
 
     // Moves the rights of the first count slots into a list, in their order,
@@ -1558,6 +1665,103 @@ public:
 
 }  // namespace detail
 
+namespace detail {
+
+// run_beside_each on the threads of the source.
+template <typename Ctx, typename Source, std::size_t Bound, typename Body, typename Continuation>
+[[nodiscard]] ::foundation::core::Result<beside_result_t_<Continuation>, start_error_t<Continuation>>
+run_beside_each_(Ctx const& ctx, Source& source, ::foundation::core::Index<Bound> count, Body body,
+                 Continuation continuation) noexcept {
+    ::foundation::linear::lend_kept(body);
+    constexpr ::foundation::closure::ClosureVerdict verdict =
+        ::foundation::closure::check_closure(^^Body const&, beside_each_policy, "run_beside_each");
+    static_assert(verdict.is_admitted(), verdict);
+    static_assert(::foundation::core::EndNoChannelOfAnother<Body, Continuation>,
+                  "run_beside_each: " CRUCIBLE_CHANNEL_OF_ANOTHER_BODY_REFUSAL);
+    using Continued = ::foundation::core::Result<beside_result_t_<Continuation>, start_error_t<Continuation>>;
+    counted_threads_<Body, holds_nothing_, Bound> frames{};
+    CallThreads<Source> threads{};
+    // The start keeps a test and an expect.  A fixture refuses the body with
+    // the static_assert above, and GCC then goes on in this body with the
+    // reflected constraints of Option and Result spoiled.  A loop over the
+    // error here gives a second error, which hides the reason of the fixture.
+    ::foundation::core::Alloc const alloc =
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx);
+    ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
+        frames.template start<&run_beside_each_body_<Body>>(threads, body, count, source, alloc);
+    if (started.is_err()) {
+        ::foundation::os::Errno const error = std::move(started).err().expect("a refused start holds its error");
+        // The body holds no linear value (beside_each_policy), so only the
+        // continuation can come back (the errors).
+        if constexpr (holds_linear_part_<Continuation>) {
+            return Continued{::foundation::core::err(RefusedStart<Continuation>{
+                error, ::foundation::core::Record<Continuation>{static_cast<Continuation&&>(continuation)}})};
+        } else {
+            return Continued{::foundation::core::err(error)};
+        }
+    }
+    if constexpr (std::is_void_v<::foundation::linear::once_result_t<Continuation>>) {
+        ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
+        frames.join(threads, count, alloc);
+        return Continued{::foundation::core::Unit{}};
+    } else {
+        beside_result_t_<Continuation> continued =
+            ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
+        frames.join(threads, count, alloc);
+        return Continued{std::move(continued)};
+    }
+}
+
+// run_beside_rights on the threads of the source.
+template <typename Ctx, typename Source, typename Right, std::size_t Max, typename Body, typename Continuation>
+[[nodiscard]] ::foundation::core::Result<beside_result_t_<Continuation>,
+                                         RefusedStart<::foundation::core::FixedList<Right, Max>, Continuation>>
+run_beside_rights_(Ctx const& ctx, Source& source, ::foundation::core::FixedList<Right, Max>&& rights, Body body,
+                   Continuation continuation) noexcept {
+    ::foundation::linear::lend_kept(body);
+    constexpr ::foundation::closure::ClosureVerdict verdict =
+        ::foundation::closure::check_closure(^^Body const&, beside_each_policy, "run_beside_rights");
+    static_assert(verdict.is_admitted(), verdict);
+    // A right can borrow a channel too, so it stands beside the two bodies.
+    static_assert(::foundation::core::EndNoChannelOfAnother<Body, Continuation, Right>,
+                  "run_beside_rights: " CRUCIBLE_CHANNEL_OF_ANOTHER_BODY_REFUSAL);
+    using Rights = ::foundation::core::FixedList<Right, Max>;
+    using Continued = ::foundation::core::Result<beside_result_t_<Continuation>, RefusedStart<Rights, Continuation>>;
+    BesideCount<Max> const count = BesideCount<Max>::check(rights.size()).expect("a list holds at most Max rights");
+    using Call = right_call_<Ctx, Body>;
+    Call const call{.body = &body, .ctx = &ctx};
+    counted_threads_<Call, right_slot_<Right>, Max + 1> frames{};
+    CallThreads<Source> threads{};
+    // The last right of the list goes first, so no right moves inside the list.
+    for (std::size_t left = count.raw(); left != 0; --left) {
+        frames.give(BesideCount<Max>::check(left - 1).expect("a position of the list is below Max"),
+                    rights.take_last().expect("the list holds each right that it counted"));
+    }
+    static_cast<Rights&&>(rights).expect_empty("each right of the list has a thread");
+    ::foundation::core::Alloc const alloc =
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx);
+    ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
+        frames.template start<&run_beside_right_body_<Ctx, Body, Right>>(threads, call, count, source, alloc);
+    if (started.is_err()) {
+        ::foundation::os::Errno const error = std::move(started).err().expect("a refused start holds its error");
+        return Continued{::foundation::core::err(RefusedStart<Rights, Continuation>{
+            error, ::foundation::core::Record<Rights, Continuation>{frames.template take_rights_back<Right>(count),
+                                                                    static_cast<Continuation&&>(continuation)}})};
+    }
+    if constexpr (std::is_void_v<::foundation::linear::once_result_t<Continuation>>) {
+        ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
+        frames.join(threads, count, alloc);
+        return Continued{::foundation::core::Unit{}};
+    } else {
+        beside_result_t_<Continuation> continued =
+            ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
+        frames.join(threads, count, alloc);
+        return Continued{std::move(continued)};
+    }
+}
+
+}  // namespace detail
+
 // Starts count threads with the options, and each calls the body with its
 // index.  The continuation runs on the calling thread at the same time, and
 // the door joins each thread when the continuation returns (the thread beside
@@ -1571,43 +1775,8 @@ template <typename Ctx, std::size_t Bound, typename Body, typename Continuation>
 [[nodiscard]] ::foundation::core::Result<detail::beside_result_t_<Continuation>, start_error_t<Continuation>>
 run_beside_each(Ctx const& ctx, ThreadOptions const& options, ::foundation::core::Index<Bound> count, Body body,
                 Continuation continuation) noexcept {
-    ::foundation::linear::lend_kept(body);
-    constexpr ::foundation::closure::ClosureVerdict verdict =
-        ::foundation::closure::check_closure(^^Body const&, beside_each_policy, "run_beside_each");
-    static_assert(verdict.is_admitted(), verdict);
-    static_assert(::foundation::core::EndNoChannelOfAnother<Body, Continuation>,
-                  "run_beside_each: " CRUCIBLE_CHANNEL_OF_ANOTHER_BODY_REFUSAL);
-    using Continued = ::foundation::core::Result<detail::beside_result_t_<Continuation>, start_error_t<Continuation>>;
-    detail::counted_threads_<Body, detail::holds_nothing_, Bound> threads{};
-    // The start keeps a test and an expect.  A fixture refuses the body with
-    // the static_assert above, and GCC then goes on in this body with the
-    // reflected constraints of Option and Result spoiled.  A loop over the
-    // error here gives a second error, which hides the reason of the fixture.
-    ::foundation::core::Alloc const alloc =
-        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx);
-    ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
-        threads.template start<&detail::run_beside_each_body_<Body>>(body, count, options, alloc);
-    if (started.is_err()) {
-        ::foundation::os::Errno const error = std::move(started).err().expect("a refused start holds its error");
-        // The body holds no linear value (beside_each_policy), so only the
-        // continuation can come back (the errors).
-        if constexpr (detail::holds_linear_part_<Continuation>) {
-            return Continued{::foundation::core::err(RefusedStart<Continuation>{
-                error, ::foundation::core::Record<Continuation>{static_cast<Continuation&&>(continuation)}})};
-        } else {
-            return Continued{::foundation::core::err(error)};
-        }
-    }
-    if constexpr (std::is_void_v<::foundation::linear::once_result_t<Continuation>>) {
-        ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
-        threads.join(count, alloc);
-        return Continued{::foundation::core::Unit{}};
-    } else {
-        detail::beside_result_t_<Continuation> continued =
-            ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
-        threads.join(count, alloc);
-        return Continued{std::move(continued)};
-    }
+    return detail::run_beside_each_(ctx, options, count, static_cast<Body&&>(body),
+                                    static_cast<Continuation&&>(continuation));
 }
 
 // Starts one thread for each right with the options, and the thread of index k
@@ -1625,46 +1794,8 @@ template <typename Ctx, ThreadRight Right, std::size_t Max, typename Body, typen
                                          RefusedStart<::foundation::core::FixedList<Right, Max>, Continuation>>
 run_beside_rights(Ctx const& ctx, ThreadOptions const& options, ::foundation::core::FixedList<Right, Max>&& rights,
                   Body body, Continuation continuation) noexcept {
-    ::foundation::linear::lend_kept(body);
-    constexpr ::foundation::closure::ClosureVerdict verdict =
-        ::foundation::closure::check_closure(^^Body const&, beside_each_policy, "run_beside_rights");
-    static_assert(verdict.is_admitted(), verdict);
-    // A right can borrow a channel too, so it stands beside the two bodies.
-    static_assert(::foundation::core::EndNoChannelOfAnother<Body, Continuation, Right>,
-                  "run_beside_rights: " CRUCIBLE_CHANNEL_OF_ANOTHER_BODY_REFUSAL);
-    using Rights = ::foundation::core::FixedList<Right, Max>;
-    using Continued =
-        ::foundation::core::Result<detail::beside_result_t_<Continuation>, RefusedStart<Rights, Continuation>>;
-    BesideCount<Max> const count = BesideCount<Max>::check(rights.size()).expect("a list holds at most Max rights");
-    using Call = detail::right_call_<Ctx, Body>;
-    Call const call{.body = &body, .ctx = &ctx};
-    detail::counted_threads_<Call, detail::right_slot_<Right>, Max + 1> threads{};
-    // The last right of the list goes first, so no right moves inside the list.
-    for (std::size_t left = count.raw(); left != 0; --left) {
-        threads.give(BesideCount<Max>::check(left - 1).expect("a position of the list is below Max"),
-                     rights.take_last().expect("the list holds each right that it counted"));
-    }
-    static_cast<Rights&&>(rights).expect_empty("each right of the list has a thread");
-    ::foundation::core::Alloc const alloc =
-        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx);
-    ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
-        threads.template start<&detail::run_beside_right_body_<Ctx, Body, Right>>(call, count, options, alloc);
-    if (started.is_err()) {
-        ::foundation::os::Errno const error = std::move(started).err().expect("a refused start holds its error");
-        return Continued{::foundation::core::err(RefusedStart<Rights, Continuation>{
-            error, ::foundation::core::Record<Rights, Continuation>{threads.template take_rights_back<Right>(count),
-                                                                    static_cast<Continuation&&>(continuation)}})};
-    }
-    if constexpr (std::is_void_v<::foundation::linear::once_result_t<Continuation>>) {
-        ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
-        threads.join(count, alloc);
-        return Continued{::foundation::core::Unit{}};
-    } else {
-        detail::beside_result_t_<Continuation> continued =
-            ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
-        threads.join(count, alloc);
-        return Continued{std::move(continued)};
-    }
+    return detail::run_beside_rights_(ctx, options, std::move(rights), static_cast<Body&&>(body),
+                                      static_cast<Continuation&&>(continuation));
 }
 
 // A body with no proof binds to this overload, so the refusal names the right

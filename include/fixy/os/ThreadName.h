@@ -8,6 +8,7 @@
 // Naming writes to the calling thread's entry under /proc, so the mint takes an
 // init-phase context.  Code that holds no context cannot name a thread.
 
+#include <fixy/os/ThreadMark.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Lifetime.h>
 #include <foundation/Platform.h>
@@ -102,6 +103,7 @@ template <::fixy::thread::ThreadName Name, typename Ctx>
     requires(Name.is_named() && CtxIsInitPhase<Ctx>)
 [[nodiscard]] inline ThreadNamed<Name> mint_thread_name(Ctx const&) noexcept {
     ::fixy::thread::detail::name_calling_thread(Name);
+    ::fixy::thread::count_thread_change();
     return ThreadNamed<Name>{};
 }
 

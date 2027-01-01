@@ -268,6 +268,22 @@ void test_no_exception_traps_in_a_scope() {
 #endif
 }
 
+// The clear of the exception flags changes no setting, also in a mode that is not the one of
+// the process start.  The word of aarch64 holds no flag, so there only the control counts.
+void test_a_clear_of_the_flags_keeps_the_control() {
+    write_from_outside(::foreign_fp::kSetFlush);
+    static_cast<void>(run_subnormal_kernel());
+    os::FpControlWord const before = os::FpControlWord::read();
+#if defined(__x86_64__)
+    CRUCIBLE_FATAL_INVARIANT(before.bits() != os::FpControlWord::read_control().bits());
+#endif
+    os::clear_fp_exception_flags();
+    os::FpControlWord const after = os::FpControlWord::read();
+    CRUCIBLE_FATAL_INVARIANT(after.has_same_control(before));
+    CRUCIBLE_FATAL_INVARIANT(after.bits() == os::FpControlWord::read_control().bits());
+    write_from_outside(::foreign_fp::kClearFlush);
+}
+
 // A thread that gives a job away gives the control of its innermost frame, also
 // after a scope starts or ends.  test_pool_fp_mode shows that the job runs in that
 // control, because only a pool gives a job to run_in_fp_control.
@@ -284,6 +300,7 @@ void test_a_thread_gives_the_control_of_its_innermost_frame() {
 
 int main() {
     test_each_mode_comes_back();
+    test_a_clear_of_the_flags_keeps_the_control();
     test_a_thread_gives_the_control_of_its_innermost_frame();
     test_the_kernel_gives_the_bits_of_each_mode();
     test_a_subnormal_input_reads_as_zero();

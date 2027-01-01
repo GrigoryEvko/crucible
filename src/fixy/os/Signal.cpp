@@ -9,6 +9,7 @@
 #include <fixy/os/Signal.h>
 
 #include <fixy/os/Process.h>
+#include <fixy/os/ThreadMark.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
@@ -188,10 +189,12 @@ void reset_to_default_(FatalSignal fatal_signal) noexcept {
 }
 
 ::foundation::core::Option<os::SignalMask> hold_signals_() noexcept {
+    ::fixy::thread::count_thread_change();
     return os::change_signal_mask(door_key(), os::SignalMaskChange::block, kHeldSignals).ok();
 }
 
 void put_signals_back_(os::SignalMask before) noexcept {
+    ::fixy::thread::count_thread_change();
     static_cast<void>(os::change_signal_mask(door_key(), os::SignalMaskChange::replace, before)
                           .expect("the signal door: rt_sigprocmask did not put back the signal mask of the thread"));
 }
@@ -204,6 +207,7 @@ fixy::signal::map_signal_stack() noexcept {
 }
 
 void fixy::signal::open_fault_signals() noexcept {
+    ::fixy::thread::count_thread_change();
     static_cast<void>(::foundation::os::change_signal_mask(
         detail::door_key(), ::foundation::os::SignalMaskChange::unblock, detail::kFaultSignals));
 }

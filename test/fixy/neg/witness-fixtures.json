@@ -3002,9 +3002,19 @@
       "constructor": "(?<!~)\\bTagged\\("
     },
     {
+      "name": "neg_witness_thread_detail_parkedseat_claim_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bClaim\\("
+    },
+    {
       "name": "neg_witness_thread_ownedthread_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bOwnedThread\\("
+    },
+    {
+      "name": "neg_witness_thread_parkedthreads_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bParkedThreads\\("
     },
     {
       "name": "neg_witness_thread_quiescenceproof_direct_construction",
@@ -3475,6 +3485,14 @@
     {
       "type": "fixy::spin::detail::OwnerDoorFutexKey",
       "header": "fixy/os/SpinLock.h"
+    },
+    {
+      "type": "fixy::thread::ParkedThreads<2>",
+      "header": "fixy/os/ParkedThreads.h"
+    },
+    {
+      "type": "fixy::thread::detail::ParkedSeat::Claim",
+      "header": "fixy/os/ParkedThreads.h"
     },
     {
       "type": "fixy::SharedLockEndKey<forge::brand>",

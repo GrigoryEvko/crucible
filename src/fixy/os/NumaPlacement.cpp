@@ -10,6 +10,7 @@
 
 #include <fixy/os/NumaPlacement.h>
 
+#include <fixy/os/ThreadMark.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Auxiliary.h>
@@ -203,6 +204,7 @@ set_mempolicy_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::set_mempoli
     }
     unsigned long mask[numa_mask_words]{};
     fill_mask_words(policy.nodes, mask);
+    ::fixy::thread::count_thread_change();
     bool const has_nodes = !policy.nodes.is_empty();
     return ::foundation::os::unit_of(
         ::foundation::os::raw_syscall(::fixy::granted_call(key), thread_policy_word(policy.kind),

@@ -12044,6 +12044,9 @@ fixy_test(test_thread_door_holders)
 # the holders of its owner, with the shape of the record kernel of the vessel.
 fixy_test(test_dispatch_door)
 fixy_test(test_os_owned_thread)
+# test_os_parked_threads runs calls on the threads of an owner that stay between the calls,
+# with bodies that change their thread or end it, and in a child of a fork.
+fixy_test(test_os_parked_threads)
 # test_os_start_report lets a thread tell its start, a refusal and nothing, and the
 # starter waits for each one.  test_os_start_gate holds the thread door until a thread
 # sleeps at its gate, which then opens or closes.  Both look for a thread that sleeps, as
@@ -12391,6 +12394,32 @@ fixy_neg_compile_test(neg_owned_thread_holds_an_end_of_a_channel
 fixy_neg_compile_test(neg_owned_thread_copied
   "use of deleted function .fixy::thread::OwnedThread::OwnedThread.const fixy::thread::OwnedThread&."
   "one thread has one owner of its join.  A copy would join it two times")
+# The owner of parked threads: the authority and the count of its mint, its one address and its
+# one thread, a body that the owner cannot serve, and the two wrong ends of a claim.
+fixy_neg_compile_test(neg_parked_threads_from_the_foreground
+  "no matching function for call to .mint_parked_threads<2>"
+  "required for the satisfaction of .CtxStartsThreads<Ctx>.")
+fixy_neg_compile_test(neg_parked_threads_of_no_seat
+  "no matching function for call to .mint_parked_threads<0>"
+  "required for the satisfaction of .ParkedCount<Max>.")
+fixy_neg_compile_test(neg_parked_threads_moved
+  "use of deleted function .fixy::thread::ParkedThreads<Max>::ParkedThreads.const fixy::thread::ParkedThreads<Max>&. .with long unsigned int Max = 2"
+  "each parked thread reads its seat at one address")
+fixy_neg_compile_test(neg_parked_threads_in_a_body
+  "static assertion failed: run_joined: the body captures .threads. \\(field [_a-z]+, type fixy::thread::ParkedThreads<2>&\\)"
+  "a write through this reference that is not const races")
+fixy_neg_compile_test(neg_parked_threads_more_bodies_than_seats
+  "static assertion failed: this call has more bodies than its ParkedThreads has seats"
+  "Give mint_parked_threads<Max> a Max of at least the count of the bodies")
+fixy_neg_compile_test(neg_parked_threads_body_stores_a_borrow
+  "no matching function for call to .run_joined"
+  "StoringThreadBody")
+fixy_neg_compile_test(neg_parked_seat_claim_copied
+  "use of deleted function .fixy::thread::detail::ParkedSeat::Claim::Claim.const fixy::thread::detail::ParkedSeat::Claim&."
+  "a seat has one holder.  A copy would give it back two times")
+fixy_neg_compile_test(neg_parked_seat_not_given_back
+  "a linear sum can end with a payload that no consumer took: .*claim .foundation::core::Option<fixy::thread::detail::ParkedSeat::Claim>"
+  "neg_parked_seat_not_given_back\\.cpp:13:[0-9]+: error:")
 fixy_neg_compile_test(neg_owned_thread_value_holds_a_borrow
   "no matching function for call to .mint_owned_thread"
   "required for the satisfaction of .BorrowsOnlyFromCalls<.*\\[with Given = foundation::core::View<const int")

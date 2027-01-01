@@ -189,21 +189,21 @@ void a_wait_for_one_state_ends_at_each_other_state(TestRunnerCtx const& test) {
 void a_wait_with_a_time_gives_up(TestRunnerCtx const& test) {
     auto const keep = []() noexcept { return os::KeepsOutbox{"this thread of the test freed nothing"}; };
     DoorWord word{DoorState::closed};
-    CRUCIBLE_TEST_ASSERT(test, os::wait_until_ended_at_most(word, os::WaitBudget::zero(),
-                                                            os::SleepMilliseconds::constant<1>(), keep)
-                                       == os::WaitOutcome::gave_up
-                                   && word.is_marked());
-    CRUCIBLE_TEST_ASSERT(test, word.try_take_over(DoorState::closed, DoorState::open) && !word.is_marked());
     CRUCIBLE_TEST_ASSERT(
-        test, os::wait_until_ended_at_most(word, os::DozeSpin{}, os::SleepMilliseconds::constant<1>(), keep)
-                  == os::WaitOutcome::held);
+        test, os::wait_until_ended_at_most(word, os::WaitBudget::zero(), os::SleepMilliseconds::constant<1>(), keep)
+                      == os::WaitOutcome::gave_up
+                  && word.is_marked());
+    CRUCIBLE_TEST_ASSERT(test, word.try_take_over(DoorState::closed, DoorState::open) && !word.is_marked());
+    CRUCIBLE_TEST_ASSERT(test,
+                         os::wait_until_ended_at_most(word, os::DozeSpin{}, os::SleepMilliseconds::constant<1>(), keep)
+                             == os::WaitOutcome::held);
     word.restart(DoorState::closed);
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
     core::Atomic<bool> is_held{false};
     auto wait = [&word, &is_held, keep]() noexcept {
-        is_held.store_release(os::wait_until_ended_at_most(word, os::WaitBudget::zero(),
-                                                           os::SleepMilliseconds::constant<3600000>(), keep)
-                              == os::WaitOutcome::held);
+        is_held.store_release(
+            os::wait_until_ended_at_most(word, os::WaitBudget::zero(), os::SleepMilliseconds::constant<3600000>(), keep)
+            == os::WaitOutcome::held);
     };
     auto change = [&word]() noexcept {
         wait_for("the mark of the waiter", [&word]() noexcept { return word.is_marked(); });

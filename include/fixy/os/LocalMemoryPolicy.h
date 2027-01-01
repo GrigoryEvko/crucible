@@ -95,6 +95,11 @@ namespace detail {
 
 [[nodiscard]] MemoryPolicyAnswer join_local_memory_policy_(MemoryNodeCount nodes, MemoryPolicyUser user) noexcept;
 
+// Forgets the answer of the last join of the calling thread, between two bodies of a thread that
+// runs more than one (fixy/os/ParkedThreads.h).  A use that a body left has a system call behind
+// it, and such a thread runs no second body.
+void forget_policy_answer_() noexcept;
+
 }  // namespace detail
 
 // Gives the calling thread MPOL_LOCAL for the user when it has the default policy.  Complexity: at

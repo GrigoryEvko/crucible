@@ -71,12 +71,12 @@ void naps_end_with_no_wake(TestRunnerCtx const& test) {
 // whole seconds.
 void a_sleep_with_a_time_ends_with_no_wake(TestRunnerCtx const& test) {
     core::Atomic<std::uint32_t> word{0};
-    CRUCIBLE_TEST_ASSERT(
-        test, os::wait_word_at_most(word, 0, os::SleepMilliseconds::constant<1>()) == os::NapEnd::time_passed);
-    CRUCIBLE_TEST_ASSERT(
-        test, os::wait_word_at_most(word, 0, os::SleepMilliseconds::constant<1001>()) == os::NapEnd::time_passed);
-    CRUCIBLE_TEST_ASSERT(
-        test, os::wait_word_at_most(word, 1, os::SleepMilliseconds::constant<3600000>()) == os::NapEnd::ended_early);
+    CRUCIBLE_TEST_ASSERT(test, os::wait_word_at_most(word, 0, os::SleepMilliseconds::constant<1>())
+                                   == os::NapEnd::time_passed);
+    CRUCIBLE_TEST_ASSERT(test, os::wait_word_at_most(word, 0, os::SleepMilliseconds::constant<1001>())
+                                   == os::NapEnd::time_passed);
+    CRUCIBLE_TEST_ASSERT(test, os::wait_word_at_most(word, 1, os::SleepMilliseconds::constant<3600000>())
+                                   == os::NapEnd::ended_early);
     pass(test, "  a_sleep_with_a_time_ends_with_no_wake: PASSED\n");
 }
 

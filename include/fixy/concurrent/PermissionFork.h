@@ -281,8 +281,24 @@ template <typename... Children, typename Ctx, typename Parent, typename Brand, t
 mint_permission_fork(Ctx const& ctx, ::fixy::thread::ThreadBegin begin,
                      ::foundation::permissions::Permission<Parent, Brand>&& parent, Callables&&... callables) noexcept;
 
+// The same fork on the threads of an owner, such as ParkedThreads of fixy/os/ParkedThreads.h,
+// which stay for the next fork.
+template <typename... Children, typename Ctx, ::fixy::thread::KeepsThreads Threads, typename Parent, typename Brand,
+          typename... Callables, ::foundation::brand::IsBrand Site = CRUCIBLE_SCOPE_BRAND>
+    requires CtxFitsPermissionFork<Ctx, Parent, Children...> && (sizeof...(Children) == sizeof...(Callables))
+          && ForkBodiesTakeTheirChildren<Ctx, Site, Brand, ::foundation::permissions::detail::fork_pack_<Children...>,
+                                         ::foundation::permissions::detail::fork_pack_<Callables...>>
+          && ForkBodyValuesCross<Ctx, Site, Brand, ::foundation::permissions::detail::fork_pack_<Children...>,
+                                 ::foundation::permissions::detail::fork_pack_<Callables...>>
+          && (::foundation::core::FrameGates<std::decay_t<Callables>> && ...)
+[[nodiscard]] ::foundation::core::scope_result_t<
+    Site, thread_fork_result_t<Ctx, Parent, Brand, ::foundation::permissions::detail::fork_pack_<Children...>,
+                               ::foundation::permissions::detail::fork_pack_<std::decay_t<Callables>...>>>
+mint_permission_fork(Ctx const& ctx, Threads& threads, ::foundation::permissions::Permission<Parent, Brand>&& parent,
+                     Callables&&... callables) noexcept;
+
 // The threads of a fork.  Starting threads is the work of the mint, so only
-// the mint may reach it.  Each member is private and static, the two forms of
+// the mint may reach it.  Each member is private and static, the three forms of
 // the mint are the only friends, and the class is final and cannot be built, so
 // no other scope can call a member, derive to reach one, or take one's address.
 //
@@ -317,6 +333,22 @@ class PermissionForkThreads final : ::foundation::NoObject<PermissionForkThreads
         Site, thread_fork_result_t<Ctx, Parent, Brand, ::foundation::permissions::detail::fork_pack_<Children...>,
                                    ::foundation::permissions::detail::fork_pack_<std::decay_t<Callables>...>>>
     mint_permission_fork(Ctx const& ctx, ::fixy::thread::ThreadBegin begin,
+                         ::foundation::permissions::Permission<Parent, Brand>&& parent,
+                         Callables&&... callables) noexcept;
+
+    template <typename... Children, typename Ctx, ::fixy::thread::KeepsThreads Threads, typename Parent, typename Brand,
+              typename... Callables, ::foundation::brand::IsBrand Site>
+        requires CtxFitsPermissionFork<Ctx, Parent, Children...> && (sizeof...(Children) == sizeof...(Callables))
+              && ForkBodiesTakeTheirChildren<Ctx, Site, Brand,
+                                             ::foundation::permissions::detail::fork_pack_<Children...>,
+                                             ::foundation::permissions::detail::fork_pack_<Callables...>>
+              && ForkBodyValuesCross<Ctx, Site, Brand, ::foundation::permissions::detail::fork_pack_<Children...>,
+                                     ::foundation::permissions::detail::fork_pack_<Callables...>>
+              && (::foundation::core::FrameGates<std::decay_t<Callables>> && ...)
+    friend ::foundation::core::scope_result_t<
+        Site, thread_fork_result_t<Ctx, Parent, Brand, ::foundation::permissions::detail::fork_pack_<Children...>,
+                                   ::foundation::permissions::detail::fork_pack_<std::decay_t<Callables>...>>>
+    mint_permission_fork(Ctx const& ctx, Threads& threads,
                          ::foundation::permissions::Permission<Parent, Brand>&& parent,
                          Callables&&... callables) noexcept;
 
@@ -360,18 +392,16 @@ class PermissionForkThreads final : ::foundation::NoObject<PermissionForkThreads
         }
     };
 
-    // Starts one thread for each frame and joins each thread, or gives the
-    // error of a start that failed, and then no body ran (the errors of
+    // Runs each frame on a thread of the source and joins each thread, or gives
+    // the error of a start that failed, and then no body ran (the errors of
     // fixy/os/ThreadTasks.h).  The frames are parameters of this function,
     // so they live until each thread has joined.  The tag is for the join.
-    template <typename... Frames>
+    template <typename Source, typename... Frames>
     [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    start_and_join_(::foundation::core::Alloc alloc, ::fixy::thread::ThreadBegin begin, Frames... frames) noexcept {
+    start_and_join_(::foundation::core::Alloc alloc, Source& source, Frames... frames) noexcept {
         ::fixy::thread::detail::thread_task tasks[sizeof...(Frames)]{
             ::fixy::thread::detail::thread_task{::foundation::core::ErasedCall::of<&Frames::run>(frames)}...};
-        return ::fixy::thread::detail::run_thread_tasks(
-            ::foundation::core::detail::view_of_array_(tasks),
-            ::fixy::thread::ThreadOptions{.begin = ::foundation::core::some(begin)}, alloc);
+        return ::fixy::thread::detail::run_tasks_on_(::foundation::core::detail::view_of_array_(tasks), source, alloc);
     }
 
     template <typename... Types>
@@ -388,12 +418,13 @@ class PermissionForkThreads final : ::foundation::NoObject<PermissionForkThreads
     // the index I gets the context of its thread (the context of a child).
     template <typename Brand, typename Ctx, typename Site, typename... Children, typename... Bodies, std::size_t... Is>
     struct fork_bodies_<Brand, Ctx, Site, pack_<Children...>, pack_<Bodies...>, std::index_sequence<Is...>> {
-        fork_bodies_(Ctx const& ctx, ::fixy::thread::ThreadBegin begin,
+        template <typename Source>
+        fork_bodies_(Ctx const& ctx, Source& source,
                      ::foundation::core::Option<::foundation::permissions::detail::fork_value_t<
                          Bodies, Children, Brand, ::fixy::thread::body_context_t<Ctx, Site, Is>>>&... values,
                      ::foundation::permissions::Permission<Children, Brand>&... children, Bodies... bodies) noexcept
             : start_{start_and_join_(
-                  ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx), begin,
+                  ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx), source,
                   child_frame_<Children, Brand, Ctx, ::fixy::thread::body_context_t<Ctx, Site, Is>, Bodies>{
                       &children, &ctx, &bodies, &values}...)} {}
 
@@ -411,11 +442,12 @@ class PermissionForkThreads final : ::foundation::NoObject<PermissionForkThreads
     // The children carry the parent's brand, the views carry it into the
     // bodies, and the combine carries it back out, so the region that
     // returns is the one that went in.
-    template <typename Site, typename... Children, typename Ctx, typename Parent, typename Brand, typename... Callables>
+    template <typename Site, typename... Children, typename Ctx, typename Source, typename Parent, typename Brand,
+              typename... Callables>
     static thread_fork_result_t<Ctx, Parent, Brand, ::foundation::permissions::detail::fork_pack_<Children...>,
                                 ::foundation::permissions::detail::fork_pack_<std::decay_t<Callables>...>>
-    run_(Ctx const& ctx, ::fixy::thread::ThreadBegin begin,
-         ::foundation::permissions::Permission<Parent, Brand>&& parent, Callables&&... callables) noexcept {
+    run_(Ctx const& ctx, Source& source, ::foundation::permissions::Permission<Parent, Brand>&& parent,
+         Callables&&... callables) noexcept {
         using Facts =
             detail::thread_fork_values_t<Ctx, Site, Brand, ::foundation::permissions::detail::fork_pack_<Children...>,
                                          ::foundation::permissions::detail::fork_pack_<std::decay_t<Callables>...>>;
@@ -430,7 +462,7 @@ class PermissionForkThreads final : ::foundation::NoObject<PermissionForkThreads
         auto& [... value] = values;
         ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const started =
             fork_bodies_<Brand, Ctx, Site, pack_<Children...>, pack_<std::decay_t<Callables>...>,
-                         std::index_sequence_for<Children...>>{ctx, begin, value..., child...,
+                         std::index_sequence_for<Children...>>{ctx, source, value..., child...,
                                                                std::forward<Callables>(callables)...}
                 .start();
         // The children never left this frame.  The combine consumes each
@@ -468,8 +500,10 @@ mint_permission_fork(Ctx const& ctx, ::foundation::permissions::Permission<Paren
     (detail::check_fork_body_<std::remove_cvref_t<Callables>>(), ...);
     static_assert(::foundation::core::EndNoChannelOfAnother<Callables...>,
                   "mint_permission_fork: " CRUCIBLE_CHANNEL_OF_ANOTHER_BODY_REFUSAL);
-    return PermissionForkThreads::run_<Site, Children...>(ctx, ::fixy::thread::ThreadBegin::NearStarter,
-                                                          std::move(parent), std::forward<Callables>(callables)...);
+    ::fixy::thread::ThreadOptions const options{.begin =
+                                                    ::foundation::core::some(::fixy::thread::ThreadBegin::NearStarter)};
+    return PermissionForkThreads::run_<Site, Children...>(ctx, options, std::move(parent),
+                                                          std::forward<Callables>(callables)...);
 }
 
 template <typename... Children, typename Ctx, typename Parent, typename Brand, typename... Callables,
@@ -489,7 +523,30 @@ mint_permission_fork(Ctx const& ctx, ::fixy::thread::ThreadBegin begin,
     (detail::check_fork_body_<std::remove_cvref_t<Callables>>(), ...);
     static_assert(::foundation::core::EndNoChannelOfAnother<Callables...>,
                   "mint_permission_fork: " CRUCIBLE_CHANNEL_OF_ANOTHER_BODY_REFUSAL);
-    return PermissionForkThreads::run_<Site, Children...>(ctx, begin, std::move(parent),
+    ::fixy::thread::ThreadOptions const options{.begin = ::foundation::core::some(begin)};
+    return PermissionForkThreads::run_<Site, Children...>(ctx, options, std::move(parent),
+                                                          std::forward<Callables>(callables)...);
+}
+
+template <typename... Children, typename Ctx, ::fixy::thread::KeepsThreads Threads, typename Parent, typename Brand,
+          typename... Callables, ::foundation::brand::IsBrand Site>
+    requires CtxFitsPermissionFork<Ctx, Parent, Children...> && (sizeof...(Children) == sizeof...(Callables))
+          && ForkBodiesTakeTheirChildren<Ctx, Site, Brand, ::foundation::permissions::detail::fork_pack_<Children...>,
+                                         ::foundation::permissions::detail::fork_pack_<Callables...>>
+          && ForkBodyValuesCross<Ctx, Site, Brand, ::foundation::permissions::detail::fork_pack_<Children...>,
+                                 ::foundation::permissions::detail::fork_pack_<Callables...>>
+          && (::foundation::core::FrameGates<std::decay_t<Callables>> && ...)
+[[nodiscard]] ::foundation::core::scope_result_t<
+    Site, thread_fork_result_t<Ctx, Parent, Brand, ::foundation::permissions::detail::fork_pack_<Children...>,
+                               ::foundation::permissions::detail::fork_pack_<std::decay_t<Callables>...>>>
+mint_permission_fork(Ctx const& ctx, Threads& threads, ::foundation::permissions::Permission<Parent, Brand>&& parent,
+                     Callables&&... callables) noexcept {
+    (::foundation::linear::lend_kept(callables), ...);
+    (detail::check_fork_body_<std::remove_cvref_t<Callables>>(), ...);
+    static_assert(::foundation::core::EndNoChannelOfAnother<Callables...>,
+                  "mint_permission_fork: " CRUCIBLE_CHANNEL_OF_ANOTHER_BODY_REFUSAL);
+    static_assert(sizeof...(Children) <= Threads::most_bodies, CRUCIBLE_MORE_BODIES_THAN_SEATS_REFUSAL);
+    return PermissionForkThreads::run_<Site, Children...>(ctx, threads, std::move(parent),
                                                           std::forward<Callables>(callables)...);
 }
 

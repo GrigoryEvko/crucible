@@ -9,6 +9,7 @@
 
 #include <fixy/os/Sched.h>
 
+#include <fixy/os/ThreadMark.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/SchedWords.h>
 #include <foundation/os/Syscall.h>
@@ -33,6 +34,7 @@ constexpr unsigned kNoFlags = 0;
 sched_setscheduler_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_setscheduler> key, int policy,
                        int rt_priority) noexcept {
     int const priority = rt_priority;
+    ::fixy::thread::count_thread_change();
     return ::foundation::os::unit_of(::foundation::os::raw_syscall(::fixy::granted_call(key), kCallingThread, policy,
                                                                    static_cast<void const*>(&priority)));
 }
@@ -44,6 +46,7 @@ sched_setattr_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_setat
                   ::foundation::os::KernelSchedAttr const& attributes) noexcept {
     ::foundation::os::KernelSchedAttr sized = attributes;
     sized.size = ::foundation::os::kSchedAttrSize;
+    ::fixy::thread::count_thread_change();
     return ::foundation::os::unit_of(::foundation::os::raw_syscall(::fixy::granted_call(key), kCallingThread,
                                                                    static_cast<void const*>(&sized), kNoFlags));
 }
@@ -70,6 +73,7 @@ void sched_yield_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_yi
 // value of that thread only.
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 setpriority_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::setpriority> key, int nice) noexcept {
+    ::fixy::thread::count_thread_change();
     return ::foundation::os::unit_of(::foundation::os::raw_syscall(
         ::fixy::granted_call(key), ::foundation::os::kPriorityOfThread, kCallingThread, nice));
 }

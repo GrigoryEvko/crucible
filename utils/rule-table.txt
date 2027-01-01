@@ -980,6 +980,11 @@ witness <fixy/os/SpinLock.h> private | fixy::spin::LockHold<fixy::spin::Unwitnes
 # Locked at the start or the end of its owner.  No object of its source
 # exists, and its one friend is Locked.
 witness <fixy/os/SpinLock.h> deleted | fixy::spin::detail::OwnerDoorFutexKey | fixy::spin::detail::OwnerDoorFutexKey{}
+# An owner of parked threads comes only from mint_parked_threads, whose context
+# starts threads.  The claim of a seat comes only from the two claim doors of
+# the seat, after the one atomic step that takes the right.
+witness <fixy/os/ParkedThreads.h> private | fixy::thread::ParkedThreads<2> | fixy::thread::ParkedThreads<2>{forge::lvalue<foundation::effects::detail::ctx_witnesses::BgWitness const>(), forge::lvalue<fixy::thread::ThreadOptions const>(), forge::rvalue<foundation::os::SleepMilliseconds>()}
+witness <fixy/os/ParkedThreads.h> private | fixy::thread::detail::ParkedSeat::Claim | fixy::thread::detail::ParkedSeat::Claim{forge::lvalue<fixy::thread::detail::ParkedSeat>(), forge::rvalue<std::uint32_t>()}
 # The key of the end of a lock comes only from end_lock of a SharedLocked, so
 # no write body takes what the data of a lock gives up at its end.
 witness <fixy/os/SharedLocked.h> private | fixy::SharedLockEndKey<forge::brand> | fixy::SharedLockEndKey<forge::brand>{}

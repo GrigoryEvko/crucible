@@ -245,6 +245,22 @@ void name_calling_thread(ThreadName const& name) noexcept {
 
 AffinityMask read_starter_cpus() noexcept { return widen_own_mask(OwnMaskDoor{}.read()); }
 
+ThreadOptions options_of_thread(ThreadOptions const& options, std::uint32_t position) noexcept {
+    std::uint16_t const count = options.affinity.popcount();
+    if (options.placement != ThreadPlacement::OneCpuEach || count == 0) return options;
+    ThreadOptions one = options;
+    one.placement = ThreadPlacement::SharedMask;
+    std::uint32_t left = position % count;
+    for (::foundation::algebra::lattices::CpuIndex const cpu : options.affinity) {
+        if (left == 0) {
+            one.affinity = ::foundation::algebra::lattices::mask_of_cpu(cpu).expect("a CPU of a mask has a mask");
+            return one;
+        }
+        --left;
+    }
+    ::foundation::core::unreachable();
+}
+
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions const& options,
                    ::foundation::core::Alloc alloc) noexcept {
@@ -491,6 +507,8 @@ MemoryPolicyAnswer join_local_memory_policy_(MemoryNodeCount nodes, MemoryPolicy
     own_memory_policy.last_answer = change_policy_for(nodes, user);
     return own_memory_policy.last_answer;
 }
+
+void forget_policy_answer_() noexcept { own_memory_policy.last_answer = MemoryPolicyAnswer::not_joined; }
 
 }  // namespace fixy::thread::detail
 

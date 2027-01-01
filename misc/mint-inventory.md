@@ -266,6 +266,7 @@ that the axis does not apply to the row.
 | `mint_parallel_for` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 27 |
 | `mint_parallel_for_n` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 12 |
 | `mint_park_seed` | `include/fixy/concurrent/ParkWord.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
+| `mint_permission_fork(const T0_1&, T0_2&, foundation::permissions::Permission<T0_3, T0_4>&&, T0_5&& ...)` | `include/fixy/concurrent/PermissionFork.h` | Y | - | Y | Y | ctx | Y | HS14: 8 |
 | `mint_permission_fork(const T0_1&, fixy::thread::ThreadBegin, foundation::permissions::Permission<T0_2, T0_3>&&, T0_4&& ...)` | `include/fixy/concurrent/PermissionFork.h` | Y | - | Y | Y | ctx | Y | HS14: 8 |
 | `mint_permission_fork(const T0_1&, foundation::permissions::Permission<T0_2, T0_3>&&, T0_4&& ...)` | `include/fixy/concurrent/PermissionFork.h` | Y | - | Y | Y | ctx | Y | HS14: 8 |
 | `mint_phaser` | `include/fixy/concurrent/Phaser.h` | Y | - | Y | Y | token | · | HS14: 8 |
@@ -331,6 +332,7 @@ that the axis does not apply to the row.
 | `mint_numa_policy` | `include/fixy/os/NumaPlacement.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
 | `mint_owned_thread` | `include/fixy/os/OwnedThread.h` | Y | - | Y | Y | ctx | Y | HS14: 7 |
 | `mint_owner_thread` | `include/fixy/os/OwnedThread.h` | Y | - | Y | Y | ctx | Y | HS14: 5 |
+| `mint_parked_threads` | `include/fixy/os/ParkedThreads.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_perf_event` | `include/fixy/os/PerfEvent.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
 | `mint_priority` | `include/fixy/os/Sched.h` | Y | - | Y | Y | ctx | Y | HS14: 5 |
 | `mint_ptp_clock_reader` | `include/fixy/os/Time.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
@@ -537,4 +539,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 90 | 51 | 29 | 10 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 283 | 115 | 163 | 5 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 285 | 117 | 163 | 5 | 0 | 0 |

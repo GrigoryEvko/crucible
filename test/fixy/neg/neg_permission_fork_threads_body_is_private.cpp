@@ -44,8 +44,9 @@ struct Site {};
 
 int main() {
     auto whole = ::foundation::permissions::mint_permission_root<Whole>();
+    ::fixy::thread::ThreadOptions const options{};
     [[maybe_unused]] auto rebuilt = ::fixy::concurrent::PermissionForkThreads::run_<Site, Left, Right>(
-        BgCtx{::foundation::effects::testing::bg()}, ::fixy::thread::ThreadBegin::NearStarter, std::move(whole),
+        BgCtx{::foundation::effects::testing::bg()}, options, std::move(whole),
         [](auto const& /*left_view*/, auto const&) noexcept {},
         [](auto const& /*right_view*/, auto const&) noexcept {});
     return 0;

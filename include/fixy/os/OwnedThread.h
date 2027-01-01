@@ -124,7 +124,10 @@
 #include <foundation/ByteSeal.h>
 #include <foundation/Closure.h>
 #include <foundation/Linear.h>
+#include <foundation/Pinned.h>
+#include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Atomic.h>
@@ -543,6 +546,11 @@ struct owned_thread_door {
     // OwnerThread starts empty with it.
     [[nodiscard]] static OwnedThread empty() noexcept { return OwnedThread{nullptr, ::foundation::os::ForkEpoch{0}}; }
 
+    // The owner of the thread of a frame that no block of the heap holds (PlacedFrame).
+    [[nodiscard]] static OwnedThread own_part(owned_part_& part, ::foundation::os::ForkEpoch epoch) noexcept {
+        return OwnedThread{__builtin_addressof(part), epoch};
+    }
+
     // The owner of the class that the mint gives for Body, from the thread of Body.
     template <typename Body>
     [[nodiscard]] static owned_thread_t<Body> name_value(OwnedThread&& thread) noexcept {
@@ -885,6 +893,63 @@ QuiescenceProof<Owner> OwnerThread<Owner>::quiescence(Owner const& owner CRUCIBL
     }
     return detail::owner_thread_door::prove_quiescence(owner, *this);
 }
+
+namespace detail {
+
+// The frame of the thread of an owner, as a member of that owner, such as the seat of a parked
+// thread (fixy/os/ParkedThreads.h).  An owner that starts a thread again and again takes no
+// block of the heap with it, and neither the start nor the join gives one back.  So a join on
+// a thread with no heap leaves that thread with none.  The member stands before the
+// OwnerThread, so it lives while the thread runs.
+class PlacedFrame final : ::foundation::Pinned<PlacedFrame> {
+public:
+    PlacedFrame() noexcept = default;
+
+private:
+    friend struct placed_thread_door;
+
+    static void run(PlacedFrame& frame) noexcept {
+        frame.body_();
+        frame.part_.has_ended.store_release(true);
+    }
+    static void join(PlacedFrame& frame) noexcept { join_thread_task(frame.part_.task, *frame.alloc_); }
+
+    ::foundation::core::ErasedCall body_{};
+    // The tag of the owner, for the post of the join, as in the frame of an OwnedThread.  The
+    // start sets it before a thread can end.
+    ::foundation::core::Alloc const* alloc_ = nullptr;
+    owned_part_ part_{};
+};
+
+// The door of a PlacedFrame.
+struct placed_thread_door {
+    // Starts the thread of the owner in the frame, and keeps it in the member.  The body calls
+    // a part of the owner, and the name and the tag live as long as the owner.  The caller is
+    // a part of the base, and it holds the gates of mint_owner_thread itself.  Complexity: one
+    // arm and one start, and no allocation.
+    template <auto Member, auto Hook, typename Owner>
+    [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+    start(PlacedFrame& frame, ::foundation::core::Alloc const& alloc, ThreadOptions const& options,
+          ThreadName const& name, Owner& owner, ::foundation::core::ErasedCall body) noexcept {
+        OwnerThread<Owner>& slot = owner.*Member;
+        CRUCIBLE_FATAL_INVARIANT(!slot.holds_thread());
+        CRUCIBLE_TRY(armed, ::foundation::os::arm_fork_epoch());
+        static_cast<void>(armed);
+        ::foundation::os::ForkEpoch const epoch = ::foundation::os::current_fork_epoch();
+        frame.body_ = body;
+        frame.alloc_ = __builtin_addressof(alloc);
+        frame.part_.join_and_end = ::foundation::core::ErasedCall::of<&PlacedFrame::join>(frame);
+        frame.part_.has_ended.store_release(false);
+        frame.part_.task.work = ::foundation::core::ErasedCall::of<&PlacedFrame::run>(frame);
+        frame.part_.task.name = __builtin_addressof(name);
+        frame.part_.task.own_cpus = ::foundation::algebra::lattices::AffinityMask{};
+        CRUCIBLE_TRY(started, start_thread_task(frame.part_.task, options));
+        owner_thread_door::keep(slot, owner, Hook, owned_thread_door::own_part(frame.part_, epoch));
+        return started;
+    }
+};
+
+}  // namespace detail
 
 // Starts one thread with the options, which runs body(owner), and keeps its
 // owner in the member of the owner (the thread of an owner).  A start that

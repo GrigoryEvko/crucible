@@ -623,6 +623,7 @@ add_library(fixy STATIC
   src/fixy/os/NumaPlacement.cpp
   src/fixy/os/Pages.cpp
   src/fixy/os/PerfEvent.cpp
+  src/fixy/os/ParkedThreads.cpp
   src/fixy/os/Process.cpp
   src/fixy/os/ProcessIdentity.cpp
   src/fixy/os/ProcessUsage.cpp
@@ -634,6 +635,7 @@ add_library(fixy STATIC
   src/fixy/os/SpinBudget.cpp
   src/fixy/os/Stdio.cpp
   src/fixy/os/ThreadBlock.cpp
+  src/fixy/os/ThreadMark.cpp
   src/fixy/os/ThreadTasks.cpp
   src/fixy/os/Time.cpp
   src/fixy/os/HostProfile.cpp
