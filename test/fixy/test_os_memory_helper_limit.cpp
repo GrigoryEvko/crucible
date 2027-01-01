@@ -363,6 +363,8 @@ void run_beside_automatic_helper(Prepare const& prepare, Body const& body) noexc
 // Limits the inner group to its present use, and takes memory until the helper offered half of the free pages of the
 // sleepers.
 void find_the_offers_at_a_limit(HelperStart start) noexcept {
+    // On a busy host, the kernel would move the free pages to the swap before the helper comes.
+    CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::take_swap_from_group(GroupLevel::inner));
     CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::limit_group(GroupLevel::inner, kRoom));
     auto const has_offers = []() noexcept {
         test_limited_group::touch_fresh_bytes(kBytesPastALimit, LastWrite::before_shortage);

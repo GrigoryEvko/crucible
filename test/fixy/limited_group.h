@@ -36,6 +36,10 @@ enum class GroupLevel : std::uint8_t {
 // Sets the limit of the group to its present use and so many bytes more, or ends the limit.
 [[nodiscard]] bool limit_group(GroupLevel level, std::uint64_t bytes_more) noexcept;
 [[nodiscard]] bool open_group(GroupLevel level) noexcept;
+// Lets the group use no more swap.  At a limit, the kernel moves pages to the swap too, and count_offered_pages does not
+// count the offer of such a page.  A process that writes more than the limit all the time then sleeps up to two seconds
+// at a write, because the kernel finds no page to take.
+[[nodiscard]] bool take_swap_from_group(GroupLevel level) noexcept;
 
 // The hits of the limit of the group since its start.
 [[nodiscard]] std::uint64_t count_hits(GroupLevel level) noexcept;

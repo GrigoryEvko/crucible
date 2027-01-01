@@ -120,6 +120,12 @@ bool limit_group(GroupLevel level, std::uint64_t bytes_more) noexcept {
     return used != 0 && write_text(path_of(level) + "/memory.high", std::to_string(used + bytes_more));
 }
 
+bool take_swap_from_group(GroupLevel level) noexcept {
+    std::string const file = path_of(level) + "/memory.swap.max";
+    // A kernel with no swap has no such file.
+    return ::access(file.c_str(), F_OK) != 0 || write_text(file, "0");
+}
+
 bool open_group(GroupLevel level) noexcept { return write_text(path_of(level) + "/memory.high", "max"); }
 
 std::uint64_t count_hits(GroupLevel level) noexcept {
