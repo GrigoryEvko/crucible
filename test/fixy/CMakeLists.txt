@@ -12181,6 +12181,9 @@ crucible_test_reads_emulator(test_os_start_gate)
 # test_os_local_memory_policy gives threads the policy MPOL_LOCAL and takes it back, and it
 # reads each policy from the kernel.
 fixy_test(test_os_local_memory_policy)
+# A stack overflow on a thread of each start form of the base, which the handlers of
+# fixy/os/Signal.h report from the alternate stack of the thread.
+fixy_test(test_os_stack_overflow)
 # A fatal signal inside the install of the handlers of fixy/os/Signal.h.  The wrapper
 # of the raw door of a signal action sends it.  The name is the symbol of the door, so
 # a door with another signature fails the test.
