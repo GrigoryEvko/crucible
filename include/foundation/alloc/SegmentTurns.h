@@ -6,7 +6,7 @@
 // zero and never wrap.  The class holds no row and calls no kernel.  It gives names of
 // segments, and its owner holds the memory.
 //
-//   SegmentTurns<Most>(alloc, live, late)
+//   SegmentTurns<Most, Order>(alloc, live, late)
 //                          the turns of a buffer of at most live live turns, a power of
 //                          two.  The buffer has provided_for(live) segments and late ones
 //                          after them, at most Most in all.  Each one is free, and none
@@ -17,9 +17,8 @@
 //
 // The writer
 //   enter(turn)            takes a free segment for the turn, and gives its name and
-//                          whether it has pages.  A segment with pages comes first, and
-//                          the lowest one of them, so a buffer that stays small uses the
-//                          same segments again and again.  A turn without pages takes a
+//                          whether it has pages.  A segment with pages comes first, in
+//                          the TakeOrder of the type.  A turn without pages takes a
 //                          late segment first.  So the writer makes no page in a segment
 //                          that the keeper fills
 //   prepare_enter(turn)    asks the cache for the lines of that enter, and gives the
@@ -111,8 +110,20 @@ namespace foundation::alloc {
 struct LiveTurnsTag final {};
 using LiveTurns = core::PowerOfTwo<LiveTurnsTag, std::uint64_t>;
 
-template <std::size_t Most>
-class SegmentTurns final : ::foundation::Pinned<SegmentTurns<Most>> {
+// Which free segment with pages the writer takes.
+//   lowest    the lowest one.  A buffer that stays small uses the same segments again and
+//             again, and its high segments can go back whole
+//   in_turn   the next one after the segment of the turn before, and then from the lowest
+//             one on.  Each segment with pages rests for the longest time, so its lines
+//             left the caches of the readers before the writer needs them.  The buffer has
+//             the same segments with pages in both orders
+enum class TakeOrder : std::uint8_t {
+    lowest,
+    in_turn,
+};
+
+template <std::size_t Most, TakeOrder Order = TakeOrder::lowest>
+class SegmentTurns final : ::foundation::Pinned<SegmentTurns<Most, Order>> {
 public:
     using Segment = core::Index<Most>;
 
@@ -163,20 +174,22 @@ public:
     // Complexity: O(segment_count() / 64) for a search, and a search again for each
     // segment that the keeper moves in between.
     CRUCIBLE_NOINLINE Entered enter(std::uint64_t turn) noexcept {
-        Entered const entered = take_();
+        Entered const entered = take_(start_of_(turn));
         table_.set(place_of_(turn), static_cast<std::uint32_t>(entered.segment.raw()));
         return entered;
     }
 
     // Asks the cache for the lines that enter(turn) writes, for the writer some rows before that
-    // call.  It gives the lowest ready segment, which is the one that the enter takes when no thread
-    // changes the ready set in between.  So the answer is only a hint, and the writer owns nothing by
-    // it.  Complexity: O(Most / 64).
+    // call.  It gives the ready segment that the enter takes when no thread changes the ready set in
+    // between.  So the answer is only a hint, and the writer owns nothing by it.  Complexity:
+    // O(Most / 64).
     [[nodiscard]] core::Option<Segment> prepare_enter(std::uint64_t turn) const noexcept {
         core::prefetch<core::PrefetchAccess::write, 3>(ready_);
         core::prefetch<core::PrefetchAccess::write, 3>(
             *table_.get(place_of_(turn)).expect("a turn has its place in the table"));
-        return ready_.lowest();
+        std::size_t const start = start_of_(turn);
+        core::Option<Segment> const after = ready_.first_in(segment_at_(start), end_at_(count_));
+        return after.is_some() ? after : ready_.first_in(segment_at_(0), end_at_(start));
     }
 
     // The turn is live: the writer published a row of it, and the releaser did not leave
@@ -285,19 +298,36 @@ private:
         return Segment::check(position).expect("a segment of a buffer is one of its segments");
     }
 
+    [[nodiscard]] static core::Index<Most + 1> end_at_(std::size_t position) noexcept {
+        return core::Index<Most + 1>::check(position).expect("a buffer has at most Most segments");
+    }
+
     [[nodiscard]] std::size_t place_of_(std::uint64_t turn) const noexcept { return turn & (2 * live_.value() - 1); }
+
+    // The position at which the search for a ready segment of the turn starts.  In turn, it is the one
+    // after the segment of the turn before, whose place only the writer wrote.  The first turn of a
+    // buffer finds zero there.
+    [[nodiscard]] std::size_t start_of_(std::uint64_t turn) const noexcept {
+        if constexpr (Order == TakeOrder::lowest)
+            return 0;
+        else
+            return (std::size_t{segment_of(turn - 1).raw()} + 1) % count_;
+    }
 
     // Takes the lowest segment of a set in the positions from first up to end.
     [[nodiscard]] static core::Option<Segment> take_from_(Set& set, std::size_t first, std::size_t end) noexcept {
         if (first >= end) return core::none;
-        return set.take_first_in(segment_at_(first),
-                                 core::Index<Most + 1>::check(end).expect("a buffer has at most Most segments"));
+        return set.take_first_in(segment_at_(first), end_at_(end));
     }
 
-    [[nodiscard]] Entered take_() noexcept {
+    // Takes a segment of the ready set, from the position start on and then before it, or else a cold
+    // one.
+    [[nodiscard]] Entered take_(std::size_t start) noexcept {
         std::size_t const provided = provided_for(live_.value());
         for (;;) {
-            for (Segment const segment : take_from_(ready_, 0, count_))
+            for (Segment const segment : take_from_(ready_, start, count_))
+                return {.segment = segment, .has_pages = true};
+            for (Segment const segment : take_from_(ready_, 0, start))
                 return {.segment = segment, .has_pages = true};
             for (Segment const segment : take_from_(cold_, provided, count_))
                 return {.segment = segment, .has_pages = false};

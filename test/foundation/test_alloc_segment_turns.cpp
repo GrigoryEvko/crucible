@@ -71,6 +71,34 @@ void test_a_small_buffer_uses_its_low_segments_again() {
     ::fixy::check::pass(kTest, "  a small buffer uses one segment again and again: PASSED\n");
 }
 
+// In turn, each segment with pages rests until the writer took all others.  The hint names the segment
+// that the next enter takes.
+void test_the_segments_go_in_turn() {
+    alloc::SegmentTurns<10, alloc::TakeOrder::in_turn> turns{kAlloc, live_turns(4)};
+    const auto fill = [](Segment) noexcept { return true; };
+    for (std::uint32_t step = 0; step < 3; ++step)
+        CRUCIBLE_TEST_ASSERT(kTest, turns.provide_one(3, fill));
+    CRUCIBLE_TEST_ASSERT(kTest, turns.ready_count() == 3);
+    std::size_t before = turns.enter(0).segment.raw();
+    turns.leave(0);
+    for (std::uint64_t turn = 1; turn < 40; ++turn) {
+        const std::size_t hint = turns.prepare_enter(turn).expect("a ready segment").raw();
+        const auto entered = turns.enter(turn);
+        CRUCIBLE_TEST_ASSERT(kTest, entered.has_pages && entered.segment.raw() == (before + 1) % 3);
+        CRUCIBLE_TEST_ASSERT(kTest, hint == entered.segment.raw() && turns.segment_of(turn) == entered.segment);
+        before = entered.segment.raw();
+        turns.leave(turn);
+    }
+    // Both orders keep the same count of segments with pages.
+    CRUCIBLE_TEST_ASSERT(kTest, turns.ready_count() == 3);
+    // A writer that holds the other segments finds the one before the start of its search.
+    static_cast<void>(turns.enter(40));
+    static_cast<void>(turns.enter(41));
+    turns.leave(40);
+    CRUCIBLE_TEST_ASSERT(kTest, turns.enter(42).has_pages && turns.enter(43).segment == turns.segment_of(40));
+    ::fixy::check::pass(kTest, "  the segments go in turn: PASSED\n");
+}
+
 void test_live_turns_have_segments_of_their_own() {
     Turns turns{kAlloc, live_turns(4)};
     // Four live turns at each time, for some laps of the table.
@@ -255,6 +283,7 @@ void test_the_type_bounds_the_live_turns() {
 int main() {
     test_the_type_bounds_the_live_turns();
     test_a_small_buffer_uses_its_low_segments_again();
+    test_the_segments_go_in_turn();
     test_live_turns_have_segments_of_their_own();
     test_the_keeper_holds_a_lead();
     test_a_step_starts_at_its_position();

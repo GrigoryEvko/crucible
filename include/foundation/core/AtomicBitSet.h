@@ -20,9 +20,11 @@
 //                            takes the first key at a position of
 //                            [first, end) that the set holds, and gives it,
 //                            or no value when the run holds no key
-//   lowest()                 the first key that the set holds, or no value for
-//                            the empty set.  It takes nothing, so the key can
-//                            leave the set at once
+//   first_in(first, end)     the first key at a position of [first, end) that
+//                            the set holds, or no value when the run holds
+//                            no key.  It takes nothing, so the key can leave
+//                            the set at once
+//   lowest()                 first_in of the whole set
 //   count_before(end)        the count of the keys at the positions before end.
 //                            Each word is read at its own moment, as for
 //                            snapshot()
@@ -206,16 +208,25 @@ public:
         return Option<Key>{none};
     }
 
-    // The first key that the set holds, or no value for the empty set.  The key
-    // can leave the set after the read of its word, so a thread that wants to own
-    // the key takes it (take).  Complexity: O(w) for the w words of the set.
-    [[nodiscard]] Option<Key> lowest() const noexcept {
-        for (WordIndex const word : IndexRange<word_count_>{}) {
-            std::uint64_t const held = words_.at(word).load_acquire();
+    // The first key at a position of [first, end) that the set holds, or no value
+    // when the run holds no key.  An end at or before first is an empty run.  The
+    // key can leave the set after the read of its word, so a thread that wants to
+    // own the key takes it (take).  Complexity: O(w) for the w words of the run.
+    [[nodiscard]] Option<Key> first_in(Index<N> first, Index<N + 1> end) const noexcept {
+        std::size_t position = first.raw();
+        while (position < end.raw()) {
+            WordIndex const word = word_of_(position);
+            std::size_t const word_end = (position / word_bits_ + 1) * word_bits_;
+            std::size_t const run_end = end.raw() < word_end ? end.raw() : word_end;
+            std::uint64_t const held = words_.at(word).load_acquire() & run_mask_(position, run_end);
             if (held != 0) return Option<Key>::some(key_of_bit_(word, held & (~held + 1)));
+            position = run_end;
         }
         return Option<Key>{none};
     }
+
+    // The first key that the set holds, or no value for the empty set (first_in).
+    [[nodiscard]] Option<Key> lowest() const noexcept { return first_in(index<0>(), index<N>()); }
 
     // The count of the keys at the positions before end, word by word, as a
     // snapshot reads them.  A set whose keys all stand in its first words needs

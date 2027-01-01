@@ -75,6 +75,13 @@ void test_take_first_in_a_run() {
     // The search takes no key, so a second one gives the same key.
     CRUCIBLE_TEST_ASSERT(kTest, set.lowest().expect("a key of the set").raw() == 3);
     CRUCIBLE_TEST_ASSERT(kTest, set.lowest().expect("a key of the set").raw() == 3 && count_of(set) == 3);
+    // The search in a run finds a key at the start of the run and none at its end, over the words too.
+    CRUCIBLE_TEST_ASSERT(kTest, set.first_in(index<3>(), end_at(4)).expect("a key of the run").raw() == 3);
+    CRUCIBLE_TEST_ASSERT(kTest, set.first_in(index<4>(), end_at(130)).expect("a key of the run").raw() == 70);
+    CRUCIBLE_TEST_ASSERT(kTest, set.first_in(index<71>(), end_at(129)).expect("a key of the run").raw() == 128);
+    CRUCIBLE_TEST_ASSERT(kTest, set.first_in(index<4>(), end_at(70)).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, set.first_in(index<71>(), end_at(128)).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, set.first_in(index<70>(), end_at(3)).is_none() && count_of(set) == 3);
     CRUCIBLE_TEST_ASSERT(kTest, set.take_first_in(index<4>(), end_at(70)).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, set.take_first_in(index<4>(), end_at(4)).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, set.take_first_in(index<70>(), end_at(3)).is_none());

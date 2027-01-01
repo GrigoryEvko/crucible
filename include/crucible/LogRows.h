@@ -74,8 +74,11 @@ log_pages_of(::fixy::Result<::fixy::pages::ThpDefrag, ::foundation::os::Errno> c
 
 namespace crucible::detail {
 
-// MostRun is the largest run of one write, and MostRows the largest capacity of the type.
-template <class T, uint64_t SegmentRows, uint64_t MostRun, uint64_t MostRows>
+using ::foundation::alloc::TakeOrder;
+
+// MostRun is the largest run of one write, and MostRows the largest capacity of the type.  Order tells
+// which segment with pages the writer takes (TakeOrder).
+template <class T, uint64_t SegmentRows, uint64_t MostRun, uint64_t MostRows, TakeOrder Order = TakeOrder::lowest>
 class LogRows final {
     static_assert(MostRows % SegmentRows == 0 && MostRun <= MostRows);
 
@@ -87,7 +90,7 @@ public:
 
     using Run = ::foundation::alloc::RingRun<T, MostRun>;
     // The ring has room for two times the live turns, so as many segments are the most.
-    using Turns = ::foundation::alloc::SegmentTurns<2 * (MostRows / SegmentRows)>;
+    using Turns = ::foundation::alloc::SegmentTurns<2 * (MostRows / SegmentRows), Order>;
     using Segment = typename Turns::Segment;
 
     // The place of the writer: the position past the last turn that it entered, and the

@@ -75,9 +75,12 @@ inline constexpr uint32_t kTailRingSegment = uint32_t{1} << 10;
 
 namespace detail {
 
-// The buffers of the records and of the tails of the log (crucible/LogRows.h).
+// The buffers of the records and of the tails of the log (crucible/LogRows.h).  The records take the
+// lowest segment, so a log at rest gives its huge pages back whole.  The tails have small pages only,
+// so they take their segments in turn.  A write into a segment that the stages read a short time ago
+// costs an op with a tail about 25 ns more.
 using MetaRecordRows = LogRows<TensorMeta, kMetaLogSegment, kMostMetaRunRecords, kMetaLogMaxCapacity>;
-using MetaTailRows = LogRows<ScalarTail, kTailRingSegment, 1, kTailRingCapacity>;
+using MetaTailRows = LogRows<ScalarTail, kTailRingSegment, 1, kTailRingCapacity, TakeOrder::in_turn>;
 
 // The step of the producer into the next segment of each buffer (LogRows::enter).  The bodies
 // are in src/MetaLog.cpp, so a unit that records holds none of their code.  They take no
