@@ -200,6 +200,9 @@ NAMES_TEXT = "gives one object to two parameters"
 # The arguments of the plugin that the test takes from the build, by their names.  The test gives the root and the
 # rules itself.
 KEPT_ARGUMENTS = ("padded-list-limit=", "must-consume=")
+# The flags of the compile for the run, after the ones of the build.  Each program runs one time, and no report has a
+# name, so the compile makes no optimized code and no debug data.
+RUN_FLAGS = ("-O0", "-g0")
 # The static libraries of the build that the programs use, in the order of the link.
 LIBRARIES = ("libfixy.a", "libfoundation.a")
 WHOLE_LIBRARY = "libfoundation_memory.a"
@@ -1496,7 +1499,7 @@ def refused_programs(
 def stale_runs(tools: Tools, source: Path, count: int) -> set[int] | str:
     """Return the number of each program whose run is stale under AddressSanitizer, or the text of an error."""
     unit, program = source.with_suffix(".o"), source.with_suffix("")
-    made = run([*tools.words, "-c", "-o", str(unit), str(source)], tools.directory)
+    made = run([*tools.words, *RUN_FLAGS, "-c", "-o", str(unit), str(source)], tools.directory)
     if made.returncode != 0:
         return made.stderr[-1500:]
     libraries = [str(tools.build / name) for name in LIBRARIES]
