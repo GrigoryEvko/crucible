@@ -30,7 +30,9 @@ Plants
 
     EXE and a cache value of build.txt can hold {root}, the root of the copy.
     The tools directory is tools/ of the copy, the toolchain directory of the
-    oracle is oracle/, and the copy of /proc is proc/.
+    oracle is oracle/, and the copy of /proc is proc/.  The root of the copy
+    gets the stamp of the cmake of the planted table, so each program of a
+    directory of the root, such as programs/cmake, is of the pinned build.
 
 Complexity: linear in the rows of the pin table, with one run of each program of the build.
 """
@@ -126,6 +128,22 @@ def plant_installed(root: Path, tools_root: Path, row: rows_grammar.Row) -> None
     directory.mkdir(parents=True)
 
 
+def plant_stamp(root: Path) -> None:
+    """Write the stamp of the cmake of the planted table into the root of the copy (the plants).
+
+    A table that does not read, or with no row of cmake that serves this host, gives no stamp.
+    """
+    from assay.setup import install
+
+    tool = install.TOOLS[pins.PIN_NAME]
+    try:
+        table = pin_table.load(root / pin_table.PINS_PATH)
+        pin = install.pin_of(tool, table)
+    except rows_grammar.RowsError, OSError, install.InstallError:
+        return
+    (root / install.STAMP).write_text(tool.stamp(pin, tool.slug(pin), table), encoding="utf-8")
+
+
 def read_host(root: Path, request: pins.TableCheck) -> pins.TableCheck:
     """Write what the rows of host.txt give, and return the request with the process of the rule (the plants).
 
@@ -181,6 +199,7 @@ def plant_context(plant: Path, scratch: Path) -> PinContext:
     (scratch / TOOLS).mkdir(exist_ok=True)
     (scratch / ORACLE).mkdir(exist_ok=True)
     (scratch / PROC).mkdir(exist_ok=True)
+    plant_stamp(scratch)
     if (scratch / HOST_FILE).is_file():
         try:
             request = read_host(scratch, request)

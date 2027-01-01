@@ -26,17 +26,24 @@ Rows of the table (the rule tool-pins of utils/registry.txt)
                         pins sail-x86, sail and gmp and the bytes of each file
     A row with no holder is an error, and a new pin then gets a check before
     it lands.  Only the row of this host gets the check of its holder.  The
-    rows of cmake give one version for each platform.  The check of a build
-    reads them all.  It runs one time when the call gives a build directory,
-    also when no row of cmake is for this host.  `setup check` with no TOOL
-    and the rule call check_table().
+    check of a build reads each row of cmake.  It runs one time when the call
+    gives a build directory, also when no row of cmake is for this host.
+    `setup check` with no TOOL and the rule call check_table().
 
 Pin of cmake
     The rows of the pin cmake of utils/pins.txt give one version of CMake and
-    ctest, with the SHA-256 of the manylinux wheel of CMake on PyPI for each
-    platform.  The rows must give one version.  read_pin() reads them.  The
-    configure step rejects a CMake of another version (cmake/CMakePin.cmake),
-    and this module is the check that rejects a ctest of another version.
+    ctest, with the SHA-256 of the release source of CMake.  The rows must
+    give one version.  read_pin() reads them.
+
+    `setup install cmake` builds that source with the patches of
+    utils/toolchain/cmake/patches/ (the built tools of assay.setup.install).
+    A CMake with no patch gives the same version line, and it is slow on a
+    host with many CPUs.  So a check of the version is not sufficient.  The
+    stamp beside the bin directory of the install names the source and each
+    patch, and build_problem() tells why a cmake or a ctest is not of that
+    build.  The configure step rejects a CMake of another version or of
+    another build (cmake/CMakePin.cmake), and this module is the check that
+    rejects such a ctest.
 
 Installed tools
     `setup check TOOL...` makes sure that each named tool of the tools
@@ -52,18 +59,19 @@ Programs of a build directory
     PATH.  PATH can hold a ctest of another version, and ctest does not
     reject a build directory that another version configured.  A module that
     configures a new build directory runs the cmake of PATH, and the
-    configure step rejects that cmake when its version is not the pin.  A
+    configure step rejects that cmake when it is not of the pin.  A
     module that runs cmake or ctest with no build directory, for example a
     self-test outside ctest, takes the program of PATH only when that program
-    gives the pinned version (pinned_program).
+    gives the pinned version and is of the pinned build (pinned_program).
 
 Check of a build (`setup check --build-dir BUILD_DIR`, the rule tool-pins)
-    Each of these programs must give the pinned version:
+    Each of these programs must give the pinned version, and its stamp must
+    name the pinned build:
     * The ctest that runs the check: the nearest ancestor process whose name
       in /proc/PID/comm is ctest.  The check runs /proc/PID/exe --version, so
       it reads the program of that process, also when a wrapper started it.
     * CMAKE_COMMAND and CMAKE_CTEST_COMMAND of the build directory.
-    A program of another version is an error.  A run with no ctest ancestor,
+    A program of another version or build is an error.  A run with no ctest ancestor,
     a program whose version the check cannot read and a table with no row of
     cmake or with two versions of it are errors too.  Each finding has the
     place of the first row of the pin cmake.
@@ -122,7 +130,10 @@ class PinError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class CmakePin:
-    """The pinned version of CMake, the SHA-256 of the wheel of each platform, and the line of the first row."""
+    """The pinned version of CMake, the SHA-256 of the source of each row, and the line of the first row.
+
+    The key of a digest is the platform of its row, "" for a row that serves each host.
+    """
 
     version: str
     digests: dict[str, str]
@@ -191,6 +202,21 @@ def program_version(program: str | Path) -> tuple[str, str] | None:
     return None
 
 
+def build_problem(program: str | Path, table: tuple[pin_table.Pin, ...] | None = None) -> str | None:
+    """Return why a cmake or a ctest is not of the pinned source with each patch, or None (the pin of cmake).
+
+    Args:
+        program: The path of the program, or the exe link of its process
+        table: The pins, by default the pin table of the tree
+    """
+    from assay.setup import install
+
+    try:
+        return install.program_problem(PIN_NAME, Path(program), table)
+    except install.InstallError as problem:
+        return str(problem)
+
+
 def configured_program(build_dir: Path, name: str) -> str:
     """Return the cmake or the ctest of a configured build directory, from its CMake cache (assay.readers.cmake).
 
@@ -221,7 +247,7 @@ def configured_program(build_dir: Path, name: str) -> str:
 
 @functools.cache
 def pinned_program(name: str) -> str:
-    """Return the cmake or the ctest of PATH, when it gives the pinned version.
+    """Return the cmake or the ctest of PATH, when it gives the pinned version and is of the pinned build.
 
     Use it only where no build directory exists.  The result of each name is
     kept for the life of the process.
@@ -233,7 +259,7 @@ def pinned_program(name: str) -> str:
         The path of the program
 
     Raises:
-        PinError: If PATH holds no such program, or the program gives another version
+        PinError: If PATH holds no such program, or the program is of another version or another build
     """
     pin = read_pin()
     program = shutil.which(name)
@@ -244,6 +270,9 @@ def pinned_program(name: str) -> str:
         shown = f"{found[0]} {found[1]}" if found else "no version"
         raise PinError(f"the {name} of PATH, {program}, gives {shown}, but {pin_table.PINS_PATH} pins "
                        f"{pin.version}.  {install_hint()}")
+    problem = build_problem(program)
+    if problem is not None:
+        raise PinError(f"the {name} of PATH, {program}, is not of the pinned build: {problem}  {install_hint()}")
     return program
 
 
@@ -291,12 +320,13 @@ def ancestor_ctest(proc_root: Path = PROC, pid: int | None = None) -> Path | Non
 # ── The check of a build ───────────────────────────────────────────────────
 
 
-def judge_program(pin: CmakePin, name: str, program: str | Path, what: str, remedy: str,
-                  kind: str = "build-program", entity: str = "") -> check_report.Finding | None:
-    """Return an error when a program does not give the pinned version, else None.
+def judge_program(pin: CmakePin, table: tuple[pin_table.Pin, ...], name: str, program: str | Path, what: str,
+                  remedy: str, kind: str = "build-program", entity: str = "") -> check_report.Finding | None:
+    """Return an error when a program does not give the pinned version or is not of the pinned build, else None.
 
     Args:
         pin: The pin
+        table: The pins of the tree that the check reads
         name: "cmake" or "ctest", the program that the place must hold
         program: The program to run.  A link of /proc runs the program of its process
         what: The role and the path of the program, for the message
@@ -306,11 +336,15 @@ def judge_program(pin: CmakePin, name: str, program: str | Path, what: str, reme
     """
     found = program_version(program)
     if found == (name, pin.version):
-        return None
-    shown = f"{found[0]} {found[1]}" if found else "no version on the first line of --version"
-    return check_report.Finding("error", pin_table.PINS_PATH, pin.line, CHECK,
-                                f"{what} gives {shown}, but this file pins {name} {pin.version}.  {remedy}",
-                                kind, entity or name)
+        problem = build_problem(program, table)
+        if problem is None:
+            return None
+        message = f"{what} is not of the build of this file and of the patches of CMake: {problem}"
+    else:
+        shown = f"{found[0]} {found[1]}" if found else "no version on the first line of --version"
+        message = f"{what} gives {shown}, but this file pins {name} {pin.version}."
+    return check_report.Finding("error", pin_table.PINS_PATH, pin.line, CHECK, f"{message}  {remedy}", kind,
+                                entity or name)
 
 
 def link_target(link: Path) -> str:
@@ -321,17 +355,19 @@ def link_target(link: Path) -> str:
         return str(link)
 
 
-def build_findings(pin: CmakePin, build_dir: Path, proc_root: Path, pid: int | None) -> list[check_report.Finding]:
+def build_findings(pin: CmakePin, table: tuple[pin_table.Pin, ...], build_dir: Path, proc_root: Path,
+                   pid: int | None) -> list[check_report.Finding]:
     """Check the ctest that runs this process and the two programs of the build directory against the pin.
 
     Args:
         pin: The pin of CMake
+        table: The pins of the tree that the check reads
         build_dir: The build directory of the run
         proc_root: The process file system, or a copy of its shape for a plant
         pid: The process of the check, with a ctest ancestor that the check reads, by default this process
 
     Returns:
-        One error for each program that does not give the pinned version, at the first row of the pin
+        One error for each program that is not of the pinned version and build, at the first row of the pin
     """
     findings: list[check_report.Finding] = []
     try:
@@ -345,7 +381,8 @@ def build_findings(pin: CmakePin, build_dir: Path, proc_root: Path, pid: int | N
             f"no ctest runs this check, so it cannot read the version of the ctest of the run.  Run the test "
             f"guard_tool_pins with {configured_ctest}.", "run-program", "ctest"))
     else:
-        found = judge_program(pin, "ctest", runner, f"the ctest that runs the tests ({link_target(runner)})",
+        found = judge_program(pin, table, "ctest", runner,
+                              f"the ctest that runs the tests ({link_target(runner)})",
                               f"Run the tests with the ctest of the build directory, {configured_ctest}.",
                               "run-program")
         findings.extend([found] if found else [])
@@ -356,7 +393,7 @@ def build_findings(pin: CmakePin, build_dir: Path, proc_root: Path, pid: int | N
             findings.append(check_report.Finding("error", pin_table.PINS_PATH, pin.line, CHECK, str(error),
                                                  "build-program", entry))
             continue
-        found = judge_program(pin, name, program, f"{entry} of {build_dir} ({program})",
+        found = judge_program(pin, table, name, program, f"{entry} of {build_dir} ({program})",
                               f"Configure the build directory again with the pinned CMake.  {install_hint()}",
                               "build-program", entry)
         findings.extend([found] if found else [])
@@ -585,7 +622,7 @@ def check_table(request: TableCheck) -> list[check_report.Finding]:
             findings += model_findings(pin, table)
     if request.build_dir is not None:
         try:
-            findings += build_findings(read_pin(table), request.build_dir, request.proc_root, request.pid)
+            findings += build_findings(read_pin(table), table, request.build_dir, request.proc_root, request.pid)
         except PinError as problem:
             findings.append(check_report.Finding("error", pin_table.PINS_PATH, problem.line, CHECK, str(problem),
                                                  "build-program", PIN_NAME))

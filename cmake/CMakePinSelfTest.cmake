@@ -5,7 +5,9 @@
 # version with a message that gives the pin and the install command.  It must
 # reject a pin table that is absent, that has no row of cmake, that gives no
 # version X.Y.Z or that gives two versions.  The pin table of the tree must
-# give the version of the CMake that runs this test.  Two configures of a
+# give the version of the CMake that runs this test, and the stamp of that CMake
+# must name each patch of the tree.  The check of the build must reject a CMake
+# with no stamp and a stamp of different patches.  Two configures of a
 # scratch project that makes the call of the root CMakeLists.txt show the
 # whole path.  A pin of another version stops the configure with the message,
 # and a pin of the running version lets the configure complete.
@@ -90,6 +92,48 @@ expect_refusal("a pin table with no row of cmake" "${WORK}/empty.txt" "${CMAKE_V
 expect_refusal("a pin table with two versions" "${WORK}/two_versions.txt" "${CMAKE_VERSION}" "gives the two versions")
 expect_refusal("a version that is not X.Y.Z" "${WORK}/short_version.txt" "${CMAKE_VERSION}"
                "does not give a version X\\.Y\\.Z")
+
+# Record a failure when the check of the build of PROGRAM against the list
+# PATCHES does not give the verdict WANTED, accepts or rejects.  A rejection must
+# give the install command.
+function(expect_build wanted label patches program)
+  crucible_cmake_build_problem("${patches}" "${program}" problem)
+  if(problem STREQUAL "")
+    set(verdict accepts)
+  elseif(problem MATCHES "python3 .*/utils/bin/setup install cmake\n")
+    set(verdict rejects)
+  else()
+    set(verdict "rejects it with no install command")
+  endif()
+  if(NOT verdict STREQUAL wanted)
+    set(failures "${failures}\n  ${label}: the check ${verdict}, and not ${wanted}:\n${problem}" PARENT_SCOPE)
+  endif()
+endfunction()
+
+# Three installs with a program: one with the stamp of the patch 0001, one with
+# the stamp of a build with no patch, and one with no stamp.
+set(patch "${WORK}/patches/0001-one.patch")
+file(WRITE "${patch}" "one\n")
+file(SHA256 "${patch}" patch_digest)
+foreach(install patched unpatched plain)
+  file(WRITE "${WORK}/${install}/bin/cmake" "a program\n")
+endforeach()
+file(WRITE "${WORK}/patched/.crucible-pin" "4.4.2 ${digest}\npatch 0001-one.patch ${patch_digest}\nconfigure -DA=B\n")
+file(WRITE "${WORK}/unpatched/.crucible-pin" "4.4.2 ${digest}\nconfigure -DA=B\n")
+file(CREATE_LINK "${WORK}/patched/bin/cmake" "${WORK}/link" SYMBOLIC)
+expect_build(accepts "an install with the patch" "${patch}" "${WORK}/patched/bin/cmake")
+expect_build(accepts "a symlink to an install with the patch" "${patch}" "${WORK}/link")
+expect_build(rejects "an install with no stamp" "${patch}" "${WORK}/plain/bin/cmake")
+expect_build(rejects "an install of a build with no patch" "${patch}" "${WORK}/unpatched/bin/cmake")
+expect_build(accepts "an install with no stamp, when the tree has no patch" "" "${WORK}/plain/bin/cmake")
+expect_build(rejects "an install with a patch that the tree does not have" "" "${WORK}/patched/bin/cmake")
+file(WRITE "${WORK}/patches/0002-two.patch" "two\n")
+expect_build(rejects "an install with one patch of two" "${patch};${WORK}/patches/0002-two.patch"
+             "${WORK}/patched/bin/cmake")
+file(WRITE "${patch}" "changed\n")
+expect_build(rejects "an install with an older form of the patch" "${patch}" "${WORK}/patched/bin/cmake")
+file(GLOB tree_patches "${CMAKE_CURRENT_LIST_DIR}/../utils/toolchain/cmake/patches/*.patch")
+expect_build(accepts "the CMake that runs this test" "${tree_patches}" "${CMAKE_COMMAND}")
 
 # A scratch project that makes the call of the root CMakeLists.txt.
 file(MAKE_DIRECTORY "${WORK}/project")

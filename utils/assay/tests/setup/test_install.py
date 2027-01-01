@@ -20,10 +20,11 @@ import zipfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Literal
+from unittest import mock
 
-from assay.core import cache
+from assay.core import cache, git
 from assay.core import pins as pin_table
 from assay.setup import install
 
@@ -170,7 +171,7 @@ def write_stand_in(directory: Path, version: str, stamp: str) -> Path:
                            f'echo "CMake suite maintained and supported by Kitware."\n', encoding="utf-8")
         program.chmod(0o755)
     if stamp:
-        (directory / install.STAMP).write_text(f"{stamp}\n", encoding="utf-8")
+        (directory / install.STAMP).write_text(stamp, encoding="utf-8")
     return directory
 
 
@@ -238,12 +239,12 @@ def check_cases(expect: Expect, work: Path) -> None:
                    for name in ("tree-sitter", "clang-format")))
     expect("a platform with no pin is rejected with the status 4",
            refused(lambda: install.pin_of(install.TOOLS["tree-sitter"], table, "windows-i686"), 4)
-           and refused(lambda: install.pin_of(cmake, table, "darwin-aarch64"), 4))
-    expect("the wheel of x86_64 is the manylinux2014 wheel", PurePosixPath(cmake_pin.source).name
-           == f"cmake-{version}-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl")
+           and refused(lambda: install.pin_of(install.TOOLS["mold"], table, "darwin-aarch64"), 4))
+    expect("the pin of cmake is the release source of its version, which serves each host",
+           cmake_pin.platform == ""
+           and cmake_pin.source.endswith(f"/Kitware/CMake/releases/download/v{version}/cmake-{version}.tar.gz"))
     root = work / "tools"
-    for name, slug in (("tree-sitter", "linux-x64"), ("cmake", "x86_64"), ("mold", "x86_64"),
-                       ("clang-format", "x86_64")):
+    for name, slug in (("tree-sitter", "linux-x64"), ("mold", "x86_64"), ("clang-format", "x86_64")):
         tool = install.TOOLS[name]
         pin = install.pin_of(tool, table, "linux-x86_64")
         directory = install.directory_of(tool, pin, root, table)
@@ -251,13 +252,16 @@ def check_cases(expect: Expect, work: Path) -> None:
                f"and the digest tag",
                directory.parent == root and directory.name == f"{tool.prefix}{pin.version}-{slug}-{pin.digest[:16]}")
     stand = work / "stand"
-    good = write_stand_in(stand / "pinned", version, f"{version} {cmake_pin.digest}")
+    stamp = install.cmake_stamp(cmake_pin, "build", table)
+    unpatched = "".join(line for line in stamp.splitlines(keepends=True) if not line.startswith("patch "))
+    good = write_stand_in(stand / "pinned", version, stamp)
     expect("verify_installed accepts an install at the pin",
            not refused(lambda: install.verify_installed(cmake, good, cmake_pin, table)))
     cases = {
-        "programs of another version": write_stand_in(stand / "other", "4.3.0", f"{version} {cmake_pin.digest}"),
+        "programs of another version": write_stand_in(stand / "other", "4.3.0", stamp),
         "an install with no stamp": write_stand_in(stand / "unstamped", version, ""),
-        "the stamp of another pin": write_stand_in(stand / "stale", version, f"4.3.0 {cmake_pin.digest}"),
+        "the stamp of another pin": write_stand_in(stand / "stale", version, stamp.replace(version, "4.3.0", 1)),
+        "the stamp of a build with no patch": write_stand_in(stand / "unpatched", version, unpatched),
     }
     for what, directory in cases.items():
         expect(f"verify_installed rejects {what}",
@@ -565,6 +569,107 @@ def pip_cases(expect: Expect, work: Path) -> None:
            and sorted(child.name for child in other_root.iterdir()) == [])
 
 
+# ── The build of CMake with no network ─────────────────────────────
+
+# The bootstrap of a stand-in CMake.  Its build gives the two programs the version of the file version.txt.
+PLANTED_BOOTSTRAP = """#!/bin/sh
+for word; do
+  case "$word" in
+    --prefix=*) prefix="${word#--prefix=}" ;;
+  esac
+done
+version="$(cat "$(dirname "$0")/version.txt")"
+mkdir bin
+for name in cmake ctest; do
+  printf '#!/bin/sh\\necho "%s version %s"\\n' "$name" "$version" > "bin/$name"
+  chmod 755 "bin/$name"
+done
+cat > build.ninja <<END
+rule install
+  command = mkdir -p $prefix && cp -r bin $prefix/
+build all: phony
+build install: install
+default all
+END
+"""
+
+
+def planted_cmake_archive(directory: Path) -> Path:
+    """Write the archive of a stand-in CMake whose file version.txt gives the version 9.9.8, and return its path."""
+    top = directory / "cmake-9.9.9"
+    top.mkdir(parents=True)
+    (top / "version.txt").write_text("9.9.8\n", encoding="utf-8")
+    (top / "bootstrap").write_text(PLANTED_BOOTSTRAP, encoding="utf-8")
+    (top / "bootstrap").chmod(0o755)
+    path = directory / "cmake-9.9.9.tar.gz"
+    with tarfile.open(path, "w:gz") as archive:
+        archive.add(top, arcname=top.name)
+    return path
+
+
+def planted_patch(directory: Path, before: str, after: str) -> Path:
+    """Write a directory with one patch of version.txt from a version to a different one, and return it."""
+    directory.mkdir()
+    (directory / "0001-change-the-version.patch").write_text(
+        f"The cause of the patch.\n---\ndiff --git a/version.txt b/version.txt\n--- a/version.txt\n"
+        f"+++ b/version.txt\n@@ -1 +1 @@\n-{before}\n+{after}\n", encoding="utf-8")
+    return directory
+
+
+def cmake_cases(expect: Expect, work: Path) -> None:
+    """Build a planted CMake, and tell its programs from a CMake with no patch or with a different one.
+
+    The source gives the version 9.9.8, and its patch gives the version of the
+    pin, so a build with no patch never passes the check of the version.
+    """
+    source = planted_cmake_archive(work / "source")
+    digest = install.sha256_of(source)
+    table = pin_table.parse(f"# a planted pin table\nformat 1\npin cmake via=archive version=9.9.9 "
+                            f"source=file://{source} sha256={digest} | a stand-in\n", "planted")
+    good = planted_patch(work / "good", "9.9.8", "9.9.9")
+    repository = work / "repository"
+    repository.mkdir()
+    git.init(repository)
+    root = repository / "tools"
+    with mock.patch.object(install, "CMAKE_PATCHES", good), environment(DESTDIR=str(work / "elsewhere")):
+        directory = install.install("cmake", root, copy_fetch, table)
+        patch = good / "0001-change-the-version.patch"
+        expect("an install of cmake applies the patch also inside a repository, builds the source and installs it, and "
+               "the DESTDIR of the caller moves nothing",
+               install.run_program([str(directory / "bin" / "cmake")]) == (0, "cmake version 9.9.9\n")
+               and leftovers(root) == [] and not (work / "elsewhere").exists())
+        expect("the stamp of cmake names the source, the patch with its SHA-256 and the words of the configure",
+               (directory / install.STAMP).read_text()
+               == f"9.9.9 {digest}\npatch {patch.name} {install.sha256_of(patch)}\n"
+                  f"configure {' '.join(install.CMAKE_WORDS)}\n")
+        expect("the name of the directory of cmake holds the word build, and not the digest tag of the source",
+               directory.name.startswith("cmake-9.9.9-build-") and not directory.name.endswith(digest[:16]))
+        expect("a second install keeps the build", install.install("cmake", root, copy_fetch, table) == directory)
+        link = work / "ctest"
+        link.symlink_to(directory / "bin" / "ctest")
+        expect("a program of the install has no problem, also through a symlink",
+               install.program_problem("cmake", directory / "bin" / "cmake", table) is None
+               and install.program_problem("cmake", link, table) is None)
+        plain = write_stand_in(work / "plain", "9.9.9", "")
+        expect("a cmake of the same version with no stamp is not of the install",
+               install.program_problem("cmake", plain / "bin" / "cmake", table) is not None)
+    with mock.patch.object(install, "CMAKE_PATCHES", planted_patch(work / "changed", "9.9.8", "9.9.7")):
+        tool = install.TOOLS["cmake"]
+        expect("a change of a patch gives a new directory, and the old install is not of the pin any more",
+               install.directory_of(tool, install.pin_of(tool, table), root, table) != directory
+               and install.program_problem("cmake", directory / "bin" / "cmake", table) is not None)
+        expect("an install refuses a build that gives a different version, with the status 2, and adds nothing",
+               refused(lambda: install.install("cmake", root, copy_fetch, table), 2)
+               and [child.name for child in root.iterdir()] == [directory.name])
+    with mock.patch.object(install, "CMAKE_PATCHES", planted_patch(work / "foreign", "1.0.0", "9.9.9")):
+        expect("an install refuses a patch that does not apply, with the status 2, and adds nothing",
+               refused(lambda: install.install("cmake", root, copy_fetch, table), 2)
+               and [child.name for child in root.iterdir()] == [directory.name])
+
+
+# ── The build of AFL++ ─────────────────────────────────────────────
+
+
 def planted_compiler(path: Path, identity: str) -> Path:
     """Write a planted g++ whose `-v` writes the identity to the standard error, and return it."""
     path.write_text(f"#!{sys.executable} -I\nimport sys\nsys.stderr.write({identity!r})\n", encoding="utf-8")
@@ -573,7 +678,7 @@ def planted_compiler(path: Path, identity: str) -> Path:
 
 
 def built_cases(expect: Expect, work: Path) -> None:
-    """Check the built tool AFL++: its pin, its directory and stamp from the patched GCC, and its check (the built tool)."""
+    """Check the built tool AFL++: its pin, its directory and stamp from the patched GCC, and its check (the built tools)."""
     tool = install.TOOLS["aflplusplus"]
     pin = install.pin_of(tool, pin_table.load())
     expect("the pin of AFL++ is the archive of one commit of AFL++, which serves each host, with its SHA-256",
@@ -626,7 +731,7 @@ def main(argv: list[str]) -> int:
         work = Path(scratch)
         for group, cases in (("directories", directory_cases), ("checks", check_cases), ("wheels", wheel_cases),
                              ("tarballs", tarball_cases), ("sources", source_cases), ("pip", pip_cases),
-                             ("built", built_cases)):
+                             ("cmake", cmake_cases), ("built", built_cases)):
             (work / group).mkdir()
             cases(expect, work / group)
     if failures:

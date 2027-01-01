@@ -1,0 +1,58 @@
+From: Grigory Evko <grigory@evko.io>
+Date: Fri, 1 Jan 2027 18:00:00 +0000
+Subject: [PATCH] kwsys: read the text of /proc/cpuinfo with no copy
+
+Each configure of a top-level project collects the facts of the host for the
+instrumentation of CMake, also when no query asks for them:
+cmake::Configure calls cmInstrumentation::InstrumentCommand, and that calls
+SystemInformation::RunCPUCheck.  No variable and no cache entry prevents it.
+
+ExtractValueFromCpuInfoFile takes the text of /proc/cpuinfo by value, and it
+calls itself one time for each match of a word that is not the whole key.
+Each of these calls thus holds a copy of the whole text.  The text has one
+block for each CPU, so the cost grows with the square of the count of CPUs.
+
+On a host with 240 CPUs the text has 378 KB.  A configure of a project of two
+lines then takes 113,600 page faults, 457 MB of peak memory and 0.41 seconds.
+On a busy host, where a page fault is slow, it takes 5 to 12 seconds.
+
+Take the text by reference, and copy only the value.  The same configure then
+takes 1,690 page faults, 13 MB and 0.02 seconds.  The function gives the same
+value for each word.
+
+CMake 3.31.10 does not have this cost.
+---
+diff --git a/Source/kwsys/SystemInformation.cxx b/Source/kwsys/SystemInformation.cxx
+--- a/Source/kwsys/SystemInformation.cxx
++++ b/Source/kwsys/SystemInformation.cxx
+@@ -443,8 +443,8 @@
+
+   // For Linux and Cygwin, /proc/cpuinfo formats are slightly different
+   bool RetrieveInformationFromCpuInfoFile();
+-  std::string ExtractValueFromCpuInfoFile(std::string buffer, char const* word,
+-                                          size_t init = 0);
++  std::string ExtractValueFromCpuInfoFile(std::string const& buffer,
++                                          char const* word, size_t init = 0);
+
+   bool QueryLinuxMemory();
+   bool QueryCygwinMemory();
+@@ -3391,7 +3391,7 @@
+
+ /** Extract a value from the CPUInfo file */
+ std::string SystemInformationImplementation::ExtractValueFromCpuInfoFile(
+-  std::string buffer, char const* word, size_t init)
++  std::string const& buffer, char const* word, size_t init)
+ {
+   size_t pos = buffer.find(word, init);
+   if (pos != std::string::npos) {
+@@ -3410,9 +3410,7 @@
+           return this->ExtractValueFromCpuInfoFile(buffer, word, pos2);
+         }
+       }
+-      buffer.erase(0, pos + 2);
+-      buffer.resize(pos2 - pos - 2);
+-      return buffer;
++      return buffer.substr(pos + 2, pos2 - pos - 2);
+     }
+   }
+   this->CurrentPositionInFile = std::string::npos;

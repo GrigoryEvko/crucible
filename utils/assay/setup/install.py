@@ -13,10 +13,10 @@ Tools
                  runtime loads such a grammar.  So the CLI of the kit is the
                  only program that can read the grammar, and each AST gate
                  calls it.  --print-bin prints bin/tree-sitter of the kit.
-    cmake       The cmake and the ctest of the pin cmake: the CMake prefix
-                 of the manylinux wheel of CMake on PyPI.  A wheel is a zip
-                 file, so the install needs no pip.  --print-bin prints the
-                 bin directory.
+    cmake        The cmake and the ctest of the pin cmake: the release source
+                 of CMake with the patches of utils/toolchain/cmake/patches/,
+                 built on this host (the built tools).  --print-bin prints
+                 the bin directory.
     mold         The linker mold (the pin mold): the tarball of a release of
                  mold.  Each link of the tree gives the compiler -fuse-ld=mold
                  and -B with the bin directory of the install
@@ -112,23 +112,44 @@ Tools
                  --print-bin prints the bin directory.
     aflplusplus  The AFL++ tools of the nightly fuzz campaigns (the pin
                  aflplusplus), built from their source for the patched GCC
-                 (the built tool).  --print-bin prints the bin directory,
+                 (the built tools).  --print-bin prints the bin directory,
                  which `loop fuzz` reads (assay.loop.fuzz).
     No tool comes from PATH, because a program of PATH is an input that no pin
-    holds.  The build of aflplusplus runs make and the shell of the host, as
-    the build of the patched GCC does.
+    holds.  The builds of aflplusplus and cmake run the shell and the make or
+    the ninja of the host, as the build of the patched GCC does.
 
-Built tool
-    The GCC plugin of AFL++ loads only into the GCC whose plugin headers built
-    it: it refuses a GCC with a different version, date or configuration.  So
-    the install builds AFL++ with the patched GCC of the toolchain file
+Built tools
+    aflplusplus and cmake are builds of their pinned source on this host.  A
+    Tool with `identity` is a built tool.  The text of identity() names what
+    the pin does not hold.  Its SHA-256 goes into the name of the directory,
+    and its text or its SHA-256 goes into the stamp.  So a change of it needs
+    a new install, and the old directory stays until the rule of the section
+    Bound removes it.  Use `loop heavy -- ... setup install TOOL` to bound the
+    jobs of a build.
+
+    cmake: the install applies each patch of utils/toolchain/cmake/patches/
+    to the release source in name sequence, and the head of a patch gives its
+    cause.  Then `bootstrap` of the source builds a small CMake with the
+    compiler and the ninja of the host, and the small CMake configures the
+    whole one with the words of CMAKE_WORDS.  The build has no OpenSSL, so its
+    cmake and its ctest read no https address, and no command of the tree
+    gives them one.  The patched cmake gives the version line of the release,
+    so each check of the version accepts it.  Only the stamp tells it from a
+    CMake with no patch.  The stamp holds the version and the SHA-256 of the
+    source, one line `patch NAME SHA256` for each patch, and the words of the
+    configure (cmake_identity()).  cmake/CMakePin.cmake and assay.setup.pins
+    read the stamp of a cmake or a ctest that runs (program_problem()).
+
+    aflplusplus: the GCC plugin of AFL++ loads only into the GCC whose plugin
+    headers built it: it refuses a GCC with a different version, date or
+    configuration.  So the install builds AFL++ with the patched GCC of the
+    toolchain file
     (toolchain_compilers() of assay.setup.gcc), with no LLVM mode and no
     Python mode.  It runs `make all` and then `make install` into the staging
     directory, with AFL_CC and AFL_CXX of that GCC, so the own test of the
     build compiles with it.  The output of `g++-16p -v` names that GCC
-    (compiler_identity()).  Its SHA-256 goes into the name of the directory
-    and into the stamp, so a new build of the patched GCC needs a new install,
-    and the old directory stays until the rule of the section Bound removes it.  The check
+    (compiler_identity()), so a new build of the patched GCC needs a new
+    install of AFL++.  The check
     compiles a probe unit with afl-g++-fast and that GCC, which fails when
     the plugin and the GCC disagree.  afl-cc finds the plugin in ../lib/afl
     beside its own program, so the directory works at each path.
@@ -215,9 +236,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from assay.core import cache
+from assay.core import cache, git, proc
 from assay.core import pins as pin_table
-from assay.core import proc
 from assay.core.paths import REPO_ROOT
 from assay.setup import gcc as patched_gcc
 
@@ -397,15 +417,16 @@ def download(url: str, target: Path) -> None:
 
 
 def run_program(argv: list[str], environment: dict[str, str] | None = None, with_errors: bool = False,
-                timeout_s: float = PROGRAM_TIMEOUT_S) -> tuple[int, str]:
-    """Run an installed program, and return its exit status and its output.
+                timeout_s: float = PROGRAM_TIMEOUT_S, cwd: Path | None = None) -> tuple[int, str]:
+    """Run an installed program or a step of a build, and return its exit status and its output.
 
     With with_errors, the output holds the errors of the program too.  A
     program that cannot start or that runs past its time limit gives the
-    status 127.
+    status 127.  `cwd` is its working directory, by default the one of this
+    process.
     """
     try:
-        completed = proc.run(proc.Command(argv, timeout_s=timeout_s, env=environment,
+        completed = proc.run(proc.Command(argv, timeout_s=timeout_s, env=environment, cwd=cwd,
                                           stderr=proc.Output.MERGE if with_errors else proc.Output.DISCARD))
     except proc.ToolFailed as error:
         return 127, str(error)
@@ -454,8 +475,8 @@ class Tool:
     --print-bin prints.  A tool with `exports_bin` gives its bin directory to
     GITHUB_PATH.  `requires` names the pins of the packages of a tool of
     via=pip, other than its own pin (the pip tools).  `identity` gives the
-    text that names the toolchain of a built tool, or is None (the built
-    tool).
+    text that names what the pin of a built tool does not hold, or is None
+    (the built tools).
     """
 
     name: str
@@ -516,11 +537,11 @@ def tool_digest(tool: Tool, pin: pin_table.Pin, table: Pins) -> str:
 
     It is the digest of the pin.  For a tool with more pins, it is the
     SHA-256 of the name and the digest of each of its pins.  For a built tool,
-    it is the SHA-256 of the digest of the pin and the identity of its
-    toolchain (the built tool).
+    it is the SHA-256 of the digest of the pin and the text of identity()
+    (the built tools).
 
     Raises:
-        InstallError: If the table has no pin of a package of the tool, or the toolchain of a built tool is absent
+        InstallError: If the table has no pin of a package of the tool, or the compiler of a built tool is absent
     """
     if tool.identity is not None:
         return hashlib.sha256(f"{pin.digest}\n{tool.identity()}".encode()).hexdigest()
@@ -648,7 +669,7 @@ def kit_stamp_matches(directory: Path, pin: pin_table.Pin, slug: str, table: Pin
     return None
 
 
-# The version line of ruff, and the stamp of cmake, mold and clang-format.
+# The version line of ruff, and the stamp of mold and clang-format.
 
 
 def check_named_version(name: str, line: str, version: str) -> None:
@@ -662,12 +683,12 @@ def check_named_version(name: str, line: str, version: str) -> None:
 
 
 def version_stamp(pin: pin_table.Pin, slug: str, table: Pins) -> str:
-    """Return the stamp of cmake, mold or clang-format: the version and the SHA-256."""
+    """Return the stamp of mold or clang-format, and the first line of the stamp of cmake: the version and the SHA-256."""
     return f"{pin.version} {pin.digest}\n"
 
 
 def version_stamp_matches(directory: Path, pin: pin_table.Pin, slug: str, table: Pins) -> str | None:
-    """Return why the stamp of cmake, mold or clang-format does not name the pin, or None."""
+    """Return why the stamp of mold or clang-format does not name the pin, or None."""
     try:
         found = (directory / STAMP).read_text(encoding="utf-8").strip()
     except OSError:
@@ -677,7 +698,7 @@ def version_stamp_matches(directory: Path, pin: pin_table.Pin, slug: str, table:
     return None
 
 
-# The wheels of PyPI with a program: cmake and clang-format.
+# The programs with a line `NAME version VERSION`: cmake, ctest and clang-format.
 
 
 def check_version_line(name: str, line: str, version: str) -> None:
@@ -764,10 +785,9 @@ def verify_mold(directory: Path, pin: pin_table.Pin, table: Pins) -> None:
 def unpack_wheel(package: str, download_path: Path, staging: Path, pin: pin_table.Pin) -> Path:
     """Unpack the directory PACKAGE/data of a wheel into staging/out, and return staging/out.
 
-    The wheel of CMake holds the CMake prefix in cmake/data, and the wheel of
-    clang-format holds its program in clang_format/data/bin.  The unpack of a
-    zip file does not give a program its mode bits.  This function gives each
-    program of bin its mode bit.
+    The wheel of clang-format holds its program in clang_format/data/bin.  The
+    unpack of a zip file does not give a program its mode bits.  This function
+    gives each program of bin its mode bit.
 
     Raises:
         InstallError: If the wheel holds no directory PACKAGE/data/bin
@@ -993,7 +1013,119 @@ def verify_sail(directory: Path, pin: pin_table.Pin, table: Pins) -> None:
         raise InstallError(f"{program} gives {output.strip()!r}, the pin says Sail {pin.version}.", NOT_PINNED)
 
 
-# The built tool of the fuzz campaigns (the built tool).
+# The built tools.
+
+# The bytes of the end of the output of a step of a build that an error gives.
+BUILD_OUTPUT_TAIL = 4000
+
+
+def run_build_step(words: list[str], environment: dict[str, str], timeout_s: float, cwd: Path | None = None) -> None:
+    """Run one step of the build of a tool.
+
+    Raises:
+        InstallError: With the status UNSUPPORTED when the step cannot start, and NOT_PINNED when it fails
+    """
+    status, output = run_program(words, environment, with_errors=True, timeout_s=timeout_s, cwd=cwd)
+    if status == 127:
+        raise InstallError(f"`{' '.join(words)}` cannot start: {output}", UNSUPPORTED)
+    if status != 0:
+        raise InstallError(f"`{' '.join(words)}` fails, and nothing was installed:\n{output[-BUILD_OUTPUT_TAIL:]}",
+                           NOT_PINNED)
+
+
+def built_stamp_problem(directory: Path, wanted: str, names: str) -> str | None:
+    """Return why the stamp of the directory of a built tool is not the wanted text, or None.
+
+    `names` tells what gives the wanted text, for the message.
+    """
+    try:
+        found = (directory / STAMP).read_text(encoding="utf-8")
+    except OSError:
+        found = ""
+    return None if found == wanted else f"the stamp of {directory} reads {found!r}, {names} say {wanted!r}."
+
+
+# CMake.
+
+# The patches of CMake, which the install applies in name sequence.  The head of each one gives its cause.
+CMAKE_PATCHES = REPO_ROOT / "utils" / "toolchain" / "cmake" / "patches"
+# The words of the configure of CMake.  No command of the tree downloads through cmake or ctest, so the build needs no
+# OpenSSL.
+CMAKE_WORDS = ("-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_USE_OPENSSL=OFF", "-DBUILD_TESTING=OFF",
+               "-DBUILD_CursesDialog=OFF", "-DBUILD_QtDialog=OFF")
+# The variables of the caller that would change the flags or the destination of the build.
+CMAKE_BUILD_VARIABLES = ("CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "DESTDIR")
+# The time limit of one step of the build, which takes approximately 25 minutes of one CPU.
+CMAKE_BUILD_TIMEOUT_S = proc.BUILD_S
+
+
+def cmake_patches() -> list[Path]:
+    """Return the patches of CMAKE_PATCHES in name sequence."""
+    return sorted(CMAKE_PATCHES.glob("*.patch"))
+
+
+def cmake_identity() -> str:
+    """Return the lines that name a build of CMake: each patch with its SHA-256, then the words of the configure.
+
+    crucible_cmake_build_problem() of cmake/CMakePin.cmake reads the lines of the patches in the stamp.
+    Complexity: linear in the size of the patches.
+    """
+    lines = [f"patch {patch.name} {sha256_of(patch)}\n" for patch in cmake_patches()]
+    return "".join([*lines, f"configure {' '.join(CMAKE_WORDS)}\n"])
+
+
+def apply_cmake_patches(source: Path) -> None:
+    """Apply each patch of CMake to an unpacked source.
+
+    git apply skips each file in silence when a repository holds the source and the patch names no file of its top.
+    So the source is a repository of its own during the step.
+
+    Raises:
+        InstallError: If a patch does not apply
+    """
+    try:
+        git.init(source)
+        for patch in cmake_patches():
+            print(f"setup install cmake: apply {patch.name}", file=sys.stderr)
+            git.run(source, "apply", str(patch), extra={"LC_ALL": "C"})
+    except (git.GitError, git.NotIsolated) as error:
+        raise InstallError(f"a patch of CMake does not apply, and nothing was installed: {error}", NOT_PINNED) from None
+    shutil.rmtree(source / ".git")
+
+
+def cmake_build(download_path: Path, staging: Path, pin: pin_table.Pin) -> Path:
+    """Unpack the source of CMake, patch it, build it, install it into staging/out, and return staging/out.
+
+    The built tools give the steps.  ninja gets no -j, so it obeys the jobserver of `loop heavy`.
+    Complexity: one build of CMake.
+
+    Raises:
+        InstallError: With the status UNSUPPORTED when a step cannot start, and NOT_PINNED when a patch or a step fails
+    """
+    top = unpack_source(download_path, staging, pin)
+    apply_cmake_patches(top)
+    objects, out = staging / "build", staging / "out"
+    objects.mkdir()
+    environment = {name: value for name, value in proc.environment().items() if name not in CMAKE_BUILD_VARIABLES}
+    steps = ([str(top / "bootstrap"), "--generator=Ninja", f"--prefix={out}", "--", *CMAKE_WORDS], ["ninja"],
+             ["ninja", "install"])
+    for words in steps:
+        print(f"setup install cmake: {' '.join(words)}", file=sys.stderr)
+        run_build_step(words, environment, CMAKE_BUILD_TIMEOUT_S, objects)
+    return out
+
+
+def cmake_stamp(pin: pin_table.Pin, slug: str, table: Pins) -> str:
+    """Return the stamp of CMake: the version and the SHA-256 of the source, and the lines of cmake_identity()."""
+    return version_stamp(pin, slug, table) + cmake_identity()
+
+
+def cmake_stamp_matches(directory: Path, pin: pin_table.Pin, slug: str, table: Pins) -> str | None:
+    """Return why the stamp of CMake does not name the pin, each patch and the words of the configure, or None."""
+    return built_stamp_problem(directory, cmake_stamp(pin, slug, table), "the pin and the patches")
+
+
+# AFL++.
 
 # The programs of the AFL++ install that `loop fuzz` runs, and the plugin of the GCC mode.
 AFL_PROGRAMS = ("afl-fuzz", "afl-cmin", "afl-showmap", "afl-gcc-fast", "afl-g++-fast")
@@ -1001,9 +1133,8 @@ AFL_PLUGIN = Path("lib/afl/afl-gcc-pass.so")
 # The words of make for each step of the build: no Python mode, no Nyx mode, no LLVM mode, and an install root with no
 # prefix, so `make install` with DESTDIR puts bin and lib/afl at the top of the staging output.
 AFL_MAKE_WORDS = ("NO_PYTHON=1", "NO_NYX=1", "LLVM_CONFIG=/nonexistent", "PREFIX=")
-# The time limit of one step of the build, and the bytes of the end of its output that an error gives.
+# The time limit of one step of the build.
 AFL_BUILD_TIMEOUT_S = proc.TOOL_S
-AFL_OUTPUT_TAIL = 4000
 # The unit that afl-g++-fast compiles in the check of an install.
 AFL_PROBE = "int main() { return 0; }\n"
 
@@ -1013,7 +1144,7 @@ def afl_environment() -> dict[str, str]:
 
     Each variable of the process whose name starts with AFL_ goes, so an AFL_PATH of the shell, such as one that names
     the plugin of an AFL++ of ~/.local, does not reach the build or the check.  afl-cc then finds the plugin in
-    ../lib/afl beside its own program (built tool).
+    ../lib/afl beside its own program (the built tools).
     """
     c_compiler, cxx_compiler = patched_gcc.toolchain_compilers()
     inherited = {name: value for name, value in proc.environment().items() if not name.startswith("AFL_")}
@@ -1053,13 +1184,7 @@ def afl_build(download_path: Path, staging: Path, pin: pin_table.Pin) -> Path:
     steps = (["make", "-C", str(top), f"-j{proc.DEFAULT_JOBS}", "all"], ["make", "-C", str(top), "install",
                                                                          f"DESTDIR={out}"])
     for words in steps:
-        status, output = run_program([*words, *compilers, *AFL_MAKE_WORDS], afl_environment(), with_errors=True,
-                                     timeout_s=AFL_BUILD_TIMEOUT_S)
-        if status == 127:
-            raise InstallError(f"`{' '.join(words)}` cannot start: {output}", UNSUPPORTED)
-        if status != 0:
-            raise InstallError(f"`{' '.join(words)}` fails, and nothing was installed:\n{output[-AFL_OUTPUT_TAIL:]}",
-                               NOT_PINNED)
+        run_build_step([*words, *compilers, *AFL_MAKE_WORDS], afl_environment(), AFL_BUILD_TIMEOUT_S)
     return out
 
 
@@ -1101,14 +1226,7 @@ def afl_stamp_matches(directory: Path, pin: pin_table.Pin, slug: str, table: Pin
     Raises:
         InstallError: If the patched GCC is absent (compiler_identity())
     """
-    try:
-        found = (directory / STAMP).read_text(encoding="utf-8")
-    except OSError:
-        found = ""
-    wanted = afl_stamp(pin, slug, table)
-    if found != wanted:
-        return f"the stamp reads {found!r}, the pin and the patched GCC say {wanted!r}."
-    return None
+    return built_stamp_problem(directory, afl_stamp(pin, slug, table), "the pin and the patched GCC")
 
 
 TOOLS: dict[str, Tool] = {
@@ -1118,9 +1236,8 @@ TOOLS: dict[str, Tool] = {
         verify_kit, unpack_tarball, kit_stamp, kit_stamp_matches, lambda directory: directory / "bin" / "tree-sitter",
         True),
     "cmake": Tool(
-        "cmake", "cmake", "cmake-", {"linux-x86_64": "x86_64", "linux-aarch64": "aarch64"},
-        verify_cmake, functools.partial(unpack_wheel, "cmake"), version_stamp, version_stamp_matches,
-        lambda directory: directory / "bin", True),
+        "cmake", "cmake", "cmake-", {"": "build"}, verify_cmake, cmake_build, cmake_stamp, cmake_stamp_matches,
+        lambda directory: directory / "bin", True, identity=cmake_identity),
     "mold": Tool(
         "mold", "mold", "mold-", {"linux-x86_64": "x86_64", "linux-aarch64": "aarch64"},
         verify_mold, unpack_tarball, version_stamp, version_stamp_matches, lambda directory: directory / "bin", False),
@@ -1250,6 +1367,30 @@ def program(name: str, root: Path | None = None, table: Pins | None = None) -> P
     return TOOLS[name].program(installed(name, root, table))
 
 
+def program_problem(name: str, path: Path, table: Pins | None = None) -> str | None:
+    """Return why a program of a bin directory is not of an install of a tool at its pin, or None.
+
+    The stamp beside the bin directory decides, with each symlink of the path resolved, and the program does not run.
+    The check holds for a directory outside the tools directory too.  It records the use of an install at the pin.
+
+    Args:
+        name: A tool of TOOLS
+        path: The program, which can be a symlink, or the exe link of a process
+        table: The pins, by default the pin table of the tree
+
+    Raises:
+        InstallError: If the table has no pin of the tool for this host
+    """
+    tool = TOOLS[name]
+    pins = pin_table.load() if table is None else table
+    pin = pin_of(tool, pins)
+    directory = path.resolve().parent.parent
+    problem = tool.stamp_matches(directory, pin, tool.slug(pin), pins)
+    if problem is None:
+        mark_used(directory)
+    return problem
+
+
 def finish(tool: Tool, directory: Path, root: Path) -> None:
     """Record the use of a tool, remove each directory of the tool that no run used for long, and export its bin."""
     mark_used(directory)
@@ -1343,7 +1484,6 @@ def install_merge_driver() -> None:
     Raises:
         InstallError: If git cannot read or write the configuration
     """
-    from assay.core import git
     from assay.setup import merge_driver
 
     try:

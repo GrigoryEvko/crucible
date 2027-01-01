@@ -1,13 +1,19 @@
 cmake_minimum_required(VERSION 3.27)
 
 # The tree configures, builds and tests only with the CMake and the ctest that
-# the rows of cmake of utils/pins.txt pin.  A configure with a CMake of another
-# version stops here, before CMake tests the compiler.  A change of the pin
-# table makes the next build configure again (cmake/CMakePin.cmake).
+# the rows of cmake of utils/pins.txt pin, with the patches of
+# utils/toolchain/cmake/patches/.  A configure with a CMake of another version
+# or with no such patch stops here, before CMake tests the compiler.  A change
+# of the pin table or of a patch makes the next build configure again
+# (cmake/CMakePin.cmake).
 include(cmake/CMakePin.cmake)
 set(CRUCIBLE_CMAKE_PIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/utils/pins.txt")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CRUCIBLE_CMAKE_PIN_FILE}")
+file(GLOB CRUCIBLE_CMAKE_PATCHES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/utils/toolchain/cmake/patches/*.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CRUCIBLE_CMAKE_PIN_FILE}" ${CRUCIBLE_CMAKE_PATCHES})
 crucible_cmake_pin_problem("${CRUCIBLE_CMAKE_PIN_FILE}" "${CMAKE_VERSION}" CRUCIBLE_CMAKE_PIN_PROBLEM)
+if(CRUCIBLE_CMAKE_PIN_PROBLEM STREQUAL "")
+  crucible_cmake_build_problem("${CRUCIBLE_CMAKE_PATCHES}" "${CMAKE_COMMAND}" CRUCIBLE_CMAKE_PIN_PROBLEM)
+endif()
 if(NOT CRUCIBLE_CMAKE_PIN_PROBLEM STREQUAL "")
   message(FATAL_ERROR "${CRUCIBLE_CMAKE_PIN_PROBLEM}")
 endif()

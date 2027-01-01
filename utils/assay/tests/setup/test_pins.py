@@ -22,7 +22,7 @@ from assay.core import pins as pin_table
 from assay.core import proc, testing
 from assay.core.paths import SETUP
 from assay.readers import cmake as cmake_reader
-from assay.setup import pins
+from assay.setup import install, pins
 
 TOOLS = ("ASSAY_TEST_CMAKE", "ASSAY_TEST_CTEST", "ASSAY_TEST_NINJA")
 
@@ -33,6 +33,13 @@ def write_program(path: Path, text: str, status: int = 0) -> Path:
     path.write_text(f"#!/bin/sh\nprintf '%s\\n' '{text}'\nexit {status}\n", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def write_stamp(prefix: Path) -> None:
+    """Write the stamp of the pinned CMake of the tree into the prefix of planted programs."""
+    table = pin_table.load()
+    pin = install.pin_of(install.TOOLS[pins.PIN_NAME], table)
+    (prefix / install.STAMP).write_text(install.cmake_stamp(pin, "build", table), encoding="utf-8")
 
 
 def planted_table(*versions: str) -> tuple[pin_table.Pin, ...]:
@@ -61,8 +68,8 @@ def pin_cases(expect: testing.Expect) -> None:
     numbers = tree.version.split(".")
     expect("the pin of the tree gives one version X.Y.Z", len(numbers) == 3 and all(part.isdigit() for part in numbers))
     expect(
-        "the pin of the tree gives a digest for linux-x86_64 and for linux-aarch64",
-        set(tree.digests) == {"linux-x86_64", "linux-aarch64"} and all(len(d) == 64 for d in tree.digests.values()),
+        "the pin of the tree gives the digest of one source for each host",
+        set(tree.digests) == {""} and len(tree.digests[""]) == 64,
     )
     expect(
         "the first row of cmake of the tree is the place of a finding",
@@ -86,8 +93,11 @@ def program_cases(expect: testing.Expect) -> None:
     with tempfile.TemporaryDirectory(prefix="cmake-pin-") as directory:
         work = Path(directory)
         programs = work / "programs"
-        pinned_ctest = write_program(programs / "pinned" / "ctest", f"ctest version {tree.version}")
-        pinned_cmake = write_program(programs / "pinned" / "cmake", f"cmake version {tree.version}")
+        pinned_ctest = write_program(programs / "pinned" / "bin" / "ctest", f"ctest version {tree.version}")
+        pinned_cmake = write_program(programs / "pinned" / "bin" / "cmake", f"cmake version {tree.version}")
+        write_stamp(programs / "pinned")
+        plain_ctest = write_program(programs / "plain" / "bin" / "ctest", f"ctest version {tree.version}")
+        plain_cmake = write_program(programs / "plain" / "bin" / "cmake", f"cmake version {tree.version}")
         other_ctest = write_program(programs / "other" / "ctest", "ctest version 4.3.0")
         expect("program_version reads the first line", pins.program_version(other_ctest) == ("ctest", "4.3.0"))
         expect(
@@ -132,6 +142,28 @@ def program_cases(expect: testing.Expect) -> None:
                 "which does not exist",
             ),
         )
+
+        def refused_programs(build_dir: Path, runner: Path) -> list[tuple[str, str]]:
+            """Return the kind and the entity of each finding of a build that a planted ctest tests."""
+            proc_root = work / "proc" / build_dir.name / runner.parent.parent.name
+            pins.write_process(proc_root, 500, 300, "python3")
+            pins.write_process(proc_root, 300, 1, "ctest", runner)
+            findings = pins.build_findings(tree, pin_table.load(), build_dir, proc_root, 500)
+            return [(finding.kind, finding.entity) for finding in findings]
+
+        expect(
+            "a build and a run with the programs of the install give no finding",
+            refused_programs(pinned_build, pinned_ctest) == [],
+        )
+        expect(
+            "a build with a cmake and a ctest of the pinned version and no stamp gives a finding for each one",
+            refused_programs(build("plain", plain_cmake, plain_ctest), pinned_ctest)
+            == [("build-program", "CMAKE_COMMAND"), ("build-program", "CMAKE_CTEST_COMMAND")],
+        )
+        expect(
+            "a run of a ctest of the pinned version with no stamp gives a finding",
+            refused_programs(pinned_build, plain_ctest) == [("run-program", "ctest")],
+        )
         saved_path = os.environ.get("PATH", "")
         try:
             os.environ["PATH"] = f"{programs / 'other'}:{saved_path}"
@@ -140,7 +172,13 @@ def program_cases(expect: testing.Expect) -> None:
                 "a ctest of another version in PATH is an error",
                 refused(lambda: pins.pinned_program("ctest"), "gives ctest 4.3.0, but "),
             )
-            os.environ["PATH"] = f"{programs / 'pinned'}:{saved_path}"
+            os.environ["PATH"] = f"{programs / 'plain' / 'bin'}:{saved_path}"
+            pins.pinned_program.cache_clear()
+            expect(
+                "a ctest of the pinned version with no stamp in PATH is an error",
+                refused(lambda: pins.pinned_program("ctest"), "is not of the pinned build"),
+            )
+            os.environ["PATH"] = f"{programs / 'pinned' / 'bin'}:{saved_path}"
             pins.pinned_program.cache_clear()
             expect("the pinned ctest in PATH is the program", pins.pinned_program("ctest") == str(pinned_ctest))
         finally:

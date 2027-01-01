@@ -1,14 +1,21 @@
-# CMakePin.cmake: reject a CMake of another version than the pin.
+# CMakePin.cmake: reject a CMake of another version or another build than the pin.
 #
 # The rows of the pin cmake of utils/pins.txt give one version of CMake and
-# ctest.  Each row `pin cmake via=archive version=X.Y.Z platform=... | ...`
-# gives that version for one platform.  The root CMakeLists.txt calls
-# crucible_cmake_pin_problem() with CMAKE_VERSION before project(), so a
-# configure with a CMake of another version stops before CMake tests the
-# compiler.  The rule tool-pins (the test guard_tool_pins) rejects a ctest of
-# another version (utils/assay/setup/pins.py).  cmake/Linker.cmake reads the
-# version of the pin mold with crucible_pin_version().
-# cmake/CMakePinSelfTest.cmake is the test of this file.
+# ctest.  Each row `pin cmake via=archive version=X.Y.Z ... | ...` gives that
+# version.  The root CMakeLists.txt calls crucible_cmake_pin_problem() with
+# CMAKE_VERSION before project(), so a configure with a CMake of another
+# version stops before CMake tests the compiler.
+#
+# A CMake with the patches of utils/toolchain/cmake/patches/ gives the same
+# version as a CMake with none.  So the root CMakeLists.txt also calls
+# crucible_cmake_build_problem() with CMAKE_COMMAND.  It reads the stamp that
+# `setup install cmake` writes beside the bin directory of its install
+# (utils/assay/setup/install.py, the built tools).
+#
+# The rule tool-pins (the test guard_tool_pins) does the two checks for the
+# ctest too (utils/assay/setup/pins.py).  cmake/Linker.cmake reads the version
+# of the pin mold with crucible_pin_version().  cmake/CMakePinSelfTest.cmake is
+# the test of this file.
 
 # Set OUT_VAR to the version that the rows of the pin NAME of PIN_FILE give, or
 # to an empty string when the file gives no version.  The rows must give one
@@ -57,6 +64,20 @@ function(crucible_pin_version pin_file name out_var problem_var)
   set(${problem_var} "" PARENT_SCOPE)
 endfunction()
 
+# Set OUT_VAR to the sentences that tell how to install the pinned CMake and to
+# configure with it.
+function(crucible_cmake_install_hint out_var)
+  get_filename_component(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
+  string(CONCAT hint
+    "The tree configures, builds and tests only with the pinned CMake and ctest.  "
+    "Install them with this command:\n"
+    "  python3 ${root}/utils/bin/setup install cmake\n"
+    "Then put the bin directory of that install first in PATH.  "
+    "`python3 ${root}/utils/bin/setup install --print-bin cmake` prints that directory.  Then configure again with "
+    "`cmake --preset PRESET`.")
+  set(${out_var} "${hint}" PARENT_SCOPE)
+endfunction()
+
 # Set OUT_VAR to an empty string when VERSION is the version that PIN_FILE
 # pins.  Otherwise set it to a message that gives the pinned version and the
 # command that installs it.
@@ -70,13 +91,39 @@ function(crucible_cmake_pin_problem pin_file version out_var)
     set(${out_var} "" PARENT_SCOPE)
     return()
   endif()
-  get_filename_component(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
+  crucible_cmake_install_hint(hint)
   string(CONCAT report
-    "Crucible CMake pin: CMake ${version} runs this configure, but ${pin_file} pins CMake ${pinned}.  "
-    "The tree configures, builds and tests only with the pinned CMake and ctest.  "
-    "Install them with this command:\n"
-    "  python3 ${root}/utils/bin/setup install cmake\n"
-    "Then put the bin directory of that install first in PATH.  "
-    "`python3 ${root}/utils/bin/setup install --print-bin cmake` prints that directory.  Then configure again.")
+    "Crucible CMake pin: CMake ${version} runs this configure, but ${pin_file} pins CMake ${pinned}.  ${hint}")
+  set(${out_var} "${report}" PARENT_SCOPE)
+endfunction()
+
+# Set OUT_VAR to an empty string when the stamp beside the bin directory of
+# PROGRAM names each file of the list PATCHES with its SHA-256 and no other
+# patch.  Otherwise set it to a message with the command that installs such a
+# CMake.  PROGRAM can be a symlink to the program of an install.  With no
+# patch, a program with no stamp passes.
+function(crucible_cmake_build_problem patches program out_var)
+  set(wanted "")
+  foreach(patch IN LISTS patches)
+    get_filename_component(name "${patch}" NAME)
+    file(SHA256 "${patch}" digest)
+    list(APPEND wanted "patch ${name} ${digest}")
+  endforeach()
+  file(REAL_PATH "${program}" real_program)
+  get_filename_component(stamp "${real_program}/../../.crucible-pin" ABSOLUTE)
+  set(found "")
+  if(EXISTS "${stamp}")
+    file(STRINGS "${stamp}" found REGEX "^patch ")
+  endif()
+  if(found STREQUAL wanted)
+    set(${out_var} "" PARENT_SCOPE)
+    return()
+  endif()
+  crucible_cmake_install_hint(hint)
+  list(JOIN wanted "\n  " wanted_lines)
+  string(CONCAT report
+    "Crucible CMake pin: ${program} is not the CMake of utils/toolchain/cmake/patches.  Its version line is the one "
+    "of a CMake with no patch, so only its stamp tells the two apart.  The stamp ${stamp} must hold the lines:\n"
+    "  ${wanted_lines}\n${hint}")
   set(${out_var} "${report}" PARENT_SCOPE)
 endfunction()

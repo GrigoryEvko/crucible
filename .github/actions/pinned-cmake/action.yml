@@ -4,12 +4,14 @@
 # tools directory of the shared cache root, and it puts their bin directory
 # first in PATH for the steps after this action.  The Actions cache keeps the
 # install directory.  Its key is the name of that directory, which carries the
-# pinned version, the machine and the start of the pinned SHA256, and the hash
-# of the install module.  A cache miss downloads one wheel of about 30 MB from
-# PyPI.  The step that saves the cache runs at once after the install, so a job
-# that fails after it still keeps the install.
+# pinned version and a digest of the pin and the patches, the machine and the
+# system of the job, and the hash of the install module.  A cache miss builds
+# CMake from its source, which takes approximately 25 minutes of one CPU.  The
+# step that saves the cache runs at once after the install, so a job that fails
+# after it still keeps the install.
 #
-# The job must check out the tree first, and it must have Python 3.14.
+# The job must check out the tree first, and it must have Python 3.14, git, a C
+# and C++ compiler and ninja.
 name: pinned CMake
 description: Install the pinned CMake and ctest, and put them first in PATH.
 runs:
@@ -20,8 +22,9 @@ runs:
       shell: bash
       run: |
         dir="$(python3 utils/bin/setup install --print-dir cmake)"
-        printf 'dir=%s\nkey=%s-%s\n' "$dir" "${dir##*/}" "${{ hashFiles('utils/assay/setup/install.py') }}" \
-          >> "$GITHUB_OUTPUT"
+        host="$(uname -m)-$(. /etc/os-release && echo "$ID$VERSION_ID")"
+        printf 'dir=%s\nkey=%s-%s-%s\n' "$dir" "${dir##*/}" "$host" \
+          "${{ hashFiles('utils/assay/setup/install.py') }}" >> "$GITHUB_OUTPUT"
 
     - name: Restore the pinned CMake
       id: restore
