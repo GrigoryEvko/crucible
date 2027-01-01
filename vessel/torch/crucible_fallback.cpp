@@ -2676,7 +2676,7 @@ using InputPositions = ::fixy::FixedArray<uint32_t, kReplayMaxTensors>;
 template <class Binding, class Put>
 [[nodiscard]] static ::fixy::FixedList<Binding, kReplayMaxTensors>
 place_bound_tensors(::fixy::FixedList<Binding, kReplayMaxTensors> const& bindings,
-                    ::fixy::HeapArray<InputPositions> const& ops, std::size_t index, Put&& put) {
+                    ::fixy::HeapArray<InputPositions, ::fixy::WithHolder> const& ops, std::size_t index, Put&& put) {
     InputPositions const& inputs = *ops.get(index).expect("each op of the region has its inputs");
     ::fixy::FixedList<Binding, kReplayMaxTensors> others{};
     for (Binding const& binding : bindings.view()) {
@@ -2798,7 +2798,8 @@ struct alignas(64) BoundRow {
 // tensor with no facts.  Each source of a plan has facts.  Linear in the positions and the ranks.
 template <class WithFacts>
 [[nodiscard]] static ::fixy::HeapArray<BoundRow>
-build_rows(::fixy::HeapArray<uint32_t> const& positions, ::foundation::effects::Alloc alloc, WithFacts&& with_facts) {
+build_rows(::fixy::HeapArray<uint32_t, ::fixy::WithHolder> const& positions, ::foundation::effects::Alloc alloc,
+           WithFacts&& with_facts) {
     return ::fixy::mint_heap_array_with<BoundRow>(
         alloc, ::fixy::HeapCount<BoundRow>::expect_fits(positions.size(), "the rows of a plan fit a layout"),
         [&positions, &with_facts](std::size_t index) noexcept {
@@ -2851,7 +2852,7 @@ inline constexpr std::size_t kFewRows = 32;
 // has small kernels, which leave them in the cache, so its walk asks for nothing.  Linear in
 // the rows and the ranks.
 template <class AskTensor, class AskParts, class WithFacts>
-[[nodiscard]] static bool holds_each_row(::fixy::HeapArray<BoundRow> const& rows, AskTensor&& ask_tensor,
+[[nodiscard]] static bool holds_each_row(::fixy::View<BoundRow const> rows, AskTensor&& ask_tensor,
                                          AskParts&& ask_parts, WithFacts&& with_facts) noexcept {
     const bool is_large = rows.size() > kFewRows;
     for (std::size_t index = 0; is_large && index < 2 * kRowsAhead; ++index)
@@ -3004,8 +3005,8 @@ list_input_positions(CopiedRegion const& region, ::fixy::HeapArray<OpValues> con
 // (take_bound_sources): the position of the one of each input of each op, and the positions of
 // all of them, each one time.
 struct BoundPlaces {
-    ::fixy::HeapArray<InputPositions> inputs{};
-    ::fixy::HeapArray<uint32_t> taken{};
+    ::fixy::HeapArray<InputPositions, ::fixy::WithHolder> inputs;
+    ::fixy::HeapArray<uint32_t, ::fixy::WithHolder> taken;
 };
 
 // Takes each bound tensor that the forward does not return out of the sources of a plan, and
@@ -3473,18 +3474,23 @@ template <class... Checks>
     return outcome;
 }
 
-// The answer of body(value) for the value in the slot at index, or absent for
-// an empty slot and for an index past the slots.  The value leaves its slot for
-// the body and comes back after it, so an error of PyTorch in the body drops
-// the value.
-template <class Value, class Answer, class Body>
-[[nodiscard]] static Answer with_taken_value(::fixy::HeapArray<::fixy::Option<Value>>& slots, std::size_t index,
-                                             Answer absent, Body&& body) {
-    if (index >= slots.size()) return absent;
-    CRUCIBLE_LET_ELSE(value, slots.exchange(index, ::fixy::Option<Value>{::fixy::none}), absent);
+// The answer of body(value) for the value in the slot at place, or absent for
+// an empty slot.  The value leaves its slot for the body and comes back after it,
+// so an error of PyTorch in the body drops the value.
+template <class Value, std::size_t Count, class Answer, class Body>
+[[nodiscard]] static Answer with_taken_value(::fixy::FixedArray<::fixy::Option<Value>, Count>& slots,
+                                             ::fixy::Index<Count> place, Answer absent, Body&& body) {
+    CRUCIBLE_LET_ELSE(value, slots.exchange(place, ::fixy::Option<Value>{::fixy::none}), absent);
     const Answer answer = body(value);
-    slots.set(index, ::fixy::Option<Value>::some(std::move(value)));
+    slots.set(place, ::fixy::some(std::move(value)));
     return answer;
+}
+
+// Ends the value in the slot at place.  The slot is empty before the value ends,
+// because the end of a value can run code that reads the slots.
+template <class Value, std::size_t Count>
+static void drop_value(::fixy::FixedArray<::fixy::Option<Value>, Count>& slots, ::fixy::Index<Count> place) noexcept {
+    static_cast<void>(slots.exchange(place, ::fixy::Option<Value>{::fixy::none}));
 }
 
 // Calls the function of boxed for the kind of a step, with the own data of the
@@ -4094,7 +4100,7 @@ struct ReplayKernels {
     // the order of the first reads.  A call compares each one (holds_row), so a parameter
     // whose data moved gives BINDING.  A bound tensor that the forward returned has a source
     // in the place of a row (take_bound_sources).
-    ::fixy::HeapArray<BoundRow> rows{};
+    ::fixy::HeapArray<BoundRow, ::fixy::UntilReplaced> rows{};
 };
 
 // True when the schema returns count tensors and no other value.  A list of
@@ -4208,10 +4214,9 @@ struct ReplayKernels {
 // The kernels of the ops of a region that check_calls took.  inputs holds the position among
 // bound of the bound tensor of each input (list_input_positions).  Linear in the ops and the
 // arguments of each.
-[[nodiscard]] static ::fixy::HeapArray<OpCall> build_calls(CopiedRegion const& region,
-                                                           ::fixy::HeapArray<InputPositions> const& inputs,
-                                                           std::span<at::Tensor const> bound,
-                                                           ::foundation::effects::Alloc alloc) {
+[[nodiscard]] static ::fixy::HeapArray<OpCall>
+build_calls(CopiedRegion const& region, ::fixy::HeapArray<InputPositions, ::fixy::WithHolder> const& inputs,
+            std::span<at::Tensor const> bound, ::foundation::effects::Alloc alloc) {
     CopiedOps const& ops = region.ops;
     return ::fixy::mint_heap_array_with<OpCall>(
         alloc, ::fixy::HeapCount<OpCall>::expect_fits(ops.size(), "the calls of the ops of a region fit a layout"),
@@ -4256,7 +4261,7 @@ struct ReplayKernels {
 }
 
 // True when each bound tensor of a plan has the facts of its row (holds_each_row).
-[[nodiscard]] static bool holds_bound_tensors(::fixy::HeapArray<BoundRow> const& rows,
+[[nodiscard]] static bool holds_bound_tensors(::fixy::View<BoundRow const> rows,
                                               std::span<at::Tensor const> bound) noexcept {
     return holds_each_row(
         rows, [bound](uint32_t position) noexcept { prefetch_tensor(bound[position]); },
@@ -4328,9 +4333,11 @@ static void empty_lists(OpCall const& call) {
 // end with the call on each path, also after an error of PyTorch.  The table
 // holds one tensor for each value of the plan, so a view and its base are two
 // tensors of one storage, and an op that writes in place writes the bytes of
-// both.  Linear in the ops and the arguments of each.
-[[nodiscard]] static uint32_t run_kernels(::fixy::HeapArray<OpCall> const& calls, BoundSources const& sources,
-                                          std::vector<at::Tensor>& table, ReplayResults& results) {
+// both.  Linear in the ops and the arguments of each.  The loop is a function of
+// its own, so it shares its registers with no other part of the call.
+[[nodiscard]] CRUCIBLE_NOINLINE static uint32_t run_kernels(::fixy::HeapArray<OpCall> const& calls,
+                                                            BoundSources const& sources, std::vector<at::Tensor>& table,
+                                                            ReplayResults& results) {
     const c10::impl::ExcludeDispatchKeyGuard no_crucible{c10::DispatchKey::Crucible};
     const c10::DispatchKeySet cpu{c10::DispatchKey::CPU};
     const c10::DispatchKeySet no_key{};
@@ -4406,24 +4413,19 @@ struct ReplayPlan {
     std::vector<at::Tensor> warm_inputs{};
 };
 
-// The plans, one for each place, from the first prepare on.  The replay module
-// gives each plan its place, and it gives the place to no other plan before
-// drop_replay.  Only the thread that holds the Vigil of a plan reads, writes or
-// drops it, under the GIL, or any thread after the end of that Vigil.  A replay
-// takes the plan out of its place for the run of the kernels and puts it back
-// after, so an error of PyTorch in a kernel drops the plan.  No code opens a
-// frame of the array, so no call replaces it while a frame lends it.
+// The plans, one for each place.  The replay module gives each plan its place, and
+// it gives the place to no other plan before drop_replay.  Only the thread that
+// holds the Vigil of a plan reads, writes or drops it, under the GIL, or any
+// thread after the end of that Vigil.  A replay takes the plan out of its place for
+// the run of the kernels and puts it back after, so an error of PyTorch in a kernel
+// drops the plan.
 //
 // A plan holds copies of the ops of its region and no part of the region.  So
 // the region can leave the cache of the Vigil, and the store can end it.
-CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::HeapArray<::fixy::Option<ReplayPlan>> replay_plans{};
-
-// Drops the plan at a place.  The place is empty before the plan ends, because
-// the end of a weight can run Python code that reads the plans.
-static void drop_plan(PlanPlace place) noexcept {
-    if (place.raw() < replay_plans.size())
-        static_cast<void>(replay_plans.exchange(place.raw(), ::fixy::Option<ReplayPlan>{::fixy::none}));
-}
+//
+// Each place holds a box, so a replay moves one pointer out of its place and back.
+using PlanBox = ::fixy::Box<ReplayPlan>;
+CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::FixedArray<::fixy::Option<PlanBox>, kPlanPlaces> replay_plans{};
 
 // One tensor that the followed forward of a call returned: its position in the
 // call, or the slot that holds its storage and its view, as the watch of the
@@ -4634,7 +4636,7 @@ void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept {
     // The tensor of each value of the call (RegionValues).  It ends with the
     // call on each path, so the plan holds no tensor of a call.
     std::vector<at::Tensor> table(plan.sources.value_count);
-    if (!holds_bound_tensors(plan.kernels.rows, plan.kernels.bound)
+    if (!holds_bound_tensors(plan.kernels.rows.view(), plan.kernels.bound)
         || !bind_call_sources(table, sources, CallTensors{.bound = plan.kernels.bound, .args = args}))
         return CRUCIBLE_REPLAY_BINDING;
     return run_on_inputs(
@@ -4656,11 +4658,7 @@ void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept {
                                             CallTensors const& block, ForwardDraws draws, ReplayStatus& status) {
     const ::fixy::InitLoadCtx init{::foundation::effects::host::InitOwner::mint_init_context()};
     const ::foundation::effects::Alloc alloc = init.cap().alloc;
-    if (replay_plans.size() == 0)
-        replay_plans = ::fixy::mint_heap_array_with<::fixy::Option<ReplayPlan>>(
-            alloc, ::fixy::HeapCount<::fixy::Option<ReplayPlan>>::constant<kPlanPlaces>(),
-            [](std::size_t /*slot*/) noexcept { return ::fixy::Option<ReplayPlan>{::fixy::none}; });
-    drop_plan(key.place);
+    drop_value(replay_plans, key.place);
     CRUCIBLE_LET_ELSE(region, copy_replayed_region(vigil, fg, alloc), uint32_t{CRUCIBLE_REPLAY_NO_REGION});
     ReplayPlan plan{.key = key,
                     .state = {},
@@ -4682,7 +4680,7 @@ void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept {
     if (outcome != CRUCIBLE_REPLAY_DONE) return outcome;
     plan.kernels.bound = std::move(bound);
     plan.warm_inputs = copy_inputs(block.args);
-    replay_plans.set(key.place.raw(), ::fixy::Option<ReplayPlan>::some(std::move(plan)));
+    replay_plans.set(key.place, ::fixy::some(::fixy::mint_box<ReplayPlan>(alloc, std::move(plan))));
     return CRUCIBLE_REPLAY_DONE;
 }
 
@@ -4698,14 +4696,13 @@ void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept {
 // only that some eager forwards ran.
 [[nodiscard]] static uint32_t replay_entry(PlanKey key, std::span<at::Tensor const> args, ReplayUse use,
                                            crucible::Vigil const& vigil, ReplayResults& results) {
-    return with_taken_value(replay_plans, key.place.raw(), uint32_t{CRUCIBLE_REPLAY_STALE},
-                            [key, args, use, &vigil, &results](ReplayPlan& plan) {
-                                return is_live_plan(plan.key.handle, key.handle, plan.ended_operators,
-                                                    plan.kernels.calls,
-                                                    [](OpCall const& call) { return read_kernels(call.places); })
-                                         ? run_plan(plan, args, use, vigil, results)
-                                         : uint32_t{CRUCIBLE_REPLAY_STALE};
-                            });
+    return with_taken_value(
+        replay_plans, key.place, uint32_t{CRUCIBLE_REPLAY_STALE}, [key, args, use, &vigil, &results](PlanBox& plan) {
+            return is_live_plan(plan->key.handle, key.handle, plan->ended_operators, plan->kernels.calls,
+                                [](OpCall const& call) { return read_kernels(call.places); })
+                     ? run_plan(*plan, args, use, vigil, results)
+                     : uint32_t{CRUCIBLE_REPLAY_STALE};
+        });
 }
 
 // The common part of the replay entries: the GIL, the Vigil of the handle,
@@ -4782,16 +4779,16 @@ ReplayStatus run_replay(CrucibleHandle handle, PlanPlace place, std::span<at::Te
 
 uint32_t drop_replay(CrucibleHandle handle, PlanPlace place) noexcept {
     const uint32_t handle_status = call_on_vigil(handle, [place](crucible::Vigil& /*vigil*/) noexcept {
-        drop_plan(place);
+        drop_value(replay_plans, place);
         return uint32_t{CRUCIBLE_HANDLE_LIVE};
     });
-    if (handle_status == CRUCIBLE_HANDLE_STALE) drop_plan(place);
+    if (handle_status == CRUCIBLE_HANDLE_STALE) drop_value(replay_plans, place);
     return handle_status;
 }
 
 void drop_all_replays() noexcept {
-    for (std::size_t index = 0; index < replay_plans.size(); ++index)
-        replay_plans.set(index, ::fixy::Option<ReplayPlan>{::fixy::none});
+    for (const PlanPlace place : ::fixy::IndexRange<kPlanPlaces>{})
+        drop_value(replay_plans, place);
 }
 
 bool has_plain_dispatch_state() noexcept { return is_plain_state(read_dispatch_state()); }
