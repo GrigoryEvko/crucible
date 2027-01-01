@@ -240,6 +240,46 @@ void test_no_forward_is_lost() {
     });
 }
 
+// A session that permits no pause asks before each iteration if the recording can take it.  The publish
+// stage stands at the first region, so the log keeps the records after it, but the ring is empty each time.
+// An iteration with an answer of true finds room for each op, and the others stay out.
+void test_a_full_log_takes_no_iteration() {
+    constexpr uint32_t kOps = 300;
+    constexpr uint32_t kIterations = 16;
+    constexpr Program kLarge{.fills = FullBuffer::log_records,
+                             .inputs = crucible::kMaxOpInputs,
+                             .outputs = crucible::kMaxOpOutputs,
+                             .ops_of_iteration = kOps,
+                             .iterations = kIterations};
+    constexpr uint64_t kRecords = uint64_t{kOps} * crucible::kMaxOpRecords;
+    static_assert(3 * kRecords <= MetaLog::MIN_CAPACITY && 4 * kRecords > MetaLog::MIN_CAPACITY);
+    with_gated_pipeline([&kLarge](TraceRig& rig, Gate& gate, BackgroundThread const& bt, auto stopped) noexcept {
+        auto running = std::move(stopped).start(startup());
+        const MostRecords records = make_records();
+        uint32_t taken = 0;
+        for (uint32_t iteration = 0; iteration < kIterations; ++iteration) {
+            while (rig.ring_size().peek() != 0)
+                Gate::pause_a_moment();
+            if (!bt.can_take_iteration({.ops = kOps, .records = kRecords, .tails = 0})) continue;
+            ++taken;
+            bt.note_mark(IterationDetector::MarkKind::iteration_entry, rig.ring_total_produced());
+            for (uint32_t place = 0; place < kOps; ++place) {
+                const bool is_recorded = with_op(kLarge, records, place, [&rig](ValidatedOp const& op) noexcept {
+                    return rig.try_record_op(op, ScalarTail{}).is_ok();
+                });
+                CRUCIBLE_TEST_ASSERT(kTest, is_recorded && "a buffer refused an op of an iteration that it took");
+            }
+        }
+        // The log holds three iterations.  The stages can give some records back before the first region, but
+        // none after it.
+        CRUCIBLE_TEST_ASSERT(kTest, taken >= 3 && taken < kIterations);
+        gate.is_open.store_release(true);
+        CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+        static_cast<void>(std::move(running).stop());
+        ::fixy::check::pass(kTest, "  test_a_full_log_takes_no_iteration: PASSED\n");
+    });
+}
+
 // Forwards with no recorded op, such as the ones that a compiled region replays, leave marks that the detect
 // stage takes only at a later op.  The pipeline is through with each op, so nobody waits for their room.
 void test_a_forward_with_no_op_waits_for_nothing() {
@@ -423,6 +463,7 @@ int main() {
     test_no_op_is_lost(kFillsTheRecords, "a full log of records");
     test_no_op_is_lost(kFillsTheTails, "a full ring of tails");
     test_no_forward_is_lost();
+    test_a_full_log_takes_no_iteration();
     test_a_forward_with_no_op_waits_for_nothing();
     test_a_wait_with_no_pipeline_ends();
     test_a_wait_ends_with_the_pipeline();

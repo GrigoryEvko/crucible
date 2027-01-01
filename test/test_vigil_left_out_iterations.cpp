@@ -137,6 +137,40 @@ void test_an_idle_pipeline_takes_a_large_iteration() {
     ::fixy::check::pass(kTest, "  test_an_idle_pipeline_takes_a_large_iteration: PASSED\n");
 }
 
+// The detect stage cuts the first iteration at an op after the third mark.  At that mark the log holds two
+// iterations, and it has no room for one more, but the pipeline is idle.  Only the next ops bring the cut.  So
+// the recording must take the iteration, or no later one ever comes in.
+void test_an_idle_pipeline_with_a_full_log_takes_the_iteration() {
+    // Two iterations leave less than one iteration of room in the smallest log.
+    constexpr uint32_t kOps = MetaLog::MIN_CAPACITY / crucible::kMaxOpRecords * 35 / 100;
+    constexpr uint64_t kRecords = uint64_t{kOps} * crucible::kMaxOpRecords;
+    static_assert(2 * kRecords <= MetaLog::MIN_CAPACITY && 3 * kRecords > MetaLog::MIN_CAPACITY);
+    Vigil::Config config{};
+    config.longest_pause = RecordPauses::Time{0};
+    config.meta_log_budget = ::fixy::ByteCount{MetaLog::MIN_CAPACITY * sizeof(crucible::TensorMeta)};
+    Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, std::move(config));
+    ::fixy::FixedArray<crucible::TensorMeta, crucible::kMaxOpRecords> const records{};
+    for (uint32_t iteration = 0; iteration < 8; ++iteration) {
+        CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
+        vigil.mark_iteration_entry(vigil.mint_producer_context());
+        CRUCIBLE_TEST_ASSERT(kTest, vigil.can_hold_ops() && "an idle pipeline gets no op, so it never goes on");
+        for (uint32_t place = 0; place < kOps; ++place) {
+            (void)vigil.take_entry_marks(vigil.mint_producer_context());
+            TraceRing::Entry entry{};
+            entry.schema_hash = crucible::SchemaHash{0x1000 + place};
+            entry.shape_hash = crucible::ShapeHash{0x9000 + place};
+            entry.num_inputs = crucible::kMaxOpInputs;
+            entry.num_outputs = crucible::kMaxOpOutputs;
+            (void)crucible::test::record_synthetic(vigil, entry, records, crucible::kMaxOpRecords);
+            // The first ops bring the cut, and the flush waits for the room that it gives.
+            if (place == 2 * IterationDetector::K) CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, has_lost_nothing(vigil));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.record_pauses().left_out == 0);
+    ::fixy::check::pass(kTest, "  test_an_idle_pipeline_with_a_full_log_takes_the_iteration: PASSED\n");
+}
+
 void test_a_vigil_that_can_pause_leaves_nothing_out() {
     constexpr uint32_t kOps = 20000;
     Vigil vigil = make_vigil(RecordPauses::kPresetLongest);
@@ -154,6 +188,7 @@ int main() {
     test_a_stopped_pipeline_gets_whole_iterations(Marks::step);
     test_a_fast_program_loses_no_op();
     test_an_idle_pipeline_takes_a_large_iteration();
+    test_an_idle_pipeline_with_a_full_log_takes_the_iteration();
     test_a_vigil_that_can_pause_leaves_nothing_out();
     ::fixy::check::pass(kTest, "test_vigil_left_out_iterations: all tests passed\n");
     return 0;

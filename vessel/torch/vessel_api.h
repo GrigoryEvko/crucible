@@ -298,9 +298,11 @@ enum {
 //   recording_pause_ms   the longest pause of the program at a full buffer of
 //                        the recording, in milliseconds.  The program sleeps
 //                        until the background gives room, so the recording
-//                        loses no op.  0 permits no pause, and the recording
-//                        then leaves out whole iterations
-//   host_profiles       the absolute path of the directory of the host
+//                        loses no op.  0 permits no pause.  The recording then
+//                        leaves out a whole iteration when it has no room for
+//                        one.  It still loses single ops of an iteration that is
+//                        larger than a buffer, and of one with no mark
+//   host_profiles        the absolute path of the directory of the host
 //                        profiles, with its zero, or null or an empty text for
 //                        no directory.  The first Vigil of the process reads
 //                        the profile of its host there, and with no directory

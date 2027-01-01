@@ -2380,33 +2380,45 @@ public:
     // One part in so many of a buffer can wait for a pipeline that keeps pace with the program.
     static constexpr uint64_t KEPT_PACE_PART = 8;
 
-    // True when each buffer has room for an iteration of that size.  True also when the pipeline
-    // keeps pace with the program (KEPT_PACE_PART), as the waiting ops and tails show.
-    // An iteration that is larger than a buffer never fits, and the detect stage can hold the
-    // records of the last iteration for the next compare.  But a pipeline that keeps pace takes
-    // the ops of such an iteration while they come.  Only the producer calls it, so the room can
-    // only grow after the call.
+    // True when the recording takes an iteration of that size.  Each of the three buffers has room for
+    // it, or the stages give the room of that buffer back while the ops come.  Only the producer calls
+    // it, so the room can only grow after the call.
+    //
+    // An iteration that is larger than a buffer never has its room.  The ring and the tails are
+    // almost empty at each time while the pipeline keeps pace (KEPT_PACE_PART).  The log is not: it
+    // holds the records of each iteration up to the copy of the build stage.  The detect stage
+    // also holds an iteration that it cuts only at an op of the next one.  So the records that wait tell
+    // nothing.  The log gives them back when the pipeline is at most one iteration behind, as the ops
+    // tell that no stage is through with.  An idle pipeline waits for the next op, so the
+    // recording then always takes the iteration.
+    //
+    // This answer looks at the past, so a pipeline that falls behind in the iteration can still refuse
+    // ops of it.
     [[nodiscard]] bool can_take_iteration(BufferUse const& needed) const noexcept {
         const auto ring = ring_->owner_view();
         const MetaLogConsumerView log = meta_log_->owner_view();
+        const uint64_t waiting_ops = ring->size().peek();
+        const uint64_t waiting_records = log->size().peek();
         const uint64_t waiting_tails = ::fixy::strict_sub(::fixy::bit_cast<uint64_t>(log->tails_produced()),
                                                           ::fixy::bit_cast<uint64_t>(log->tails_released()));
-        const uint64_t waiting_ops = ring->size().peek();
-        const bool has_room = needed.ops <= TraceRing::CAPACITY - waiting_ops
-                           && needed.records <= log->capacity() - uint64_t{log->size().peek()}
-                           && needed.tails <= MetaLog::TAIL_CAPACITY - waiting_tails;
-        return has_room
-            || (waiting_ops <= TraceRing::CAPACITY / KEPT_PACE_PART
-                && waiting_tails <= MetaLog::TAIL_CAPACITY / KEPT_PACE_PART);
+        const uint64_t open_ops = ::fixy::saturating_sub(ring->total_produced(), count_processed_ring_ops());
+        const bool has_slots =
+            needed.ops <= TraceRing::CAPACITY - waiting_ops || waiting_ops <= TraceRing::CAPACITY / KEPT_PACE_PART;
+        const bool has_places = needed.records <= log->capacity() - waiting_records || open_ops <= needed.ops;
+        const bool has_tails = needed.tails <= MetaLog::TAIL_CAPACITY - waiting_tails
+                            || waiting_tails <= MetaLog::TAIL_CAPACITY / KEPT_PACE_PART;
+        return has_slots && has_places && has_tails;
     }
 
-    // True when the producer can write the marks of its next forwards over no mark that the
-    // detect stage did not read, or when no wait can give that room.  An entry asks before its
-    // mark, for its own exit too, and it asks for more marks than a nest of forwards has.  So no
-    // exit has to ask.
+    // True when the marks of the next forwards of the producer go over no mark that a region
+    // needs.  An entry asks before its mark, for its own exit too, and it asks for more marks
+    // than a nest of forwards has.  So only an exit whose forward wrote no entry has to ask.
     //
-    // When the pipeline is through with each op, only marks of forwards with no recorded op are
-    // left.  The detect stage takes them at a later op, and no region needs them.
+    // The queue can be full of marks of forwards with no recorded op, such as the ones that a
+    // compiled region replays.  The detect stage takes them at a later op, and no region needs
+    // them, so the producer can write over them.  That holds when the pipeline is through with each
+    // op and when the stage read the last exit that can give a region.  The stage reads
+    // the entry of a forward with its first op, but the exit comes after the last op.
     [[nodiscard]] bool has_mark_room() const noexcept {
         if (reset_.has_mark_room()) [[likely]]
             return true;
