@@ -7,7 +7,10 @@
 //   walk_the_marks      A cut content, an empty content, and the end of the stream.
 //   mint_at_one_site    One call site gives several loops in turn.
 //   walk_the_views      A read gives the same Views when the two sides run in two L3 groups.
-//   lose_an_end         The writer or the reader ends with no close, and the mint ends the process.
+//   lose_an_end         The writer or the reader ends with no close, and its destructor ends the
+//                       process.
+//   lose_an_end_beside_a_wait
+//                       The same on a thread of its own, while the other side sleeps in the kernel.
 //   race_the_contents   The writer and the reader are on two threads.  Each content has another
 //                       size, and one side is slower than the other one.
 //   race_the_close      The reader closes in the middle of a content.  The writer learns it, waits
@@ -237,7 +240,8 @@ template <class End>
 struct ForgetfulHolder final {
     End end;
 
-    void finish(WorkerCtx const& ctx, bool is_early) && noexcept {
+    template <class Ctx>
+    void finish(Ctx const& ctx, bool is_early) && noexcept {
         if (is_early) return;
         static_cast<void>(std::move(end).close(ctx));
     }
@@ -256,6 +260,37 @@ void lose_an_end() noexcept {
         ForgetfulHolder second{std::move(reader)};
         std::move(first).finish(ctx, Lost == LostEnd::writer);
         std::move(second).finish(ctx, Lost == LostEnd::reader);
+    }));
+}
+
+// A thread loses the end of its side while the other side waits in the kernel for it.
+template <class End, class Waiting>
+void lose_beside(WorkerCtx const& ctx, End end, Waiting waiting) noexcept {
+    ::slot_rig::run_two_sides(
+        ctx,
+        [own = std::move(end)](auto const& own_ctx) mutable noexcept {
+            ForgetfulHolder holder{std::move(own)};
+            std::move(holder).finish(own_ctx, true);
+        },
+        std::move(waiting));
+}
+
+template <LostEnd Lost>
+void lose_an_end_beside_a_wait() noexcept {
+    WorkerCtx const ctx{eff::testing::bg()};
+    static_cast<void>(c::mint_chunk_loop<Shape>(host_of(2), [&ctx](auto&, auto writer, auto reader) noexcept {
+        if constexpr (Lost == LostEnd::writer) {
+            lose_beside(ctx, std::move(writer), [&ctx, own = std::move(reader)]() mutable noexcept {
+                static_cast<void>(own.template read_content<ParkAtOnce>(ctx, [](Items) noexcept {}));
+                static_cast<void>(std::move(own).close(ctx));
+            });
+        } else {
+            lose_beside(ctx, std::move(reader), [&ctx, own = std::move(writer)]() mutable noexcept {
+                while (is_passed(own.template write_content<ParkAtOnce>(
+                    ctx, [](auto& sink) noexcept { static_cast<void>(sink.put(1)); }))) {}
+                static_cast<void>(std::move(own).close(ctx));
+            });
+        }
     }));
 }
 
@@ -453,9 +488,12 @@ void race_between_groups() noexcept {
 
 int main() {
     // The children start while the test has one thread.
-    constexpr ::fixy::TextView kLost{"fatal invariant failed: loop.has_each_side_ended()"};
-    ::fixy::check::expect_dies(kTest, lose_an_end<LostEnd::writer>, kLost);
-    ::fixy::check::expect_dies(kTest, lose_an_end<LostEnd::reader>, kLost);
+    constexpr ::fixy::TextView kLostWriter{"the writer of a loop of chunks ended with no close"};
+    constexpr ::fixy::TextView kLostReader{"the reader of a loop of chunks ended with no close"};
+    ::fixy::check::expect_dies(kTest, lose_an_end<LostEnd::writer>, kLostWriter);
+    ::fixy::check::expect_dies(kTest, lose_an_end<LostEnd::reader>, kLostReader);
+    ::fixy::check::expect_dies(kTest, lose_an_end_beside_a_wait<LostEnd::writer>, kLostWriter);
+    ::fixy::check::expect_dies(kTest, lose_an_end_beside_a_wait<LostEnd::reader>, kLostReader);
     count_the_chunks();
     walk_the_sizes();
     walk_the_marks();

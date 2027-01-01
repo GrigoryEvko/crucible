@@ -389,7 +389,13 @@ public:
     ChunkWriter& operator=(ChunkWriter const&) = delete("a loop of chunks has one writer");
     [[nodiscard]] ChunkWriter(ChunkWriter&&) noexcept = default;
     ChunkWriter& operator=(ChunkWriter&&) = delete("a writer binds one loop for its life");
-    ~ChunkWriter() = default;
+    // A writer that is lost ends the process here (the lost ends).
+    ~ChunkWriter() {
+        if (loop_.is_bound()) [[unlikely]] {
+            ::foundation::core::fatal("the writer of a loop of chunks ended with no close, and its reader would wait "
+                                      "for ever");
+        }
+    }
 
     // Writes one content: body puts its items into the sink, and the door marks its end (the end
     // of a content).  While each chunk is under way, a put waits by Policy.  With a reader that
@@ -473,7 +479,13 @@ public:
     ChunkReader& operator=(ChunkReader const&) = delete("a loop of chunks has one reader");
     [[nodiscard]] ChunkReader(ChunkReader&&) noexcept = default;
     ChunkReader& operator=(ChunkReader&&) = delete("a reader binds one loop for its life");
-    ~ChunkReader() = default;
+    // A reader that is lost ends the process here (the lost ends).
+    ~ChunkReader() {
+        if (loop_.is_bound()) [[unlikely]] {
+            ::foundation::core::fatal("the reader of a loop of chunks ended with no close, and its writer would wait "
+                                      "for ever");
+        }
+    }
 
     // Lends the items of the next chunk to body and returns the chunk, with no wait.
     // Complexity: the cost of body.
