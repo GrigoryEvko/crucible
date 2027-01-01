@@ -4,10 +4,17 @@
 // process, which a test can put back again and again.
 //
 //   mint_range_snapshot(ctx, range)
-//                    keeps the present bytes of the range, or gives the step
+//                    maps the memory for a copy of the range, or gives the step
 //                    that the kernel refused
+//   snapshot.keep()  keeps the present bytes of the range, in place of the ones
+//                    before.  The first call closes the range
+//   snapshot.admit_write(address)
+//                    opens the page of a write that the kernel refused
 //   snapshot.rewind()
-//                    puts each byte of the range back as it was at the mint
+//                    puts each byte of the range back as it was at the last
+//                    keep()
+//   std::move(snapshot).open_range()
+//                    ends the snapshot and changes no byte of the range
 //   snapshot.range() the range
 //   range_of_object(object)
 //                    the range of the bytes of one object
@@ -19,12 +26,17 @@
 //   state writes it to the Cipher.
 //
 // Mechanism
-//   The mint writes the range into a file in memory with no name, and maps
-//   the file private over the range (MAP_PRIVATE and MAP_FIXED).  The bytes
-//   and the addresses stay the same.  From then on, the first write to a page
-//   makes a copy of that page, and rewind() drops the copies
-//   (MADV_DONTNEED).  So a rewind costs a time that is linear in the pages
-//   written since the last one, and not in the size of the range.
+//   The first keep() takes the right to write the range away (PROT_READ) and
+//   copies the range.  So the first write to a page makes the signal SIGSEGV.  The
+//   handler of the caller gives the address of the fault to admit_write(),
+//   which opens that one page and remembers it, and the write runs again.
+//   From then on the page stays open, and each rewind copies its bytes back.
+//   So a rewind makes no system call and no page fault.  It costs the copy of
+//   the pages that a write changed since the first keep(), which is about 50 ns
+//   for each page, and not a time of the size of the range.
+//   A form that drops the changed pages (MADV_DONTNEED) pays a call and a
+//   fault for each page again after each rewind, and the cost of both grows
+//   with the load of the host.
 //
 // Range
 //   The range has whole pages of private memory that the process can read and
@@ -33,49 +45,61 @@
 //   einval with no call.  The door cannot see the other rules, and the caller
 //   holds them:
 //     - The range holds no part of a stack that runs, no thread-local block
-//       of a running thread and no byte that the door itself uses.
-//     - No other thread writes the range during the mint or a rewind.  A
-//       write between the two steps of the mint is lost.
-//     - The range is no shared map.  The private map takes its place, and the
-//       other processes then see no later write.
-//     - The range holds no byte of a block of the allocator.  The purge of the
-//       allocator drops the pages of a free block and counts them as zero, but
-//       the pages of this range then read the bytes of the file.
+//       of a running thread and no byte that the door itself or the handler
+//       uses.
+//     - The handler of SIGSEGV stands before the first keep(), and it stays
+//       until the end of the snapshot.
+//     - No other thread writes the range during a call of the door.
+//     - No system call writes the range.  The kernel gives efault for a page
+//       that is not open, and it makes no signal.
+//     - The range is no shared map, because other processes would see the
+//       bytes that a rewind puts back.
 //   A rewind changes objects that the compiler knows.  The call stands in a
 //   source file, so the compiler reads each object of the range again after
 //   it, apart from a const one.
 //
 // Owner
 //   The object is the right to rewind the range.  It moves and does not copy.
-//   Its end changes no byte: the range keeps its map and its present bytes
-//   until the process ends, because the first map of the range is gone.  A
-//   second snapshot of the same range keeps the bytes of its own time, and a
-//   rewind of the first one then gives these bytes too.  So a caller ends the
-//   first snapshot before it takes the second one.
+//   open_range() ends it: the program can write each page again, and the
+//   memory of the copy goes back.  A snapshot with no such end keeps both
+//   until the process ends, so an object of static storage can hold it, as the
+//   engine of the model checker does.  No second snapshot of a range begins
+//   before the end of the first one.
+//
+//   The handler reaches the snapshot through an object of the caller.  So the
+//   caller first puts the snapshot into its place, and then calls keep().  The
+//   compiler knows of no handler, and it can move a plain store of the caller
+//   behind a later write to the range.  It cannot move the store behind keep(),
+//   which gets the address of the snapshot and stands in a source file.  A
+//   value of the caller that the handler changes is atomic for the same reason.
 //
 //   The object of a range must outlive each rewind.  The snapshot keeps the
 //   address as a number, so no type tells that the object ended, and a rewind
 //   then changes what lies there.
 //
 // Refusal
-//   A refused range, file or copy leaves the range as it was, and the mint
-//   gives the step and the error.  A refused map ends the process.  The
-//   manual of mmap does not say that the first map of the range is still there
-//   after a failure of MAP_FIXED, so no caller could go on.
+//   A refused range stays as it was, and the mint gives the step and the error.
+//   The mint asks the kernel for the rights to read and write the range, which the
+//   range has already.  So a range with a hole is an error of the mint, and not a
+//   fault of the first keep().  A page that the kernel does not close or open ends
+//   the process, because no rewind and no write could go on.
 //
-// The calls are memfd_create, write, mmap, madvise and close, each with the
-// grant key of the call (fixy/os/GrantKey.h).  Their bodies are in
+// The calls are mmap and munmap for the memory of the copy, and mprotect, each
+// with the grant key of the call (fixy/os/GrantKey.h).  The bodies are in
 // src/fixy/os/RangeSnapshot.cpp, and the door includes no header of the
 // kernel.
 
 #include <fixy/os/GrantKey.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/List.h>
 #include <foundation/core/Quantity.h>
+#include <foundation/core/Values.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace fixy::snapshot {
@@ -103,42 +127,29 @@ template <class T>
 // The step of a mint that the door or the kernel refused (the refusal).
 enum class SnapshotStep : std::uint8_t {
     range,
-    file,
-    copy,
+    // The memory of the copy.
+    memory,
+    // The rights of the range.
+    protect,
 };
 struct SnapshotRefusal final {
     SnapshotStep step = SnapshotStep::range;
     ::foundation::os::Errno error{};
 };
 
-// The keys of the calls of a mint, and the key of a rewind.
+// The keys of the calls of a snapshot.
 using SnapshotKeys =
-    ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::memfd_create, ::fixy::atom::syscall::SyscallId::write,
-                        ::fixy::atom::syscall::SyscallId::mmap, ::fixy::atom::syscall::SyscallId::close>;
-using RewindKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::madvise>;
-
-namespace detail {
-
-// Puts the private map of a copy over the range (the mechanism).
-[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, SnapshotRefusal>
-keep_range(SnapshotKeys keys, PageRange range) noexcept;
-
-// Drops the changed pages of the range.
-[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-rewind_range(RewindKey key, PageRange range) noexcept;
-
-}  // namespace detail
+    ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::mmap, ::fixy::atom::syscall::SyscallId::munmap,
+                        ::fixy::atom::syscall::SyscallId::mprotect>;
 
 // A context that can take a snapshot: it owns Test, and its row admits each
 // call of the door.
 template <class Ctx>
 concept CtxTakesSnapshots = ::foundation::effects::IsCtx<Ctx>
                          && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>
-                         && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::memfd_create, Ctx>
-                         && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::write, Ctx>
                          && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::mmap, Ctx>
-                         && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::close, Ctx>
-                         && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::madvise, Ctx>;
+                         && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::munmap, Ctx>
+                         && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::mprotect, Ctx>;
 
 class SnapshotDoor;
 
@@ -146,33 +157,61 @@ class SnapshotDoor;
 // empty range, and its rewind does nothing.
 class [[nodiscard]] RangeSnapshot final {
 public:
-    RangeSnapshot(RangeSnapshot&& other) noexcept : key_{other.key_}, range_{other.range_} {
-        other.range_ = PageRange{};
-    }
+    // The most pages that the writes of a program change in one range.  One more
+    // ends the process with the reason.
+    static constexpr std::size_t most_open_pages = 1024;
+
+    RangeSnapshot(RangeSnapshot&& other) noexcept
+        : keys_{other.keys_},
+          range_{::foundation::core::exchange(other.range_, PageRange{})},
+          page_bytes_{other.page_bytes_},
+          copy_{other.copy_},
+          open_pages_{other.open_pages_},
+          is_closed_{other.is_closed_} {}
     RangeSnapshot(RangeSnapshot const&) = delete("a second owner would rewind the range behind the first one");
     RangeSnapshot&
     operator=(RangeSnapshot const&) = delete("a second owner would rewind the range behind the first one");
     RangeSnapshot& operator=(RangeSnapshot&&) = delete("a snapshot names one range for its life");
     ~RangeSnapshot() = default;
 
-    // Puts each byte of the range back as it was at the mint.  Complexity:
-    // linear in the pages that a write changed since the mint or the last
-    // rewind.
-    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    rewind() const noexcept {
-        if (range_ == PageRange{}) return ::foundation::core::Unit{};
-        return detail::rewind_range(key_, range_);
-    }
+    // Keeps the present bytes of the range as the ones that a rewind puts back.
+    // Complexity: linear in the bytes of the range in the first call, and in the
+    // bytes of the open pages in each later one.
+    void keep() const noexcept;
+
+    // Opens the page of the address for writes, and remembers it.  False for an
+    // address outside of the range and for a page that is open already, so the
+    // fault has a different cause.  A handler of a signal can call it.
+    // Complexity: linear in the open pages, and one system call.
+    [[nodiscard]] bool admit_write(RangeAddress address) const noexcept;
+
+    // Puts each byte of the range back.  A rewind with no keep() before it ends the
+    // process.  Complexity: linear in the bytes of the open pages.
+    void rewind() const noexcept;
+
+    // Ends the snapshot (the owner).  The object then names the empty range.
+    // Complexity: two system calls.
+    void open_range() && noexcept;
 
     [[nodiscard]] PageRange range() const noexcept { return range_; }
 
 private:
-    constexpr RangeSnapshot(RewindKey key, PageRange range) noexcept : key_{key}, range_{range} {}
+    RangeSnapshot(SnapshotKeys keys, PageRange range, ::foundation::core::ByteCount page_bytes,
+                  RangeAddress copy) noexcept
+        : keys_{keys}, range_{range}, page_bytes_{page_bytes}, copy_{copy} {}
 
     friend class SnapshotDoor;
 
-    RewindKey key_;
+    SnapshotKeys keys_;
     PageRange range_{};
+    ::foundation::core::ByteCount page_bytes_{0};
+    // The memory of the bytes that a rewind puts back, which has the size of the range.
+    RangeAddress copy_{};
+    // The positions of the open pages in the range.  Mutable, because each door is const: a
+    // handler reaches the object through the list of its caller.
+    mutable ::foundation::core::FixedList<std::uint32_t, most_open_pages> open_pages_{};
+    // True after the first keep().
+    mutable bool is_closed_ = false;
 };
 
 template <class Ctx>
@@ -181,12 +220,11 @@ template <class Ctx>
                                                                                              PageRange range) noexcept;
 
 // The one maker of a RangeSnapshot.  Its member is private, and its one
-// friend is mint_range_snapshot, which calls it only after the map.  No
-// object of the class exists.
+// friend is mint_range_snapshot.  No object of the class exists.
 class SnapshotDoor final : ::foundation::NoObject<SnapshotDoor> {
-    [[nodiscard]] static constexpr RangeSnapshot make_(RewindKey key, PageRange range) noexcept {
-        return RangeSnapshot{key, range};
-    }
+    // Examines the range and maps the memory for its copy.
+    [[nodiscard]] static ::foundation::core::Result<RangeSnapshot, SnapshotRefusal> prepare_(SnapshotKeys keys,
+                                                                                             PageRange range) noexcept;
 
     template <class Ctx>
         requires CtxTakesSnapshots<Ctx>
@@ -194,19 +232,16 @@ class SnapshotDoor final : ::foundation::NoObject<SnapshotDoor> {
         -> ::foundation::core::Result<RangeSnapshot, SnapshotRefusal>;
 };
 
-// Keeps the present bytes of the range, or gives the step that was refused
-// (the refusal).  Complexity: linear in the bytes of the range.
+// The snapshot of the range, which keeps no byte before its first keep(), or the
+// step that was refused (the refusal).  Complexity: two system calls.
 template <class Ctx>
     requires CtxTakesSnapshots<Ctx>
 [[nodiscard]] ::foundation::core::Result<RangeSnapshot, SnapshotRefusal> mint_range_snapshot(Ctx const& ctx,
                                                                                              PageRange range) noexcept {
-    SnapshotKeys const keys =
-        ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::memfd_create, ::fixy::atom::syscall::SyscallId::write,
-                                ::fixy::atom::syscall::SyscallId::mmap, ::fixy::atom::syscall::SyscallId::close>(ctx);
-    RewindKey const rewind = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::madvise>(ctx);
-    return detail::keep_range(keys, range).map([rewind, range](::foundation::core::Unit) noexcept {
-        return SnapshotDoor::make_(rewind, range);
-    });
+    return SnapshotDoor::prepare_(
+        ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::mmap, ::fixy::atom::syscall::SyscallId::munmap,
+                                ::fixy::atom::syscall::SyscallId::mprotect>(ctx),
+        range);
 }
 
 }  // namespace fixy::snapshot

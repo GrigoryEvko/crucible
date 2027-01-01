@@ -124,11 +124,15 @@ void run_pause(Site site) noexcept {
 // of the counter of the core are failures of the execution.  The kernel turns a read
 // of the counter into a signal, because the instruction calls no function.  A handler
 // runs on the fiber that made the signal, so it leaves the fiber as each other failure
-// does.  It returns there only after a read of a counter that stands still, and
-// SignalFlag::no_defer keeps the signal open for the next one.
+// does.  It returns there only after a read of a counter that stands still and after the
+// first write to a page of the data of the program, and SignalFlag::no_defer keeps the
+// signal open for the next one.
+//
+// The handler of a fault stays until the process ends, because the program also writes its
+// data between two searches (the copy of the data of test/model/Fibers.h).
 class CaughtSignals final {
 public:
-    CaughtSignals() noexcept = default;
+    CaughtSignals() noexcept { catch_faults_(); }
     ~CaughtSignals() = default;
     CaughtSignals(CaughtSignals const&) = delete("the object holds the handlers of the process");
     CaughtSignals& operator=(CaughtSignals const&) = delete("the object holds the handlers of the process");
@@ -139,8 +143,10 @@ private:
 
     static constexpr ::fixy::TestRunnerCtx kContext{::foundation::effects::testing::test()};
 
-    // The code of a fault of a refused instruction (SI_KERNEL).
+    // The code of a fault of a refused instruction (SI_KERNEL), and the one of an access
+    // that the rights of a page refuse (SEGV_ACCERR), whose first field is the address.
     static constexpr std::int32_t kRefusedInstruction = 0x80;
+    static constexpr std::int32_t kRefusedAccess = 2;
 
     // The registers of the interrupted code stand in the record of the kernel after 40
     // bytes, eight bytes for each one, in the order of the enumeration greg_t of
@@ -197,6 +203,7 @@ private:
     }
     static void on_fault_(SignalNumber, ::foundation::os::SignalInfo const& info,
                           ::foundation::os::SignalContext& context) noexcept {
+        if (info.code == kRefusedAccess && engine.admit_write(Address{info.fields[0]})) return;
         Address const next = address_of_(context, Register::rip);
         Address const code{read_word(next, WordSize::eight)};
         std::uint64_t const skipped = size_of_counter_read(code, info.code == kRefusedInstruction);
@@ -214,11 +221,16 @@ private:
 
     static constexpr std::uint64_t kFlags = static_cast<std::uint64_t>(::foundation::os::SignalFlag::no_defer);
 
-    // The trap ends first, and then each handler.
+    // Puts the handler of a fault on the process.
+    static void catch_faults_() noexcept {
+        static_cast<void>(
+            exchange_(SignalNumber::segmentation_fault,
+                      ::foundation::os::signal_action_of(on_fault_, kFlags, ::foundation::os::SignalMask::empty())));
+    }
+
+    // The trap ends first, and then the handler of an abort.
     Caught abort_{SignalNumber::abort,
                   ::foundation::os::signal_action_of(on_abort_, kFlags, ::foundation::os::SignalMask::empty())};
-    Caught fault_{SignalNumber::segmentation_fault,
-                  ::foundation::os::signal_action_of(on_fault_, kFlags, ::foundation::os::SignalMask::empty())};
     ::fixy::Option<::fixy::counter::CounterTrap> trap_ = set_trap_();
 };
 

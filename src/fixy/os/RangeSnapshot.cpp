@@ -1,89 +1,136 @@
-// The snapshot door of fixy/os/RangeSnapshot.h: the copy of a range into a file
-// in memory, the private map of that file over the range, and the drop of the
-// changed pages, through the raw system call primitive of
-// foundation/os/Syscall.h.  The words of the calls come from
-// foundation/os/MapWords.h and foundation/os/OpenFlags.h, so this file includes
-// no header of the kernel and no header of the C library.
+// The snapshot door of fixy/os/RangeSnapshot.h: the copy of a range, the end and
+// the return of the right to write its pages, through the raw system call
+// primitive of foundation/os/Syscall.h, and the copy of the open pages in both
+// directions.  The words of the calls come from foundation/os/MapWords.h, so this
+// file includes no header of the kernel and no header of the C library.
 
 #include <fixy/os/RangeSnapshot.h>
 
+#include <foundation/core/Convert.h>
 #include <foundation/core/Fatal.h>
+#include <foundation/core/Values.h>
 #include <foundation/os/Auxiliary.h>
 #include <foundation/os/MapWords.h>
-#include <foundation/os/OpenFlags.h>
+#include <foundation/os/RangeEnd.h>
 #include <foundation/os/Syscall.h>
 
+#include <cstddef>
 #include <cstdint>
-#include <utility>
 
-namespace fixy::snapshot::detail {
+namespace fixy::snapshot {
 
 namespace {
 
 namespace core = ::foundation::core;
 namespace os = ::foundation::os;
 using enum ::fixy::atom::syscall::SyscallId;
-using KeepResult = core::Result<core::Unit, SnapshotRefusal>;
 
-// The name of the file, which /proc shows for its map.
-constexpr char kFileName[] = "crucible-range-snapshot";
-
-[[nodiscard]] SnapshotRefusal refusal_of(SnapshotStep step, os::Errno error) noexcept {
-    return SnapshotRefusal{.step = step, .error = error};
-}
+// The file descriptor of a map with no file.
+constexpr int kNoFile = -1;
 
 // True for a range of whole pages with no wrap that does not hold frame (the
 // range).  A process whose auxiliary vector gives no page size takes no
 // snapshot.
-[[nodiscard]] bool is_whole_pages_beside(std::uint64_t first, std::uint64_t size, std::uint64_t frame) noexcept {
-    std::uint64_t const page = os::read_auxiliary(os::AuxiliaryEntry::page_size).value_or(0);
+[[nodiscard]] bool is_whole_pages_beside(std::uint64_t first, std::uint64_t size, std::uint64_t page,
+                                         std::uint64_t frame) noexcept {
     if (page == 0 || size == 0 || first % page != 0 || size % page != 0) return false;
     if (first > ~std::uint64_t{0} - size) return false;
     return frame < first || frame - first >= size;
 }
 
-// Writes the bytes of the range into the file.  The kernel writes at most
-// some gigabytes with one call, so the loop goes on after a part.
-[[nodiscard]] core::Result<core::Unit, os::Errno> write_range(::fixy::GrantKey<write> key, std::uint64_t file,
-                                                              std::uint64_t first, std::uint64_t size) noexcept {
-    for (std::uint64_t written = 0; written < size;) {
-        CRUCIBLE_TRY(count, os::result_of_restarted([&]() noexcept {
-                         return os::raw_syscall(::fixy::granted_call(key), file, first + written, size - written);
-                     }));
-        // A file in memory takes a byte or gives an error.
-        if (count == 0) return core::err(os::Errno::eio);
-        written += count;
-    }
-    return core::Unit{};
+// Gives the pages of size bytes from first the access of words.
+[[nodiscard]] core::Result<core::Unit, os::Errno> protect(::fixy::GrantKey<mprotect> key, std::uint64_t first,
+                                                          std::uint64_t size, int words) noexcept {
+    return os::unit_of(os::raw_syscall(::fixy::granted_call(key), first, size, words));
+}
+
+void copy_memory(std::uint64_t target, std::uint64_t source, std::size_t size) noexcept {
+    __builtin_memcpy(__builtin_bit_cast(void*, target), __builtin_bit_cast(void const*, source), size);
+}
+
+void end_copy(::fixy::GrantKey<munmap> key, std::uint64_t copy, core::ByteCount size) noexcept {
+    os::end_range(::fixy::granted_call(key), __builtin_bit_cast(void*, copy), size, os::RangeBacking::memory,
+                  "RangeSnapshot");
 }
 
 }  // namespace
 
-KeepResult keep_range(SnapshotKeys keys, PageRange range) noexcept {
+core::Result<RangeSnapshot, SnapshotRefusal> SnapshotDoor::prepare_(SnapshotKeys keys, PageRange range) noexcept {
     std::uint64_t const first = static_cast<std::uint64_t>(range.first);
     std::uint64_t const size = range.size.raw();
+    std::uint64_t const page = os::read_auxiliary(os::AuxiliaryEntry::page_size).value_or(0);
     std::uint64_t const frame = __builtin_bit_cast(std::uint64_t, __builtin_frame_address(0));
-    if (!is_whole_pages_beside(first, size, frame))
-        return core::err(refusal_of(SnapshotStep::range, os::Errno::einval));
-
-    CRUCIBLE_TRY(file, os::result_of(os::raw_syscall(::fixy::granted_call(keys.key<memfd_create>()), kFileName,
-                                                     os::kMemoryFileCloseOnExec))
-                           .map_err([](os::Errno error) noexcept { return refusal_of(SnapshotStep::file, error); }));
-    core::Result<core::Unit, os::Errno> copied = write_range(keys.key<write>(), file, first, size);
-    if (copied.is_ok()) {
-        long const mapped = os::raw_syscall(::fixy::granted_call(keys.key<mmap>()), first, size, os::kProtectReadWrite,
-                                            os::kMapPrivate | os::kMapFixed, file, 0);
-        if (os::result_of(mapped).is_err())
-            core::fatal("the snapshot door: the kernel refused the map over the range, so the range can be gone");
+    if (!is_whole_pages_beside(first, size, page, frame))
+        return core::err(SnapshotRefusal{.step = SnapshotStep::range, .error = os::Errno::einval});
+    CRUCIBLE_TRY(copy, os::result_of(os::raw_syscall(::fixy::granted_call(keys.key<mmap>()), 0, size,
+                                                     os::kProtectReadWrite, os::kMapPrivateAnonymous, kNoFile, 0))
+                           .map_err([](os::Errno error) noexcept {
+                               return SnapshotRefusal{.step = SnapshotStep::memory, .error = error};
+                           }));
+    // The kernel refuses a range with a hole here, so the first keep() reads only pages that exist.
+    core::Result<core::Unit, os::Errno> const probed =
+        protect(keys.key<mprotect>(), first, size, os::kProtectReadWrite);
+    if (probed.is_err()) {
+        end_copy(keys.key<munmap>(), copy, range.size);
+        return core::err(
+            SnapshotRefusal{.step = SnapshotStep::protect, .error = probed.err().value_or(os::Errno::enomem)});
     }
-    // The map keeps the file.  An error of the close leaves no descriptor.
-    static_cast<void>(os::raw_syscall(::fixy::granted_call(keys.key<close>()), file));
-    return std::move(copied).map_err([](os::Errno error) noexcept { return refusal_of(SnapshotStep::copy, error); });
+    return RangeSnapshot{keys, range, core::ByteCount{page}, RangeAddress{copy}};
 }
 
-core::Result<core::Unit, os::Errno> rewind_range(RewindKey key, PageRange range) noexcept {
-    return os::unit_of(os::raw_syscall(::fixy::granted_call(key), static_cast<std::uint64_t>(range.first),
-                                       range.size.raw(), os::kAdviseDontNeed));
+void RangeSnapshot::keep() const noexcept {
+    std::uint64_t const first = static_cast<std::uint64_t>(range_.first);
+    std::uint64_t const copy = static_cast<std::uint64_t>(copy_);
+    if (range_ == PageRange{}) return;
+    if (!is_closed_) {
+        // The kernel closes the range before the copy, so no write of the program is between the two.
+        is_closed_ = true;
+        protect(keys_.key<mprotect>(), first, range_.size.raw(), os::kProtectRead)
+            .expect("the snapshot door: the kernel closes the pages that the mint examined");
+        copy_memory(copy, first, range_.size.raw());
+        return;
+    }
+    for (std::uint32_t const page : open_pages_) {
+        std::uint64_t const offset = page * page_bytes_.raw();
+        copy_memory(copy + offset, first + offset, page_bytes_.raw());
+    }
 }
 
-}  // namespace fixy::snapshot::detail
+void RangeSnapshot::open_range() && noexcept {
+    PageRange const range = core::exchange(range_, PageRange{});
+    open_pages_.clear();
+    if (range == PageRange{}) return;
+    protect(keys_.key<mprotect>(), static_cast<std::uint64_t>(range.first), range.size.raw(), os::kProtectReadWrite)
+        .expect("the snapshot door: the kernel opens the pages that it closed");
+    end_copy(keys_.key<munmap>(), static_cast<std::uint64_t>(copy_), range.size);
+}
+
+bool RangeSnapshot::admit_write(RangeAddress address) const noexcept {
+    std::uint64_t const first = static_cast<std::uint64_t>(range_.first);
+    std::uint64_t const place = static_cast<std::uint64_t>(address);
+    if (!is_closed_ || place < first || place - first >= range_.size.raw()) return false;
+    std::uint32_t const page =
+        core::narrow<std::uint32_t>((place - first) / page_bytes_.raw()).expect("a range has fewer than 2^32 pages");
+    for (std::uint32_t const open : open_pages_) {
+        if (open == page) return false;
+    }
+    if (open_pages_.append(page).is_err())
+        core::fatal("the snapshot door: a program writes more than {} pages of one range.  Raise most_open_pages of "
+                    "fixy/os/RangeSnapshot.h.",
+                    most_open_pages);
+    protect(keys_.key<mprotect>(), first + page * page_bytes_.raw(), page_bytes_.raw(), os::kProtectReadWrite)
+        .expect("the snapshot door: the kernel opens a page that it closed");
+    return true;
+}
+
+void RangeSnapshot::rewind() const noexcept {
+    if (range_ == PageRange{}) return;
+    CRUCIBLE_FATAL_INVARIANT(is_closed_);
+    for (std::uint32_t const page : open_pages_) {
+        std::uint64_t const offset = page * page_bytes_.raw();
+        copy_memory(static_cast<std::uint64_t>(range_.first) + offset, static_cast<std::uint64_t>(copy_) + offset,
+                    page_bytes_.raw());
+    }
+}
+
+}  // namespace fixy::snapshot

@@ -107,6 +107,9 @@ public:
 
     [[nodiscard]] bool is_counter_still() const noexcept { return limits_.is_counter_still; }
 
+    // Opens the page of a first write to the data of the program (SavedMemory of Fibers.h).
+    [[nodiscard]] bool admit_write(Address address) const noexcept { return saved_.admit_write(address); }
+
     // Runs body in each execution up to the first failure.
     [[nodiscard]] Explored search(Limits limits, BodyRef const& body) noexcept {
         if (!limits.part.is_whole()

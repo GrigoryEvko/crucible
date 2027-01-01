@@ -16,7 +16,7 @@ Command
 
         python3 utils/bin/loop heavy -j 8 -- python3 test/model/check_model_mutants.py build-tsan .
 
-    The script runs each test and each part of a test.  The 61 rows take less
+    The script runs each test and each part of a test.  The 62 rows take less
     than two minutes with 8 workers on the build host (2026-12-31, AMD EPYC
     9655).  A NUMBER runs one row, and the report of a run names the
     number of each row.  No test of a preset runs the script.
@@ -293,8 +293,14 @@ MUTANTS = (
     Mutant(
         "the statics do not go back",
         "Fibers.h",
-        '            segment.rewind().expect("the kernel puts the data of the program back");',
+        "            segment.rewind();",
         "            static_cast<void>(segment);",
+    ),
+    Mutant(
+        "a later search begins from the statics of the first one",
+        "Fibers.h",
+        "            segment.keep();",
+        "            if (is_first) segment.keep();",
     ),
     Mutant(
         "a block of the heap keeps its old bytes",

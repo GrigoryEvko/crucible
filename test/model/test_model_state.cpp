@@ -74,6 +74,22 @@ void run_with_state(model::Run run) noexcept {
     run_two_steps(run);
 }
 
+// The program changes a static between two searches.  Each execution of a search starts from the
+// value of that time, and the end of the search puts it back.
+std::uint32_t searches_of_program = 0;
+
+void check_statics_between_searches() noexcept {
+    for (std::uint32_t search = 1; search <= 3; ++search) {
+        ++searches_of_program;
+        model::explore("a static between two searches", model::Limits{}, [search](model::Run run) noexcept {
+            run.require(searches_of_program == search, "a search starts from the statics of a different time");
+            searches_of_program = 0;
+            run_two_steps(run);
+        });
+        if (searches_of_program != search) ::fixy::fatal("the end of a search did not put a static back");
+    }
+}
+
 // The heap.
 
 enum class BlockUse : std::uint8_t {
@@ -210,6 +226,7 @@ void run_broken_contract(model::Run run) noexcept {
 
 int main() {
     model::explore("the state of an execution", model::Limits{}, run_with_state);
+    check_statics_between_searches();
     std::uint64_t address = 0;
     model::explore("the first block of an execution", model::Limits{},
                    [&address](model::Run run) noexcept { run_first_block(run, address); });

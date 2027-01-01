@@ -7297,7 +7297,7 @@ fixy_neg_compile_test(neg_concurrent_mint_fenced_fence_plain_struct
   "IsCtx")
 
 # test_range_snapshot puts the pages of an object back after a write, two times,
-# and it reads the refusal of each wrong range.  The mint of
+# with one fault for each page, and it reads the refusal of each wrong range.  The mint of
 # fixy/os/RangeSnapshot.h has two fixtures that its constraint refuses: the
 # context of a background thread, which owns no Test, and a value that is no
 # context.  The third fixture copies a snapshot.  The witness rows of

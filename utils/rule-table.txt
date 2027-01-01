@@ -1006,10 +1006,10 @@ witness <fixy/os/LockedMmap.h> deleted | fixy::mmap::LockedMmapDoor | fixy::mmap
 witness <fixy/os/Membarrier.h> private | fixy::membarrier::ExpeditedBarrier | fixy::membarrier::ExpeditedBarrier{forge::rvalue<foundation::os::ProcessBarrier>()}
 witness <fixy/os/Membarrier.h> deleted | fixy::membarrier::BarrierDoor | fixy::membarrier::BarrierDoor{}
 # The right to rewind a range comes only from mint_range_snapshot, after the
-# private map stands over the range.  The trap of the counter comes only from
+# kernel gave the memory of its copy.  The trap of the counter comes only from
 # mint_counter_trap, after the kernel set it.  Each of the two mints takes a
 # context that owns Test.
-witness <fixy/os/RangeSnapshot.h> private | fixy::snapshot::RangeSnapshot | fixy::snapshot::RangeSnapshot{forge::rvalue<fixy::snapshot::RewindKey>(), forge::rvalue<fixy::snapshot::PageRange>()}
+witness <fixy/os/RangeSnapshot.h> private | fixy::snapshot::RangeSnapshot | fixy::snapshot::RangeSnapshot{forge::rvalue<fixy::snapshot::SnapshotKeys>(), forge::rvalue<fixy::snapshot::PageRange>(), forge::rvalue<foundation::core::ByteCount>(), forge::rvalue<fixy::snapshot::RangeAddress>()}
 witness <fixy/os/RangeSnapshot.h> deleted | fixy::snapshot::SnapshotDoor | fixy::snapshot::SnapshotDoor{}
 witness <fixy/os/CounterTrap.h> private | fixy::counter::CounterTrap | fixy::counter::CounterTrap{forge::rvalue<fixy::counter::PrctlKey>(), {}}
 witness <fixy/os/CounterTrap.h> deleted | fixy::counter::CounterTrapDoor | fixy::counter::CounterTrapDoor{}

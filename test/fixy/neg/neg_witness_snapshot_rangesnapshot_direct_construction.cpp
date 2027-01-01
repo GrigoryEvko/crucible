@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::snapshot::RangeSnapshot{forge::rvalue<fixy::snapshot::RewindKey>(), forge::rvalue<fixy::snapshot::PageRange>()};
+    [[maybe_unused]] auto forged = fixy::snapshot::RangeSnapshot{forge::rvalue<fixy::snapshot::SnapshotKeys>(), forge::rvalue<fixy::snapshot::PageRange>(), forge::rvalue<foundation::core::ByteCount>(), forge::rvalue<fixy::snapshot::RangeAddress>()};
     return 0;
 }

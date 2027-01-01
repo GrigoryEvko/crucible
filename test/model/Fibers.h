@@ -26,8 +26,11 @@
 //   shared library, so its own state is in no copy.  A stack goes not back: the build
 //   fills each local variable that has no initializer.
 //   A program with the libraries of the base has 16 MB of such data and writes some
-//   pages of it.  A snapshot of a segment puts back the written pages only
-//   (fixy/os/RangeSnapshot.h).
+//   pages of it.  A snapshot of a segment puts back the written pages only, with no
+//   call of the kernel (fixy/os/RangeSnapshot.h).  The first write to a page is a
+//   fault, and admit_write() opens the page for the rest of the process.  So the
+//   snapshots stay between two searches, and save() keeps only the written pages
+//   again.
 
 #include "Host.h"
 #include "Knowledge.h"
@@ -134,25 +137,36 @@ private:
 
 class SavedMemory final {
 public:
-    // Copies the data of the program and its block of each fiber.
+    // Copies the data of the program and its block of each fiber.  The handler of a fault
+    // stands before the first call (admit_write).
     void save(Fibers const& fibers) noexcept {
         if (program_part_count() == 0) ::fixy::fatal("the loader names no program");
-        // The snapshots of the last search end before the next ones begin.
-        segments_.clear();
+        bool const is_first = segments_.size() == 0;
         for (std::size_t place = 0; place < program_part_count(); ++place) {
             ProgramPart const part = program_part(place);
-            if (part.kind == PartKind::writable) save_segment_(part);
+            if (part.kind == PartKind::writable && is_first) prepare_segment_(part);
             if (part.kind == PartKind::thread_block && own_thread_block().raw() != 0) save_blocks_(fibers, part.size);
         }
+        // The handler finds each snapshot in the list from the first keep() on.
+        for (::fixy::snapshot::RangeSnapshot const& segment : segments_)
+            segment.keep();
     }
 
     // Puts each byte back.  Complexity: linear in the pages that the program wrote,
     // and in the bytes of the blocks.
     void restore() const noexcept {
         for (::fixy::snapshot::RangeSnapshot const& segment : segments_)
-            segment.rewind().expect("the kernel puts the data of the program back");
+            segment.rewind();
         for (Block const& block : blocks_)
             copy_bytes(block.first, block.copy, block.size);
+    }
+
+    // Opens the page of the first write of the program to it.  False for an address with a
+    // different fault.
+    [[nodiscard]] bool admit_write(Address address) const noexcept {
+        for (::fixy::snapshot::RangeSnapshot const& segment : segments_)
+            if (segment.admit_write(::fixy::snapshot::RangeAddress{address.raw()})) return true;
+        return false;
     }
 
 private:
@@ -176,7 +190,7 @@ private:
     }
 
     // A writable segment without its first part that the loader made read-only.
-    void save_segment_(ProgramPart const& segment) noexcept {
+    void prepare_segment_(ProgramPart const& segment) noexcept {
         std::uint64_t first = segment.first.raw() & ~(kPageBytes - 1);
         std::uint64_t const end = (segment.first.raw() + segment.size + kPageBytes - 1) & ~(kPageBytes - 1);
         for (std::size_t place = 0; place < program_part_count(); ++place) {
