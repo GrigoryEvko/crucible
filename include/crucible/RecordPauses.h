@@ -45,7 +45,14 @@ public:
         uint64_t left_out = 0;
     };
 
-    explicit RecordPauses(Time longest_allowed) noexcept : longest_allowed_{longest_allowed} {}
+    // The most that a longest pause can be: 146 years.  The deadline of a pause then never passes the
+    // last time of the clock, so the time of a pause comes from the time that its deadline has left
+    // (Vigil::pause_for_room_).
+    static constexpr Time kMostLongest{uint64_t{1} << 62};
+
+    // A longest pause past kMostLongest is kMostLongest.
+    explicit RecordPauses(Time longest_allowed) noexcept
+        : longest_allowed_{::fixy::min(longest_allowed.raw(), kMostLongest.raw())} {}
     RecordPauses(RecordPauses const&) = delete("the figures belong to one recording");
     RecordPauses& operator=(RecordPauses const&) = delete("the figures belong to one recording");
 

@@ -477,18 +477,24 @@ void test_the_figures_of_the_pauses() {
 
 // A Vigil whose program is faster than its pipeline records each op.  The ops never occur again, so the
 // detect stage holds as many of them as the log can spare, and the program meets the full log at any speed
-// that a host gives.
+// that a host gives.  The longest pause is the largest number, which a user can give to turn the limit
+// off.  The deadline then lies past the last time of the clock, and the figures must still hold the time that
+// the program slept.
 void test_a_vigil_records_each_op() {
     constexpr uint32_t kOps = 3 * MetaLog::MIN_CAPACITY / crucible::kMaxOpRecords;
+    constexpr uint64_t kOneHour = uint64_t{3600} * 1000000000;
     Vigil::Config config{};
     config.meta_log_budget = kSmallBudget;
+    config.longest_pause = RecordPauses::Time{~uint64_t{0}};
     Vigil vigil = crucible::mint_vigil(startup(), std::move(config));
     const MostRecords records = make_records();
     for (uint32_t place = 0; place < kOps; ++place)
         CRUCIBLE_TEST_ASSERT(kTest, with_op(kFillsTheRecords, records, place,
                                             [&vigil](ValidatedOp const& op) noexcept { return vigil.record_op(op); }));
     CRUCIBLE_TEST_ASSERT(kTest, vigil.ring_drops() == 0 && vigil.meta_log_figures().refused_ops == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.record_pauses().limited == 0);
+    const RecordPauses::Figures pauses = vigil.record_pauses();
+    CRUCIBLE_TEST_ASSERT(kTest, pauses.count > 0 && pauses.limited == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, pauses.longest.raw() <= pauses.total.raw() && pauses.total.raw() < kOneHour);
     CRUCIBLE_TEST_ASSERT(kTest, vigil.meta_log_total_produced().raw() == uint64_t{kOps} * crucible::kMaxOpRecords);
     ::fixy::check::pass(kTest, "  test_a_vigil_records_each_op: PASSED ({} pauses)\n", vigil.record_pauses().count);
 }
