@@ -53,12 +53,43 @@ using ::fixy::TestRunnerCtx;
 using ::fixy::check::pass;
 using ::foundation::heap::RawHeap;
 
+// A sleep of 50 us.  A wait in such sleeps costs few instructions, also when the other side has no CPU for a long time.
+void doze() noexcept {
+    constexpr std::uint64_t kNanoseconds = 50000;
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    static_cast<void>(::fixy::time::mint_bounded_sleep<kNanoseconds>(bg).sleep_for(kNanoseconds));
+}
+
 // The words that the threads of a case share.
 struct Shared final {
     core::Atomic<std::uint32_t> flips{0};
     core::Atomic<std::uint32_t> ended{0};
     core::Atomic<std::uint32_t> arrived{0};
+    // The turns that the threads gave to the purger.  It makes one flip at most for each of them, so its work grows with
+    // the work of the threads and not with the time that they take.
+    core::Atomic<std::uint32_t> turns{0};
+
+    void give_turn() noexcept { static_cast<void>(turns.fetch_add_acq_rel(1)); }
+    // Waits for a turn after the ones that the purger used.  False when so many threads ended.
+    [[nodiscard]] bool wait_for_turn(std::uint32_t used, std::uint32_t threads) const noexcept {
+        while (ended.load_acquire() < threads) {
+            if (turns.load_acquire() != used) return true;
+            doze();
+        }
+        return false;
+    }
 };
+
+// The blocks that a thread takes or frees between two turns of the purger.
+constexpr std::size_t kBlocksOfTurn = 64;
+
+// AddressSanitizer makes each round and each fork many times slower, so its build has fewer of them.  The other builds have
+// the same code, and ThreadSanitizer and the release builds have each round.
+#if defined(__SANITIZE_ADDRESS__)
+constexpr bool kIsSlowBuild = true;
+#else
+constexpr bool kIsSlowBuild = false;
+#endif
 
 // How the purger of a case works.
 enum class Service : std::uint8_t {
@@ -68,12 +99,15 @@ enum class Service : std::uint8_t {
     with_the_chain,
 };
 
-// Flips with no pause until so many threads ended.
+// Flips one time for each turn of the threads, until so many threads ended.  A turn that comes in a flip starts the next
+// one at once, so the purger has no pause while the threads work.
 template <Service Way>
 void purge_until_ended(Shared& shared, std::uint32_t threads) noexcept {
     TestRunnerCtx const test = test_ctx();
+    std::uint32_t used = 0;
     if constexpr (Way != Service::with_the_chain) {
-        for (std::uint32_t count = 0; shared.ended.load_acquire() < threads; ++count) {
+        for (std::uint32_t count = 0; shared.wait_for_turn(used, threads); ++count) {
+            used = shared.turns.load_acquire();
             bool const is_quiet = Way == Service::with_quiet_flips && count % 3 != 0;
             if (is_quiet && count % 2 == 0) ::crucible::test::tell_period(test);
             flip(test, is_quiet ? alloc::FlipNews::sources_only : alloc::FlipNews::heaps_too);
@@ -84,26 +118,35 @@ void purge_until_ended(Shared& shared, std::uint32_t threads) noexcept {
         auto const reader = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test);
         ::fixy::Box<pages::HostChunkPurger> purger =
             pages::mint_host_chunk_purger(test, os::Nanoseconds{std::uint64_t{0}}).expect("one purger");
-        while (shared.ended.load_acquire() < threads) {
+        while (shared.wait_for_turn(used, threads)) {
             auto const now =
                 reader.read(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(test))
                     .expect("the host has a monotonic clock");
             bool const has_flipped = purger->purge(test, now).is_some_and(
                 [](alloc::PurgeStep const& step) noexcept { return step.progress == alloc::PurgeProgress::flipped; });
-            if (has_flipped) static_cast<void>(shared.flips.fetch_add_acq_rel(1));
+            // The steps up to the flip belong to one turn.
+            if (!has_flipped) continue;
+            used = shared.turns.load_acquire();
+            static_cast<void>(shared.flips.fetch_add_acq_rel(1));
         }
     }
 }
 
-// Sleeps for so many flips of the purger of the case.
-void rest_for_flips(Shared const& shared, std::uint32_t flips) noexcept {
-    std::uint32_t const start = shared.flips.load_acquire();
-    while (core::wrapping_sub(shared.flips.load_acquire(), start) < flips)
-        CRUCIBLE_SPIN_PAUSE;
+// Sleeps for so many flips of the purger of the case, and gives it a turn for each of them.
+void rest_for_flips(Shared& shared, std::uint32_t flips) noexcept {
+    for (std::uint32_t count = 0; count < flips; ++count) {
+        std::uint32_t const before = shared.flips.load_acquire();
+        shared.give_turn();
+        while (shared.flips.load_acquire() == before)
+            doze();
+    }
 }
-void spin_for(std::uint32_t turns) noexcept {
-    for (std::uint32_t turn = 0; turn < turns; ++turn)
+// Goes on at once, and the purger has turns all the time.
+void spin_for(Shared& shared, std::uint32_t pauses) noexcept {
+    for (std::uint32_t pause = 0; pause < pauses; ++pause) {
+        if (pause % 64 == 0) shared.give_turn();
         CRUCIBLE_SPIN_PAUSE;
+    }
 }
 
 // The addresses of the blocks of two threads.
@@ -112,7 +155,7 @@ constinit core::FixedArray<core::Atomic<std::uint64_t>, 2 * kBlocks> shared_bloc
 
 // Fills an own half of the shared places and frees the blocks of the other half, in rounds.
 void post_to_the_peer(Shared& shared, std::size_t self) noexcept {
-    constexpr std::uint32_t kRounds = 200;
+    constexpr std::uint32_t kRounds = kIsSlowBuild ? 40 : 200;
     TestRunnerCtx const test = test_ctx();
     alloc::HeapState& heap = heap_of_thread();
     std::uint32_t meetings = 0;
@@ -120,10 +163,11 @@ void post_to_the_peer(Shared& shared, std::size_t self) noexcept {
         static_cast<void>(shared.arrived.fetch_add_acq_rel(1));
         ++meetings;
         while (shared.arrived.load_acquire() < 2 * meetings)
-            CRUCIBLE_SPIN_PAUSE;
+            doze();
     };
     for (std::uint32_t round = 0; round < kRounds; ++round) {
         for (std::size_t number = 0; number < kBlocks; ++number) {
+            if (number % kBlocksOfTurn == 0) shared.give_turn();
             alloc::AddressWord const block = RawHeap::allocate(test.cap(), heap, class_of_test());
             RawHeap::write_first_word(test.cap(), block, number + round);
             shared_blocks.with_element(SharedIndex::mask(self * kBlocks + number),
@@ -133,6 +177,7 @@ void post_to_the_peer(Shared& shared, std::size_t self) noexcept {
         }
         meet();
         for (std::size_t step = 0; step < kBlocks; ++step) {
+            if (step % kBlocksOfTurn == 0) shared.give_turn();
             std::size_t const number = step * kStride % kBlocks;
             alloc::AddressWord const block{shared_blocks.with_element(
                 SharedIndex::mask((1 - self) * kBlocks + number),
@@ -223,7 +268,7 @@ constexpr std::size_t kLeft = 32;
 using LeftIndex = core::Index<kWorkers * kLeft>;
 constinit core::FixedArray<Held, kWorkers * kLeft> left_blocks{};
 
-void live_once(Shared const& shared, std::uint64_t worker, std::uint64_t life) noexcept {
+void live_once(Shared& shared, std::uint64_t worker, std::uint64_t life) noexcept {
     alloc::HeapState& heap = heap_of_thread();
     PhiloxStream draws{worker * 1000 + life + 1};
     for (std::size_t number = 0; number < kLeft; ++number) {
@@ -234,6 +279,7 @@ void live_once(Shared const& shared, std::uint64_t worker, std::uint64_t life) n
     core::FixedArray<Held, kHeld> held{};
     for (std::uint32_t phase = 0; phase < 8; ++phase) {
         for (std::uint32_t step = 0; step < 1200; ++step) {
+            if (step % kBlocksOfTurn == 0) shared.give_turn();
             std::uint64_t const draw = draws.next_wide() | 1;
             HeldIndex const index = HeldIndex::mask(draw >> 40);
             free_block(heap, held.at(index));
@@ -242,7 +288,7 @@ void live_once(Shared const& shared, std::uint64_t worker, std::uint64_t life) n
             held.set(index, has_block ? take_block(heap, draw) : Held{});
         }
         rest_for_flips(shared, draws.next_word() % 6);
-        spin_for(draws.next_word() % 3000);
+        spin_for(shared, draws.next_word() % 3000);
         std::uint32_t const way = draws.next_word() % 4;
         if (way == 0) heap.flush_bins();
         if (way == 1) static_cast<void>(alloc::flush_thread_outbox(::foundation::effects::testing::test().alloc));
@@ -324,14 +370,14 @@ void forks_beside_the_visits(TestRunnerCtx const& test) {
         bg, ::fixy::thread::ThreadOptions{},
         [&shared]() noexcept { purge_until_ended<Service::steps_alone>(shared, 1); },
         [&shared]() noexcept {
-            constexpr std::uint32_t kForks = 60;
+            constexpr std::uint32_t kForks = kIsSlowBuild ? 12 : 60;
             Work work{heap_of_thread()};
             for (std::uint32_t fork = 0; fork < kForks; ++fork) {
                 work.fill(fork_blocks);
                 work.free_most(fork_blocks);
                 // The visits of the rest come now, and each fork meets another point of them.
                 rest_for_flips(shared, alloc::kFlipsToRest);
-                spin_for(fork * 37 % 900);
+                spin_for(shared, fork * 37 % 900);
                 ::fixy::process::ChildReport const report =
                     ::fixy::process::wait(
                         ::fixy::process::spawn_child(
