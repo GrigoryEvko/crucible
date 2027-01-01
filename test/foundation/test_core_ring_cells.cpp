@@ -121,6 +121,25 @@ void test_the_doors_of_all_cells() {
     CRUCIBLE_TEST_ASSERT(kTest, next == 500 + kCells);
 }
 
+// A run of made values goes into each run of cells, and the other cells stay.
+void test_a_run_of_made_values() {
+    for (std::uint64_t first = 0; first < kCells; ++first) {
+        for (std::uint64_t count = 0; count <= kCells - first; ++count) {
+            Cells cells{};
+            std::uint64_t calls = 0;
+            cells.store_each(CellIndex::mask(first), count, [&calls](std::size_t position) noexcept {
+                ++calls;
+                return std::uint64_t{900 + position};
+            });
+            CRUCIBLE_TEST_ASSERT(kTest, calls == count);
+            for (std::uint64_t cell = 0; cell < kCells; ++cell) {
+                bool const is_made = cell >= first && cell < first + count;
+                CRUCIBLE_TEST_ASSERT(kTest, cells.load(CellIndex::mask(cell)) == (is_made ? 900 + cell - first : 0));
+            }
+        }
+    }
+}
+
 // The door that takes the cache lines of the cells changes no cell.
 void test_a_take_changes_no_cell() {
     Cells cells{};
@@ -253,6 +272,14 @@ void test_a_run_past_the_cells_ends_the_process() {
             static_cast<void>(read);
         },
         ::fixy::TextView{"count <= Capacity"});
+    ::fixy::check::expect_dies(
+        kTest,
+        [] noexcept {
+            Cells cells{};
+            cells.store_each(CellIndex::mask(1), kCells,
+                             [](std::size_t position) noexcept -> std::uint64_t { return position; });
+        },
+        ::fixy::TextView{"count <= room_to_end_(first)"});
 }
 
 }  // namespace
@@ -262,6 +289,7 @@ int main() {
     test_a_run_wraps_at_the_end();
     test_a_load_of_each_count_ends_after_its_items();
     test_the_doors_of_all_cells();
+    test_a_run_of_made_values();
     test_a_take_changes_no_cell();
     test_a_take_leaves_the_other_cells();
     test_a_run_of_signals_passes();

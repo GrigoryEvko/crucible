@@ -5,6 +5,9 @@
 //   RingCells<T, Capacity>        Capacity plain cells of T
 //   cells.store(index, value)      writes the cell of index
 //   cells.load(index)              reads the cell of index
+//   cells.store_each(first, count, make)
+//                                  writes the values of make into count cells from
+//                                  first on
 //   cells.store_run(first, items)  writes items into the cells from first on,
 //                                  and wraps at the end of the cells
 //   cells.load_run(first, out)     reads the cells from first on into out, and
@@ -228,6 +231,20 @@ public:
 
     // Reads the cell of index.
     [[nodiscard]] T load(Index<Capacity> index) const noexcept { return cells_[index.raw()]; }
+
+    // Writes make(0), make(1) and so on into count cells from first on, which end at
+    // the end of the cells or before it.  One test covers the run, so the compiler can
+    // put more values into one store.  A loop over store tests each index.
+    // Complexity: count calls of make.
+    template <class Make>
+        requires ::foundation::linear::LentNothrowCallTo<T, Make&, std::size_t> && RepeatGates<Make, std::size_t>
+    [[gnu::always_inline]] void store_each(Index<Capacity> first, std::size_t count, Make&& make) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(count <= room_to_end_(first));
+        repeat_body_t<Make, std::size_t>& value_at = make;
+        T* const at = &cells_[first.raw()];
+        for (std::size_t position = 0; position < count; ++position)
+            detail::store_cell_(at + position, ::foundation::linear::call_lent(value_at, position));
+    }
 
     // Writes the items into the cells from first on, and wraps at the end of
     // the cells.  Two copies at most.  Complexity: linear in the items.
