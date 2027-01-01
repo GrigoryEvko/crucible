@@ -102,3 +102,47 @@ std::size_t two_views(const T& text) {
     std::size_t second = std::string_view{text}.size();
     return first + second;
 }
+
+// The caller owns the holder and ends it a second time.
+void end_by_hand(probe::Holder& holder) { holder.~Holder(); }
+
+template <class T>
+void end_in_pattern(T& value) {
+    value.~T();
+}
+
+// The compiler ends each of these holders.
+struct TwoHolders : probe::Holder {
+    probe::Holder second;
+    explicit TwoHolders(int first) { array_member[0] = first; }
+    ~TwoHolders() {}
+};
+
+int end_by_scope() {
+    TwoHolders local{3};
+    return probe::Holder{}.array_member[0] + local.second.array_member[0];
+}
+
+void end_by_delete(probe::Holder* made) { delete made; }
+
+struct Counted {
+    int number = 0;
+    constexpr explicit Counted(int first) : number{first} {}
+    constexpr ~Counted() { number = 0; }
+};
+constexpr int read_and_leave(Counted&& given) { return given.number; }
+constexpr int read_a_copy(Counted given) { return given.number; }
+
+// The compiler ends the temporary of each argument.  When such a call of a constexpr
+// function with a reference is the whole expression, the front end gives that end the
+// range of the braces with -Wall, as a spelled call has one.
+int end_of_a_reference() { return read_and_leave(Counted{4}); }
+int end_of_a_copy() { return read_a_copy(Counted{5}); }
+
+template <class T>
+int end_in_a_template(T&& given) {
+    given.number = read_and_leave(Counted{6});
+    return read_and_leave(static_cast<T&&>(given));
+}
+
+int use_template() { return end_in_a_template(Counted{7}); }

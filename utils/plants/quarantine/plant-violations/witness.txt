@@ -5,9 +5,15 @@
 # 80 is a finding at the member, from its instantiation on line 83.  Each stage
 # of the unit gives the same findings.  The entity of an object
 # holds no printed type: a library class, the name of a raw declaration, or
-# the operator of a new-expression.
+# the operator of a new-expression.  A destructor call that the source spells is
+# a finding on lines 107 and 111.  The end of a scope, of a temporary and of a
+# part of a class is none, because the compiler makes that call.  With -Wall, the
+# front end gives the end of the temporaries on lines 139 and 148 the range of a
+# spelled call.  The delete-expression on line 126 gives its one line and none for
+# its destructor call.
 
 compile report violations.cpp
+flag report -Wall
 exit report pass
 finding report quarantine std-object violations.cpp:15:18 | std::vector
 finding report quarantine raw-pointer-object violations.cpp:18:10 | raw_member
@@ -50,6 +56,10 @@ finding report quarantine std-entity violations.cpp:101:52 | std::basic_string_v
 finding report quarantine std-entity violations.cpp:102:17 | std::size_t
 finding report quarantine std-entity violations.cpp:102:53 | std::basic_string_view::size
 finding report quarantine std-entity violations.cpp:102:53 | std::basic_string_view
+finding report quarantine raw-new-delete violations.cpp:107:57 | destructor call
+finding report quarantine raw-new-delete violations.cpp:111:13 | destructor call
+finding report quarantine raw-pointer-object violations.cpp:126:35 | made
+finding report quarantine raw-new-delete violations.cpp:126:50 | delete
 
 compile error violations.cpp mode=error out=no errors=report
 exit error fail

@@ -60,7 +60,7 @@ These rules hold for the whole migration and after it.
   - a call to a C library function
   - an object of a C library struct or union
   - a raw object pointer, a raw function pointer, a C array
-  - a new-expression or a delete-expression
+  - a new-expression, a delete-expression or a destructor call that the source spells
   - an `assert` expansion
 - **R7. The opt-out region.** The only exception to R6 is a region that the macros `CRUCIBLE_I_KNOW_WHAT_IM_DOING("reason")` and `CRUCIBLE_END_I_KNOW_WHAT_IM_DOING` open and close. The reason is mandatory. Each region is a row of a ledger that can only shrink. Section 16 gives the permitted reasons.
 - **R8. Extend, do not escape.** When the base does not support a thing, a unit sends a request to the extension lane (section 17). The new primitive joins one of the ten families, uses the shared verbs, and obeys the design bar of the base (R9). An opt-out region is never a way around a missing primitive.

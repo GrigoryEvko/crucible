@@ -374,6 +374,9 @@ struct BodyWalk {
     // whose nodes keep the place of its object (registered_object).
     bool is_place_pinned = false;
     bool is_pattern = false;
+    // True while the walk reads a part that the front end made to end an object
+    // (walk_made_end).
+    bool is_in_made_end = false;
     hash_set<tree>* visited = nullptr;
     // The nodes of the unevaluated operands (the pointer pairs).
     hash_set<tree> unevaluated;
@@ -2809,6 +2812,45 @@ void check_new_expression(tree expression, location_t location) {
     record(Kind::raw_new_delete, location, is_placement ? "placement new" : "new");
 }
 
+// A destructor call that the source spells, such as box.~Box().  The object
+// has an owner that ends it later: the scope of a local, or the class of a
+// member.  So a call by hand ends the object two times, and the storage that it
+// owns goes back two times, as with a delete by hand.
+//
+// The front end makes the same call at the end of a scope and of a temporary, for
+// each part of a class in its destructor, and for each part that a constructor
+// built before an exception.  Such a call stands in a cleanup, or it has no
+// location, or the location of one token.  A spelled call has a range that starts
+// at the object, and its caret stands at the parenthesis after it.  The end of a
+// temporary such as Owner{4} and the one of a delete-expression have such a range
+// too, so the walk tells the calls of a cleanup and of a delete-expression apart
+// by their place in the tree (walk_made_end).
+//
+// In a template, the front end keeps ~T of a dependent object as a BIT_NOT_EXPR
+// of its type.  A call of a trivial destructor is a clobber and no call, so it
+// gives no finding.
+void check_spelled_end(tree call, const BodyWalk& walk) {
+    location_t const place = EXPR_LOCATION(call);
+    if (walk.is_in_made_end || place == UNKNOWN_LOCATION || get_start(place) == get_pure_location(place)) {
+        return;
+    }
+    tree callee = callee_of(call);
+    bool is_end = false;
+    for_each_function(callee, [&](tree function) {
+        is_end = is_end || (DECL_DESTRUCTOR_P(function) && !DECL_DELETING_DESTRUCTOR_P(function));
+    });
+    if (!is_end && walk.is_pattern && callee != NULL_TREE && TREE_CODE(callee) == COMPONENT_REF) {
+        tree member = TREE_OPERAND(callee, 1);
+        if (member != NULL_TREE && TREE_CODE(member) == SCOPE_REF) {
+            member = TREE_OPERAND(member, 1);
+        }
+        is_end = member != NULL_TREE && TREE_CODE(member) == BIT_NOT_EXPR;
+    }
+    if (is_end) {
+        record(Kind::raw_new_delete, walk.last, "destructor call");
+    }
+}
+
 // An explicit temporary, such as one that the code passes to a template: a
 // TARGET_EXPR that a constructor initializes, whose range starts at the name
 // of its class (spells_class_at).  The source names the class there, and each
@@ -3157,6 +3199,18 @@ tree registered_object(tree call) {
     return VAR_P(object) ? object : NULL_TREE;
 }
 
+// Walks a part that the front end made to end an object: the cleanup of a scope
+// or of a temporary, or the first part of a delete-expression.  The source spells
+// no destructor call there (check_spelled_end).  The walk goes on from the place
+// that it had before.
+void walk_made_end(tree* expression, BodyWalk& walk) {
+    bool const is_in_outer = std::exchange(walk.is_in_made_end, true);
+    location_t const last = walk.last;
+    walk_expression(expression, walk);
+    walk.last = last;
+    walk.is_in_made_end = is_in_outer;
+}
+
 tree visit_body_node(tree* node_pointer, int* walk_subtrees, void* data) {
     tree node = *node_pointer;
     BodyWalk& walk = *static_cast<BodyWalk*>(data);
@@ -3275,10 +3329,23 @@ tree visit_body_node(tree* node_pointer, int* walk_subtrees, void* data) {
             check_lambda(node, walk);
             return NULL_TREE;
         case CALL_EXPR:
+            check_spelled_end(node, walk);
+            [[fallthrough]];
         case AGGR_INIT_EXPR:
             if (!walk.is_pattern && walk_call_without_immediate_defaults(node, walk)) {
                 *walk_subtrees = 0;
             }
+            return NULL_TREE;
+        // A delete-expression outside a template: the first operand ends the
+        // object, and the second one gives the storage back.
+        case TRY_FINALLY_EXPR:
+            walk_made_end(&TREE_OPERAND(node, 0), walk);
+            walk_expression(&TREE_OPERAND(node, 1), walk);
+            *walk_subtrees = 0;
+            return NULL_TREE;
+        // The walk visits each node one time, so it passes the cleanup after this.
+        case CLEANUP_STMT:
+            walk_made_end(&CLEANUP_EXPR(node), walk);
             return NULL_TREE;
         case NEW_EXPR:
         case VEC_NEW_EXPR:
@@ -3286,6 +3353,7 @@ tree visit_body_node(tree* node_pointer, int* walk_subtrees, void* data) {
             return NULL_TREE;
         case TARGET_EXPR:
             check_temporary(node);
+            walk_made_end(&TARGET_EXPR_CLEANUP(node), walk);
             return NULL_TREE;
         case DELETE_EXPR:
         case VEC_DELETE_EXPR:
