@@ -1522,8 +1522,12 @@ def stale_runs(tools: Tools, source: Path, count: int) -> set[int] | str:
         return linked.stderr[-1500:]
 
     def is_stale(number: int) -> bool | str:
-        """Run one program, and return its answer or the text of an end of a different kind."""
-        environment = {"ASAN_OPTIONS": "detect_leaks=0:detect_stack_use_after_return=1"}
+        """Run one program, and return its answer or the text of an end of a different kind.
+
+        The report holds addresses and no names.  The answer needs no name, and the search of the names in the debug
+        data takes most of the time of a run with a report.
+        """
+        environment = {"ASAN_OPTIONS": "detect_leaks=0:detect_stack_use_after_return=1:symbolize=0"}
         ran = subprocess.run(
             [str(program), str(number)],
             capture_output=True,
