@@ -409,6 +409,48 @@ static_assert(!detail::can_write_owner(^^DeepLink const, ^^OwnerOfDoors));
 static_assert(detail::holds_plain_borrow(^^DeepLink, ^^HoldsReaders));
 static_assert(!detail::holds_plain_borrow(^^DeepLink const&, ^^HoldsReaders));
 
+// The const of an object does not hold for a mutable member, so a write through a const borrow
+// reaches it, at each depth.  A mutable Atomic is right, because its steps are atomic.  A mutable
+// member of a const object that the nested class holds by value is its own state.
+struct HoldsMutableCount {
+    MutableCount inner{};
+};
+struct HoldsMutablePointers {
+    mutable ::foundation::core::FixedArray<int const*, 2> counts{};
+};
+struct HoldsMutableOwner {
+    mutable OwnerOfDoors owner{};
+};
+struct HoldsMutableBox {
+    mutable ::foundation::core::Box<OwnerOfDoors> owner;
+};
+struct HoldsPlainBox {
+    ::foundation::core::Box<OwnerOfDoors> owner;
+};
+static_assert(detail::holds_plain_borrow(^^MutableCount const*, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^MutableCount const&, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^Loan<MutableCount const>, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^HoldsMutableCount const*, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^HoldsMutablePointers const*, ^^OwnerOfDoors));
+static_assert(!detail::holds_plain_borrow(^^MutableAtomic const*, ^^OwnerOfDoors));
+static_assert(!detail::holds_plain_borrow(^^HoldsMutableCount const, ^^OwnerOfDoors));
+static_assert(!detail::holds_plain_borrow(^^HoldsMutablePointers const, ^^OwnerOfDoors));
+static_assert(detail::can_write_owner(^^HoldsMutableOwner const&, ^^OwnerOfDoors));
+static_assert(detail::can_write_owner(^^HoldsMutableBox const&, ^^OwnerOfDoors));
+static_assert(!detail::can_write_owner(^^HoldsPlainBox const&, ^^OwnerOfDoors));
+static_assert(detail::names_no_object(^^OwnerOfDoors) && !detail::names_no_object(^^MutableCount));
+static_assert(!detail::names_no_object(^^HoldsMutableCount));
+
+// A class that the unit only declares can hold a pointer or a mutable member, so each walk counts
+// it as a writer, also when it is const and also in an owner.
+struct NeverDefined;
+static_assert(detail::holds_plain_borrow(^^NeverDefined*, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^NeverDefined const*, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^Loan<NeverDefined const>, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^::foundation::core::Box<NeverDefined> const, ^^OwnerOfDoors));
+static_assert(detail::can_write_owner(^^NeverDefined&, ^^OwnerOfDoors));
+static_assert(detail::can_write_owner(^^NeverDefined const&, ^^OwnerOfDoors));
+
 // A class can keep the object of its type argument as a number, which no member names.  The
 // mark tells it, and a class that holds such a class reaches the object too.
 template <class T>
@@ -521,9 +563,9 @@ struct LongBesideCount {
 };
 static_assert(first_synchronized_refusal(^^LongBesideCount) == ^^long);
 // A goal of a property is a node in the region with the number of the property, so each
-// property has a region of its own.
-static_assert(static_cast<unsigned char>(Property::SendOwned) + 1 == ::foundation::core::detail::walk_region_room);
-static_assert(static_cast<unsigned char>(::foundation::core::detail::WalkRegion::fourth) + 1
+// property has a region of its own, and the room holds each region.
+static_assert(static_cast<unsigned char>(Property::SendOwned) < ::foundation::core::detail::walk_region_room);
+static_assert(static_cast<unsigned char>(::foundation::core::detail::WalkRegion::fifth) + 1
               == ::foundation::core::detail::walk_region_room);
 // The walk engine lists no scalar and no vector type, so the walk judges each of them before
 // the list.  Two plain writes of a vector race too.

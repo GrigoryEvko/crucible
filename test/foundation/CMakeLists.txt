@@ -2565,6 +2565,28 @@ foundation_neg_compile_test(neg_synchronized_nested_const_parameter
   "failed: .anonymous.::Counter"
   "Counter::Handle::bump\\(const foundation::core::Ref<"
   "Counter::count_")
+# The const of an object does not hold for a mutable member, and a class that the unit only
+# declares can hold one.
+foundation_neg_compile_test(neg_synchronized_nested_mutable_member_of_const
+  "and a door of a nested class of it can write the class"
+  "failed: .anonymous.::Counter"
+  "Counter::Handle::bump\\(\\)"
+  "Counter::count_")
+foundation_neg_compile_test(neg_synchronized_nested_mutable_owner_of_const
+  "and a door of a nested class of it can write the class"
+  "failed: .anonymous.::Counter"
+  "Counter::Handle::bump\\(const .anonymous.::HoldsCounter"
+  "Counter::count_")
+foundation_neg_compile_test(neg_synchronized_nested_const_declared_class
+  "and a door of a nested class of it can write the class"
+  "failed: .anonymous.::Counter"
+  "Counter::Handle::bump\\(\\)"
+  "Counter::count_")
+foundation_neg_compile_test(neg_synchronized_nested_declared_parameter
+  "and a door of a nested class of it can write the class"
+  "failed: .anonymous.::Counter"
+  "Counter::Handle::bump\\(const .anonymous.::DefinedElsewhere"
+  "Counter::count_")
 # The cell of an owner names its writer in its type, so a proof of another
 # owner of the same role does not store.
 foundation_neg_compile_test(neg_atomic_owner_cell_proof_of_another_owner

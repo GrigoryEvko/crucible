@@ -133,10 +133,11 @@ enum class WalkRegion : unsigned char {
     second,
     third,
     fourth,
+    fifth,
 };
 
 // The count of the regions, and the most nodes that one walk takes.
-inline constexpr std::size_t walk_region_room = 4;
+inline constexpr std::size_t walk_region_room = 5;
 inline constexpr std::size_t walk_node_bound = 512;
 
 // One node of a walk: a bare type in a region.  kept is the reflection of the
@@ -563,6 +564,7 @@ public:
         tests.tests_[1] = ^^ClearWalkTest<Predicate, WalkRegion::second, Given...>;
         tests.tests_[2] = ^^ClearWalkTest<Predicate, WalkRegion::third, Given...>;
         tests.tests_[3] = ^^ClearWalkTest<Predicate, WalkRegion::fourth, Given...>;
+        tests.tests_[4] = ^^ClearWalkTest<Predicate, WalkRegion::fifth, Given...>;
         return tests;
     }
 
