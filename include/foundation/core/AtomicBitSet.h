@@ -20,6 +20,12 @@
 //                            takes the first key at a position of
 //                            [first, end) that the set holds, and gives it,
 //                            or no value when the run holds no key
+//   lowest()                 the first key that the set holds, or no value for
+//                            the empty set.  It takes nothing, so the key can
+//                            leave the set at once
+//   count_before(end)        the count of the keys at the positions before end.
+//                            Each word is read at its own moment, as for
+//                            snapshot()
 //   claim_first_absent()     puts the first key that the set does not hold
 //                            into the set, and gives it, or no value when the
 //                            set holds each key
@@ -198,6 +204,30 @@ public:
             position = run_end;
         }
         return Option<Key>{none};
+    }
+
+    // The first key that the set holds, or no value for the empty set.  The key
+    // can leave the set after the read of its word, so a thread that wants to own
+    // the key takes it (take).  Complexity: O(w) for the w words of the set.
+    [[nodiscard]] Option<Key> lowest() const noexcept {
+        for (WordIndex const word : IndexRange<word_count_>{}) {
+            std::uint64_t const held = words_.at(word).load_acquire();
+            if (held != 0) return Option<Key>::some(key_of_bit_(word, held & (~held + 1)));
+        }
+        return Option<Key>{none};
+    }
+
+    // The count of the keys at the positions before end, word by word, as a
+    // snapshot reads them.  A set whose keys all stand in its first words needs
+    // no read of the others.  Complexity: O(end / 64).
+    [[nodiscard]] std::size_t count_before(Index<N + 1> end) const noexcept {
+        std::size_t count = 0;
+        for (std::size_t position = 0; position < end.raw(); position += word_bits_) {
+            std::size_t const word_end = position + word_bits_;
+            std::uint64_t const mask = run_mask_(position, end.raw() < word_end ? end.raw() : word_end);
+            count += static_cast<std::size_t>(popcount(words_.at(word_of_(position)).load_acquire() & mask));
+        }
+        return count;
     }
 
     // Puts the first key that the set does not hold into the set, and gives

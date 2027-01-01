@@ -67,12 +67,22 @@ void test_take_first_in_a_run() {
     set.set(index<128>());
     using End = Index<131>;
     auto const end_at = [](std::size_t position) noexcept { return End::check(position).expect("an end of a run"); };
+    // The set holds the positions 3, 70 and 128.  The end is outside, also in the middle of a word.
+    CRUCIBLE_TEST_ASSERT(kTest, set.count_before(end_at(0)) == 0 && set.count_before(end_at(3)) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, set.count_before(end_at(4)) == 1 && set.count_before(end_at(64)) == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, set.count_before(end_at(70)) == 1 && set.count_before(end_at(71)) == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, set.count_before(end_at(128)) == 2 && set.count_before(end_at(130)) == 3);
+    // The search takes no key, so a second one gives the same key.
+    CRUCIBLE_TEST_ASSERT(kTest, set.lowest().expect("a key of the set").raw() == 3);
+    CRUCIBLE_TEST_ASSERT(kTest, set.lowest().expect("a key of the set").raw() == 3 && count_of(set) == 3);
     CRUCIBLE_TEST_ASSERT(kTest, set.take_first_in(index<4>(), end_at(70)).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, set.take_first_in(index<4>(), end_at(4)).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, set.take_first_in(index<70>(), end_at(3)).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, set.take_first_in(index<0>(), end_at(130)).expect("a key of the run").raw() == 3);
     CRUCIBLE_TEST_ASSERT(kTest, set.take_first_in(index<4>(), end_at(71)).expect("a key of the run").raw() == 70);
+    CRUCIBLE_TEST_ASSERT(kTest, set.lowest().expect("a key of the last word").raw() == 128);
     CRUCIBLE_TEST_ASSERT(kTest, set.take_first_in(index<0>(), end_at(130)).expect("a key of the run").raw() == 128);
+    CRUCIBLE_TEST_ASSERT(kTest, set.lowest().is_none());
     CRUCIBLE_TEST_ASSERT(kTest, set.take_first_in(index<0>(), end_at(130)).is_none() && count_of(set) == 0);
     ::fixy::check::pass(kTest, "  take_first_in_a_run: PASSED\n");
 }

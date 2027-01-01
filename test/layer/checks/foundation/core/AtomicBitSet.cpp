@@ -45,7 +45,7 @@ static_assert(TakesKey<AtomicBitSet<3, Hand>, Hand> && !TakesKey<AtomicBitSet<3,
 // The surface of a set is closed over the shared verbs and the names of the
 // family.
 inline constexpr TextView atomic_bit_set_names{
-    "index_type set reset take test take_first_in claim_first_absent snapshot"};
+    "index_type set reset take test take_first_in lowest count_before claim_first_absent snapshot"};
 CRUCIBLE_CLOSED_SURFACE(atomic_bit_set_names, AtomicBitSet<1>);
 CRUCIBLE_CLOSED_SURFACE(atomic_bit_set_names, AtomicBitSet<130>);
 CRUCIBLE_CLOSED_SURFACE(atomic_bit_set_names, AtomicBitSet<3, Hand>);
