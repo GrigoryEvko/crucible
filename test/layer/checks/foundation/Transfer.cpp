@@ -398,6 +398,22 @@ static_assert((first_synchronized_refusal(^^int) == ^^int)&&(first_synchronized_
                                                              == ^^int));
 static_assert(first_synchronized_refusal(^^CountWithReference) == ^^CountWithReference);
 static_assert(first_synchronized_refusal(^^CountWithLimit) == std::meta::info{});
+// The walk judges the scalars of a class before it reads a member class, so the refusal
+// names the long and not the int of the member class.
+struct LongBesideCount {
+    long total = 0;
+    ReadMostly reads{};
+};
+static_assert(first_synchronized_refusal(^^LongBesideCount) == ^^long);
+// The walk engine lists no scalar and no vector type, so the walk judges each of them before
+// the list.  Two plain writes of a vector race too.
+using FourLanes = float __attribute__((vector_size(16)));
+struct HoldsLanes {
+    ::foundation::core::Atomic<int> count{0};
+    FourLanes lanes{};
+};
+static_assert(!Synchronized<HoldsLanes> && !Synchronized<HoldsLanes[2]>);
+static_assert(Synchronized<::foundation::core::Atomic<int>[2][3]> && !Synchronized<int[2][3]>);
 
 // An empty base, such as the Pinned mark of a class that does not move, holds
 // no state, so it does not stop the shared write of the class.

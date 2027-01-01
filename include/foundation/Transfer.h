@@ -437,7 +437,8 @@
 //     that ask the properties, and the concepts.  The parts of a class
 //     (foundation/core/TypeParts.h) and the walk engine
 //     (foundation/core/TypeWalk.h) include the marks alone, so this header
-//     stands above them.
+//     stands above them.  The walk of the shared write is a predicate of that
+//     engine (SharedWriteRefusal).
 //
 // What the walk cannot see, stated rather than implied: a value behind type
 // erasure, and a capture of a lambda on a compiler that shows no field of a
@@ -454,6 +455,7 @@
 #include <foundation/Brand.h>
 #include <foundation/Linear.h>
 #include <foundation/TransferMarks.h>
+#include <foundation/core/TypeWalk.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/FamilyStatement.h>
 #include <foundation/reflect/Members.h>
@@ -628,14 +630,16 @@ private:
     return part.member == std::meta::info{} ? Reach::BaseSubobject : Reach::Part;
 }
 
+// True when the complete class is the base class of a family that states its member classes.
+// A final class has no member class, and that question costs less than a read of the marks.
+[[nodiscard]] consteval bool states_a_family(std::meta::info type) {
+    return !std::meta::is_final_type(type) && states(type, ^^::foundation::core::family_base);
+}
+
 // Puts each member class of the family that the class of the goal states on the
-// list, for the property of the goal (rule 9).  The class is complete.  A final class
-// has no member class, and that question costs less than a read of the marks.
+// list, for the property of the goal (rule 9).  The class is complete.
 consteval void push_family_members(Goal goal, GoalList& pending) {
-    if (goal.reach != Reach::Part || std::meta::is_final_type(goal.type)
-        || !states(goal.type, ^^::foundation::core::family_base)) {
-        return;
-    }
+    if (goal.reach != Reach::Part || !states_a_family(goal.type)) return;
     for (const ::foundation::reflect::TypeNode& member : ::foundation::core::detail::family_members_of_(goal.type)) {
         pending.push(Goal{member.type, goal.property});
     }
@@ -653,89 +657,142 @@ consteval void push_family_members(Goal goal, GoalList& pending) {
 // private.  open is the list of first_refusal_in.
 consteval void check_synchronized_statement(std::meta::info type, GoalList& open);
 
-// The first type that two threads cannot write at the same time, or a null
-// reflection when two threads can write an object of the root (the shared
-// write).  A class answers for a member that refuses, so the answer names
-// the class that holds a reference, or the class of a const member that is
-// not Shareable.  moved is the property that each value in a cell of the object
-// holds: Send, SendBeside for an object beside its sender (the value beside its
-// sender), or SendOwned for an object of the process.  For the last two, each const
-// member holds it too.  reach tells whether the root is
-// the base subobject of a class that a walk around this one reads (rule 9).  Only
-// first_shared_write_refusal calls the walk.  Complexity: linear in the number of
-// distinct parts.
-[[nodiscard]] consteval std::meta::info walk_shared_write_(std::meta::info root, Property moved, Reach reach,
-                                                           GoalList& open) {
-    namespace refl = ::foundation::reflect;
-    GoalList pending;
-    pending.push(Goal{refl::bare_type(root), Property::Share, reach});
-    GoalList visited;
-    while (!pending.is_empty()) {
-        const Goal goal = pending.pop();
-        const std::meta::info type = goal.type;
-        const GoalList::Left left = visited.enter(goal);
-        if (left == GoalList::Left::Nothing) continue;
-        if (left == GoalList::Left::Family) {
-            if (is_class_or_union(type) && std::meta::is_complete_type(type)) push_family_members(goal, pending);
-            continue;
+// The predicate of the shared write on the walk engine of foundation/core/TypeWalk.h.  A hit
+// is the first type that two threads cannot write at the same time, in the order of the
+// engine, and refused names it.  A class answers for a member that refuses, so refused names
+// the class that holds a reference, or the class of a const member that is not Shareable.
+//
+//   whole_object    a node that is an object of its own: the root, a member or an element
+//   base_subobject  the base part of an object whose class the walk reads, so it is no
+//                   object of another member class of a family (rule 9)
+//
+// The list of the engine takes no scalar, so lists_refused judges each type that is no class
+// before the list.
+class SharedWriteRefusal {
+public:
+    using Walk = ::foundation::core::detail::TypeWalk;
+    using Node = ::foundation::core::detail::WalkNode;
+    using Region = ::foundation::core::detail::WalkRegion;
+
+    static constexpr Region whole_object = Region::first;
+    static constexpr Region base_subobject = Region::second;
+
+    // moved is the property that each value in a cell of the object holds: Send,
+    // SendBeside for an object beside its sender (the value beside its sender), or SendOwned
+    // for an object of the process.  For the last two, each const member holds it too.  open
+    // is the list of first_refusal_in.
+    consteval SharedWriteRefusal(Property moved, GoalList& open) noexcept : moved_{moved}, open_{&open} {}
+
+    [[nodiscard]] consteval std::meta::info refused() const noexcept { return refused_; }
+
+    // Lists the class of the type, or of the elements of an array, in the region.  True for
+    // each other type: two plain writes of one scalar race.
+    [[nodiscard]] consteval bool lists_refused(Walk& walk, std::meta::info type, Region region) {
+        std::meta::info held = ::foundation::reflect::bare_type(type);
+        if (std::meta::is_array_type(held)) {
+            held = ::foundation::reflect::bare_type(std::meta::remove_all_extents(held));
+            region = whole_object;
         }
-        if (std::meta::is_array_type(type)) {
-            pending.push(Goal{refl::bare_type(std::meta::remove_all_extents(type)), Property::Share});
-            continue;
-        }
-        if (!is_class_or_union(type)) return type;
-        // A class that is only declared holds what its statement gives (the
-        // opaque types).
-        if (!std::meta::is_complete_type(type)) {
-            if (statement_of(type).is_synchronized) continue;
-            return type;
+        if (!is_class_or_union(held)) return refuse_(held);
+        walk.push_reached(held, region);
+        return false;
+    }
+
+    [[nodiscard]] consteval bool visit(Walk& walk, Node const& node) { return (*this)(walk, node); }
+
+    // The rule of one node.  It is an operator, because the analysis of the walk units
+    // (loop derive walk-units) follows the operators of a class that a function builds, and no
+    // member call.  The rule reaches the namespace door_probe_contexts through the check of
+    // synchronized{}, and that analysis has to see it.
+    [[nodiscard]] consteval bool operator()(Walk& walk, Node const& node) {
+        const std::meta::info type = node.type;
+        // A class that is only declared holds what its statement gives (the opaque types).
+        if (!node.may_read) return !statement_of(type).is_synchronized && refuse_(type);
+        // Rule 9, before each statement of the class, because no statement of a base tells of
+        // its member classes.
+        if (node.region == whole_object && states_a_family(type)) {
+            for (const ::foundation::reflect::TypeNode& member : ::foundation::core::detail::family_members_of_(type)) {
+                if (lists_refused(walk, member.type, whole_object)) return true;
+            }
         }
         const StatedMarks marks{type};
-        // Rule 9, before each statement of the class, because no statement of a base
-        // tells of its member classes.
-        push_family_members(goal, pending);
-        if (marks.has(^^not_shareable) || marks.has(^^thread_bound)) return type;
+        if (marks.has(^^not_shareable) || marks.has(^^thread_bound)) return refuse_(type);
         // A cell of a payload (the annotations).
         if (marks.has(^^payload_cell)) {
             const std::meta::info payload = payload_of_cell(type);
-            if (payload == std::meta::info{}) return type;
-            if (first_refusal_in(payload, moved, open) != std::meta::info{}) return type;
-            continue;
+            return (payload == std::meta::info{} || first_refusal_in(payload, moved_, *open_) != std::meta::info{})
+                && refuse_(type);
         }
-        // A statement of the shared write, which the check reads (the
-        // annotations).
+        // A statement of the shared write, which the check reads (the annotations).
         if (marks.has(^^synchronized)) {
-            check_synchronized_statement(type, open);
-            continue;
+            check_synchronized_statement(type, *open_);
+            return false;
         }
-        bool has_part = false;
-        for (const refl::TypeNode& part : refl::member_components_of(refl::TypeNode{type, true})) {
-            has_part = true;
+        return visits_parts_(walk, node);
+    }
+
+    // A class whose state reflection does not show holds state that the walk cannot read.
+    consteval void on_unreadable(Node const& node) { refused_ = node.type; }
+
+private:
+    [[nodiscard]] consteval bool refuse_(std::meta::info type) {
+        refused_ = type;
+        return true;
+    }
+
+    // Each base and each member of the class, which states nothing of the shared write.
+    [[nodiscard]] consteval bool visits_parts_(Walk& walk, Node const& node) {
+        const ::foundation::reflect::TypeNodeList parts = walk.direct_parts(node);
+        for (const ::foundation::reflect::TypeNode& part : parts) {
             // A member that is a reference is not held by value.
-            if (!part.is_held_by_value) return type;
-            // No write reaches a const member, so a read is all it must allow.
-            // Beside its sender, the member also refers to no plain object, and after
-            // the end of its sender, to no object that ends.
-            if (part.was_const) {
-                if (first_refusal_in(part.type, Property::Share, open) != std::meta::info{}) return type;
-                if (moved != Property::Send && first_refusal_in(part.type, moved, open) != std::meta::info{}) {
-                    return type;
-                }
+            if (!part.is_held_by_value) return refuse_(node.type);
+            if (!part.was_const) {
+                const bool is_base = reach_of(part) == Reach::BaseSubobject;
+                if (lists_refused(walk, part.type, is_base ? base_subobject : whole_object)) return true;
                 continue;
             }
-            pending.push(Goal{part.type, Property::Share, reach_of(part)});
+            // No write reaches a const member, so a read is all it must allow.  Beside its
+            // sender, the member also refers to no plain object, and after the end of its
+            // sender, to no object that ends.
+            if (first_refusal_in(part.type, Property::Share, *open_) != std::meta::info{}) return refuse_(node.type);
+            if (moved_ != Property::Send && first_refusal_in(part.type, moved_, *open_) != std::meta::info{}) {
+                return refuse_(node.type);
+            }
         }
-        // An empty class holds no state that a write can change.  A class that
-        // is not empty and shows no part holds state that the walk cannot read.
-        if (!has_part && !std::meta::is_empty_type(type)) return type;
+        // An empty class holds no state that a write can change.  A class that is not empty and
+        // shows no part holds state that the walk cannot read.
+        return parts.empty() && !std::meta::is_empty_type(node.type) && refuse_(node.type);
     }
-    return std::meta::info{};
+
+    Property moved_ = Property::Send;
+    GoalList* open_ = nullptr;
+    std::meta::info refused_{};
+};
+
+// One walk of SharedWriteRefusal from the root.  Only first_shared_write_refusal calls it.
+// Complexity: linear in the number of distinct parts, times the scan of the list.
+[[nodiscard]] consteval std::meta::info walk_shared_write_(std::meta::info root, Property moved, Reach reach,
+                                                           GoalList& open) {
+    namespace engine = ::foundation::core::detail;
+    const std::meta::info bare = ::foundation::reflect::bare_type(root);
+    SharedWriteRefusal predicate{moved, open};
+    engine::TypeWalk walk{bare, engine::unread_class_rule_v<SharedWriteRefusal>};
+    const bool is_base = reach == Reach::BaseSubobject;
+    const SharedWriteRefusal::Region region =
+        is_base ? SharedWriteRefusal::base_subobject : SharedWriteRefusal::whole_object;
+    if (!predicate.lists_refused(walk, bare, region) && !engine::drain_walk_(walk, predicate)) return std::meta::info{};
+    // A walk that stopped at the bound of the engine names no part, and it gives no property.
+    return predicate.refused() == std::meta::info{} ? bare : predicate.refused();
 }
 
-// The answer of walk_shared_write_ for the root.  A cell of a node can hold a Ref of
-// a node of the same class, so the walk of the class can ask for the class again.
-// That question is open, and the walk that asked it first gives its answer.  So the
-// second one finds no refusal.  A question leaves open when its walk ends.
+// The first type that two threads cannot write at the same time, or a null reflection when
+// two threads can write an object of the root (the shared write, SharedWriteRefusal).  moved
+// and open are those of SharedWriteRefusal.  reach tells whether the root is the base
+// subobject of a class that a walk around this one reads (rule 9).
+//
+// A cell of a node can hold a Ref of a node of the same class, so the walk of the class can
+// ask for the class again.  That question is open, and the walk that asked it first gives its
+// answer.  So the second one finds no refusal.  A question leaves open when its walk ends.
 [[nodiscard]] consteval std::meta::info first_shared_write_refusal(std::meta::info root, Property moved, GoalList& open,
                                                                    Reach reach = Reach::Part) {
     const Goal question{::foundation::reflect::bare_type(root), moved, reach};
