@@ -8,11 +8,11 @@ The scan
     than the code of the hot path.  A wrong row looks like each other row, so no
     person sees it in the numbers.
 
-    The test bench_windows scans each bench, but only the nightly run builds the
-    benches with the flags of a release.  So `loop bench` scans the program of
-    each bench before its claim, and a refused bench does not run.  No claim
-    waits for a scan.  An A/B only prints the refusal, because it can compare a
-    bench with its repair.
+    Each bench has a test bench_windows_NAME with this scan, but only the
+    nightly run builds the benches with the flags of a release.  So `loop bench`
+    scans the program of each bench before its claim, and a refused bench does
+    not run.  No claim waits for a scan.  An A/B only prints the refusal, because
+    it can compare a bench with its repair.
 
     Only a Release build of x86-64 has such windows, so the scan of each other
     build gives no refusal.

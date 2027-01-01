@@ -959,21 +959,23 @@ endif()
 # timed body in cold code: GCC took the row for unlikely executed and
 # optimized it for size (the placement).  The
 # gate does not build a bench preset, so `loop nightly` runs the scan, and
-# the probe of test/CMakeLists.txt is the control that the gate runs.  The
+# the probe of test/CMakeLists.txt is the control that the gate runs.  `loop
+# bench` runs the same scan on a bench before it starts it.  The
 # scan reads the code of a Release build, so each configuration that disables
 # bench_record_leaf disables it too.  It runs no bench, and it reads each
-# bench in some seconds.
+# bench in some seconds.  Each bench has a test of its own, so the scans run
+# at the same time, and the refusal of one bench hides no other one.
 get_property(_bench_targets GLOBAL PROPERTY CRUCIBLE_BENCH_TARGETS)
-set(_bench_files "")
 foreach(_bench_target IN LISTS _bench_targets)
-  list(APPEND _bench_files "$<TARGET_FILE:${_bench_target}>")
+  string(REGEX REPLACE "^bench_" "bench_windows_" _bench_scan "${_bench_target}")
+  crucible_script_test(NAME ${_bench_scan}
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/test/bench_windows/check_windows.py scan ${CMAKE_SOURCE_DIR}
+            $<TARGET_FILE:${_bench_target}>)
+  set_tests_properties(${_bench_scan} PROPERTIES
+    TIMEOUT 300
+    SKIP_RETURN_CODE 77
+    LABELS "bench")
+  if(_record_leaf_not_measured OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    set_tests_properties(${_bench_scan} PROPERTIES DISABLED TRUE)
+  endif()
 endforeach()
-crucible_script_test(NAME bench_windows
-  COMMAND python3 ${CMAKE_SOURCE_DIR}/test/bench_windows/check_windows.py scan ${CMAKE_SOURCE_DIR} ${_bench_files})
-set_tests_properties(bench_windows PROPERTIES
-  TIMEOUT 900
-  SKIP_RETURN_CODE 77
-  LABELS "bench")
-if(_record_leaf_not_measured OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-  set_tests_properties(bench_windows PROPERTIES DISABLED TRUE)
-endif()
