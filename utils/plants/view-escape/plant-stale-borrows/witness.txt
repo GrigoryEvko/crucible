@@ -1793,3 +1793,32 @@ error kept_owners src/kept_owners.cpp:33 | this use reads a borrow of items in v
 error kept_owners src/kept_owners.cpp:44 | this use reads a borrow of items in view after the end of the scope of one
 error kept_owners src/kept_owners.cpp:50 | this use reads a borrow of items in the cursor of a loop after an assignment of items
 error kept_owners src/kept_owners.cpp:69 | this use reads a borrow of both.second in view after a call of planted::put_first with a temporary
+
+# In the unit order_escapes a callee gets a borrow and its owner, and it reads the borrow after the end of
+# the owner by a name that its body made: a copy of a View behind a reference (109) and of a member (115),
+# a callee of its own that gets the View by a reference (121) or by a pack (127), a member of the object of
+# a member function (133), a store into an object of the caller (140), a part of the View beside two owners
+# of one class (147), a Ref (153) and a closure (159) that end the owner, and a destructor (165).
+compile order_escapes src/order_escapes.cpp must-consume=on
+flag order_escapes -freflection
+exit order_escapes fail
+finding order_escapes view-escape stale-borrow src/order_escapes.cpp:109:30 | borrow of items in view after a call of planted::copies_a_reference with items
+finding order_escapes view-escape stale-borrow src/order_escapes.cpp:115:27 | borrow of items in snap after a call of planted::copies_a_member with items
+finding order_escapes view-escape stale-borrow src/order_escapes.cpp:121:30 | borrow of items in view after a call of planted::passes_a_reference with items
+finding order_escapes view-escape stale-borrow src/order_escapes.cpp:127:20 | borrow of items in view after a call of planted::forwards with items
+finding order_escapes view-escape stale-borrow src/order_escapes.cpp:133:34 | borrow of items in reader after a call of planted::Reader::ends_then_reads with items
+finding order_escapes view-escape stale-borrow src/order_escapes.cpp:140:37 | borrow of items in an argument of the call after a call of planted::stores_behind_a_reference with items
+finding order_escapes view-escape stale-borrow src/order_escapes.cpp:147:34 | borrow of items in an argument of the call after a call of planted::cuts_beside_two_owners with items
+finding order_escapes view-escape stale-borrow src/order_escapes.cpp:153:25 | borrow of items in an argument of the call after a call of planted::ends_by_a_ref with items
+finding order_escapes view-escape stale-borrow src/order_escapes.cpp:159:29 | borrow of items in an argument of the call after a call of planted::ends_by_a_closure with items
+finding order_escapes view-escape stale-borrow src/order_escapes.cpp:165:33 | borrow of items in an argument of the call after a call of planted::reads_in_a_destructor with items
+error order_escapes src/order_escapes.cpp:109 | this use reads a borrow of items in view after a call of planted::copies_a_reference with items
+error order_escapes src/order_escapes.cpp:115 | this use reads a borrow of items in snap after a call of planted::copies_a_member with items
+error order_escapes src/order_escapes.cpp:121 | this use reads a borrow of items in view after a call of planted::passes_a_reference with items
+error order_escapes src/order_escapes.cpp:127 | this use reads a borrow of items in view after a call of planted::forwards with items
+error order_escapes src/order_escapes.cpp:133 | this use reads a borrow of items in reader after a call of planted::Reader::ends_then_reads with items
+error order_escapes src/order_escapes.cpp:140 | this use reads a borrow of items in an argument of the call after a call of planted::stores_behind_a_reference with items
+error order_escapes src/order_escapes.cpp:147 | this use reads a borrow of items in an argument of the call after a call of planted::cuts_beside_two_owners with items
+error order_escapes src/order_escapes.cpp:153 | this use reads a borrow of items in an argument of the call after a call of planted::ends_by_a_ref with items
+error order_escapes src/order_escapes.cpp:159 | this use reads a borrow of items in an argument of the call after a call of planted::ends_by_a_closure with items
+error order_escapes src/order_escapes.cpp:165 | this use reads a borrow of items in an argument of the call after a call of planted::reads_in_a_destructor with items

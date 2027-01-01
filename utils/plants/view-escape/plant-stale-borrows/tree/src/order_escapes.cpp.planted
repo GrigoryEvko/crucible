@@ -1,0 +1,168 @@
+// A callee gets a borrow and its owner in two arguments, and it reads the borrow after the end of the
+// owner by a name that its own body made: a copy of a borrow behind a reference, a member of its object,
+// a store into an object of the caller, a part of the borrow, and a callee of its own.
+#include <foundation/core/Array.h>
+#include <foundation/core/Record.h>
+#include <foundation/core/Ref.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Snap {
+    View view{};
+    unsigned long count = 0;
+};
+
+struct Parts {
+    View left{};
+    View right{};
+};
+
+Parts cut(View view CRUCIBLE_LIFETIMEBOUND) noexcept { return Parts{view.prefix_up_to(1), view.suffix_after(1)}; }
+
+int end_then_read(View view, Items& items) noexcept {
+    items = Items{};
+    return *view.begin();
+}
+
+int copies_a_reference(View const& view, Items& items) noexcept {
+    View const kept = view;
+    items = Items{};
+    return *kept.begin();
+}
+
+int copies_a_member(Snap const& snap, Items& items) noexcept {
+    View const kept = snap.view;
+    items = Items{};
+    return *kept.begin();
+}
+
+int passes_a_reference(View const& view, Items& items) noexcept { return end_then_read(view, items); }
+
+template <typename Body, typename... Arguments>
+int forwards(Body const& body, Arguments&&... arguments) noexcept {
+    return body(std::forward<Arguments>(arguments)...);
+}
+
+struct Reader {
+    View view{};
+    int ends_then_reads(Items& items) const noexcept {
+        items = Items{};
+        return *view.begin();
+    }
+};
+
+int stores_behind_a_reference(View view, Items& items, Snap& snap) noexcept {
+    snap.view = view;
+    items = Items{};
+    return *snap.view.begin();
+}
+
+int cuts_beside_two_owners(View view, Items& items, Items& other) noexcept {
+    View const left = cut(view).left;
+    items = Items{};
+    return *left.begin() + static_cast<int>(other.size());
+}
+
+template <typename Owner>
+int ends_by_a_ref(View view, Owner& items) noexcept {
+    return [](View given, auto target) noexcept {
+        *target = Items{};
+        return *given.begin();
+    }(view, fc::to(items));
+}
+
+template <typename Body>
+int run_then_read(Body const& body, View view) noexcept {
+    body();
+    return *view.begin();
+}
+
+int ends_by_a_closure(View view, Items& items) noexcept {
+    return run_then_read([&items]() noexcept { items = Items{}; }, view);
+}
+
+struct LateRead {
+    View view{};
+    int& target;
+    ~LateRead() noexcept { target = *view.begin(); }
+};
+
+int reads_in_a_destructor(View view, Items& items) noexcept {
+    int first = 0;
+    {
+        LateRead const late{view, first};
+        items = Items{};
+    }
+    return first;
+}
+
+int copy_of_a_reference() noexcept {
+    Items items{};
+    View const view = items.view();
+    return copies_a_reference(view, items);
+}
+
+int copy_of_a_member() noexcept {
+    Items items{};
+    Snap const snap{items.view(), 1};
+    return copies_a_member(snap, items);
+}
+
+int reference_passed_on() noexcept {
+    Items items{};
+    View const view = items.view();
+    return passes_a_reference(view, items);
+}
+
+int forwarded() noexcept {
+    Items items{};
+    View const view = items.view();
+    return forwards([](View given, Items& owner) noexcept { return end_then_read(given, owner); }, view, items);
+}
+
+int method_of_the_holder() noexcept {
+    Items items{};
+    Reader const reader{items.view()};
+    return reader.ends_then_reads(items);
+}
+
+int stored_behind_a_reference() noexcept {
+    Items items{};
+    Snap snap{};
+    View const view = items.view();
+    return stores_behind_a_reference(view, items, snap);
+}
+
+int part_beside_two_owners() noexcept {
+    Items items{};
+    Items other{};
+    View const view = items.view();
+    return cuts_beside_two_owners(view, items, other);
+}
+
+int ended_by_a_ref() noexcept {
+    Items items{};
+    View const view = items.view();
+    return ends_by_a_ref(view, items);
+}
+
+int ended_by_a_closure() noexcept {
+    Items items{};
+    View const view = items.view();
+    return ends_by_a_closure(view, items);
+}
+
+int read_in_a_destructor() noexcept {
+    Items items{};
+    View const view = items.view();
+    return reads_in_a_destructor(view, items);
+}
+
+}  // namespace planted
