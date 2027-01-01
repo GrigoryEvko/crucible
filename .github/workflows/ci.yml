@@ -19,7 +19,7 @@
 #               aarch64 regenerates vmlinux.h from the runner kernel's BTF.
 #               Presets carry the sanitizer choice.
 #   * bench   — release+bench preset, COMPILE gate only.
-#   * fuzz    — default+CRUCIBLE_FUZZ, build + run the Philox-seeded smoke.
+#   * fuzz    — preset bench-fuzz, build + run the Philox-seeded smoke.
 #
 # The toolchain: each job that compiles Crucible uses the patched GCC from the
 # patched-gcc job, which is the upstream commit of the pin gcc of utils/pins.txt
@@ -31,9 +31,14 @@
 # Each job that configures installs the linker mold that the rows of mold pin
 # (.github/actions/pinned-mold), because each link of the tree runs it.
 #
-# Caching (public repo, free cache): ccache wraps the compiler — objects restored
-# per (arch,preset) across runs, split restore/save so even a failed run banks
-# partial compile progress.
+# Caching (public repo, free cache): the patched GCC, the pinned CMake and mold,
+# and the packages of dnf.  Each of them changes rarely.  No job caches object
+# files: about half of them miss after a usual push, and the ten legs need more
+# than the 10 GB of the repository, so they would push the compiler out.
+#
+# Time: GitHub ends a job after 6 hours.  The preset default needs about 84,000
+# seconds of CPU on a runner of 4 CPUs, so it has two legs: the fixtures that
+# must not compile, and the rest.
 #
 # ============================================================================
 # BILLING — THIS PIPELINE COSTS $0. KEEP IT THAT WAY. DO NOT CHANGE.
@@ -53,11 +58,11 @@
 #      public repos. The fedora:44 container is free — billing is by the host
 #      runner, not the container.
 #
-#   3. NEVER raise the repo's Actions cache limit above the default 10 GB. Our
-#      per-(arch,preset) ccache caches can total >10 GB; that is fine — GitHub
-#      auto-evicts LRU caches to stay under 10 GB (free, costs only a cache
-#      miss). You are billed for cache ONLY if you manually raise the limit and
-#      exceed it ($0.07/GiB-month). Also: do NOT add upload-artifact.
+#   3. NEVER raise the repo's Actions cache limit above the default 10 GB.
+#      GitHub evicts the caches that no run read for the longest time to stay
+#      under 10 GB (free, costs only a cache miss). You are billed for cache
+#      ONLY if you manually raise the limit and exceed it ($0.07/GiB-month).
+#      Also: do NOT add upload-artifact.
 # ============================================================================
 
 name: ci
@@ -70,13 +75,6 @@ on:
 
 permissions:
   contents: read
-
-# Node 20 JS-action runtime is deprecated (forced to Node 24 on 2026-06-16,
-# removed 2026-09-16). checkout is @v5 (Node-24-native); actions/cache has no
-# Node-24 major yet, so this workflow-level opt-in forces every JS action onto
-# Node 24 now. Drop once actions/cache ships a Node-24 release.
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -99,7 +97,7 @@ jobs:
       # The masters utils/bin/guard, utils/bin/loop and utils/bin/setup refuse
       # a Python that is older than 3.14, and the runner image ships an older one.
       - name: Install Python 3.14
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.14'
 
@@ -197,7 +195,7 @@ jobs:
   # never cancels the x86_64 legs.
   # ---------------------------------------------------------------------------
   build:
-    name: build+test ${{ matrix.arch }} / ${{ matrix.preset }}
+    name: build+test ${{ matrix.arch }} / ${{ matrix.preset }}${{ matrix.part != 'all' && format(' / {0}', matrix.part) || '' }}
     needs: [guards, patched-gcc]
     runs-on: ${{ matrix.runner }}
     container: fedora:44
@@ -215,39 +213,42 @@ jobs:
           # BILLING: `runner` MUST stay a standard free label (ubuntu-24.04 /
           # ubuntu-24.04-arm). NEVER swap in a larger runner — see the billing
           # block above. Larger runners are always billed.
+          # `part` is the share of a leg (the time of the head comment).  The
+          # part fixtures runs each fixture that must not compile.  Its tests
+          # compile with the plugin of the configure step and need no program
+          # of the build, so this leg builds nothing.  The part programs builds
+          # each target and runs each other test.
           # x86_64 — committed vmlinux.h is x86_64, no regen needed.
-          - { arch: x86_64,  runner: ubuntu-24.04,     preset: default,  jobs: 3, regen_btf: false, run_tests: true  }
-          - { arch: x86_64,  runner: ubuntu-24.04,     preset: tsan,     jobs: 3, regen_btf: false, run_tests: true  }
-          - { arch: x86_64,  runner: ubuntu-24.04,     preset: release,  jobs: 2, regen_btf: false, run_tests: true  }
-          - { arch: x86_64,  runner: ubuntu-24.04,     preset: analyzer, jobs: 2, regen_btf: false, run_tests: false }
+          - { arch: x86_64,  runner: ubuntu-24.04,     preset: default,  part: programs, jobs: 4, regen_btf: false, run_tests: true  }
+          - { arch: x86_64,  runner: ubuntu-24.04,     preset: default,  part: fixtures, jobs: 4, regen_btf: false, run_tests: true  }
+          - { arch: x86_64,  runner: ubuntu-24.04,     preset: tsan,     part: all, jobs: 4, regen_btf: false, run_tests: true  }
+          - { arch: x86_64,  runner: ubuntu-24.04,     preset: release,  part: all, jobs: 4, regen_btf: false, run_tests: true  }
+          - { arch: x86_64,  runner: ubuntu-24.04,     preset: analyzer, part: all, jobs: 2, regen_btf: false, run_tests: false }
           # ubsan-strict puts the full UBSan set on every target, with signed
           # overflow undefined.  It is the only leg that reports a wrapping
           # signed add.  verify builds Release code with the contracts armed.
-          - { arch: x86_64,  runner: ubuntu-24.04,     preset: ubsan-strict, jobs: 3, regen_btf: false, run_tests: true }
-          - { arch: x86_64,  runner: ubuntu-24.04,     preset: verify,   jobs: 2, regen_btf: false, run_tests: true  }
+          - { arch: x86_64,  runner: ubuntu-24.04,     preset: ubsan-strict, part: all, jobs: 4, regen_btf: false, run_tests: true }
+          - { arch: x86_64,  runner: ubuntu-24.04,     preset: verify,   part: all, jobs: 4, regen_btf: false, run_tests: true  }
           # aarch64 — regenerate vmlinux.h from the runner kernel's BTF.
-          - { arch: aarch64, runner: ubuntu-24.04-arm, preset: default,  jobs: 3, regen_btf: true,  run_tests: true  }
-          - { arch: aarch64, runner: ubuntu-24.04-arm, preset: tsan,     jobs: 3, regen_btf: true,  run_tests: true  }
-          - { arch: aarch64, runner: ubuntu-24.04-arm, preset: release,  jobs: 2, regen_btf: true,  run_tests: true  }
-          - { arch: aarch64, runner: ubuntu-24.04-arm, preset: ubsan-strict, jobs: 3, regen_btf: true, run_tests: true }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, preset: default,  part: programs, jobs: 4, regen_btf: true,  run_tests: true  }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, preset: default,  part: fixtures, jobs: 4, regen_btf: true,  run_tests: true  }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, preset: tsan,     part: all, jobs: 4, regen_btf: true,  run_tests: true  }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, preset: release,  part: all, jobs: 4, regen_btf: true,  run_tests: true  }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, preset: ubsan-strict, part: all, jobs: 4, regen_btf: true, run_tests: true }
     env:
       CRUCIBLE_CXX: /opt/crucible-gcc/usr/bin/g++-16p
       CRUCIBLE_GCC16_BPF_PREFIX: /opt/crucible-gcc/bpf
-      # ccache lives at an absolute path (survives the checkout wipe) and is
-      # cached as a whole directory per arch+preset.
-      CCACHE_DIR: /ccache
-      # ~14 GB runner disk shared with the container + dnf cache + build tree;
-      # 2 G keeps the cache-save post-step from wedging and stays under the
-      # 10 GB/repo Actions cache quota.
-      CCACHE_MAXSIZE: "2G"
-      CCACHE_COMPRESS: "true"
     steps:
       # Minimal tooling actions/cache needs to pack/unpack inside the container.
+      # The upgrade keeps the program zstd and its library at one version, also
+      # after a later install (patched-gcc.yml).
       - name: Bootstrap cache tooling
-        run: dnf install -y --setopt=install_weak_deps=False tar zstd
+        run: |
+          dnf install -y --setopt=install_weak_deps=False tar zstd
+          dnf upgrade -y --setopt=install_weak_deps=False zstd libzstd
 
       - name: Restore dnf package cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             /var/cache/libdnf5
@@ -268,15 +269,15 @@ jobs:
       # `setup install` downloads each pinned tool with Python, checks its
       # SHA256 and unpacks it, so the job needs no download tool.  CMake comes
       # from the pin, not dnf.  pip installs the pinned mypy and ruff.
-      - name: Install toolchain + BPF stack + ccache
+      - name: Install toolchain + BPF stack
         run: >
           dnf install -y --setopt=install_weak_deps=False --setopt=keepcache=1
-          gcc-c++ isl gmp-devel ninja-build git ripgrep ccache diffutils
+          gcc-c++ isl gmp-devel ninja-build git ripgrep diffutils
           clang llvm clang-tools-extra bpftool libbpf-devel python3-pip
 
       # The patched GCC that the patched-gcc job built.  CRUCIBLE_CXX names it.
       - name: Restore the patched GCC
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: /opt/crucible-gcc
           key: ${{ needs.patched-gcc.outputs.key }}-${{ matrix.arch }}
@@ -289,22 +290,6 @@ jobs:
         run: >
           dnf install -y --setopt=install_weak_deps=False --setopt=keepcache=1
           valgrind valgrind-devel
-
-      # Split restore/save: the combined actions/cache@v4 only saves in its
-      # post-step on JOB SUCCESS, so a failing preset never persists its
-      # ccache and restarts cold every run (perpetual 0% hits). restore@v4
-      # here + save@v4 with if:always() below banks partial compile progress
-      # from failed runs too. Unique ${run_id} in the key means save never
-      # collides; restore-keys prefix-fallback picks up the latest prior cache.
-      - name: Restore ccache
-        uses: actions/cache/restore@v4
-        with:
-          path: /ccache
-          key: ccache-${{ matrix.arch }}-${{ matrix.preset }}-${{ github.ref_name }}-${{ github.run_id }}
-          restore-keys: |
-            ccache-${{ matrix.arch }}-${{ matrix.preset }}-${{ github.ref_name }}-
-            ccache-${{ matrix.arch }}-${{ matrix.preset }}-main-
-            ccache-${{ matrix.arch }}-${{ matrix.preset }}-
 
       # Full history: a guard that reads the change of the commit against its
       # parent (THE CHANGE of assay.core.git) needs the parent, and a shallow
@@ -353,28 +338,23 @@ jobs:
           python3 utils/bin/loop derive vmlinux --write --dump "$RUNNER_TEMP/vmlinux-dump.h"
           echo "regenerated $(wc -l < include/crucible/perf/bpf/vmlinux.h) lines for ${{ matrix.arch }}"
 
-      # Presets carry the sanitizer/build-type choice; no -DCRUCIBLE_* overrides
-      # except the ccache launchers (which compose with cmake/Toolchain-gcc16.cmake).
+      # Presets carry the sanitizer/build-type choice; no -DCRUCIBLE_* overrides.
       # The x86_64 default leg also sets CRUCIBLE_REQUIRE_CT_TAINT.  The
       # configure step then fails when valgrind is missing, and the taint tests
       # cannot become disabled in silence.
-      - name: Configure (${{ matrix.preset }}, patched gcc-16, BPF on, ccache)
+      - name: Configure (${{ matrix.preset }}, patched gcc-16, BPF on)
         run: >
           cmake --preset ${{ matrix.preset }}
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           ${{ matrix.arch == 'x86_64' && matrix.preset == 'default' && '-DCRUCIBLE_REQUIRE_CT_TAINT=ON' || '' }}
 
-      - name: Reset ccache stats
-        run: ccache -z
-
-      # -jN limits the jobs of the runner. 4 vCPU / 16 GB runners; sanitizer
-      # and -fanalyzer TUs are memory-heavy, so jobs is tuned per preset. The
+      # -jN limits the jobs of the runner. 4 vCPU / 16 GB runners; the
+      # -fanalyzer TUs are memory-heavy, so their leg has two jobs. The
       # analyzer preset is restricted to the `crucible` library target —
       # -fanalyzer over the full ~1000-TU test tree would blow the wall-clock
       # budget, and the static-analysis findings that matter live in the
       # compiled library surface.
       - name: Build
+        if: ${{ matrix.part != 'fixtures' }}
         run: >
           cmake --build --preset ${{ matrix.preset }} -j ${{ matrix.jobs }}
           ${{ matrix.preset == 'analyzer' && '--target crucible' || '' }}
@@ -385,18 +365,15 @@ jobs:
       # release leg builds it too, because -march=native compiles the SIMD
       # arms of a header, and the Debug build does not compile them.
       - name: Build the headers alone at the operation limit
-        if: ${{ matrix.preset == 'default' || matrix.preset == 'release' }}
+        if: ${{ matrix.part != 'fixtures' && (matrix.preset == 'default' || matrix.preset == 'release') }}
         run: cmake --build --preset ${{ matrix.preset }} -j ${{ matrix.jobs }} --target layer_alone
-
-      - name: ccache stats
-        run: ccache -s
 
       # A second configure, and the two builds after it, compile nothing.  The
       # check also refuses a configure that makes a link again with the same
       # target, and a recorded dependency that does not exist.  The analyzer
       # leg builds only the crucible library, so it skips the check.
       - name: Re-configure compiles nothing
-        if: ${{ matrix.preset != 'analyzer' }}
+        if: ${{ matrix.part != 'fixtures' && matrix.preset != 'analyzer' }}
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: ${{ matrix.jobs }}
         run: >
@@ -408,7 +385,10 @@ jobs:
       # (cmake/TestLauncher.cmake), and the fixture driver holds them for each fixture.
       - name: Test
         if: ${{ matrix.run_tests }}
-        run: ctest --preset ${{ matrix.preset }} -j ${{ matrix.jobs }}
+        run: >
+          ctest --preset ${{ matrix.preset }} -j ${{ matrix.jobs }}
+          ${{ matrix.part == 'fixtures' && '-R ^neg_' || '' }}
+          ${{ matrix.part == 'programs' && '-E ^neg_' || '' }}
 
       # The ledger of the rule quarantine counts the findings of each file,
       # kind and entity, and the rule artifact-symbols holds the imports of
@@ -423,7 +403,7 @@ jobs:
       # "Check warnings" annotates the warnings of the two tests, and this
       # step prints its findings as plain lines.
       - name: Ledgers of the build kind
-        if: ${{ !cancelled() && (matrix.preset == 'default' || matrix.preset == 'release') }}
+        if: ${{ !cancelled() && matrix.part != 'fixtures' && (matrix.preset == 'default' || matrix.preset == 'release') }}
         env:
           GITHUB_ACTIONS: "false"
           LEDGER_BUILD: ${{ matrix.preset == 'default' && 'build' || format('build-{0}', matrix.preset) }}
@@ -447,20 +427,6 @@ jobs:
         run: >
           python3 utils/bin/guard warnings
           ${{ matrix.preset == 'default' && 'build' || format('build-{0}', matrix.preset) }}
-
-      # Persist ccache even when Build/Test FAILED or the run was CANCELLED.
-      # `if: always()` is load-bearing: it runs in the cancellation grace
-      # window too, so a killed/unfinished run still banks the objects it DID
-      # compile, and the next run resumes warm (restore-keys prefix-fallback
-      # picks up the newest prior cache). Cache thus accumulates monotonically
-      # across runs. Do NOT weaken to success()/failure() — that silently drops
-      # the carry-forward from unfinished runs.
-      - name: Save ccache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: /ccache
-          key: ccache-${{ matrix.arch }}-${{ matrix.preset }}-${{ github.ref_name }}-${{ github.run_id }}
 
   # ---------------------------------------------------------------------------
   # Vessel native-dispatch COMPILE gate. x86_64 only.
@@ -491,35 +457,25 @@ jobs:
     env:
       CRUCIBLE_CXX: /opt/crucible-gcc/usr/bin/g++-16p
       CRUCIBLE_GCC16_BPF_PREFIX: /opt/crucible-gcc/bpf
-      CCACHE_DIR: /ccache
-      CCACHE_MAXSIZE: "2G"
-      CCACHE_COMPRESS: "true"
     steps:
       - name: Bootstrap cache tooling
-        run: dnf install -y --setopt=install_weak_deps=False tar zstd
+        run: |
+          dnf install -y --setopt=install_weak_deps=False tar zstd
+          dnf upgrade -y --setopt=install_weak_deps=False zstd libzstd
 
-      - name: Install toolchain + BPF stack + ccache + pip
+      - name: Install toolchain + BPF stack + pip
         run: >
           dnf install -y --setopt=install_weak_deps=False
-          gcc-c++ isl gmp-devel ninja-build git ripgrep ccache diffutils patch
+          gcc-c++ isl gmp-devel ninja-build git ripgrep diffutils patch
           clang llvm bpftool libbpf-devel
           python3 python3-pip curl
 
       - name: Restore the patched GCC
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: /opt/crucible-gcc
           key: ${{ needs.patched-gcc.outputs.key }}-x86_64
           fail-on-cache-miss: true
-
-      - name: Restore ccache
-        uses: actions/cache/restore@v4
-        with:
-          path: /ccache
-          key: ccache-x86_64-vessel-dispatch-${{ github.ref_name }}-${{ github.run_id }}
-          restore-keys: |
-            ccache-x86_64-vessel-dispatch-${{ github.ref_name }}-
-            ccache-x86_64-vessel-dispatch-main-
 
       - name: Checkout
         uses: actions/checkout@v5
@@ -588,8 +544,6 @@ jobs:
         run: >
           cmake --preset default
           -DTORCH_DIR="$TORCH_DIR"
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       # The whole point of this job. vessel/torch/CMakeLists.txt SKIPS the
       # target when it cannot find the headers, and a skipped target is what
@@ -600,24 +554,11 @@ jobs:
             || ninja -C build -t targets all | grep -q crucible_dispatch \
             || { echo "::error::crucible_dispatch was not generated -- TORCH_DIR was not honoured, so this job would have passed without compiling anything"; exit 1; }
 
-      - name: Reset ccache stats
-        run: ccache -z
-
       # Object, not library: see the link note in the job header.
       - name: Compile crucible_fallback.cpp
         run: >
           cmake --build build -j 3
           --target vessel/torch/CMakeFiles/crucible_dispatch.dir/crucible_fallback.cpp.o
-
-      - name: ccache stats
-        run: ccache -s
-
-      - name: Save ccache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: /ccache
-          key: ccache-x86_64-vessel-dispatch-${{ github.ref_name }}-${{ github.run_id }}
 
   # ---------------------------------------------------------------------------
   # Benchmark COMPILE gate. Shared-runner perf numbers are meaningless (noisy /
@@ -634,41 +575,30 @@ jobs:
     env:
       CRUCIBLE_CXX: /opt/crucible-gcc/usr/bin/g++-16p
       CRUCIBLE_GCC16_BPF_PREFIX: /opt/crucible-gcc/bpf
-      CCACHE_DIR: /ccache
-      CCACHE_MAXSIZE: "2G"
-      CCACHE_COMPRESS: "true"
     steps:
       - name: Bootstrap cache tooling
-        run: dnf install -y --setopt=install_weak_deps=False tar zstd
+        run: |
+          dnf install -y --setopt=install_weak_deps=False tar zstd
+          dnf upgrade -y --setopt=install_weak_deps=False zstd libzstd
       - name: Restore dnf package cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             /var/cache/libdnf5
             /var/cache/dnf
           key: dnf-x86_64-${{ github.run_id }}
           restore-keys: dnf-x86_64-
-      - name: Install toolchain + BPF stack + ccache
+      - name: Install toolchain + BPF stack
         run: >
           dnf install -y --setopt=install_weak_deps=False --setopt=keepcache=1
-          gcc-c++ isl gmp-devel ninja-build git ripgrep ccache diffutils
+          gcc-c++ isl gmp-devel ninja-build git ripgrep diffutils
           clang llvm bpftool libbpf-devel curl
       - name: Restore the patched GCC
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: /opt/crucible-gcc
           key: ${{ needs.patched-gcc.outputs.key }}-x86_64
           fail-on-cache-miss: true
-      # Split restore/save so a failed compile still banks ccache (see build job).
-      - name: Restore ccache
-        uses: actions/cache/restore@v4
-        with:
-          path: /ccache
-          key: ccache-x86_64-bench-${{ github.ref_name }}-${{ github.run_id }}
-          restore-keys: |
-            ccache-x86_64-bench-${{ github.ref_name }}-
-            ccache-x86_64-bench-main-
-            ccache-x86_64-bench-
       - name: Checkout
         uses: actions/checkout@v5
       # The user of the container does not own the checkout (see build job).
@@ -678,28 +608,21 @@ jobs:
         uses: ./.github/actions/pinned-cmake
       - name: Install the pinned mold
         uses: ./.github/actions/pinned-mold
-      - name: Configure (bench, ccache)
+      - name: Configure (bench)
         run: >
           cmake --preset bench
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      # The target of the directory holds the benches and the libraries that they
+      # link.  The legs of the build job compile the tests.
       - name: Build benches
-        run: cmake --build --preset bench -j 3
-      - name: ccache stats
-        run: ccache -s
-      - name: Save ccache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: /ccache
-          key: ccache-x86_64-bench-${{ github.ref_name }}-${{ github.run_id }}
+        run: cmake --build --preset bench -j 4 --target bench/all
 
   # ---------------------------------------------------------------------------
   # Fuzz smoke. Property fuzzers are plain GCC + ASan/UBSan with Philox-seeded
   # input (deterministic, not flaky). Build + run the short --iters=1000 smoke.
-  # x86_64 only.  The build also holds the benches, and it is the
-  # configuration x86_64-debug-asan-bench-fuzz of the landing gate.  valgrind gives the
-  # headers that the default leg has, so the configurations agree.
+  # x86_64 only.  The build holds the fuzzers and the benches of the preset
+  # bench-fuzz, a configuration of the landing gate, and not its tests, which
+  # the default leg compiles.  valgrind gives the headers that the default leg
+  # has, so the configurations agree.
   # ---------------------------------------------------------------------------
   fuzz:
     name: fuzz (property smoke, x86_64)
@@ -709,14 +632,13 @@ jobs:
     env:
       CRUCIBLE_CXX: /opt/crucible-gcc/usr/bin/g++-16p
       CRUCIBLE_GCC16_BPF_PREFIX: /opt/crucible-gcc/bpf
-      CCACHE_DIR: /ccache
-      CCACHE_MAXSIZE: "2G"
-      CCACHE_COMPRESS: "true"
     steps:
       - name: Bootstrap cache tooling
-        run: dnf install -y --setopt=install_weak_deps=False tar zstd
+        run: |
+          dnf install -y --setopt=install_weak_deps=False tar zstd
+          dnf upgrade -y --setopt=install_weak_deps=False zstd libzstd
       - name: Restore dnf package cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             /var/cache/libdnf5
@@ -724,27 +646,17 @@ jobs:
           key: dnf-x86_64-${{ github.run_id }}
           restore-keys: dnf-x86_64-
       # The patched GCC carries its own sanitizer runtimes.
-      - name: Install toolchain + BPF stack + ccache
+      - name: Install toolchain + BPF stack
         run: >
           dnf install -y --setopt=install_weak_deps=False --setopt=keepcache=1
-          gcc-c++ isl gmp-devel ninja-build git ripgrep ccache diffutils
+          gcc-c++ isl gmp-devel ninja-build git ripgrep diffutils
           clang llvm bpftool libbpf-devel curl valgrind valgrind-devel
       - name: Restore the patched GCC
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: /opt/crucible-gcc
           key: ${{ needs.patched-gcc.outputs.key }}-x86_64
           fail-on-cache-miss: true
-      # Split restore/save so a failed compile still banks ccache (see build job).
-      - name: Restore ccache
-        uses: actions/cache/restore@v4
-        with:
-          path: /ccache
-          key: ccache-x86_64-fuzz-${{ github.ref_name }}-${{ github.run_id }}
-          restore-keys: |
-            ccache-x86_64-fuzz-${{ github.ref_name }}-
-            ccache-x86_64-fuzz-main-
-            ccache-x86_64-fuzz-
       - name: Checkout
         uses: actions/checkout@v5
       # The user of the container does not own the checkout (see build job).
@@ -754,19 +666,12 @@ jobs:
         uses: ./.github/actions/pinned-cmake
       - name: Install the pinned mold
         uses: ./.github/actions/pinned-mold
-      - name: Configure (default + CRUCIBLE_FUZZ + CRUCIBLE_BENCH, ccache)
-        run: >
-          cmake --preset default
-          -DCRUCIBLE_FUZZ=ON
-          -DCRUCIBLE_BENCH=ON
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Configure (bench-fuzz)
+        run: cmake --preset bench-fuzz
       - name: Build fuzzers and benches
-        run: cmake --build --preset default -j 3
-      - name: ccache stats
-        run: ccache -s
+        run: cmake --build --preset bench-fuzz -j 4 --target bench/all test/fuzz/all
       - name: Run property-fuzz smoke
-        run: ctest --preset default -j 3 -L fuzz_property
+        run: ctest --preset bench-fuzz -j 4 -L fuzz_property
       # The one set of rows of the quarantine ledger judges this build too
       # (see the step "Ledgers of the build kind" of the build job).
       - name: Quarantine ratchet
@@ -775,11 +680,5 @@ jobs:
           GITHUB_ACTIONS: "false"
         run: |
           status=0
-          python3 utils/bin/guard check --rule quarantine --build-dir build || status=$?
+          python3 utils/bin/guard check --rule quarantine --build-dir build-bench-fuzz || status=$?
           if [ "$status" -ne 0 ] && [ "$status" -ne 77 ]; then exit "$status"; fi
-      - name: Save ccache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: /ccache
-          key: ccache-x86_64-fuzz-${{ github.ref_name }}-${{ github.run_id }}

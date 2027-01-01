@@ -23,8 +23,7 @@
 #   * Repo stays PUBLIC (free unlimited standard-runner minutes).
 #   * Standard runners ONLY: ubuntu-latest / ubuntu-24.04 / ubuntu-24.04-arm.
 #     NEVER a larger runner. fedora:44 container is free (host bills, not it).
-#   * NEVER raise the 10 GB Actions cache limit; ccache here is 2 G/arch and
-#     LRU-evicts under the cap for free.
+#   * NEVER raise the 10 GB Actions cache limit.
 #   * Release ASSETS (gh release upload) are NOT actions/upload-artifact — they
 #     are a separate, free storage class for public repos and do NOT count
 #     against the Actions artifact/cache quota the ci.yml comment guards. The
@@ -46,11 +45,6 @@ on:
 # Asset upload + release creation need write access to repo contents.
 permissions:
   contents: write
-
-# Node 20 JS-action runtime is deprecated; force every JS action onto Node 24
-# until actions/cache ships a Node-24 release (mirrors ci.yml).
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -86,9 +80,7 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # Build the portable static tools per arch and attach them to the Release.
-  # Mirrors ci.yml's container + dnf-cache + split ccache restore/save, under a
-  # `release`-namespaced cache key (warm across tags, never collides with the
-  # per-(arch,preset) CI ccache entries).
+  # Mirrors the container and the dnf cache of ci.yml, under a cache key of its own.
   # ---------------------------------------------------------------------------
   binaries:
     name: portable static binaries (${{ matrix.arch }})
@@ -108,18 +100,17 @@ jobs:
           - { arch: aarch64, runner: ubuntu-24.04-arm, march: armv8.2-a }
     env:
       CRUCIBLE_CXX: /opt/crucible-gcc/usr/bin/g++-16p
-      CCACHE_DIR: /ccache
-      CCACHE_MAXSIZE: "2G"
-      CCACHE_COMPRESS: "true"
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
       GH_TOKEN: ${{ github.token }}
     steps:
       # Minimal tooling actions/cache needs to pack/unpack inside the container.
       - name: Bootstrap cache tooling
-        run: dnf install -y --setopt=install_weak_deps=False tar zstd
+        run: |
+          dnf install -y --setopt=install_weak_deps=False tar zstd
+          dnf upgrade -y --setopt=install_weak_deps=False zstd libzstd
 
       - name: Restore dnf package cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             /var/cache/libdnf5
@@ -135,27 +126,15 @@ jobs:
       - name: Install toolchain + static libs + gh
         run: >
           dnf install -y --setopt=install_weak_deps=False --setopt=keepcache=1
-          gcc-c++ isl cmake ninja-build git ccache gh curl
+          gcc-c++ isl cmake ninja-build git gh curl
           glibc-static
 
       - name: Restore the patched GCC
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: /opt/crucible-gcc
           key: ${{ needs.patched-gcc.outputs.key }}-${{ matrix.arch }}
           fail-on-cache-miss: true
-
-      # Split restore/save (same rationale as ci.yml): unique run_id in the key
-      # so save never collides; prefix restore-keys so each tag build resumes
-      # warm from the newest prior release build. `release`-namespaced — disjoint
-      # from the CI ccache-<arch>-<preset>- entries.
-      - name: Restore ccache
-        uses: actions/cache/restore@v4
-        with:
-          path: /ccache
-          key: ccache-release-${{ matrix.arch }}-${{ github.run_id }}
-          restore-keys: |
-            ccache-release-${{ matrix.arch }}-
 
       - name: Checkout tag
         uses: actions/checkout@v5
@@ -181,8 +160,7 @@ jobs:
         if: ${{ hashFiles('.github/actions/pinned-mold/action.yml') != '' }}
         uses: ./.github/actions/pinned-mold
 
-      # Portable static configure. ccache launchers compose with the gcc16
-      # toolchain shim. BPF off => no libbpf dep; examples off => fewer TUs.
+      # Portable static configure. BPF off => no libbpf dep; examples off => fewer TUs.
       - name: Configure (static, BPF off, ${{ matrix.march }})
         run: >
           cmake -S . -B build -G Ninja
@@ -190,21 +168,13 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release
           -DCRUCIBLE_HAVE_BPF=OFF
           -DCRUCIBLE_EXAMPLES=OFF
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DCMAKE_CXX_FLAGS="-O2 -DNDEBUG -march=${{ matrix.march }}"
           -DCMAKE_EXE_LINKER_FLAGS="-static -static-libstdc++ -static-libgcc -s"
 
-      - name: Reset ccache stats
-        run: ccache -z
-
       # -j3: 4 vCPU / 16 GB runner; the C++26 reflection+contracts TUs are
-      # memory-heavy, so cap parallelism (warm ccache makes most calls hits anyway).
+      # memory-heavy, so cap parallelism.
       - name: Build tools
         run: ninja -C build -j3 dump_row_hashes crucible_diag_lsp
-
-      - name: ccache stats
-        run: ccache -s
 
       # Stage with arch-suffixed names, checksum, and HARD-FAIL if any binary is
       # not statically linked (the whole portability claim).
@@ -233,12 +203,3 @@ jobs:
           dist/dump_row_hashes-${{ matrix.arch }}-linux
           dist/crucible_diag_lsp-${{ matrix.arch }}-linux
           dist/SHA256SUMS-${{ matrix.arch }}.txt
-
-      # Persist ccache even on failure/cancel (if:always), same as ci.yml — banks
-      # partial compile progress so the next release build resumes warm.
-      - name: Save ccache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: /ccache
-          key: ccache-release-${{ matrix.arch }}-${{ github.run_id }}
