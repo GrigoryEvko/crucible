@@ -9987,6 +9987,9 @@ private:
         switch (TREE_CODE(node)) {
             case BIND_EXPR:
                 return run_turn(BIND_EXPR_BODY(node), owners);
+            case DEBUG_BEGIN_STMT:
+                // The marker of a statement for the debugger, which the flag -g adds.
+                return true;
             case STATEMENT_LIST: {
                 bool is_turn = true;
                 for (tree_stmt_iterator at = tsi_start(node); is_turn && !tsi_end_p(at); tsi_next(&at)) {
