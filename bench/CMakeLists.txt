@@ -30,16 +30,20 @@
 # gets the flags through the link (cmake/SharedFlags.cmake).
 crucible_leave_out_flags(${CRUCIBLE_FLAG_LIBRARIES})
 
-# crucible_bench(NAME [CORES COUNT]) makes the bench NAME from NAME.cpp.  A
-# bench whose threads run at the same time states their count with CORES.
+# crucible_bench(NAME [CORES COUNT] [OWN_OUTPUT]) makes the bench NAME from
+# NAME.cpp.  A bench whose threads run at the same time states their count with CORES.
 # The definition CRUCIBLE_BENCH_CORES=COUNT then tells `loop bench` to claim
 # that many isolated cores for each run, one for each thread, and the harness
 # pins each thread to one of them (the cores of a run of
 # utils/assay/loop/bench.py).  A bench with no CORES gets one core.
+# A program with OWN_OUTPUT prints no report of the harness, and a command of
+# its own runs it and reads its lines, such as `loop cells`.  `loop bench`, its
+# evidence and `loop pgo` do not list it, because they can judge no run of it.
 function(crucible_bench name)
-  cmake_parse_arguments(PARSE_ARGV 1 _bench "" "CORES" "")
+  cmake_parse_arguments(PARSE_ARGV 1 _bench "OWN_OUTPUT" "CORES" "")
   if(_bench_UNPARSED_ARGUMENTS)
-    message(FATAL_ERROR "crucible_bench(${name}): the arguments '${_bench_UNPARSED_ARGUMENTS}' are not CORES COUNT")
+    message(FATAL_ERROR
+      "crucible_bench(${name}): the arguments '${_bench_UNPARSED_ARGUMENTS}' are not CORES COUNT or OWN_OUTPUT")
   endif()
   add_executable(${name} ${name}.cpp)
   if(DEFINED _bench_CORES)
@@ -66,7 +70,9 @@ function(crucible_bench name)
   # The folder marks the target as a bench in the CMake file API.
   # `loop bench` and `loop pgo` read the bench list from there, through
   # bench_targets() of utils/assay/loop/bench.py.
-  set_target_properties(${name} PROPERTIES FOLDER crucible_bench)
+  if(NOT _bench_OWN_OUTPUT)
+    set_target_properties(${name} PROPERTIES FOLDER crucible_bench)
+  endif()
   # The scan of the timed windows at the end of this file reads each bench.
   set_property(GLOBAL APPEND PROPERTY CRUCIBLE_BENCH_TARGETS ${name})
 
@@ -425,7 +431,7 @@ add_custom_command(TARGET bench_alloc_objects POST_BUILD
 # cell with the most sizes.  It fails when the kernel gives less resident memory
 # than the written bytes of its live blocks.  setarch gives the program the same
 # addresses in each run, so its values are equal.
-crucible_bench(bench_alloc_cells)
+crucible_bench(bench_alloc_cells OWN_OUTPUT)
 target_sources(bench_alloc_cells PRIVATE bench_alloc_cells_turns.cpp bench_alloc_cells_programs.cpp)
 crucible_script_test(NAME bench_alloc_cells_smoke
   COMMAND setarch -R $<TARGET_FILE:bench_alloc_cells> --cell mix/8MiB/256MiB/1t --counts)
@@ -435,7 +441,7 @@ set_tests_properties(bench_alloc_cells_smoke PROPERTIES
 # The memory of a program with the base beside mimalloc, jemalloc, snmalloc and the
 # C library: what it holds more than its live blocks, and how fast free memory goes
 # back.  No value is a time, so it takes no reserved core.  `loop beside` runs its cells.
-crucible_bench(bench_alloc_memory)
+crucible_bench(bench_alloc_memory OWN_OUTPUT)
 foreach(_reference mimalloc jemalloc snmalloc)
   if(TARGET ${_reference}_reference)
     string(TOUPPER "${_reference}" _reference_upper)
@@ -459,10 +465,9 @@ set_tests_properties(bench_alloc_memory_smoke PROPERTIES
 # the 8 threads and the purger of the process run on one core each.
 crucible_bench(bench_alloc_waits CORES 9)
 # The first takes of a thread that slept for 16 s, with 512 threads on seven
-# cores and the memory helper on the eighth one.  A run takes about a minute.  It
-# prints one line of JSON and no report of the harness.  The smoke run has eight
-# threads and rests of 20 ms.
-crucible_bench(bench_cold_wakes CORES 8)
+# cores and the memory helper on the eighth one.  A run takes about a minute, and
+# `loop cold-wakes` runs it.  The smoke run has eight threads and rests of 20 ms.
+crucible_bench(bench_cold_wakes CORES 8 OWN_OUTPUT)
 crucible_script_test(NAME bench_cold_wakes_smoke
   COMMAND $<TARGET_FILE:bench_cold_wakes> --short)
 set_tests_properties(bench_cold_wakes_smoke PROPERTIES
