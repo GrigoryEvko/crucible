@@ -50,7 +50,7 @@ constexpr uint32_t kModels = 3;
 // A program starts no step after so many ops.  So one large model does not decide the time of the test, and a model of
 // the most ops still gets four steps: the recording of its region and the replay of it.
 constexpr uint64_t kMostStepOps = 200000;
-// A pause that comes near this time lost its wake.
+// A pause that lasts this time lost its wake.
 constexpr uint64_t kLongestPause = uint64_t{60} * 1000000000;
 constexpr uint64_t kNever = ~uint64_t{0};
 
@@ -198,13 +198,15 @@ struct Session final {
     return vigil.ring_drops() + figures.refused_ops + figures.refused_tails;
 }
 
-// A program that can pause loses nothing, and no pause reaches its limit.
+// A program that can pause loses nothing, and no pause reaches its limit.  A pause whose wake is lost sleeps for its
+// whole time and can find its room then, so it does not count as one that reached its limit.  Its time shows it.
 void check_losses(Session const& session) {
     const RecordPauses::Figures pauses = session.vigil.record_pauses();
     CRUCIBLE_TEST_ASSERT(kTest, pauses.left_out == session.left_out);
     CRUCIBLE_TEST_ASSERT(kTest, session.can_pause ? pauses.left_out == 0 : pauses.count == 0);
     if (!session.can_pause) return;
     CRUCIBLE_TEST_ASSERT(kTest, count_lost_ops(session.vigil) == 0 && pauses.limited == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, pauses.longest.raw() < kLongestPause);
     CRUCIBLE_TEST_ASSERT(kTest, session.vigil.lost_forwards() == 0);
 }
 
