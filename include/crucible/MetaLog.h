@@ -453,13 +453,13 @@ private:
     // One step toward free segments with pages for the tails: as many as the producer holds, and one
     // more.  So a burst that is at most two times as deep as each one before takes no page fault, and a
     // program with no tail costs no memory.  True when it made a segment resident.
-    [[nodiscard]] bool provide_tails_step_(consumer_state const& state) noexcept {
+    [[nodiscard]] bool provide_tails_step_(consumer_state const& state, SegmentLines lines) noexcept {
         uint64_t const written = tail_head_.get();
         if (written == 0) return false;
         uint64_t const held = (written - state.own_tails_released.get()) / TAIL_SEGMENT + 1;
         uint64_t const room = ::fixy::saturating_sub(uint64_t{TAIL_CAPACITY / TAIL_SEGMENT}, held);
         return tails_.provide_step(::fixy::min(held + 1, room), populate_refusals_,
-                                   ::foundation::alloc::RingSegments{0});
+                                   ::foundation::alloc::RingSegments{0}, lines);
     }
 
     // The count of the populates that the kernel refused with an Errno.  The
@@ -568,6 +568,10 @@ public:
     // provisioner made them resident.  The foreground reads it for a report.
     [[nodiscard]] uint64_t late_segments() const noexcept { return records_.cold_takes(); }
 
+    // The count of the segments of the records whose lines the consumer wrote to the memory, because
+    // the producer ran in another L3 group (SegmentLines).  Any thread can read it for a report.
+    [[nodiscard]] uint64_t evicted_segments() const noexcept { return records_.evicted_segments(); }
+
     // The count of the free segments of the records with pages, for a report or a test.
     // Any thread can read it, and the count can change after the read.
     [[nodiscard]] std::size_t ready_segments() const noexcept { return records_.ready_segments(); }
@@ -615,7 +619,10 @@ public:
     // A segment of small pages takes about 0.35 ms.  When the pipeline is behind the program, each
     // region waits for that time, and the program then waits at the full trace ring.  So a step beside
     // other work wants only BESIDE_READY segments there.
-    [[nodiscard]] static bool provision_step(Consumer& consumer, ProvisionerLoad load) noexcept
+    //
+    // lines tells where the lines of the new pages go (SegmentLines), as for release_to.
+    [[nodiscard]] static bool provision_step(Consumer& consumer, ProvisionerLoad load,
+                                             SegmentLines lines = SegmentLines::in_caches) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
         MetaLog& log = *consumer.owner_;
         consumer_state& state = consumer.state_;
@@ -640,8 +647,8 @@ public:
         std::size_t const wanted =
             is_idle ? state.ready : ::fixy::min(state.ready, has_small_pages ? BESIDE_READY : RECORD_READY);
         // After a rest, a huge page gives the first segments in less time than small pages.
-        return log.records_.provide_step(wanted, log.populate_refusals_, SMALL_SEGMENTS)
-            || (is_idle && state.ready >= RECORD_READY && log.provide_tails_step_(state));
+        return log.records_.provide_step(wanted, log.populate_refusals_, SMALL_SEGMENTS, lines)
+            || (is_idle && state.ready >= RECORD_READY && log.provide_tails_step_(state, lines));
     }
 
     // True when the kernel gave small pages to the last segments, so the log holds
@@ -841,13 +848,14 @@ public:
     // over their records.  A floor at or before the release releases
     // nothing, and a floor past the head ends the process, as release_to
     // does for the records.  Complexity: O(1).
-    static void release_tails_to(Consumer& consumer, TailRecord floor) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+    static void release_tails_to(Consumer& consumer, TailRecord floor,
+                                 SegmentLines lines = SegmentLines::in_caches) noexcept CRUCIBLE_NO_THREAD_SAFETY {
         MetaLog& log = *consumer.owner_;
         const uint64_t released = consumer.state_.own_tails_released.get();
         const uint64_t target = ::fixy::bit_cast<uint64_t>(floor);
         if (target <= released) return;
         CRUCIBLE_FATAL_INVARIANT(target <= log.tail_head_.get());
-        log.tails_.leave_turns(released, target);
+        log.tails_.leave_turns(released, target, lines);
         log.tails_released_.advance_sole_writer_by_wide_step(
             prove_tail_release_writer_(), consumer.state_.own_tails_released,
             ::fixy::WideStep<TAIL_CAPACITY>::check_within_bound(target - released));
@@ -876,15 +884,32 @@ public:
     // floor is then at least one, and at most the capacity, because the log
     // holds at most its capacity of records from the tail to the head.  No
     // load shows that second bound to the compiler, so the door of the step
-    // checks it against MAX_CAPACITY, one compare.  Complexity: O(1).
-    static void release_to(Consumer& consumer, MetaIndex floor) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+    // checks it against MAX_CAPACITY, one compare.  lines tells where the lines
+    // of each segment go that ends before the floor (SegmentLines), and the
+    // write of them to the memory comes before the release.  Complexity: O(1)
+    // for each segment that ends, beside that write.
+    static void release_to(Consumer& consumer, MetaIndex floor, SegmentLines lines = SegmentLines::in_caches) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
         const MetaIndex tail = released(consumer);
         if (is_at_or_after(tail, floor)) return;
         CRUCIBLE_FATAL_INVARIANT(is_at_or_after(produced(consumer), floor));
         // The turns end before the publish, so a producer that sees the new tail sees their
         // segments free.
-        consumer.owner_->records_.leave_turns(tail.raw(), floor.raw());
+        consumer.owner_->records_.leave_turns(tail.raw(), floor.raw(), lines);
         advance_tail_(consumer, ::fixy::WideStep<MAX_CAPACITY>::check_within_bound(floor.raw() - tail.raw()));
+    }
+
+    // The end of the segment that holds the tail.  A release up to it gives one segment back to the
+    // producer, and a release up to an earlier floor gives none.  O(1).
+    [[nodiscard]] static MetaIndex next_segment_end(Consumer const& consumer) noexcept {
+        return MetaIndex{(released(consumer).raw() / SEGMENT_RECORDS + 1) * SEGMENT_RECORDS};
+    }
+
+    // The CPU of the producer when it took its last segment, or none before the first record.  It is
+    // a hint: Linux can move the producer at each moment (LogRows::writer_cpu).
+    [[nodiscard]] static ::fixy::Option<::foundation::algebra::lattices::CpuIndex>
+    producer_cpu(Consumer const& consumer) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        return consumer.owner_->records_.writer_cpu();
     }
 
     // Empties the log: each counter and each copy of a counter go back to

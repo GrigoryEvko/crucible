@@ -1,23 +1,30 @@
 // The memory of the metadata log: the segments that a new log makes resident, the lead of the
 // provisioner, a late provisioner, the segments that a small program uses again, the pages
 // that a log at rest gives back, the provisioner and the give-back beside a writer on a
-// second thread, a run across two segments that do not follow each other, and the pages that
-// the publish stage makes at a tell of the drain stage.  The tests of the append, the release
+// second thread, a run across two segments that do not follow each other, the pages that
+// the publish stage makes at a tell of the drain stage, and the segments whose lines it writes to
+// the memory for a producer in another L3 group.  The tests of the append, the release
 // and the tail ring are in test_meta_log.cpp, and the check file of crucible/LogRest.h has the
 // rest of the log.
 
 #include <crucible/BackgroundThread.h>
 #include <crucible/MetaLog.h>
+#include <crucible/warden/CpuTopology.h>
 #include <fixy/Aliases.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/concurrent/ParallelismRule.h>
+#include <fixy/os/MachineModel.h>
 #include <fixy/os/Process.h>
+#include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
+#include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
 
+#include "door_keys.h"
 #include "filtered_call.h"
 #include "foundation/limited_child.h"
 #include "foundation/smaps_record.h"
@@ -577,6 +584,66 @@ static void test_a_reset_makes_no_empty_segment_ready() {
     ::fixy::check::pass(kTest, "  test_a_reset_makes_no_empty_segment_ready: PASSED\n");
 }
 
+// One CPU of the calling thread in each of the L3 groups that the trust of the host holds, up to four.
+using GroupCpus = ::fixy::FixedList<::fixy::CpuIndex, 4>;
+
+[[nodiscard]] static GroupCpus cpus_of_groups(::fixy::AffinityMask const& allowed) noexcept {
+    using ::fixy::concurrent::ParallelismRule;
+    GroupCpus cpus{};
+    ParallelismRule::with_host_topology(
+        [&allowed, &cpus](::fixy::topology::Topology const& host) noexcept {
+            for (::fixy::CpuIndex const cpu : allowed) {
+                bool is_new = cpus.size() < 4;
+                for (::fixy::CpuIndex const other : cpus)
+                    is_new = is_new
+                          && ::fixy::topology::are_in_two_l3_groups(host, ParallelismRule::host_trust(), other, cpu);
+                if (is_new) static_cast<void>(cpus.append(cpu).expect("the test above found a free place"));
+            }
+        },
+        []() noexcept {});
+    return cpus;
+}
+
+// The publish stage writes the lines of a segment out when the producer runs in another L3 group.  The
+// producer goes from group to group, so it leaves the group of the stage, wherever Linux puts that one.
+// A stage that never asks for the group, and a producer that does not leave its CPU, write none out, and
+// the test then ends at its time limit.  A host with one group has nothing to test.
+static void test_a_producer_in_another_l3_group_gets_its_lines_from_the_memory() {
+    constexpr ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
+    ::fixy::concurrent::ParallelismRule::load_host_facts(startup);
+    const ::fixy::AffinityMask allowed =
+        crucible::warden::allowed_cpus(startup).expect("the test host has no CPU past the capacity");
+    const GroupCpus cpus = cpus_of_groups(allowed);
+    if (cpus.size() < 2) {
+        ::fixy::check::pass(kTest, "  the process has the CPUs of one L3 group: nothing to test\n");
+        return;
+    }
+    const auto run_on = [&startup](::fixy::AffinityMask const& mask) noexcept {
+        ::fixy::sched::change_affinity_to_mask(
+            startup, crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, mask)
+            .expect("a thread can take each CPU of its first mask");
+    };
+    crucible::test::TraceRig rig{};
+    crucible::with_background_thread(
+        kTest.cap().alloc, rig.ring_side(), rig.log_side(), {},
+        [&rig, &cpus, &run_on](BackgroundThread const& bt, auto stopped) noexcept {
+            auto running = std::move(stopped).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+            constexpr uint64_t kPeriod = 2048;
+            uint64_t op = 0;
+            do {
+                for (::fixy::CpuIndex const cpu : cpus) {
+                    run_on(::foundation::algebra::lattices::mask_of_cpu(cpu).expect("an allowed CPU fits a mask"));
+                    for (uint64_t const end = op + kPeriod; op < end; ++op)
+                        record_op_of<32>(rig, op, kPeriod);
+                    CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+                }
+            } while (rig.log_view()->evicted_segments() == 0);
+            static_cast<void>(std::move(running).stop());
+        });
+    run_on(allowed);
+    ::fixy::check::pass(kTest, "  test_a_producer_in_another_l3_group_gets_its_lines_from_the_memory: PASSED\n");
+}
+
 // The tests that count the steps of the provisioner.
 static void run_the_counting_tests() noexcept {
     // The first count takes the pages of its own text.
@@ -608,6 +675,7 @@ int main() {
 #endif
     test_give_back_while_the_producer_appends();
     test_a_tell_of_the_drain_stage_brings_pages();
+    test_a_producer_in_another_l3_group_gets_its_lines_from_the_memory();
     ::fixy::check::pass(kTest, "test_meta_log_provision: each group passed\n");
     return 0;
 }

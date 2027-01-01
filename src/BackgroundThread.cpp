@@ -30,6 +30,7 @@
 #include <fixy/concurrent/Pipeline.h>
 #include <fixy/concurrent/Stage.h>
 #include <fixy/concurrent/StageNet.h>
+#include <fixy/concurrent/ThreadPlaces.h>
 #include <fixy/os/Futex.h>
 #include <fixy/os/OwnedThread.h>
 #include <fixy/os/SpinBudget.h>
@@ -1083,28 +1084,50 @@ void BackgroundThread::ResetCells::apply_due(DetectStage const& stage, DetectSta
     applied_.advance_sole_writer_by_proof_from(proof, applied, requested);
 }
 
+namespace {
+
+// Where the lines of a segment go that the calling thread, the publish stage, makes ready for the
+// producer (SegmentLines).  The build stage read them in the L3 group of this one: the thread door puts
+// the stages of a pipeline into one group (fixy/concurrent/ThreadPlaces.h).  Linux can move each
+// thread, so the stage asks again for each segment.  A wrong answer costs time, and it changes no record.
+[[nodiscard]] SegmentLines lines_for_producer(MetaLog::Consumer const& log) noexcept {
+    bool const is_far = MetaLog::producer_cpu(log).is_some_and(
+        [](auto cpu) noexcept { return ::fixy::concurrent::is_in_other_l3_group(cpu); });
+    return is_far ? SegmentLines::in_memory : SegmentLines::in_caches;
+}
+
+}  // namespace
+
 // The floor is the position of a held op or the cursor of the detect stage,
 // and the detect stage read each record before the cursor after the producer
 // published it.  So a floor past the head means that the positions disagree
 // with the log, and release_to ends the process for it, because a tail past
 // the head would give the producer slots that it did not write.
-void BackgroundThread::release_meta_log(PublishStage const& stage, MetaIndex meta_floor) {
-    meta_log_->with_end(stage, [meta_floor](MetaLog::Consumer& log) noexcept { MetaLog::release_to(log, meta_floor); });
+MetaIndex BackgroundThread::release_meta_log_part(PublishStage const& stage, MetaIndex meta_floor) {
+    return meta_log_->with_end(stage, [meta_floor](MetaLog::Consumer& log) noexcept {
+        MetaIndex const segment_end = MetaLog::next_segment_end(log);
+        bool const ends_segment = is_at_or_after(meta_floor, segment_end);
+        MetaIndex const end = ends_segment ? segment_end : meta_floor;
+        MetaLog::release_to(log, end, ends_segment ? lines_for_producer(log) : SegmentLines::in_caches);
+        return end;
+    });
 }
 
 detail::LogWork BackgroundThread::step_meta_log(PublishStage const& stage, detail::LogWork work, ProvisionerLoad load) {
     using detail::LogWork;
     if (work == LogWork::none) return work;
     bool const has_more = meta_log_->with_end(stage, [work, load](MetaLog::Consumer& log) noexcept {
-        return work == LogWork::provision ? MetaLog::provision_step(log, load) : MetaLog::give_back_step(log);
+        return work == LogWork::provision ? MetaLog::provision_step(log, load, lines_for_producer(log))
+                                          : MetaLog::give_back_step(log);
     });
     // A step of a busy stage stops at a smaller count, so it does not tell that the fill has its end.
     return has_more || load == ProvisionerLoad::busy ? work : LogWork::none;
 }
 
 void BackgroundThread::release_tails(PublishStage const& stage, TailRecord tail_floor) {
-    meta_log_->with_end(stage,
-                        [tail_floor](MetaLog::Consumer& log) noexcept { MetaLog::release_tails_to(log, tail_floor); });
+    meta_log_->with_end(stage, [tail_floor](MetaLog::Consumer& log) noexcept {
+        MetaLog::release_tails_to(log, tail_floor, lines_for_producer(log));
+    });
 }
 
 // The last publish into the full store swept it with the marks of that time,
@@ -1914,10 +1937,14 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         ReleasedFloors const floors{.records = owner.copied_floors_.records(), .tails = owner.copied_floors_.tails()};
         if (floors.records == released.records && floors.tails == released.tails) return;
         released = floors;
-        owner.release_meta_log(PublishStage{}, floors.records);
+        // The program can wait for the records or for the tails.  The write of the lines of a segment
+        // takes some time, so a program that waits for records goes on at the first part that is enough.
+        MetaIndex part{0};
+        do {
+            part = owner.release_meta_log_part(PublishStage{}, floors.records);
+            owner.room_.tell(ctx, RoomCount::log_records, part.raw());
+        } while (part != floors.records);
         owner.release_tails(PublishStage{}, floors.tails);
-        // The program can wait for the records or for the tails.
-        owner.room_.tell(ctx, RoomCount::log_records, floors.records.raw());
         owner.room_.tell(ctx, RoomCount::log_tails, ::fixy::bit_cast<uint64_t>(floors.tails));
     };
     // Counts the ops of a marker, or of the markers that waited for a publish.  The count

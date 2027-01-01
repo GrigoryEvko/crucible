@@ -32,16 +32,35 @@
 //   that refuses a row when its pages are late would make two runs of one program record and
 //   compile different iterations.  This one refuses a row only at its capacity, which follows
 //   from the budget alone.  cold_takes() counts such segments, so a report shows the cost.
+//
+// Lines
+//   The writer takes the same few segments again and again, some hundred microseconds after the
+//   readers read them.  When the readers run in another L3 group, their caches still hold the
+//   lines, and the kernel leaves the lines of a new segment in the cache of the releaser in the same
+//   way.  A write of such a line costs more than one of a line from the memory.  In the fastest loop
+//   of ops of a Python program, an op takes 4,300 cycles then, and 3,680 with the lines in the memory
+//   (EPYC 9754).  So the releaser writes the lines of a segment out before it makes the segment ready
+//   (SegmentLines::in_memory).  It takes 30 us for a segment of 704 KiB, and the writer pays nothing.
+//
+//   In one L3 group, the lines stay (SegmentLines::in_caches).  The writer finds them in the shared
+//   cache, and that is the fastest case.
+//
+//   The other cure is a longer way between two uses of a segment, until the lines leave the L3 of the
+//   readers alone.  That needs 32 ready segments for an L3 of 16 MiB, 22 MiB of pages, and the gain is
+//   the same.  With 16 segments in turn, an op takes 4,010 cycles.
 
 #include <fixy/Core.h>
 #include <fixy/os/ThpMode.h>
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
+#include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/alloc/ReservedRing.h>
 #include <foundation/alloc/SegmentTurns.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/CacheLines.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/PageSource.h>
+#include <foundation/os/Vdso.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -70,10 +89,20 @@ log_pages_of(::fixy::Result<::fixy::pages::ThpDefrag, ::foundation::os::Errno> c
         [](::foundation::os::Errno) noexcept { return LogPages::small; });
 }
 
+// Where the lines of a segment are when it becomes ready for the writer.  The thread of the releaser
+// asks for the place of the writer and names one (the lines of LogRows.h).
+enum class SegmentLines : uint8_t {
+    // The caches can hold them, for a writer in the L3 group of the releaser and its readers.
+    in_caches,
+    // The releaser writes them out, for a writer in another L3 group.
+    in_memory,
+};
+
 }  // namespace crucible
 
 namespace crucible::detail {
 
+using ::foundation::algebra::lattices::CpuIndex;
 using ::foundation::alloc::TakeOrder;
 
 // MostRun is the largest run of one write, and MostRows the largest capacity of the type.  Order tells
@@ -149,6 +178,9 @@ public:
     [[nodiscard]] uint64_t capacity() const noexcept { return capacity_; }
     [[nodiscard]] uint64_t cold_takes() const noexcept { return cold_takes_.load_acquire(); }
     [[nodiscard]] std::size_t ready_segments() const noexcept { return turns_.ready_count(); }
+    // The count of the segments that became ready with their lines in the memory (SegmentLines), for a
+    // report.
+    [[nodiscard]] uint64_t evicted_segments() const noexcept { return evicted_segments_.load_acquire(); }
 
     // The cursor of a writer that starts at the position start.
     [[nodiscard]] static Cursor cursor_at(uint64_t start) noexcept {
@@ -219,6 +251,23 @@ public:
         cursor.entered_end += SegmentRows;
     }
 
+    // Keeps the CPU of the calling thread, the writer, for the releaser (writer_cpu).  The owner of
+    // the buffer calls it beside enter, one time for each turn.  Complexity: one call of the vDSO, or
+    // one system call on aarch64, whose vDSO does not give the CPU.
+    void note_writer_cpu() noexcept {
+        ::foundation::os::read_current_cpu_place().match(
+            [this](::foundation::os::CpuPlace here) noexcept { writer_cpu_.store_release(here.cpu); },
+            [](::foundation::os::Errno) noexcept {});
+    }
+
+    // The CPU of the writer at its last note, or none before the first one.  Any thread can read it.
+    // Linux can move the writer at each moment, so the number is a hint.  An old or a wrong one costs
+    // time, and it changes no row.
+    [[nodiscard]] ::fixy::Option<CpuIndex> writer_cpu() const noexcept {
+        uint32_t const cpu = writer_cpu_.load_acquire();
+        return cpu == kNoCpu ? ::fixy::none : ::fixy::some(CpuIndex{cpu});
+    }
+
     // Asks the cache for the slot of the next write.  For the position past the turn of the
     // cursor it asks for a slot of the next segment in the memory, which can be another one than
     // the next turn takes.  That costs one hint for nothing in each turn, and a test here would
@@ -266,9 +315,11 @@ public:
 
     // The end of each turn whose last row lies before released, from the release tail on.  The
     // releaser publishes released only after the call.
-    void leave_turns(uint64_t tail, uint64_t released) noexcept {
-        for (uint64_t turn = tail / SegmentRows; (turn + 1) * SegmentRows <= released; ++turn)
+    void leave_turns(uint64_t tail, uint64_t released, SegmentLines lines = SegmentLines::in_caches) noexcept {
+        for (uint64_t turn = tail / SegmentRows; (turn + 1) * SegmentRows <= released; ++turn) {
+            if (lines == SegmentLines::in_memory) write_out_(turns_.segment_of(turn));
             turns_.leave(turn);
+        }
     }
 
     // The end of each turn from the one of tail up to the one of the cursor, for a buffer whose
@@ -283,13 +334,15 @@ public:
     // One step toward lead free segments with pages: makes the pages of one segment resident.
     // False when no work is left, or when the kernel made no page.  A refusal with an Errno adds
     // one to refusals.  A kernel below 5.14 has no such call and adds nothing.
-    // The segments from the position first on come before the lower ones.
+    // The segments from the position first on come before the lower ones.  The kernel fills a new page
+    // in the caches of the calling thread, so lines counts for a new segment too.
     template <class Count>
-    [[nodiscard]] bool provide_step(std::size_t lead, Count& refusals,
-                                    ::foundation::alloc::RingSegments first) noexcept {
-        auto const fill = [this, &refusals](Segment segment) noexcept {
+    [[nodiscard]] bool provide_step(std::size_t lead, Count& refusals, ::foundation::alloc::RingSegments first,
+                                    SegmentLines lines = SegmentLines::in_caches) noexcept {
+        auto const fill = [this, &refusals, lines](Segment segment) noexcept {
             if (!make_pages_(segment, refusals)) return false;
             note_pages_(segment);
+            if (lines == SegmentLines::in_memory) write_out_(segment);
             return true;
         };
         return turns_.provide_one(lead, fill, first.raw());
@@ -384,6 +437,12 @@ private:
                 });
     }
 
+    // Writes the lines of a segment out of the caches that the calling thread, the releaser, owns.
+    void write_out_(Segment segment) noexcept {
+        ring_.evict_segment(segment.raw(), evictor_);
+        static_cast<void>(evicted_segments_.fetch_add_acq_rel(1));
+    }
+
     // Keeps the answer of the kernel about the pages of a segment that got its first ones.  A segment
     // that had pages before tells nothing: the kernel can keep the table of small pages of its unit.
     void note_pages_(Segment segment) noexcept {
@@ -424,6 +483,10 @@ private:
     // The end of the last turn whose approach the writer made (stop_in_turn_).  Only the writer uses
     // it.
     uint64_t approached_end_ = 0;
+    // The number of the CPU of the writer at its last note, a hint (writer_cpu).  Only the writer
+    // stores it.
+    static constexpr uint32_t kNoCpu = ~uint32_t{0};
+    ::fixy::Atomic<uint32_t> writer_cpu_{kNoCpu};
 
     // The state of the thread that runs the steps toward pages and back: whether the kernel gave
     // small pages, and the first segment that had no pages yet, with each one after it.  It stands
@@ -437,6 +500,10 @@ private:
         uint64_t fresh = 0;
     };
     alignas(64) Keeper keeper_{};
+    // The flush of a line on this host, and the count of the segments whose lines the releaser wrote out
+    // (write_out_).
+    ::foundation::os::LineEvictor const evictor_{};
+    ::fixy::Atomic<uint64_t> evicted_segments_{0};
 };
 
 }  // namespace crucible::detail

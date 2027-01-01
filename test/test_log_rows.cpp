@@ -56,6 +56,7 @@ void enter_next_turn(PagedRows& rows, PagedRows::Cursor& cursor) noexcept { rows
 
 namespace {
 
+using ::crucible::SegmentLines;
 using ::crucible::detail::ManyRows;
 using ::crucible::detail::SingleRows;
 
@@ -82,6 +83,10 @@ struct Draw {
         return ::foundation::reflect::fmix64(state) % bound;
     }
 };
+
+[[nodiscard]] SegmentLines draw_lines(Draw& draw) noexcept {
+    return draw.next(2) == 0 ? SegmentLines::in_caches : SegmentLines::in_memory;
+}
 
 // The row of a position.  Each reset of a walk starts a lap, and a row of an earlier lap at the
 // same position has another stamp.
@@ -153,10 +158,10 @@ void walk(uint64_t seed, uint64_t steps) noexcept {
         } else if (kind < 80) {
             uint64_t const released = tail + draw.next(head - tail + 1);
             check_rows(rows, tail, released, lap);
-            rows.leave_turns(tail, released);
+            rows.leave_turns(tail, released, draw_lines(draw));
             tail = released;
         } else if (kind < 90) {
-            static_cast<void>(rows.provide_step(draw.next(6), kernel_refusals, kSmall));
+            static_cast<void>(rows.provide_step(draw.next(6), kernel_refusals, kSmall, draw_lines(draw)));
         } else if (kind < 98) {
             static_cast<void>(rows.give_back_step(draw.next(4)));
         } else {
@@ -206,11 +211,11 @@ void race(uint64_t seed, uint64_t last) noexcept {
         for (uint64_t position = 0; position < last;) {
             uint64_t const released = position + draw.next(head.load_acquire() - position + 1);
             check_rows(rows, position, released, 0);
-            rows.leave_turns(position, released);
+            rows.leave_turns(position, released, draw_lines(draw));
             tail.store_release(released);
             position = released;
             uint64_t const kind = draw.next(8);
-            if (kind < 3) static_cast<void>(rows.provide_step(draw.next(7), kernel_refusals, kSmall));
+            if (kind < 3) static_cast<void>(rows.provide_step(draw.next(7), kernel_refusals, kSmall, draw_lines(draw)));
             if (kind == 3) static_cast<void>(rows.give_back_step(draw.next(3)));
         }
     };
@@ -268,6 +273,41 @@ void test_a_rest_keeps_the_live_segments_alone() {
     ::fixy::check::pass(kTest, "  a rest keeps the live segments alone: PASSED\n");
 }
 
+// The buffer counts each segment whose lines the releaser wrote out, at the end of a turn and after the
+// fill of new pages, and no other one.
+void test_the_segments_written_out_have_a_count() {
+    SingleRows rows{kAlloc, map_rows<SingleRows>(64, ::fixy::some(kSmall))};
+    ::fixy::AtomicMonotonic<uint64_t> refusals = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+    CRUCIBLE_TEST_ASSERT(kTest, rows.provide_step(1, refusals, kSmall));
+    CRUCIBLE_TEST_ASSERT(kTest, rows.evicted_segments() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, rows.provide_step(2, refusals, kSmall, SegmentLines::in_memory));
+    CRUCIBLE_TEST_ASSERT(kTest, rows.evicted_segments() == 1);
+    // No step finds work, so no segment gets new pages.
+    CRUCIBLE_TEST_ASSERT(kTest, !rows.provide_step(2, refusals, kSmall, SegmentLines::in_memory));
+    SingleRows::Cursor cursor = SingleRows::cursor_at(0);
+    for (uint64_t head = 0; head < 3 * kSegment; ++head) {
+        bool const is_written =
+            put_rows<SingleRows, 1>(rows, cursor, head, 1, 0, []() noexcept { return uint64_t{0}; });
+        CRUCIBLE_TEST_ASSERT(kTest, is_written);
+    }
+    rows.leave_turns(0, kSegment + 3, SegmentLines::in_memory);
+    CRUCIBLE_TEST_ASSERT(kTest, rows.evicted_segments() == 2);
+    rows.leave_turns(kSegment + 3, 2 * kSegment);
+    CRUCIBLE_TEST_ASSERT(kTest, rows.evicted_segments() == 2);
+    ::fixy::check::pass(kTest, "  the segments that the releaser wrote out have a count: PASSED\n");
+}
+
+// The buffer has no CPU of its writer before the first note, and one that a mask can name after it.
+void test_the_writer_leaves_its_cpu() {
+    SingleRows rows{kAlloc, map_rows<SingleRows>(64, ::fixy::none)};
+    CRUCIBLE_TEST_ASSERT(kTest, rows.writer_cpu().is_none());
+    rows.note_writer_cpu();
+    CRUCIBLE_TEST_ASSERT(kTest, rows.writer_cpu().is_some_and([](auto cpu) noexcept {
+        return ::foundation::algebra::lattices::mask_of_cpu(cpu).is_some();
+    }));
+    ::fixy::check::pass(kTest, "  the writer leaves its CPU: PASSED\n");
+}
+
 // A buffer with small pages gives the kernel no advice, so no fault of it waits for a compaction.
 void test_small_pages_give_no_advice() {
     CRUCIBLE_TEST_ASSERT(kTest, advised_at_rest(7, LogPages::small).mapped == 0);
@@ -279,6 +319,8 @@ void test_small_pages_give_no_advice() {
 int main() {
     test_a_rest_keeps_the_live_segments_alone();
     test_small_pages_give_no_advice();
+    test_the_segments_written_out_have_a_count();
+    test_the_writer_leaves_its_cpu();
     for (uint64_t seed = 1; seed <= 20; ++seed) {
         walk<ManyRows, 32>(seed, 2000);
         walk<SingleRows, 1>(seed + 1000, 2000);

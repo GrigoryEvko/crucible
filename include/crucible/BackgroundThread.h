@@ -1172,7 +1172,7 @@ using MakeRegionCtx = PipelineStageCtx<MakeRegionStage>;
 //   total_processed and stop_requested.  A reference to const reads the first
 //   three, and it can signal stop_requested.  The doors of the publish stage
 //   take its proof, such as at() of the uncompiled queue, keep_region,
-//   with_region, publish_region and release_meta_log.  compute_memory_plan is static and takes no
+//   with_region, publish_region and release_meta_log_part.  compute_memory_plan is static and takes no
 //   BackgroundThread, so it is no door.
 struct[[= ::foundation::transfer::synchronized{}]] BackgroundThread {
     // A vendor-encoded hardware identity measured by the startup calibration
@@ -3056,15 +3056,18 @@ public:
 public:
     // The one release of the metadata log.  The publish stage calls it at each
     // turn of its loop with the floor that the build stage stored
-    // (crucible/CopiedFloors.h).  It moves the tail to
-    // the floor when the floor is past the tail, which gives the records
-    // before the floor back to the foreground.  A floor at or before the tail
+    // (crucible/CopiedFloors.h).  It moves the tail toward the floor when the
+    // floor is past the tail, which gives the records before the new tail back to
+    // the foreground.  One call ends at most one segment of the log, and it gives
+    // the position up to which the records are free.  The caller calls again until
+    // that is the floor.  A floor at or before the tail
     // changes nothing, and a floor past the head ends the process.  The proof
     // shows that the caller is the publish stage, the one writer of the tail.
-    void release_meta_log(PublishStage const& stage, MetaIndex meta_floor) CRUCIBLE_NO_THREAD_SAFETY;
+    [[nodiscard]] MetaIndex release_meta_log_part(PublishStage const& stage, MetaIndex meta_floor)
+        CRUCIBLE_NO_THREAD_SAFETY;
 
     // The one release of the tails of the log (crucible/ScalarTail.h), with
-    // the rule of release_meta_log.  The publish stage calls it after the release
+    // the rule of release_meta_log_part, but in one call.  The publish stage calls it after the release
     // of the records.
     void release_tails(PublishStage const& stage, TailRecord tail_floor) CRUCIBLE_NO_THREAD_SAFETY;
 
@@ -3313,7 +3316,7 @@ public:
         }
 
         void release_meta_log(PublishStage const& stage, MetaIndex meta_floor) CRUCIBLE_NO_THREAD_SAFETY {
-            owner_.release_meta_log(stage, meta_floor);
+            while (owner_.release_meta_log_part(stage, meta_floor) != meta_floor) {}
         }
 
         [[nodiscard]] UncompiledRegions const& uncompiled_regions() const noexcept {

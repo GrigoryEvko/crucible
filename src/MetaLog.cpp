@@ -7,7 +7,12 @@
 
 namespace crucible::detail {
 
-void enter_next_turn(MetaRecordRows& rows, MetaRecordRows::Cursor& cursor) noexcept { rows.enter(cursor); }
+// The stage that gives the segments back asks for the CPU of the producer (MetaLog::producer_cpu).  The
+// note after the records stands for the tails too.
+void enter_next_turn(MetaRecordRows& rows, MetaRecordRows::Cursor& cursor) noexcept {
+    rows.enter(cursor);
+    rows.note_writer_cpu();
+}
 
 void enter_next_turn(MetaTailRows& rows, MetaTailRows::Cursor& cursor) noexcept { rows.enter(cursor); }
 
