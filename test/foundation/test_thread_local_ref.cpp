@@ -65,6 +65,20 @@ using DoubleOther = fnd::ThreadLocalRef<thread_local_ref_test::OtherTag, double>
     return 0;
 }
 
+// The clear gives each cell of the thread its first value, and a handle goes on with its cell.
+[[nodiscard]] int a_clear_empties_each_cell() {
+    const IntCounter counter{};
+    const DoubleOther other{};
+    counter.store(34);
+    other.store(1.5);
+    fnd::clear_thread_cells();
+    if (counter.peek() != 0 || other.peek() > 0.0) return 1;
+    counter.store(51);
+    if (counter.peek() != 51) return 2;
+    counter.reset();
+    return 0;
+}
+
 // Same T, different Tag: a write to one does not reach the other.  Same
 // Tag: every handle, a copy among them, reaches one cell.
 [[nodiscard]] int tags_select_cells() {
@@ -188,5 +202,6 @@ int main() {
     if (const int failed = tags_select_cells(); failed != 0) return 20 + failed;
     if (const int failed = floating_cell_round_trips(); failed != 0) return 30 + failed;
     if (const int failed = each_thread_has_its_own_cell(); failed != 0) return 40 + failed;
+    if (const int failed = a_clear_empties_each_cell(); failed != 0) return 50 + failed;
     return 0;
 }

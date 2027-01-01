@@ -142,4 +142,6 @@ void run_refused_hooks_now() noexcept {
     if ((detail::thread_exit_bits & (kIsArmed | kHoldsRecord)) == 0) run_waiting_hooks();
 }
 
+void run_hooks_between_bodies() noexcept { run_waiting_hooks(); }
+
 }  // namespace foundation::os

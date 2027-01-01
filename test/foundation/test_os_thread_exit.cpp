@@ -8,6 +8,7 @@
 //   - A hook that registers a later place adds it to the same walk.
 //   - A thread holds one record, so a second one is refused.  The record runs
 //     after the hooks.
+//   - A thread can run its hooks between two bodies, and it then goes on.
 //
 // The refusals of a hook and of a record are cases of
 // test/fixy/test_thread_exit_refusals.cpp, and a process with no free key is
@@ -151,6 +152,24 @@ void a_second_record_is_refused(TestRunnerCtx const& test) {
     pass(test, "  a_second_record_is_refused: PASSED\n");
 }
 
+// A thread runs its hooks between two bodies and goes on.  A second run finds no hook, the
+// record stays for the end of the thread, and a later registration runs there.
+void hooks_run_between_two_bodies(TestRunnerCtx const& test) {
+    order.store_release(0);
+    CRUCIBLE_TEST_ASSERT(test, on_door_thread([] noexcept {
+                             bool const takes_one = takes_one_record();
+                             register_second();
+                             register_first();
+                             os::run_hooks_between_bodies();
+                             os::run_hooks_between_bodies();
+                             bool const has_run_each = order.load_acquire() == 12;
+                             register_second();
+                             return takes_one && has_run_each;
+                         }));
+    CRUCIBLE_TEST_ASSERT(test, order.load_acquire() == 1223);
+    pass(test, "  hooks_run_between_two_bodies: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -160,6 +179,7 @@ int main() {
     hooks_run_after_the_objects_of_the_thread(test);
     a_hook_adds_a_later_place_to_the_walk(test);
     a_second_record_is_refused(test);
+    hooks_run_between_two_bodies(test);
     pass(test, "test_os_thread_exit: PASSED\n");
     return 0;
 }

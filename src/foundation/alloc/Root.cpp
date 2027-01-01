@@ -1327,6 +1327,14 @@ void ThreadHeapDuty::end() && noexcept {
     tls_heap_end_ = ThreadHeapEnd::none;
 }
 
+// The exit hook of the heap ends the duty of a body that claimed a heap, so the state is
+// none behind the hooks.  A thread with a hook of its own holds no duty.
+void restart_heap_duty() noexcept {
+    CRUCIBLE_FATAL_INVARIANT(tls_heap_end_ != ThreadHeapEnd::exit_hook);
+    detail::RootDoor::detach(alloc_root_);
+    tls_heap_end_ = ThreadHeapEnd::duty;
+}
+
 PurgeStep HostChunkPurge::step_() noexcept {
     // A process with no ready root holds no dirty chunk and no span, so each
     // generation is empty, and the step flips as a step over empty generations

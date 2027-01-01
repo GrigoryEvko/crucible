@@ -171,6 +171,11 @@ claim_thread_local_index_(::foundation::os::RegistryIds key) noexcept {
 
 }  // namespace detail
 
+// Gives each cell of the calling thread its first value, which is zero bytes.  A thread
+// that runs the bodies of more than one call takes it after each body, so a body finds the
+// cells of a new thread (fixy/os/ParkedThreads.h).  Complexity: O(1), 128 bytes.
+inline void clear_thread_cells() noexcept { detail::thread_local_table_ = detail::ThreadLocalTable{}; }
+
 template <typename Tag, typename T>
     requires ThreadLocalValue<T> && ::foundation::reflect::HasStableIdentity<Tag>
 class [[nodiscard]] ThreadLocalRef {

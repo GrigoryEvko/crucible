@@ -658,4 +658,13 @@ private:
     constexpr ThreadHeapDuty() noexcept {}
 };
 
+// Detaches the heap that the calling thread still holds, and starts its duty again.  A
+// thread that runs the bodies of more than one call takes it after each body, behind the
+// hooks (run_hooks_between_bodies of foundation/os/ThreadExit.h), so a parked thread holds
+// no heap (fixy/os/ParkedThreads.h).  The next allocation of the thread claims a heap
+// again.  Only a thread of the thread door calls it, inside of its duty.  An open HeapScope
+// ends the process, as at the end of the duty.  Complexity: that of the end of the duty,
+// and O(1) for a thread with no heap.
+void restart_heap_duty() noexcept;
+
 }  // namespace foundation::alloc

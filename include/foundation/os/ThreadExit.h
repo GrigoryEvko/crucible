@@ -18,6 +18,8 @@
 //                                    thread ends, after each hook
 //   run_refused_hooks_now()          runs the hooks that the C library refused,
 //                                    as the last act of a thread
+//   run_hooks_between_bodies()       runs each hook that waits, and the thread
+//                                    goes on
 //
 // Who uses it
 //   A foreign thread, such as a thread of Python or of a library, runs no code
@@ -97,6 +99,13 @@
 //   heap that a thread claims there is held for the life of the process, and so
 //   is a thread slot.  No hook of the base registers a hook, so the hooks rest
 //   after one round.
+//
+// Thread with more than one body
+//   A parked thread of fixy/os/ParkedThreads.h runs the bodies of some calls, one after
+//   the other.  Each body starts with the state of a new thread.  So the thread runs its
+//   hooks after each body, in their order, and each owner of the base gives its state
+//   back as at the end of a thread.  The registration with the C library stays, so the
+//   next body that registers a hook asks for nothing.  The record does not run then.
 //
 // Refusal
 //   A refused registration keeps the bit of its place.  The next registration of
@@ -189,5 +198,9 @@ CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local std::ui
 // calling thread, and does nothing else.  It is the last act of a thread, and a
 // thread of the thread door of fixy makes it.  Complexity: one load, and the hooks.
 void run_refused_hooks_now() noexcept;
+
+// Runs each hook that waits, in the order of the places, and the thread goes on (the
+// thread with more than one body).  Complexity: one load, and the hooks.
+void run_hooks_between_bodies() noexcept;
 
 }  // namespace foundation::os
