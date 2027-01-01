@@ -302,6 +302,23 @@ void test_wrong_thread_and_release(TestRunnerCtx const& test) {
     pass(test, "  test_wrong_thread_and_release: PASSED\n");
 }
 
+// A foreign thread that read the handle of a Vigil counts after the next Vigil took the slot.  The late op
+// counts for neither, and the count of the next Vigil goes on.
+void test_a_late_foreign_op_counts_for_no_later_vigil(TestRunnerCtx const& test) {
+    const VigilHandle first = word_of(1, 1);
+    const VigilHandle next = word_of(1, 3);
+    crucible::vessel::ForeignOpCount count{};
+    count.add(first);
+    count.add(first);
+    CRUCIBLE_FATAL_INVARIANT(count.count_of(first) == 2 && count.count_of(next) == 0);
+    count.add(next);
+    count.add(first);
+    CRUCIBLE_FATAL_INVARIANT(count.count_of(next) == 1 && count.count_of(first) == 0);
+    count.add(next);
+    CRUCIBLE_FATAL_INVARIANT(count.count_of(next) == 2);
+    pass(test, "  test_a_late_foreign_op_counts_for_no_later_vigil: PASSED\n");
+}
+
 void test_busy(TestRunnerCtx const& test) {
     Table table{};
     const VigilHandle handle = admit(table);
@@ -507,6 +524,7 @@ int main() {
     test_generation(test);
     test_retired_slots(test);
     test_wrong_thread_and_release(test);
+    test_a_late_foreign_op_counts_for_no_later_vigil(test);
     test_busy(test);
     test_brand_of_another_thread(test);
     test_op_claims_a_free_slot(test);

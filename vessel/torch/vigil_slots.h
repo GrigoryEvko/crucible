@@ -231,6 +231,43 @@ private:
 // The proof that the calling thread holds the Vigil of a handle.
 using HeldVigil = VigilSlot::Held;
 
+// The count of the foreign ops of the Vigil of one slot (VigilHandleTable::foreign_ops).  Each foreign
+// thread writes it, so it has a line of its own, and the thread that records reads no line that another
+// one writes.
+//
+// A foreign thread can read a handle before the end of its Vigil and count after the next Vigil took the
+// slot.  So the word holds the generation of its Vigil too, in the bits of the handle.  The generations of
+// a slot only grow: a newer one starts a count, and an older one changes nothing.
+class alignas(64) ForeignOpCount final {
+public:
+    // Counts one op of a foreign thread for the Vigil of the handle.  Complexity: one exchange of the word,
+    // and one more for each thread that counts at the same time.
+    void add(VigilHandle handle) noexcept {
+        const std::uint64_t own = handle.raw() & kGenerationBits;
+        while (true) {
+            const std::uint64_t seen = word_.load_acquire();
+            const std::uint64_t counted = seen & kGenerationBits;
+            if (counted > own || seen == (own | kMostOps)) return;
+            const std::uint64_t next = counted == own ? seen + 1 : own + 1;
+            if (word_.cas_weak_acq_rel(seen, next).is_ok()) return;
+        }
+    }
+
+    // The ops of the Vigil of the handle, at most 2^32 - 1.  Zero for a handle of another Vigil.
+    [[nodiscard]] std::uint64_t count_of(VigilHandle handle) const noexcept {
+        const std::uint64_t seen = word_.load_acquire();
+        return (seen & kGenerationBits) == (handle.raw() & kGenerationBits) ? seen & kMostOps : 0;
+    }
+
+private:
+    static constexpr std::uint64_t kMostOps = (std::uint64_t{1} << kGenerationShift) - 1;
+    static constexpr std::uint64_t kGenerationBits = ~kMostOps;
+
+    ::fixy::Atomic<std::uint64_t> word_{std::uint64_t{0}};
+    // The rest of the line, named and const as in the slot.
+    const ::fixy::FixedArray<std::uint64_t, 7> pad_{};
+};
+
 // The table of SlotCount slots.  The process holds one table of kVigilSlots
 // slots (vigil_handles below), and a test makes a small one.
 template <std::size_t SlotCount>
@@ -305,19 +342,11 @@ public:
     // so its trace is short by them.  0 for a handle that names no slot.
     [[nodiscard]] std::uint64_t foreign_ops(VigilHandle handle) const noexcept {
         return SlotIndex::check(handle.raw() & kSlotIndexMask)
-            .match([this](SlotIndex at) noexcept { return foreign_ops_.at(at).count.load_acquire(); },
+            .match([this, handle](SlotIndex at) noexcept { return foreign_ops_.at(at).count_of(handle); },
                    [] noexcept { return std::uint64_t{0}; });
     }
 
 private:
-    // The count of the foreign ops of the Vigil of one slot.  Each foreign thread writes it, so it
-    // has a line of its own, and the thread that records reads no line that another one writes.
-    struct alignas(64) ForeignOps {
-        ::fixy::Atomic<std::uint64_t> count{std::uint64_t{0}};
-        // The rest of the line, named and const as in the slot.
-        const ::fixy::FixedArray<std::uint64_t, 7> pad{};
-    };
-
     // Gives the first reservation of a free slot to body by move, with the
     // index of its slot, and gives the result of body.  No value when each
     // slot holds a Vigil, another thread holds it, or it retired.  The walk
@@ -337,7 +366,7 @@ private:
     CRUCIBLE_COLD ::fixy::Option<::fixy::Ref<Vigil>> claim_recording_vigil_(VigilHandle handle) noexcept;
 
     ::fixy::FixedArray<VigilSlot, SlotCount> slots_{};
-    ::fixy::FixedArray<ForeignOps, SlotCount> foreign_ops_{};
+    ::fixy::FixedArray<ForeignOpCount, SlotCount> foreign_ops_{};
 };
 
 // The table of the process (the table of the process in vigil_handles.h).
