@@ -223,15 +223,15 @@ struct HeapStateDoor {
                                         SettledGate settled) noexcept {
         VisitEnd end = VisitEnd::not_run;
         static_cast<void>(std::move(settled).recall([&heap, &end, epoch, reach]() noexcept {
-            // The thread can have looked since the question of rest_to_visit, and its slow paths do not read the
-            // gate then.  Behind the barrier, the epoch tells each such look (own_unless of
-            // foundation/core/RecallGate.h).
-            bool const has_looked = heap.look_epoch_.load_acquire() != heap.rest_epoch_;
-            // After a whole turn of the word of the look, its slow paths find the word as they left it, and they pass
-            // the closed gate.  A thread that finds another word waits at the gate before it writes the one that it
-            // keeps.
+            // The thread can have looked since the question of rest_to_visit.  Its slow paths then find the word of the
+            // look as they left it, and they pass the closed gate (own_unless of foundation/core/RecallGate.h).  The same
+            // holds after a whole turn of that word.  A thread that finds another word waits at the gate before it writes
+            // the one that it keeps.
             bool const passes_gate = has_seen(LookWord{SeenLook{epoch}}, heap.seen_look_);
-            if (!has_looked && !passes_gate) end = heap.visit_at_rest_(epoch, reach);
+            // A flush, the end of a thread and the claim of an orphan raise look_epoch_ and leave that word.  Each of
+            // them reads the gate itself, so none runs beside the visit, and the next rest_to_visit starts the steps of
+            // the rest again.
+            if (!passes_gate) end = heap.visit_at_rest_(epoch, reach);
         }));
         if (end == VisitEnd::not_run || end == VisitEnd::goes_on) return end;
         heap.visited_epoch_ = low_byte_of(epoch);
