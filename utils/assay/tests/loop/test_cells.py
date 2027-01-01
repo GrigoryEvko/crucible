@@ -594,7 +594,10 @@ def stop_cases(expect: testing.Expect) -> None:
             tool = str(paths.REPO_ROOT / "utils" / "bin" / "loop")
             words = [sys.executable, tool, "cells", str(build), "-j", str(runs), "--runs", str(runs)]
             running = proc.start(proc.Command(words, timeout_s=proc.TOOL_S))
-            has_started = testing.wait_until((build / "bench" / "brief.1").exists)
+            # A signal before the first run would find the command with no handler.
+            has_started = testing.wait_for_step(
+                (build / "bench" / "brief.1").exists, partial(testing.is_live, running.pid)
+            )
             os.kill(running.pid, number)
             status = running.wait().exit
             started, ended = (len(list((build / "bench").glob(f"{name}.*"))) for name in ("brief", "ended"))

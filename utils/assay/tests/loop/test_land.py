@@ -115,11 +115,9 @@ FIRST_ENTRY_S = 1_800_000_000.0
 SECOND_ENTRY_S = 1_800_000_061.0
 FIRST_ENTRY = "2027-01-15T08:00:00Z"
 SECOND_ENTRY = "2027-01-15T08:01:01Z"
-# The time limit of a planted landing process, and of the wait for a file of a process, in seconds.
-CHILD_S = 60.0
-WAIT_S = 30.0
-# The time limit of STOPPED_COMMAND in seconds, which is more than the bound for a hang of a wait (assay.core.testing).
-STOPPED_S = 240.0
+# The time limit of a planted process in seconds.  It ends only a process that stands still, so it is more than the bound
+# for a hang of a wait (assay.core.testing).
+CHILD_S = 240.0
 # A command of the loop whose work is one long step.  The step runs in a process group of its own, as a build does, and
 # it writes its process number to a file.  The arguments are the package directory, the command and that file.
 #
@@ -5396,8 +5394,13 @@ def started(work: Path, root: Path, log: Path, parts: Sequence[Part], before: in
             """Tell if the queue holds the request files of the processes that started."""
             return len(paths.listing(queue, f"*{land.REQUEST_SUFFIX}")) >= count
 
-        testing.wait_until(has_entered, WAIT_S)
+        testing.wait_for_step(has_entered, functools.partial(testing.is_live, runs[-1].pid))
     return runs
+
+
+def has_started_gate(go: Path, run: proc.Running) -> bool:
+    """Wait for the gate of a planted process with the file `go`, and tell if it started."""
+    return testing.wait_for_step(Path(f"{go}.started").exists, functools.partial(testing.is_live, run.pid))
 
 
 def log_lines(log: Path) -> list[str]:
@@ -5505,9 +5508,7 @@ def stop_signal_cases(expect: testing.Expect) -> None:
                 mark, output = Path(work_text, "step.pid"), Path(work_text, "output.txt")
                 words = [sys.executable, "-c", STOPPED_COMMAND, str(paths.REPO_ROOT / "utils"), command, str(mark)]
                 running = proc.start(
-                    proc.Command(
-                        words, timeout_s=STOPPED_S, stdout=output, stderr=proc.Output.MERGE, cwd=paths.REPO_ROOT
-                    )
+                    proc.Command(words, timeout_s=CHILD_S, stdout=output, stderr=proc.Output.MERGE, cwd=paths.REPO_ROOT)
                 )
                 # A signal before the step would find the command with no handler, so the signal waits for the step.
                 has_started = testing.wait_for_step(
@@ -5545,7 +5546,7 @@ def interrupt_cases(expect: testing.Expect, base: Path, lanes: contextlib.ExitSt
     ]
     with gate.tree_lock(work):
         runs = started(work, root, log, parts)
-    is_started = testing.wait_until(lambda: Path(f"{go}.started").exists(), WAIT_S)
+    is_started = has_started_gate(go, runs[0])
     interrupted = runs[1].stop()
     go.write_text("go\n", encoding="utf-8")
     exits = [runs[0].wait().exit, runs[2].wait().exit]
@@ -5604,7 +5605,7 @@ def revert_process_cases(expect: testing.Expect, base: Path, lanes: contextlib.E
     go = base / "go-after"
     with gate.tree_lock(work):
         first = started(work, root, log, [Part("Change a line", "", go=str(go), patch=str(patch))])
-    is_started = testing.wait_until(lambda: Path(f"{go}.started").exists(), WAIT_S)
+    is_started = has_started_gate(go, first[0])
     second = started(work, root, log, [Part("Add a line", "shared.txt")], before=1)
     go.write_text("go\n", encoding="utf-8")
     exits = [first[0].wait().exit, second[0].wait().exit]
