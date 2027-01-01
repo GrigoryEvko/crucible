@@ -268,7 +268,25 @@ static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_
     {EntryMarks::iteration, 2},
     {EntryMarks::forward_and_iteration, 3},
 }));
-static_assert(joined_marks(EntryMarks::forward, EntryMarks::iteration) == EntryMarks::forward_and_iteration);
+
+// The marks and the iteration that stays out change apart in the one word, and each of them alone makes the
+// word not clear.
+consteval bool keeps_marks_and_left_out_apart() {
+    PendingEntry entry{};
+    const bool starts_clear = entry.is_clear() && !entry.is_left_out() && entry.marks() == EntryMarks::none;
+    entry.leave_out();
+    const bool is_out = !entry.is_clear() && entry.is_left_out() && entry.marks() == EntryMarks::none;
+    entry.add(EntryMarks::iteration);
+    entry.add(EntryMarks::forward);
+    const bool has_both = entry.is_left_out() && entry.marks() == EntryMarks::forward_and_iteration;
+    entry.remove(EntryMarks::forward);
+    entry.take_in();
+    const bool has_one = !entry.is_clear() && !entry.is_left_out() && entry.marks() == EntryMarks::iteration;
+    entry.remove(EntryMarks::iteration);
+    return starts_clear && is_out && has_both && has_one && entry.is_clear();
+}
+static_assert(keeps_marks_and_left_out_apart());
+static_assert(sizeof(PendingEntry) == 1);
 static_assert(holds_marks(EntryMarks::forward_and_iteration, EntryMarks::iteration)
               && !holds_marks(EntryMarks::forward, EntryMarks::iteration));
 

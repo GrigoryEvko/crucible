@@ -774,9 +774,16 @@ public:
     // ops up to the next mark, and the pipeline works through its queue in that
     // time.  The iterations before and after it stay whole.  A program that gives
     // no mark loses single ops.
+    //
+    // The answer lets a front end save the cost of an op that nobody needs.  It is no duty: an op of an
+    // iteration that stays out gets no entry at the Vigil (take_entry_marks).
     [[nodiscard]] bool can_hold_ops() const noexcept {
-        return !is_left_out_ && (!is_between_forwards_ || has_iteration_marks_);
+        return !is_left_out() && (!is_between_forwards_ || has_iteration_marks_);
     }
+
+    // True while the recording leaves out the iteration that runs, up to the mark that starts the next one,
+    // or up to the exit of the forward in a program with no step marks (can_hold_ops).
+    [[nodiscard]] bool is_left_out() const noexcept { return pending_entry_.is_left_out(); }
 
     // True when the last forward with an exit recorded more ops than a region
     // holds (IterationDetector::MAX_PERIOD).  Such a forward gets no region
@@ -805,9 +812,13 @@ public:
     // builds the entry.  Each mark also goes to the detect stage with the
     // point of the next op of the trace ring, and the iteration detector cuts
     // the iterations there.
-    [[nodiscard, gnu::hot]] CRUCIBLE_INLINE EntryMarks take_entry_marks(VigilFgCtx const& fg) noexcept {
-        if (pending_entry_marks_ == EntryMarks::none) [[likely]]
-            return EntryMarks::none;
+    //
+    // No value for an op of an iteration that the recording leaves out (can_hold_ops).  The front end then
+    // gives the op to nobody, and the marks wait for the next op that the recording takes.  So an op that
+    // comes here through an open gate, such as one after the end of inference_mode, reaches no buffer.
+    [[nodiscard, gnu::hot]] CRUCIBLE_INLINE ::fixy::Option<EntryMarks> take_entry_marks(VigilFgCtx const& fg) noexcept {
+        if (pending_entry_.is_clear()) [[likely]]
+            return ::fixy::some(EntryMarks::none);
         return take_pending_entry_marks_(fg);
     }
 
@@ -2659,17 +2670,20 @@ private:
     // A program that is many forwards ahead of the detect stage waits here for the places of
     // its marks (BackgroundThread::has_mark_room), so no forward loses its region.  After a
     // pause with no room, the marks go over the oldest ones, and lost_forwards counts them.
-    [[gnu::cold]] EntryMarks take_pending_entry_marks_(VigilFgCtx const& /*fg*/) noexcept {
+    //
+    // No value in an iteration that stays out, and the marks go on waiting.
+    [[gnu::cold]] ::fixy::Option<EntryMarks> take_pending_entry_marks_(VigilFgCtx const& /*fg*/) noexcept {
+        if (pending_entry_.is_left_out()) return ::fixy::none;
         if (!bg_.shared().has_mark_room()) [[unlikely]]
             static_cast<void>(has_room_after_pause_(FullBuffer::forward_marks, 0));
-        const EntryMarks marks = pending_entry_marks_;
-        pending_entry_marks_ = EntryMarks::none;
+        const EntryMarks marks = pending_entry_.marks();
+        pending_entry_.remove(marks);
         const uint64_t point = ring_total_produced();
         if (holds_marks(marks, EntryMarks::forward))
             bg_.shared().note_mark(IterationDetector::MarkKind::forward_entry, point);
         if (holds_marks(marks, EntryMarks::iteration))
             bg_.shared().note_mark(IterationDetector::MarkKind::iteration_entry, point);
-        return marks;
+        return ::fixy::some(marks);
     }
 
     // A sliding-window match against the region's first K ops.
@@ -2992,8 +3006,9 @@ private:
     // The ops that the alignment of pending_activation_ read (alignment_bound).
     uint32_t alignment_ops_ = 0;
     // The marks of the front end since the last op, until the front end takes
-    // them for the next op (take_entry_marks).
-    EntryMarks pending_entry_marks_ = EntryMarks::none;
+    // them for the next op, and whether the recording leaves out the forward or the
+    // iteration that runs now (take_entry_marks, can_hold_ops).
+    PendingEntry pending_entry_{};
     // The program is between the exit of a forward and the next entry.
     bool is_between_forwards_ = false;
     // The ring holds each op of the forward that runs now.
@@ -3008,8 +3023,8 @@ private:
     bool has_refused_ops_ = false;
     // The last forward has more records than the metadata log holds for one iteration.
     bool is_forward_past_the_log_ = false;
-    // The recording leaves out the forward or the iteration that runs now (can_hold_ops).
-    bool is_left_out_ = false;
+    // The recording took the iteration at its start, so the ops since use_at_start_ give a size.
+    bool is_size_whole_ = false;
     // The exits of forwards since the last step mark, and between the two step
     // marks before it (mark_forward_exit).
     uint32_t exits_since_step_ = 0;

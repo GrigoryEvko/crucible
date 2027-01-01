@@ -17,7 +17,8 @@
 namespace crucible {
 
 void VigilRecorder::give_opaque_op(OpDepth depth) noexcept {
-    const EntryMarks marks = vigil_->take_entry_marks(mint_producer_context());
+    // An iteration that the recording leaves out holds no op, so it needs no opaque one.
+    CRUCIBLE_LET_ELSE(marks, vigil_->take_entry_marks(mint_producer_context()));
     const uint64_t place = (uint64_t{::fixy::bit_cast<uint8_t>(marks)} << 16) | uint64_t{depth.raw()};
     const ShapeHash shape_hash{::foundation::reflect::combine_ids(kOpaqueOpSchema.raw(), place)};
     const TraceRing::SealedEntry entry{::fixy::build_sealed, [shape_hash]() noexcept {

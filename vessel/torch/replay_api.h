@@ -197,7 +197,8 @@ enum class OpsAfterExit : uint8_t {
 // Vigil.  It closes the gate again for a forward that the recording leaves out,
 // which only a session that permits no pause does.  An exit closes it when nobody
 // reads the ops after it: after is unread, and no region can hold them
-// (Vigil::can_hold_ops).  The ops then run as in a program with no session.  A
+// (Vigil::can_hold_ops).  The ops then run as in a program with no session.  An
+// exit that ends what stayed out opens the gate for the other readers.  A
 // handle that the table refuses, such as one on another thread, leaves the gate as
 // it is.
 //

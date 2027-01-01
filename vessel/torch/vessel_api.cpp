@@ -707,8 +707,11 @@ dispatch_records(crucible::Vigil& vigil, Fill const& fill, GiveTail const& give_
     crucible::OpRecordStack& record_stack = vigil.op_record_stack(fg);
     const crucible::OpDepth depth = record_stack.depth();
     // The marks of the front end go to the first op that reaches the Vigil
-    // after them, as on the other two record paths.
-    const crucible::EntryMarks op_entry_marks = vigil.take_entry_marks(fg);
+    // after them, as on the other two record paths.  An op of an iteration that
+    // the recording leaves out gets no entry, and its caller runs it as each
+    // recorded op.
+    CRUCIBLE_LET_ELSE(op_entry_marks, vigil.take_entry_marks(fg),
+                      encode_dispatch_result(crucible::DispatchResult::record()));
     // The arm dispatches to the Vigil, which the store check of a frame door
     // refuses as a capture, so the frame is a foreign frame of the C entry.
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[frame-entry-lends]: the frame of a C entry lends its slots to the decode and the dispatch")

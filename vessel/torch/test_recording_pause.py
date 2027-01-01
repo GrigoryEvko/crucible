@@ -11,8 +11,11 @@ The checks:
                eagerly and give the right result, the status counts them, and
                the end of the session writes one line about them
     left out   a session that permits no pause leaves whole iterations out of
-               a full recording, and the ring refuses no op.  A child of a fork
-               shows it, because no stage takes an op there
+               a full recording, and the ring refuses no op, also when the end
+               of inference_mode opens the gate of the record again.  The ops
+               after a forward that stays out reach the recording of an attached
+               session.  A child of a fork shows it, because no stage takes an
+               op there
 
 Usage:
     python test_recording_pause.py
@@ -34,7 +37,7 @@ from torch import nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from crucible_native import RECORDING_PAUSE_VARIABLE, CrucibleNative, CrucibleSession, CrucibleStatus
+from crucible_native import RECORDING_PAUSE_VARIABLE, CrucibleNative, CrucibleSession, CrucibleStatus, attach
 
 # The forwards of a loop, and the ops of each one.  The ring holds 65,536 ops, so the loop leaves some of them in it.
 FORWARDS = 3000
@@ -45,6 +48,9 @@ NESTED_PASSES = 80
 # The iterations that a child of a fork runs, and the ops of each one.  They are three times the ops that the ring holds.
 OPS_OF_A_LONG_FORWARD = 2000
 ITERATIONS_PAST_THE_RING = 100
+# The forwards of a child whose session records the ops between them too.  They are more than the ring holds, and the
+# ops between them find room in it.
+FORWARDS_PAST_THE_RING = 40
 
 
 class Chain(nn.Module):
@@ -206,21 +212,60 @@ def fill_in_a_child(ctx: CrucibleNative, model: nn.Module) -> list[str]:
     return problems
 
 
+def fill_in_inference_mode(ctx: CrucibleNative, model: nn.Module) -> list[str]:
+    """Mark each iteration inside of a body of inference_mode, whose end puts back the gate of its start.
+
+    The gate of an iteration that stays out must be closed after that end too, or the full ring refuses its ops.
+    """
+    for number in range(ITERATIONS_PAST_THE_RING):
+        with torch.inference_mode():
+            model(torch.full((1,), float(number)))
+            ctx.mark_iteration()
+    status = ctx.status()
+    if status.ring_drops != 0:
+        return [f"inference_mode: the recording left {status.iterations_left_out} iterations out, and the ring refused "
+                f"{status.ring_drops} ops of them"]
+    return [] if status.iterations_left_out != 0 else ["inference_mode: no iteration stays out"]
+
+
+def read_after_each_forward(ctx: CrucibleNative, model: nn.Module) -> list[str]:
+    """Run one op after each forward of an attached model, whose session records the whole program.
+
+    A forward that stays out ends at its exit, so the op after it must reach the ring again.
+    """
+    ctx.enable_region_replay(model)
+    lost = 0
+    for number in range(FORWARDS_PAST_THE_RING):
+        model(torch.full((1,), float(number)))
+        before = ctx.status().ring_size
+        torch.ones(3) + 1.0
+        lost += ctx.status().ring_size == before
+    status = ctx.status()
+    if lost != 0 or status.ring_drops != 0:
+        return [f"attached: {lost} ops after a forward did not reach the ring, and it refused {status.ring_drops}"]
+    return [] if status.iterations_left_out != 0 else ["attached: no forward stays out"]
+
+
 def judge_left_out() -> list[str]:
     """Permit no pause, and run more iterations than the ring holds in a child of a fork, where no stage runs."""
     model = Chain(OPS_OF_A_LONG_FORWARD).eval()
+    failures = []
     os.environ[RECORDING_PAUSE_VARIABLE] = "0"
     try:
-        with CrucibleNative() as ctx, torch.no_grad():
-            child = os.fork()
-            if child == 0:
-                problems = fill_in_a_child(ctx, model)
-                print("".join(f"  in the child: {problem}\n" for problem in problems), end="", flush=True)
-                os._exit(int(bool(problems)))
-            _, code = os.waitpid(child, 0)
+        for fill, open_session in ((fill_in_a_child, CrucibleNative), (fill_in_inference_mode, CrucibleNative),
+                                   (read_after_each_forward, lambda: attach(model))):
+            with open_session() as ctx, torch.no_grad():
+                child = os.fork()
+                if child == 0:
+                    problems = fill(ctx, model)
+                    print("".join(f"  in the child: {problem}\n" for problem in problems), end="", flush=True)
+                    os._exit(int(bool(problems)))
+                _, code = os.waitpid(child, 0)
+            if code != 0:
+                failures.append(f"the child of {fill.__name__} ends with the status {code}")
     finally:
         del os.environ[RECORDING_PAUSE_VARIABLE]
-    return [] if code == 0 else [f"the child ends with the status {code}"]
+    return failures
 
 
 def main() -> int:

@@ -1043,8 +1043,9 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
 
     // The marks of the front end go to the first op that reaches the Vigil
     // after them.  The ops that the redispatch ran reached the Vigil before
-    // this op, so the take comes after the redispatch.
-    const crucible::EntryMarks marks = vigil.take_entry_marks(nest.context());
+    // this op, so the take comes after the redispatch.  An op of an iteration
+    // that the recording leaves out gets no marks and no entry.
+    CRUCIBLE_LET_ELSE(marks, vigil.take_entry_marks(nest.context()));
 
     // The entry is built in the storage of its seal, so no code writes it
     // after the checks of the ladder.  The records of the inputs hold the
@@ -4604,11 +4605,17 @@ uint32_t mark_forward(CrucibleHandle handle, ForwardMark mark, uint8_t model, Op
                 // The recording leaves this forward out, so its ops run as in a program with no session.
                 if (!vigil.can_hold_ops()) set_record_gate(RecordGate::closed);
             } else {
+                const bool was_left_out = vigil.is_left_out();
                 vigil.mark_forward_exit(fg, crucible::IterationDetector::ModelNumber{model},
                                         mark == ForwardMark::raised ? crucible::ForwardExit::raised
                                                                     : crucible::ForwardExit::returned);
                 vigil.end_output_watch(fg);
-                if (after == OpsAfterExit::unread && !vigil.can_hold_ops()) set_record_gate(RecordGate::closed);
+                // The entry of a forward that stays out closed the gate.  What stays out can end at this exit,
+                // and then somebody reads the ops after it.
+                if (after == OpsAfterExit::unread && !vigil.can_hold_ops())
+                    set_record_gate(RecordGate::closed);
+                else if (was_left_out && !vigil.is_left_out())
+                    set_record_gate(RecordGate::open);
             }
             return CRUCIBLE_HANDLE_LIVE;
         });

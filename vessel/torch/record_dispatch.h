@@ -89,14 +89,15 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
     // each part by value or by const reference.  The source keeps the build,
     // and a body of a lap that reaches it then reaches no writer.
     //
-    // The tail goes to the Vigil first, and the door always calls its body,
-    // so the dispatch below takes the tail.
-    give_recorded_tail(nest.record_stack(), recording);
     // The marks of the front end go to the first op that reaches the Vigil
     // after them.  The op ran before this point, so each op that it ran
     // reached the Vigil first.  The build below can run twice for one op
-    // (dispatch_built_op), so the take stays out of it.
-    const crucible::EntryMarks marks = vigil.take_entry_marks(nest.context());
+    // (dispatch_built_op), so the take stays out of it.  An op of an iteration
+    // that the recording leaves out gets no marks and no entry.
+    CRUCIBLE_LET_ELSE(marks, vigil.take_entry_marks(nest.context()));
+    // The tail goes to the Vigil first, and the door always calls its body,
+    // so the dispatch below takes the tail.
+    give_recorded_tail(nest.record_stack(), recording);
     crucible::with_recorded_source<Capacity>(
         recording.take_slots(), recording.seats.counts(),
         [&held = ::fixy::as_const(recording), schema_hash, op_flags, depth = nest.depth(),

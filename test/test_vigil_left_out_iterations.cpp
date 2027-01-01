@@ -54,8 +54,19 @@ enum class Marks : uint8_t {
     return crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, std::move(config));
 }
 
+// Gives some ops to the Vigil as a front end does.  The family and the place give the hash of an op.
+void record_ops(Vigil& vigil, uint32_t ops, uint64_t family) {
+    for (uint32_t place = 0; place < ops; ++place) {
+        (void)vigil.take_entry_marks(vigil.mint_producer_context());
+        TraceRing::Entry entry{};
+        entry.schema_hash = crucible::SchemaHash{(family << 32) + 0x1000 + place};
+        entry.shape_hash = crucible::ShapeHash{(family << 32) + 0x9000 + place};
+        (void)crucible::test::record_synthetic(vigil, entry, ::fixy::FixedArray<crucible::TensorMeta, 1>{}, 0);
+    }
+}
+
 // Runs one iteration as a front end does: a mark, and then the ops while a region can hold them.  Gives true
-// when the recording took the iteration.  The family and the place give the hash of an op.
+// when the recording took the iteration.
 bool run_iteration(Vigil& vigil, Marks marks, IterationDetector::ModelNumber model, uint32_t ops, uint64_t family) {
     if (marks == Marks::forward) {
         vigil.mark_forward_entry(vigil.mint_producer_context(), model);
@@ -63,13 +74,7 @@ bool run_iteration(Vigil& vigil, Marks marks, IterationDetector::ModelNumber mod
         vigil.mark_iteration_entry(vigil.mint_producer_context());
     }
     bool const is_taken = vigil.can_hold_ops();
-    for (uint32_t place = 0; is_taken && place < ops; ++place) {
-        (void)vigil.take_entry_marks(vigil.mint_producer_context());
-        TraceRing::Entry entry{};
-        entry.schema_hash = crucible::SchemaHash{(family << 32) + 0x1000 + place};
-        entry.shape_hash = crucible::ShapeHash{(family << 32) + 0x9000 + place};
-        (void)crucible::test::record_synthetic(vigil, entry, ::fixy::FixedArray<crucible::TensorMeta, 1>{}, 0);
-    }
+    if (is_taken) record_ops(vigil, ops, family);
     if (marks == Marks::forward) vigil.mark_forward_exit(vigil.mint_producer_context(), model, ForwardExit::returned);
     return is_taken;
 }
@@ -80,19 +85,29 @@ bool run_iteration(Vigil& vigil, Marks marks, IterationDetector::ModelNumber mod
     return vigil.ring_drops() == 0 && figures.refused_ops == 0 && figures.refused_tails == 0;
 }
 
-void test_a_stopped_pipeline_gets_whole_iterations(Marks marks) {
+// The program of an attached model also gives some ops after each forward.  They find room in the ring, and the
+// size of a forward that stays out is not the count of them.
+void test_a_stopped_pipeline_gets_whole_iterations(Marks marks, uint32_t ops_after_each) {
     constexpr uint32_t kOps = 10000;
     constexpr uint32_t kFit = TraceRing::CAPACITY / kOps;
     static_assert(kFit > 2 && kFit < kIterations);
+    CRUCIBLE_TEST_ASSERT(kTest, kIterations * ops_after_each < TraceRing::CAPACITY - kFit * kOps);
     Vigil vigil = make_vigil(RecordPauses::Time{0});
-    auto const run = [&vigil, marks]() noexcept {
+    auto const run = [&vigil, marks, ops_after_each]() noexcept {
         for (uint32_t iteration = 0; iteration < kIterations; ++iteration) {
             bool const is_taken = run_iteration(vigil, marks, IterationDetector::ModelNumber{1}, kOps, 1);
+            if (marks == Marks::forward) CRUCIBLE_TEST_ASSERT(kTest, vigil.has_forward_with_refused_ops() == !is_taken);
+            record_ops(vigil, ops_after_each, 2);
             CRUCIBLE_TEST_ASSERT(kTest, has_lost_nothing(vigil) && "a buffer refused an op of an iteration");
             CRUCIBLE_TEST_ASSERT(kTest, is_taken == (iteration < kFit));
-            if (marks == Marks::forward) CRUCIBLE_TEST_ASSERT(kTest, vigil.has_forward_with_refused_ops() == !is_taken);
         }
-        CRUCIBLE_TEST_ASSERT(kTest, vigil.ring_total_produced() == uint64_t{kFit} * kOps);
+        // A front end whose gate is open gives an op in the iteration that stays out.  The Vigil takes none, and
+        // the mark of the step waits on.  A forward that stays out ended at its exit.
+        CRUCIBLE_TEST_ASSERT(kTest, vigil.is_left_out() == (marks == Marks::step));
+        for (uint32_t op = 0; vigil.is_left_out() && op < 3; ++op)
+            CRUCIBLE_TEST_ASSERT(kTest, vigil.take_entry_marks(vigil.mint_producer_context()).is_none());
+        CRUCIBLE_TEST_ASSERT(kTest, vigil.ring_total_produced()
+                                        == uint64_t{kFit} * kOps + uint64_t{kIterations} * ops_after_each);
         CRUCIBLE_TEST_ASSERT(kTest, vigil.record_pauses().left_out == kIterations - kFit);
         CRUCIBLE_TEST_ASSERT(kTest, vigil.record_pauses().count == 0);
     };
@@ -184,8 +199,9 @@ void test_a_vigil_that_can_pause_leaves_nothing_out() {
 }  // namespace
 
 int main() {
-    test_a_stopped_pipeline_gets_whole_iterations(Marks::forward);
-    test_a_stopped_pipeline_gets_whole_iterations(Marks::step);
+    test_a_stopped_pipeline_gets_whole_iterations(Marks::forward, 0);
+    test_a_stopped_pipeline_gets_whole_iterations(Marks::forward, 8);
+    test_a_stopped_pipeline_gets_whole_iterations(Marks::step, 0);
     test_a_fast_program_loses_no_op();
     test_an_idle_pipeline_takes_a_large_iteration();
     test_an_idle_pipeline_with_a_full_log_takes_the_iteration();

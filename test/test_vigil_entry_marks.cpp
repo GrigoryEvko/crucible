@@ -34,16 +34,16 @@ void test_marks_go_to_the_next_op_once() {
     CRUCIBLE_TEST_ASSERT(kTest, crucible::test::record_synthetic(vigil, entry, metas, 2));
     const crucible::VigilFgCtx fg = vigil.mint_producer_context();
 
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.take_entry_marks(fg) == EntryMarks::none);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.take_entry_marks(fg) == ::fixy::some(EntryMarks::none));
     vigil.mark_iteration_entry(fg);
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.take_entry_marks(fg) == EntryMarks::iteration);
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.take_entry_marks(fg) == EntryMarks::none);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.take_entry_marks(fg) == ::fixy::some(EntryMarks::iteration));
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.take_entry_marks(fg) == ::fixy::some(EntryMarks::none));
 
     vigil.mark_iteration_entry(fg);
     vigil.mark_forward_entry(fg, crucible::IterationDetector::ModelNumber{0});
     vigil.mark_iteration_entry(fg);
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.take_entry_marks(fg) == EntryMarks::forward_and_iteration);
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.take_entry_marks(fg) == EntryMarks::none);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.take_entry_marks(fg) == ::fixy::some(EntryMarks::forward_and_iteration));
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.take_entry_marks(fg) == ::fixy::some(EntryMarks::none));
     ::fixy::check::pass(kTest, "  test_marks_go_to_the_next_op_once: PASSED\n");
 }
 

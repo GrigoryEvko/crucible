@@ -303,16 +303,28 @@ enum class EntryMarks : uint8_t {
     forward_and_iteration = 3,
 };
 
-// The marks of either word.
-[[nodiscard]] constexpr EntryMarks joined_marks(EntryMarks left, EntryMarks right) noexcept {
-    return ::fixy::enum_from_field<EntryMarks, 2>(::fixy::bit_cast<uint8_t>(left) | ::fixy::bit_cast<uint8_t>(right));
-}
+// What the next op of the front end finds at the Vigil: the marks that wait for it, and whether the
+// recording leaves out the iteration that runs (Vigil::can_hold_ops).  The two share one word, so the
+// record path answers both questions with one compare.  The usual op finds the word clear.
+class PendingEntry final {
+public:
+    [[nodiscard]] constexpr bool is_clear() const noexcept { return word_ == 0; }
+    [[nodiscard]] constexpr bool is_left_out() const noexcept { return (word_ & kLeftOut) != 0; }
+    [[nodiscard]] constexpr EntryMarks marks() const noexcept { return ::fixy::enum_from_field<EntryMarks, 2>(word_); }
 
-// The marks of marks without those of mark.
-[[nodiscard]] constexpr EntryMarks removed_marks(EntryMarks marks, EntryMarks mark) noexcept {
-    return ::fixy::enum_from_field<EntryMarks, 2>(::fixy::bit_cast<uint8_t>(marks)
-                                                  & (3u ^ ::fixy::bit_cast<uint8_t>(mark)));
-}
+    constexpr void add(EntryMarks mark) noexcept { word_ |= ::fixy::bit_cast<uint8_t>(mark); }
+    constexpr void remove(EntryMarks mark) noexcept { clear_(::fixy::bit_cast<uint8_t>(mark)); }
+    constexpr void leave_out() noexcept { word_ |= kLeftOut; }
+    constexpr void take_in() noexcept { clear_(kLeftOut); }
+
+private:
+    // The bit above the two bits of the marks.
+    static constexpr uint8_t kLeftOut = 4;
+
+    constexpr void clear_(uint8_t bits) noexcept { word_ = ::fixy::wrapping_narrow<uint8_t>(word_ & ~bits); }
+
+    uint8_t word_ = 0;
+};
 
 // How a forward of the front end left its wrapped module.
 enum class ForwardExit : uint8_t {
