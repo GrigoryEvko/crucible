@@ -53,7 +53,7 @@ static_assert(sizeof(ProducerPool<FreshPlain<0>, Generation::first>) == 8);
 static_assert(sizeof(ProducersAtRest<ProducerPool<FreshPlain<1>, Generation::first>>) == 8);
 static_assert(sizeof(MergeProducer<FreshPlain<2>, next_generation(Generation::first), FreshBrand<2>>) == 40);
 static_assert(sizeof(ProducerPool<FreshParked<0>, Generation::first>) == 16);
-static_assert(sizeof(ParkedMergeProducer<FreshParked<1>, next_generation(Generation::first), FreshBrand<1>>) == 56);
+static_assert(sizeof(ParkedMergeProducer<FreshParked<1>, next_generation(Generation::first), FreshBrand<1>>) == 64);
 
 // A pool and the proof of its withdrawal are linear and owe a consume, the drop door does not end
 // them, and a thread can own them.
@@ -119,7 +119,7 @@ static_assert(!std::is_constructible_v<PlainPool::AtRest, PlainPool>
 // of a channel with a pool holds the index of its lane beside its other parts.
 static_assert(sizeof(PlainPool) == 8 && sizeof(PlainPool::AtRest) == 8 && sizeof(ParkedPool) == 16);
 static_assert(sizeof(PlainChannel::ProducerEnd) == 40 && sizeof(BoxChannel::ProducerEnd) == 40);
-static_assert(sizeof(ParkedChannel::ProducerEnd) == 56);
+static_assert(sizeof(ParkedChannel::ProducerEnd) == 64);
 // The set of the free lanes stands on one line of its own.
 static_assert(sizeof(PlainChannel) == sizeof(ChannelOf<PlainOf<Item>>) + 64);
 static_assert(sizeof(ParkedChannel) == sizeof(ChannelOf<ParkedOf<Item>>) + 64);

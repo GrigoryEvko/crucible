@@ -131,6 +131,9 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
     inner_end inner_;
     // The channel, until a move or close() empties the binding.  It holds the counts of the waits.
     ::foundation::ChannelBinding<Channel> channel_;
+    // The same channel for the notify after a push.  A push of a spent producer ends the process in
+    // inner_, so no notify comes after it, and the notify pays no test of the binding.
+    ::foundation::core::Ref<Channel, ::foundation::core::stated_brand_t<typename Channel::brand_type>> const waits_;
     // The place of the count on which the producer waits for room.
     typename Channel::room_index room_;
 
@@ -157,7 +160,7 @@ public:
 
     [[nodiscard]] ParkedMergeProducer(Channel& channel, ::foundation::BindingKey<Channel> key, inner_end&& inner,
                                       typename Channel::room_index room) noexcept
-        : inner_{std::move(inner)}, channel_{channel, key}, room_{room} {}
+        : inner_{std::move(inner)}, channel_{channel, key}, waits_{::foundation::core::to(channel)}, room_{room} {}
     ParkedMergeProducer(ParkedMergeProducer const&) = delete("a producer is the one right to push into its lane");
     ParkedMergeProducer&
     operator=(ParkedMergeProducer const&) = delete("a producer is the one right to push into its lane");
@@ -171,7 +174,7 @@ public:
     [[nodiscard]] CRUCIBLE_HOT bool try_push(Ctx const& ctx, item_type const& item) noexcept {
         if (!inner_.try_push(item)) [[unlikely]]
             return false;
-        channel_->notify_items(key_{}, ctx);
+        waits_->notify_items(key_{}, ctx);
         return true;
     }
 
@@ -182,7 +185,7 @@ public:
                                                                               item_type&& box) noexcept {
         ::foundation::core::Option<item_type> refused = inner_.try_push(std::move(box));
         if (refused.is_none()) [[likely]]
-            channel_->notify_items(key_{}, ctx);
+            waits_->notify_items(key_{}, ctx);
         return refused;
     }
 
@@ -193,7 +196,7 @@ public:
     [[nodiscard]] CRUCIBLE_HOT Tried try_send(Ctx const& ctx, item_type const& item) & noexcept {
         Tried answer = inner_.try_send(item);
         if (answer.template is<ItemTaken>()) [[likely]]
-            channel_->notify_items(key_{}, ctx);
+            waits_->notify_items(key_{}, ctx);
         return answer;
     }
     template <class Ctx>
@@ -201,7 +204,7 @@ public:
     [[nodiscard]] CRUCIBLE_HOT Tried try_send(Ctx const& ctx, item_type&& box) & noexcept {
         Tried answer = inner_.try_send(std::move(box));
         if (answer.template is<ItemTaken>()) [[likely]]
-            channel_->notify_items(key_{}, ctx);
+            waits_->notify_items(key_{}, ctx);
         return answer;
     }
 
@@ -285,7 +288,7 @@ private:
         };
         bool const has_passed = channel_->template wait_for_room<Policy>(key_{}, ctx, room_, condition, bound...);
         if (is_taken) {
-            channel_->notify_items(key_{}, ctx);
+            waits_->notify_items(key_{}, ctx);
             return Tried{ItemTaken{}};
         }
         return has_passed ? Tried{LaneFull{}} : Tried{ConsumerGone{}};
@@ -311,7 +314,7 @@ private:
         };
         bool const has_passed = channel_->template wait_for_room<Policy>(key_{}, ctx, room_, condition, bound...);
         if (pending.is_none()) {
-            channel_->notify_items(key_{}, ctx);
+            waits_->notify_items(key_{}, ctx);
             return Tried{ItemTaken{}};
         }
         item_type left = std::move(pending).expect("the test above found the Box");
