@@ -19,6 +19,12 @@
 // No case writes to a span that it takes.  The pages of the spans would be most of the time of the test, and in a group
 // over its memory limit, the kernel puts a thread to sleep that takes a page.
 //
+// Under AddressSanitizer, each thread takes the lock of the quarantine of freed memory at its end, and the hooks of the
+// sanitizer for a fork do not hold that lock.  When a thread of the parent ends at the moment of a fork, the child can
+// keep the lock taken, and the first thread that ends in the child then waits for it with no end.  So no thread of the
+// parent ends beside a fork there, and forks_meet_the_turn, which ends the helper of the parent beside each fork, runs
+// only in the other builds.
+//
 // ThreadSanitizer refuses a thread start in a child of a process with threads, so a child has no helper there,
 // and the cases of a fork do not run.  It also adds threads of its own to a process, and they never end.  So a
 // process whose first thread ended stays there with no code of the base too, and those two cases do not run.  The
@@ -256,6 +262,8 @@ void fork_beside(Moment const& has_come, First const& first_work, Second const& 
 // meet it.
 [[maybe_unused]] void forks_meet_a_step() noexcept {
     set_helper(MemoryHelper::on, kMillisecond / 10);
+    // The live span keeps the helper of the parent alive, so no thread of the parent ends at a fork.
+    alloc::UnwrittenSpan const live = take_a_wide_span();
     auto const purge = [] noexcept {
         static_cast<void>(pages::with_host_chunk_purger(kTest, [](pages::HostChunkPurger& purger) noexcept {
             for (std::uint32_t step = 0; step < 1000; ++step)
@@ -264,6 +272,7 @@ void fork_beside(Moment const& has_come, First const& first_work, Second const& 
     };
     fork_beside([] noexcept { return pages::detail::purger_claim_cell.holder.load_acquire() != 0; }, purge,
                 [] noexcept { static_cast<void>(take_a_wide_span()); }, [] noexcept { use_a_helper_of_its_own(); });
+    CRUCIBLE_TEST_ASSERT(kTest, has_memory_helper() && count_starts() == 1);
 }
 
 // One after the last fork of the next case, for its thread that changes the setting.
@@ -629,7 +638,9 @@ int main() {
     run_case("child_frees_the_purger_of_a_lost_thread", [] noexcept { child_frees_the_purger_of_a_lost_thread(); });
     run_case("child_keeps_its_own_purger", [] noexcept { child_keeps_its_own_purger(); });
     run_case("forks_meet_a_step", [] noexcept { forks_meet_a_step(); });
+#if !defined(__SANITIZE_ADDRESS__)
     run_case("forks_meet_the_turn", [] noexcept { forks_meet_the_turn(); });
+#endif
     run_case("forks_meet_a_change_of_the_setting", [] noexcept { forks_meet_a_change_of_the_setting(); });
     run_case("fork_between_the_setting_and_its_start", [] noexcept { fork_between_the_setting_and_its_start(); });
     run_case("child_of_a_child_has_a_helper with on", [] noexcept { child_of_a_child_has_a_helper(MemoryHelper::on); });
