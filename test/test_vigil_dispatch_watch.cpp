@@ -102,4 +102,59 @@ void test_output_watch_names_the_slot_of_each_output() {
     ::fixy::check::pass(kTest, "  output_watch_names_the_slot_of_each_output: PASSED\n");
 }
 
+// The name of a region leaves the requests for a gradient out.  So one region serves an
+// iteration whose tensors ask, although no tensor of the recording asked.  The watch gives
+// the requests of its own iteration, and other requests are no divergence.
+void test_output_watch_keeps_the_requests_of_its_iteration() {
+    Vigil vigil = mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+    const VigilFgCtx fg = vigil.mint_producer_context();
+    feed_record(vigil, 0);
+    feed_record(vigil, 1);
+    feed_trigger(vigil, 2);
+    crucible::test::flush_and_wait_region_published(kTest, vigil);
+    align_and_activate(vigil, 3);
+
+    // The input of each even op asks, and the output of each op that 3 divides.
+    const auto asks_at = [](uint32_t op_index, uint32_t position) noexcept {
+        return position == 0 ? op_index % 2 == 0 : op_index % 3 == 0;
+    };
+    vigil.start_output_watch(fg);
+    for (uint32_t op_index = 0; op_index < NUM_OPS; ++op_index) {
+        CRUCIBLE_TEST_ASSERT(kTest, !vigil.find_watched_requests(fg, OpIndex{op_index}).is_known);
+        OpData made = make_op(4, op_index);
+        for (uint32_t position = 0; position < made.n_metas; ++position) {
+            const ::fixy::Index<2> place = ::fixy::Index<2>::check(position).expect("an op has two tensors");
+            TensorMeta meta = made.metas.at(place);
+            meta.requires_grad = asks_at(op_index, position);
+            made.metas.set(place, meta);
+        }
+        CRUCIBLE_TEST_ASSERT(
+            kTest, crucible::test::dispatch_synthetic(vigil, made.entry, made.metas, made.n_metas).is_compiled());
+    }
+    vigil.end_output_watch(fg);
+    for (uint32_t op_index = 0; op_index < NUM_OPS; ++op_index) {
+        const Vigil::WatchedRequests requests = vigil.find_watched_requests(fg, OpIndex{op_index});
+        CRUCIBLE_TEST_ASSERT(kTest, requests.is_known && "the watch met each op of its iteration");
+        // The positions past the last one of a word ask for nothing.
+        for (uint32_t position = 0; position < 2 * Vigil::WatchedRequests::kPositions; ++position) {
+            const bool is_asking = position < make_op(4, op_index).n_metas && asks_at(op_index, position);
+            CRUCIBLE_TEST_ASSERT(kTest, requests.asks_at(position) == is_asking);
+        }
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, !vigil.find_watched_requests(fg, OpIndex{NUM_OPS}).is_known);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.diverged_count() == 0 && "other requests are no divergence");
+
+    // The first op of an iteration forgets the iteration before.
+    vigil.start_output_watch(fg);
+    replay_iteration(vigil, 5);
+    const OpData first = make_op(6, 0);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, crucible::test::dispatch_synthetic(vigil, first.entry, first.metas, first.n_metas).is_compiled());
+    vigil.end_output_watch(fg);
+    const Vigil::WatchedRequests last = vigil.find_watched_requests(fg, OpIndex{0});
+    CRUCIBLE_TEST_ASSERT(kTest, last.is_known && last.asking == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, !vigil.find_watched_requests(fg, OpIndex{1}).is_known);
+    ::fixy::check::pass(kTest, "  output_watch_keeps_the_requests_of_its_iteration: PASSED\n");
+}
+
 }  // namespace test_vigil_dispatch

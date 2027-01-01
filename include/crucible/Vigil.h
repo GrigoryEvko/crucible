@@ -1186,6 +1186,12 @@ public:
     // (WatchedSlots), and never by a value.  An exit of a watched forward that
     // read other storages than its region is a divergence (mark_forward_exit).
     //
+    // A weight and its detached alias have one storage, one layout and one slot, and
+    // a kernel can read which of the two asks for a gradient.  The region holds the
+    // requests of the iteration that it recorded, and its name leaves them out
+    // (TensorHashRule).  So the watch keeps the ones of its own iteration for the
+    // front end (find_watched_requests), and other requests are no divergence.
+    //
     // The hot path pays nothing for the watch: the mark shares the test of the
     // live tail (OpRecordStack::needs_cold_dispatch), and each op of a watch
     // takes the cold dispatch.  The start mints one element for each output and
@@ -1194,44 +1200,9 @@ public:
     // (take_region_of_model_).  While the Vigil records, the watch keeps
     // nothing.
     // Complexity: linear in the ops and the slots of the region.
-    [[gnu::cold]] void start_output_watch(VigilFgCtx const& /*fg*/) noexcept {
-        const uint32_t most_outputs = replay_.context()
-                                          .with_active_region([](RegionNode const& region) noexcept {
-                                              uint32_t outputs = 0;
-                                              for (TraceEntry const& op : region.ops.view())
-                                                  outputs += op.num_outputs();
-                                              return outputs;
-                                          })
-                                          .value_or(uint32_t{0});
-        const uint32_t slots = replay_.context()
-                                   .with_active_region([](RegionNode const& region) noexcept {
-                                       uint32_t slots_of_plan = 0;
-                                       for (DagRef<MemoryPlan const> const& plan : region.plan)
-                                           slots_of_plan = plan->num_slots();
-                                       return slots_of_plan;
-                                   })
-                                   .value_or(uint32_t{0});
-        watched_slots_.restart(::fixy::mint_heap_array(allocation_,
-                                                       ::fixy::HeapCount<::fixy::Option<StorageKey>>::of_width(slots),
-                                                       ::fixy::Option<StorageKey>{::fixy::none}));
-        watched_outputs_.restart(::fixy::mint_heap_array(
-            allocation_, ::fixy::HeapCount<WatchedOutput>::of_width(most_outputs), WatchedOutput{}));
-        const uint32_t tensors_without_address = replay_.context()
-                                                     .with_active_region([](RegionNode const& region) noexcept {
-                                                         uint32_t count = 0;
-                                                         for (TraceEntry const& op : region.ops.view()) {
-                                                             for (TensorMeta const& meta : op.input_metas())
-                                                                 count += meta.data_ptr.is_none() ? 1U : 0U;
-                                                             for (TensorMeta const& meta : op.output_metas())
-                                                                 count += meta.data_ptr.is_none() ? 1U : 0U;
-                                                         }
-                                                         return count;
-                                                     })
-                                                     .value_or(uint32_t{0});
-        watched_empties_.restart(::fixy::mint_heap_array(
-            allocation_, ::fixy::HeapCount<WatchedEmpty>::of_width(tensors_without_address), WatchedEmpty{}));
-        op_record_stack_.mark_watched_outputs(true);
-    }
+    //
+    // The body is in src/VigilForwards.cpp.
+    [[gnu::cold]] void start_output_watch(VigilFgCtx const& fg) noexcept;
     [[gnu::cold]] void end_output_watch(VigilFgCtx const& /*fg*/) noexcept {
         op_record_stack_.mark_watched_outputs(false);
     }
@@ -1239,22 +1210,10 @@ public:
     // The slot of the replayed region that holds the storage, when an op of the
     // last watch gave an output with it, or none.  Linear in the outputs of the
     // region.
-    [[nodiscard, gnu::cold]] ::fixy::Option<SlotId> find_watched_slot(VigilFgCtx const& /*fg*/,
-                                                                      StorageKey const& storage) const noexcept {
-        CRUCIBLE_LET_ELSE(output, watched_outputs_.find(storage), ::fixy::none);
-        const SlotId slot =
-            replay_.context()
-                .with_active_region([output](RegionNode const& region) noexcept {
-                    // The guard of the op reads its inputs, so the live op can
-                    // have an output that the op of the region does not have.
-                    for (auto const& recorded : region.op_at(output.op.raw()).output_slot_ids().get(output.position))
-                        return *recorded;
-                    return SlotId{};
-                })
-                .value_or(SlotId{});
-        if (!slot.is_valid()) return ::fixy::none;
-        return ::fixy::some(slot);
-    }
+    //
+    // The body is in src/VigilForwards.cpp.
+    [[nodiscard, gnu::cold]] ::fixy::Option<SlotId> find_watched_slot(VigilFgCtx const& fg,
+                                                                      StorageKey const& storage) const noexcept;
 
     // The generation of the storage of a tensor with no element, as the last
     // watch met it, or none.  op is an op of the replayed region, and position
@@ -1271,6 +1230,27 @@ public:
     [[nodiscard, gnu::cold]] ::fixy::Option<StorageKey> find_watched_storage(VigilFgCtx const& /*fg*/,
                                                                              SlotId slot) const noexcept {
         return watched_slots_.find(slot);
+    }
+
+    // The requests for a gradient of the tensors of one op, as the last watch met it.  The bit
+    // of a tensor that asks is 1.  The positions count the inputs and then the outputs.
+    struct WatchedRequests final {
+        static constexpr uint32_t kPositions = 64;
+        uint64_t asking = 0;
+        bool is_known = false;
+        ::fixy::FixedArray<uint8_t, 7> pad{};
+
+        // True when the tensor at a position below kPositions asks.
+        [[nodiscard]] constexpr bool asks_at(uint32_t position) const noexcept {
+            return position < kPositions && ((asking >> position) & 1U) != 0;
+        }
+    };
+
+    // The requests of an op of the replayed region.  They are not known for an op that the
+    // last watch did not meet, and for one with more than kPositions tensors.  O(1).
+    [[nodiscard, gnu::cold]] WatchedRequests find_watched_requests(VigilFgCtx const& /*fg*/,
+                                                                   OpIndex op) const noexcept {
+        return watched_requests_.find(op);
     }
 
     // The count of the data scalars past the tail of an op whose values folded
@@ -1677,11 +1657,12 @@ private:
             });
     }
 
-    // Keeps the storages of the live op, which matched the op of the region at
-    // matched, for the watch.  Linear in the tensors of the op.
+    // Keeps the storages and the requests of the live op, which matched the op of the
+    // region at matched, for the watch.  Linear in the tensors of the op.
     [[gnu::cold]] void note_watched_op_(OpIndex matched, ValidatedOp const& op) noexcept {
         watched_outputs_.note(matched, op);
         watched_empties_.note(matched, op);
+        watched_requests_.note(matched, op);
         static_cast<void>(replay_.context().with_active_region(
             [matched, &op, &slots = watched_slots_](RegionNode const& region) noexcept {
                 slots.note(matched, region.op_at(matched.raw()), op);
@@ -2146,6 +2127,38 @@ private:
                 else if (!(held == live))
                     has_other_storage = true;
             }
+        }
+    };
+
+    // The requests for a gradient of each op of the region in the last iteration of a
+    // watch (start_output_watch).  Only the producer thread reads or writes them.
+    struct WatchedOps {
+        ::fixy::HeapArray<WatchedRequests, ::fixy::UntilReplaced> ops{};
+
+        // Starts a watch with an element for each op of the region.
+        void restart(::fixy::HeapArray<WatchedRequests> fresh) noexcept { ops = std::move(fresh); }
+
+        // Keeps the requests of the live op, which matched the op of the region at
+        // matched.  The first op of an iteration forgets the iteration before.  Linear
+        // in the tensors of the op, and in the ops for the first one.
+        void note(OpIndex matched, ValidatedOp const& op) noexcept {
+            for (std::size_t index = 0; matched == OpIndex{0} && index < ops.size(); ++index)
+                ops.set(index, WatchedRequests{});
+            if (matched.raw() >= ops.size()) return;
+            WatchedRequests requests{.asking = 0, .is_known = true, .pad = {}};
+            uint32_t position = 0;
+            for (TensorMeta const& meta : op.metas()) {
+                if (position == WatchedRequests::kPositions) return;
+                requests.asking |= uint64_t{meta.requires_grad ? 1U : 0U} << position;
+                ++position;
+            }
+            ops.set(matched.raw(), requests);
+        }
+
+        // The requests of an op, or unknown ones.  O(1).
+        [[nodiscard]] WatchedRequests find(OpIndex op) const noexcept {
+            if (op.raw() >= ops.size()) return WatchedRequests{};
+            return *ops.get(op.raw()).expect("the op is below the count of the ops");
         }
     };
 
@@ -3285,11 +3298,12 @@ private:
     // The scalars of the last ops of an alignment (AlignedScalars).
     AlignedScalars aligned_scalars_{};
 
-    // The outputs, the tensors with no data address and the slots of the last watch
-    // (start_output_watch).
+    // The outputs, the tensors with no data address, the slots and the requests for a
+    // gradient of the last watch (start_output_watch).
     WatchedOutputs watched_outputs_{};
     WatchedEmpties watched_empties_{};
     WatchedSlots watched_slots_{};
+    WatchedOps watched_requests_{};
 
     // The slot of the entry of a built op that the compiled mode replays
     // (dispatch_built_op).  The entry of each such op starts here, so the

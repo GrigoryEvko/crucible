@@ -1078,8 +1078,10 @@ struct TensorHashRule {
     using left_out = ::foundation::core::LeftOut<
         // The address and the number of an allocation of one process.
         ^^TensorMeta::data_ptr, ^^TensorMeta::storage_generation,
-        // The state of autograd.  PyTorch keeps it for the live tensor, and no kernel reads
-        // it.
+        // The state of autograd, which PyTorch keeps for the live tensor.  An operator of
+        // PyTorch can read the request for a gradient, as torch.matmul does, so a replay takes
+        // the requests of a watched iteration (Vigil::find_watched_requests).  No kernel of a
+        // region reads it.
         ^^TensorMeta::requires_grad, ^^TensorMeta::output_nr, ^^TensorMeta::grad_fn_hash,
         // The count of the writes to the storage, which grows at each iteration.
         ^^TensorMeta::version,

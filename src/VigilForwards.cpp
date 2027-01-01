@@ -1,8 +1,10 @@
 // The bodies of the marks of crucible/Vigil.h: the entry and the exit of a
-// forward, and the entry of an iteration.
+// forward, and the entry of an iteration.  The start of the watch of one forward
+// and the read of a slot that it met are here too.
 //
 // This unit holds no other body.  The dispatch library of the vessel gives the
-// marks, and it takes each member of the archive that holds a symbol it needs.
+// marks and reads the watch, and it takes each member of the archive that holds a
+// symbol it needs.
 // The bodies of src/Vigil.cpp start the background pipeline, so a body beside
 // them would bring a second copy of the pipeline into that library.
 
@@ -16,6 +18,66 @@ bool Vigil::is_region_of_a_model_(ContentHash hash) const noexcept {
     for (ContentHash const held : regions_of_models_)
         if (hash && held == hash) return true;
     return false;
+}
+
+void Vigil::start_output_watch(VigilFgCtx const& /*fg*/) noexcept {
+    const uint32_t most_outputs = replay_.context()
+                                      .with_active_region([](RegionNode const& region) noexcept {
+                                          uint32_t outputs = 0;
+                                          for (TraceEntry const& op : region.ops.view())
+                                              outputs += op.num_outputs();
+                                          return outputs;
+                                      })
+                                      .value_or(uint32_t{0});
+    const uint32_t slots = replay_.context()
+                               .with_active_region([](RegionNode const& region) noexcept {
+                                   uint32_t slots_of_plan = 0;
+                                   for (DagRef<MemoryPlan const> const& plan : region.plan)
+                                       slots_of_plan = plan->num_slots();
+                                   return slots_of_plan;
+                               })
+                               .value_or(uint32_t{0});
+    watched_slots_.restart(::fixy::mint_heap_array(allocation_,
+                                                   ::fixy::HeapCount<::fixy::Option<StorageKey>>::of_width(slots),
+                                                   ::fixy::Option<StorageKey>{::fixy::none}));
+    watched_outputs_.restart(::fixy::mint_heap_array(
+        allocation_, ::fixy::HeapCount<WatchedOutput>::of_width(most_outputs), WatchedOutput{}));
+    const uint32_t tensors_without_address = replay_.context()
+                                                 .with_active_region([](RegionNode const& region) noexcept {
+                                                     uint32_t count = 0;
+                                                     for (TraceEntry const& op : region.ops.view()) {
+                                                         for (TensorMeta const& meta : op.input_metas())
+                                                             count += meta.data_ptr.is_none() ? 1U : 0U;
+                                                         for (TensorMeta const& meta : op.output_metas())
+                                                             count += meta.data_ptr.is_none() ? 1U : 0U;
+                                                     }
+                                                     return count;
+                                                 })
+                                                 .value_or(uint32_t{0});
+    watched_empties_.restart(::fixy::mint_heap_array(
+        allocation_, ::fixy::HeapCount<WatchedEmpty>::of_width(tensors_without_address), WatchedEmpty{}));
+    const uint32_t ops = replay_.context()
+                             .with_active_region([](RegionNode const& region) noexcept { return region.num_ops(); })
+                             .value_or(uint32_t{0});
+    watched_requests_.restart(
+        ::fixy::mint_heap_array(allocation_, ::fixy::HeapCount<WatchedRequests>::of_width(ops), WatchedRequests{}));
+    op_record_stack_.mark_watched_outputs(true);
+}
+
+::fixy::Option<SlotId> Vigil::find_watched_slot(VigilFgCtx const& /*fg*/, StorageKey const& storage) const noexcept {
+    CRUCIBLE_LET_ELSE(output, watched_outputs_.find(storage), ::fixy::none);
+    const SlotId slot =
+        replay_.context()
+            .with_active_region([output](RegionNode const& region) noexcept {
+                // The guard of the op reads its inputs, so the live op can
+                // have an output that the op of the region does not have.
+                for (auto const& recorded : region.op_at(output.op.raw()).output_slot_ids().get(output.position))
+                    return *recorded;
+                return SlotId{};
+            })
+            .value_or(SlotId{});
+    if (!slot.is_valid()) return ::fixy::none;
+    return ::fixy::some(slot);
 }
 
 void Vigil::take_region_of_model_(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept {

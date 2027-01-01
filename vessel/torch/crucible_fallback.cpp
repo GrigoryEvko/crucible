@@ -1696,10 +1696,20 @@ static void append_below_cap(::fixy::FixedList<Element, Cap>& list, Element valu
     return RefusedOp{.schema_hash = op.schema_hash, .index = op.index};
 }
 
-// The copy of the region that the Vigil replays (copy_region), or none when it
-// replays none.  Each door of the Vigil lends to a body that does not reach
-// the Vigil, so the scalars leave their door as a copy before the read of the
-// region.  Linear in the region and its scalars.
+// Gives each tensor of the ops of depth zero the request for a gradient that it had in the
+// followed forward (Vigil::find_watched_requests).  A region can serve a forward with other
+// requests than its recording, as after model.requires_grad_(False), because its name leaves them
+// out.  Linear in the tensors.
+static void take_followed_requests(CopiedRegion& region, crucible::Vigil const& vigil,
+                                   crucible::VigilFgCtx const& fg) noexcept {
+    region.has_followed_requests = region.ops.take_requests(
+        [&vigil, &fg](crucible::OpIndex op) noexcept { return vigil.find_watched_requests(fg, op); });
+}
+
+// The copy of the region that the Vigil replays (copy_region) with the requests of the followed
+// forward (take_followed_requests), or none when it replays none.  Each door of the Vigil lends
+// to a body that does not reach the Vigil, so the scalars leave their door as a copy before the
+// read of the region.  Linear in the region and its scalars.
 [[nodiscard]] static ::fixy::Option<CopiedRegion> copy_replayed_region(crucible::Vigil& vigil,
                                                                        crucible::VigilFgCtx const& fg,
                                                                        ::foundation::effects::Alloc alloc) noexcept {
@@ -1707,9 +1717,13 @@ static void append_below_cap(::fixy::FixedList<Element, Cap>& list, Element valu
         vigil.with_bound_scalars(fg, [alloc](BoundScalarView bound) noexcept {
             return ::fixy::mint_heap_array_copy<crucible::Vigil::BoundScalar>(alloc, bound);
         });
-    return vigil.context().with_active_region([&scalars, alloc](crucible::RegionNode const& replayed) noexcept {
-        return copy_region(replayed, scalars.view(), alloc);
-    });
+    CRUCIBLE_LET_ELSE(
+        copied, (vigil.context().with_active_region([&scalars, alloc](crucible::RegionNode const& replayed) noexcept {
+            return copy_region(replayed, scalars.view(), alloc);
+        })),
+        ::fixy::none);
+    take_followed_requests(copied, vigil, fg);
+    return ::fixy::some(std::move(copied));
 }
 
 // The copy of the region that the next forward of a model replays (copy_region), or none.
@@ -1802,12 +1816,21 @@ struct TensorPlace {
 // bound source at the prepare, and an argument has none.  An asked tensor has
 // one too (CallTensors): when it shares the storage of a buffer, an op can have
 // read either one, and the plan binds the buffer.
+//
+// is_alias is true when the tensor asks for a gradient and the input of the record
+// does not.  The forward then read an alias that no op made, such as weight.data, and
+// each call gives the op such an alias of the live tensor.  The plan holds no alias,
+// so it keeps no storage that the program left.
 struct SlotSource {
     // The value of the slot that the tensor is (RegionValues).
     uint32_t value = 0;
     uint32_t position = 0;
     TensorPlace place{};
     ::fixy::Option<::fixy::AddressKey> storage{::fixy::none};
+    bool is_alias = false;
+    uint8_t pad0 = 0;
+    uint16_t pad1 = 0;
+    uint32_t pad2 = 0;
 };
 
 // The counts of the tensors of a call (CallTensors): the tensors that the
@@ -1832,11 +1855,15 @@ using OpValueList = ::fixy::FixedList<uint32_t, kReplayMaxTensors>;
 // (RegionValues), and the values that no later op reads
 // (list_released_values).  A wrapped number has no value.  views_result is true
 // for an op that makes a view of the storage of a returned tensor
-// (is_view_of_result).
+// (is_view_of_result).  asking holds the positions of the outputs that ask for a
+// gradient in the record, and checked those whose tensor can have another request
+// than the record (take_output_requests).
 struct OpValues {
     ::fixy::FixedArray<uint32_t, kReplayMaxTensors> inputs{};
     ::fixy::FixedArray<uint32_t, kReplayMaxTensors> outputs{};
     OpValueList released{};
+    ::fixy::BitSet<kReplayMaxTensors> asking{};
+    ::fixy::BitSet<kReplayMaxTensors> checked{};
     bool views_result = false;
     uint8_t pad0 = 0;
     uint16_t pad1 = 0;
@@ -1893,20 +1920,27 @@ struct ElementBinding {
     uint32_t input = 0;
 };
 
-// True for two records of one slot that are one value of the region: an equal view, and
-// for two tensors with no element also one storage.  Their slot tells no storage,
-// because they have no data address, and the generation of the storage does.
+// True for two records of one slot that are one value of the region: an equal view and an
+// equal request for a gradient, and for two tensors with no element also one storage.  Their
+// slot tells no storage, because they have no data address, and the generation of the storage
+// does.
+//
+// A kernel can read the request of a tensor, and then compute in another way.  The product of
+// torch.matmul does so, and its two ways can round in two ways.  So a weight and its
+// detached alias are two values, although they name the same bytes.
 [[nodiscard]] static bool is_same_value(crucible::TensorMeta const& now,
                                         crucible::TensorMeta const& recorded) noexcept {
-    return has_same_view(now, recorded)
+    return has_same_view(now, recorded) && now.requires_grad == recorded.requires_grad
         && (!recorded.data_ptr.is_none() || now.storage_generation == recorded.storage_generation);
 }
 
 // The values of a region.  A slot holds a storage, and the ops of a region
 // read and make views of it, such as x and x.t().  A value is one view of the
-// storage of one slot (is_same_value), so the replay keeps one tensor for
-// each value.  Two tensors of one value name the same bytes in the same way,
-// so an op can read either one.  An op that writes in place writes the
+// storage of one slot with one request for a gradient (is_same_value), so the
+// replay keeps one tensor for each value.  Two tensors of one value name the same
+// bytes in the same way and ask alike, so an op can read either one.  A replay
+// gives each tensor that an op makes the request of its record
+// (OpValues::checked).  An op that writes in place writes the
 // storage, and each value of the slot then reads the new bytes.  An op that
 // changes the view of its own argument would change the tensor of a value,
 // so the prepare refuses it (keeps_written_views).
@@ -2927,7 +2961,35 @@ inline constexpr uint32_t kNoOp = UINT32_MAX;
     return false;
 }
 
-// Tells each op whether it makes a view of a returned tensor (is_view_of_result), and
+// True when an input of an op has the slot and the view of its output at a position, and another
+// request for a gradient.  An op that writes in place with grad mode on is one, and so is
+// detach_.  Its output is the tensor of that input, so one tensor is two values.  Linear in the
+// inputs.
+[[nodiscard]] static bool changes_request(RecordedOp const& op, uint32_t output) noexcept {
+    const crucible::TensorMeta made = output_meta_of(op, output);
+    for (uint32_t input = 0; input < op.num_inputs; ++input) {
+        const crucible::TensorMeta read = input_meta_of(op, input);
+        if (input_slot_of(op, input) == output_slot_of(op, output) && has_same_view(read, made)
+            && read.requires_grad != made.requires_grad)
+            return true;
+    }
+    return false;
+}
+
+// Fills asking and checked of the values of an op (OpValues).  Each view of a tensor that asks
+// for a gradient asks too, and so does each new tensor that the forward made with grad mode on.
+// Linear in the outputs times the inputs.
+static void take_output_requests(RecordedOp const& op, OpValues& values) noexcept {
+    for (uint32_t output = 0; output < op.num_outputs; ++output) {
+        const ::fixy::Index<kReplayMaxTensors> place = tensor_index(output);
+        const bool is_asking = output_meta_of(op, output).requires_grad;
+        if (is_asking) values.asking.set(place);
+        if (is_asking || changes_request(op, output)) values.checked.set(place);
+    }
+}
+
+// Tells each op whether it makes a view of a returned tensor (is_view_of_result) and
+// the requests of its outputs (take_output_requests), and
 // lists for it the values that no later op reads or makes, into the
 // released of its values.  A value that the forward returns is in no list.
 // A view and its base are two values, and each tensor holds its storage by
@@ -2957,6 +3019,7 @@ static void list_released_values(CopiedRegion const& region, BoundSources& sourc
                 append_below_cap(values.released, value);
         }
         values.views_result = is_view_of_result(op, sources.results);
+        take_output_requests(op, values);
         sources.ops.set(op_index, values);
         ++op_index;
     }
@@ -3014,11 +3077,13 @@ struct BoundPlaces {
 // so a call puts none of them into the table of the values.  sources keeps the tensor
 // arguments of the forward and the bound tensors that it returned (bind_results).
 //
-// An op can make the value of a bound tensor too, such as a view of a weight with the view of
-// the weight.  The two tensors name the same bytes in the same way (RegionValues), so an op
-// after it can read either one.  The table takes the one that the op made, and the last op of
-// the value releases it.  No op releases the value of another bound tensor.  Linear in the
-// sources, the values and the tensors of the ops.
+// An op can make the value of a bound tensor too, such as a slice of a weight with each of its
+// rows.  The two tensors name the same bytes in the same way and ask for a gradient alike
+// (RegionValues), so each op of the value reads the bound tensor.  The table takes the one that
+// the op made, and the last op of the value releases it.  No op releases the value of another
+// bound tensor.  A detached alias of a weight that asks for a gradient is another value, and an
+// op that read the alias reads it from the table.  Linear in the sources, the values and the
+// tensors of the ops.
 [[nodiscard]] static BoundPlaces take_bound_sources(CopiedRegion const& region, uint32_t n_bound, BoundSources& sources,
                                                     ::foundation::effects::Alloc alloc) noexcept {
     const auto value_count = ::fixy::HeapCount<uint8_t>::of_width(sources.value_count);
@@ -3030,8 +3095,8 @@ struct BoundPlaces {
     uint32_t n_kept = 0;
     for (uint32_t index = 0; index < sources.count; ++index) {
         const SlotSource source = *sources.sources.get(index).expect("a source below the count");
-        const bool is_kept =
-            source.position >= n_bound || *is_returned.get(source.value).expect("a value of the region") != 0;
+        const bool is_kept = source.position >= n_bound || source.is_alias
+                          || *is_returned.get(source.value).expect("a value of the region") != 0;
         if (!is_kept) {
             positions.set(source.value, source.position);
             continue;
@@ -3167,6 +3232,7 @@ static void note_returned_source(::fixy::View<ReturnedTensor const> returned, cr
             // replay gives the tensor of the call back.
             CRUCIBLE_LET_ELSE(source, std::move(match.source), uint32_t{CRUCIBLE_REPLAY_OUTPUT});
             source.value = values.add_hidden();
+            source.is_alias = false;
             bound.sources.set(bound.count, source);
             ++bound.count;
             result.value = source.value;
@@ -3185,15 +3251,31 @@ static void note_returned_source(::fixy::View<ReturnedTensor const> returned, cr
     return CRUCIBLE_REPLAY_DONE;
 }
 
+// Makes each source so far of the tensor at a position an alias, with the place that the tensor
+// has now.  The forward read a tensor that it made before it asked for a gradient, and the one
+// copy of the plan asks from now on.  No returned tensor has such a source
+// (note_returned_source), because the forward returns no copy of the plan.  Linear in the
+// sources.
+static void turn_into_aliases(BoundSources& bound, uint32_t position, TensorPlace const& place) noexcept {
+    for (uint32_t index = 0; index < bound.count; ++index) {
+        SlotSource source = *bound.sources.get(index).expect("a source below the count");
+        if (source.position != position) continue;
+        source.is_alias = true;
+        source.place = place;
+        bound.sources.set(index, source);
+    }
+}
+
 // The value of each input and each output of the ops, and the source of each
 // value that no op makes, into out, and DONE.
 //
 // An input is the value that an op of depth zero before it read or made with
-// the slot and the view of the input (RegionValues).  An input with no such
-// value needs a source: the one tensor of the call whose storage is the
-// storage that the last followed forward bound to the slot
-// (Vigil::read_external_data), and whose view is the view of the input.  No
-// such tensor gives BINDING, such as a view that an op made below depth zero
+// the slot, the view and the gradient request of the input (RegionValues).  An
+// input with no such value needs a source: the one tensor of the call whose storage
+// is the storage that the last followed forward bound to the slot
+// (Vigil::read_external_data), and whose view and request are those of the input.
+// A tensor that asks also serves an input that does not (SlotSource::is_alias).
+// No such tensor gives BINDING, such as a view that an op made below depth zero
 // or outside of the record.  Two tensors of the storage give AMBIGUOUS, such
 // as a buffer that views a parameter.  The slot of an input with no element tells no
 // storage (value_slot_of), so the storage that it had in the followed forward tells its
@@ -3215,16 +3297,22 @@ static void note_returned_source(::fixy::View<ReturnedTensor const> returned, cr
 // live_key_of gives the key of the address that the Vigil gives for a slot,
 // storage_at the storage key of the tensor at a position of the call, facts_at
 // its facts, and are_same tells whether two positions hold one tensor.  find_made gives
-// the position of the made tensor with a storage, or none.  counts
-// tells how the positions of the call divide (CallTensors).  Linear in the tensors
-// of the call, in the inputs of the ops times the views of one slot and the made
-// tensors, and in the asked tensors times the sources.
-template <class LiveKeyOf, class StorageAt, class FactsAt, class AreSame, class FindMade>
-[[nodiscard]] static uint32_t bind_sources_with(CopiedRegion const& region, CallCounts counts,
-                                                ::fixy::View<ReturnedTensor const> returned, crucible::Vigil& vigil,
-                                                crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
-                                                BoundSources& out, LiveKeyOf&& live_key_of, StorageAt&& storage_at,
-                                                FactsAt&& facts_at, AreSame&& are_same, FindMade&& find_made) {
+// the position of the made tensor with a storage, or none.  try_ask_gradient_at makes the copy
+// at a position ask for a gradient, because the maker of a tensor sets its request after the
+// copy of its bytes.  It gives false for a copy that cannot ask in the mode of the caller.
+// counts tells how the positions of the call divide (CallTensors).  Linear in the tensors of
+// the call, in the inputs of the ops times the views of one slot and the made tensors, and in
+// the asked tensors times the sources.
+template <class LiveKeyOf, class StorageAt, class FactsAt, class AreSame, class FindMade, class TryAskGradientAt>
+[[nodiscard]] static uint32_t
+bind_sources_with(CopiedRegion const& region, CallCounts counts, ::fixy::View<ReturnedTensor const> returned,
+                  crucible::Vigil& vigil, crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
+                  BoundSources& out, LiveKeyOf&& live_key_of, StorageAt&& storage_at, FactsAt&& facts_at,
+                  AreSame&& are_same, FindMade&& find_made, TryAskGradientAt&& try_ask_gradient_at) {
+    // With no request of the followed forward, no record tells a weight from its detached alias.
+    // Each op has room for its requests (Vigil::WatchedRequests): check_region_slots refused an
+    // op of more than kReplayMaxTensors tensors (head_of).
+    if (!region.has_followed_requests) return CRUCIBLE_REPLAY_BINDING;
     uint32_t input_total = 0;
     uint32_t output_total = 0;
     for (OpHead const& head : region.ops.heads()) {
@@ -3289,8 +3377,11 @@ template <class LiveKeyOf, class StorageAt, class FactsAt, class AreSame, class 
             ::fixy::Option<StorageMatch> matched{::fixy::none};
             ::fixy::Option<::fixy::AddressKey> live_key{::fixy::none};
             if (made.is_some()) {
-                for (uint32_t const place : made)
+                for (uint32_t const place : made) {
+                    if (view.requires_grad && !try_ask_gradient_at(place)) return CRUCIBLE_REPLAY_BINDING;
+                    if (view.requires_grad) turn_into_aliases(bound, place, facts_at(place).place);
                     matched = ::fixy::some(StorageMatch{.position = place, .is_only = true});
+                }
             } else if (is_empty) {
                 matched = find_empty_source(counts, view, facts_at);
             } else {
@@ -3307,13 +3398,15 @@ template <class LiveKeyOf, class StorageAt, class FactsAt, class AreSame, class 
             if (!facts.is_described || !has_same_view(facts.layout, view)) return CRUCIBLE_REPLAY_BINDING;
             if ((facts.place.scalars.grad_bits & grad_state::HAS_TANGENT) != 0) return CRUCIBLE_REPLAY_BINDING;
             const bool is_bound = found < counts.bound;
+            if (view.requires_grad && !facts.layout.requires_grad) return CRUCIBLE_REPLAY_BINDING;
             if (!is_bound) is_arg_used.set(found - counts.bound, uint8_t{1});
             const uint32_t value = values.add(slot, view);
             op_values.inputs.set(tensor_index(position), value);
             const SlotSource source{.value = value,
                                     .position = found,
                                     .place = facts.place,
-                                    .storage = is_bound ? live_key : ::fixy::Option<::fixy::AddressKey>{::fixy::none}};
+                                    .storage = is_bound ? live_key : ::fixy::Option<::fixy::AddressKey>{::fixy::none},
+                                    .is_alias = facts.layout.requires_grad && !view.requires_grad};
             note_returned_source(returned, crucible::SlotId{slot}, source, matches);
             bound.sources.set(bound.count, source);
             ++bound.count;
@@ -3407,6 +3500,16 @@ template <class Body>
 static void for_each_value(OpValueList const& values, Body&& body) {
     for (uint32_t const value : values.view())
         body(value);
+}
+
+// body(value, asks) for each of the first count outputs of an op whose request the replay checks
+// (OpValues::checked), in order.  Cold: few ops have one.  Linear in count.
+template <class Body>
+CRUCIBLE_COLD static void for_each_checked_value(OpValues const& values, uint32_t count, Body&& body) {
+    for (uint32_t output = 0; output < count; ++output) {
+        const ::fixy::Index<kReplayMaxTensors> place = tensor_index(output);
+        if (values.checked.test(place)) body(values.outputs.at(place), values.asking.test(place));
+    }
 }
 
 // True when is_same holds for two of count things: the thing at a position and
@@ -4272,7 +4375,8 @@ build_calls(CopiedRegion const& region, ::fixy::HeapArray<InputPositions, ::fixy
 // The table takes the tensor of each source of a call, and true, when each
 // source has the place of the prepare and each bound source the storage of
 // the prepare.  Else false, and the caller refuses the call.  Each tensor takes
-// one reference.  Linear in the sources and their ranks.
+// one reference.  A source that is an alias gives a tensor with the bytes of its own
+// and no gradient state (SlotSource::is_alias).  Linear in the sources and their ranks.
 [[nodiscard]] static bool bind_call_sources(std::vector<at::Tensor>& table, ::fixy::View<SlotSource const> sources,
                                             CallTensors const& call) {
     for (SlotSource const& source : sources) {
@@ -4285,7 +4389,10 @@ build_calls(CopiedRegion const& region, ::fixy::HeapArray<InputPositions, ::fixy
                 });
         }
         if (!is_bindable) return false;
-        table[source.value] = tensor;
+        if (source.is_alias) [[unlikely]]
+            table[source.value] = tensor.variable_data();
+        else
+            table[source.value] = tensor;
     }
     return true;
 }
@@ -4300,8 +4407,9 @@ static void fill_lists(OpCall const& call, OpValues const& values, std::vector<a
                                                   table[values.inputs.at(tensor_index(binding.input))]);
 }
 
-// Leaves an undefined tensor in the place of each tensor of fill_lists, so the
-// plan holds no tensor between two calls.  Linear in the elements.
+// Leaves an undefined tensor in the place of each tensor of fill_lists, so the lists of the
+// plan hold no argument and no result of a call after it.  They keep the bound tensors, which
+// build_calls put there.  Linear in the elements.
 static void empty_lists(OpCall const& call) {
     for (ElementBinding const& binding : call.elements.view())
         call.stack[binding.position].toList().set(binding.element, at::Tensor{});
@@ -4319,6 +4427,20 @@ static void empty_lists(OpCall const& call) {
     return stack.size() == count;
 }
 
+// Gives the entry of the table for a tensor that an op of a replay gave its request for a
+// gradient.  A kernel below the autograd layer gives a view with no link to its base and a new
+// tensor with no graph, and neither asks.
+//
+// An op that gives its argument back gives a tensor that somebody else can name: the entry of the
+// argument, which is another value, or the program, for a weight.  Each of them keeps its
+// request.  So the entry takes an alias of its own, and only a tensor that nobody else names gets
+// the request itself.
+static void settle_request(at::Tensor& made, bool asks) {
+    if (made.requires_grad() == asks) return;
+    if (made.use_count() > 1) made = made.variable_data();
+    static_cast<void>(made.set_requires_grad(asks));
+}
+
 // The ops of a plan, each one in the state of eager (KernelState), with the
 // Crucible key excluded, so no op of the replay reaches the Vigil.  The table
 // holds the tensor of each source of the call (bind_call_sources), and it takes
@@ -4333,8 +4455,10 @@ static void empty_lists(OpCall const& call) {
 // end with the call on each path, also after an error of PyTorch.  The table
 // holds one tensor for each value of the plan, so a view and its base are two
 // tensors of one storage, and an op that writes in place writes the bytes of
-// both.  Linear in the ops and the arguments of each.  The loop is a function of
-// its own, so it shares its registers with no other part of the call.
+// both.  Each output has the request for a gradient of its record
+// (OpValues::checked), because a later kernel can read that.  Linear in the ops and
+// the arguments of each.  The loop is a function of its own, so it shares its
+// registers with no other part of the call.
 [[nodiscard]] CRUCIBLE_NOINLINE static uint32_t run_kernels(::fixy::HeapArray<OpCall> const& calls,
                                                             BoundSources const& sources, std::vector<at::Tensor>& table,
                                                             ReplayResults& results) {
@@ -4363,6 +4487,9 @@ static void empty_lists(OpCall const& call) {
         // Each output moves out of the stack, so only the table holds it.
         for (uint32_t position = 0; position < call.num_outputs; ++position)
             table[values.outputs.at(tensor_index(position))] = std::exchange(stack[position], c10::IValue{}).toTensor();
+        if (!values.checked.is_empty()) [[unlikely]]
+            for_each_checked_value(values, call.num_outputs,
+                                   [&table](uint32_t value, bool asks) { settle_request(table[value], asks); });
         for_each_value(values.released, [&table](uint32_t value) { table[value].reset(); });
     }
     // No op released these tensors, and no two results have one value.
@@ -4483,7 +4610,13 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::FixedArray<::fixy::Option<PlanBox
             return facts;
         },
         [&block](uint32_t one, uint32_t other) noexcept { return are_same_at(block, one, other); },
-        [](crucible::StorageKey const& storage) noexcept { return make_watch.find(storage); });
+        [](crucible::StorageKey const& storage) noexcept { return make_watch.find(storage); },
+        [&block](uint32_t position) {
+            // PyTorch gives a tensor of an inference mode no request outside of such a mode.
+            at::Tensor const& copy = tensor_of_call(block, position);
+            return (!copy.is_inference() || c10::InferenceMode::is_enabled())
+                && copy.set_requires_grad(true).requires_grad();
+        });
 }
 
 // The plan of the active region for the tensors of one call (prepare_replay)

@@ -534,8 +534,8 @@ enum {
     CRUCIBLE_REPLAY_ARGUMENT_KIND = 3,
     // An input of the region that no op of depth zero made matches no
     // parameter, no buffer and no argument of the forward, an argument is
-    // left over, or a bound tensor has another storage or view than the
-    // record.
+    // left over, or a bound tensor has another storage, another view or another
+    // request for a gradient than the record.
     CRUCIBLE_REPLAY_BINDING = 4,
     // The followed forward returned something other than one tensor of the
     // class torch.Tensor that is a known value of the region, such as a tuple,

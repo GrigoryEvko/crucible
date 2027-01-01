@@ -263,6 +263,27 @@ public:
     }
     void op_of(OpHead const&) const&& = delete("the views of an op end with the copy");
 
+    // Gives each tensor the request for a gradient of another iteration than the one of the
+    // recording.  requests_of(op) gives the requests of an op.  An op whose requests are not known
+    // keeps the ones of the recording, and the result is then false.  A refused op has no tensor
+    // here.  Linear in the tensors.
+    template <class RequestsOf>
+    [[nodiscard]] bool take_requests(RequestsOf&& requests_of) noexcept {
+        bool is_each_known = true;
+        for (OpHead const& head : heads_) {
+            if (head.is_refused != 0) continue;
+            const crucible::Vigil::WatchedRequests requests = requests_of(crucible::OpIndex{head.index});
+            is_each_known = is_each_known && requests.is_known;
+            for (uint32_t position = 0; requests.is_known && position < head.num_tensors(); ++position) {
+                const std::size_t place = std::size_t{head.first_tensor} + position;
+                crucible::TensorMeta meta = *metas_.get(place).expect("a head names elements of its own copy");
+                meta.requires_grad = requests.asks_at(position);
+                metas_.set(place, meta);
+            }
+        }
+        return is_each_known;
+    }
+
     // The bytes of the heads and of the runs.
     [[nodiscard]] ::fixy::ByteCount byte_count() const noexcept {
         std::size_t bytes = 0;
@@ -391,12 +412,14 @@ private:
 // The ops of depth zero of a region, in order, each nested op, in order, and
 // the count of the slots of its plan.  has_plan is false for a region with no
 // plan.  The prepare reads the nested ops only for the scan of the ops that a
-// replay refuses (scan_refused_ops).
+// replay refuses (scan_refused_ops).  has_followed_requests is true after ops took
+// the requests for a gradient of the followed forward (CopiedOps::take_requests).
 struct CopiedRegion {
     CopiedOps ops;
     CopiedOps nested;
     uint32_t slot_count = 0;
     bool has_plan = false;
+    bool has_followed_requests = false;
 };
 
 // The copy of a region with the external marks of its plan.  bound holds the

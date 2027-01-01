@@ -337,6 +337,43 @@ void test_copy_holds_the_region() {
     ::fixy::check::pass(kTest, "  test_copy_holds_the_region: PASSED\n");
 }
 
+// The copy takes the requests for a gradient of another iteration, tensor by tensor.  An op with
+// no answer keeps the requests of the recording, and the copy then says that not each one is known.
+// A refused op asks nothing.
+void test_copy_takes_the_requests_of_an_iteration() {
+    ::fixy::BumpArena<crucible::DagArena> arena =
+        ::fixy::mint_bump_arena<crucible::DagArena>(Bytes{std::size_t{1} << 16});
+    const crucible::DagRef<crucible::RegionNode> region = build_region(arena, true);
+    const auto asks_at = [](uint32_t op, uint32_t position) noexcept { return (op + position) % 2 == 1; };
+    const auto requests_of = [&asks_at](OpIndex op) noexcept {
+        crucible::Vigil::WatchedRequests requests{.asking = 0, .is_known = true, .pad = {}};
+        for (uint32_t position = 0; position < kReplayMaxTensors; ++position)
+            requests.asking |= uint64_t{asks_at(op.raw(), position) ? 1U : 0U} << position;
+        return requests;
+    };
+    CopiedRegion copied =
+        crucible::vessel::replay::copy_region(*region, crucible::vessel::replay::BoundScalarView{}, g_test.alloc);
+    const uint32_t unknown = copied.ops.heads().get(0).expect("the first op of the region")->index;
+    bool is_refused_asked = false;
+    const bool is_partly_known = copied.ops.take_requests([&](OpIndex op) noexcept {
+        for (OpHead const& head : copied.ops.heads())
+            is_refused_asked = is_refused_asked || (head.index == op.raw() && head.is_refused != 0);
+        return op.raw() == unknown ? crucible::Vigil::WatchedRequests{} : requests_of(op);
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, !is_partly_known && !is_refused_asked);
+    for (const bool is_each_known : kNoAndYes) {
+        if (is_each_known) CRUCIBLE_TEST_ASSERT(kTest, copied.ops.take_requests(requests_of));
+        for (OpHead const& head : copied.ops.heads()) {
+            const RecordedOp op = copied.ops.op_of(head);
+            for (uint32_t position = 0; position < op.num_tensors(); ++position) {
+                const bool is_asking = (is_each_known || head.index != unknown) && asks_at(head.index, position);
+                CRUCIBLE_TEST_ASSERT(kTest, tensor_meta_of(op, position).requires_grad == is_asking);
+            }
+        }
+    }
+    ::fixy::check::pass(kTest, "  test_copy_takes_the_requests_of_an_iteration: PASSED\n");
+}
+
 // A read past the tensors or the scalars of an op ends the process, also when the run goes on with
 // the parts of the next op.
 void test_read_past_an_op_dies() {
@@ -364,6 +401,7 @@ void test_read_past_an_op_dies() {
 
 int main() {
     test_copy_holds_the_region();
+    test_copy_takes_the_requests_of_an_iteration();
     test_read_past_an_op_dies();
     ::fixy::check::pass(kTest, "test_vessel_copied_region: ALL PASSED\n");
     return 0;

@@ -163,6 +163,10 @@ inline constexpr uint8_t HAS_GRAD_FN = 1 << 1;
 // torch.autograd.forward_ad.make_dual holds one.  A replay calls the kernels at the CPU key
 // and computes no tangent.
 inline constexpr uint8_t HAS_TANGENT = 1 << 2;
+// A view that asks for a gradient by itself, while its base asks for none.  PyTorch gives a view
+// of a view the same base, so a view of this tensor asks for none.  A view of each other tensor
+// asks as the tensor does.
+inline constexpr uint8_t ASKS_ALONE = 1 << 3;
 
 // The bits of the facts that hold.  Few tensors have one, so each bit has a branch.
 [[nodiscard]] CRUCIBLE_INLINE constexpr uint8_t bits_of(bool requires_grad, bool has_grad_fn,
@@ -181,9 +185,11 @@ inline constexpr ::foundation::core::PrefetchAccess kPrefetchRead = ::foundation
 // The facts of a tensor of a supported kind beside its sizes and its strides: the address of
 // its storage, the word of its key set, its storage offset, the bits of its gradient state,
 // its rank, and its element type and its device as the integers of their PyTorch enums.  The
-// key set holds the kind, the negative and the conjugate bit, and the layout.  So two reads of
-// one tensor with equal facts, equal sizes and equal strides find it in one state
-// (with_tensor_facts).
+// key set holds the negative and the conjugate bit, the layout and each kind that has a
+// functionality key.  It does not hold the kind WrappedNumber, which is a flag of the
+// TensorImpl.  The facts do not hold the version, the size of the storage or a hook.  So equal
+// facts, sizes and strides of one tensor tell what a kernel of a plan reads of it, apart from
+// its bytes (with_tensor_facts).
 struct TensorFacts {
     ::fixy::AddressKey storage = ::fixy::AddressKey::of_null();
     uint64_t keys = 0;
@@ -301,14 +307,37 @@ inline constexpr c10::DispatchKeySet kInferenceAbsentKeys = c10::autograd_dispat
     return TensorKind::Dense;
 }
 
+// True when the metadata holds a tangent of its own tensor.
+[[nodiscard]] CRUCIBLE_INLINE bool has_own_tangent(torch::autograd::AutogradMeta const& meta) noexcept {
+    return meta.fw_grad_ != nullptr && !meta.fw_grad_->empty();
+}
+
+// The bits of the gradient state of a view that autograd knows.  PyTorch asks the base of such
+// a view too.  So a write into the base alone, such as base.requires_grad_(), changes the state
+// of the view.  Out of line, because few tensors that a program holds are views.  The metadata
+// of the tensor has the mark of a view.
+[[nodiscard]] CRUCIBLE_NOINLINE inline uint8_t gradient_bits_of_view(at::Tensor const& tensor) noexcept {
+    auto const* const view = torch::autograd::impl::get_view_autograd_meta(tensor);
+    CRUCIBLE_PRE(view != nullptr);
+    torch::autograd::AutogradMeta const* const base =
+        view->has_fw_view() ? torch::autograd::impl::get_autograd_meta(view->get_forward_view().base_) : nullptr;
+    const bool asks = view->requires_grad();
+    const bool asks_alone = asks && view->has_bw_view() && !view->get_backward_view().base_.requires_grad();
+    const uint8_t bits = grad_state::bits_of(asks, view->grad_fn_.defined(),
+                                             has_own_tangent(*view) || (base != nullptr && has_own_tangent(*base)));
+    return asks_alone ? bits | grad_state::ASKS_ALONE : bits;
+}
+
 // The bits of the gradient state of a defined tensor (grad_state), from one read of its
-// autograd metadata.  The qualified name calls the inline accessor of the metadata with no
-// look into the table of its class.
+// autograd metadata.  The qualified name calls the inline accessor of a tensor that is no view,
+// with no look into the table of its class.
 [[nodiscard]] CRUCIBLE_INLINE uint8_t gradient_bits_of(at::Tensor const& tensor) noexcept {
     torch::autograd::AutogradMeta const* const meta = torch::autograd::impl::get_autograd_meta(tensor);
     if (meta == nullptr) return 0;
+    if (meta->is_view_) [[unlikely]]
+        return gradient_bits_of_view(tensor);
     return grad_state::bits_of(meta->torch::autograd::AutogradMeta::requires_grad(), meta->grad_fn_.defined(),
-                               meta->fw_grad_ != nullptr && !meta->fw_grad_->empty());
+                               has_own_tangent(*meta));
 }
 
 // The proof that the record path can read a tensor: a tensor of a supported

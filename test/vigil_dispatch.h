@@ -131,5 +131,6 @@ void test_a_forward_past_the_log_gets_no_region();
 
 // The watch of the outputs of an iteration (test_vigil_dispatch_watch.cpp).
 void test_output_watch_names_the_slot_of_each_output();
+void test_output_watch_keeps_the_requests_of_its_iteration();
 
 }  // namespace test_vigil_dispatch
