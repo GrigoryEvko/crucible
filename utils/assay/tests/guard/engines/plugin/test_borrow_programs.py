@@ -7,6 +7,8 @@ Programs
     Each file holds PROGRAMS functions with a fixed seed.  A program has two owners, a list, a scratch owner and two
     Views.  Each step moves an owner into a home, ends one, or takes a View, and the last lines read each View.  A
     program has no branch, so the static answer and the run must agree.
+    An owner enters a place (PLACES), such as a member or an object of a Box, out of a name or out of the list.  A View
+    can start there.  Then the owner leaves the place, to a name or to the list, and the place ends.
     One step moves an owner into a Box and reads it by a plain reference.  Beside the read, the same call ends this Box,
     ends a different Box, or writes the object.
 
@@ -21,6 +23,7 @@ Guessed programs
       * a callee moves two owners, on each path or on one path only, and it can end one of them
       * an object with two Views has a second name, and a write changes its members
       * one part leaves a named object, and the object ends with the other one
+      * an owner leaves a place whose end the walk takes as the end of the owner (GUESSED_PLACES)
     So the plugin can refuse such a program when it is right, and it can never accept it when it is stale.
 
 Root
@@ -79,6 +82,51 @@ REGION_PROGRAMS = 30
 # The maximum of the list of each program, and the share of the steps that run a row of its doors.
 LIST_MAXIMUM = 2
 LIST_SHARE = 0.15
+# The share of the steps of such a row that move an owner through a place.
+PLACE_SHARE = 0.25
+# Each place that an owner can enter and leave: the declaration of the place `place` with the owner OWNER in it, and the
+# object inside of it, or none when no name reaches it.  The walk follows an owner through a place of PLACES to the end.
+# An owner leaves a place by a move or an exchange of the object, or only by the door of OWN_DOORS.
+MINT = "fc::mint_box<%s>(eff::testing::test().alloc, %s)"
+PLACES = (
+    ("Wrap<O> place{OWNER, 1U};", "place.owner"),
+    ("Wrap<Wrap<O>> place{Wrap<O>{OWNER, 1U}, 1U};", "place.owner.owner"),
+    ("auto place = ::fixy::some(OWNER);", ""),
+    (f"auto place = {MINT % ('Wrap<O>', 'Wrap<O>{OWNER, 1U}')};", "place->owner"),
+    (f"auto place = {MINT % ('Wrap<Wrap<O>>', 'Wrap<Wrap<O>>{Wrap<O>{OWNER, 1U}, 1U}')};", "place->owner.owner"),
+    (
+        f"auto place = {MINT % ('fc::Box<Wrap<O>>', MINT % ('Wrap<O>', 'Wrap<O>{OWNER, 1U}'))};",
+        "(*place)->owner",
+    ),
+    ("auto place = std::make_unique<Wrap<O>>(Wrap<O>{OWNER, 1U});", "place->owner"),
+    (
+        "::fixy::FixedArray<O, 2> place{}; static_cast<void>(place.exchange(fc::index<1>(), OWNER));",
+        "place.at(fc::index<1>())",
+    ),
+)
+GUESSED_PLACES = (
+    (f"auto place = {MINT % ('O', 'OWNER')};", "(*place)"),
+    ("std::array<O, 2> place{OWNER, O{}};", "place[0]"),
+    ("std::optional<O> place{OWNER};", "(*place)"),
+    ("std::pair<O, std::uint32_t> place{OWNER, 1U};", "place.first"),
+    (
+        '::fixy::FixedList<O, 2> place{}; static_cast<void>(place.append(OWNER).expect("room"));',
+        "(*place.view().begin())",
+    ),
+    (
+        (
+            "auto place = fc::mint_heap_array_with<O>(eff::testing::test().alloc, fc::HeapCount<O>::constant<2>(), "
+            "[](auto) noexcept { return O{}; }); static_cast<void>(place.exchange(std::size_t{0}, OWNER));"
+        ),
+        "(*place.begin())",
+    ),
+)
+OWN_DOORS = {
+    "": 'std::move(place).expect("one")',
+    "place.at(fc::index<1>())": "place.exchange(fc::index<1>(), O{})",
+    "(*place.begin())": "place.exchange(std::size_t{0}, O{})",
+    "(*place.view().begin())": 'place.take_last().expect("one")',
+}
 # The name of each step, for the report of the steps.
 STEPS = (
     "View",
@@ -116,6 +164,10 @@ STEPS = (
     "end of a holder",
     "move out of a holder",
     "late read by a name of the callee",
+    "owner in a place",
+    "owner from the list in a place",
+    "owner from a place to the list",
+    "View in a place",
     "two owners: loop",
     "two owners: swap_times",
     "two owners: swap_and_end",
@@ -172,7 +224,10 @@ PRELUDE = """// Random programs with owners, homes and Views.
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Ctx.h>
 
+#include <array>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <tuple>
 #include <utility>
 
@@ -797,13 +852,20 @@ class Writer:
                 ("closure with the owner and a View", lambda: self.closure(name, view)),
                 ("call with the owner and a View", lambda: self.give_both(name, view)),
                 ("object of a Box", lambda: self.look_behind_box(name)),
+                ("owner in a place", lambda: self.visit_place(name, view, is_listed=False)),
             ]
             if model.views.get(view) is not None:
                 steps.append(("loop over a View", lambda: self.loop(name, view)))
             append = "append to the full list" if len(model.listed) == LIST_MAXIMUM else "append to the list"
             steps.append((append, lambda: self.append(name)))
         if model.listed:
-            steps.append(("take from the list", lambda: self.take_last(source.choice(("one", "two")))))
+            steps += [
+                ("take from the list", lambda: self.take_last(source.choice(("one", "two")))),
+                (
+                    "owner from the list in a place",
+                    lambda: self.visit_place(source.choice(("one", "two")), view, is_listed=True),
+                ),
+            ]
         if model.names.get("scratch") is not None:
             steps += [
                 ("end of a holder", self.end_scratch),
@@ -1036,7 +1098,12 @@ class Writer:
             full = [name for name in ("one", "two") if self.model.names[name] is not None]
             if full and self.source.random() < 0.4:
                 self.view()
-            if self.model.listed and self.source.random() < 0.4:
+            view = self.source.choice(("early", "late"))
+            if self.source.random() < PLACE_SHARE and (full or self.model.listed):
+                is_listed = bool(self.model.listed) and (not full or self.source.random() < 0.5)
+                self.use("owner from the list in a place" if is_listed else "owner in a place")
+                self.visit_place(self.source.choice(("one", "two") if is_listed else full), view, is_listed)
+            elif self.model.listed and self.source.random() < 0.4:
                 self.take_last(self.source.choice(("one", "two")))
             elif full:
                 self.append(self.source.choice(full))
@@ -1050,6 +1117,40 @@ class Writer:
         block = self.model.listed.pop()
         self.model.end(name)
         self.model.names[name] = block
+
+    def visit_place(self, name: str, view: str, is_listed: bool) -> None:
+        """Move an owner into a place and out of it again, to `name` or to the list, and then end the place.
+
+        With `is_listed`, the last element of the list is the owner, and else `name` is.  The place gets the owner at its
+        start or by an assignment.  The View `view` can start in the place.
+        """
+        model, source = self.model, self.source
+        declared, inside = source.choice(PLACES + GUESSED_PLACES if self.is_guessed else PLACES)
+        given = 'list.take_last().expect("one")' if is_listed else f"std::move({name})"
+        if inside in OWN_DOORS or source.random() < 0.5:
+            lines = [declared.replace("OWNER", given)]
+        else:
+            lines = [declared.replace("OWNER", "O{}"), f"{inside} = {given};"]
+        if is_listed:
+            block: int | None = model.listed.pop()
+        else:
+            block, model.names[name] = model.names[name], None
+        if inside and source.random() < 0.7:
+            self.use("View in a place")
+            lines.append(f"{view} = view_of({inside});")
+            model.views[view] = block
+        if block is not None and len(model.listed) < LIST_MAXIMUM and source.random() < 0.3:
+            self.use("owner from a place to the list")
+            leaves = OWN_DOORS.get(inside, f"std::move({inside})")
+            lines.append(f'static_cast<void>(list.append({leaves}).expect("room"));')
+            model.listed.append(block)
+        else:
+            by_name = source.choice((f"std::move({inside})", f"std::exchange({inside}, O{{}})"))
+            leaves = OWN_DOORS.get(inside, by_name)
+            lines.append(f"{name} = {leaves};")
+            model.end(name)
+            model.names[name] = block
+        self.lines.append(f"{{ {' '.join(lines)} }}")
 
     def clear(self) -> None:
         """End each element of the list."""
