@@ -94,13 +94,24 @@
 //   which looks for the claim itself.  So free memory goes back within four
 //   decay times after the end of a purger.
 //
+// Turn of a step
+//   The claim says who plans the purge, and the turn says who is inside of a step.
+//   Each step, each call for the boxes and each news takes the turn for its time, and
+//   the door of the purge wants the proof of it (HostPurgeTurnProof).  So at a hit of a
+//   limit, the memory helper makes steps between two steps of a purger that another
+//   thread holds (try_step_at_hit_), and it asks that thread for nothing.  The purger
+//   keeps its period.  A step that finds the turn taken does not wait: purge gives no
+//   value, step gives a carried one with no page, and time_to_next_step is then kBoxWait.
+//   Only the end of a purger waits for the turn, at most for one step of the helper.
+//
 // Fork
 //   A child has only the thread that called fork.  So the purger of another
 //   thread, such as the one of a pipeline, works no more in the child.  The
 //   claim keeps the thread that used the purger last, and the child hook of the
-//   memory helper frees the claim of a thread that the child does not have.  A
-//   purger whose claim is free, or belongs to a later purger, purges nothing, and
-//   its end frees nothing.  A purger of the thread that forked keeps its claim.
+//   memory helper frees the claim of a thread that the child does not have.  The same
+//   hook frees the turn of such a thread, and a thread that forks inside of a step keeps
+//   its turn.  A purger whose claim is free, or belongs to a later purger, purges nothing,
+//   and its end frees nothing.  A purger of the thread that forked keeps its claim.
 //   A thread can give the Box of a purger to another thread, and the claim
 //   names the first thread until the second one uses the purger.  A child that
 //   forks in that time has a wrong claim.  When the first thread forks, its child
@@ -130,6 +141,7 @@
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
 #include <foundation/alloc/Purge.h>
 #include <foundation/core/Atomic.h>
@@ -176,13 +188,21 @@ struct PurgerClaimCell {
     ::foundation::core::Atomic<std::uint64_t> used{std::uint64_t{0}};
     // The count of the numbers.
     ::foundation::core::Atomic<std::uint64_t> numbers{std::uint64_t{0}};
+    // The thread inside of a step (the turn of a step).
+    ::foundation::core::Atomic<::foundation::core::ThreadIdentity> stepper{
+        ::foundation::core::ThreadIdentity::no_thread};
 };
 
 CRUCIBLE_PROCESS_WIDE inline constinit PurgerClaimCell purger_claim_cell{};
 
-// Frees the claim in a child of a fork, unless the calling thread used the purger last.  The child hook of
-// the memory helper calls it, on the one thread of the child (the fork).
+// Frees the claim in a child of a fork, unless the calling thread used the purger last, and the turn of a step, unless
+// the calling thread is inside of one.  The child hook of the memory helper calls it, on the one thread of the child
+// (the fork).
 void free_purger_claim_of_lost_thread_() noexcept;
+
+// One step of the purge at a hit of a limit, whoever holds the claim, with the news for each heap.  No value while
+// another thread is inside of a step.  Only the memory helper calls it (the turn of a step).
+[[nodiscard]] ::foundation::core::Option<::foundation::alloc::PurgeStep> try_step_at_hit_() noexcept;
 
 // The door that makes a claim (below).
 struct PurgerClaimDoor;
@@ -244,24 +264,55 @@ concept PurgerBody = ::foundation::linear::LentNothrowCall<Body const&, HostChun
 
 }  // namespace fixy::pages
 
+namespace foundation::alloc {
+
+// The role of the thread inside of a step of the host purge, and its proof, which only the door below makes (the turn of
+// a step).
+struct HostPurgeTurn final {};
+using HostPurgeTurnProof = ::foundation::SoleWriterProof<HostChunkPurgeDoor, HostPurgeTurn>;
+
+}  // namespace foundation::alloc
+
 // The one definition of the door of the one purger of the host to the purge
 // of the host source (foundation/alloc/Purge.h).  HostChunkPurge befriends
 // it, and the home row of utils/rule-table.txt names this header as its one
-// home.  Its member is private, and its one friend is the purger, so only the
-// purger purges the host source.  No object of the class exists.
+// home.  Its members are private, and its friends are the purger and the step
+// at a hit, so only these two purge the host source.  Each call wants the proof
+// of the turn.  No object of the class exists.
 class foundation::alloc::HostChunkPurgeDoor final : ::foundation::NoObject<HostChunkPurgeDoor> {
     friend class ::fixy::pages::HostChunkPurger;
+    friend ::foundation::core::Option<PurgeStep> fixy::pages::detail::try_step_at_hit_() noexcept;
+
+    // Runs body with the turn.  False with no call of body while another thread has it.  Complexity: one
+    // compare-and-swap and one store beside body.
+    template <class Body>
+        requires ::foundation::linear::LentNothrowCall<Body const&, HostPurgeTurnProof const&>
+    [[nodiscard]] static bool try_run_with_(Body const& body) noexcept {
+        using ::foundation::core::ThreadIdentity;
+        ::foundation::core::Atomic<ThreadIdentity>& stepper = ::fixy::pages::detail::purger_claim_cell.stepper;
+        if (stepper.cas_acq_rel(ThreadIdentity::no_thread, ::foundation::core::calling_thread_identity()).is_err())
+            return false;
+        HostPurgeTurnProof const turn{};
+        ::foundation::linear::call_lent(body, turn);
+        stepper.store_release(ThreadIdentity::no_thread);
+        return true;
+    }
 
     // One step of the purge of the host source.
-    [[nodiscard]] static PurgeStep purge_(FlipNews news) noexcept { return HostChunkPurge::step_(news); }
-    static void tell_period_() noexcept { HostChunkPurge::tell_period_(); }
-    [[nodiscard]] static PurgeStep offer_ready_(::foundation::core::ElementCount pages) noexcept {
+    [[nodiscard]] static PurgeStep purge_(HostPurgeTurnProof const& /*turn*/, FlipNews news) noexcept {
+        return HostChunkPurge::step_(news);
+    }
+    static void tell_period_(HostPurgeTurnProof const& /*turn*/) noexcept { HostChunkPurge::tell_period_(); }
+    [[nodiscard]] static PurgeStep offer_ready_(HostPurgeTurnProof const& /*turn*/,
+                                                ::foundation::core::ElementCount pages) noexcept {
         return HostChunkPurge::offer_ready_(pages);
     }
 
     // One call for the boxes of the heaps, and the end of the service of them.
-    [[nodiscard]] static BoxService serve_boxes_() noexcept { return HostChunkPurge::serve_boxes_(); }
-    static void close_boxes_() noexcept { HostChunkPurge::close_boxes_(); }
+    [[nodiscard]] static BoxService serve_boxes_(HostPurgeTurnProof const& /*turn*/) noexcept {
+        return HostChunkPurge::serve_boxes_();
+    }
+    static void close_boxes_(HostPurgeTurnProof const& /*turn*/) noexcept { HostChunkPurge::close_boxes_(); }
 };
 
 namespace fixy::pages {
@@ -294,8 +345,9 @@ public:
     // it gives no value: at the first call, which starts the first period,
     // and for a reading before the start of the period.  Between two steps it
     // looks at the boxes of the heaps at their time, and that gives no value
-    // too.  Complexity: two compares, or one call for the boxes and one bounded
-    // step of the purge of the host source.
+    // too.  A call that finds another thread inside of a step does nothing (the
+    // turn of a step).  Complexity: two compares, or one call for the boxes and
+    // one bounded step of the purge of the host source.
     template <class Ctx>
         requires CtxPurgesChunks<Ctx>
     [[nodiscard]] ::foundation::core::Option<::foundation::alloc::PurgeStep>
@@ -305,8 +357,9 @@ public:
 
     // One step of the purge of the host source, with no look at the period.  The
     // caller lets a decay time pass after each step that flips, and it says who hears
-    // of the flip.  A purger that lost its claim gives a flip with no page (the fork).
-    // Complexity: one bounded step.
+    // of the flip.  A purger that lost its claim gives a flip with no page (the fork),
+    // and one that finds another thread inside of a step gives a carried step with no
+    // page (the turn of a step).  Complexity: one bounded step.
     template <class Ctx>
         requires CtxPurgesChunks<Ctx>
     [[nodiscard]] ::foundation::alloc::PurgeStep step(Ctx const& /*ctx*/, ::foundation::alloc::FlipNews news) noexcept {
@@ -336,7 +389,8 @@ public:
     // The time from now to the next work of purge, a step or a look at the
     // boxes, whichever comes first: zero before the first call, which starts
     // the period, while a generation is carried, while a box waits for the next
-    // call, and when the time of one of the two passed.  A reading before
+    // call, and when the time of one of the two passed.  It is kBoxWait after a
+    // purge that found another thread inside of a step.  A reading before
     // the start of the period gives the whole time.  A caller parks until then,
     // such as the publish stage of the background thread.  Complexity: two
     // compares.
@@ -375,7 +429,7 @@ private:
     [[nodiscard]] ::foundation::alloc::PurgeCensus trim_() noexcept;
 
     // One look at the boxes, and the time to the next one (the boxes).
-    void serve_boxes_(MonotonicReading const& now) noexcept;
+    void serve_boxes_(::foundation::alloc::HostPurgeTurnProof const& turn, MonotonicReading const& now) noexcept;
 
     // The claim of the one purger of the host, which the end of the purger
     // frees.
@@ -392,6 +446,8 @@ private:
     ::foundation::os::Nanoseconds box_wait_{kBoxWait};
     // True when a box of this period came from a page step that goes on.
     bool has_step_rest_ = false;
+    // True when the last work of purge found another thread inside of a step.
+    bool has_lost_turn_ = false;
 };
 
 // The purger of the host with the decay time, in a Box (one purger).  No

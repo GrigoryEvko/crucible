@@ -7,7 +7,8 @@
 //     block that a thread takes or keeps has its bytes.  Another thread turns the helper off and on again, 40 times or
 //     more, until 20 of these stops came in the middle of an answer to a hit.  Each stop ends the helper.  A build with
 //     AddressSanitizer needs half of both counts.
-//   - The helper of a program that states no setting offers the pages of threads that slept before its start.
+//   - The helper of a program that states no setting offers the pages of threads that slept before its start.  It does so
+//     also while another purger of the host lives and waits out its period.
 //   - In a program with no limit, such a helper tells the heaps of no period, so no thread pays for the news, and it
 //     offers no page.  A limit that comes later still gets its answer at the first hit.  With a limit from the start, the
 //     heaps hear of periods, and some pages of sleeping threads stand offered before any hit.
@@ -24,6 +25,8 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/ChunkPurger.h>
+#include <fixy/os/ClockSource.h>
 #include <fixy/os/Pages.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
@@ -393,6 +396,25 @@ void automatic_helper_offers_the_pages_of_sleepers() noexcept {
                                 [](HelperStart start) noexcept { find_the_offers_at_a_limit(start); });
 }
 
+// Another purger of the host lives, as the one of a pipeline does, and it waits out a period of an hour.  So only steps of
+// the helper between two steps of that purger can offer the pages.
+void answer_comes_beside_another_purger() noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::enter_inner_group());
+    constexpr os::Nanoseconds kHour{std::uint64_t{3600000000000}};
+    auto const meet_the_limit = [](HelperStart start) noexcept {
+        ::fixy::Box<pages::HostChunkPurger> purger =
+            pages::mint_host_chunk_purger(kTest, kHour).expect("the helper holds the purger only for a step");
+        auto const now = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(kTest)
+                             .read(kTest.cap().nondet)
+                             .expect("the kernel gives a reading of CLOCK_MONOTONIC");
+        CRUCIBLE_TEST_ASSERT(kTest, purger->purge(kTest, now).is_none());
+        sleep_for(50 * kMillisecond);
+        find_the_offers_at_a_limit(start);
+        CRUCIBLE_TEST_ASSERT(kTest, purger->time_to_next_step(now) == kHour);
+    };
+    run_beside_automatic_helper([]() noexcept {}, meet_the_limit);
+}
+
 // The periods that the helper told the heaps with no flip.  Each asked flip raises both counts, the asked one first.  So a
 // flip between the two reads makes the answer smaller and never larger.
 [[nodiscard]] std::uint32_t count_told_periods() noexcept {
@@ -540,6 +562,8 @@ template <class Body>
                               [] noexcept { stops_come_in_the_middle_of_an_answer(); })
         && is_held_in_own_groups("automatic_helper_offers_the_pages_of_sleepers",
                                  [] noexcept { automatic_helper_offers_the_pages_of_sleepers(); })
+        && is_held_in_own_groups("answer_comes_beside_another_purger",
+                                 [] noexcept { answer_comes_beside_another_purger(); })
         && is_held_in_own_groups("limit_that_comes_later_gets_its_answer",
                                  [] noexcept { limit_that_comes_later_gets_its_answer(); })
         && is_held_in_own_groups("periods_come_with_a_limit", [] noexcept { periods_come_with_a_limit(); })

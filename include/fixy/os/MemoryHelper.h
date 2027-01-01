@@ -102,9 +102,11 @@
 //   program whose filter of system calls refuses the sleep on the files.  It also holds in a program that has
 //   a message queue or a file of a network file system open at the start of the watch (the copies of the
 //   program of foundation/os/EventFiles.h), and in one whose first thread no hook watches (the first thread).
-//   While the pipeline of a Vigil runs, its publish stage is the purger of the host for its whole life.  The
-//   answer of the helper then finds no purger and offers nothing.  The stage offers the pages in its next step,
-//   which comes up to one decay time later, and the kernel can end a program before that.
+//   While the pipeline of a Vigil runs, its publish stage is the purger of the host for its whole life, and it
+//   takes one step in each decay time.  The steps of an answer come between two steps of that stage (the turn
+//   of a step of fixy/os/ChunkPurger.h), and the stage does not hear of them.  The helper reads the limits, and
+//   no other thread does.  So a program with a pipeline and no helper gives its pages back at the next step of
+//   the stage, up to one decay time after the hit, and the kernel can end it before that.
 //   Some programs that take memory at full speed at the same moment can use up the offered pages before the
 //   next answer of the helper.  The kernel can then still end one of them, or this program.
 //

@@ -2654,6 +2654,14 @@ fixy_neg_compile_test(neg_os_chunk_purger_mint_on_foreground
 fixy_neg_compile_test(neg_os_chunk_purger_mint_with_raw_decay
   "no matching function for call to .mint_host_chunk_purger\\("
   "cannot convert .10000000000. .type .uint64_t. .aka .long unsigned int... to type .foundation::os::Nanoseconds.")
+# Each step of the purge of the host takes the proof of the turn of a step, and only
+# the door of the purge makes one.
+fixy_neg_compile_test(neg_os_purge_turn_outside_its_door
+  "SoleWriterProof<Owner, Role>::SoleWriterProof\\(\\) .with Owner = foundation::alloc::HostChunkPurgeDoor. Role = foundation::alloc::HostPurgeTurn.. is private within this context"
+  "neg_os_purge_turn_outside_its_door\\.cpp:[0-9]+:[0-9]+: error:")
+fixy_neg_compile_test(neg_os_purge_step_with_no_turn
+  "no matching function for call to .foundation::alloc::HostChunkPurgeDoor::purge_\\("
+  "neg_os_purge_step_with_no_turn\\.cpp:[0-9]+:[0-9]+: error:")
 # Each change of the state of the memory helper and each read of a handle of its
 # threads takes the proof of its turn.
 fixy_neg_compile_test(neg_os_memory_helper_state_with_no_turn

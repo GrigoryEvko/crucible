@@ -29,6 +29,10 @@
 //   - The purger in the frame of a call takes a step with no look at the
 //     period.  The call does nothing while another purger lives.  The heaps hear of its flip
 //     only when the caller says so.
+//   - The steps at a hit of a limit come while a purger waits out its period.  A purger that
+//     finds another thread inside of a step returns at once and comes again a moment later.
+//     The child of a fork frees the turn of a thread that it does not have, and keeps the one
+//     of the thread that forked.
 //   - A thread with a filter refuses the call for many ranges for the process.  After a
 //     flip of the purger, a list of another thread finds the call again.
 //   - When a heap found a page that is due after a flip, the purger looks at the boxes of the
@@ -371,7 +375,79 @@ void purger_in_a_frame_takes_a_step(TestRunnerCtx const& test) {
     pass(test, "  purger_in_a_frame_takes_a_step: PASSED\n");
 }
 
+using ::foundation::core::ThreadIdentity;
+
+// One step as the memory helper makes it at a hit of a limit, or no value while another thread is inside of a step.
+[[nodiscard]] ::foundation::core::Option<::foundation::alloc::PurgeStep> make_step_at_hit() noexcept {
+    return pages::detail::try_step_at_hit_();
+}
+// Gives the turn of a step to a thread, or to no thread.
+void plant_turn(ThreadIdentity thread) noexcept { pages::detail::purger_claim_cell.stepper.store_release(thread); }
+
+// A thread that ended, so the process does not have it.
+[[nodiscard]] ThreadIdentity identity_of_a_lost_thread() noexcept {
+    auto const [thread] = ::fixy::thread::run_joined(
+                              ::fixy::BgLoadCtx{::foundation::effects::testing::bg()}, ::fixy::thread::ThreadOptions{},
+                              []() noexcept { return ::foundation::core::calling_thread_identity(); })
+                              .expect("the host starts a thread");
+    return thread;
+}
+
+// The steps at a hit of a limit come while a purger waits out its period, and the purger keeps that period.
+void step_at_a_hit_comes_beside_a_purger(TestRunnerCtx const& test) {
+    ::foundation::heap::RootTesting::release_host_chunks(::foundation::effects::testing::test(), 1);
+    auto const reader = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test);
+    ::fixy::Box<pages::HostChunkPurger> purger = mint_or_end(test, kHourDecay);
+    CRUCIBLE_TEST_ASSERT(test, purger->purge(test, read_now(test, reader)).is_none());
+    std::size_t purged_chunks = 0;
+    for (std::uint32_t flips = 0; flips < 2;) {
+        ::foundation::alloc::PurgeStep const step = make_step_at_hit().expect("no other thread is inside of a step");
+        purged_chunks += step.census.purged_chunks.raw();
+        if (step.progress == ::foundation::alloc::PurgeProgress::flipped) ++flips;
+    }
+    CRUCIBLE_TEST_ASSERT(test, purged_chunks >= 1);
+    CRUCIBLE_TEST_ASSERT(test, purger->purge(test, read_now(test, reader)).is_none());
+    CRUCIBLE_TEST_ASSERT(test, purger->time_to_next_step(read_now(test, reader)) > pages::kBoxWait);
+    pass(test, "  step_at_a_hit_comes_beside_a_purger: PASSED\n");
+}
+
+// A purger that finds another thread inside of a step returns at once with no step, and it comes again kBoxWait later.
+void purger_waits_for_no_step_of_another_thread(TestRunnerCtx const& test) {
+    using ::foundation::alloc::PurgeProgress;
+    auto const reader = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test);
+    ::fixy::Box<pages::HostChunkPurger> purger = mint_or_end(test, kNoDecay);
+    CRUCIBLE_TEST_ASSERT(test, purger->purge(test, read_now(test, reader)).is_none());
+    plant_turn(identity_of_a_lost_thread());
+    CRUCIBLE_TEST_ASSERT(test, purger->purge(test, read_now(test, reader)).is_none());
+    CRUCIBLE_TEST_ASSERT(test, purger->time_to_next_step(read_now(test, reader)) == pages::kBoxWait);
+    ::foundation::alloc::PurgeStep const step = purger->step(test, ::foundation::alloc::FlipNews::heaps_too);
+    CRUCIBLE_TEST_ASSERT(test, step.progress == PurgeProgress::carried && step.census.purged_chunks.raw() == 0);
+    CRUCIBLE_TEST_ASSERT(test, make_step_at_hit().is_none());
+    plant_turn(ThreadIdentity::no_thread);
+    CRUCIBLE_TEST_ASSERT(test, purger->purge(test, read_now(test, reader)).is_some());
+    CRUCIBLE_TEST_ASSERT(test, purger->time_to_next_step(read_now(test, reader)) != pages::kBoxWait);
+    pass(test, "  purger_waits_for_no_step_of_another_thread: PASSED\n");
+}
+
+// The child of a fork frees the turn of a thread that it does not have.  A thread that forks inside of a step has its
+// turn in the child too.
+void child_keeps_only_the_turn_of_its_own_thread(TestRunnerCtx const& test) {
+    ::fixy::Box<pages::HostChunkPurger> const purger = mint_or_end(test, kHourDecay);
+    auto const does_child_step = [&test](ThreadIdentity thread) noexcept {
+        plant_turn(thread);
+        fp::Child child = fp::spawn_child(test, [&test] noexcept {
+                              CRUCIBLE_TEST_ASSERT(test, make_step_at_hit().is_some());
+                          }).expect("the test starts a child");
+        plant_turn(ThreadIdentity::no_thread);
+        return fp::wait(std::move(child)).expect("the test waits for its child").is_exit_with(0);
+    };
+    CRUCIBLE_TEST_ASSERT(test, does_child_step(identity_of_a_lost_thread()));
+    CRUCIBLE_TEST_ASSERT(test, !does_child_step(::foundation::core::calling_thread_identity()));
+    pass(test, "  child_keeps_only_the_turn_of_its_own_thread: PASSED\n");
+}
+
 // The counts of the host source: its flips, the news that the heaps hear of, and the flips that ask them.
+
 struct FlipCounts {
     std::uint32_t epoch = 0;
     std::uint32_t told = 0;
@@ -706,6 +782,9 @@ int main() {
     long_generation_carries_its_steps(test);
     spans_and_chunks_flip_together(test);
     purger_in_a_frame_takes_a_step(test);
+    step_at_a_hit_comes_beside_a_purger(test);
+    purger_waits_for_no_step_of_another_thread(test);
+    child_keeps_only_the_turn_of_its_own_thread(test);
     step_tells_the_heaps_only_when_its_caller_says_so(test);
     flip_lets_the_next_list_ask_again(test);
     looks_at_the_boxes_get_rarer(test);

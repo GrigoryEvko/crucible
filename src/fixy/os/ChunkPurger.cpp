@@ -45,9 +45,21 @@ namespace {
 void detail::free_purger_claim_of_lost_thread_() noexcept {
     PurgerClaimCell& cell = purger_claim_cell;
     std::uint64_t const holder = cell.holder.load_acquire();
-    bool const is_mine =
-        cell.used.load_acquire() == holder && cell.user.load_acquire() == ::foundation::core::calling_thread_identity();
+    using ::foundation::core::ThreadIdentity;
+    ThreadIdentity const caller = ::foundation::core::calling_thread_identity();
+    bool const is_mine = cell.used.load_acquire() == holder && cell.user.load_acquire() == caller;
     if (!is_mine) cell.holder.store_release(0);
+    if (cell.stepper.load_acquire() != caller) cell.stepper.store_release(ThreadIdentity::no_thread);
+}
+
+::foundation::core::Option<::foundation::alloc::PurgeStep> detail::try_step_at_hit_() noexcept {
+    using Door = ::foundation::alloc::HostChunkPurgeDoor;
+    using Stepped = ::foundation::core::Option<::foundation::alloc::PurgeStep>;
+    Stepped step{};
+    static_cast<void>(Door::try_run_with_([&step](::foundation::alloc::HostPurgeTurnProof const& turn) noexcept {
+        step = Stepped::some(Door::purge_(turn, ::foundation::alloc::FlipNews::heaps_too));
+    }));
+    return step;
 }
 
 ::foundation::core::Option<HostPurgerClaim> detail::PurgerClaimDoor::try_take() noexcept {
@@ -77,23 +89,41 @@ void HostPurgerClaim::note_user_(std::uint64_t number) noexcept {
 }
 
 HostChunkPurger::~HostChunkPurger() {
-    if (box_start_.is_some() && claim_.try_use()) ::foundation::alloc::HostChunkPurgeDoor::close_boxes_();
+    using Door = ::foundation::alloc::HostChunkPurgeDoor;
+    if (box_start_.is_none() || !claim_.try_use()) return;
+    // The heaps would wait for an open chain with no purger, so the end waits for the turn.
+    while (!Door::try_run_with_(
+        [](::foundation::alloc::HostPurgeTurnProof const& turn) noexcept { Door::close_boxes_(turn); }))
+        CRUCIBLE_SPIN_PAUSE;
 }
 
 ::foundation::alloc::PurgeStep HostChunkPurger::step_(::foundation::alloc::FlipNews news) noexcept {
+    using Door = ::foundation::alloc::HostChunkPurgeDoor;
     if (!claim_.try_use())
         return ::foundation::alloc::PurgeStep{.progress = ::foundation::alloc::PurgeProgress::flipped};
-    return ::foundation::alloc::HostChunkPurgeDoor::purge_(news);
+    ::foundation::alloc::PurgeStep step{};
+    static_cast<void>(Door::try_run_with_([&step, news](::foundation::alloc::HostPurgeTurnProof const& turn) noexcept {
+        step = Door::purge_(turn, news);
+    }));
+    return step;
 }
 
 void HostChunkPurger::tell_period_() noexcept {
-    if (claim_.try_use()) ::foundation::alloc::HostChunkPurgeDoor::tell_period_();
+    using Door = ::foundation::alloc::HostChunkPurgeDoor;
+    if (!claim_.try_use()) return;
+    static_cast<void>(Door::try_run_with_(
+        [](::foundation::alloc::HostPurgeTurnProof const& turn) noexcept { Door::tell_period_(turn); }));
 }
 
 ::foundation::alloc::PurgeStep HostChunkPurger::offer_ready_(::foundation::core::ElementCount pages) noexcept {
+    using Door = ::foundation::alloc::HostChunkPurgeDoor;
     if (!claim_.try_use())
         return ::foundation::alloc::PurgeStep{.progress = ::foundation::alloc::PurgeProgress::flipped};
-    return ::foundation::alloc::HostChunkPurgeDoor::offer_ready_(pages);
+    ::foundation::alloc::PurgeStep step{};
+    static_cast<void>(Door::try_run_with_([&step, pages](::foundation::alloc::HostPurgeTurnProof const& turn) noexcept {
+        step = Door::offer_ready_(turn, pages);
+    }));
+    return step;
 }
 
 ::foundation::core::Option<::foundation::alloc::PurgeStep>
@@ -104,13 +134,17 @@ HostChunkPurger::purge_at_(MonotonicReading const& now) noexcept {
         period_start_ = ::foundation::core::Option<MonotonicReading>::some(now);
         return Stepped{};
     }
-    if (last_progress_ == ::foundation::alloc::PurgeProgress::flipped && !has_passed(period_start_, decay_, now)) {
-        if (has_passed(box_start_, box_wait_, now)) serve_boxes_(now);
-        return Stepped{};
-    }
-    serve_boxes_(now);
-    ::foundation::alloc::PurgeStep const step =
-        ::foundation::alloc::HostChunkPurgeDoor::purge_(::foundation::alloc::FlipNews::heaps_too);
+    bool const is_step_due =
+        last_progress_ == ::foundation::alloc::PurgeProgress::carried || has_passed(period_start_, decay_, now);
+    if (!is_step_due && !has_passed(box_start_, box_wait_, now)) return Stepped{};
+    using Door = ::foundation::alloc::HostChunkPurgeDoor;
+    ::foundation::alloc::PurgeStep step{};
+    has_lost_turn_ = !Door::try_run_with_(
+        [this, &step, &now, is_step_due](::foundation::alloc::HostPurgeTurnProof const& turn) noexcept {
+            serve_boxes_(turn, now);
+            if (is_step_due) step = Door::purge_(turn, ::foundation::alloc::FlipNews::heaps_too);
+        });
+    if (has_lost_turn_ || !is_step_due) return Stepped{};
     last_progress_ = step.progress;
     if (step.progress == ::foundation::alloc::PurgeProgress::flipped) {
         period_start_ = ::foundation::core::Option<MonotonicReading>::some(now);
@@ -123,8 +157,9 @@ HostChunkPurger::purge_at_(MonotonicReading const& now) noexcept {
     return Stepped::some(step);
 }
 
-void HostChunkPurger::serve_boxes_(MonotonicReading const& now) noexcept {
-    switch (::foundation::alloc::HostChunkPurgeDoor::serve_boxes_()) {
+void HostChunkPurger::serve_boxes_(::foundation::alloc::HostPurgeTurnProof const& turn,
+                                   MonotonicReading const& now) noexcept {
+    switch (::foundation::alloc::HostChunkPurgeDoor::serve_boxes_(turn)) {
         case ::foundation::alloc::BoxService::has_rest:
             box_wait_ = ::foundation::os::Nanoseconds{std::uint64_t{0}};
             break;
@@ -161,6 +196,7 @@ void HostChunkPurger::serve_boxes_(MonotonicReading const& now) noexcept {
 }
 
 ::foundation::os::Nanoseconds HostChunkPurger::time_to_next_step(MonotonicReading const& now) const noexcept {
+    if (has_lost_turn_) return kBoxWait;
     if (period_start_.is_none() || last_progress_ == ::foundation::alloc::PurgeProgress::carried) {
         return ::foundation::os::Nanoseconds{std::uint64_t{0}};
     }

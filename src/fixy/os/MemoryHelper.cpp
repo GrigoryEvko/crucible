@@ -93,6 +93,8 @@ constexpr ::fixy::thread::ThreadName kHelperName{"crucible-memory"};
 constexpr std::uint64_t kHelperSlice = 100000;
 // The slice of a thread that asks for none, in the words of the kernel.
 constexpr std::uint64_t kHostSlice = 0;
+// The sleep of an answer to a hit while another thread is inside of a step of the purge, in nanoseconds.
+constexpr std::uint64_t kSleepBesideAStep = 10000;
 
 // The CPU of a starter that the kernel does not tell.  No mask holds it.
 constexpr std::uint32_t kNoCpu = ~std::uint32_t{0};
@@ -529,6 +531,25 @@ template <class Ctx>
                       .end = step.progress == alloc::PurgeProgress::flipped ? StepEnd::flipped : StepEnd::carried};
 }
 
+// One step of the answer to a hit, also while another purger of the host lives (the turn of a step of
+// fixy/os/ChunkPurger.h).  A step of that one gives missing pages too, so the helper sleeps for a moment and looks again.
+template <class Ctx>
+[[nodiscard]] StepEnd take_step_at_hit(Ctx const& ctx) noexcept {
+    if (memory_helper_cell.thread.run() != MemoryHelperRun::runs) return StepEnd::stops;
+    core::Option<alloc::PurgeStep> const step = try_step_at_hit_();
+    if (step.is_some())
+        return step.is_some_and([](alloc::PurgeStep const& taken) noexcept {
+            return taken.progress == alloc::PurgeProgress::flipped;
+        })
+                 ? StepEnd::flipped
+                 : StepEnd::carried;
+    core::Option<Deadline> deadline =
+        Deadline::from_now(eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx), kSleepBesideAStep);
+    if (deadline.is_none()) return StepEnd::carried;
+    return sleep_until(std::move(deadline).expect("the test above found a deadline")) ? StepEnd::carried
+                                                                                      : StepEnd::stops;
+}
+
 // Steps with no budget until the purge gave each missing page, at most as many generations as bring a heap to rest and
 // one more for its visit (the shortage of foundation/alloc/Purge.h).  Each step gives the free memory of the sources
 // first, and then it visits the heaps at rest.  A flip comes only when both are not enough, and it asks each heap.  False
@@ -536,9 +557,8 @@ template <class Ctx>
 template <class Ctx>
 [[nodiscard]] bool give_missing_pages(Ctx const& ctx) noexcept {
     for (std::uint32_t flips = 0; flips <= alloc::kFlipsToRest && !alloc::process_shortage.is_covered();) {
-        StepEnd const end = take_step(ctx, alloc::FlipNews::heaps_too).end;
+        StepEnd const end = take_step_at_hit(ctx);
         if (end == StepEnd::stops) return false;
-        if (end == StepEnd::has_no_purger) return true;
         if (end == StepEnd::flipped) ++flips;
     }
     return true;
