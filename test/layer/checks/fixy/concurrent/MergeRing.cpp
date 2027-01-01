@@ -75,6 +75,19 @@ static_assert(!std::is_default_constructible_v<Ring::ConsumerProof>
               && !std::is_copy_constructible_v<Ring::ConsumerProof>);
 static_assert(!::foundation::transfer::Shareable<Ring::ConsumerProof>);
 
+// A lease and a lane writer hold a const Ref, and their doors take no proof.  The check of
+// synchronized{} (the nested classes of foundation/Transfer.h) reads the Ref: a lease can write
+// the ring, and a writer can write a lane.  It admits both, because each one is itself a proof
+// of the ring, which only the ring builds.
+template <class Nested, class Owner>
+consteval bool is_a_proof_that_writes() {
+    namespace check = ::foundation::transfer::detail;
+    return check::is_proof_type(^^Nested, ^^Owner)
+        && (check::can_write_owner(^^Nested, ^^Owner) || check::holds_plain_borrow(^^Nested, ^^Owner));
+}
+static_assert(is_a_proof_that_writes<Ring::LaneLease, Ring>());
+static_assert(is_a_proof_that_writes<BlockRing::lane_writer, BlockRing>());
+
 // The ring is the one place of its lanes, and the counts of its type are enums,
 // so a count of cells, of lanes and a quota cannot swap.
 static_assert(!std::is_copy_constructible_v<Ring> && !std::is_move_constructible_v<Ring>);

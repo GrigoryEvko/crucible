@@ -2538,6 +2538,33 @@ foundation_neg_compile_test(neg_synchronized_nested_array_of_plain_borrows
   "failed: .anonymous.::Counter"
   "Counter::Handle::bump\\(\\)"
   "Counter::count_")
+# A const hides no writer: it holds for the bytes of its object, and not for what a pointer or
+# a borrow in them names.
+foundation_neg_compile_test(neg_synchronized_nested_const_pointer_to_owner
+  "and a door of a nested class of it can write the class"
+  "failed: .anonymous.::Counter"
+  "Counter::Handle::bump\\(\\)"
+  "Counter::count_")
+foundation_neg_compile_test(neg_synchronized_nested_const_pointer_to_plain
+  "and a door of a nested class of it can write the class"
+  "failed: .anonymous.::Counter"
+  "Counter::Handle::bump\\(\\)"
+  "Counter::count_")
+foundation_neg_compile_test(neg_synchronized_nested_const_borrow_of_owner
+  "and a door of a nested class of it can write the class"
+  "failed: .anonymous.::Counter"
+  "Counter::Handle::bump\\(\\)"
+  "Counter::count_")
+foundation_neg_compile_test(neg_synchronized_nested_const_object_with_borrow
+  "and a door of a nested class of it can write the class"
+  "failed: .anonymous.::Counter"
+  "Counter::Handle::bump\\(\\)"
+  "Counter::count_")
+foundation_neg_compile_test(neg_synchronized_nested_const_parameter
+  "and a door of a nested class of it can write the class"
+  "failed: .anonymous.::Counter"
+  "Counter::Handle::bump\\(const foundation::core::Ref<"
+  "Counter::count_")
 # The cell of an owner names its writer in its type, so a proof of another
 # owner of the same role does not store.
 foundation_neg_compile_test(neg_atomic_owner_cell_proof_of_another_owner

@@ -1514,6 +1514,10 @@ public:
         ::fixy::Option<::fixy::Ref<RegionReadyCall const>> on_region_ready{};
         ::fixy::Option<::fixy::Ref<RegionMarksCall const>> region_marks{};
         PipelineLimits limits{};
+
+        // A CallRef hides what its callable writes, so no door of this record can run one.  The
+        // constructor of a BackgroundThread reads the record one time.
+        Setup& operator=(Setup const&) = delete("a setup names the calls of one holder: build a new setup");
     };
 
 private:

@@ -6,6 +6,7 @@
 #include <foundation/Sharded.h>
 #include <foundation/SlotCell.h>
 #include <foundation/SoleWriterProof.h>
+#include <foundation/core/ArenaFrame.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
@@ -363,6 +364,50 @@ static_assert(detail::holds_plain_borrow(^^HoldsPointers, ^^OwnerOfDoors));
 static_assert(detail::holds_plain_borrow(^^HoldsPointers[3], ^^OwnerOfDoors));
 static_assert(!detail::holds_plain_borrow(^^HoldsReaders[3], ^^OwnerOfDoors));
 static_assert(!detail::holds_plain_borrow(^^::foundation::core::Atomic<int>* [2], ^^OwnerOfDoors));
+
+// A const hides no writer, because it holds for the bytes of its object, and not for what a
+// pointer in them names.  Only the const of the target counts.
+static_assert(detail::can_write_owner(^^OwnerOfDoors* const, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^int* const, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^int* const*, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^int* const&, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^HoldsPointers const, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^HoldsPointers const*, ^^OwnerOfDoors));
+static_assert(!detail::can_write_owner(^^OwnerOfDoors const* const, ^^OwnerOfDoors));
+static_assert(!detail::holds_plain_borrow(^^int const* const, ^^OwnerOfDoors));
+static_assert(!detail::holds_plain_borrow(^^HoldsReaders const, ^^OwnerOfDoors));
+static_assert(!detail::holds_plain_borrow(^^HoldsReaders const*, ^^OwnerOfDoors));
+
+// A Ref is a shallow borrow, so a const Ref of a written target still writes it.
+struct LoanBrand {};
+template <class T>
+using Loan = ::foundation::core::Ref<T, LoanBrand>;
+struct HoldsConstLoans {
+    Loan<OwnerOfDoors> const owner;
+    Loan<int> const count;
+};
+struct HoldsConstReaders {
+    Loan<OwnerOfDoors const> const owner;
+    Loan<int const> const count;
+};
+static_assert(detail::can_write_owner(^^HoldsConstLoans, ^^OwnerOfDoors));
+static_assert(detail::can_write_owner(^^HoldsConstLoans const&, ^^OwnerOfDoors));
+static_assert(detail::can_write_owner(^^Loan<OwnerOfDoors* const>, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^HoldsConstLoans, ^^HoldsReaders));
+static_assert(!detail::can_write_owner(^^HoldsConstReaders, ^^OwnerOfDoors));
+static_assert(!detail::holds_plain_borrow(^^HoldsConstReaders, ^^HoldsReaders));
+
+// A const owner of the base and a const deep borrow give only const access to what they name.
+// An object that they name can still hold a pointer.
+static_assert(!detail::can_write_owner(^^::foundation::core::Box<OwnerOfDoors> const, ^^OwnerOfDoors));
+static_assert(detail::can_write_owner(^^::foundation::core::Box<OwnerOfDoors>, ^^OwnerOfDoors));
+static_assert(!detail::holds_plain_borrow(^^::foundation::core::Box<int> const, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^::foundation::core::Box<HoldsPointers> const, ^^OwnerOfDoors));
+using DeepLink = ::foundation::core::FrameLink<OwnerOfDoors, LoanBrand>;
+static_assert(detail::can_write_owner(^^DeepLink, ^^OwnerOfDoors));
+static_assert(!detail::can_write_owner(^^DeepLink const, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^DeepLink, ^^HoldsReaders));
+static_assert(!detail::holds_plain_borrow(^^DeepLink const&, ^^HoldsReaders));
 
 // A class can keep the object of its type argument as a number, which no member names.  The
 // mark tells it, and a class that holds such a class reaches the object too.

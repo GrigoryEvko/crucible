@@ -328,15 +328,17 @@
 //     the nested class can write it, through a base, a member or the first
 //     type argument of a class that refers to an object, or when a parameter
 //     of the door can write it.  A reach through a reference or a pointer to
-//     const writes nothing.  The nested class also writes the class when it
-//     holds a borrow that is not const, through a reference, a pointer or a
-//     class that refers to an object, of a part that two threads cannot
-//     write.  Such a borrow can name a plain private part of the class, and
-//     no type tells which object it names.  An array hides neither one: the
-//     check reads its elements (OwnerWriter and PlainBorrow).  A value in a
-//     cell that states handoff_cell{} belongs to the cell on its way between
-//     two sides, so the pointer of an owner in it, such as a BoxCell, names
-//     the block of that owner.  Such a door holds the rule when the nested class
+//     const writes no byte of that object.  The nested class also writes the
+//     class when it holds a borrow that is not const, through a reference, a
+//     pointer or a class that refers to an object, of a part that two threads
+//     cannot write.  Such a borrow can name a plain private part of the class,
+//     and no type tells which object it names.  An array hides neither one: the
+//     check reads its elements (OwnerWriter and PlainBorrow).  A const hides
+//     neither one: a const pointer, a const Ref and a pointer in a const object
+//     still write what they name, so only the const of the target counts.  A
+//     value in a cell that states handoff_cell{} belongs to the cell on its way
+//     between two sides, so the pointer of an owner in it, such as a BoxCell,
+//     names the block of that owner.  Such a door holds the rule when the nested class
 //     is a proof holder, when it takes a proof of the class, or when it gives
 //     the token of a claim door.  A const door gets no exemption, because a
 //     pointer, a Ref or a binding of the nested class still writes the class.
@@ -1179,10 +1181,16 @@ struct DoorFinding {
     return DoorFinding{.verdict = DoorVerdict::unproven};
 }
 
-// True when is_hit(type) is true for an object that the class keeps, that no member names and
-// that is not const: each type argument that the class owns (rule 6), and the payload of a
-// cell (the annotations).  parts are the kept parts of the class.  A scalar argument is no
-// part, so is_hit does not get it.  Complexity: linear in the type arguments.
+// The type of a place that is const or not, from its bare type.
+[[nodiscard]] consteval std::meta::info place_type(std::meta::info bare, bool is_const) {
+    return is_const ? std::meta::add_const(bare) : bare;
+}
+
+// True when is_hit(type) is true for an object that the class keeps and that no member names:
+// each type argument that the class owns (rule 6), and the payload of a cell (the
+// annotations).  The type has the const of its argument.  parts are the kept parts of the
+// class.  A scalar argument is no part, so is_hit does not get it.  Complexity: linear in the
+// type arguments.
 template <class Test>
 [[nodiscard]] consteval bool keeps_object(std::meta::info type, ::foundation::core::detail::TypeParts const& parts,
                                           Test const& is_hit) {
@@ -1190,15 +1198,74 @@ template <class Test>
     const ::foundation::core::detail::PartRun run = parts.run();
     for (std::size_t index = 0; index < parts.argument_count; ++index) {
         const ::foundation::core::detail::TypePart argument = run[index];
-        if (argument.has(PartFact::is_owned) && !argument.has(PartFact::was_const) && is_hit(argument.type)) {
+        if (argument.has(PartFact::is_owned) && is_hit(place_type(argument.type, argument.has(PartFact::was_const)))) {
             return true;
         }
     }
     // The kept fact of a payload cell holds only for a class of the base, and the mark of each
     // other class counts here too, because it only adds a reach.
     const bool is_cell = parts.is_payload_cell || (parts.states_cell && states(type, ^^payload_cell));
-    return is_cell && parts.first_argument != std::meta::info{} && !parts.is_first_argument_const
-        && is_hit(parts.first_argument);
+    return is_cell && parts.first_argument != std::meta::info{}
+        && is_hit(place_type(parts.first_argument, parts.is_first_argument_const));
+}
+
+// True when a const object of the class gives only const access to what its own pointers name:
+// an owner of the base that states by_arguments{}, such as a Box, and a borrow of the base that
+// states refers_deep{}.  The statement tells what such a class names, and its pointer members
+// have no const of their own, so the walk of a const object does not read them.
+[[nodiscard]] consteval bool gives_const_objects(::foundation::core::detail::TypeParts const& parts) {
+    return parts.states_by_arguments || parts.gives_const_access;
+}
+
+// True for a class whose object names no other object, so a walk of what it reaches ends there.
+// Most members of a nested class are such values: an index, a hash, an array of padding bytes.
+[[nodiscard]] consteval bool names_no_object(std::meta::info type);
+
+// Reads the answer of names_no_object for one complete class.  A plain class holds no pointer and
+// no borrow at any depth.  Outside the base, a plain class can still state that it keeps the
+// object of a type argument, such as by a number, so the class and each class that it holds by
+// value state no such object.  Complexity: linear in the parts of the class.
+[[nodiscard]] consteval bool read_names_no_object(std::meta::info type) {
+    namespace engine = ::foundation::core::detail;
+    if (!engine::is_plain_class_(type)) return false;
+    const engine::TypeParts& parts = std::meta::extract<engine::TypeParts const&>(engine::kept_parts_of(type));
+    if (parts.states_cell) return false;
+    const engine::PartRun run = parts.run();
+    for (std::size_t index = 0; index < parts.size; ++index) {
+        const engine::TypePart part = run[index];
+        if (index < parts.member_start) {
+            if (part.has(engine::PartFact::is_owned)) return false;
+            continue;
+        }
+        const std::meta::info held = std::meta::dealias(std::meta::remove_all_extents(part.type));
+        if (is_class_or_union(held) && !names_no_object(::foundation::reflect::bare_type(held))) return false;
+    }
+    return true;
+}
+
+// The kept answer of one class, and the class that a pointer to a class with a true answer
+// converts to.  The conversion test reads the answer at a lower cost than a substitute, as
+// is_plain_class_ of foundation/core/TypeParts.h does.
+template <class Class>
+inline constexpr bool names_no_object_v = read_names_no_object(^^Class);
+
+struct NamesNoObjectTest final {
+    template <class Class>
+        requires(names_no_object_v<Class>)
+    consteval NamesNoObjectTest(Class*) noexcept {}
+};
+
+consteval bool names_no_object(std::meta::info type) {
+    return std::meta::is_complete_type(type)
+        && std::meta::is_convertible_type(std::meta::add_pointer(type), ^^NamesNoObjectTest);
+}
+
+// The type of the target of a borrow, with its const.  A const object of a borrow with
+// refers_deep{} gives only const access to its target.  parts are the kept parts of the borrow.
+[[nodiscard]] consteval std::meta::info borrow_place(::foundation::core::detail::TypeParts const& parts,
+                                                     bool is_const_object) {
+    return place_type(parts.borrow_target,
+                      parts.is_borrow_target_const || (is_const_object && parts.gives_const_access));
 }
 
 // The predicate "a place of the type can write the owner" on the walk engine of
@@ -1213,11 +1280,22 @@ template <class Test>
 // the walk reads the target that the kept parts give (TypeParts).  A class that is only
 // declared shows no part, and it counts as no writer.  A class whose state reflection does not
 // show counts as one, so the check fails closed.
+//
+// The const of an object holds for its own bytes, and not for what its pointers name.  So the
+// walk also reads a const object.
+//
+//   written    an object that is not const
+//   constant   a const object, by value or behind a borrow.  Each object that it holds or owns
+//              by value is const too.  A pointer, a reference and a borrow in it still name
+//              their target as the type of that target tells
 class OwnerWriter {
 public:
     using Walk = ::foundation::core::detail::TypeWalk;
     using Node = ::foundation::core::detail::WalkNode;
     using Region = ::foundation::core::detail::WalkRegion;
+
+    static constexpr Region written = Region::first;
+    static constexpr Region constant = Region::second;
 
     consteval explicit OwnerWriter(std::meta::info owner) noexcept : owner_{owner} {}
 
@@ -1236,35 +1314,42 @@ public:
                 break;
             }
         }
-        if (std::meta::is_const_type(place)) return false;
+        const bool is_const = std::meta::is_const_type(place);
         const std::meta::info bare = ::foundation::reflect::bare_type(place);
-        if (bare == owner_) return true;
-        if (is_class_or_union(bare)) walk.push_reached(bare, Region::first);
+        if (bare == owner_) return !is_const;
+        if (!is_class_or_union(bare) || names_no_object(bare)) return false;
+        walk.push_reached(bare, is_const ? constant : written);
         return false;
     }
 
     [[nodiscard]] consteval bool visit(Walk& walk, Node const& node) const {
         namespace engine = ::foundation::core::detail;
         if (!node.may_read) return false;
-        const engine::HeldRun members = walk.held_parts(node);
-        for (std::size_t index = 0; index < members.size(); ++index) {
-            const engine::TypePart part = members[index];
-            if (part.has(engine::PartFact::was_const)) continue;
-            // A part with kept parts is a class that the node holds by value, so the walk
-            // opens it with no second read of its name.
-            if (part.kept != std::meta::info{} && part.type != owner_) {
-                walk.push_held(part, Region::first);
-            } else if (lists_writer(walk, part.type)) {
-                return true;
+        const bool is_const_object = node.region == constant;
+        // A closure states nothing about its captures.
+        const bool is_closure = engine::is_closure_class_(node.type);
+        const engine::TypeParts parts = is_closure ? engine::TypeParts{} : walk.open(node);
+        if (!is_const_object || !gives_const_objects(parts)) {
+            const engine::HeldRun members = walk.held_parts(node);
+            for (std::size_t index = 0; index < members.size(); ++index) {
+                const engine::TypePart part = members[index];
+                // The const of a reference is the one of its target, so the object does not add its own.
+                const bool takes_const = is_const_object && !part.has(engine::PartFact::was_reference);
+                const bool is_const = part.has(engine::PartFact::was_const) || takes_const;
+                // A part with kept parts is a class that the node holds by value, so the walk
+                // opens it with no second read of its name.
+                if (part.kept != std::meta::info{} && part.type != owner_) {
+                    walk.push_held(part, is_const ? constant : written);
+                } else if (lists_writer(walk, place_type(part.type, is_const))) {
+                    return true;
+                }
             }
         }
-        // A closure states nothing about its captures.
-        if (engine::is_closure_class_(node.type)) return false;
-        const engine::TypeParts parts = walk.open(node);
-        const auto is_hit = [this, &walk](std::meta::info type) consteval { return lists_writer(walk, type); };
+        const auto is_hit = [this, &walk, is_const_object](std::meta::info type) consteval {
+            return lists_writer(walk, place_type(type, is_const_object));
+        };
         if (keeps_object(node.type, parts, is_hit)) return true;
-        return parts.borrow_target != std::meta::info{} && !parts.is_borrow_target_const
-            && lists_writer(walk, parts.borrow_target);
+        return parts.borrow_target != std::meta::info{} && lists_writer(walk, borrow_place(parts, is_const_object));
     }
 
     consteval void on_unreadable(Node const& /*node*/) const noexcept {}
@@ -1278,9 +1363,13 @@ private:
 // plain private part of the owner, and no type tells which object it names.  A borrow of the
 // owner itself is a reach of the owner, which OwnerWriter reads.
 //
+// The const of an object holds for its own bytes, and not for what its pointers name.  So each
+// pointer, each reference and each borrow gives its target, also when it is const itself, and
+// the const of the target decides.
+//
 //   held       a value of the nested class, at each depth, and each element of an array.  Each
-//              reference, each pointer and each borrow in it that is not const gives its
-//              target to the region borrowed
+//              reference, each pointer and each borrow in it gives its target to the region
+//              borrowed, or to the region constant when the target is const
 //   handed     a value in a cell of the base that states handoff_cell{}, such as a cell of a
 //              ring, at each depth.  The cell owns the value from the moment one side puts it
 //              in until the other side takes it out.  In such a value, an owner of the base that
@@ -1294,6 +1383,12 @@ private:
 //              the walk of the shared write checks that statement where it reads the class.
 //              So this walk asks no property, and it does not come back to the check of the
 //              owner
+//   constant   a const object, by value or behind a borrow.  No write reaches its own bytes, so
+//              a scalar in it is no hit, and each object that it holds or owns by value is const
+//              too.  An owner and a deep borrow of the base give only const access there
+//              (gives_const_objects).  Each other pointer and each other borrow in the object
+//              gives its target, as in held.  A const class that is only declared shows no
+//              pointer, and it counts as no hit
 class PlainBorrow {
 public:
     using Walk = ::foundation::core::detail::TypeWalk;
@@ -1303,12 +1398,13 @@ public:
     static constexpr Region held = Region::first;
     static constexpr Region handed = Region::second;
     static constexpr Region borrowed = Region::third;
+    static constexpr Region constant = Region::fourth;
 
     consteval explicit PlainBorrow(std::meta::info owner) noexcept : owner_{owner} {}
 
-    // Lists the class that a value of the type holds in the region, held or handed, or the
-    // target of the type when it is a reference, a pointer or an array of pointers.  True for a
-    // plain target.
+    // Lists the class that a value of the type holds in the region, held, handed or constant, or
+    // the target of the type when it is a reference, a pointer or an array of pointers.  A const
+    // class goes to the region constant.  True for a plain target.
     [[nodiscard]] consteval bool lists_held(Walk& walk, std::meta::info type, Region region) const {
         std::meta::info place = std::meta::dealias(type);
         bool is_borrow = std::meta::is_reference_type(place);
@@ -1319,24 +1415,31 @@ public:
             is_borrow = true;
         }
         if (is_borrow) return lists_borrowed(walk, place);
-        if (std::meta::is_const_type(place)) return false;
+        const bool is_const = std::meta::is_const_type(place) || region == constant;
         const std::meta::info bare = ::foundation::reflect::bare_type(place);
-        if (is_class_or_union(bare)) walk.push_reached(bare, region);
+        if (!is_class_or_union(bare) || names_no_object(bare)) return false;
+        walk.push_reached(bare, is_const ? constant : region);
         return false;
     }
 
     // Lists the class of a borrowed object.  True for an object that two plain writes race on.
+    // No write reaches a const pointer, so it stands for its target.
     [[nodiscard]] consteval bool lists_borrowed(Walk& walk, std::meta::info type) const {
         std::meta::info place = std::meta::dealias(type);
         if (std::meta::is_reference_type(place)) place = std::meta::dealias(std::meta::remove_reference(place));
-        if (std::meta::is_array_type(place)) place = std::meta::dealias(std::meta::remove_all_extents(place));
-        if (std::meta::is_const_type(place)) return false;
+        for (;;) {
+            if (std::meta::is_array_type(place)) place = std::meta::dealias(std::meta::remove_all_extents(place));
+            if (!std::meta::is_const_type(place) || !std::meta::is_pointer_type(place)) break;
+            place = std::meta::dealias(std::meta::remove_pointer(place));
+        }
+        const bool is_const = std::meta::is_const_type(place);
         const std::meta::info bare = ::foundation::reflect::bare_type(place);
         if (bare == owner_ || std::meta::is_function_type(bare)) return false;
-        if (!is_class_or_union(bare)) return true;
+        if (!is_class_or_union(bare)) return !is_const;
         if (states(bare, ^^synchronized) || states(bare, ^^payload_cell)) return false;
-        if (!std::meta::is_complete_type(bare)) return true;
-        walk.push_reached(bare, borrowed);
+        if (!std::meta::is_complete_type(bare)) return !is_const;
+        if (is_const && names_no_object(bare)) return false;
+        walk.push_reached(bare, is_const ? constant : borrowed);
         return false;
     }
 
@@ -1346,24 +1449,28 @@ public:
         if (node.region == borrowed) {
             // The kept parts hold no scalar member, and each scalar is a hit here.
             for (const ::foundation::reflect::TypeNode& part : walk.direct_parts(node)) {
-                if (!part.was_const && lists_borrowed(walk, part.type)) return true;
+                if (lists_borrowed(walk, place_type(part.type, part.was_const))) return true;
             }
             return false;
         }
         // A closure states nothing about its captures.
         const bool is_closure = engine::is_closure_class_(node.type);
         const engine::TypeParts parts = is_closure ? engine::TypeParts{} : walk.open(node);
-        const Region region = parts.is_handoff_cell ? handed : node.region;
+        const bool is_const_object = node.region == constant;
+        const Region region = parts.is_handoff_cell && !is_const_object ? handed : node.region;
         // The kept fact states_by_arguments holds only for a class of the base.
-        if (region == held || !parts.states_by_arguments) {
+        const bool reads_members =
+            is_const_object ? !gives_const_objects(parts) : region == held || !parts.states_by_arguments;
+        if (reads_members) {
             const engine::HeldRun members = walk.held_parts(node);
             for (std::size_t index = 0; index < members.size(); ++index) {
                 const engine::TypePart part = members[index];
-                if (part.has(engine::PartFact::was_const)) continue;
+                const bool was_const = part.has(engine::PartFact::was_const);
+                const std::meta::info place = place_type(part.type, was_const);
                 if (part.kept != std::meta::info{}) {
-                    walk.push_held(part, region);
-                } else if (part.has(engine::PartFact::was_reference) ? lists_borrowed(walk, part.type)
-                                                                     : lists_held(walk, part.type, region)) {
+                    walk.push_held(part, was_const ? constant : region);
+                } else if (part.has(engine::PartFact::was_reference) ? lists_borrowed(walk, place)
+                                                                     : lists_held(walk, place, region)) {
                     return true;
                 }
             }
@@ -1372,8 +1479,7 @@ public:
             return lists_held(walk, type, region);
         };
         if (keeps_object(node.type, parts, is_hit)) return true;
-        return parts.borrow_target != std::meta::info{} && !parts.is_borrow_target_const
-            && lists_borrowed(walk, parts.borrow_target);
+        return parts.borrow_target != std::meta::info{} && lists_borrowed(walk, borrow_place(parts, is_const_object));
     }
 
     // A class whose state reflection does not show counts as plain, so the check fails closed.
@@ -1461,7 +1567,7 @@ private:
     static_cast<void>(
         refl::find_parameter(function, [owner, &does_reach_owner, &has_proof, &open_token](std::meta::info parameter) {
             const refl::TypeNode part = refl::node_reached_indirectly(std::meta::type_of(parameter));
-            if (!part.was_const && can_write_owner(part.type, owner)) does_reach_owner = true;
+            if (can_write_owner(std::meta::type_of(parameter), owner)) does_reach_owner = true;
             if (is_proof_parameter(part, owner)) has_proof = true;
             if (open_token == std::meta::info{} && is_open_token_of(part.type, owner)) open_token = part.type;
             return false;

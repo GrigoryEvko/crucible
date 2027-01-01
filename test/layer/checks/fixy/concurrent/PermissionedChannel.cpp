@@ -4,6 +4,8 @@
 
 #include <fixy/concurrent/HandleTraits.h>
 #include <fixy/concurrent/MergeRing.h>
+#include <foundation/ChannelBinding.h>
+#include <foundation/Transfer.h>
 
 namespace fixy::concurrent {
 
@@ -536,6 +538,18 @@ static_assert(WideWire::ProducerEnd::channel_capacity == WideWire::channel_capac
 // on another thread, so a handle is no value of a channel.
 static_assert(::foundation::transfer::Synchronized<Wire> && ::foundation::transfer::Synchronized<Pool>
               && ::foundation::transfer::Synchronized<Lanes>);
+// The producer side of a pool is no proof, and its doors take none.  The check of synchronized{}
+// (the nested classes of foundation/Transfer.h) admits it, because it reaches no way back to the
+// channel.  Its const identity is the one member that names the channel, and it holds the
+// address as a number.
+template <class Channel>
+consteval bool gives_an_identity_no_way_back() {
+    namespace check = ::foundation::transfer::detail;
+    constexpr std::meta::info identity = ^^::foundation::ChannelIdentity<Channel> const;
+    return !check::is_proof_type(^^::foundation::ChannelIdentity<Channel>, ^^Channel)
+        && !check::can_write_owner(identity, ^^Channel) && !check::holds_plain_borrow(identity, ^^Channel);
+}
+static_assert(gives_an_identity_no_way_back<Pool>());
 static_assert(::foundation::transfer::Sendable<Pool::ProducerEnd>
               && ::foundation::transfer::SendableBeside<Pool::ProducerEnd>
               && !::foundation::transfer::SendableOwned<Pool::ProducerEnd>);
