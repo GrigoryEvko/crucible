@@ -47,7 +47,7 @@
 //   the largest part of it.  An op with few records still takes some hundred bytes, so a region has at
 //   least kUsualRecords rows for each op.  The regions that wait hold at most the records of one log
 //   of the default budget.  Four regions of 60,000 usual ops go below that limit.  With a limit of
-//   three such regions, a program that records an op each 1.4 us loses ops behind the packing.
+//   three such regions, a program that records an op each 1.4 us fills the ring behind the packing.
 //
 //   The build stage waits for the room before it builds the region, and it counts the rows when it
 //   has the region, because a refused build gives none.  The publish stage gives the rows back when
@@ -56,16 +56,17 @@
 //   pipeline adds them up (BackgroundThread::list_bounded_parts).
 //
 // Pace
-//   The slowest stage sets the rate of the pipeline, at each limit.  A full ring refuses an op and
-//   loses it, so a program that stays faster than that stage loses ops after some time.  A limit
-//   only sets how long a burst can be.
+//   The slowest stage sets the rate of the pipeline, at each limit.  At a full ring the program waits
+//   (crucible/RoomWait.h), so a program that stays faster than that stage goes on at its rate after some
+//   time.  A program whose setting permits no pause leaves ops out instead.  A limit only sets how long a
+//   burst can be.
 //
 //   Let t be the time between two ops of the program, and s the time of the slowest stage for one op.
 //   While s is more than t, each op of the program leaves 1 - t / s ops to wait.  The regions that
 //   wait hold 262,144 usual ops, so they cover a burst of 262,144 / (1 - t / s) ops in front of the
 //   publish stage.  A stage that takes two times as long as the program gets a burst of 524,288 ops,
 //   and one that takes a quarter more gets 1,310,720.  A longer burst fills the works in flight, then
-//   the ring, and then it loses ops.
+//   the ring, and then the program waits.
 //
 // Threads
 //   The stage before the channel is the one taker, and the stage after it is the one giver.  Each

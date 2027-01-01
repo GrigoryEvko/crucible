@@ -23,7 +23,10 @@
 // dispatcher thread only, which the kernel keeps for each thread
 // (crucible/warden/PreemptionCounter.h): a park of a stage of the
 // pipeline, or a switch of another thread of the process, is no miss
-// of the dispatcher. The same argument holds for
+// of the dispatcher. One wait of the dispatcher is a miss that the count
+// does not see: at a full buffer of the recording it sleeps until a stage
+// gives room back (crucible/RoomWait.h). That switch is voluntary, and
+// crucible/RecordPauses.h counts the pauses and their time. The same argument holds for
 // the first-in-first-out class. Under the time-shared class preemption
 // is ordinary rather than anomalous, and the watchdog belongs disabled.
 //

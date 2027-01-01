@@ -564,7 +564,8 @@ public:
     //     and replays the op of that entry
     //   - the record mode reserves the slot at the head of the ring, builds
     //     the entry in that slot, appends the records of the op to the log,
-    //     and commits the slot.  A full ring drops the op, as record_op does
+    //     and commits the slot.  At a full ring, the program sleeps until it has
+    //     room, and the op is dropped only when no room comes, as in record_op
     //
     // A divergence, a pending region and an activation take a cold path,
     // which builds the entry again on the stack from the same source and

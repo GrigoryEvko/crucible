@@ -3668,7 +3668,8 @@ public:
         // past the head that the build read, or a record that the consumer
         // released.  The record path publishes the records of an op before
         // the op, and the publish stage releases the records of a work only
-        // after its build, so only a raw entry or a wrong release gives it.
+        // after the build copied them (crucible/CopyNotice.h), so only a raw
+        // entry or a wrong release gives it.
         MetaRunNotPublished,
         // An entry that the trust ladder refuses: its word of the data slots
         // names a slot past the five inline slots, or the op has more inputs

@@ -162,7 +162,8 @@ concept MetaLogConsumerViewArg = std::is_same_v<View, MetaLogConsumerView>;
 // that holds the consumer side and is not the thread of the releases (the
 // build stage of the background thread) keeps the run unreleased by the
 // order of its stages: the publish stage releases the records of a work only
-// after the build of that work.
+// after the build stage told that it copied them (crucible/CopyNotice.h).  So
+// the run of a work is dead from that tell on, also while its build goes on.
 class PublishedRun {
 public:
     PublishedRun(PublishedRun const&) = default;

@@ -138,7 +138,9 @@ struct GraphPublishTag {};
 // foreground that records one op in each 10 ns puts 6500 ops into the ring in
 // 65 microseconds, a tenth of the CAPACITY of the ring.  But the scheduler can
 // run the drain stage late when each core has work.  A burst of more than
-// CAPACITY ops then meets a full ring, and the ring refuses the ops past it.
+// CAPACITY ops then meets a full ring, and the program sleeps until the stage gives
+// slots back (crucible/RoomWait.h).  The ring refuses an op only when the setting permits
+// no pause, or after a pause that ended at its limit.
 // A refused op is the degrade path of the record.  The op leaves no mark in the
 // ring, so the stream that the detect stage reads has a gap.  The pipeline
 // builds no region that holds the gap, and the whole iterations after it give
@@ -410,7 +412,7 @@ template <class Input>
 // the arms in any sequence is live (the arms).
 //
 // Each channel of the loop states its capacity.  The ring holds
-// TraceRing::CAPACITY ops, and a full ring refuses an op with no wait, so the
+// TraceRing::CAPACITY ops.  The loop has one period with fewer ops than that, so its
 // record never waits on the drain stage.  The count holds each bump, so the
 // publish stage never waits on it.  The mailbox holds one job, and the done
 // mark of a job is one flag.  The handles of the three channels between the
@@ -431,10 +433,16 @@ template <class Input>
 // (DrainTraceRingFn), and PublishStage the bump of the count, the serve of
 // the mailbox and the region callback.
 //
+// The loop does not hold the pause of the program at a full buffer (crucible/RoomWait.h):
+// the ring, the metadata log, the tail ring and the marks of the forwards each can stop the
+// record until a stage gives room back.  ensure_arms_live proves nothing about these waits.
+// RoomWait.h states why each of them ends: no stage waits for the program, the program also goes
+// on when the pipeline is through with each op, and each pause has a limit.
+// test/model/test_model_record_room.cpp searches the two sides of the wait.
+//
 // These cells wait on nothing, so the loop holds no end of them: the metadata
-// log, which gives an op no records when it is full and releases its tail
-// with no wait, the publication slot, which keeps the newest region, the
-// regions that the foreground holds, which the marks call of the publish stage
+// log, whose release moves its tail with no wait, the publication slot, which
+// keeps the newest region, the regions of the foreground, which the marks call of the publish stage
 // reads one time and takes none of while the foreground writes them
 // (crucible/HeldRegions.h), and the stop signal, which the drain stage reads
 // before each poll and in the check of each park.
