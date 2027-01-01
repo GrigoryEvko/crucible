@@ -55,14 +55,15 @@ template <auto N>
 
 // A copy of the first count records of an array of a test, as the list that
 // a test seals (SealedRecords of crucible/ValidatedOp.h).  The process ends
-// when the count does not fit the array, as for each other broken fixture.
-// O(count).
-template <auto N>
-[[nodiscard]] ::fixy::FixedList<TensorMeta, N> record_list_of(::fixy::FixedArray<TensorMeta, N> const& metas,
-                                                              uint32_t count) noexcept {
-    ::fixy::FixedList<TensorMeta, N> list{};
+// when the count does not fit the list, as for each other broken fixture.  The
+// list has room for Most records.  O(Most), because a list starts with a value
+// in each place.
+template <auto N, std::size_t Most = N>
+[[nodiscard]] ::fixy::FixedList<TensorMeta, Most> record_list_of(::fixy::FixedArray<TensorMeta, N> const& metas,
+                                                                 uint32_t count) noexcept {
+    ::fixy::FixedList<TensorMeta, Most> list{};
     for (TensorMeta const& meta : records_of(metas, count))
-        (void)list.append(meta).expect("the count of the records fits the array of the test");
+        (void)list.append(meta).expect("the count of the records fits the list");
     return list;
 }
 
@@ -93,17 +94,28 @@ ValidatedOp certify_synthetic_op(TraceRing::SealedEntry const&, SealedRecords<N>
 ValidatedOp certify_synthetic_op(TraceRing::SealedEntry const&&) =
     delete("the op keeps a Ref of the sealed entry, and a temporary sealed entry ends before the op");
 
+// A list with room for the most records of an op takes about 20 KiB, and most ops have few of them.  So an op with at
+// most so many records gets a small list.
+inline constexpr std::size_t kFewRecords = 8;
+
 // Runs body with the op of an entry that a test built and of the first count
 // records of an array of the test, and gives the result of body.  The entry
 // and the records are sealed copies that live in the call, so a later write
 // to the entry or to the array changes no op, and the result of body holds no
-// borrow of the op.  O(count), and the cost of body.
+// borrow of the op.  At most kFewRecords records get a small list.  The cost is
+// the one of the list and of body.
 template <auto N, class Body>
     requires std::is_invocable_v<Body&&, ValidatedOp const&>
           && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, ValidatedOp const&>>
 decltype(auto) with_synthetic_op(const TraceRing::Entry& entry, ::fixy::FixedArray<TensorMeta, N> const& metas,
                                  uint32_t count, Body&& body) {
     auto const sealed = seal_entry(entry);
+    if constexpr (N > kFewRecords) {
+        if (count <= kFewRecords) {
+            SealedRecords<kFewRecords> const records{record_list_of<N, kFewRecords>(metas, count)};
+            return static_cast<Body&&>(body)(certify_synthetic_op(sealed, records));
+        }
+    }
     SealedRecords<N> const records{record_list_of(metas, count)};
     return static_cast<Body&&>(body)(certify_synthetic_op(sealed, records));
 }

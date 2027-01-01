@@ -47,6 +47,9 @@ using crucible::Vigil;
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 constexpr fp::WaitLimit kLimit{std::uint32_t{60000}};
 constexpr uint32_t kModels = 3;
+// A program starts no step after so many ops.  So one large model does not decide the time of the test, and a model of
+// the most ops still gets four steps: the recording of its region and the replay of it.
+constexpr uint64_t kMostStepOps = 200000;
 // A pause that comes near this time lost its wake.
 constexpr uint64_t kLongestPause = uint64_t{60} * 1000000000;
 constexpr uint64_t kNever = ~uint64_t{0};
@@ -345,6 +348,7 @@ void run_step(Session& session, Random& random, MostRecords& records) {
     }
     for (uint32_t place = 0; place < model.ops; ++place) {
         give_op(vigil, model, place, records, Door::dispatch);
+        ++session.given_ops;
         if (place == events.flush_at) CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
         if (place == events.rollback_at) {
             static_cast<void>(vigil.rollback());
@@ -363,7 +367,7 @@ void run_step(Session& session, Random& random, MostRecords& records) {
     Session first = start_session(make_plan(random, kLeastOps));
     Session second = start_session(make_plan(random, kLeastOps));
     const uint64_t steps = 4 + random.below(8);
-    for (uint64_t step = 0; step < steps; ++step) {
+    for (uint64_t step = 0; step < steps && first.given_ops + second.given_ops < kMostStepOps; ++step) {
         Session& session = random.happens(4) ? second : first;
         run_step(session, random, records);
         check_losses(session);
