@@ -1090,6 +1090,9 @@ public:
         return made;
     }
 
+    // The part at PLACE of the hidden object of a structured binding has the name of DECL.
+    void name_part(int place, tree decl) { part_names_[place] = decl; }
+
     // True when PLACE is a part that a door gives, such as at() of a Record or operator* of
     // a Box, and no element of an array (the parts).
     bool is_door_part(int place) const {
@@ -1276,6 +1279,10 @@ public:
                 if (node.index < 0) {
                     return text(node.parent) + "[]";
                 }
+                auto const named = part_names_.find(place);
+                if (named != part_names_.end()) {
+                    return identifier_text(DECL_NAME(named->second));
+                }
                 // A part of a std::pair has the name of its member.
                 tree const whole = type(node.parent);
                 if (whole != NULL_TREE && TREE_CODE(whole) == ARRAY_TYPE && node.index != kOwnedIndex) {
@@ -1327,6 +1334,7 @@ private:
     std::vector<Node> nodes_;
     std::unordered_map<std::uint64_t, int> index_;
     std::unordered_map<int, tree> part_types_;  // the type of each part, by its place
+    std::unordered_map<int, tree> part_names_;  // the name of a structured binding for a part, by its place
 };
 
 // ── The records of the effects and of the uses ──────────────────────────
@@ -4179,6 +4187,10 @@ private:
         int const part = part_given_by(value, bound_part_index_of);
         if (part != kNoPlace) {
             state_.names.emplace(static_cast<int>(DECL_UID(decl)), part);
+            tree const hidden = places_.root_decl(part);
+            if (VAR_P(hidden) && DECL_DECOMPOSITION_P(hidden) && TREE_CODE(TREE_TYPE(hidden)) != REFERENCE_TYPE) {
+                places_.name_part(part, decl);
+            }
         }
     }
 
@@ -11501,7 +11513,9 @@ std::string judged_text(const JudgedEnd& end) {
 // lend ends before the callee reads the borrow outside a closure.
 std::string judged_through_text(const StaleUse& use, const JudgedEnd& end) {
     std::string const text = judged_text(end);
-    if (!text.empty() || end.kind != EndKind::call) {
+    // A callee that got the owner by a value can move it on, and only an end of it counts (the order in a
+    // body).
+    if (!text.empty() || end.kind != EndKind::call || use.needs_fact) {
         return text;
     }
     const TakingEnds& ends = ends_of(end.taking);

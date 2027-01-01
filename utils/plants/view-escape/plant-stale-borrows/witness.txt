@@ -1695,12 +1695,12 @@ exit bound_parts fail
 finding bound_parts view-escape stale-borrow src/bound_parts.cpp:30:12 | borrow of items in view after the end of the scope of the object of a binding
 finding bound_parts view-escape stale-borrow src/bound_parts.cpp:40:12 | borrow of items in view after the end of the scope of the object of a binding
 finding bound_parts view-escape stale-borrow src/bound_parts.cpp:48:12 | borrow of items in view after a call of planted::take_items with a temporary
-finding bound_parts view-escape stale-borrow src/bound_parts.cpp:58:12 | borrow of the object of a binding in view after the end of the scope of the object of a binding
+finding bound_parts view-escape stale-borrow src/bound_parts.cpp:58:12 | borrow of own in view after the end of the scope of the object of a binding
 finding bound_parts view-escape stale-borrow src/bound_parts.cpp:65:21 | borrow of items in view after a call of planted::take_items with a temporary
 error bound_parts src/bound_parts.cpp:30 | this use reads a borrow of items in view after the end of the scope of the object of a binding
 error bound_parts src/bound_parts.cpp:40 | this use reads a borrow of items in view after the end of the scope of the object of a binding
 error bound_parts src/bound_parts.cpp:48 | this use reads a borrow of items in view after a call of planted::take_items with a temporary
-error bound_parts src/bound_parts.cpp:58 | this use reads a borrow of the object of a binding in view after the end of the scope of the object of a binding
+error bound_parts src/bound_parts.cpp:58 | this use reads a borrow of own in view after the end of the scope of the object of a binding
 error bound_parts src/bound_parts.cpp:65 | this use reads a borrow of items in view after a call of planted::take_items with a temporary
 
 # In the unit two_members the code reads the View of one member after the end of its owner: of an
