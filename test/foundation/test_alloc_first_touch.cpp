@@ -4,6 +4,9 @@
 //   - A PageBox, a PageArray and a ReservedRing hold the policy first_touch from
 //     their mint on, as the kernel tells it for the first and the last byte.  A box
 //     that takes a span of the cache holds it too.
+//   - A ReservedRing whose Owner names a node holds a policy with that node, from its
+//     mint on or from a later bind of its range.  Its segments for huge pages hold the
+//     policy and the advice of huge pages, and the others those of base pages.
 //   - A bind of a reservation gives first_touch.  The policy stays after a decommit
 //     and after the next touch of a page.
 //   - A child of a fork reads the same policy for the objects of its parent.
@@ -24,6 +27,7 @@
 #include <fixy/os/Process.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/KernelFloor.h>
 #include <foundation/os/PageSource.h>
 
 #include <cstddef>
@@ -32,6 +36,7 @@
 
 #include "../filtered_call.h"
 #include "limited_child.h"
+#include "smaps_record.h"
 
 namespace {
 
@@ -52,12 +57,17 @@ using Words = ::fixy::FixedArray<std::uint64_t, kWords>;
 // The one class that reaches the bytes of its ring.
 class RingOwner final {
 public:
-    explicit RingOwner(TestRunnerCtx const& test) noexcept
-        : ring_{alloc::mint_reserved_ring<std::uint64_t, RingOwner>(test.cap().alloc, alloc::RingRecords{kWords},
-                                                                    alloc::RingRecords{kWords / 4})
-                    .expect("the host reserves and commits a small ring")} {}
+    explicit RingOwner(TestRunnerCtx const& test, os::Placement placement = os::Placement::first_touch(),
+                       alloc::RingRecords capacity = alloc::RingRecords{kWords},
+                       alloc::RingRecords segment = alloc::RingRecords{kWords / 4},
+                       ::fixy::Option<alloc::HugeSegments> huge = ::fixy::none) noexcept
+        : ring_{
+              alloc::mint_reserved_ring<std::uint64_t, RingOwner>(test.cap().alloc, capacity, segment, huge, placement)
+                  .expect("the host reserves and commits a small ring")} {}
 
     [[nodiscard]] ::fixy::View<std::uint8_t> storage() & noexcept { return ring_.storage(); }
+    [[nodiscard]] bool takes_huge_pages() const noexcept { return ring_.takes_huge_pages(); }
+    [[nodiscard]] os::Placement bind_range(os::Placement placement) noexcept { return ring_.bind_range(placement); }
 
 private:
     alloc::ReservedRing<std::uint64_t, RingOwner> ring_;
@@ -103,6 +113,67 @@ void test_owners_hold_the_policy(TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, has_policy(test, box.storage(), RangePolicyKind::first_touch));
     }
     ::fixy::check::pass(test, "a ring, an array and a box hold the policy first_touch from their mint on\n");
+}
+
+// A ring whose mint names a node holds a policy with that node.  A later bind of its range replaces the
+// policy, and it changes no byte.
+void test_ring_takes_the_placement_of_its_owner(TestRunnerCtx const& test) {
+    os::Placement const here = os::Placement::on_node(os::current_node().expect("the host tells the node of a thread"));
+    RingOwner ring{test, here};
+    // policy_of gives no kind for a policy with a node.
+    CRUCIBLE_TEST_ASSERT(test, policy_of(test, ring.storage()).is_none());
+    ::fixy::fill(ring.storage(), std::uint8_t{0x5A});
+    CRUCIBLE_TEST_ASSERT(test, ring.bind_range(os::Placement::first_touch()) == os::Placement::first_touch());
+    CRUCIBLE_TEST_ASSERT(test, has_policy(test, ring.storage(), RangePolicyKind::first_touch));
+    CRUCIBLE_TEST_ASSERT(test, ring.bind_range(here) == here);
+    CRUCIBLE_TEST_ASSERT(test, policy_of(test, ring.storage()).is_none());
+    for (std::uint8_t const byte : ring.storage())
+        CRUCIBLE_TEST_ASSERT(test, byte == 0x5A);
+    ::fixy::check::pass(test, "a ring takes the placement of its Owner at the mint and later\n");
+}
+
+// True when the bytes hold the policy of one node for huge pages, or for base pages.
+[[nodiscard]] bool keeps_near(TestRunnerCtx const& test, ::fixy::View<std::uint8_t> bytes,
+                              os::PageKind pages) noexcept {
+    bool const has_word =
+        os::judge_flag(os::KernelFlag::memory_policy_preferred_many, os::running_kernel()) == os::FlagVerdict::admitted;
+    RangePolicyKind const wanted =
+        has_word && pages == os::PageKind::base ? RangePolicyKind::preferred_many : RangePolicyKind::preferred;
+    return ::fixy::numa::read_range_memory_policy(test, bytes)
+        .match([wanted](::fixy::numa::RangeMemoryPolicy policy) noexcept { return policy.kind == wanted; },
+               [](::fixy::numa::RangePolicyRefusal) noexcept { return false; });
+}
+
+// A ring of four units of 2 MiB, whose first unit takes base pages and whose others take huge ones.  On
+// the node of its thread, each part has the policy and the advice of its pages, at the mint and after a
+// later bind.
+void test_ring_gives_each_part_the_policy_of_its_pages(TestRunnerCtx const& test) {
+    using ::crucible::test::bytes_with_advice;
+    using ::crucible::test::MappingAdvice;
+    constexpr std::size_t kUnit = ::foundation::core::kHugePageBytes.raw();
+    constexpr std::size_t kUnitWords = kUnit / sizeof(std::uint64_t);
+    os::Placement const here = os::Placement::on_node(os::current_node().expect("the host tells the node of a thread"));
+    std::uint64_t const huge_before = bytes_with_advice(test, MappingAdvice::huge).mapped;
+    std::uint64_t const no_huge_before = bytes_with_advice(test, MappingAdvice::no_huge).mapped;
+    RingOwner ring{test, here, alloc::RingRecords{4 * kUnitWords}, alloc::RingRecords{kUnitWords},
+                   ::fixy::some(alloc::HugeSegments{.first = alloc::RingSegments{1}, .end = alloc::RingSegments{4}})};
+    if (!ring.takes_huge_pages()) {
+        CRUCIBLE_TEST_ASSERT(test, keeps_near(test, ring.storage(), os::PageKind::base));
+        ::fixy::check::pass(test, "a ring on a host with a larger page keeps base pages near\n");
+        return;
+    }
+    auto const expect_each_part = [&] {
+        CRUCIBLE_TEST_ASSERT(test, keeps_near(test, ring.storage().prefix_up_to(kUnit), os::PageKind::base));
+        CRUCIBLE_TEST_ASSERT(test, keeps_near(test, ring.storage().suffix_after(kUnit), os::PageKind::huge));
+        CRUCIBLE_TEST_ASSERT(test, bytes_with_advice(test, MappingAdvice::huge).mapped == huge_before + 3 * kUnit);
+        // The allocator of the base gives its own ranges this advice too.
+        CRUCIBLE_TEST_ASSERT(test, bytes_with_advice(test, MappingAdvice::no_huge).mapped >= no_huge_before + kUnit);
+    };
+    expect_each_part();
+    CRUCIBLE_TEST_ASSERT(test, ring.bind_range(os::Placement::first_touch()) == os::Placement::first_touch());
+    CRUCIBLE_TEST_ASSERT(test, ring.bind_range(here) == here);
+    expect_each_part();
+    ::fixy::check::pass(test, "each part of a ring has the policy and the advice of its pages\n");
 }
 
 void test_policy_stays_after_a_decommit(TestRunnerCtx const& test) {
@@ -188,6 +259,8 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     if (serves_policies(test)) {
         test_owners_hold_the_policy(test);
+        test_ring_takes_the_placement_of_its_owner(test);
+        test_ring_gives_each_part_the_policy_of_its_pages(test);
         test_policy_stays_after_a_decommit(test);
         test_child_of_a_fork_holds_the_policy(test);
     } else {

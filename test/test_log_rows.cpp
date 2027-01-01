@@ -16,6 +16,7 @@
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/NumaNode.h>
 #include <foundation/reflect/Mix.h>
 
 #include "foundation/smaps_record.h"
@@ -301,11 +302,49 @@ void test_the_segments_written_out_have_a_count() {
 void test_the_writer_leaves_its_cpu() {
     SingleRows rows{kAlloc, map_rows<SingleRows>(64, ::fixy::none)};
     CRUCIBLE_TEST_ASSERT(kTest, rows.writer_cpu().is_none());
-    rows.note_writer_cpu();
+    rows.note_writer();
     CRUCIBLE_TEST_ASSERT(kTest, rows.writer_cpu().is_some_and([](auto cpu) noexcept {
         return ::foundation::algebra::lattices::mask_of_cpu(cpu).is_some();
     }));
     ::fixy::check::pass(kTest, "  the writer leaves its CPU: PASSED\n");
+}
+
+// A memory node is the home of a writer kHomeTurns turns after the first look of the releaser that found
+// it there.  A writer that goes back and forth has no home, however long it does so, and a node past the
+// base names none.
+void test_a_writer_has_a_home_after_some_turns() {
+    using ::foundation::os::NumaNodeId;
+    SingleRows rows{kAlloc, map_rows<SingleRows>(64, ::fixy::none)};
+    SingleRows::Cursor cursor = SingleRows::cursor_at(0);
+    uint64_t head = 0;
+    // Writes the turns on the node, and releases each one.  The result is the home of the writer.
+    auto const home_after = [&rows, &cursor, &head](uint32_t node, uint64_t turns) noexcept {
+        for (uint64_t turn = 0; turn < turns; ++turn) {
+            uint64_t const tail = head;
+            rows.note_writer_at({.cpu = 3, .node = node});
+            for (; head < tail + kSegment; ++head) {
+                bool const is_written =
+                    put_rows<SingleRows, 1>(rows, cursor, head, 1, 0, [tail]() noexcept { return tail; });
+                CRUCIBLE_TEST_ASSERT(kTest, is_written);
+            }
+            rows.leave_turns(tail, head);
+        }
+        return rows.writer_home(head);
+    };
+    constexpr uint64_t kTurns = SingleRows::kHomeTurns;
+    auto const second = ::fixy::some(NumaNodeId::constant<1>());
+    CRUCIBLE_TEST_ASSERT(kTest, rows.writer_home(0).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, home_after(1, kTurns).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, home_after(1, 1) == second);
+    CRUCIBLE_TEST_ASSERT(kTest, home_after(1, 1000) == second);
+    for (int round = 0; round < 10; ++round) {
+        CRUCIBLE_TEST_ASSERT(kTest, home_after(0, kTurns).is_none());
+        CRUCIBLE_TEST_ASSERT(kTest, home_after(1, kTurns).is_none());
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, home_after(1, 1) == second);
+    CRUCIBLE_TEST_ASSERT(kTest, home_after(::foundation::os::kMaxNumaNodes, 2 * kTurns).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, rows.writer_cpu().is_some());
+    ::fixy::check::pass(kTest, "  a writer has a home after some turns on a node: PASSED\n");
 }
 
 // A buffer with small pages gives the kernel no advice, so no fault of it waits for a compaction.
@@ -321,6 +360,7 @@ int main() {
     test_small_pages_give_no_advice();
     test_the_segments_written_out_have_a_count();
     test_the_writer_leaves_its_cpu();
+    test_a_writer_has_a_home_after_some_turns();
     for (uint64_t seed = 1; seed <= 20; ++seed) {
         walk<ManyRows, 32>(seed, 2000);
         walk<SingleRows, 1>(seed + 1000, 2000);

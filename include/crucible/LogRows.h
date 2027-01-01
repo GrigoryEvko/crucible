@@ -48,6 +48,26 @@
 //   The other cure is a longer way between two uses of a segment, until the lines leave the L3 of the
 //   readers alone.  That needs 32 ready segments for an L3 of 16 MiB, 22 MiB of pages, and the gain is
 //   the same.  With 16 segments in turn, an op takes 4,010 cycles.
+//
+// Memory nodes
+//   The whole range is bound to one memory node, the one of the thread that maps the buffer.  So a
+//   page that the releaser makes ready comes from that node too, and not from the node of the releaser.
+//   A range with no node of its own also gets far pages while the kernel frees memory on the near node
+//   (kMemoryPolicyPreferredMany of foundation/os/MemoryPolicyWords.h).
+//
+//   The writer leaves its node with its CPU at each turn (note_writer), and the releaser looks at it at
+//   the end of each turn.  When the writer stayed on another node for kHomeTurns turns, the releaser
+//   binds the range to that node (bind_to).  The releaser counts the turns, so a row and a turn of the
+//   writer pay nothing for it.  The segments that have pages stay where they are, and the writer takes
+//   them again until a rest gives their pages back.
+//
+//   The ring gives its small pages and its huge pages the policy of their kind (place_ring_ of
+//   foundation/alloc/ReservedRing.h).  So a segment that finds no huge page on the node gets small
+//   pages, and no huge page of another node.
+//
+//   A call of the bind takes the lock of the address space, and a page fault of any thread waits for
+//   it: 95 us in the longest case of a writer that takes its own faults, for the call of the whole
+//   range.  A writer with ready segments takes no fault, so no row of it waits.
 
 #include <fixy/Core.h>
 #include <fixy/os/ThpMode.h>
@@ -59,6 +79,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/os/CacheLines.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/NumaNode.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/Vdso.h>
 
@@ -104,6 +125,7 @@ namespace crucible::detail {
 
 using ::foundation::algebra::lattices::CpuIndex;
 using ::foundation::alloc::TakeOrder;
+using ::foundation::os::NumaNodeId;
 
 // MostRun is the largest run of one write, and MostRows the largest capacity of the type.  Order tells
 // which segment with pages the writer takes (TakeOrder).
@@ -116,6 +138,12 @@ public:
     // there that it asks for: the rows of one usual op (stop_in_turn_).
     static constexpr uint64_t kApproachRows = ::fixy::min(uint64_t{64}, SegmentRows / 4);
     static constexpr uint64_t kApproachSlots = 4;
+    // The turns on one memory node after which the node is the home of the writer (writer_home).  The
+    // provisioner holds 16 ready segments or more, and a bind moves no page of them.  So the writer fills
+    // old pages in its first turns on a node, and a bind before the end of 8 turns gives it nothing.  A
+    // thread that goes back and forth in less than 8 turns causes no bind, and each other one causes at
+    // most one bind in 8 turns.
+    static constexpr uint64_t kHomeTurns = 8;
 
     using Run = ::foundation::alloc::RingRun<T, MostRun>;
     // The ring has room for two times the live turns, so as many segments are the most.
@@ -139,17 +167,21 @@ public:
     private:
         friend class LogRows;
 
-        MappedRows(uint64_t capacity, ::fixy::Option<::foundation::alloc::RingSegments> small, Ring ring) noexcept
-            : capacity_{capacity}, small_{small}, ring_{std::move(ring)} {}
+        MappedRows(uint64_t capacity, ::fixy::Option<::foundation::alloc::RingSegments> small, uint64_t bound,
+                   Ring ring) noexcept
+            : capacity_{capacity}, small_{small}, bound_{bound}, ring_{std::move(ring)} {}
 
         uint64_t capacity_;
         ::fixy::Option<::foundation::alloc::RingSegments> small_;
+        // The first value of Keeper::bound.
+        uint64_t bound_;
         Ring ring_;
     };
 
     // Reserves the address space of a buffer of capacity rows, a power of two from MostRun up to
     // MostRows, with two turns or more.  No page has a frame.  It gives the error number of a host that
-    // refuses.
+    // refuses.  The pages come from the memory node of the calling thread (the memory nodes), or from the
+    // one of their first write on a host that names no node.
     //
     // With a count of small segments, the buffer has a provisioner:
     //   - With LogPages::huge, the segments past the small ones that the provisioner fills can take
@@ -161,10 +193,18 @@ public:
     try_map(::foundation::effects::Alloc allocation, uint64_t capacity,
             ::fixy::Option<::foundation::alloc::RingSegments> small = ::fixy::none,
             LogPages pages = LogPages::small) noexcept {
+        uint64_t bound = kNoNode;
+        ::foundation::os::Placement placement = ::foundation::os::Placement::first_touch();
+        for (NumaNodeId const here : ::foundation::os::current_node().ok()) {
+            bound = here.raw();
+            placement = ::foundation::os::Placement::on_node(here);
+        }
         return ::foundation::alloc::mint_reserved_ring<T, LogRows, MostRun>(
                    allocation, records_of_(2 * capacity), records_of_(SegmentRows),
-                   pages == LogPages::huge ? huge_segments_(capacity, small) : ::fixy::none)
-            .map([capacity, small](Ring ring) noexcept { return MappedRows{capacity, small, std::move(ring)}; });
+                   pages == LogPages::huge ? huge_segments_(capacity, small) : ::fixy::none, placement)
+            .map([capacity, small, bound](Ring ring) noexcept {
+                return MappedRows{capacity, small, bound, std::move(ring)};
+            });
     }
 
     LogRows(::foundation::effects::Alloc allocation, MappedRows mapped) noexcept
@@ -173,7 +213,8 @@ public:
           turns_{allocation,
                  ::foundation::core::mint_power_of_two<::foundation::alloc::LiveTurnsTag>(capacity_ / SegmentRows)
                      .expect("the count of the live turns is a power of two"),
-                 mapped.small_.is_some() ? late_segments_(capacity_) : 0} {}
+                 mapped.small_.is_some() ? late_segments_(capacity_) : 0},
+          keeper_{.bound = mapped.bound_} {}
 
     [[nodiscard]] uint64_t capacity() const noexcept { return capacity_; }
     [[nodiscard]] uint64_t cold_takes() const noexcept { return cold_takes_.load_acquire(); }
@@ -251,21 +292,45 @@ public:
         cursor.entered_end += SegmentRows;
     }
 
-    // Keeps the CPU of the calling thread, the writer, for the releaser (writer_cpu).  The owner of
-    // the buffer calls it beside enter, one time for each turn.  Complexity: one call of the vDSO, or
-    // one system call on aarch64, whose vDSO does not give the CPU.
-    void note_writer_cpu() noexcept {
+    // Keeps the CPU and the memory node of the calling thread, the writer, for the releaser
+    // (writer_cpu, writer_home).  The owner of the buffer calls it beside enter, one time for each turn.
+    // Complexity: one call of the vDSO, or one system call on aarch64, whose vDSO does not give the CPU.
+    void note_writer() noexcept {
         ::foundation::os::read_current_cpu_place().match(
-            [this](::foundation::os::CpuPlace here) noexcept { writer_cpu_.store_release(here.cpu); },
+            [this](::foundation::os::CpuPlace here) noexcept { note_writer_at(here); },
             [](::foundation::os::Errno) noexcept {});
+    }
+
+    // The same for a writer at the place here.  One store.
+    void note_writer_at(::foundation::os::CpuPlace here) noexcept {
+        writer_.store_release(::fixy::bit_cast<uint64_t>(here));
     }
 
     // The CPU of the writer at its last note, or none before the first one.  Any thread can read it.
     // Linux can move the writer at each moment, so the number is a hint.  An old or a wrong one costs
     // time, and it changes no row.
     [[nodiscard]] ::fixy::Option<CpuIndex> writer_cpu() const noexcept {
-        uint32_t const cpu = writer_cpu_.load_acquire();
-        return cpu == kNoCpu ? ::fixy::none : ::fixy::some(CpuIndex{cpu});
+        uint64_t const place = writer_.load_acquire();
+        return place == kNoPlace ? ::fixy::none
+                                 : ::fixy::some(CpuIndex{::fixy::bit_cast<::foundation::os::CpuPlace>(place).cpu});
+    }
+
+    // The memory node of the writer, when the releaser saw it there at the end of each turn for
+    // kHomeTurns turns up to the position released.  None for a writer with no such node.  It is a hint,
+    // as writer_cpu is.  Only the thread of the releaser calls it.  O(1).
+    [[nodiscard]] ::fixy::Option<NumaNodeId> writer_home(uint64_t released) const noexcept {
+        if (released - keeper_.since < kHomeTurns * SegmentRows) return ::fixy::none;
+        return NumaNodeId::check(keeper_.seen);
+    }
+
+    // Binds the range to the node for each page that gets a frame later (the memory nodes).  A host that
+    // refuses the bind keeps its placement, and the releaser asks again only for the next node.  Only the
+    // thread of the releaser calls it, and it can run beside the writer.  Complexity: one compare, and for
+    // another node one call of the kernel, and two more with huge pages.
+    void bind_to(NumaNodeId node) noexcept {
+        if (node.raw() == keeper_.bound) return;
+        keeper_.bound = node.raw();
+        static_cast<void>(ring_.bind_range(::foundation::os::Placement::on_node(node)));
     }
 
     // Asks the cache for the slot of the next write.  For the position past the turn of the
@@ -319,6 +384,7 @@ public:
         for (uint64_t turn = tail / SegmentRows; (turn + 1) * SegmentRows <= released; ++turn) {
             if (lines == SegmentLines::in_memory) write_out_(turns_.segment_of(turn));
             turns_.leave(turn);
+            look_at_writer_((turn + 1) * SegmentRows);
         }
     }
 
@@ -329,6 +395,8 @@ public:
         leave_turns(tail, head);
         if (cursor.entered_end > head) turns_.leave_unfilled(head / SegmentRows);
         cursor = Cursor{};
+        // The positions start again at zero.
+        keeper_.since = 0;
     }
 
     // One step toward lead free segments with pages: makes the pages of one segment resident.
@@ -437,6 +505,15 @@ private:
                 });
     }
 
+    // One look of the releaser at the node of the writer, at the end of the turn that ends at position.
+    // A node past the base counts as a node of its own, and it is no home.  One load and one compare.
+    void look_at_writer_(uint64_t position) noexcept {
+        uint64_t const node = ::fixy::bit_cast<::foundation::os::CpuPlace>(writer_.load_acquire()).node;
+        if (node == keeper_.seen) return;
+        keeper_.seen = node;
+        keeper_.since = position;
+    }
+
     // Writes the lines of a segment out of the caches that the calling thread, the releaser, owns.
     void write_out_(Segment segment) noexcept {
         ring_.evict_segment(segment.raw(), evictor_);
@@ -483,14 +560,21 @@ private:
     // The end of the last turn whose approach the writer made (stop_in_turn_).  Only the writer uses
     // it.
     uint64_t approached_end_ = 0;
-    // The number of the CPU of the writer at its last note, a hint (writer_cpu).  Only the writer
-    // stores it.
-    static constexpr uint32_t kNoCpu = ~uint32_t{0};
-    ::fixy::Atomic<uint32_t> writer_cpu_{kNoCpu};
+    // The place of the writer at its last note, a hint (writer_cpu, writer_home): the bits of a CpuPlace, or
+    // kNoPlace before the first note.  One word holds the CPU and the node, so a reader sees one note.
+    // Only the writer stores it.  A cell of the struct, or a second cell, would cost each unit with a log
+    // up to 1 % of its compile.
+    static constexpr uint64_t kNoPlace = ~uint64_t{0};
+    ::fixy::Atomic<uint64_t> writer_{kNoPlace};
 
-    // The state of the thread that runs the steps toward pages and back: whether the kernel gave
-    // small pages, and the first segment that had no pages yet, with each one after it.  It stands
-    // on a line of its own, because the writer reads the other fields.
+    // The state of the thread of the releaser, which also runs the steps toward pages and back:
+    //   got    whether the kernel gave small pages
+    //   fresh  the first segment that had no pages yet, with each one after it
+    //   bound  the number of the memory node of the last bind of the range, or kNoNode
+    //   seen   the number of the node of the writer at the last look (look_at_writer_), or kNoNode
+    //   since  the position of the first look in a row that found that node
+    // It stands on a line of its own, because the writer reads the other fields.
+    static constexpr uint64_t kNoNode = ~uint64_t{0};
     enum class GotPages : uint64_t {
         huge,
         small,
@@ -498,8 +582,11 @@ private:
     struct Keeper {
         GotPages got = GotPages::huge;
         uint64_t fresh = 0;
+        uint64_t bound = kNoNode;
+        uint64_t seen = kNoNode;
+        uint64_t since = 0;
     };
-    alignas(64) Keeper keeper_{};
+    alignas(64) Keeper keeper_;
     // The flush of a line on this host, and the count of the segments whose lines the releaser wrote out
     // (write_out_).
     ::foundation::os::LineEvictor const evictor_{};

@@ -451,6 +451,10 @@ private:
     // purpose.
     RecordRows records_;
 
+    // Binds the two buffers to the memory node where the producer stays (LogRows::writer_home).  tail is the
+    // position of the consumer, and only the provisioner calls it.  The body is in src/MetaLog.cpp.
+    void follow_producer_(MetaIndex tail) noexcept;
+
     // One step toward free segments with pages for the tails: as many as the producer holds, and one
     // more.  So a burst that is at most two times as deep as each one before takes no page fault, and a
     // program with no tail costs no memory.  True when it made a segment resident.
@@ -622,6 +626,10 @@ public:
     // other work wants only BESIDE_READY segments there.
     //
     // lines tells where the lines of the new pages go (SegmentLines), as for release_to.
+    //
+    // The new pages come from the memory node of the producer.  After the producer moved to another node
+    // and stayed there for some segments, the step first binds the two buffers to that node, with at most
+    // three calls of the kernel for each (LogRows::bind_to).
     [[nodiscard]] static bool provision_step(Consumer& consumer, ProvisionerLoad load,
                                              SegmentLines lines = SegmentLines::in_caches) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
@@ -637,6 +645,7 @@ public:
             else if (2 * log.records_.ready_segments() < state.ready)
                 state.ready = ::fixy::min(2 * state.ready, MOST_READY);
         }
+        log.follow_producer_(released(consumer));
         // A log at rest stays small on each host.
         bool const has_small_pages = log.records_.has_small_pages();
         if (state.ready >= RECORD_READY && has_small_pages) state.ready = MOST_READY;

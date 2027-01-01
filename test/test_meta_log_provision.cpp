@@ -2,8 +2,9 @@
 // provisioner, a late provisioner, the segments that a small program uses again, the pages
 // that a log at rest gives back, the provisioner and the give-back beside a writer on a
 // second thread, a run across two segments that do not follow each other, the pages that
-// the publish stage makes at a tell of the drain stage, and the segments whose lines it writes to
-// the memory for a producer in another L3 group.  The tests of the append, the release
+// the publish stage makes at a tell of the drain stage, the segments whose lines it writes to
+// the memory for a producer in another L3 group, and the memory node of the pages after a move
+// of the producer.  The tests of the append, the release
 // and the tail ring are in test_meta_log.cpp, and the check file of crucible/LogRest.h has the
 // rest of the log.
 
@@ -16,6 +17,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/os/MachineModel.h>
+#include <fixy/os/NumaPlacement.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
@@ -644,6 +646,127 @@ static void test_a_producer_in_another_l3_group_gets_its_lines_from_the_memory()
     ::fixy::check::pass(kTest, "  test_a_producer_in_another_l3_group_gets_its_lines_from_the_memory: PASSED\n");
 }
 
+// One CPU of the calling thread on a memory node, and that node.
+struct NodePlace {
+    ::fixy::CpuIndex cpu;
+    ::foundation::os::NumaNodeId node;
+};
+
+// A place on each of two memory nodes, or fewer places on a host with one node for the thread.
+using NodePlaces = ::fixy::FixedList<NodePlace, 2>;
+
+[[nodiscard]] static NodePlaces places_of_nodes(::fixy::AffinityMask const& allowed) noexcept {
+    NodePlaces places{};
+    ::fixy::concurrent::ParallelismRule::with_host_topology(
+        [&allowed, &places](::fixy::topology::Topology const& host) noexcept {
+            for (::fixy::CpuIndex const cpu : allowed) {
+                for (::foundation::os::NumaNodeId const node : host.numa_node_of_cpu(cpu)) {
+                    bool is_new = places.size() < 2;
+                    for (NodePlace const& other : places)
+                        is_new = is_new && other.node != node;
+                    if (is_new) static_cast<void>(places.append({.cpu = cpu, .node = node}).expect("a free place"));
+                }
+            }
+        },
+        []() noexcept {});
+    return places;
+}
+
+// The memory policy of the record at position, as the kernel tells it, or none when it refuses the read.
+[[nodiscard]] static ::fixy::Option<::fixy::numa::RangeMemoryPolicy> policy_at(crucible::test::OpenLog const& log,
+                                                                               uint64_t position) {
+    const PublishedRun run =
+        mint_published_run(log.view(), MetaIndex{position}, MetaIndex{position + 1}).expect("the log holds the record");
+    ::fixy::Option<::fixy::numa::RangeMemoryPolicy> policy{};
+    static_cast<void>(log.view()->walk_run(run, [&policy](::fixy::View<TensorMeta const> part) noexcept {
+        policy = ::fixy::numa::read_range_memory_policy(kTest, part).ok();
+        return true;
+    }));
+    return policy;
+}
+
+// True when the kernel takes the pages of the policy from the node while that node has some.  A kernel
+// before 5.15 has the word preferred for it.
+[[nodiscard]] static bool prefers_node(::fixy::Option<::fixy::numa::RangeMemoryPolicy> const& policy,
+                                       ::foundation::os::NumaNodeId node) noexcept {
+    using ::fixy::numa::RangePolicyKind;
+    return policy.is_some_and([node](::fixy::numa::RangeMemoryPolicy const& found) noexcept {
+        const bool is_preferred =
+            found.kind == RangePolicyKind::preferred_many || found.kind == RangePolicyKind::preferred;
+        return is_preferred && found.nodes == ::fixy::numa_node_set_of(node);
+    });
+}
+
+// The pages of the log come from the memory node of the thread that makes it, and then from the node of
+// its producer.  The consumer sees the node of the producer at the end of each segment.  The provisioner
+// binds the log again only kHomeTurns segments after the first look that found the producer on another
+// node.  So a producer that goes back and forth changes nothing.
+static void test_the_pages_follow_a_producer_to_another_node() {
+    constexpr ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
+    ::fixy::concurrent::ParallelismRule::load_host_facts(startup);
+    const ::fixy::AffinityMask allowed =
+        crucible::warden::allowed_cpus(startup).expect("the test host has no CPU past the capacity");
+    const NodePlaces places = places_of_nodes(allowed);
+    if (places.size() < 2) {
+        ::fixy::check::pass(kTest, "  the process has the CPUs of one memory node: nothing to test\n");
+        return;
+    }
+    const auto run_on = [&startup](::fixy::AffinityMask const& mask) noexcept {
+        ::fixy::sched::change_affinity_to_mask(
+            startup, crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, mask)
+            .expect("a thread can take each CPU of its first mask");
+    };
+    const auto run_at = [&run_on](NodePlace const& place) noexcept {
+        run_on(::foundation::algebra::lattices::mask_of_cpu(place.cpu).expect("an allowed CPU fits a mask"));
+    };
+    const NodePlace first = *places.view().get(0).expect("the first of two places");
+    const NodePlace second = *places.view().get(1).expect("the second of two places");
+
+    run_at(first);
+    crucible::test::OpenLog log{MetaIndex{0}, kLargeBudget};
+    uint64_t next = 0;
+    // Takes segments of the log as the producer, gives all but the last batch back, and runs the provisioner.
+    const auto take_segments = [&log, &next](uint64_t segments) {
+        for (uint64_t segment = 0; segment < segments; ++segment) {
+            append_to(log, next, next + kSegment);
+            log.release_to(MetaIndex{next - kProvisionBatch});
+            log.provision();
+        }
+        return policy_at(log, next - 1);
+    };
+    constexpr uint64_t kHome = detail::MetaRecordRows::kHomeTurns;
+    const auto at_start = take_segments(1);
+    const bool has_policy = at_start.is_some_and([](::fixy::numa::RangeMemoryPolicy const& policy) noexcept {
+        return policy.kind != ::fixy::numa::RangePolicyKind::follows_thread;
+    });
+    if (!has_policy) {
+        run_on(allowed);
+        ::fixy::check::pass(kTest, "  [skipped] the kernel refuses a bind or its read\n");
+        return;
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, prefers_node(at_start, first.node));
+    run_at(second);
+    CRUCIBLE_TEST_ASSERT(kTest, prefers_node(take_segments(kHome), first.node));
+    CRUCIBLE_TEST_ASSERT(kTest, prefers_node(take_segments(1), second.node));
+    for (int round = 0; round < 3; ++round) {
+        run_at(first);
+        CRUCIBLE_TEST_ASSERT(kTest, prefers_node(take_segments(kHome), second.node));
+        run_at(second);
+        CRUCIBLE_TEST_ASSERT(kTest, prefers_node(take_segments(1), second.node));
+    }
+    run_at(first);
+    CRUCIBLE_TEST_ASSERT(kTest, prefers_node(take_segments(kHome + 1), first.node));
+    // The positions start again at zero after a reset, and so does the count of the segments on a node.
+    run_at(second);
+    CRUCIBLE_TEST_ASSERT(kTest, prefers_node(take_segments(2), first.node));
+    log.reset();
+    next = 0;
+    CRUCIBLE_TEST_ASSERT(kTest, prefers_node(take_segments(kHome), first.node));
+    CRUCIBLE_TEST_ASSERT(kTest, prefers_node(take_segments(1), second.node));
+    run_on(allowed);
+    ::fixy::check::pass(kTest, "  test_the_pages_follow_a_producer_to_another_node: PASSED\n");
+}
+
 // The tests that count the steps of the provisioner.
 static void run_the_counting_tests() noexcept {
     // The first count takes the pages of its own text.
@@ -676,6 +799,7 @@ int main() {
     test_give_back_while_the_producer_appends();
     test_a_tell_of_the_drain_stage_brings_pages();
     test_a_producer_in_another_l3_group_gets_its_lines_from_the_memory();
+    test_the_pages_follow_a_producer_to_another_node();
     ::fixy::check::pass(kTest, "test_meta_log_provision: each group passed\n");
     return 0;
 }
