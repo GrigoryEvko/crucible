@@ -106,6 +106,18 @@ struct Wrap final {
     Owner owner{};
     std::uint32_t mark = 0;
 };
+template <class Body>
+struct Job final {
+    Body body;
+    [[nodiscard]] std::uint32_t go() noexcept { return body(); }
+};
+class Lender final {
+    View view_{};
+
+public:
+    explicit Lender(View view) noexcept : view_{view} {}
+    [[nodiscard]] View const& look(this Lender const& self CRUCIBLE_LIFETIMEBOUND) noexcept { return self.view_; }
+};
 
 [[nodiscard]] std::uint32_t sum_of(View view) noexcept {
     std::uint32_t sum = 0;
@@ -146,6 +158,76 @@ template <class Owner>
 template <class Owner>
 [[maybe_unused, nodiscard]] Owner trade(Owner& target, Owner owner) noexcept {
     return std::exchange(target, std::move(owner));
+}
+template <class Owner>
+[[maybe_unused]] void put_in_one(Owner& one, Owner& two, Owner given, bool is_first) noexcept {
+    if (is_first) {
+        one = std::move(given);
+    } else {
+        two = std::move(given);
+    }
+}
+template <class Owner>
+[[maybe_unused, nodiscard]] std::uint32_t read_and_end(View view, Owner& owner) noexcept {
+    std::uint32_t const sum = sum_of(view);
+    owner = make<Owner>();
+    return sum;
+}
+template <class Owner>
+[[maybe_unused, nodiscard]] std::uint32_t end_and_read(View view, Owner& owner) noexcept {
+    owner = make<Owner>();
+    return sum_of(view);
+}
+template <class Owner>
+[[maybe_unused, nodiscard]] std::uint32_t read_beside(View view, Owner owner) noexcept {
+    static_cast<void>(sizeof owner);
+    return sum_of(view);
+}
+template <class Owner>
+[[maybe_unused, nodiscard]] std::uint32_t end_the_value_and_read(Owner owner, View view) noexcept {
+    owner = Owner{};
+    return sum_of(view);
+}
+}  // namespace
+
+"""
+
+REGION_PRELUDE = """// Random programs with regions and Views of their runs.
+#include <fixy/Core.h>
+#include <fixy/OwnedRegion.h>
+#include <foundation/Linear.h>
+#include <foundation/core/Region.h>
+#include <foundation/effects/Effect.h>
+
+#include <cstdint>
+#include <utility>
+
+namespace {
+struct RunTag final {
+    using permission_row = ::foundation::effects::Row<>;
+};
+using Region = ::fixy::OwnedRegion<std::uint32_t, RunTag>;
+using View = ::fixy::View<std::uint32_t const>;
+}  // namespace
+
+// The functions with no body stand for the ones of a different unit.
+void hand_on(Region region) noexcept;
+[[nodiscard]] Region pass_on(Region region) noexcept;
+[[nodiscard]] Region pass_value_first(Region region, View view) noexcept;
+[[nodiscard]] Region pass_view_first(View view, Region region) noexcept;
+void write_run(Region& region) noexcept;
+
+namespace {
+[[maybe_unused, nodiscard]] std::size_t size_of(View view) noexcept { return view.size(); }
+[[maybe_unused]] void end(Region region) noexcept { ::foundation::linear::drop(std::move(region).release()); }
+[[maybe_unused, nodiscard]] Region give_back(Region region) noexcept { return region; }
+[[maybe_unused, nodiscard]] Region take_value_first(Region region, View view) noexcept {
+    static_cast<void>(view.size());
+    return region;
+}
+[[maybe_unused, nodiscard]] Region take_view_first(View view, Region region) noexcept {
+    static_cast<void>(view.size());
+    return region;
 }
 }  // namespace
 
@@ -303,9 +385,21 @@ class Writer:
                 f"Two{{view_of({owner}), view_of({other})}}.first",
                 f"Two{{view_of({other}), view_of({owner})}}.second",
                 f'::fixy::some(snap_of({owner})).expect("full").view',
+                f"Lender{{view_of({owner})}}.look()",
+                f"Two const pair{{view_of({other}), view_of({owner})}}; {view} = pair.second;",
+                f"Two pair{{view_of({other}), view_of({other})}}; pair.first = view_of({owner}); {view} = pair.first;",
+                f"Lender const lender{{view_of({owner})}}; {view} = lender.look();",
+                (
+                    f"auto const [seen, mark] = fc::Record<View, std::uint32_t>{{view_of({owner}), 3U}}; "
+                    f"static_cast<void>(mark); {view} = seen;"
+                ),
+                (
+                    f"auto const [first, second] = Two{{view_of({owner}), view_of({other})}}; "
+                    f"static_cast<void>(second); {view} = first;"
+                ),
             )
         )
-        self.lines.append(f"{view} = {form};")
+        self.lines.append(f"{{ {form} }}" if form.endswith(";") else f"{view} = {form};")
         self.model.views[view] = self.model.names[owner]
 
     def step(self) -> None:
@@ -317,7 +411,11 @@ class Writer:
         view = source.choice(("early", "late"))
         steps = [self.new_owner, self.clear]
         if len(full) == 2:
-            steps += [lambda: self.exchange(name, other), lambda: self.assign(name, other)]
+            steps += [
+                lambda: self.exchange(name, other),
+                lambda: self.assign(name, other),
+                lambda: self.swap(name, other),
+            ]
         if full:
             steps += [
                 lambda: self.end(name, f"take(std::move({name}));"),
@@ -341,10 +439,41 @@ class Writer:
                     f"{{ auto body = [own = std::move({name})]() mutable noexcept {{ return std::move(own); }}; "
                     f"{name} = body(); }}"
                 ),
+                lambda: self.end(
+                    name,
+                    f"{{ auto const [own, mark] = fc::Record<O, std::uint32_t>{{std::move({name}), 3U}}; "
+                    "static_cast<void>(own); static_cast<void>(mark); }",
+                ),
+                lambda: self.end(
+                    name,
+                    f"{{ auto [own, mark] = Wrap<O>{{std::move({name}), 3U}}; static_cast<void>(mark); "
+                    "take(std::move(own)); }",
+                ),
+                lambda: self.keep(
+                    f"{{ auto [own, mark] = fc::Record<O, std::uint32_t>{{std::move({name}), 3U}}; "
+                    f"static_cast<void>(mark); {name} = std::move(own); }}"
+                ),
+                lambda: self.end(
+                    name,
+                    f"{{ auto const box = fc::mint_box<O>(eff::testing::test().alloc, std::move({name})); "
+                    "static_cast<void>(box); }",
+                ),
+                lambda: self.end(
+                    name,
+                    f"{{ O first{{}}; O second{{}}; put_in_one(first, second, std::move({name}), "
+                    f"{source.choice(('true', 'false'))}); }}",
+                ),
+                lambda: self.keep(
+                    f"{{ O first{{}}; O second{{}}; put_in_one(first, second, std::move({name}), true); "
+                    f"{name} = std::move(first); }}"
+                ),
                 lambda: self.run_step(name),
                 lambda: self.stash(name),
                 lambda: self.closure(name, view),
+                lambda: self.give_both(name, view),
             ]
+            if model.views.get(view) is not None:
+                steps.append(lambda: self.loop(name, view))
             if len(model.listed) < 2:
                 steps.append(lambda: self.append(name))
         if model.listed:
@@ -373,6 +502,42 @@ class Writer:
         door = self.source.choice(("std::exchange", "trade<O>"))
         self.lines.append(f"{name} = {door}({other}, std::move({name}));")
         self.model.exchange(name, other)
+
+    def swap(self, name: str, other: str) -> None:
+        """Let a callee change two owners by a reference."""
+        self.lines.append(f"{self.source.choice(('fc::swap', 'std::swap'))}({name}, {other});")
+        self.model.exchange(name, other)
+
+    def give_both(self, name: str, view: str) -> None:
+        """Give a View and an owner to one call, whose body reads first or ends the owner first."""
+        door = self.source.choice(("read_and_end", "end_and_read", "read_beside", "end_the_value_and_read"))
+        if door == "read_and_end":
+            self.model.read(view)
+            self.model.make(name)
+        elif door == "end_and_read":
+            self.model.make(name)
+            self.model.read(view)
+        elif door == "read_beside":
+            self.model.read(view)
+            self.model.end(name)
+        else:
+            self.model.end(name)
+            self.model.read(view)
+        words = {
+            "read_beside": f"{view}, std::move({name})",
+            "end_the_value_and_read": f"std::move({name}), {view}",
+        }.get(door, f"{view}, {name}")
+        self.lines.append(f"sink += {door}({words});")
+
+    def loop(self, name: str, view: str) -> None:
+        """Copy the elements of a View in a loop, whose body can give an owner a new value."""
+        self.model.read(view)
+        body = "sink += word;"
+        if self.source.random() < 0.5:
+            body += f" {name} = make<O>();"
+            self.model.make(name)
+            self.model.read(view)
+        self.lines.append(f"for (std::uint32_t const word : {view}) {{ {body} }}")
 
     def assign(self, name: str, other: str) -> None:
         """Move one owner over the other one."""
@@ -424,16 +589,21 @@ class Writer:
         """Run a closure that has the owner and a View: it reads first, or it ends the owner first."""
         head = f"[seen = {view}, own = std::move({name})]() mutable noexcept"
         if self.source.random() < 0.5:
-            self.lines.append(
-                f"{{ auto body = {head} {{ std::uint32_t const sum = sum_of(seen); own = O{{}}; return sum; }}; "
-                "sink += body(); }"
-            )
+            body = f"{head} {{ std::uint32_t const sum = sum_of(seen); own = O{{}}; return sum; }}"
             self.model.read(view)
             self.model.end(name)
         else:
-            self.lines.append(f"{{ auto body = {head} {{ own = O{{}}; return sum_of(seen); }}; sink += body(); }}")
+            body = f"{head} {{ own = O{{}}; return sum_of(seen); }}"
             self.model.end(name)
             self.model.read(view)
+        form = self.source.choice(
+            (
+                f"auto body = {body}; sink += body();",
+                f"Job job{{{body}}}; sink += job.go();",
+                f"auto body = [inner = {body}]() mutable noexcept {{ return inner(); }}; sink += body();",
+            )
+        )
+        self.lines.append(f"{{ {form} }}")
 
 
 def write_program(name: str, source: random.Random) -> Program:
