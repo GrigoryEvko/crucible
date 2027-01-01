@@ -2798,9 +2798,9 @@ inline constexpr StatedZero kZeros[] = {
      "the role of the proof of the one producer of a broadcast ring: a tag that names a side, and it is never a value"},
     {^^::fixy::concurrent::BroadcastConsumerRole,
      "the role of the proof of a consumer of a broadcast ring: a tag that names a side, and it is never a value"},
-    {^^::fixy::concurrent::BroadcastCount,
-     "the word of one side of a broadcast ring: a part of the ring, whose own row folds the claims, and it is never a "
-     "template argument of a kernel signature"},
+    {^^::fixy::concurrent::StreamCount,
+     "the word that one side of a ring publishes: a part of the ring, whose own row folds the claims, and it is never "
+     "a template argument of a kernel signature"},
     {^^::fixy::concurrent::MpscConsumerRole,
      "the role of the proof of the one consumer of an MPSC ring: a tag that names a side, and it is never a value"},
     {^^::fixy::concurrent::item_stream,

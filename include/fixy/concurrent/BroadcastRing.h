@@ -16,10 +16,8 @@
 // Counts
 //   The producer publishes the count of its items in the cursor, and each consumer the
 //   count of the items that it passed on a line of its own.  Each of these words is a
-//   BroadcastCount: a count, and whether that side ended.  The end stands in the same word
-//   as the count.  So a consumer that reads the end reads the count of the last item with
-//   it, and no second look is necessary.  With the end in a word of its own, a consumer
-//   that looks one time can read the end and miss the last item.
+//   StreamCount of fixy/concurrent/StreamCount.h: a count, and whether that side ended.  So a
+//   consumer that reads the end reads the count of the last item with it.
 //
 // Protocol
 //     1. A push writes the cell and then stores the cursor with release order.  A visit
@@ -102,6 +100,7 @@
 #include <fixy/concurrent/ChannelEnd.h>
 #include <fixy/concurrent/RingValue.h>
 #include <fixy/concurrent/SpscRing.h>
+#include <fixy/concurrent/StreamCount.h>
 
 #include <foundation/ByteSeal.h>
 #include <foundation/NoObject.h>
@@ -121,7 +120,6 @@
 #include <foundation/core/RingCells.h>
 #include <foundation/effects/Effect.h>
 
-#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -143,37 +141,6 @@ using BroadcastConsumerCount = ::foundation::core::Ranged<1, 0xFFFFFFFF>;
 
 // The items after which a producer ends the process (the limit of the count).
 inline constexpr std::uint64_t broadcast_item_limit = std::uint64_t{1} << 61;
-
-// The count of the items of one side of a ring, and whether that side ended (the counts).
-// The order puts each ended word after each running one.
-class BroadcastCount final {
-    static constexpr std::uint64_t end_ = std::uint64_t{1} << 63;
-
-    std::uint64_t word_ = 0;
-
-    explicit constexpr BroadcastCount(std::uint64_t word) noexcept : word_{word} {}
-
-public:
-    // No item, and a side that goes on.
-    constexpr BroadcastCount() noexcept = default;
-
-    // The word of a side that goes on, and the word of a side that ended.  A wide count of
-    // a ring stays below the end (the limit of the count).
-    template <std::uint64_t MaxStep>
-    [[nodiscard]] static constexpr BroadcastCount running(::fixy::WideMonotonic<MaxStep> const& items) noexcept {
-        return BroadcastCount{items.get()};
-    }
-    template <std::uint64_t MaxStep>
-    [[nodiscard]] static constexpr BroadcastCount ended(::fixy::WideMonotonic<MaxStep> const& items) noexcept {
-        return BroadcastCount{items.get() | end_};
-    }
-
-    [[nodiscard]] constexpr std::uint64_t count() const noexcept { return word_ & ~end_; }
-    [[nodiscard]] constexpr bool has_ended() const noexcept { return (word_ & end_) != 0; }
-
-    [[nodiscard]] friend constexpr bool operator==(BroadcastCount, BroadcastCount) noexcept = default;
-    [[nodiscard]] friend constexpr std::strong_ordering operator<=>(BroadcastCount, BroadcastCount) noexcept = default;
-};
 
 template <RingValue T, std::size_t Capacity, class Owner>
     requires ::fixy::WideStepBound<Capacity> && std::is_class_v<Owner>
@@ -263,7 +230,7 @@ private:
     using cursor_writer_ = ::fixy::SoleWriterProof<BroadcastRing, BroadcastProducerRole>;
     using line_writer_ = ::fixy::SoleWriterProof<BroadcastRing, BroadcastConsumerRole>;
     // The count of one consumer, on a line of its own.
-    using count_line_ = ::foundation::core::CacheLine<::foundation::core::Atomic<BroadcastCount, line_writer_>>;
+    using count_line_ = ::foundation::core::CacheLine<::foundation::core::Atomic<StreamCount, line_writer_>>;
 
     // A count that no consumer reaches (the limit of the count): the count of an emptied
     // position.
@@ -341,7 +308,7 @@ public:
     // The position of the one producer.  Its first push walks.  A producer after another
     // one goes on at the published count, and the handoff between the two orders them.
     [[nodiscard]] ProducerPosition open_producer(producer_proof const& /*proof*/) const noexcept {
-        BroadcastCount const published = cursor_->load_owned(prove_cursor_writer_());
+        StreamCount const published = cursor_->load_owned(prove_cursor_writer_());
         CRUCIBLE_FATAL_INVARIANT(!published.has_ended());
         return ProducerPosition{
             ::fixy::mint_wide_monotonic<Capacity>(::fixy::WideStart::check_below_limit(published.count())),
@@ -373,7 +340,7 @@ public:
         own.head_.bump();
         ::fixy::WideMonotonic<Capacity> const next = own.head_;
         cells_.store(cell_of_(head), item);
-        cursor_->store_release(prove_cursor_writer_(), BroadcastCount::running(next));
+        cursor_->store_release(prove_cursor_writer_(), StreamCount::running(next));
         return true;
     }
 
@@ -395,7 +362,7 @@ public:
         auto const step = ::fixy::WideStep<Capacity>::check_within_bound(count);
         cells_.store_run(cell_of_(head), items.prefix_up_to(count));
         own.head_.advance(step);
-        cursor_->store_release(prove_cursor_writer_(), BroadcastCount::running(own.head_));
+        cursor_->store_release(prove_cursor_writer_(), StreamCount::running(own.head_));
         return count;
     }
 
@@ -408,11 +375,11 @@ public:
     [[nodiscard, gnu::always_inline]] Received<std::size_t>
     try_visit_proven(consumer_proof const& /*proof*/, ConsumerPosition& own, Body&& body) noexcept {
         std::uint64_t const passed = own.passed_.get();
-        BroadcastCount const published = cursor_->load_acquire();
+        StreamCount const published = cursor_->load_acquire();
         if (published.count() <= passed) return no_item_<std::size_t>(published, own);
         std::size_t const count = cells_.lend_run(cell_of_(passed), published.count() - passed, body);
         own.passed_.advance(::fixy::WideStep<Capacity>::check_within_bound(count));
-        count_of_(own.index_)->store_release(prove_line_writer_(), BroadcastCount::running(own.passed_));
+        count_of_(own.index_)->store_release(prove_line_writer_(), StreamCount::running(own.passed_));
         return Received<std::size_t>{count};
     }
 
@@ -422,11 +389,11 @@ public:
     [[nodiscard]] CRUCIBLE_HOT Received<T> try_read_proven(consumer_proof const& /*proof*/,
                                                            ConsumerPosition& own) noexcept {
         std::uint64_t const passed = own.passed_.get();
-        BroadcastCount const published = cursor_->load_acquire();
+        StreamCount const published = cursor_->load_acquire();
         if (published.count() <= passed) return no_item_<T>(published, own);
         T const item = cells_.load(cell_of_(passed));
         own.passed_.bump();
-        count_of_(own.index_)->store_release(prove_line_writer_(), BroadcastCount::running(own.passed_));
+        count_of_(own.index_)->store_release(prove_line_writer_(), StreamCount::running(own.passed_));
         return Received<T>{item};
     }
 
@@ -435,7 +402,7 @@ public:
         if (own.walk_.found == detail::WalkFound::no_holder) [[unlikely]] {
             emptied_position_abort_();
         }
-        cursor_->store_release(prove_cursor_writer_(), BroadcastCount::ended(own.head_));
+        cursor_->store_release(prove_cursor_writer_(), StreamCount::ended(own.head_));
         own.empty_();
     }
 
@@ -444,7 +411,7 @@ public:
         if (own.passed_.get() == no_holder_) [[unlikely]] {
             emptied_position_abort_();
         }
-        count_of_(own.index_)->store_release(prove_line_writer_(), BroadcastCount::ended(own.passed_));
+        count_of_(own.index_)->store_release(prove_line_writer_(), StreamCount::ended(own.passed_));
         own.empty_();
     }
 
@@ -477,9 +444,9 @@ private:
     // Why a consumer finds no item.  A consumer that waits runs this path, so it stands in line.
     // An emptied position passed more items than each producer pushes.
     template <class Value>
-    [[nodiscard, gnu::always_inline]] static Received<Value> no_item_(BroadcastCount published,
+    [[nodiscard, gnu::always_inline]] static Received<Value> no_item_(StreamCount published,
                                                                       ConsumerPosition const& own) noexcept {
-        if (published == BroadcastCount::ended(own.passed_)) return Received<Value>{StreamEnded{}};
+        if (published == StreamCount::ended(own.passed_)) return Received<Value>{StreamEnded{}};
         if (own.passed_.get() == no_holder_) [[unlikely]] {
             emptied_position_abort_();
         }
@@ -500,14 +467,14 @@ private:
         if (last.found == detail::WalkFound::no_consumer) return last;
         // This look only decides whether to walk, and the walk loads the count again.  So it
         // needs no order, but Atomic has no read with less than acquire order.
-        BroadcastCount const slowest = count_of_(last.slowest)->load_acquire();
+        StreamCount const slowest = count_of_(last.slowest)->load_acquire();
         if (!slowest.has_ended() && slowest.count() + Capacity == head) return last;
         CRUCIBLE_FATAL_INVARIANT(head < broadcast_item_limit);
         std::uint32_t const consumers = static_cast<std::uint32_t>(counts_.size());
-        BroadcastCount least{};
+        StreamCount least{};
         std::uint32_t named = 0;
         for (std::uint32_t consumer = 0; consumer < consumers; ++consumer) {
-            BroadcastCount const seen = count_of_(consumer)->load_acquire();
+            StreamCount const seen = count_of_(consumer)->load_acquire();
             if (consumer == 0 || seen < least) {
                 least = seen;
                 named = consumer;
@@ -525,7 +492,7 @@ private:
 
     // The count of the producer, with one empty line after it, for the reason of the empty
     // lines of the SPSC ring.
-    ::foundation::core::CacheLine<::foundation::core::Atomic<BroadcastCount, cursor_writer_>> cursor_{};
+    ::foundation::core::CacheLine<::foundation::core::Atomic<StreamCount, cursor_writer_>> cursor_{};
     alignas(64)::foundation::core::FixedArray<std::uint8_t, 64> const line_after_cursor_{};
 
     alignas(64)::foundation::core::RingCells<T, Capacity> cells_{};

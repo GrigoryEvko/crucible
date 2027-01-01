@@ -15,25 +15,6 @@ namespace fixy::concurrent::detail::broadcast_ring_checks {
 struct RingOwner final {};
 using Ring = BroadcastRing<std::uint64_t, 1024, RingOwner>;
 
-// The word of one side (the counts).  The end changes no count, and each ended word comes
-// after each running one, also after one with a larger count.  A wide count that a producer
-// reaches stays below the end (the limit of the count).
-consteval bool keeps_the_count_and_the_end(std::uint64_t items) {
-    auto const wide = ::fixy::mint_wide_monotonic<1024>(::fixy::WideStart::check_below_limit(items));
-    BroadcastCount const running = BroadcastCount::running(wide);
-    BroadcastCount const ended = BroadcastCount::ended(wide);
-    return running.count() == items && !running.has_ended() && ended.count() == items && ended.has_ended()
-        && running != ended && running < ended;
-}
-static_assert(keeps_the_count_and_the_end(0) && keeps_the_count_and_the_end(1));
-static_assert(keeps_the_count_and_the_end(broadcast_item_limit + ::fixy::wide_step_limit));
-consteval bool puts_each_end_last() {
-    auto const none = ::fixy::mint_wide_monotonic<1>();
-    auto const most = ::fixy::mint_wide_monotonic<1>(::fixy::WideStart::check_below_limit(broadcast_item_limit));
-    return BroadcastCount::running(most) < BroadcastCount::ended(none)
-        && BroadcastCount::running(none) == BroadcastCount{};
-}
-static_assert(puts_each_end_last());
 // An emptied position of a consumer passed more items than each producer pushes.
 static_assert(broadcast_item_limit + 2 * ::fixy::wide_step_limit < ::fixy::wide_start_limit - 1);
 
