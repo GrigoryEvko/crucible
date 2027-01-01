@@ -316,14 +316,14 @@ public:
         return true;
     }
 
-    // Puts each item of the run.  Complexity: linear in the items.
+    // Puts each item of the run.  False as for put.  Complexity: linear in the items.
     [[nodiscard]] bool put_run(::foundation::core::View<item_type const> items) & noexcept {
         while (items.size() != 0) {
             if (filled_ == Loop::chunk_items) [[unlikely]] {
                 if (!make_room_()) return false;
             }
             ::foundation::core::View<item_type const> const part = items.prefix_up_to(Loop::chunk_items - filled_);
-            chunk_->cells.store_run(cell_index::check(filled_).expect("the test above found a free cell"), part);
+            chunk_->cells.store_run_to_end(cell_index::check(filled_).expect("the test above found a free cell"), part);
             filled_ += part.size();
             items = items.suffix_after(part.size());
         }

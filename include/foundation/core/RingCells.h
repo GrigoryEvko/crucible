@@ -10,6 +10,8 @@
 //                                  first on
 //   cells.store_run(first, items)  writes items into the cells from first on,
 //                                  and wraps at the end of the cells
+//   cells.store_run_to_end(first, items)
+//                                  the same for a run that does not wrap
 //   cells.load_run(first, out)     reads the cells from first on into out, and
 //                                  wraps at the end of the cells
 //   cells.lend_run(first, most, body)
@@ -267,6 +269,25 @@ public:
         if (tail > 0) [[unlikely]] {
             __builtin_memcpy(&cells_[0], source + head, tail * sizeof(T));
         }
+    }
+
+    // Writes the items into the cells from first on.  The run ends at the end of the cells or
+    // before it, so there is no second copy.  The compiler can know the count of a short array of
+    // the caller.  In the second copy of store_run it then finds a read past that array, and the
+    // build ends with a warning.  Complexity: linear in the items.
+    void store_run_to_end(Index<Capacity> first, View<T const> items) noexcept {
+        std::size_t const count = items.size();
+        CRUCIBLE_FATAL_INVARIANT(count <= room_to_end_(first));
+        if constexpr (detail::SignalElement<T>) return;
+        T const* const source = first_of_(detail::BaseLayerRead{}, items);
+        if constexpr (short_run_ != 0) {
+            if (count <= short_run_) {
+                ::foundation::os::copy_short<short_run_, ::foundation::os::RunRelation::apart>(&cells_[first.raw()],
+                                                                                               source, count);
+                return;
+            }
+        }
+        __builtin_memcpy(&cells_[first.raw()], source, count * sizeof(T));
     }
 
     // Reads the cells from first on into out, and wraps at the end of the

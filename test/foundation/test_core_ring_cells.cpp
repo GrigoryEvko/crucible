@@ -121,6 +121,23 @@ void test_the_doors_of_all_cells() {
     CRUCIBLE_TEST_ASSERT(kTest, next == 500 + kCells);
 }
 
+// A run that does not wrap goes into each run of cells, and the other cells stay.
+void test_a_run_to_the_end() {
+    ::foundation::core::FixedArray<std::uint64_t, kCells> items{};
+    for (auto const at : items.indices())
+        items.set(at, 700 + at.raw());
+    for (std::uint64_t first = 0; first < kCells; ++first) {
+        for (std::uint64_t count = 0; count <= kCells - first; ++count) {
+            Cells cells{};
+            cells.store_run_to_end(CellIndex::mask(first), items.view().prefix_up_to(count));
+            for (std::uint64_t cell = 0; cell < kCells; ++cell) {
+                bool const is_stored = cell >= first && cell < first + count;
+                CRUCIBLE_TEST_ASSERT(kTest, cells.load(CellIndex::mask(cell)) == (is_stored ? 700 + cell - first : 0));
+            }
+        }
+    }
+}
+
 // A run of made values goes into each run of cells, and the other cells stay.
 void test_a_run_of_made_values() {
     for (std::uint64_t first = 0; first < kCells; ++first) {
@@ -212,12 +229,21 @@ void test_a_run_of_a_kind(KindCells& cells, std::uint64_t first, std::uint64_t n
     using Item = typename Kind::Item;
     using Place = ::foundation::core::Index<32>;
     auto const items = foundation_test::make_items<Kind, Count>(number);
+    auto const is_read_back = [&cells, first](std::uint64_t from) noexcept {
+        auto const [is_read, out] =
+            ::foundation::core::build_fixed_array<Item, Count>([&cells, first](auto run) noexcept {
+                cells.load_run(Place::mask(first), run);
+                return true;
+            });
+        return is_read && foundation_test::are_made_from<Kind>(out.view(), from);
+    };
+    if (first + Count <= 32) {
+        auto const earlier = foundation_test::make_items<Kind, Count>(number + 50);
+        cells.store_run_to_end(Place::mask(first), earlier.view());
+        CRUCIBLE_TEST_ASSERT(kTest, is_read_back(number + 50));
+    }
     cells.store_run(Place::mask(first), items.view());
-    auto const [is_read, out] = ::foundation::core::build_fixed_array<Item, Count>([&cells, first](auto run) noexcept {
-        cells.load_run(Place::mask(first), run);
-        return true;
-    });
-    CRUCIBLE_TEST_ASSERT(kTest, is_read && foundation_test::are_made_from<Kind>(out.view(), number));
+    CRUCIBLE_TEST_ASSERT(kTest, is_read_back(number));
     if constexpr (::foundation::core::RingLendValue<Item>) {
         std::size_t lent = 0;
         while (lent < Count) {
@@ -280,6 +306,14 @@ void test_a_run_past_the_cells_ends_the_process() {
                              [](std::size_t position) noexcept -> std::uint64_t { return position; });
         },
         ::fixy::TextView{"count <= room_to_end_(first)"});
+    ::fixy::check::expect_dies(
+        kTest,
+        [] noexcept {
+            Cells cells{};
+            ::foundation::core::FixedArray<std::uint64_t, kCells> items{};
+            cells.store_run_to_end(CellIndex::mask(1), items.view());
+        },
+        ::fixy::TextView{"count <= room_to_end_(first)"});
 }
 
 }  // namespace
@@ -289,6 +323,7 @@ int main() {
     test_a_run_wraps_at_the_end();
     test_a_load_of_each_count_ends_after_its_items();
     test_the_doors_of_all_cells();
+    test_a_run_to_the_end();
     test_a_run_of_made_values();
     test_a_take_changes_no_cell();
     test_a_take_leaves_the_other_cells();
