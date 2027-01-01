@@ -16,7 +16,7 @@ Model
 
 Guessed programs
     GUESSED_PROGRAMS more functions of each file have steps that the walk of the plugin does not follow to the end:
-      * a callee ends the owner and then reads the View by a name that its own body made
+      * a callee ends the owner beside a View that it reads first, or later by a name that its own body made
       * a callee moves two owners, on each path or on one path only, and it can end one of them
       * an object with two Views has a second name, and a write changes its members
       * one part leaves a named object, and the object ends with the other one
@@ -783,8 +783,13 @@ class Writer:
         self.model.views[view] = None
 
     def give_both(self, name: str, view: str) -> None:
-        """Give a View and an owner to one call, whose body reads first or ends the owner first."""
-        door = self.source.choice(("read_and_end", "end_and_read", "read_beside", "end_the_value_and_read"))
+        """Give a View and an owner to one call, whose body reads first or ends the owner first.
+
+        The plugin refuses each call that ends an owner beside its View, also when the body reads first.  So only a
+        guessed program has that one.
+        """
+        doors = ("end_and_read", "read_beside", "end_the_value_and_read")
+        door = self.source.choice((*doors, "read_and_end") if self.is_guessed else doors)
         if door == "read_and_end":
             self.model.read(view)
             self.model.make(name)
