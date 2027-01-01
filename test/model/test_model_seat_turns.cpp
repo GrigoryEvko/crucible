@@ -388,13 +388,15 @@ void run_copy(model::Run run) noexcept {
 }  // namespace
 
 int main() {
-    // The searches of two calls and of three threads are too long with no bound.
+    // The searches of two calls and of three threads are too long with no bound.  The three long
+    // ones split by the thread of their first step.
+    model::Limits const one_preemption{.preemptions = 1, .part = model::search_part_of_run()};
     if (is_part_run("calls")) {
-        expect_success("two calls beside the end of the thread", run_calls<2>, {.preemptions = 1});
+        expect_success("two calls beside the end of the thread", run_calls<2>, one_preemption);
         return 0;
     }
     if (is_part_run("threads")) {
-        expect_success("a second thread behind the first one", run_second_thread, {.preemptions = 1});
+        expect_success("a second thread behind the first one", run_second_thread, one_preemption);
         return 0;
     }
     if (is_part_run("ends")) {
@@ -410,7 +412,7 @@ int main() {
         return 0;
     }
     if (is_part_run("owner")) {
-        expect_success("the end of an owner beside two ends", run_the_end_of_an_owner, {.preemptions = 1});
+        expect_success("the end of an owner beside two ends", run_the_end_of_an_owner, one_preemption);
         return 0;
     }
     expect_success("one call beside the end of the thread", run_calls<1>);

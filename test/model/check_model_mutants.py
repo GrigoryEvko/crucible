@@ -16,7 +16,7 @@ Command
 
         python3 utils/bin/loop heavy -j 8 -- python3 test/model/check_model_mutants.py build-tsan .
 
-    The script runs each test and each part of a test.  The 57 rows take less
+    The script runs each test and each part of a test.  The 60 rows take less
     than two minutes with 8 workers on the build host (2026-12-31, AMD EPYC
     9655).  A NUMBER runs one row, and the report of a run names the
     number of each row.  No test of a preset runs the script.
@@ -406,7 +406,37 @@ MUTANTS = (
         "            if (place.pauses != 0 && place.site != site) continue;\n",
         "",
     ),
+    Mutant(
+        "each part of a search begins with the first alternative",
+        "Search.h",
+        "(is_first ? part_.index : 0U)",
+        "(0U)",
+    ),
+    Mutant(
+        "a part of a search goes on to the next alternative of its first choice",
+        "Search.h",
+        "part_.is_whole() ? 0 : 1;",
+        "0;",
+    ),
+    Mutant(
+        "a part of a search takes a program with a different count of alternatives",
+        "Search.h",
+        "        if (is_first && !part_.is_whole() && count != part_.count) return ::fixy::none;\n",
+        "",
+    ),
 )
+
+
+def runs_of(part: str) -> tuple[tuple[str, ...], ...]:
+    """Return the arguments of each run of one part of a model test, as model_test of CMakeLists.txt gives them.
+
+    Args:
+        part: The name of a part, or NAME=COUNT for a part whose search splits into COUNT runs
+    """
+    name, _, count = part.partition("=")
+    if not count:
+        return ((name,),)
+    return tuple((name, str(index), count) for index in range(int(count)))
 
 
 class Build:
@@ -423,10 +453,14 @@ class Build:
         self.directory = directory
         self.root = root
         lists = (root / MODEL / "CMakeLists.txt").read_text(encoding="utf-8")
-        calls = re.findall(r"^model_test\((\w+)((?: [\w-]+)*)\)", lists, flags=re.MULTILINE)
+        calls = re.findall(r"^model_test\((\w+)((?: [\w=-]+)*)\)", lists, flags=re.MULTILINE)
         self.tests = tuple(name for name, _ in calls)
-        # The words of each run: the program with no argument, and one time with each of its parts.
-        self.runs = tuple((name, *part) for name, parts in calls for part in ([], *([one] for one in parts.split())))
+        # The words of each run: the program with no argument, and then the runs of each of its parts.
+        self.runs = tuple(
+            (name, *words)
+            for name, parts in calls
+            for words in ((), *(run for part in parts.split() for run in runs_of(part)))
+        )
         ninja = cmake.cache(directory)["CMAKE_MAKE_PROGRAM"].value
         done = subprocess.run(
             [ninja, "-n", "-C", str(directory), "-t", "commands", *self.tests],

@@ -4,6 +4,8 @@
 //
 //   Cell             a word whose operations name their order
 //   is_part_run      the choice between the parts of a test
+//   search_part_of_run
+//                    the part of a search that the arguments of the program name
 //   is_large_run     the choice between the sizes of the gate and the large ones
 //   pick_spin_budget no spin before a sleep, or one that ends only for its cause
 //   run_owning_threads
@@ -49,6 +51,17 @@ struct Cell final {
 // test/model/CMakeLists.txt).
 [[nodiscard]] inline bool is_part_run(::fixy::TextView part) noexcept {
     return ::fixy::os::args().get(1).value_or(::fixy::CText{""}).view() == part;
+}
+
+// The part of the search of a program (SearchPart of test/model/Search.h).  The two arguments
+// behind the name of a part are the alternative of the first choice and the count of the
+// alternatives.  With no such arguments, the program runs the whole search.
+[[nodiscard]] inline SearchPart search_part_of_run() noexcept {
+    auto const number_at = [](std::size_t place) noexcept {
+        return ::fixy::parse<std::uint16_t>(::fixy::os::args().get(place).value_or(::fixy::CText{"0"}).view())
+            .expect("the part of a search is a number and a count");
+    };
+    return SearchPart{.index = number_at(2), .count = number_at(3)};
 }
 
 // True when the first argument of the program is large.  A test then runs its large

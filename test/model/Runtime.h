@@ -174,6 +174,8 @@ struct Limits final {
     // True makes a block of the heap that is live at the end of an execution a failure, for a
     // program that ends each of its owners.
     bool refuses_lost_blocks = false;
+    // The part of the search that runs (test/model/Search.h).
+    SearchPart part{};
 };
 
 using ReasonText = ::fixy::FixedText<256>;

@@ -110,7 +110,7 @@ public:
     // Runs body in each execution up to the first failure.
     [[nodiscard]] Explored search(Limits limits, BodyRef const& body) noexcept {
         prepare_(limits);
-        search_ = Search{};
+        search_ = Search{limits.part};
         probe_.start_search();
         Explored explored{};
         do {
@@ -501,7 +501,7 @@ private:
 
     // The next execution runs choices, and it probes the pause with the number pause.
     void aim_(::fixy::TextView choices, std::uint32_t pause) noexcept {
-        search_ = Search{};
+        search_ = Search{limits_.part};
         if (!search_.take(choices)) ::fixy::fatal("the replay text of a model test holds no list of choices");
         probe_.aim(pause);
     }
@@ -562,7 +562,8 @@ private:
     [[nodiscard]] std::uint32_t choose_(std::size_t count) noexcept {
         for (std::uint32_t const choice : search_.choose(::fixy::saturating_narrow<std::uint32_t>(count)))
             return choice;
-        fail("the execution has too many choices, or the replay text is from a different program");
+        fail("the execution has too many choices, or the replay text or the part of the search is from a different "
+             "program");
     }
     // The entry of list that the search chooses.  A list is empty only for a
     // covered operation that has no young message to read.
@@ -872,7 +873,7 @@ private:
                            .order = operation.order});
     }
 
-    Search search_{};
+    Search search_{SearchPart{}};
     SpinProbe probe_{};
     Memory memory_{};
     Races races_{};

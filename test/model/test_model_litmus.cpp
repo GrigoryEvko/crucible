@@ -579,10 +579,31 @@ void check_failures() noexcept {
                    {.idle_pauses = 3});
 }
 
+// The parts of a search take each execution of the whole search one time.  The first choice of
+// this program is the thread of the first step.  The failure needs the first thread there, so
+// only the part of that thread finds it.
+void check_parts() noexcept {
+    std::uint64_t const whole =
+        model::explore("the whole search", {.preemptions = 2}, run_three_preemptions).executions;
+    std::uint64_t parts = 0;
+    for (std::uint16_t index = 0; index < 2; ++index) {
+        model::SearchPart const part{.index = index, .count = 2};
+        parts += model::explore("a part of it", {.preemptions = 2, .part = part}, run_three_preemptions).executions;
+        bool const has_failure =
+            model::search({.preemptions = 3, .part = part}, run_three_preemptions).failure.is_some();
+        if (has_failure != (index == 0))
+            ::fixy::fatal("the part {} of a search took the lists of a different part", index);
+    }
+    if (parts != whole) ::fixy::fatal("the parts of a search have {} executions, and the search has {}", parts, whole);
+    expect_failure("a part of a different count", "the execution has too many choices", run_three_preemptions,
+                   {.preemptions = 2, .part = {.index = 0, .count = 3}});
+}
+
 }  // namespace
 
 int main() {
     check_known_outcomes();
     check_failures();
+    check_parts();
     return 0;
 }

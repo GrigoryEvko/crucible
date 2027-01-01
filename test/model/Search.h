@@ -9,6 +9,12 @@
 // it start again at 0.  An execution is a function of its choices, so a list of
 // choices runs the same execution again.  No part of the search is random.
 //
+// A search that takes too long for one test splits into parts.  Each part takes one
+// alternative of the first choice (SearchPart), so the parts together take each list that
+// the whole search takes.  A part names the count of the alternatives.  A program whose
+// first choice has a different count refuses the part, so no alternative is left out in
+// silence.
+//
 // The text of a list has one character for each choice: the digits, the small
 // letters and the capital letters stand for 0 to 61.  The zeros at the end say
 // nothing, because 0 is the choice of a list that ended, so the text leaves them
@@ -27,23 +33,40 @@ inline constexpr std::uint32_t kAlternatives = 62;
 
 using ChoiceText = ::fixy::FixedText<kChoices>;
 
+// The lists of one search: each one, or those whose first choice is index.
+struct SearchPart final {
+    // The alternative of the first choice, below count.
+    std::uint16_t index = 0;
+    // The count of the alternatives of the first choice.  The count 0 is the whole search.
+    std::uint16_t count = 0;
+
+    [[nodiscard]] constexpr bool is_whole() const noexcept { return count == 0; }
+};
+
 class Search final {
 public:
+    constexpr explicit Search(SearchPart part) noexcept : part_{part} {
+        CRUCIBLE_PRE(part.is_whole() || (part.index < part.count && part.count <= kAlternatives));
+    }
+
     // Starts the next execution at the first choice.
     void restart() noexcept { depth_ = 0; }
 
     // The next choice of the execution, below count.  A count of 1 is no choice
     // and takes no place in the list.  No value when the execution has more than
     // kChoices choices, or when the choice has more than kAlternatives
-    // alternatives.
+    // alternatives.  Also no value at the first choice, when the part of the
+    // search names a different count.
     [[nodiscard]] ::fixy::Option<std::uint32_t> choose(std::uint32_t count) noexcept {
         CRUCIBLE_PRE(count != 0);
         if (count == 1) return ::fixy::some(std::uint32_t{0});
         if (count > kAlternatives || depth_ == kChoices) return ::fixy::none;
+        bool const is_first = depth_ == 0;
+        if (is_first && !part_.is_whole() && count != part_.count) return ::fixy::none;
         Place const place = place_of_(depth_);
         ++depth_;
         if (depth_ > size_) {
-            chosen_.set(place, 0);
+            chosen_.set(place, ::fixy::saturating_narrow<std::uint8_t>(is_first ? part_.index : 0U));
             size_ = depth_;
         }
         counts_.set(place, ::fixy::saturating_narrow<std::uint8_t>(count));
@@ -52,10 +75,11 @@ public:
         return ::fixy::some(std::uint32_t{chosen_.at(place)});
     }
 
-    // Moves to the next list.  False when every list ran.
+    // Moves to the next list.  False when every list of the part ran.
     [[nodiscard]] bool advance() noexcept {
+        std::size_t const kept = part_.is_whole() ? 0 : 1;
         size_ = depth_;
-        while (size_ != 0) {
+        while (size_ > kept) {
             Place const last = place_of_(size_ - 1);
             if (chosen_.at(last) + 1U < counts_.at(last)) {
                 chosen_.set(last, ::fixy::saturating_narrow<std::uint8_t>(chosen_.at(last) + 1U));
@@ -117,6 +141,8 @@ private:
     // The choices of the list, and the choices that the execution took so far.
     std::size_t size_ = 0;
     std::size_t depth_ = 0;
+    SearchPart part_{};
+    std::uint32_t pad_at_end_ = 0;
 };
 
 }  // namespace crucible::test::model

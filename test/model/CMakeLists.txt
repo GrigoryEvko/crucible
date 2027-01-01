@@ -68,8 +68,12 @@ endforeach()
 # a test takes sizes whose search ends in that time.  It is a limit of CPU time (the CPU
 # limit of a test of utils/assay/loop/teststep.py), because a busy host makes a search
 # slower and not longer.  A search runs its threads as fibers of one thread, so a program
-# that does not end comes to the limit too.  Each further argument is the name of a part
-# of the program, which runs as the test NAME_PART (is_part_run of Litmus.h).
+# that does not end comes to the limit too.  A busy host can double the CPU time, so a
+# search of more than about 3 seconds splits.  Each further argument is the name of a part
+# of the program, which runs as the test NAME_PART (is_part_run of Litmus.h).  The argument
+# PART=COUNT splits the one search of a part: the tests NAME_PART_0 up to COUNT - 1 each
+# take one alternative of its first choice (search_part_of_run of Litmus.h).  The program
+# refuses a COUNT that is not the count of its alternatives.
 function(model_test name)
   add_executable(${name} ${name}.cpp)
   target_link_libraries(${name} PRIVATE crucible_model_program crucible_model crucible_model_wraps
@@ -86,8 +90,18 @@ function(model_test name)
   add_test(NAME ${name} COMMAND ${name})
   set_tests_properties(${name} PROPERTIES LABELS "model")
   foreach(_part IN LISTS ARGN)
-    add_test(NAME ${name}_${_part} COMMAND ${name} ${_part})
-    set_tests_properties(${name}_${_part} PROPERTIES LABELS "model")
+    if(_part MATCHES "^(.+)=([0-9]+)$")
+      set(_part "${CMAKE_MATCH_1}")
+      set(_count "${CMAKE_MATCH_2}")
+      math(EXPR _last "${_count} - 1")
+      foreach(_index RANGE ${_last})
+        add_test(NAME ${name}_${_part}_${_index} COMMAND ${name} ${_part} ${_index} ${_count})
+        set_tests_properties(${name}_${_part}_${_index} PROPERTIES LABELS "model")
+      endforeach()
+    else()
+      add_test(NAME ${name}_${_part} COMMAND ${name} ${_part})
+      set_tests_properties(${name}_${_part} PROPERTIES LABELS "model")
+    endif()
   endforeach()
 endfunction()
 
@@ -100,7 +114,7 @@ model_test(test_model_park_word orders)
 model_test(test_model_park_barrier drain)
 model_test(test_model_nap_word orders)
 model_test(test_model_sleeper_word orders)
-model_test(test_model_seat_turns calls threads ends owner short)
+model_test(test_model_seat_turns calls=2 threads=3 ends owner=3 short)
 model_test(test_model_spsc_ring)
 model_test(test_model_merge_channel orders)
 model_test(test_model_parked_merge ends answers)
@@ -122,7 +136,7 @@ endforeach()
 model_test(test_model_chase_lev_deque)
 model_test(test_model_sleep_roster)
 model_test(test_model_sleep_roster_orders last_orders)
-model_test(test_model_pool_tickets)
+model_test(test_model_pool_tickets two_calls=2)
 model_test(test_model_range_call)
 model_test(test_model_heap_seat first_orders last_orders)
 model_test(test_model_chunks_at_rest)

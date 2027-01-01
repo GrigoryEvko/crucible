@@ -44,6 +44,7 @@ using cc::Ticket;
 using model::expect_failure;
 using model::expect_success;
 using model::is_large_run;
+using model::is_part_run;
 
 constexpr ::fixy::BgLoadCtx kContext{eff::testing::bg()};
 constexpr eff::cap::Nondet kSnapshot = eff::testing::test().nondet;
@@ -84,10 +85,11 @@ constexpr ::fixy::FixedArray<cc::WorkerPlace, kWorkers> kPlaces{};
 template <Missing Rule>
 class Hall final {
 public:
-    // A pool whose members share a CPU, and one whose members have a CPU each.
+    // A pool whose members share a CPU, and one whose members have a CPU each.  This is the first
+    // choice of each program, and the two halves of a search have nearly the same size.
     explicit Hall(model::Run run) noexcept
-        : roster_{kPlaces.view(), model::pick_spin_budget(run)},
-          cpus_{run.pick(2) == 0 ? MemberCpus::shared : MemberCpus::one_each} {}
+        : cpus_{run.pick(2) == 0 ? MemberCpus::shared : MemberCpus::one_each},
+          roster_{kPlaces.view(), model::pick_spin_budget(run)} {}
 
     // A call with one ticket for the worker that its map names.
     void call(std::uint32_t caller, std::uint32_t named) noexcept {
@@ -157,9 +159,9 @@ private:
         }
     }
 
+    MemberCpus const cpus_;
     // A pool with many workers has no spin before a sleep, and a smaller one has it.
     cc::SleepRoster<kWorkers> roster_;
-    MemberCpus const cpus_;
     core::SharedRow<cc::Mailbox, kWorkers> mailboxes_{};
 };
 
@@ -235,6 +237,13 @@ int main() {
         check_large_programs();
         return 0;
     }
+    // The one long search splits by its first choice, the CPUs of the members.
+    if (is_part_run("two_calls")) {
+        model::Limits limits = kOnePreemption;
+        limits.part = model::search_part_of_run();
+        expect_success("two calls", run_two_calls<Missing::none>, limits);
+        return 0;
+    }
     expect_success("a call to a busy worker", run_call_to_a_busy_worker<Missing::none>, kRounds);
     expect_failure("a call to a busy worker, with no look at the mailboxes of others", kWaits,
                    run_call_to_a_busy_worker<Missing::tickets_of_others>, kRounds);
@@ -243,7 +252,6 @@ int main() {
                    kOnePreemption);
     expect_failure("a call beside a start, with no second fence", kWaits,
                    run_call_beside_a_start<Missing::second_fence>, kOnePreemption);
-    expect_success("two calls", run_two_calls<Missing::none>, kOnePreemption);
     expect_failure("two calls, with no look after a find", kWaits, run_two_calls<Missing::look_after_a_find>,
                    kOnePreemption);
     return 0;
