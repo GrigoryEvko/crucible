@@ -235,6 +235,13 @@ template <Work How, std::size_t Places>
                          });
 }
 
+// The facts of the host.  The load is a cold function, and GCC takes the code after a cold call for cold
+// code.  So this door is noipa, and the rows of main stay hot (the print doors of bench/bench_harness.h).
+[[nodiscard, gnu::noipa]] cc::HostFacts load_host() noexcept {
+    ::fixy::InitLoadCtx const startup{eff::testing::init()};
+    return cc::ParallelismRule::load_host_facts(startup);
+}
+
 using RowReports = ::fixy::FixedList<bench::Report, 96>;
 // The first argument, or the empty text for each row.
 using Wanted = ::fixy::FixedText<16>;
@@ -290,8 +297,7 @@ int main() {
     Wanted wanted{};
     for (::fixy::CText const word : arguments.get(1))
         static_cast<void>(::fixy::format(wanted, "{}", word.view()));
-    ::fixy::InitLoadCtx const startup{eff::testing::init()};
-    cc::HostFacts const host = cc::ParallelismRule::load_host_facts(startup);
+    cc::HostFacts const host = load_host();
     bench::print("  a loop of 64 KiB chunks has {} chunks here\n",
                  cc::count_chunks_for<kChunk, cc::MostChunks{64}>(host).raw());
 
