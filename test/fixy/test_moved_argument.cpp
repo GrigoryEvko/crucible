@@ -211,11 +211,26 @@ void test_a_door_moves_an_argument_one_time(TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a door gives a value to its body with one move\n");
 }
 
+// A View of counts moves in and comes back.  The elements belong to the caller, and the count of
+// the View that ended is no std::size_t, so the result borrows no part of it.
+void test_a_view_of_counts_comes_back(TestRunnerCtx const& test) {
+    core::FixedArray<std::size_t, 3> const counts{2, 3, 5};
+    core::View<std::size_t const> given = counts.view();
+    core::View<std::size_t const> const back = os::run_in_fp_mode<core::kFpModeIeee>(
+        [](core::View<std::size_t const> other) noexcept { return other; }, std::move(given));
+    std::size_t sum = 0;
+    for (std::size_t const count : back)
+        sum += count;
+    CRUCIBLE_TEST_ASSERT(test, sum == 10);
+    ::fixy::check::pass(test, "a View of counts moves into a door and comes back\n");
+}
+
 }  // namespace
 
 int main() {
     TestRunnerCtx const test{eff::testing::test()};
     test_each_door_keeps_the_object_of_its_caller(test);
     test_a_door_moves_an_argument_one_time(test);
+    test_a_view_of_counts_comes_back(test);
     return 0;
 }

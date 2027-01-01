@@ -52,6 +52,18 @@ struct Empty {};
 static_assert(sizeof(View<int>) == 2 * sizeof(void*));
 static_assert(sizeof(View<int, 16>) == sizeof(void*));
 static_assert(sizeof(View<Record, 65536>) == sizeof(void*));
+// The count has a type of its own, and a View lends no part of its own bytes.  So a View of counts
+// borrows no part of a View that ends.  A reference to the ended View itself does.
+static_assert(BorrowsNoRvalueArgument<View<std::size_t const>, View<std::size_t const>>);
+static_assert(BorrowsNoPart<std::size_t const&, View<int>>);
+static_assert(!BorrowsNoPart<View<int const> const&, View<int const>>);
+// The type of a View of a fixed extent tells its count, so the count is a constant also for a
+// View that is a parameter.  The initializer of the constant states it.
+[[nodiscard]] constexpr std::size_t read_fixed_count(View<int, 4> const run) noexcept {
+    constexpr std::size_t kCount = run.size();
+    return kCount;
+}
+static_assert(noexcept(read_fixed_count(std::declval<View<int, 4>>())));
 // A cursor holds its place and the end of its View.
 static_assert(sizeof(ViewCursor<int>) == 2 * sizeof(void*));
 
@@ -777,6 +789,12 @@ static_assert(ChunkBody<TakesEach, int, UniqueBrand, 2> && !ChunkBody<TakesEach,
 static_assert(ChunkPairMutBody<TakesEach, int, UniqueBrand, int, 2>);
 static_assert(!ChunkPairMutBody<TakesEach, KeepsNote, UniqueBrand, int, 2>);
 static_assert(sizeof(ViewMut<int, UniqueBrand>) == 2 * sizeof(void*));
+// The count of a fixed extent is a constant here too, as for a View.
+[[nodiscard]] constexpr std::size_t read_fixed_count(ViewMut<int, UniqueBrand, 4> const run) noexcept {
+    constexpr std::size_t kCount = run.size();
+    return kCount;
+}
+static_assert(noexcept(read_fixed_count(std::declval<ViewMut<int, UniqueBrand, 4>>())));
 static_assert(!std::is_copy_constructible_v<ViewMut<int, UniqueBrand>>);
 static_assert(std::is_nothrow_move_constructible_v<ViewMut<int, UniqueBrand>>);
 static_assert(std::is_nothrow_move_assignable_v<ViewMut<int, UniqueBrand>>);

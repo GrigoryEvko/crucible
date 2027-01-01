@@ -241,16 +241,30 @@ template <class T>
 
 namespace detail {
 
-template <std::size_t Extent>
-struct ViewCount {
-    [[nodiscard]] static constexpr std::size_t value() noexcept { return Extent; }
+// The count of a View of a dynamic extent.  It has a type of its own, because a View lends no part
+// of its own bytes.  A question about the parts of a View, such as BorrowsNoPart of
+// foundation/core/Choice.h, then finds no std::size_t in it that a View of counts could name.
+enum class DynamicViewCount : std::size_t {
 };
 
-template <>
-struct ViewCount<dynamic_extent> {
-    std::size_t count = 0;
-    [[nodiscard]] constexpr std::size_t value() const noexcept { return count; }
-};
+// The count of a View of a fixed extent, which its type tells, so it has no byte.
+template <std::size_t Extent>
+struct FixedViewCount {};
+
+template <std::size_t Extent>
+using ViewCount = std::conditional_t<Extent == dynamic_extent, DynamicViewCount, FixedViewCount<Extent>>;
+
+// The elements that the count of a View of the extent tells.  The count comes by reference: a
+// copy would read the View, and the count of a View of a fixed extent is then no constant for
+// a View that is a parameter.
+template <std::size_t Extent>
+[[nodiscard]] constexpr std::size_t elements_of_count_([[maybe_unused]] ViewCount<Extent> const& count) noexcept {
+    if constexpr (Extent == dynamic_extent) {
+        return static_cast<std::size_t>(count);
+    } else {
+        return Extent;
+    }
+}
 
 // The doors of a View.  The constructors of a View from raw parts check
 // nothing, so an owner that proves its run gets a View with no compare, also
@@ -1002,14 +1016,14 @@ public:
               && (std::is_const_v<T> || !std::is_const_v<U>) && (Extent == dynamic_extent || Extent == OtherExtent)
               && (!std::same_as<U, T> || Extent != OtherExtent)
     constexpr View(View<U, OtherExtent> other) noexcept : first_{other.first_} {
-        if constexpr (Extent == dynamic_extent) count_.count = other.size();
+        if constexpr (Extent == dynamic_extent) count_ = detail::ViewCount<Extent>{other.size()};
     }
 
     // The door checks each count against max_view_count in each build, and
     // the optimizer reads that bound in each build: a window of the View is
     // then never the empty value of an Option, with no check.
     [[nodiscard]] constexpr std::size_t size() const noexcept {
-        std::size_t const count = count_.value();
+        std::size_t const count = detail::elements_of_count_<Extent>(count_);
         [[assume(count <= max_view_count(sizeof(T)))]];
         return count;
     }
@@ -1251,7 +1265,7 @@ public:
     }
     [[nodiscard]] constexpr bool is_niche_empty(niche_key<View> const& /*key*/) const noexcept {
         if constexpr (Extent == dynamic_extent) {
-            return count_.count == dynamic_extent;
+            return detail::elements_of_count_<Extent>(count_) == dynamic_extent;
         } else {
             return first_ == nullptr;
         }
@@ -1607,7 +1621,7 @@ class [[nodiscard]][[= ::foundation::transfer::refers_unique{^^T}]] ViewMut fina
     // Gives up the run.  A ViewMut of a dynamic extent then has no element.
     constexpr void give_up_() noexcept {
         first_ = nullptr;
-        if constexpr (Extent == dynamic_extent) count_.count = 0;
+        if constexpr (Extent == dynamic_extent) count_ = detail::ViewCount<Extent>{};
     }
 
     // The first element, for each read of the run.  A run of a fixed extent of
@@ -1651,7 +1665,7 @@ public:
     // count and holds a pointer that is not null for each count above zero.
     constexpr ViewMut(detail::FrameKey const& /*key*/, View<T, Extent> run) noexcept
         : first_{first_of_(detail::BaseLayerRead{}, run)} {
-        if constexpr (Extent == dynamic_extent) count_.count = run.size();
+        if constexpr (Extent == dynamic_extent) count_ = detail::ViewCount<Extent>{run.size()};
     }
 
     // The ViewMut of the same run with a dynamic extent.  The source moves
@@ -1691,7 +1705,7 @@ public:
     // The View of the run bounds the count, so the optimizer reads that
     // bound in each build, as size() of a View does.
     [[nodiscard]] constexpr std::size_t size() const noexcept {
-        std::size_t const count = count_.value();
+        std::size_t const count = detail::elements_of_count_<Extent>(count_);
         [[assume(count <= max_view_count(sizeof(T)))]];
         return count;
     }

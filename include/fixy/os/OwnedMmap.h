@@ -919,11 +919,14 @@ public:
               && (Extent == ::foundation::core::dynamic_extent || Extent == OtherExtent)
               && (!std::same_as<U, T> || Extent != OtherExtent)
     constexpr SharedView(SharedView<U, OtherExtent> other) noexcept : first_{other.first_} {
-        if constexpr (Extent == ::foundation::core::dynamic_extent) count_.count = other.size();
+        if constexpr (Extent == ::foundation::core::dynamic_extent)
+            count_ = ::foundation::core::detail::ViewCount<Extent>{other.size()};
     }
 
     // The count of the elements.
-    [[nodiscard]] constexpr std::size_t size() const noexcept { return count_.value(); }
+    [[nodiscard]] constexpr std::size_t size() const noexcept {
+        return ::foundation::core::detail::elements_of_count_<Extent>(count_);
+    }
 
     // Each index of a run of a fixed extent, in order.
     [[nodiscard]] static constexpr Indices indices() noexcept

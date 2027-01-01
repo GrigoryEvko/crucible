@@ -38,6 +38,11 @@ static_assert(!std::is_convertible_v<StridedView<int const, 2>, StridedView<int,
 static_assert(!std::is_convertible_v<StridedView<int>, StridedView<int, 2>>);
 static_assert(!std::is_convertible_v<StridedView<int, 2>, StridedView<int, 3>>);
 
+// A view lends its own sizes as a View of std::size_t, so the result of a door can borrow a part
+// of a view that ends with the call.
+static_assert(!BorrowsNoRvalueArgument<View<std::size_t const>, StridedView<int, 2>>);
+static_assert(BorrowsNoRvalueArgument<View<int const>, StridedView<int, 2>>);
+
 // An index of one brand is no index of another brand, and no number becomes
 // an index.
 static_assert(!std::is_convertible_v<StridedIndex<2, CheckBrand>, StridedIndex<2, OtherBrand>>);
