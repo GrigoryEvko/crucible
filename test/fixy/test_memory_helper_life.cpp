@@ -72,15 +72,20 @@ constexpr fp::WaitLimit kLongestCase{60000};
 constexpr fp::WaitLimit kLongestChild{20000};
 static_assert(kSpanBytes > pages::kHelperStartBytes.raw());
 
-// The kernel counts a joined thread in about one of three rounds when off does not wait for its exit.  Under
-// ThreadSanitizer each round needs about 20 ms, and an exit needs about a second.  The rounds there look for data
-// races and for a thread that nobody joined, and some of them show both.
-constexpr std::uint32_t kOffRounds = 200;
-#if defined(__SANITIZE_THREAD__)
-constexpr std::uint32_t kExitRounds = 10;
+// A build with one of the two sanitizers runs few rounds of each case.  Under AddressSanitizer, each take and each end of
+// a span writes the shadow of the span, which is 2 MiB for 16 MiB, and the end of a process looks for leaks.  Under
+// ThreadSanitizer, a start of the helper needs about 20 ms, and an exit needs about a second.  The rounds there look for
+// wrong uses of memory, for data races and for a thread that nobody joined, and some of them show each.  The builds with
+// no sanitizer have the many rounds that meet a rare order of the threads.
+#if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
+constexpr bool kHasSanitizer = true;
 #else
-constexpr std::uint32_t kExitRounds = 50;
+constexpr bool kHasSanitizer = false;
 #endif
+
+// The kernel counts a joined thread in about one of three rounds when off does not wait for its exit.
+constexpr std::uint32_t kOffRounds = 200;
+constexpr std::uint32_t kExitRounds = kHasSanitizer ? 10 : 50;
 
 // A span with no value in its bytes, so the take writes no page.  A zero in each byte would cost a page fault for each
 // page of a free span, and a group over its memory limit sleeps at such faults.
@@ -199,7 +204,7 @@ void use_a_helper_of_its_own() noexcept {
 }
 
 // The forks of a case that waits for a moment before each one.
-constexpr std::uint32_t kForksAtAMoment = 40;
+constexpr std::uint32_t kForksAtAMoment = kHasSanitizer ? 16 : 40;
 
 // Forks beside two threads, and requires that the body of each child ends.  The threads run their works again and again.
 // Each fork starts as soon as has_come() holds.
@@ -270,7 +275,7 @@ constinit core::Atomic<std::uint32_t> has_last_fork{0};
 [[maybe_unused]] void forks_meet_a_change_of_the_setting() noexcept {
     // Between 1 and 2 of 100 children come from the time between the write of the setting and its change of the start.
     // The next case makes such a child with no race.
-    constexpr std::uint32_t kForks = 60;
+    constexpr std::uint32_t kForks = kHasSanitizer ? 16 : 60;
     constexpr std::size_t kLiveBytes = std::size_t{4} << 20;
     constexpr std::size_t kLargeBytes = std::size_t{256} << 20;
     static_assert(kLiveBytes < pages::kHelperStartBytes.raw() && kLargeBytes >= pages::kAutomaticStartBytes.raw());
@@ -341,12 +346,8 @@ constinit core::Atomic<std::uint32_t> has_last_fork{0};
 // The process holds more than the limit of MemoryHelper::on, so the change to that setting starts the helper.  Other
 // threads map much memory beside it, and their takes look for the start of the automatic helper.
 void change_to_on_beside_large_maps_has_a_helper() noexcept {
-#if defined(__SANITIZE_THREAD__)
-    constexpr std::uint32_t kRounds = 200;
-#else
     // Without the last look of a large map, between one of 500 and 27 of 100 changes start no helper.
-    constexpr std::uint32_t kRounds = 1000;
-#endif
+    constexpr std::uint32_t kRounds = kHasSanitizer ? 200 : 1000;
     alloc::UnwrittenSpan const live = take_a_span(std::size_t{512} << 20);
     core::Atomic<std::uint32_t> has_ended{0};
     std::uint32_t lost_starts = 0;
@@ -424,13 +425,8 @@ void change_to_on_beside_large_maps_has_a_helper() noexcept {
 // own.  After them, each setting does its work again: off leaves one thread, on starts the helper, and with automatic a
 // large map starts it.
 void settings_work_after_a_race_of_changes() noexcept {
-#if defined(__SANITIZE_THREAD__)
-    constexpr std::uint32_t kRaces = 5;
-    constexpr std::uint32_t kStepsOfRace = 300;
-#else
-    constexpr std::uint32_t kRaces = 20;
-    constexpr std::uint32_t kStepsOfRace = 300;
-#endif
+    constexpr std::uint32_t kRaces = kHasSanitizer ? 5 : 20;
+    constexpr std::uint32_t kStepsOfRace = kHasSanitizer ? 100 : 300;
     pages::set_memory_helper_decay(kTest, os::Nanoseconds{std::uint64_t{1000}});
     alloc::UnwrittenSpan const live = take_a_span(std::size_t{512} << 20);
     auto const race = [](std::uint32_t seed) noexcept {
