@@ -53,7 +53,7 @@ def plant(path: Path, text: str) -> None:
 
 def plant_host(work: Path) -> bench.Roots:
     """Plant a host with one partition of two cores and no process in it, and return its roots."""
-    roots = bench.Roots(work / "locks", work / "cpu", work / "cgroup", work / "proc")
+    roots = bench.Roots(work / "locks", work / "cpu", work / "cgroup", work / "proc", work / "stat")
     for cpu in CPUS:
         plant(roots.cpu_root / f"cpu{cpu}" / "topology" / "thread_siblings_list", f"{cpu}\n")
     plant(roots.cgroup_root / SLICE / "cpuset.cpus.partition", "isolated\n")

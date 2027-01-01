@@ -123,6 +123,8 @@ WINDOW_BOUND_US = 100
 SOURCE_CLOCK = "clock"
 SOURCE_TICKS = "ticks"
 CLOCK_BOUND_MS = WINDOW_BOUND_US / 1000.0
+# The note of a run that only the ticks judged, so no table of it can call the host quiet.
+TICKS_NOTE = f"the steal clock did not read, so steal of less than {TICK_MS} ms on a core does not show"
 # The kinds of the drop of a report from a round: its cores lost a tick of steal in its sampled loop, a thread lost
 # more than the bound of the pause check, a report that the windows judged has too few clean windows, the round has a
 # reason so no report of it counts, or the round has no such report (the rounds).
@@ -166,6 +168,8 @@ class RunRecord:
     assay.loop.bench_groups, or "" for a run of no claim and of an older tree.  `beside` holds a text for each run and
     each claim that used a core of these groups while the run ran, and `wall_s` is the time of the run in seconds.
     `spread` tells which slots stood in which L3 group, one text for each group, and it is empty for a run in one group.
+    `steal_source` tells what gave `stolen_ms`: SOURCE_CLOCK, SOURCE_TICKS, or "" for a run with no core of a claim and
+    of an older tree.
     """
 
     run: str
@@ -190,6 +194,7 @@ class RunRecord:
     beside: tuple[str, ...] = ()
     wall_s: float = 0.0
     spread: tuple[str, ...] = ()
+    steal_source: str = ""
 
     @property
     def is_shared(self) -> bool:

@@ -148,14 +148,11 @@ Cores of a run
     claimed() takes the cores of one claim.  It reads the groups of the cores
     that share one L3 cache, from the cache of level 3 in sysfs
     (cpuN/cache/indexK/shared_cpu_list).  When sysfs gives no such cache for
-    any core, the cores are one group.  In a group, the cores of a low share
-    of steal in their last runs come first, from the lowest share, then the
-    cores with no run in the record, then the cores of a higher share, then the lower
-    numbers (the steal time).  The group with the lower sum of the ranks of
-    its cores comes first, then the lower sum of their shares, then the group
-    of the lower first core.  A claim that fits in one group takes all its cores in
-    one group: the first group in which no other claim holds a core, and with
-    --shared the first one with enough free cores.  A claim
+    any core, the cores are one group.  A claim takes the groups, and the
+    cores of a group, in the order of the cores below.  A claim that fits in
+    one group takes all its cores in one group: the first group in which no
+    other claim holds a core, and with --shared the first one with enough
+    free cores.  A claim
     larger than each group spans the groups, the group of the most clean
     cores first and the groups of one count in their order, and the command
     prints that its threads share no L3 cache.  So slot 0 and the slots after
@@ -187,6 +184,23 @@ Cores of a run
     bench_line.PATIENCE_S seconds, and then the oldest claim gets its cores
     first.  The core of CRUCIBLE_BENCH_CORE takes the same lock and no probe,
     and a claim of more than one core with it is refused.
+
+Order of the cores
+    The host can take one reserved core again and again and leave the others
+    alone.  On one bench VM, the first reserved core had 2 s of steal since the
+    boot, and each of the 15 others had none.  For two minutes the host took
+    that core once a second, in pieces of up to 1.4 ms.  So a claim orders the
+    cores by these parts, the first one that differs decides (rank_of()):
+      1. A core with a share of steal above SHARE_LOW_PCT in its last runs
+         comes after each other core.  These runs are newer than the sum since
+         the boot.
+      2. The core with less steal since the boot comes first (boot_steals()),
+         from the column steal of /proc/stat.
+      3. A core of a low share in its last runs comes before a core with no run
+         in the record, then the lower share comes first, then the lower number.
+    The groups stand in the order of the sums of the same parts.  So a claim of
+    a whole group takes the group with the least steal, and the order follows
+    when the host moves its work to a different core.
 
 End of a run
     The locks of a claim must end after its program, because the next claim
@@ -225,8 +239,16 @@ Steal time
     quiet run passes, and the bound does not grow with the length of the
     run.  With no tool or no clock, the ticks judge, after a wake of each
     core of the claim (wake_cores()), a step whose cure the host has not
-    shown yet.  The form --command builds nothing, so it takes the tool of
-    a build that holds it.
+    shown yet.
+
+    A tree with no build of the bench preset, such as the main tree, has no
+    tool, and the form --command builds nothing.  So each build of the tool
+    also goes into the directory of the locks of the host, under a name with
+    the digest of its sources (keep_steal_tool()).  Each tree with the same
+    sources then reads the clock with that copy (steal_clock_of()).  The
+    record of a run holds the source of its steal in the field steal_source.
+    A run that read only the ticks gets a note that says so, because steal of
+    less than a tick does not show in it.
 
     The harness reads the ticks and the clock for each core of the claim at
     the start and at the end of the sampled loop of each report, and a report
@@ -243,6 +265,11 @@ Steal time
     thread of a report in each window of the sampled loop, from the CPU
     clock of the thread, and a report whose threads each spun is judged by
     its clean windows (the judgment of each window there).
+
+    Some gaps of a reserved core are no steal.  The kernel spreads the work of
+    an encrypted network interface over all CPUs, also the reserved ones (its
+    workers have wg-crypt in their names).  On the bench VMs such a worker
+    takes each core for about 0.1 ms, one time in some seconds.
 
     Each run adds one line to the record STEAL_RECORD in CORE_LOCK_DIR for
     each core of its claim, also with no steal: the date in UTC, the core, the
@@ -369,6 +396,7 @@ import contextlib
 import dataclasses
 import fcntl
 import functools
+import hashlib
 import io
 import os
 import shutil
@@ -376,9 +404,10 @@ import signal
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from assay.core import cache, git, proc, x86level
 from assay.core import configuration as build_config
@@ -452,6 +481,15 @@ STEAL_COLUMN = 8
 # of STAT_FILE, so a run takes the clock when the tool reads it at both ends.
 STEAL_TOOL = "steal_clock_read"
 STEAL_TOOL_S = 30.0
+# The sources that decide what STEAL_TOOL reads and prints.  Their digest names the copy of the host, which keeps the
+# copies of the last KEPT_STEAL_TOOLS digests (keep_steal_tool()).
+STEAL_TOOL_SOURCES = (
+    "bench/steal_clock_read.cpp",
+    "include/crucible/perf/StealClock.h",
+    "include/crucible/perf/bpf/steal_clock.bpf.c",
+    "src/perf/StealClock.cpp",
+)
+KEPT_STEAL_TOOLS = 4
 # The program of wake_cores(): it moves its affinity to each core of its arguments in turn (the steal ticks).
 WAKE_PROGRAM = "import os, sys\nfor core in sys.argv[1:]:\n    os.sched_setaffinity(0, {int(core)})\n"
 # The record of the runs on each core, with their steal time and their wall time, in CORE_LOCK_DIR (the steal time).
@@ -584,13 +622,25 @@ class HeldClaim:
     holds each core of them, also the idle ones (assay.loop.bench_groups).
     """
 
-    __slots__ = ("clock", "cpu_root", "directory", "locks", "probed", "record", "reserved", "setup", "share", "taskset")
+    __slots__ = (
+        "clock",
+        "cpu_root",
+        "directory",
+        "locks",
+        "probed",
+        "record",
+        "reserved",
+        "setup",
+        "share",
+        "stat_file",
+        "taskset",
+    )
 
     def __init__(
         self,
         directory: Path,
         record: Path,
-        cpu_root: Path,
+        roots: Roots,
         probed: Probed,
         clock: Callable[[], float],
         reserved: tuple[int, ...],
@@ -600,7 +650,8 @@ class HeldClaim:
         """Hold a claim with no lock yet."""
         self.directory = directory
         self.record = record
-        self.cpu_root = cpu_root
+        self.cpu_root = roots.cpu_root
+        self.stat_file = roots.stat_file
         self.probed = probed
         self.clock = clock
         self.reserved = reserved
@@ -617,9 +668,9 @@ class HeldClaim:
         """Take the setup core of a claim on the cores of order, or none when no other reserved core is free of a claim
         (the cores of a run).
 
-        The core of the worst share of steal comes first, then a core of the L3 group of slot 0, then the higher
-        number.  The lock is shared, so the runs of several claims can hold one setup core, and a claim, which takes
-        exclusive locks, cannot take it.
+        The last core in the order of a claim comes first (rank_of()).  Of cores that only their numbers order, a core of
+        the L3 group of slot 0 comes first, then the higher number.  The lock is shared, so the runs of several claims
+        can hold one setup core, and a claim, which takes exclusive locks, cannot take it.
 
         A claim that is alone takes the role from its idle cores, in the same order, because a lock in another L3
         group would keep the next claim out of it.  When such a claim uses each core of its groups, the core of its
@@ -627,7 +678,8 @@ class HeldClaim:
         """
         group = set(shared_cache_of(order[0], self.cpu_root))
         others = (core for core in self.reserved if core not in order)
-        ranked = sorted(others, key=lambda core: (rank_of(core, load)[:2], core in group, core), reverse=True)
+        boot = boot_steals(self.reserved, self.stat_file)
+        ranked = sorted(others, key=lambda core: (rank_of(core, load, boot)[:-1], core in group, core), reverse=True)
         if self.share is Share.ALONE:
             last = order[-1] if len(order) > 1 else None
             self.setup = next((core for core in ranked if core in self.locks), last)
@@ -969,19 +1021,26 @@ def cache_groups(cores: tuple[int, ...], cpu_root: Path = CPU_ROOT) -> tuple[tup
     return tuple(groups[first] for first in sorted(groups))
 
 
-def ranked_groups(groups: tuple[tuple[int, ...], ...], load: dict[int, CoreLoad]) -> tuple[tuple[int, ...], ...]:
-    """Return the groups in the order of a claim, and the cores of each group in that order (the cores of a run).
+def ranked_groups(
+    groups: tuple[tuple[int, ...], ...], load: Mapping[int, CoreLoad], boot: Mapping[int, int]
+) -> tuple[tuple[int, ...], ...]:
+    """Return the groups in the order of a claim, and the cores of each group in that order (the order of the cores).
 
-    In a group, the cores of a low share of steal in their last runs come first, from the lowest share, then the cores
-    with no run in the record, then the cores of a higher share, and then the lower number (rank_of()).  A group with the lower
-    sum of the ranks of its cores comes first, then the lower sum of the shares, then the lower first core.
-    Complexity: O(n log n) in the cores.
+    The cores of a group stand in the order of rank_of().  The groups stand in the order of the sums over their cores,
+    with the same parts: the cores with a raised share, the steal since the boot, the ranks and the shares.  The group
+    of the lower first core comes first when all sums are equal.  Complexity: O(n log n) in the cores.
     """
-    ordered = [tuple(sorted(group, key=lambda core: rank_of(core, load))) for group in groups]
+    ordered = [tuple(sorted(group, key=lambda core: rank_of(core, load, boot))) for group in groups]
 
-    def group_key(group: tuple[int, ...]) -> tuple[int, float, int]:
-        keys = [rank_of(core, load) for core in group]
-        return (sum(key[0] for key in keys), sum(key[1] for key in keys), min(group))
+    def group_key(group: tuple[int, ...]) -> tuple[int, int, int, float, int]:
+        keys = [rank_of(core, load, boot) for core in group]
+        return (
+            sum(key.is_raised for key in keys),
+            sum(key.boot for key in keys),
+            sum(key.rank for key in keys),
+            sum(key.share for key in keys),
+            min(group),
+        )
 
     return tuple(sorted(ordered, key=group_key))
 
@@ -1087,19 +1146,73 @@ def clock_of_lines(text: str, cores: tuple[int, ...]) -> dict[int, float] | None
     return found if all(core in found for core in cores) else None
 
 
-def steal_clock_of(directories: tuple[Path, ...], launcher: Path = caps.LAUNCHER) -> StealClockTool | None:
-    """Return the tool of the first build directory that holds it, or None when none does (the steal clock).
+def kept_steal_tool(root: Path, lock_dir: Path) -> Path | None:
+    """Return the path of the copy of STEAL_TOOL that the host keeps for the sources of a tree, or None for a tree that
+    lacks one of them (the steal clock).  The copy does not have to exist.
+
+    Complexity: linear in the bytes of the sources.
+    """
+    digest = hashlib.sha256()
+    for name in STEAL_TOOL_SOURCES:
+        try:
+            content = (root / name).read_bytes()
+        except OSError:
+            return None
+        digest.update(f"{name} {len(content)}\n".encode())
+        digest.update(content)
+    return lock_dir / f"{STEAL_TOOL}-{digest.hexdigest()[:16]}"
+
+
+def keep_steal_tool(root: Path, tool: Path, lock_dir: Path) -> None:
+    """Copy a tool that a build of a tree gave into the directory of the locks of the host, when it has no such copy, and
+    remove the oldest copies past KEPT_STEAL_TOOLS (the steal clock).
+
+    A rename puts the copy in its place, so no run starts a part of it.  A copy that fails warns and stops no bench.
+    """
+    kept = kept_steal_tool(root, lock_dir)
+    if kept is None or kept.exists():
+        return
+    own = kept.with_name(f".{kept.name}.{os.getpid()}")
+    try:
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(tool, own)
+        os.replace(own, kept)
+        copies = sorted(lock_dir.glob(f"{STEAL_TOOL}-*"), key=lambda path: path.stat().st_mtime, reverse=True)
+        for old in [path for path in copies if path != kept][KEPT_STEAL_TOOLS - 1 :]:
+            old.unlink(missing_ok=True)
+    except OSError as problem:
+        warn(f"the host keeps no copy of the tool {STEAL_TOOL} of the steal clock: {problem}")
+    finally:
+        own.unlink(missing_ok=True)
+
+
+def steal_clock_of(
+    root: Path, directories: tuple[Path, ...], lock_dir: Path | None = None, launcher: Path = caps.LAUNCHER
+) -> StealClockTool | None:
+    """Return the tool of the first build directory that holds it, else the copy of the host for the sources of the
+    tree, or warn and return None when there is neither (the steal clock).
 
     The tool needs the capabilities of a BPF load, so it runs through the launcher when the launcher is ready.  A tool
     with no capabilities does not load the clock, and its read gives None, so the run takes the steal ticks.
+
+    Args:
+        root: The source tree, whose sources name the copy
+        directories: The build directories of the bench preset
+        lock_dir: The directory of the copies, or None for core_lock_dir()
+        launcher: The launcher of the capabilities
     """
-    for directory in directories:
-        tool = directory / "bench" / STEAL_TOOL
+    kept = kept_steal_tool(root, lock_dir if lock_dir is not None else core_lock_dir())
+    tools = [directory / "bench" / STEAL_TOOL for directory in directories]
+    for tool in [*tools, *([kept] if kept is not None else [])]:
         if os.access(tool, os.X_OK):
             words = (str(tool),)
             return StealClockTool(
                 tuple(caps.wrapped(words, launcher)) if not caps.launcher_problem(launcher) else words
             )
+    warn(
+        f"no build of {root} holds the tool {STEAL_TOOL} of the steal clock, and the host keeps no copy for its sources: "
+        "the runs read the steal ticks.  One `loop bench TARGET` in a tree with the same sources builds and keeps it"
+    )
     return None
 
 
@@ -1385,14 +1498,44 @@ def excluded_cores(load: dict[int, CoreLoad]) -> dict[int, CoreLoad]:
     return {core: found for core, found in sorted(load.items()) if found.judged_pct > SHARE_OUT_PCT}
 
 
-def rank_of(core: int, load: dict[int, CoreLoad]) -> tuple[int, float, int]:
-    """Return the key of a core in the order of a claim: its rank, its share of steal in its last runs, and its number
-    (the steal time)."""
+def boot_steals(cores: Iterable[int], stat_file: Path = STAT_FILE) -> dict[int, int]:
+    """Return the ticks of steal of each core since the boot of the guest, and 0 for a core with no line (the order of
+    the cores).
+
+    Complexity: linear in the lines of the file, plus linear in the cores.
+    """
+    found: dict[int, int] = {}
+    for line in read_text(stat_file).splitlines():
+        words = line.split()
+        if len(words) > STEAL_COLUMN and words[0].startswith("cpu") and words[0][3:].isdigit():
+            found[int(words[0][3:])] = int(words[STEAL_COLUMN]) if words[STEAL_COLUMN].isdigit() else 0
+    return {core: found.get(core, 0) for core in cores}
+
+
+class CoreRank(NamedTuple):
+    """The key of a core in the order of a claim, the best core first (the order of the cores).
+
+    `is_raised` is True for a share of steal above SHARE_LOW_PCT in the last runs of the core, `boot` holds its ticks
+    of steal since the boot, `rank` is RANK_LOW, RANK_UNKNOWN or RANK_RAISED, and `share` is the share of steal in its
+    last runs, in percent.
+    """
+
+    is_raised: bool
+    boot: int
+    rank: int
+    share: float
+    core: int
+
+
+def rank_of(core: int, load: Mapping[int, CoreLoad], boot: Mapping[int, int]) -> CoreRank:
+    """Return the key of a core from its last runs and from its steal since the boot (the order of the cores)."""
     found = load.get(core)
+    ticks = boot.get(core, 0)
     if found is None or found.wall_s <= 0:
-        return (RANK_UNKNOWN, 0.0, core)
+        return CoreRank(False, ticks, RANK_UNKNOWN, 0.0, core)
     share = found.share_pct
-    return (RANK_LOW if share <= SHARE_LOW_PCT else RANK_RAISED, share, core)
+    is_raised = share > SHARE_LOW_PCT
+    return CoreRank(is_raised, ticks, RANK_RAISED if is_raised else RANK_LOW, share, core)
 
 
 def record_run(
@@ -1648,7 +1791,7 @@ class Hooks:
 @dataclass(frozen=True, slots=True)
 class Roots:
     """The directories that a claim reads and writes: the lock files, the CPUs of sysfs, the cgroup v2 hierarchy and the
-    processes of the host.
+    processes of the host, and the file of the kernel statistics with the steal of each CPU.
 
     lock_dir None is core_lock_dir().
     """
@@ -1657,6 +1800,7 @@ class Roots:
     cpu_root: Path = CPU_ROOT
     cgroup_root: Path = CGROUP_ROOT
     proc_root: Path = bench_leftovers.PROC_ROOT
+    stat_file: Path = STAT_FILE
 
 
 # The roots and the hooks of a claim on the host.
@@ -1871,10 +2015,10 @@ def claimed(
             f"a claim of {count.value} cores is larger than the {len(cores)} cores of {where}, so its threads would "
             "share cores.  Give the bench fewer threads, or run it on a host with more reserved cores"
         )
-    groups = ranked_groups(cache_groups(cores, roots.cpu_root), load)
+    groups = ranked_groups(cache_groups(cores, roots.cpu_root), load, boot_steals(cores, roots.stat_file))
     whole = cache_groups(reserved_cores, roots.cpu_root)
     taken = wait_for_cores(groups, whole, count, directory, probed, hooks, turn, share)
-    claim = HeldClaim(directory, record, roots.cpu_root, probed, hooks.clock, reserved_cores, taskset, share)
+    claim = HeldClaim(directory, record, roots, probed, hooks.clock, reserved_cores, taskset, share)
     for core, descriptor in taken.locks.items():
         claim.hold(core, descriptor)
     try:
@@ -1946,9 +2090,10 @@ def reranked(
     group = (set(shared) & set(claim.reserved) if shared else set(claim.reserved)) | {first}
     load = read_steal_load(claim.record, claim.clock())
     excluded = excluded_cores(load)
+    boot = boot_steals(group, claim.stat_file)
     free = sorted(
         (core for core in group if core not in where.order and core not in excluded),
-        key=lambda core: rank_of(core, load),
+        key=lambda core: rank_of(core, load, boot),
     )
     lost = f"cpu{first} lost {share:.3f} % of the last round to steal, more than {SHARE_OUT_PCT:g} %"
     for core in free:
@@ -2018,7 +2163,8 @@ def steal_verdict(
             f"steal time on cpu{format_cpu_list(tuple(sorted(stolen)))}{by_clock}: {largest:.3f} ms at most on one core "
             f"during the run, at most {bench_record.CLOCK_BOUND_MS:g} ms"
         ), True
-    return f"steal time on cpu{format_cpu_list(tuple(sorted(stolen)))}: 0 ms during the run", True
+    listed_cores = format_cpu_list(tuple(sorted(stolen)))
+    return f"steal time on cpu{listed_cores}: 0 ticks during the run, and {bench_record.TICKS_NOTE}", True
 
 
 def uses_launcher(build_dir: Path, launcher: Path = caps.LAUNCHER) -> bool:
@@ -2045,8 +2191,8 @@ def uses_launcher(build_dir: Path, launcher: Path = caps.LAUNCHER) -> bool:
     return True
 
 
-def build_steal_tool(build_cmake: str | Path, build_dir: Path) -> None:
-    """Build the tool of the steal clock in the build directory, and warn when it does not build (the steal clock).
+def build_steal_tool(build_cmake: str | Path, build_dir: Path, root: Path) -> None:
+    """Build the tool of the steal clock in a build directory of a tree, and keep a copy for the host (the steal clock).
 
     A build with no BPF substrate has no such target, and a failed build leaves the runs on the steal ticks, so no
     failure here stops a bench.
@@ -2060,9 +2206,9 @@ def build_steal_tool(build_cmake: str | Path, build_dir: Path) -> None:
         )
     )
     if built.exit != 0:
-        warn(
-            f"the tool {STEAL_TOOL} of the steal clock does not build in {build_dir}, so the runs read the steal ticks"
-        )
+        warn(f"the tool {STEAL_TOOL} of the steal clock does not build in {build_dir}")
+        return
+    keep_steal_tool(root, build_dir / "bench" / STEAL_TOOL, core_lock_dir())
 
 
 def cmake_of_build(build_dir: Path, preset: str) -> str:
@@ -2122,8 +2268,8 @@ def run(root: Path, request: Request, settings: Settings) -> int:
     roots = Roots(core_lock_dir())
     build_dir = root / settings.build
     if request.command:
-        # The form --command builds nothing, so it takes the tool of the steal clock that a build already holds.
-        clock = steal_clock_of((build_dir,))
+        # The form --command builds nothing, so it takes the tool of the steal clock that a build or the host holds.
+        clock = steal_clock_of(root, (build_dir,))
         with claimed(settings, request.cores or ONE_CORE, roots, share=request.share) as where:
             announce(where)
             log(f"run  {' '.join(request.command)}   (cpu {where.listed()})")
@@ -2139,8 +2285,8 @@ def run(root: Path, request: Request, settings: Settings) -> int:
     counts = core_counts(build_dir, request)
     is_launched = uses_launcher(build_dir)
     if request.should_build:
-        build_steal_tool(build_cmake, build_dir)
-    clock = steal_clock_of((build_dir,))
+        build_steal_tool(build_cmake, build_dir, root)
+    clock = steal_clock_of(root, (build_dir,))
     has_refused = False
     for target in request.targets:
         binary = built_binary(build_cmake, build_dir, target, request.should_build)
@@ -2316,7 +2462,7 @@ def run_ab(root: Path, request: AbRequest, settings: Settings) -> int:
             warn(f"the program {label} has such a row, so no number of this row is of record")
     launched = {label: uses_launcher(program.parent.parent) for label, program in programs.items()}
     # The tool of the steal clock comes from the build of A, then from the build of the tree.
-    clock = steal_clock_of((programs["A"].parent.parent, root / settings.build))
+    clock = steal_clock_of(root, (programs["A"].parent.parent, root / settings.build))
     with claimed(settings, count or ONE_CORE, Roots(core_lock_dir()), share=request.share) as where:
         announce(where)
         # The two runs of a pair share one placement, and slot 0 moves off a stolen core only between two pairs.
@@ -2509,6 +2655,8 @@ def run_placed(
             completed.exit, found, stolen, others_pct, bool(where.cores), is_fenced, steal_source
         )
     reasons = judgment.reasons
+    is_blind = bool(where.cores) and steal_source == bench_record.SOURCE_TICKS
+    notes = (*judgment.notes, bench_record.TICKS_NOTE) if is_blind else judgment.notes
     moment = time.time()
     record = bench_record.RunRecord(
         bench_record.run_name(target, moment),
@@ -2524,7 +2672,7 @@ def run_placed(
         tuple(bench_record.report_fields(report) for report in found) if isinstance(found, tuple) else (),
         reasons,
         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment)),
-        judgment.notes,
+        notes,
         judgment.drops,
         where.order,
         words,
@@ -2533,6 +2681,7 @@ def run_placed(
         beside,
         round(wall_s, 3),
         spread_of(where),
+        steal_source if where.cores else "",
     )
     if record.spread:
         warn(f"the run spans L3 groups that share no cache: {'; '.join(record.spread)}")
@@ -2543,7 +2692,7 @@ def run_placed(
     except bench_record.RecordError as problem:
         warn(f"the record of the run is not written: {problem}")
         return record
-    noted = f"; note: {'; '.join(judgment.notes)}" if judgment.notes else ""
+    noted = f"; note: {'; '.join(notes)}" if notes else ""
     verdict = record.verdict()
     (log if verdict == "valid" else warn)(f"the run is recorded as {record.run} ({verdict}{noted})")
     row_count = bench_reader.printed_rows(text)
@@ -2639,7 +2788,7 @@ def run_scale(
         build_cmake = cmake_of_build(build_dir, settings.preset)
         is_launched = uses_launcher(build_dir)
         if request.should_build:
-            build_steal_tool(build_cmake, build_dir)
+            build_steal_tool(build_cmake, build_dir, root)
         rows: list[tuple[str, ...]] = [(name,) for name in request.rows] or [()]
         for target in request.targets:
             binary = built_binary(build_cmake, build_dir, target, request.should_build)
@@ -2647,7 +2796,7 @@ def run_scale(
                 words = (str(binary), *request.words, *row, *host_profile_words(os.environ))
                 shown = " ".join((target, *row))
                 programs.append((target, binary, tuple(caps.wrapped(words)) if is_launched else words, shown))
-    clock = steal_clock_of((build_dir,))
+    clock = steal_clock_of(root, (build_dir,))
     reserved = read_reserved(settings.slice_name)
     where, kept_free = scale_placement(request.count, reserved)
     log(
@@ -2797,7 +2946,8 @@ def l3_cases(expect: Callable[[str, bool], None], plant: Callable[[Path, str], N
         share: Share = Share.ALONE,
     ) -> contextlib.AbstractContextManager[Placement]:
         hooks = Hooks(lambda core: 0, stop_waiting, clock, return_probe)
-        roots = Roots(lock_dir, cpu_root, cgroup_root)
+        # No statistics of the kernel stand there, so each core has no steal since the boot.
+        roots = Roots(lock_dir, cpu_root, cgroup_root, stat_file=work / "stat")
         wanted = None if count is None else CoreCount(count)
         return claimed(Settings("b", "p"), wanted, roots, hooks, share=share)
 
@@ -3368,7 +3518,7 @@ def self_test() -> int:
             return claimed(
                 settings,
                 count,
-                Roots(locks, cpu_root, cgroup_root),
+                Roots(locks, cpu_root, cgroup_root, stat_file=Path(work, "no-stat")),
                 Hooks(probe, pause, lambda: now, lambda core: None),
                 share=share,
             )
@@ -3558,7 +3708,10 @@ def self_test() -> int:
         ticks = bench_record.SOURCE_TICKS
         clocked = bench_record.SOURCE_CLOCK
         line, is_valid = steal_verdict((220,), stolen_ms_of({220: 8}, {220: 8}), ticks)
-        expect("a run with no steal time is valid, and its line gives 0 ms", is_valid and "0 ms" in line)
+        expect(
+            f"a run with no steal tick is valid, and its line says that the clock did not read: {line}",
+            is_valid and "0 ticks" in line and bench_record.TICKS_NOTE in line,
+        )
         line, is_valid = steal_verdict((224,), stolen_ms_of({224: 8}, {224: 11}), ticks)
         expect("a run with steal time is not valid, and its line says so", not is_valid and "NOT VALID" in line)
         line, is_valid = steal_verdict((224, 226), stolen_ms_of({224: 8, 226: 3}, {224: 8, 226: 5}), ticks)
@@ -3624,9 +3777,9 @@ def self_test() -> int:
         )
         expect(
             "the rank of a core: a low share first, then no run in the record, then a raised share",
-            rank_of(220, load) == (RANK_LOW, 10.0 / 600.0, 220)
-            and rank_of(222, load) == (RANK_UNKNOWN, 0.0, 222)
-            and rank_of(224, load)[0] == RANK_RAISED,
+            rank_of(220, load, {}) == (False, 0, RANK_LOW, 10.0 / 600.0, 220)
+            and rank_of(222, load, {}) == (False, 0, RANK_UNKNOWN, 0.0, 222)
+            and rank_of(224, load, {})[:3] == (True, 0, RANK_RAISED),
         )
         with claim(Settings("b", "p"), share=Share.SHARED) as where:
             expect("a claim tries the core of a low share first", where.cores == (220,) and where.record == record)

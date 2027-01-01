@@ -59,7 +59,7 @@ class Host:
     def __init__(self, work: Path) -> None:
         """Plant the partition with no process in it, at the time 0."""
         self.now = 0.0
-        self.roots = bench.Roots(work / "locks", work / "cpu", work / "cgroup", work / "proc")
+        self.roots = bench.Roots(work / "locks", work / "cpu", work / "cgroup", work / "proc", work / "stat")
         self.locks = work / "locks"
         for cpu in CPUS:
             plant(self.roots.cpu_root / f"cpu{cpu}" / "topology" / "thread_siblings_list", f"{cpu}\n")
