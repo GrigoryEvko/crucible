@@ -660,6 +660,14 @@ compile temporary_borrows src/temporary_borrows.cpp must-consume=on
 flag temporary_borrows -freflection
 exit temporary_borrows pass
 
+# In the unit carried_stores a call stores a View in a holder, and a later call gets this holder and a second
+# one.  One call of the chain stores nothing, so the second holder has no View of the changed owner.  A later call
+# can read the size of the first holder, do nothing, set a number, or count in an atomic word.
+compile carried_stores src/carried_stores.cpp must-consume=on
+flag carried_stores -freflection
+exit carried_stores pass
+finding carried_stores quarantine compiler-builtin src/carried_stores.cpp:68:41 | __atomic_fetch_add
+
 # In the unit positions a container of the standard library gets positions of its own elements.
 compile positions src/positions.cpp must-consume=on
 flag positions -freflection

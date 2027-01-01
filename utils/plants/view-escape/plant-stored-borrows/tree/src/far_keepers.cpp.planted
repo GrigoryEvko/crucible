@@ -1,0 +1,66 @@
+// The first of two source files.  Each function keeps the borrow of its parameter in static storage, and
+// far_chains.cpp of the plant plant-stale-borrows has a caller for each of them with no body in sight.
+namespace planted {
+
+// The class has a destructor and a copy of its own, and it hides a borrow in a raw pointer.
+class Hidden final {
+public:
+    Hidden() = default;
+    Hidden(Hidden const& other) noexcept : at_(other.at_) { ++copies_; }
+    Hidden& operator=(Hidden const& other) noexcept {
+        at_ = other.at_;
+        ++copies_;
+        return *this;
+    }
+    ~Hidden() { --copies_; }
+
+private:
+    int const* at_ = nullptr;
+    static inline int copies_ = 0;
+};
+
+static Hidden kept{};
+static Hidden* const kept_pointer = &kept;
+
+using Hook = void (*)(Hidden const&) noexcept;
+using Writer = void (*)(int, Hidden*, Hidden const&) noexcept;
+Hook hook = nullptr;
+Hook second_hook = nullptr;
+Writer writer = nullptr;
+
+void keep_a_copy(Hidden hidden) noexcept { kept = hidden; }
+
+void keep_behind_a_pointer(Hidden const& hidden) noexcept { *kept_pointer = hidden; }
+
+static void put(Hidden& target, Hidden const& hidden) noexcept { target = hidden; }
+
+void keep_by_a_callee(Hidden const& hidden) noexcept { put(kept, hidden); }
+
+void keep_in_a_static_local(Hidden hidden) noexcept { static Hidden own{hidden}; }
+
+// A body in a different file reaches the next two through the pointers alone.  Such a caller reads no mark, so the rule
+// asks for none, and only the caller in far_chains.cpp is refused.
+static void keep_in_a_hook(Hidden const& hidden) noexcept { put(kept, hidden); }
+
+void set_hooks() noexcept {
+    hook = &keep_in_a_hook;
+    second_hook = [](Hidden const& hidden) noexcept { put(kept, hidden); };
+}
+
+class Scope final {
+public:
+    explicit Scope(Hidden const& hidden) noexcept;
+};
+
+Scope::Scope(Hidden const& hidden) noexcept { put(kept, hidden); }
+
+template <typename T>
+void keep_one(T const& hidden) noexcept {
+    put(kept, hidden);
+}
+
+template void keep_one<Hidden>(Hidden const&) noexcept;
+
+void keep_by_a_writer(Hidden const& hidden) noexcept { writer(1, &kept, hidden); }
+
+}  // namespace planted

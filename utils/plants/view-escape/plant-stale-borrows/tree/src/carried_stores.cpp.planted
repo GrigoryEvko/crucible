@@ -1,0 +1,527 @@
+// A call stores a View in a holder, and a later call carries it on into a second holder.  Then the owner gets a
+// new value, and the View of a holder is read.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct First final {
+    View view{};
+    void keep(Items const& items) noexcept { view = items.view(); }
+    void skip(Items const& items) noexcept { static_cast<void>(items); }
+};
+
+struct Second final {
+    View view{};
+    int count = 0;
+    void take_from(First const& first) noexcept { view = first.view; }
+    void give_to(First& first) const noexcept { first.view = view; }
+    void look_at(First const& first) noexcept { count += static_cast<int>(first.view.size()); }
+    void keep_beside(First const& first, Items const& items) noexcept {
+        static_cast<void>(first);
+        view = items.view();
+    }
+};
+
+struct Link final {
+    View view{};
+};
+
+template <int>
+void pass_on(Link const& from, Link& into) noexcept {
+    into.view = from.view;
+}
+
+// This unit has no body of it.
+void take_far(First const& first, Second& second) noexcept;
+
+void take_by_a_helper(First const& first, Second& second) noexcept { take_far(first, second); }
+
+int each_call_stores(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.keep(items);
+    second.take_from(first);
+    items = std::move(other);
+    return *second.view.begin();
+}
+
+int only_the_last_call_stores(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.skip(items);
+    second.keep_beside(first, items);
+    items = std::move(other);
+    return *second.view.begin();
+}
+
+int only_the_first_call_stores(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.keep(items);
+    second.look_at(first);
+    items = std::move(other);
+    return *first.view.begin() + second.count;
+}
+
+int later_body_is_far(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.keep(items);
+    take_far(first, second);
+    items = std::move(other);
+    return *second.view.begin();
+}
+
+int later_body_is_far_behind_a_helper(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.keep(items);
+    take_by_a_helper(first, second);
+    items = std::move(other);
+    return *second.view.begin();
+}
+
+int chain_comes_back(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.keep(items);
+    second.take_from(first);
+    first = First{};
+    second.give_to(first);
+    items = std::move(other);
+    return *first.view.begin();
+}
+
+int chain_is_long(Items items, Items other) noexcept {
+    First first{};
+    Link one{};
+    Link two{};
+    Link three{};
+    Link four{};
+    Link five{};
+    Link six{};
+    first.keep(items);
+    one.view = first.view;
+    pass_on<1>(one, two);
+    pass_on<2>(two, three);
+    pass_on<3>(three, four);
+    pass_on<4>(four, five);
+    pass_on<5>(five, six);
+    items = std::move(other);
+    return *six.view.begin();
+}
+
+// The bodies of these functions store in a way that the walk of the borrows does not read.
+struct Word final {
+    int const* at = nullptr;
+    void keep(Items const& items) noexcept { at = &*items.view().begin(); }
+};
+
+struct Cell final {
+    int const* at = nullptr;
+};
+
+void exchange_a_word(Word const& word, Cell& cell) noexcept {
+    static_cast<void>(__atomic_exchange_n(&cell.at, word.at, __ATOMIC_ACQ_REL));
+}
+
+void move_by_asm(Word const& word, Cell& cell) noexcept { __asm__("" : "=r"(cell.at) : "0"(word.at)); }
+
+void copy_word(Word const& word, Cell& cell) noexcept { cell.at = word.at; }
+
+void call_by_pointer(Word const& word, Cell& cell) noexcept {
+    void (*const body)(Word const&, Cell&) noexcept = &copy_word;
+    body(word, cell);
+}
+
+void copy_by_a_number(Word const& word, Cell& cell) noexcept {
+    auto const number = reinterpret_cast<unsigned long>(word.at);
+    cell.at = reinterpret_cast<int const*>(number);
+}
+
+int const* kept_word = nullptr;
+
+int const* read_kept_word() noexcept { return kept_word; }
+
+void copy_by_a_static(Word const& word, Cell& cell) noexcept {
+    kept_word = word.at;
+    cell.at = read_kept_word();
+}
+
+void exchange_at_depth(Word const& word, Cell& cell, int depth) noexcept {
+    if (depth == 0) {
+        exchange_a_word(word, cell);
+    } else {
+        exchange_at_depth(word, cell, depth - 1);
+    }
+}
+
+int word_is_exchanged(Items items, Items other) noexcept {
+    Word word{};
+    Cell cell{};
+    word.keep(items);
+    exchange_a_word(word, cell);
+    items = std::move(other);
+    return *cell.at;
+}
+
+int word_moves_by_asm(Items items, Items other) noexcept {
+    Word word{};
+    Cell cell{};
+    word.keep(items);
+    move_by_asm(word, cell);
+    items = std::move(other);
+    return *cell.at;
+}
+
+int word_moves_by_a_pointer_call(Items items, Items other) noexcept {
+    Word word{};
+    Cell cell{};
+    word.keep(items);
+    call_by_pointer(word, cell);
+    items = std::move(other);
+    return *cell.at;
+}
+
+int word_moves_by_a_number(Items items, Items other) noexcept {
+    Word word{};
+    Cell cell{};
+    word.keep(items);
+    copy_by_a_number(word, cell);
+    items = std::move(other);
+    return *cell.at;
+}
+
+int word_moves_by_a_static(Items items, Items other) noexcept {
+    Word word{};
+    Cell cell{};
+    word.keep(items);
+    copy_by_a_static(word, cell);
+    items = std::move(other);
+    return *cell.at;
+}
+
+int word_is_exchanged_at_depth(Items items, Items other) noexcept {
+    Word word{};
+    Cell cell{};
+    word.keep(items);
+    exchange_at_depth(word, cell, 2);
+    items = std::move(other);
+    return *cell.at;
+}
+
+void keep_word(Word const& word) noexcept { kept_word = word.at; }
+
+void fill_from_kept_word(Cell& cell) noexcept { cell.at = kept_word; }
+
+// Each of the two callees gets only one of the two objects.
+void copy_by_two_callees(Word const& word, Cell& cell) noexcept {
+    keep_word(word);
+    fill_from_kept_word(cell);
+}
+
+int word_moves_by_two_callees(Items items, Items other) noexcept {
+    Word word{};
+    Cell cell{};
+    word.keep(items);
+    copy_by_two_callees(word, cell);
+    items = std::move(other);
+    return *cell.at;
+}
+
+// Each of these functions brings the word into the cell in a way of its own.
+struct Lazy final {
+    mutable int const* at = nullptr;
+};
+
+void fill_lazy(Word const& word, Lazy const& lazy) noexcept { lazy.at = word.at; }
+
+void copy_by_a_mutable_member(Word const& word, Cell& cell) noexcept {
+    Lazy lazy{};
+    fill_lazy(word, lazy);
+    cell.at = lazy.at;
+}
+
+void fill_const_cell(Word const& word, Cell const& cell) noexcept { const_cast<Cell&>(cell).at = word.at; }
+
+void copy_by_a_const_cast(Word const& word, Cell& cell) noexcept { fill_const_cell(word, cell); }
+
+void keep_word_deeper(Word const& word) noexcept { keep_word(word); }
+
+void copy_by_two_deep_callees(Word const& word, Cell& cell) noexcept {
+    keep_word_deeper(word);
+    fill_from_kept_word(cell);
+}
+
+struct Shelf final {
+    int const* at = nullptr;
+};
+
+Shelf shelf{};
+Shelf* const shelf_pointer = &shelf;
+Shelf& shelf_name = shelf;
+
+struct Door final {
+    Shelf* shelf = nullptr;
+};
+
+constexpr Door shelf_door{&shelf};
+
+void put_on_shelf(Shelf& into, Word const& word) noexcept { into.at = word.at; }
+
+void fill_from_shelf(Cell& cell) noexcept { cell.at = shelf.at; }
+
+void copy_by_a_shelf(Word const& word, Cell& cell) noexcept {
+    put_on_shelf(shelf, word);
+    fill_from_shelf(cell);
+}
+
+void copy_by_a_const_pointer(Word const& word, Cell& cell) noexcept {
+    shelf_pointer->at = word.at;
+    fill_from_shelf(cell);
+}
+
+void copy_by_a_static_name(Word const& word, Cell& cell) noexcept {
+    shelf_name.at = word.at;
+    fill_from_shelf(cell);
+}
+
+void copy_by_a_const_object(Word const& word, Cell& cell) noexcept {
+    shelf_door.shelf->at = word.at;
+    fill_from_shelf(cell);
+}
+
+void copy_all(int count, ...) noexcept {
+    __builtin_va_list list;
+    __builtin_va_start(list, count);
+    Cell* const cell = __builtin_va_arg(list, Cell*);
+    cell->at = __builtin_va_arg(list, int const*);
+    __builtin_va_end(list);
+}
+
+void copy_by_a_list(Word const& word, Cell& cell) noexcept { copy_all(2, &cell, word.at); }
+
+int word_moves_in_eight_more_ways(Items items, Items other) noexcept {
+    Word word{};
+    Cell by_mutable{};
+    Cell by_cast{};
+    Cell by_depth{};
+    Cell by_shelf{};
+    Cell by_pointer{};
+    Cell by_name{};
+    Cell by_object{};
+    Cell by_list{};
+    word.keep(items);
+    copy_by_a_mutable_member(word, by_mutable);
+    copy_by_a_const_cast(word, by_cast);
+    copy_by_two_deep_callees(word, by_depth);
+    copy_by_a_shelf(word, by_shelf);
+    copy_by_a_const_pointer(word, by_pointer);
+    copy_by_a_static_name(word, by_name);
+    copy_by_a_const_object(word, by_object);
+    copy_by_a_list(word, by_list);
+    items = std::move(other);
+    int sum = *by_mutable.at;
+    sum += *by_cast.at;
+    sum += *by_depth.at;
+    sum += *by_shelf.at;
+    sum += *by_pointer.at;
+    sum += *by_name.at;
+    sum += *by_object.at;
+    sum += *by_list.at;
+    return sum;
+}
+
+// An address travels in pieces that are too small for it.
+struct Marked final {
+    int mark = 0;
+    int pad = 0;
+    int const* at = nullptr;
+    void keep(Items const& items) noexcept { at = &*items.view().begin(); }
+};
+
+void copy_past_the_mark(Marked const& from, Marked& into) noexcept {
+    __builtin_memcpy(&into.mark, &from.mark, sizeof(Marked));
+}
+
+struct Half final {
+    unsigned low;
+    unsigned high;
+};
+
+union Parts {
+    int const* at;
+    unsigned part[2];
+    Half half;
+};
+
+struct Split final {
+    Parts parts{.at = nullptr};
+    void keep(Items const& items) noexcept { parts.at = &*items.view().begin(); }
+};
+
+void copy_parts(Split const& from, Split& into) noexcept {
+    into.parts.part[0] = from.parts.part[0];
+    into.parts.part[1] = from.parts.part[1];
+}
+
+void copy_parts_by_locals(Split const& from, Split& into) noexcept {
+    unsigned const low = from.parts.part[0];
+    unsigned const high = from.parts.part[1];
+    into.parts.part[0] = low;
+    into.parts.part[1] = high;
+}
+
+void set_part(Split& into, int index, unsigned value) noexcept { into.parts.part[index] = value; }
+
+void copy_parts_by_calls(Split const& from, Split& into) noexcept {
+    set_part(into, 0, from.parts.part[0]);
+    set_part(into, 1, from.parts.part[1]);
+}
+
+void copy_halves(Split const& from, Split& into) noexcept {
+    into.parts.half.low = from.parts.half.low;
+    into.parts.half.high = from.parts.half.high;
+}
+
+void copy_parts_by_atomics(Split const& from, Split& into) noexcept {
+    for (int index = 0; index < 2; ++index)
+        __atomic_store_n(&into.parts.part[index], from.parts.part[index], __ATOMIC_RELAXED);
+}
+
+unsigned part_of(Split const& from, int index) noexcept { return from.parts.part[index]; }
+
+void copy_parts_by_results(Split const& from, Split& into) noexcept {
+    into.parts.part[0] = part_of(from, 0);
+    into.parts.part[1] = part_of(from, 1);
+}
+
+int word_moves_in_small_pieces(Items items, Items other) noexcept {
+    Marked marked{};
+    Marked by_mark{};
+    Split split{};
+    Split by_parts{};
+    Split by_locals{};
+    Split by_calls{};
+    Split by_halves{};
+    Split by_atomics{};
+    Split by_results{};
+    marked.keep(items);
+    split.keep(items);
+    copy_past_the_mark(marked, by_mark);
+    copy_parts(split, by_parts);
+    copy_parts_by_locals(split, by_locals);
+    copy_parts_by_calls(split, by_calls);
+    copy_halves(split, by_halves);
+    copy_parts_by_atomics(split, by_atomics);
+    copy_parts_by_results(split, by_results);
+    items = std::move(other);
+    int sum = *by_mark.at;
+    sum += *by_parts.parts.at;
+    sum += *by_locals.parts.at;
+    sum += *by_calls.parts.at;
+    sum += *by_halves.parts.at;
+    sum += *by_atomics.parts.at;
+    sum += *by_results.parts.at;
+    return sum;
+}
+
+// This unit has no body of the two.  The mark states that the first one keeps the View in static storage, and
+// the second one can read it there.
+void stash_far(First const& first CRUCIBLE_LIFETIMEBOUND) noexcept;
+
+void fill_far(Second& second) noexcept;
+
+void pass_through_static(First const& first, Second& second) noexcept {
+    stash_far(first);
+    fill_far(second);
+}
+
+int far_callee_keeps_in_static(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.keep(items);
+    pass_through_static(first, second);
+    items = std::move(other);
+    return *second.view.begin();
+}
+
+// The code of a constructor stands in its clones at the end of the unit.
+struct Mover final {
+    Mover(First const& first, Second& second) noexcept { second.view = first.view; }
+};
+
+void build_mover(First const& first, Second& second) noexcept { static_cast<void>(Mover{first, second}); }
+
+int constructors_store(Items items, Items other) noexcept {
+    First first{};
+    Second by_constructor{};
+    Second by_callee{};
+    first.keep(items);
+    Mover const mover{first, by_constructor};
+    static_cast<void>(mover);
+    build_mover(first, by_callee);
+    items = std::move(other);
+    int sum = *by_constructor.view.begin();
+    sum += *by_callee.view.begin();
+    return sum;
+}
+
+// A class whose copy runs code, so a function gives it back through a slot of its caller.
+struct Heavy final {
+    int const* at = nullptr;
+    Heavy() noexcept {}
+    Heavy(Heavy const& other) noexcept : at{other.at} {}
+    Heavy& operator=(Heavy const&) = delete("a planted class with no assignment");
+    ~Heavy() {}
+};
+
+static Heavy store_beside_the_result(First const& first, Second& second) noexcept {
+    second.view = first.view;
+    return Heavy{};
+}
+
+static Heavy store_out_of_the_result(Word const& word, Cell& cell) noexcept {
+    Heavy made{};
+    made.at = word.at;
+    cell.at = made.at;
+    return made;
+}
+
+static void store_by_a_binding(First const& first, Second& second) noexcept {
+    auto& [view, count] = second;
+    view = first.view;
+    static_cast<void>(count);
+}
+
+void call_beside_the_result(First const& first, Second& second) noexcept {
+    static_cast<void>(store_beside_the_result(first, second));
+}
+
+int results_and_bindings_store(Items items, Items other) noexcept {
+    First first{};
+    Word word{};
+    Second by_slot{};
+    Cell by_result{};
+    Second by_binding{};
+    first.keep(items);
+    word.keep(items);
+    call_beside_the_result(first, by_slot);
+    static_cast<void>(store_out_of_the_result(word, by_result));
+    store_by_a_binding(first, by_binding);
+    items = std::move(other);
+    int sum = *by_slot.view.begin();
+    sum += *by_result.at;
+    sum += *by_binding.view.begin();
+    return sum;
+}
+
+}  // namespace planted

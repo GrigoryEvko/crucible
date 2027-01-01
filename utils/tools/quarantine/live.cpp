@@ -470,7 +470,14 @@
 //     borrow, with the call as the condition of the loan, and no loan of itself.
 //     The end of the unit joins the steps to their least fixed point, with no
 //     bound, and it keeps a use of such a loan only when the callee stores that
-//     argument there.
+//     argument there.  A later call can carry the stored borrow on into one more holder.
+//     Then the loan of that holder has the two calls as its conditions, and a use counts
+//     only when each of them can store (Loan::carriers).  The fixed point answers for the
+//     first call.  For a later call, carry.cpp must prove that its body stores nothing, so
+//     a body that it cannot classify is a store, and so is each call past kMostCarriers
+//     (fail closed).  A later call only takes a finding away, and only with a proof for the
+//     whole chain.  The units carried_stores, far_chains and chain_numbers of the plant
+//     plant-stale-borrows and carried_stores of the control control-live-borrows pin these forms.
 //     A local that a call fills counts as a holder of the parameters too, because
 //     the body can store that local in the object of its caller.  In
 //         Keeper local{}; local.keep(block); inner_ = local;
@@ -558,6 +565,9 @@
 //     PublishOnce does with the exchange of an atomic word.  When the result of such a
 //     function holds no borrow, a mark on a parameter can only tell a store.  So the mark
 //     counts there too, for each holder that the call gets (fail closed).
+//     A body can also keep the address of a parameter in static storage.  Then the
+//     function needs the mark too, and the mark must state only this store (the static
+//     stores of keep.cpp).
 //
 // Guessed stores
 //     A class can stay incomplete in the whole unit, as the class State of a member
@@ -947,6 +957,10 @@
 //     stops when one name holds more than kMostLoansOfName loans, or when the body makes more than
 //     kMostLoans.  Then the function gets one finding that says so, and no use in it is a finding.
 //     So a body can never use up the memory of the compiler.
+//     A chain of stores gives one loan for each combination of its later calls.  So a body makes at
+//     most kMostChainedLoans loans with a later call.  Past that, a loan keeps only its first call, and
+//     it counts more often (fail closed).  These loans take no room from the others, so a body never
+//     passes one of the two other bounds because of its chains.
 //
 // Limits
 //     A join takes each end of its branches.  Two elements of one array are one
@@ -1705,8 +1719,9 @@ struct StaleUse {
     AliasPair alias;  // the use is stale only when these two parameters name one object
     bool is_receiver = false;  // the lent object is the object of a member function
     Taking lender;  // the parameter that gets the lent object
-    StoreCall store;  // the call that stores the borrow in the holder, when the loan has one (the stores)
-    location_t stored_at = UNKNOWN_LOCATION;  // the place of that call, for the text
+    StoreCall store;  // the first call that stores the borrow in a local, when the loan has one (the stores)
+    std::set<StoreCall> carriers;  // each later call that carried the borrow on into the holder
+    location_t stored_at = UNKNOWN_LOCATION;  // the place of the first call, for the text
     // The homes of the owner, the one of ENDS first, or none when the walk knows the one home.
     std::vector<HomeOfLoan> homes;
     // With PAIR, the use is a fact of its body and no finding: the body reads the borrow of the pair after
@@ -1943,9 +1958,11 @@ int add_history_node(HistoryNode&& node) {
 }
 
 // The most loans that the walk makes for one body, and the most that one name holds at one time
-// (the bound).  Each body of the tree stays under both.
+// (the bound).  Each body of the tree stays under both.  kMostChainedLoans bounds the loans of one body
+// that a later call of a chain carried on, and these loans do not count for the two others.
 constexpr std::size_t kMostLoans = 65536;
 constexpr std::size_t kMostLoansOfName = 4096;
+constexpr std::size_t kMostChainedLoans = 1024;
 
 // The place of each function that the walk does not judge (the bound).
 std::unordered_set<location_t> unjudged_functions;
@@ -2095,8 +2112,9 @@ struct Loan {
     TypeSet direct;  // the owners of the route whose own pointers name a target
     TypeSet targets;
     TypeSet types;  // each type that the borrow names, or none for the whole object (route.cpp, the targets)
-    StoreCall store;  // the call that stores the borrow in the local that holds the loan (the stores)
-    location_t stored_at = UNKNOWN_LOCATION;  // the place of that call, for the text
+    StoreCall store;  // the first call that stores the borrow in a local (the stores)
+    std::set<StoreCall> carriers;  // each later call that carried it on into the local that holds the loan
+    location_t stored_at = UNKNOWN_LOCATION;  // the place of the first call, for the text
     // The loans of one SPLIT are the homes of one owner, and HOMES has the questions that must
     // all have the answer yes for this one (the homes of an owner).
     int split = -1;
@@ -2116,8 +2134,8 @@ struct Loan {
     auto key(location_t location) const {
         return std::make_tuple(place, named, static_cast<int>(source), is_unique, is_erased, is_moved, is_class_borrow,
                                is_guess, is_changed, is_lent, is_of_copy, closure, field, route, direct, targets, types,
-                               store.tied(), split, homes, pair.lender, pair.owner, lender, member, is_of_many,
-                               is_carried, position, static_cast<unsigned>(location));
+                               store.tied(), carriers, split, homes, pair.lender, pair.owner, lender, member,
+                               is_of_many, is_carried, position, static_cast<unsigned>(location));
     }
 };
 
@@ -3006,6 +3024,7 @@ private:
     // argument loans-limit of plugin.cpp is an error of the body, so a plant can hold the
     // cost of the walk.
     int add_loan(Loan loan) {
+        bound_chain(loan);
         // An owner on the way to the object is on the route of each borrow of it.
         for (int step = loan.place; step != kNoPlace && places_.depth(step) > 0; step = places_.parent(step)) {
             if (const BorrowRoute* const route = places_.owner_route(step)) {
@@ -3024,9 +3043,24 @@ private:
         return found->second;
     }
 
-    // Counts one more loan.  Past the bound, the walk stops at its next node (the bound).
+    // Takes the later calls from the loan MADE when the body has kMostChainedLoans loans with a later call.  Then the
+    // loan counts with its first call alone (fail closed).  With no such bound, a body with many calls gives one loan
+    // for each combination of them.
+    void bound_chain(Loan& made) const {
+        if (chained_loans_ >= kMostChainedLoans) {
+            made.carriers.clear();
+        }
+    }
+
+    // The loans with a later call, up to their bound.  They take no room from the other loans (the bound).
+    std::size_t room_of_chains() const { return std::min(chained_loans_, kMostChainedLoans); }
+
+    // Counts the last loan.  Past the bound, the walk stops at its next node (the bound).
     void count_loan() {
-        is_past_bound_ = is_past_bound_ || loans_.size() > kMostLoans;
+        if (!loans_.back().carriers.empty()) {
+            ++chained_loans_;
+        }
+        is_past_bound_ = is_past_bound_ || loans_.size() > kMostLoans + room_of_chains();
         if (state.loans_limit != 0 && loans_.size() == state.loans_limit + 1) {
             error_at(DECL_SOURCE_LOCATION(function_),
                      "quarantine: the walk of the live borrows makes more than %wu loans for this body",
@@ -3039,6 +3073,7 @@ private:
     // calls asks for the loans of each inner call again at each link, so a copy for each
     // question would multiply the ended loans at each link.
     int add_derived_loan(Loan made, int source) {
+        bound_chain(made);
         auto found = state_.ended.find(source);
         std::vector<int> const ends = found != state_.ended.end() ? found->second : std::vector<int>{};
         if (ends.empty()) {
@@ -3070,6 +3105,7 @@ private:
 
     // The same for a loan with a split, and with the ends ENDS in place of the ones of its source.
     int add_form(Loan made, const std::vector<int>& ends, const std::vector<bool>& is_held, std::set<int>& fresh) {
+        bound_chain(made);
         auto const [form, is_new] = loan_index_.emplace(made.key(UNKNOWN_LOCATION), static_cast<int>(loans_.size()));
         int const index = form->second;
         if (is_new) {
@@ -6517,7 +6553,7 @@ private:
     std::vector<bool> held_loans() {
         std::vector<bool> held(loans_.size(), false);
         for (const auto& [local, loans] : state_.loans) {
-            is_past_bound_ = is_past_bound_ || loans.size() > kMostLoansOfName;
+            is_past_bound_ = is_past_bound_ || loans.size() > kMostLoansOfName + room_of_chains();
             for (int const loan : loans) {
                 held[static_cast<std::size_t>(loan)] = true;
             }
@@ -6878,6 +6914,7 @@ private:
         use.location = location_;
         use.borrow = "borrow of " + places_.text(loans_[loan].named) + " in " + name;
         use.store = loans_[loan].store;
+        use.carriers = loans_[loan].carriers;
         use.stored_at = loans_[loan].stored_at;
         add_homes(use, loan, ends);
         use.pair = loans_[loan].pair;
@@ -6891,6 +6928,7 @@ private:
             StaleUse alias;
             alias.location = location_;
             alias.store = loans_[loan].store;
+            alias.carriers = loans_[loan].carriers;
             alias.pair = loans_[loan].pair;
             alias.alias = end.alias;
             alias.ends.push_back(std::move(judged));
@@ -10048,7 +10086,8 @@ private:
     // Records each pair of arguments that gives one object with an owner to two
     // parameters of CALLEE, by its name or by a loan, and each pair that can do so when
     // two parameters of the body name one object.  The end of the unit knows whether
-    // the body of CALLEE reads a borrow of one after an end of the other.
+    // the body of CALLEE reads a borrow of one after an end of the other.  An object counts one
+    // time for each argument, also when many loans name it.
     void note_alias_call(tree callee, const std::vector<Argument>& arguments) {
         if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL) {
             return;
@@ -10061,7 +10100,7 @@ private:
             }
             for (int loan : arguments[index].loans) {
                 if (loans_[loan].place != kNoPlace) {
-                    named[index].push_back(loans_[loan].place);
+                    add_index(named[index], loans_[loan].place);
                 }
             }
         }
@@ -11556,7 +11595,10 @@ private:
     }
 
     // The local at the root of PLACE gets the loans LENT, with the call CALL as their
-    // condition (give_stored_loans).
+    // condition (give_stored_loans).  A loan that an earlier call stored gets CALL as one
+    // more condition.  Past kMostCarriers it gets none, so the loan counts more often
+    // (fail closed).
+    static constexpr std::size_t kMostCarriers = 4;
     void add_stored_loans(int place, const std::vector<int>& lent, const StoreCall& call) {
         std::vector<int> made;
         for (int loan : lent) {
@@ -11568,6 +11610,8 @@ private:
             if (stored.store.source < 0) {
                 stored.store = call;
                 stored.stored_at = location_;
+            } else if (!(stored.store == call) && stored.carriers.size() < kMostCarriers) {
+                stored.carriers.insert(call);
             }
             add_index(made, add_derived_loan(std::move(stored), loan));
         }
@@ -11735,6 +11779,7 @@ private:
     Places places_;
     std::vector<Loan> loans_;
     std::map<decltype(std::declval<Loan>().key(UNKNOWN_LOCATION)), int> loan_index_;
+    std::size_t chained_loans_ = 0;  // the loans that have a later call of a chain (the bound)
     std::vector<End> ends_;
     // The indices of the ends of each event in ends_, by the kind, the location and the place (add_end).
     std::map<std::tuple<EndKind, location_t, int>, std::vector<int>> ends_of_event_;
@@ -12010,6 +12055,16 @@ bool can_hide_move(tree function) {
 std::vector<tree> store_definitions;
 std::unordered_set<unsigned> store_definition_ids;
 
+// A parameter whose mark does not state a store into static storage, of a function with a body in the unit that a
+// caller can lack (the static stores).  The end of the unit judges it.
+struct UnmarkedParameter {
+    unsigned function = 0;  // the DECL_UID of the function
+    int index = 0;
+    Place place;
+    std::string text;
+};
+std::vector<UnmarkedParameter> unmarked_parameters;
+
 // A parameter through which a caller gives an object to a body that can leave an object
 // moved from or unbound (the hidden moves).  The end of the unit judges it.  A collection
 // can free the type of a closure before, so the record holds no tree.
@@ -12096,6 +12151,36 @@ void add_moving_parameters(tree function) {
         moving.text = parameter_text(function, index);
         moving.is_hidden = can_hide_move(function);
         moving_parameters.push_back(std::move(moving));
+    }
+}
+
+// Notes each parameter of FUNCTION that can lend an object and whose mark does not state a store into static storage
+// (the static stores).  A caller in a different unit can lack the body of a function of external linkage that is not
+// inline, also of a constructor and of an explicit instance of a template.  A caller through a pointer reads no mark,
+// so the rule asks no function of internal linkage and no closure.  Complexity: linear in the parameters.
+void note_unmarked_parameters(tree function) {
+    bool const is_instance = DECL_LANG_SPECIFIC(function) != nullptr && DECL_TEMPLATE_INFO(function) != NULL_TREE
+                          && DECL_TEMPLATE_INSTANTIATION(function);
+    bool const is_hidden = decl_linkage(function) == lk_external && !DECL_DECLARED_INLINE_P(function)
+                        && !LAMBDA_FUNCTION_P(function) && (!is_instance || DECL_EXPLICIT_INSTANTIATION(function));
+    if (!is_hidden) {
+        return;
+    }
+    int index = 0;
+    for (tree parameter = DECL_ARGUMENTS(function); parameter != NULL_TREE;
+         parameter = DECL_CHAIN(parameter), ++index) {
+        bool const is_markable = is_indirect_type(TREE_TYPE(parameter)) || holds_borrow(TREE_TYPE(parameter));
+        // The implicit object parameter has the place of the function.
+        bool const is_object = index == 0 && DECL_IOBJ_MEMBER_FUNCTION_P(function);
+        Place const place = is_markable
+                              ? place_of(is_object ? DECL_SOURCE_LOCATION(function) : DECL_SOURCE_LOCATION(parameter),
+                                         Scope::quarantine)
+                              : Place{};
+        if (place.file == nullptr || mark_states_static_store(function, index)) {
+            continue;
+        }
+        unmarked_parameters.push_back(UnmarkedParameter{
+            DECL_UID(function), index, place, qualified_name(function) + "() " + parameter_text(function, index)});
     }
 }
 
@@ -12254,6 +12339,8 @@ void on_pre_genericize(void* gcc_data, void*) {
         read_functions.insert(DECL_UID(function));
         return;
     }
+    note_body(function);
+    note_unmarked_parameters(function);
     read_or_keep_body(function, BodyReader{&read_body, &read_body_wide, nullptr});
 }
 
@@ -12582,6 +12669,20 @@ void check_store_marks(const std::set<StoredPair>& with_mark) {
             }
         }
     }
+}
+
+// The static stores: each function whose body can put an address out of a parameter into static storage
+// (keeps_in_static of keep.cpp) gives the kind unmarked-store, when no mark states that store and a caller can lack the
+// body.  A mark that can also state a borrow of the result or of a different parameter does not state the store,
+// because a caller with no body cannot tell the two apart (mark_states_static_store of escape.cpp).  Complexity: the
+// parameters of the functions, and the calls that they reach.
+void check_static_marks() {
+    for (const UnmarkedParameter& parameter : unmarked_parameters) {
+        if (keeps_in_static(parameter.function, parameter.index)) {
+            add_finding(Kind::unmarked_store, nullptr, parameter.place, parameter.text + " into static storage");
+        }
+    }
+    unmarked_parameters.clear();
 }
 
 // The answer of the call CALL, by the fixed point WITH_MARK of the unit.  A function
@@ -13518,6 +13619,22 @@ std::string stale_text(const StaleUse& use, const JudgedEnd*& found) {
     return std::string();
 }
 
+// True when the later call CALL of a chain can store the borrow in its holder.  The low half of the key of a
+// parameter is its index (parameter_key).  A closure can keep each argument that it gets (fail closed).
+bool can_store_again(const StoreCall& call) {
+    return call.callee == kNoCallee || can_carry(call.callee, static_cast<int>(call.holder & 0xFFFFFFFFU), call.source);
+}
+
+// True when no call stored the borrow of USE, or when the first call stores it, by the fixed point WITH_MARK of
+// the unit, and each later call can carry it on into its holder (the stores).  The later calls only take a
+// finding away, so each one that carry.cpp cannot prove to store nothing keeps it (fail closed).  Complexity:
+// linear in the carriers, apart from the bodies that can_carry() asks.
+bool reaches_holder(const StaleUse& use, const std::set<StoredPair>& with_mark) {
+    return use.store.source < 0
+        || (store_answer(use.store, with_mark) != StoreAnswer::none
+            && std::all_of(use.carriers.begin(), use.carriers.end(), can_store_again));
+}
+
 // True when USE needs no fact of a callee, or when FACTS have it (the order in a body).
 bool has_order(const StaleUse& use, const std::set<OrderPair>& facts) {
     return use.needs.lender == 0 || facts.count(use.needs) != 0;
@@ -13530,7 +13647,7 @@ std::set<OrderPair> close_orders(const std::set<StoredPair>& with_mark) {
     std::vector<const StaleUse*> open;
     for (const StaleUse& use : stale_uses) {
         const JudgedEnd* end = nullptr;
-        bool const is_stored = use.store.source < 0 || store_answer(use.store, with_mark) != StoreAnswer::none;
+        bool const is_stored = reaches_holder(use, with_mark);
         if (use.pair.lender != 0 && use.alias.function == 0 && is_stored && !stale_text(use, end).empty()) {
             open.push_back(&use);
         }
@@ -13557,6 +13674,8 @@ void finish_live_borrows() {
     if (!frame_stores.empty()) {
         judge_frame_stores(close_stores(Guess::none));
     }
+    check_static_marks();
+    judge_static_calls();
     store_definitions.clear();
     store_definition_ids.clear();
     // A use through a capture comes after each other use, so a finding of a
@@ -13574,8 +13693,8 @@ void finish_live_borrows() {
             if (place.file == nullptr) {
                 continue;
             }
-            // A loan of a store holds only when the call stores the borrow.
-            if (use.store.source >= 0 && store_answer(use.store, with_mark) == StoreAnswer::none) {
+            // A loan of a store holds only when each call of the store stores the borrow.
+            if (!reaches_holder(use, with_mark)) {
                 continue;
             }
             // A use that is stale only for two names of one object is a fact of the
@@ -13620,6 +13739,8 @@ void finish_live_borrows() {
     unit_effects.clear();
     taking_ends.clear();
     member_chains_of_classes.clear();
+    finish_carries();
+    finish_keeps();
 }
 
 void report_moved_use(const Finding& finding) {
@@ -13726,6 +13847,7 @@ void report_sibling_borrow(const Finding& finding) {
 void register_live_borrows(const char* plugin_name) {
     register_callback(plugin_name, PLUGIN_PRE_GENERICIZE, on_pre_genericize, nullptr);
     register_callback(plugin_name, PLUGIN_FINISH_TYPE, on_finish_type, nullptr);
+    register_callback(plugin_name, PLUGIN_GGC_MARKING, drop_freed_bodies, nullptr);
 }
 
 }  // namespace crucible_plugin

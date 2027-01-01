@@ -78,11 +78,18 @@ error empty src/empty.cpp:31 | this function stores a borrow of the parameter gi
 # function (42), a static holder with a reference member bound to a parameter
 # (49), and a static reference to the result of a call that takes a parameter
 # (55).  The plugin of main gave none of these lines.  The rule
-# process-wide-state names each object that can change and has no marker.
+# process-wide-state names each object that can change and has no marker.  A
+# function that a caller can lack also needs the mark on such a parameter (19,
+# 25, 31, 48 and 54).  The member function of a class has an inline body.
 
 compile statics src/statics.cpp errors=statics
 flag statics -freflection
 exit statics fail
+finding statics lifetime-twin unmarked-store src/statics.cpp:19:27 | planted::read_closure() parameter 1 into static storage
+finding statics lifetime-twin unmarked-store src/statics.cpp:25:25 | planted::read_alias() parameter 1 into static storage
+finding statics lifetime-twin unmarked-store src/statics.cpp:31:27 | planted::read_pointer() parameter 1 into static storage
+finding statics lifetime-twin unmarked-store src/statics.cpp:48:26 | planted::read_holder() parameter 1 into static storage
+finding statics lifetime-twin unmarked-store src/statics.cpp:54:24 | planted::read_pick() parameter 1 into static storage
 finding statics view-escape stored-borrow src/statics.cpp:20:76 | borrow of the parameter counter into the static look
 finding statics view-escape stored-borrow src/statics.cpp:26:35 | borrow of the parameter counter into the static alias
 finding statics quarantine raw-pointer-object src/statics.cpp:32:21 | kept
@@ -245,6 +252,117 @@ exit marked_values fail
 finding marked_values view-escape stored-borrow src/marked_values.cpp:24:8 | borrow of the local local into the parameter out
 finding marked_values view-escape stored-borrow src/marked_values.cpp:30:8 | borrow of the local local into the parameter out
 finding marked_values view-escape stored-borrow src/marked_values.cpp:35:14 | borrow of the local local into the parameter out
+
+# The units static_keep and static_call are two source files of one program.  In the unit static_keep each function
+# puts an address out of a parameter into static storage, and no mark tells a caller: a pointer by value (25), a pointer
+# out of a holder (27) and into a pointer to void (29), the store of an atomic word (31), a call that gets the static
+# pointer (35), a callee of internal linkage (39), a member function (41), a static member function (43), and a callee
+# whose mark states the store (48).  A mark that can also state a borrow of the result (51) or of a second parameter
+# (56) does not count.  A body that clears the pointer at its end can return before that (62).  The address also goes
+# behind a pointer that a local copy of a static object holds (83), and through a local name of a static object (88).
+#
+# The unit far_keepers is the first of two source files, and the unit far_chains of the plant plant-stale-borrows is the
+# second one.  Its class hides a borrow in a raw pointer, and its destructor and its copy are its own.  Each function
+# keeps a copy of such an object in static storage: of a parameter by value (31), behind a static pointer (33), in a
+# callee (37) and in a static local (39).  A caller also reaches a constructor (55) and an explicit instance of a template
+# (58) with no body in sight.  A call through a pointer can write each argument (64).  A caller through a pointer reads no
+# mark, so the function and the closure behind the two hooks give no line.
+compile far_keepers src/far_keepers.cpp
+flag far_keepers -freflection
+exit far_keepers pass
+finding far_keepers quarantine raw-pointer-object src/far_keepers.cpp:18:16 | at_
+finding far_keepers process-wide-state unmarked-static src/far_keepers.cpp:19:23 | planted::Hidden::copies_
+finding far_keepers process-wide-state unmarked-static src/far_keepers.cpp:22:15 | planted::kept
+finding far_keepers quarantine raw-pointer-object src/far_keepers.cpp:23:22 | kept_pointer
+finding far_keepers quarantine raw-function-pointer src/far_keepers.cpp:27:6 | hook
+finding far_keepers process-wide-state unmarked-static src/far_keepers.cpp:27:6 | planted::hook
+finding far_keepers quarantine raw-function-pointer src/far_keepers.cpp:28:6 | second_hook
+finding far_keepers process-wide-state unmarked-static src/far_keepers.cpp:28:6 | planted::second_hook
+finding far_keepers quarantine raw-function-pointer src/far_keepers.cpp:29:8 | writer
+finding far_keepers process-wide-state unmarked-static src/far_keepers.cpp:29:8 | planted::writer
+finding far_keepers lifetime-twin unmarked-store src/far_keepers.cpp:31:25 | planted::keep_a_copy() parameter 1 into static storage
+finding far_keepers lifetime-twin unmarked-store src/far_keepers.cpp:33:42 | planted::keep_behind_a_pointer() parameter 1 into static storage
+finding far_keepers lifetime-twin unmarked-store src/far_keepers.cpp:37:37 | planted::keep_by_a_callee() parameter 1 into static storage
+finding far_keepers lifetime-twin unmarked-store src/far_keepers.cpp:39:36 | planted::keep_in_a_static_local() parameter 1 into static storage
+finding far_keepers process-wide-state unmarked-static src/far_keepers.cpp:39:69 | planted::keep_in_a_static_local()::own
+finding far_keepers lifetime-twin unmarked-store src/far_keepers.cpp:55:28 | planted::Scope::__ct () parameter 1 into static storage
+finding far_keepers lifetime-twin unmarked-store src/far_keepers.cpp:58:24 | planted::keep_one() parameter 1 into static storage
+finding far_keepers proof-routes explicit-instantiation src/far_keepers.cpp:62:1 | explicit-instantiation: planted::keep_one<Hidden>(const Hidden&)
+finding far_keepers lifetime-twin unmarked-store src/far_keepers.cpp:64:37 | planted::keep_by_a_writer() parameter 1 into static storage
+compile static_keep src/static_keep.cpp
+flag static_keep -freflection
+exit static_keep pass
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:13:16 | at
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:21:19 | kept_pointer
+finding static_keep process-wide-state unmarked-static src/static_keep.cpp:21:19 | planted::kept_pointer
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:22:20 | kept_address
+finding static_keep process-wide-state unmarked-static src/static_keep.cpp:22:20 | planted::kept_address
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:23:35 | kept_place
+finding static_keep process-wide-state unmarked-static src/static_keep.cpp:23:35 | planted::kept_place
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:25:30 | at
+finding static_keep lifetime-twin unmarked-store src/static_keep.cpp:25:30 | planted::keep_pointer() parameter 1 into static storage
+finding static_keep lifetime-twin unmarked-store src/static_keep.cpp:27:36 | planted::keep_pointer_of() parameter 1 into static storage
+finding static_keep lifetime-twin unmarked-store src/static_keep.cpp:29:36 | planted::keep_address_of() parameter 1 into static storage
+finding static_keep lifetime-twin unmarked-store src/static_keep.cpp:31:35 | planted::keep_by_atomic() parameter 1 into static storage
+finding static_keep quarantine compiler-builtin src/static_keep.cpp:31:70 | __atomic_store_n
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:33:48 | at
+finding static_keep lifetime-twin unmarked-store src/static_keep.cpp:35:35 | planted::keep_by_target() parameter 1 into static storage
+finding static_keep lifetime-twin unmarked-store src/static_keep.cpp:39:35 | planted::keep_by_callee() parameter 1 into static storage
+finding static_keep lifetime-twin unmarked-store src/static_keep.cpp:41:6 | planted::Holder::stash() this into static storage
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:43:28 | at
+finding static_keep lifetime-twin unmarked-store src/static_keep.cpp:43:28 | planted::Door::keep() parameter 1 into static storage
+finding static_keep lifetime-twin missing-twin src/static_keep.cpp:46:32 | planted::keep_elsewhere(const int*) parameter 1
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:46:32 | at
+finding static_keep lifetime-twin unmarked-store src/static_keep.cpp:48:33 | planted::keep_by_mark() parameter 1 into static storage
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:51:12 | keep_and_give
+finding static_keep lifetime-twin missing-twin src/static_keep.cpp:51:37 | planted::keep_and_give(const int*) parameter 1
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:51:37 | at
+finding static_keep lifetime-twin unmarked-store src/static_keep.cpp:51:37 | planted::keep_and_give() parameter 1 into static storage
+finding static_keep lifetime-twin missing-twin src/static_keep.cpp:56:45 | planted::keep_beside(planted::Holder&, const int*) parameter 2
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:56:45 | at
+finding static_keep lifetime-twin unmarked-store src/static_keep.cpp:56:45 | planted::keep_beside() parameter 2 into static storage
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:62:35 | holder
+finding static_keep lifetime-twin unmarked-store src/static_keep.cpp:62:35 | planted::run_with_place() parameter 1 into static storage
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:71:16 | at
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:75:11 | items
+finding static_keep quarantine c-array-object src/static_keep.cpp:79:13 | kept_items
+finding static_keep process-wide-state unmarked-static src/static_keep.cpp:79:13 | planted::kept_items
+finding static_keep process-wide-state unmarked-static src/static_keep.cpp:80:14 | planted::kept_shelf
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:83:36 | at
+finding static_keep lifetime-twin unmarked-store src/static_keep.cpp:83:36 | planted::keep_behind_a_copy() parameter 1 into static storage
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:88:32 | at
+finding static_keep lifetime-twin unmarked-store src/static_keep.cpp:88:32 | planted::keep_by_a_name() parameter 1 into static storage
+
+# In the unit static_call each callee has only its declaration, and its mark states the store.  Each lender can end
+# before the process does: a local (24), a local object of a class (29), a temporary (32), a View of a local (36), a
+# capture (41), an object of thread storage (45) and a parameter with no mark of its own (47).  A mark on a template
+# counts when no type of the function depends on the template argument (55).
+compile static_call src/static_call.cpp
+flag static_call -freflection
+exit static_call fail
+finding static_call quarantine raw-pointer-object src/static_call.cpp:13:16 | at
+finding static_call lifetime-twin missing-twin src/static_call.cpp:16:30 | planted::keep_pointer(const int*) parameter 1
+finding static_call quarantine raw-pointer-object src/static_call.cpp:16:30 | at
+finding static_call lifetime-twin missing-twin src/static_call.cpp:17:36 | planted::keep_pointer_of(const planted::Holder&) parameter 1
+finding static_call process-wide-state unmarked-static src/static_call.cpp:20:25 | planted::thread_word
+finding static_call view-escape stored-borrow src/static_call.cpp:24:17 | borrow of the local word into the static storage of keep_pointer()
+finding static_call view-escape stored-borrow src/static_call.cpp:29:20 | borrow of the local holder into the static storage of keep_pointer_of()
+finding static_call view-escape stored-borrow src/static_call.cpp:32:49 | borrow of a temporary into the static storage of keep_pointer_of()
+finding static_call view-escape stored-borrow src/static_call.cpp:36:14 | borrow of the local items into the static storage of keep_view()
+finding static_call view-escape stored-borrow src/static_call.cpp:41:56 | borrow of the capture word into the static storage of keep_pointer()
+finding static_call view-escape stored-borrow src/static_call.cpp:45:48 | borrow of the thread_local thread_word into the static storage of keep_pointer()
+finding static_call lifetime-twin unmarked-store src/static_call.cpp:47:32 | planted::give_parameter() parameter 1 into static storage
+finding static_call view-escape stored-borrow src/static_call.cpp:47:61 | borrow of the parameter word into the static storage of keep_pointer()
+finding static_call lifetime-twin missing-twin src/static_call.cpp:51:30 | planted::keep_in_slot(const int&) parameter 1
+finding static_call view-escape stored-borrow src/static_call.cpp:55:20 | borrow of the local word into the static storage of keep_in_slot()
+error static_call src/static_call.cpp:24 | this function stores a borrow of the local word into the static storage of keep_pointer(), and the borrowed object can end before the object that keeps the borrow
+error static_call src/static_call.cpp:29 | this function stores a borrow of the local holder into the static storage of keep_pointer_of(), and the borrowed object can end before the object that keeps the borrow
+error static_call src/static_call.cpp:32 | this function stores a borrow of a temporary into the static storage of keep_pointer_of(), and the borrowed object can end before the object that keeps the borrow
+error static_call src/static_call.cpp:36 | this function stores a borrow of the local items into the static storage of keep_view(), and the borrowed object can end before the object that keeps the borrow
+error static_call src/static_call.cpp:41 | this function stores a borrow of the capture word into the static storage of keep_pointer(), and the borrowed object can end before the object that keeps the borrow
+error static_call src/static_call.cpp:45 | this function stores a borrow of the thread_local thread_word into the static storage of keep_pointer(), and the borrowed object can end before the object that keeps the borrow
+error static_call src/static_call.cpp:47 | this function stores a borrow of the parameter word into the static storage of keep_pointer(), and the borrowed object can end before the object that keeps the borrow
+error static_call src/static_call.cpp:55 | this function stores a borrow of the local word into the static storage of keep_in_slot(), and the borrowed object can end before the object that keeps the borrow
 
 # A closure stores a borrow of its own parameter by value or of its own local
 # into an object of its caller that it captures by reference: an arm of an

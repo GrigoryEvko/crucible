@@ -46,6 +46,12 @@
 //         fresh_brand.cpp  the family fresh brand: the template parameters of a
 //                          mint whose default is a closure, for the rule
 //                          fresh-brand
+//         carry.cpp        the carriers of a stored borrow: the proof that a body
+//                          brings no borrow of one parameter into the object of
+//                          another one, for the kind stale-borrow of live.cpp
+//         keep.cpp         the static stores: the bodies that put an address out
+//                          of a parameter into static storage, for the kinds
+//                          unmarked-store and stored-borrow
 //         initializer.cpp  the family open field: each field and each local that
 //                          can keep a byte with no value, for the rule
 //                          open-field
@@ -2315,6 +2321,20 @@ std::string object_text(tree decl);
 std::string place_text(tree place);
 void note_body_store(location_t location);
 
+// escape.cpp: true when CRUCIBLE_LIFETIMEBOUND marks the parameter at INDEX of FUNCTION and the mark can state only one
+// thing: the body keeps a borrow of the parameter in static storage.  Then the result holds no borrow, the function
+// builds no object, and no other parameter names an object that can keep a borrow (the statics of escape.cpp).
+bool mark_states_static_store(tree function, int index);
+// escape.cpp: true when the mark on the parameter at INDEX of FUNCTION tells the same in each instance of its template.
+// A caller that lacks the body can trust mark_states_static_store() only then.
+bool is_mark_of_each_instance(tree function, int index);
+// escape.cpp: gives the finding of each call that brings an object with an end into static storage, when the whole unit
+// is read and before finish_keeps().
+void judge_static_calls();
+// escape.cpp: true for a class whose borrows name only objects of static storage: a class that states refers_static{},
+// and a borrow class with StaticStorageBrand of foundation/Brand.h, such as the Ref of ref_of_static.
+bool names_process_objects(tree type);
+
 // escape.cpp: the facts of a type that the rule reads (the borrow), for the
 // families borrow route and live borrow.  holds_borrow() is true when a value of
 // TYPE can hold a borrow.  held_owner_arguments() gives the positions of the type
@@ -2533,6 +2553,22 @@ const std::vector<OwnerClass>& owner_classes(tree type);
 void register_live_borrows(const char* plugin_name);
 void finish_live_borrows();
 void report_stale_borrow(const Finding& finding);
+// carry.cpp: the carriers of a stored borrow.  can_carry() tells if the function CALLEE, by its DECL_UID, can bring a
+// borrow out of its parameter LENDER into the object of its parameter HOLDER.  finish_carries() ends the answers.
+bool can_carry(unsigned callee, int holder, int lender);
+void finish_carries();
+// keep.cpp: the static stores.  note_body() notes that the unit has the body of FUNCTION, and body_in_unit() gives the
+// function or the clone that has it at the end of the unit, or null.  The body is the one that GCC lowered
+// (cp_genericize).  keeps_in_static() tells if the function CALLEE, by its DECL_UID, puts an address out of its
+// parameter PARAMETER into static storage.  has_body_in_unit() tells if the unit has the body of CALLEE.
+// finish_keeps() ends the answers and the notes.  drop_freed_bodies() is the callback of PLUGIN_GGC_MARKING: it drops
+// each function that the collection frees, so the unit has no body of it then.
+void note_body(tree function);
+void drop_freed_bodies(void* gcc_data, void* user_data);
+tree body_in_unit(unsigned callee);
+bool keeps_in_static(unsigned callee, int parameter);
+bool has_body_in_unit(unsigned callee);
+void finish_keeps();
 // live.cpp: notes each function that the initializer of the static VARIABLE takes as a value,
 // because a call through a function pointer shows no move (the hidden moves).
 void note_function_values(tree variable);

@@ -1,0 +1,88 @@
+// The first of two source files.  Each function that keeps an address of a parameter in static storage states
+// it with the mark, and each other function keeps none.
+#include <foundation/Lifetime.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Report = void (*)(int) noexcept;
+
+struct Holder final {
+    fc::View<int const> view{};
+    int const* at = nullptr;
+};
+
+static int const* kept_pointer = nullptr;
+static Holder const* kept_place = nullptr;
+static Report kept_report = nullptr;
+static int kept_count = 0;
+
+void keep_pointer(int const* at CRUCIBLE_LIFETIMEBOUND) noexcept { kept_pointer = at; }
+
+void keep_pointer_of(Holder const& holder CRUCIBLE_LIFETIMEBOUND) noexcept { kept_pointer = holder.at; }
+
+void keep_by_mark(Holder const& holder CRUCIBLE_LIFETIMEBOUND) noexcept { keep_pointer(holder.at); }
+
+void add_count(Holder const& holder) noexcept { kept_count += static_cast<int>(holder.view.size()); }
+
+void note_report(Report report) noexcept { kept_report = report; }
+
+bool is_kept(Holder const& holder) noexcept { return kept_pointer == holder.at; }
+
+// This unit has no body of it, and no mark tells a store.
+void read_elsewhere(int const* at) noexcept;
+
+void pass_on(Holder const& holder) noexcept { read_elsewhere(holder.at); }
+
+// The body clears the pointer before it returns, and no return stands before the clear.
+void run_with_place(Holder const* holder) noexcept {
+    kept_place = holder;
+    pass_on(*kept_place);
+    kept_place = nullptr;
+}
+
+// Each caller of a function of internal linkage reads its body, so the function needs no mark.
+static void keep_in_sight(Holder const& holder) noexcept { kept_pointer = holder.at; }
+
+void keep_nothing() noexcept {
+    static Holder const nothing{};
+    keep_in_sight(nothing);
+}
+
+void run_own_place() noexcept {
+    Holder const holder{};
+    run_with_place(&holder);
+    if (kept_report != nullptr) kept_report(kept_count);
+}
+
+struct Item final {
+    int const* at = nullptr;
+};
+
+struct Shelf final {
+    Item* items = nullptr;
+    Item own{};
+};
+
+static Item kept_items[2]{};
+static Shelf kept_shelf{kept_items, {}};
+
+static void swap_own(Shelf& one, Shelf& two) noexcept {
+    Item const first = one.own;
+    one.own = two.own;
+    two.own = first;
+}
+
+// The two shelves are locals, and the swap writes only their own members.  The static shelf gave one of them its items.
+int read_beside_a_copy(int const* at) noexcept {
+    Shelf local = kept_shelf;
+    Shelf other{};
+    other.own.at = at;
+    swap_own(local, other);
+    return *local.own.at;
+}
+
+}  // namespace planted

@@ -116,6 +116,89 @@ compile marked_values src/marked_values.cpp
 flag marked_values -freflection
 exit marked_values pass
 
+# The units static_keep and static_call are two source files of one program.  In the unit static_keep the mark
+# states each store of an address into static storage, also of a store in a callee with the mark.  A count, a pointer to
+# a function, a comparison and a callee with no mark keep no address.  A body that clears its static pointer before it
+# returns keeps none either.  A function of internal linkage needs no mark, because each caller reads its body.  A swap
+# of the own members of two locals writes no static object, also when one of the locals is a copy of a static object
+# that holds a pointer.  In the unit static_call each lender lives as long as the process: a static number, a static
+# const object, a text literal and a null pointer.  A parameter with the mark passes too, because the caller answers for
+# the object.  A local can go to a function with no mark, and to one whose mark tells a borrow of the result.  It can
+# also go to an instance of a template whose mark tells such a borrow in a different instance.
+
+# In the unit static_near each function stands near such a store.  It prints a text to a static stream, puts an address
+# into a local beside a constant text, and appends copies of counted pointers to a copy of a static list.  A seat behind
+# a const claim keeps the last address, so the mark of the claim tells no store into static storage.
+
+compile static_near src/static_near.cpp
+flag static_near -freflection
+exit static_near pass
+finding static_near quarantine raw-pointer-object src/static_near.cpp:12:16 | at
+finding static_near quarantine raw-pointer-object src/static_near.cpp:16:29 | text
+finding static_near quarantine c-library-call src/static_near.cpp:16:58 | fprintf
+finding static_near quarantine c-library-call src/static_near.cpp:16:59 | stderr
+finding static_near quarantine raw-pointer-object src/static_near.cpp:20:11 | items
+finding static_near quarantine raw-pointer-object src/static_near.cpp:21:17 | name
+finding static_near quarantine c-array-object src/static_near.cpp:24:23 | kModelName
+finding static_near quarantine raw-pointer-object src/static_near.cpp:26:39 | at
+finding static_near quarantine std-object src/static_near.cpp:39:45 | std::vector
+finding static_near process-wide-state unmarked-static src/static_near.cpp:39:45 | planted::kept_numbers
+finding static_near quarantine std-entity src/static_near.cpp:41:13 | std::size_t
+finding static_near quarantine std-object src/static_near.cpp:41:80 | std::span
+finding static_near quarantine std-object src/static_near.cpp:42:42 | std::vector
+finding static_near quarantine std-entity src/static_near.cpp:43:28 | std::vector::empty
+finding static_near quarantine std-entity src/static_near.cpp:43:40 | std::vector::operator=
+finding static_near quarantine std-entity src/static_near.cpp:44:23 | std::vector::append_range
+finding static_near quarantine std-entity src/static_near.cpp:45:22 | std::vector::size
+finding static_near quarantine raw-pointer-object src/static_near.cpp:50:16 | work
+finding static_near lifetime-twin missing-twin src/static_near.cpp:55:26 | planted::Claim::Claim(planted::Seat&) parameter 1
+finding static_near lifetime-twin missing-twin src/static_near.cpp:56:26 | planted::Claim::call(const int*) const parameter 1
+finding static_near quarantine raw-pointer-object src/static_near.cpp:56:26 | work
+finding static_near quarantine raw-pointer-object src/static_near.cpp:60:11 | seat_
+
+compile static_keep src/static_keep.cpp
+flag static_keep -freflection
+exit static_keep pass
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:15:16 | at
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:18:19 | kept_pointer
+finding static_keep process-wide-state unmarked-static src/static_keep.cpp:18:19 | planted::kept_pointer
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:19:22 | kept_place
+finding static_keep process-wide-state unmarked-static src/static_keep.cpp:19:22 | planted::kept_place
+finding static_keep quarantine raw-function-pointer src/static_keep.cpp:20:15 | kept_report
+finding static_keep process-wide-state unmarked-static src/static_keep.cpp:20:15 | planted::kept_report
+finding static_keep process-wide-state unmarked-static src/static_keep.cpp:21:12 | planted::kept_count
+finding static_keep lifetime-twin missing-twin src/static_keep.cpp:23:30 | planted::keep_pointer(const int*) parameter 1
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:23:30 | at
+finding static_keep lifetime-twin missing-twin src/static_keep.cpp:25:36 | planted::keep_pointer_of(const planted::Holder&) parameter 1
+finding static_keep lifetime-twin missing-twin src/static_keep.cpp:27:33 | planted::keep_by_mark(const planted::Holder&) parameter 1
+finding static_keep quarantine raw-function-pointer src/static_keep.cpp:31:25 | report
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:36:32 | at
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:41:35 | holder
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:62:16 | at
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:66:11 | items
+finding static_keep quarantine c-array-object src/static_keep.cpp:70:13 | kept_items
+finding static_keep process-wide-state unmarked-static src/static_keep.cpp:70:13 | planted::kept_items
+finding static_keep process-wide-state unmarked-static src/static_keep.cpp:71:14 | planted::kept_shelf
+finding static_keep quarantine raw-pointer-object src/static_keep.cpp:80:35 | at
+
+compile static_call src/static_call.cpp
+flag static_call -freflection
+exit static_call pass
+finding static_call quarantine raw-pointer-object src/static_call.cpp:13:16 | at
+finding static_call lifetime-twin missing-twin src/static_call.cpp:16:30 | planted::keep_pointer(const int*) parameter 1
+finding static_call quarantine raw-pointer-object src/static_call.cpp:16:30 | at
+finding static_call lifetime-twin missing-twin src/static_call.cpp:17:36 | planted::keep_pointer_of(const planted::Holder&) parameter 1
+finding static_call lifetime-twin missing-twin src/static_call.cpp:18:28 | planted::keep_text(const char*) parameter 1
+finding static_call quarantine raw-pointer-object src/static_call.cpp:18:28 | text
+finding static_call quarantine raw-pointer-object src/static_call.cpp:19:32 | at
+finding static_call quarantine raw-pointer-object src/static_call.cpp:20:12 | give_back
+finding static_call lifetime-twin missing-twin src/static_call.cpp:20:33 | planted::give_back(const int*) parameter 1
+finding static_call quarantine raw-pointer-object src/static_call.cpp:20:33 | at
+finding static_call process-wide-state unmarked-static src/static_call.cpp:22:12 | planted::process_word
+finding static_call lifetime-twin missing-twin src/static_call.cpp:33:39 | planted::give_marked_parameter(const int&) parameter 1
+finding static_call lifetime-twin missing-twin src/static_call.cpp:43:29 | planted::make_from(const int&) parameter 1
+finding static_call lifetime-twin missing-twin src/static_call.cpp:46:40 | planted::put_into(T0_0&, const int&) parameter 2
+
 # An object of an empty class goes to a call as a tag, and the result names no
 # object, so a constructor that keeps the result keeps no borrow.
 

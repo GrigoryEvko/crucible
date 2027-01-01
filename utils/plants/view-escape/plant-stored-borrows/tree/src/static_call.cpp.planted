@@ -1,0 +1,58 @@
+// The second of two source files.  The mark of each callee states that static_keep.cpp keeps the address in
+// static storage, and each lender here can end before the process does.
+#include <foundation/Lifetime.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Holder final {
+    fc::View<int const> view{};
+    int const* at = nullptr;
+};
+
+void keep_pointer(int const* at CRUCIBLE_LIFETIMEBOUND) noexcept;
+void keep_pointer_of(Holder const& holder CRUCIBLE_LIFETIMEBOUND) noexcept;
+void keep_view(fc::View<int const> view CRUCIBLE_LIFETIMEBOUND) noexcept;
+
+static thread_local int thread_word = 7;
+
+void give_local() noexcept {
+    int const word = 1;
+    keep_pointer(&word);
+}
+
+void give_local_holder() noexcept {
+    Holder const holder{};
+    keep_pointer_of(holder);
+}
+
+void give_temporary() noexcept { keep_pointer_of(Holder{}); }
+
+void give_view_of_local() noexcept {
+    fc::FixedArray<int, 4> const items{};
+    keep_view(items.view());
+}
+
+void give_capture() noexcept {
+    int const word = 1;
+    auto const give = [&word]() noexcept { keep_pointer(&word); };
+    give();
+}
+
+void give_thread_word() noexcept { keep_pointer(&thread_word); }
+
+void give_parameter(int const& word) noexcept { keep_pointer(&word); }
+
+// No type of this template depends on its argument, so its mark tells the same in each instance.
+template <int Slot>
+void keep_in_slot(int const& word CRUCIBLE_LIFETIMEBOUND) noexcept;
+
+void give_local_to_slot() noexcept {
+    int const word = 1;
+    keep_in_slot<3>(word);
+}
+
+}  // namespace planted

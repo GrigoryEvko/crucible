@@ -1,0 +1,54 @@
+// A callee gets four parts of one local, so each pair of its parameters can be a store of its own.  Two calls give
+// one loan for each combination of these stores.  The first body reads a View before its owner gets a new value, and
+// the second body reads it after that.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Seat final {
+    View view{};
+};
+
+struct Row final {
+    Seat front{};
+    Seat left{};
+    Seat right{};
+    Seat back{};
+};
+
+void move_up(Seat& front, Seat& left, Seat& right, Seat& back) noexcept {
+    front.view = left.view;
+    left.view = right.view;
+    right.view = back.view;
+}
+
+Row fill_row(Items const& items CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return Row{Seat{items.view()}, Seat{items.view()}, Seat{items.view()}, Seat{items.view()}};
+}
+
+unsigned long read_before_the_end(Items items, Items other) noexcept {
+    Row row = fill_row(items);
+    move_up(row.front, row.left, row.right, row.back);
+    move_up(row.front, row.left, row.right, row.back);
+    unsigned long const size = row.front.view.size();
+    items = std::move(other);
+    return size;
+}
+
+unsigned long read_after_the_end(Items items, Items other) noexcept {
+    Row row = fill_row(items);
+    move_up(row.front, row.left, row.right, row.back);
+    move_up(row.front, row.left, row.right, row.back);
+    items = std::move(other);
+    return row.front.view.size();
+}
+
+}  // namespace planted

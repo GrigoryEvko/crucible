@@ -1,0 +1,133 @@
+// The second of two source files.  A first call keeps a borrow of the items in a holder.  A later call gives this holder
+// to a function of far_keepers.cpp, which puts the borrow into static storage, and the second holder to one that can
+// read it there.  No body is in sight, so each read after the end of the items stays refused.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+class Hidden final {
+public:
+    Hidden() = default;
+    Hidden(Hidden const& other) noexcept : at_(other.at_) { ++copies_; }
+    Hidden& operator=(Hidden const& other) noexcept {
+        at_ = other.at_;
+        ++copies_;
+        return *this;
+    }
+    ~Hidden() { --copies_; }
+    void keep(Items const& items) noexcept { at_ = &*items.view().begin(); }
+    int read() const noexcept { return *at_; }
+
+private:
+    int const* at_ = nullptr;
+    static inline int copies_ = 0;
+};
+
+void fill_far(Hidden& second) noexcept;
+void keep_a_copy(Hidden hidden) noexcept;
+void keep_behind_a_pointer(Hidden const& hidden) noexcept;
+void call_the_hook(Hidden const& hidden) noexcept;
+
+class Scope final {
+public:
+    explicit Scope(Hidden const& hidden) noexcept;
+};
+
+template <typename T>
+void keep_one(T const& hidden) noexcept;
+extern template void keep_one<Hidden>(Hidden const&) noexcept;
+
+void give_a_copy(Hidden const& first, Hidden& second) noexcept {
+    keep_a_copy(first);
+    fill_far(second);
+}
+
+void give_a_reference(Hidden const& first, Hidden& second) noexcept {
+    keep_behind_a_pointer(first);
+    fill_far(second);
+}
+
+void give_to_a_hook(Hidden const& first, Hidden& second) noexcept {
+    call_the_hook(first);
+    fill_far(second);
+}
+
+void give_to_a_constructor(Hidden const& first, Hidden& second) noexcept {
+    Scope const scope{first};
+    fill_far(second);
+}
+
+void give_to_an_instance(Hidden const& first, Hidden& second) noexcept {
+    keep_one(first);
+    fill_far(second);
+}
+
+// An earlier call can have put the borrow there, so the later call gives only the second holder away.
+void fill_alone(Hidden const& first, Hidden& second) noexcept {
+    static_cast<void>(first);
+    fill_far(second);
+}
+
+int read_after_a_copy(Items items, Items other) noexcept {
+    Hidden first{};
+    Hidden second{};
+    first.keep(items);
+    give_a_copy(first, second);
+    items = std::move(other);
+    return second.read();
+}
+
+int read_after_a_reference(Items items, Items other) noexcept {
+    Hidden first{};
+    Hidden second{};
+    first.keep(items);
+    give_a_reference(first, second);
+    items = std::move(other);
+    return second.read();
+}
+
+int read_after_a_hook(Items items, Items other) noexcept {
+    Hidden first{};
+    Hidden second{};
+    first.keep(items);
+    give_to_a_hook(first, second);
+    items = std::move(other);
+    return second.read();
+}
+
+int read_after_a_constructor(Items items, Items other) noexcept {
+    Hidden first{};
+    Hidden second{};
+    first.keep(items);
+    give_to_a_constructor(first, second);
+    items = std::move(other);
+    return second.read();
+}
+
+int read_after_an_instance(Items items, Items other) noexcept {
+    Hidden first{};
+    Hidden second{};
+    first.keep(items);
+    give_to_an_instance(first, second);
+    items = std::move(other);
+    return second.read();
+}
+
+int read_after_an_earlier_call(Items items, Items other) noexcept {
+    Hidden first{};
+    Hidden second{};
+    first.keep(items);
+    keep_a_copy(first);
+    fill_alone(first, second);
+    items = std::move(other);
+    return second.read();
+}
+
+}  // namespace planted

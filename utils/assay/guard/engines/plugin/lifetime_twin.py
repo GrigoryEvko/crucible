@@ -24,7 +24,11 @@ Rule
                      or of this, when a caller can lack the body: a function
                      of external linkage with no inline body and no template
                      (live.cpp, the stores of a borrow).  A caller with no
-                     body reads the marker alone
+                     body reads the marker alone.  A parameter whose address
+                     the body keeps in static storage is one too (keep.cpp,
+                     the static stores).  There the marker counts only when
+                     it can state nothing else: the result holds no borrow,
+                     and no other parameter names an object that can keep one
       mark-mismatch  a parameter that the marker marks on one declaration of
                      a function and not on its definition
                      (declaration.cpp, the marks of the declarations)
@@ -57,7 +61,9 @@ ACTIONS = {
     "that owns its storage",
     "unmarked-store": "is a parameter whose borrow the body stores in a different object, and a caller in a second "
     "unit cannot see that store.  Mark the parameter with CRUCIBLE_LIFETIMEBOUND on each declaration, for this as an "
-    "explicit object parameter `this Self& self CRUCIBLE_LIFETIMEBOUND`, or store a value that owns its storage",
+    "explicit object parameter `this Self& self CRUCIBLE_LIFETIMEBOUND`, or store a value that owns its storage.  For "
+    "static storage the mark counts only in a function whose result holds no borrow and that gets no second object "
+    "that can keep one",
     "mark-mismatch": "has CRUCIBLE_LIFETIMEBOUND on one declaration of the function and not on its definition, and a "
     "caller reads the declaration that it sees.  Give each declaration the same marks",
 }

@@ -1,0 +1,173 @@
+// A first call keeps a borrow of the items in a holder, also as a number and as its two halves.  A later call brings the
+// halves into a second holder, which puts the address together again.  A number field of 32 bits takes no whole address,
+// so each later call alone looks as if it only counts.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <unistd.h>
+
+#include <cstdint>
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using Half = std::uint32_t;
+
+struct First final {
+    fc::View<int const> view{};
+    std::uint64_t word = 0;
+    Half low = 0;
+    Half high = 0;
+    void keep(Items const& items) noexcept {
+        view = items.view();
+        word = reinterpret_cast<std::uint64_t>(&*view.begin());
+        low = static_cast<Half>(word);
+        high = static_cast<Half>(word >> 32);
+    }
+};
+
+struct Second final {
+    fc::View<int const> view{};
+    Half low = 0;
+    Half high = 0;
+    int read() const noexcept { return *reinterpret_cast<int const*>((std::uint64_t{high} << 32) | low); }
+};
+
+static Half kept_low = 0;
+static Half kept_high = 0;
+
+static Half low_of(First const& first) noexcept { return first.low; }
+static Half high_of(First const& first) noexcept { return first.high; }
+static void set(Half& target, Half value) noexcept { target = value; }
+static Half low_of_kept() noexcept { return kept_low; }
+static Half high_of_kept() noexcept { return kept_high; }
+
+void take_halves_of_the_word(First const& first, Second& second) noexcept {
+    second.low = static_cast<Half>(first.word);
+    second.high = static_cast<Half>(first.word >> 32);
+}
+
+void take_both_halves(First const& first, Second& second) noexcept {
+    second.low = first.low;
+    second.high = first.high;
+}
+
+void take_by_callees(First const& first, Second& second) noexcept {
+    set(second.low, low_of(first));
+    set(second.high, high_of(first));
+}
+
+void take_by_atomics(First const& first, Second& second) noexcept {
+    __atomic_store_n(&second.low, first.low, __ATOMIC_RELAXED);
+    __atomic_store_n(&second.high, first.high, __ATOMIC_RELAXED);
+}
+
+void keep_halves(First const& first) noexcept {
+    kept_low = first.low;
+    kept_high = first.high;
+}
+
+// An earlier call put the halves into static storage, so this one names nothing of the first holder.
+void take_kept_halves(First const& first, Second& second) noexcept {
+    static_cast<void>(first);
+    second.low = low_of_kept();
+    second.high = high_of_kept();
+}
+
+// No unit of the tree judges the body of a library function.
+void give_to_a_library(First const& first, Second& second) noexcept {
+    static_cast<void>(::write(1, &first, sizeof(first)));
+    static_cast<void>(second);
+}
+
+int read_halves_of_the_word(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.keep(items);
+    take_halves_of_the_word(first, second);
+    items = std::move(other);
+    return second.read();
+}
+
+int read_both_halves(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.keep(items);
+    take_both_halves(first, second);
+    items = std::move(other);
+    return second.read();
+}
+
+int read_after_callees(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.keep(items);
+    take_by_callees(first, second);
+    items = std::move(other);
+    return second.read();
+}
+
+int read_after_atomics(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.keep(items);
+    take_by_atomics(first, second);
+    items = std::move(other);
+    return second.read();
+}
+
+int read_kept_halves(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.keep(items);
+    keep_halves(first);
+    take_kept_halves(first, second);
+    items = std::move(other);
+    return second.read();
+}
+
+int read_after_a_library(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.keep(items);
+    give_to_a_library(first, second);
+    items = std::move(other);
+    return second.read();
+}
+
+// Each half is a class of four bytes, and only a cast of its bits reads it as a number.
+struct Piece final {
+    std::uint16_t left = 0;
+    std::uint16_t right = 0;
+};
+
+struct Pieces final {
+    fc::View<int const> view{};
+    Piece low{};
+    Piece high{};
+    void keep(Items const& items) noexcept {
+        view = items.view();
+        std::uint64_t const word = reinterpret_cast<std::uint64_t>(&*view.begin());
+        low = __builtin_bit_cast(Piece, static_cast<Half>(word));
+        high = __builtin_bit_cast(Piece, static_cast<Half>(word >> 32));
+    }
+};
+
+void take_by_bits(Pieces const& first, Second& second) noexcept {
+    second.low = __builtin_bit_cast(Half, first.low);
+    second.high = __builtin_bit_cast(Half, first.high);
+}
+
+int read_after_casts_of_bits(Items items, Items other) noexcept {
+    Pieces first{};
+    Second second{};
+    first.keep(items);
+    take_by_bits(first, second);
+    items = std::move(other);
+    return second.read();
+}
+
+}  // namespace planted

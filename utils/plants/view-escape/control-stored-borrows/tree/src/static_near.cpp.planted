@@ -1,0 +1,69 @@
+// Each function stands near a store into static storage, and none of them keeps an address there.
+#include <foundation/Lifetime.h>
+
+#include <cstdio>
+#include <memory>
+#include <span>
+#include <vector>
+
+namespace planted {
+
+struct Item final {
+    int const* at = nullptr;
+};
+
+// The stream is static, and the call only prints the text.
+void print_text(char const* text) noexcept { std::fprintf(stderr, "%s\n", text); }
+
+// The model holds a constant text of static storage, and its items are a local.
+struct Model final {
+    Item* items = nullptr;
+    char const* name = nullptr;
+};
+
+static constexpr char kModelName[] = "model";
+
+int read_beside_a_constant(int const* at) noexcept {
+    Item item{};
+    Model const model{&item, kModelName};
+    model.items->at = at;
+    return *item.at + model.name[0];
+}
+
+// The local list is a copy of the static one.  A copy of a counted pointer shares the number, and it keeps no address of
+// the pointer that it came from.
+struct Number final {
+    int value = 0;
+};
+
+static std::vector<std::shared_ptr<Number>> kept_numbers{};
+
+std::size_t count_beside_kept_numbers(std::span<std::shared_ptr<Number> const> numbers) {
+    std::vector<std::shared_ptr<Number>> local{};
+    if (!kept_numbers.empty()) local = kept_numbers;
+    local.append_range(numbers);
+    return local.size();
+}
+
+// The seat behind the claim keeps the work until the wait, and the mark of the claim tells it.  The claim is const.
+struct Seat final {
+    int const* work = nullptr;
+};
+
+class Claim final {
+public:
+    explicit Claim(Seat& seat CRUCIBLE_LIFETIMEBOUND) noexcept : seat_(&seat) {}
+    void call(int const* work CRUCIBLE_LIFETIMEBOUND) const noexcept;
+    int wait() const noexcept;
+
+private:
+    Seat* seat_ = nullptr;
+};
+
+int run_on_a_seat(Claim const& claim) noexcept {
+    int const work = 1;
+    claim.call(&work);
+    return claim.wait();
+}
+
+}  // namespace planted

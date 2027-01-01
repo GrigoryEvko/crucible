@@ -9,11 +9,13 @@
 # rule process-wide-state, which reads each object of static storage.  The unit
 # standard holds a std::vector of Views of static storage (12): an owner of the
 # standard library keeps the Views of its type argument in its storage.  The
-# std type is a quarantine line.
+# std type is a quarantine line.  The function that sets the Option keeps the
+# View of its parameter in static storage, so the parameter needs the mark (25).
 
 compile statics src/statics.cpp
 flag statics -freflection
 exit statics fail
+finding statics lifetime-twin unmarked-store src/statics.cpp:25:19 | planted::keep() parameter 1 into static storage
 finding statics view-escape static-borrow src/statics.cpp:22:9 | planted::kept_view
 finding statics view-escape static-borrow src/statics.cpp:23:21 | planted::kept_option
 finding statics view-escape static-borrow src/statics.cpp:30:13 | planted::state

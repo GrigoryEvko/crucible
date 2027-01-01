@@ -1938,6 +1938,200 @@ error temporary_borrows src/temporary_borrows.cpp:32 | this use reads a borrow o
 error temporary_borrows src/temporary_borrows.cpp:39 | this use reads a borrow of held in view after an assignment of held.items
 error temporary_borrows src/temporary_borrows.cpp:48 | this use reads a borrow of held in view after the end of the scope of held
 
+# In the unit carried_stores a call stores a View in a holder, and a later call gets this holder and a second one.
+# Each call stores it (53), only the last call stores one (62), only the first one does (71), and a later call
+# reaches a body that this unit does not have, directly (80) and behind a helper (89).  The chain also comes
+# back to its first holder (100), and it has more calls than the walk keeps (119).  The body of a later call can
+# also store in a way that the walk does not read: the exchange of an atomic word (173), an asm statement (182),
+# a call through a pointer (191), a cast to a number (200), a static variable (209), the exchange at the end of a
+# recursion (218), and a static variable that one callee writes and a second one reads (237).  Eight more ways have a
+# line each: a mutable member (332), a const_cast (333), a static variable two calls deep (334), a static object
+# that a callee gets (335), a const static pointer (336), a static reference (337) and a const static object (338)
+# that lead to it, and a variadic callee (339).  An address also travels in pieces that are too small for it: a copy
+# that goes past its word (427), the parts of a union by assignments (428), by locals (429) and by calls (430), its
+# two halves (431), by atomic stores (432), and by the results of calls (433).  A later call also gives the first
+# holder to a function with no body in the unit whose mark states a store into static storage, and the second holder
+# to a function that can read it there (454).  The body that gives a parameter with no mark to the first of the two
+# gets a line too (444), and its own parameter asks for the mark (443).  A constructor stores it too, as the later call
+# (473) and in a callee of the later call (474), which has no mark of its own (462).  So does a callee that gives a
+# class back through a slot of its caller (521), a store out of the named result (522), and a structured binding of the
+# second holder (523).  The caller of the first of them has no mark either (505).
+compile carried_stores src/carried_stores.cpp must-consume=on
+flag carried_stores -freflection
+exit carried_stores fail
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:53:13 | borrow of items in second after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:62:13 | borrow of items in second after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:71:13 | borrow of items in first after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:80:13 | borrow of items in second after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:89:13 | borrow of items in second after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:100:13 | borrow of items in first after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:119:13 | borrow of items in six after an assignment of items
+finding carried_stores quarantine raw-pointer-object src/carried_stores.cpp:124:16 | at
+finding carried_stores quarantine raw-pointer-object src/carried_stores.cpp:129:16 | at
+finding carried_stores quarantine compiler-builtin src/carried_stores.cpp:133:42 | __atomic_exchange_n
+finding carried_stores quarantine inline-asm src/carried_stores.cpp:136:59 | asm
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:138:28 | planted::copy_word() parameter 1 into parameter 2
+finding carried_stores quarantine raw-function-pointer src/carried_stores.cpp:141:18 | body
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:145:35 | planted::copy_by_a_number() parameter 1 into parameter 2
+finding carried_stores quarantine raw-pointer-object src/carried_stores.cpp:150:12 | kept_word
+finding carried_stores process-wide-state unmarked-static src/carried_stores.cpp:150:12 | planted::kept_word
+finding carried_stores quarantine raw-pointer-object src/carried_stores.cpp:152:12 | read_kept_word
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:154:35 | planted::copy_by_a_static() parameter 1 into static storage
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:173:13 | borrow of items in cell after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:182:13 | borrow of items in cell after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:191:13 | borrow of items in cell after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:200:13 | borrow of items in cell after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:209:13 | borrow of items in cell after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:218:13 | borrow of items in cell after an assignment of items
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:221:28 | planted::keep_word() parameter 1 into static storage
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:226:38 | planted::copy_by_two_callees() parameter 1 into static storage
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:237:13 | borrow of items in cell after an assignment of items
+finding carried_stores quarantine raw-pointer-object src/carried_stores.cpp:242:24 | at
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:245:28 | planted::fill_lazy() parameter 1 into parameter 2
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:253:34 | planted::fill_const_cell() parameter 1 into parameter 2
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:257:35 | planted::keep_word_deeper() parameter 1 into static storage
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:259:43 | planted::copy_by_two_deep_callees() parameter 1 into static storage
+finding carried_stores quarantine raw-pointer-object src/carried_stores.cpp:265:16 | at
+finding carried_stores process-wide-state unmarked-static src/carried_stores.cpp:268:7 | planted::shelf
+finding carried_stores quarantine raw-pointer-object src/carried_stores.cpp:269:14 | shelf_pointer
+finding carried_stores quarantine raw-pointer-object src/carried_stores.cpp:273:12 | shelf
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:278:44 | planted::put_on_shelf() parameter 2 into parameter 1
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:282:34 | planted::copy_by_a_shelf() parameter 1 into static storage
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:287:42 | planted::copy_by_a_const_pointer() parameter 1 into static storage
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:292:40 | planted::copy_by_a_static_name() parameter 1 into static storage
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:297:41 | planted::copy_by_a_const_object() parameter 1 into static storage
+finding carried_stores quarantine c-array-object src/carried_stores.cpp:303:23 | list
+finding carried_stores quarantine compiler-builtin src/carried_stores.cpp:304:23 | __builtin_va_start
+finding carried_stores quarantine raw-pointer-object src/carried_stores.cpp:305:17 | cell
+finding carried_stores quarantine compiler-builtin src/carried_stores.cpp:305:47 | __builtin_va_arg
+finding carried_stores quarantine compiler-builtin src/carried_stores.cpp:306:39 | __builtin_va_arg
+finding carried_stores quarantine compiler-builtin src/carried_stores.cpp:307:21 | __builtin_va_end
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:332:27 | borrow of items in by_mutable after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:333:13 | borrow of items in by_cast after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:334:13 | borrow of items in by_depth after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:335:13 | borrow of items in by_shelf after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:336:13 | borrow of items in by_pointer after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:337:13 | borrow of items in by_name after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:338:13 | borrow of items in by_object after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:339:13 | borrow of items in by_list after an assignment of items
+finding carried_stores quarantine raw-pointer-object src/carried_stores.cpp:347:16 | at
+finding carried_stores quarantine c-library-call src/carried_stores.cpp:352:21 | memcpy (__builtin_memcpy)
+finding carried_stores proof-routes union src/carried_stores.cpp:360:7 | union: Parts
+finding carried_stores quarantine raw-pointer-object src/carried_stores.cpp:361:16 | at
+finding carried_stores quarantine c-array-object src/carried_stores.cpp:362:14 | part
+finding carried_stores quarantine compiler-builtin src/carried_stores.cpp:397:25 | __atomic_store_n
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:427:24 | borrow of items in by_mark after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:428:13 | borrow of items in by_parts after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:429:13 | borrow of items in by_locals after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:430:13 | borrow of items in by_calls after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:431:13 | borrow of items in by_halves after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:432:13 | borrow of items in by_atomics after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:433:13 | borrow of items in by_results after an assignment of items
+finding carried_stores lifetime-twin missing-twin src/carried_stores.cpp:439:29 | planted::stash_far(const planted::First&) parameter 1
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:443:39 | planted::pass_through_static() parameter 1 into static storage
+finding carried_stores view-escape stored-borrow src/carried_stores.cpp:444:14 | borrow of the parameter first into the static storage of stash_far()
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:454:13 | borrow of items in second after an assignment of items
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:462:31 | planted::build_mover() parameter 1 into parameter 2
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:473:31 | borrow of items in by_constructor after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:474:13 | borrow of items in by_callee after an assignment of items
+finding carried_stores quarantine raw-pointer-object src/carried_stores.cpp:480:16 | at
+finding carried_stores lifetime-twin unmarked-store src/carried_stores.cpp:505:42 | planted::call_beside_the_result() parameter 1 into parameter 2
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:521:24 | borrow of items in by_slot after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:522:13 | borrow of items in by_result after an assignment of items
+finding carried_stores view-escape stale-borrow src/carried_stores.cpp:523:13 | borrow of items in by_binding after an assignment of items
+error carried_stores src/carried_stores.cpp:53 | this use reads a borrow of items in second after an assignment of items
+error carried_stores src/carried_stores.cpp:62 | this use reads a borrow of items in second after an assignment of items
+error carried_stores src/carried_stores.cpp:71 | this use reads a borrow of items in first after an assignment of items
+error carried_stores src/carried_stores.cpp:80 | this use reads a borrow of items in second after an assignment of items
+error carried_stores src/carried_stores.cpp:89 | this use reads a borrow of items in second after an assignment of items
+error carried_stores src/carried_stores.cpp:100 | this use reads a borrow of items in first after an assignment of items
+error carried_stores src/carried_stores.cpp:119 | this use reads a borrow of items in six after an assignment of items
+error carried_stores src/carried_stores.cpp:173 | this use reads a borrow of items in cell after an assignment of items
+error carried_stores src/carried_stores.cpp:182 | this use reads a borrow of items in cell after an assignment of items
+error carried_stores src/carried_stores.cpp:191 | this use reads a borrow of items in cell after an assignment of items
+error carried_stores src/carried_stores.cpp:200 | this use reads a borrow of items in cell after an assignment of items
+error carried_stores src/carried_stores.cpp:209 | this use reads a borrow of items in cell after an assignment of items
+error carried_stores src/carried_stores.cpp:218 | this use reads a borrow of items in cell after an assignment of items
+error carried_stores src/carried_stores.cpp:237 | this use reads a borrow of items in cell after an assignment of items
+error carried_stores src/carried_stores.cpp:332 | this use reads a borrow of items in by_mutable after an assignment of items
+error carried_stores src/carried_stores.cpp:333 | this use reads a borrow of items in by_cast after an assignment of items
+error carried_stores src/carried_stores.cpp:334 | this use reads a borrow of items in by_depth after an assignment of items
+error carried_stores src/carried_stores.cpp:335 | this use reads a borrow of items in by_shelf after an assignment of items
+error carried_stores src/carried_stores.cpp:336 | this use reads a borrow of items in by_pointer after an assignment of items
+error carried_stores src/carried_stores.cpp:337 | this use reads a borrow of items in by_name after an assignment of items
+error carried_stores src/carried_stores.cpp:338 | this use reads a borrow of items in by_object after an assignment of items
+error carried_stores src/carried_stores.cpp:339 | this use reads a borrow of items in by_list after an assignment of items
+error carried_stores src/carried_stores.cpp:427 | this use reads a borrow of items in by_mark after an assignment of items
+error carried_stores src/carried_stores.cpp:428 | this use reads a borrow of items in by_parts after an assignment of items
+error carried_stores src/carried_stores.cpp:429 | this use reads a borrow of items in by_locals after an assignment of items
+error carried_stores src/carried_stores.cpp:430 | this use reads a borrow of items in by_calls after an assignment of items
+error carried_stores src/carried_stores.cpp:431 | this use reads a borrow of items in by_halves after an assignment of items
+error carried_stores src/carried_stores.cpp:432 | this use reads a borrow of items in by_atomics after an assignment of items
+error carried_stores src/carried_stores.cpp:433 | this use reads a borrow of items in by_results after an assignment of items
+error carried_stores src/carried_stores.cpp:444 | this function stores a borrow of the parameter first into the static storage of stash_far(), and the borrowed object can end before the object that keeps the borrow
+error carried_stores src/carried_stores.cpp:454 | this use reads a borrow of items in second after an assignment of items
+error carried_stores src/carried_stores.cpp:473 | this use reads a borrow of items in by_constructor after an assignment of items
+error carried_stores src/carried_stores.cpp:474 | this use reads a borrow of items in by_callee after an assignment of items
+error carried_stores src/carried_stores.cpp:521 | this use reads a borrow of items in by_slot after an assignment of items
+error carried_stores src/carried_stores.cpp:522 | this use reads a borrow of items in by_result after an assignment of items
+error carried_stores src/carried_stores.cpp:523 | this use reads a borrow of items in by_binding after an assignment of items
+
+# The unit far_chains is the second of two source files, and the unit far_keepers of the plant plant-stored-borrows is
+# the first one.  A later call of a chain gives the first holder to a function with no body in sight, which keeps the
+# borrow in static storage, and the second holder to one that reads it there.  The function gets a copy (84) or a
+# reference (93), it calls a hook (102), and it is a constructor (111) or an explicit instance (120).  An earlier call can
+# also have put the borrow there, so the later call gives only the second holder away (130).  No proof tells that such
+# a step stores nothing, so each read stays refused.
+compile far_chains src/far_chains.cpp must-consume=on
+flag far_chains -freflection
+exit far_chains fail
+finding far_chains quarantine raw-pointer-object src/far_chains.cpp:29:16 | at_
+finding far_chains process-wide-state unmarked-static src/far_chains.cpp:30:23 | planted::Hidden::copies_
+finding far_chains proof-routes explicit-instantiation src/far_chains.cpp:45:1 | explicit-instantiation: planted::keep_one<Hidden>(const Hidden&)
+finding far_chains view-escape stale-borrow src/far_chains.cpp:84:12 | borrow of items in second after an assignment of items
+finding far_chains view-escape stale-borrow src/far_chains.cpp:93:12 | borrow of items in second after an assignment of items
+finding far_chains view-escape stale-borrow src/far_chains.cpp:102:12 | borrow of items in second after an assignment of items
+finding far_chains view-escape stale-borrow src/far_chains.cpp:111:12 | borrow of items in second after an assignment of items
+finding far_chains view-escape stale-borrow src/far_chains.cpp:120:12 | borrow of items in second after an assignment of items
+finding far_chains view-escape stale-borrow src/far_chains.cpp:130:12 | borrow of items in second after an assignment of items
+error far_chains src/far_chains.cpp:84 | this use reads a borrow of items in second after an assignment of items
+error far_chains src/far_chains.cpp:93 | this use reads a borrow of items in second after an assignment of items
+error far_chains src/far_chains.cpp:102 | this use reads a borrow of items in second after an assignment of items
+error far_chains src/far_chains.cpp:111 | this use reads a borrow of items in second after an assignment of items
+error far_chains src/far_chains.cpp:120 | this use reads a borrow of items in second after an assignment of items
+error far_chains src/far_chains.cpp:130 | this use reads a borrow of items in second after an assignment of items
+
+# In the unit chain_numbers a later call brings the address in two numbers of 32 bits into the second holder: as the
+# halves of a 64-bit number (92), as two fields (101), by callees (110), by atomic stores (119), and out of two static
+# numbers that an earlier call filled (129).  A later call also gives the first holder to a library function (138).  The
+# halves can be classes of four bytes, and a cast of their bits gives the numbers (170).
+compile chain_numbers src/chain_numbers.cpp must-consume=on
+flag chain_numbers -freflection
+exit chain_numbers fail
+finding chain_numbers process-wide-state unmarked-static src/chain_numbers.cpp:39:13 | planted::kept_low
+finding chain_numbers process-wide-state unmarked-static src/chain_numbers.cpp:40:13 | planted::kept_high
+finding chain_numbers quarantine compiler-builtin src/chain_numbers.cpp:64:21 | __atomic_store_n
+finding chain_numbers quarantine compiler-builtin src/chain_numbers.cpp:65:21 | __atomic_store_n
+finding chain_numbers quarantine c-library-call src/chain_numbers.cpp:82:30 | write
+finding chain_numbers view-escape stale-borrow src/chain_numbers.cpp:92:12 | borrow of items in second after an assignment of items
+finding chain_numbers view-escape stale-borrow src/chain_numbers.cpp:101:12 | borrow of items in second after an assignment of items
+finding chain_numbers view-escape stale-borrow src/chain_numbers.cpp:110:12 | borrow of items in second after an assignment of items
+finding chain_numbers view-escape stale-borrow src/chain_numbers.cpp:119:12 | borrow of items in second after an assignment of items
+finding chain_numbers view-escape stale-borrow src/chain_numbers.cpp:129:12 | borrow of items in second after an assignment of items
+finding chain_numbers view-escape stale-borrow src/chain_numbers.cpp:138:12 | borrow of items in second after an assignment of items
+finding chain_numbers quarantine compiler-builtin src/chain_numbers.cpp:154:34 | __builtin_bit_cast
+finding chain_numbers quarantine compiler-builtin src/chain_numbers.cpp:155:35 | __builtin_bit_cast
+finding chain_numbers quarantine compiler-builtin src/chain_numbers.cpp:160:37 | __builtin_bit_cast
+finding chain_numbers quarantine compiler-builtin src/chain_numbers.cpp:161:38 | __builtin_bit_cast
+finding chain_numbers view-escape stale-borrow src/chain_numbers.cpp:170:12 | borrow of items in second after an assignment of items
+error chain_numbers src/chain_numbers.cpp:92 | this use reads a borrow of items in second after an assignment of items
+error chain_numbers src/chain_numbers.cpp:101 | this use reads a borrow of items in second after an assignment of items
+error chain_numbers src/chain_numbers.cpp:110 | this use reads a borrow of items in second after an assignment of items
+error chain_numbers src/chain_numbers.cpp:119 | this use reads a borrow of items in second after an assignment of items
+error chain_numbers src/chain_numbers.cpp:129 | this use reads a borrow of items in second after an assignment of items
+error chain_numbers src/chain_numbers.cpp:138 | this use reads a borrow of items in second after an assignment of items
+error chain_numbers src/chain_numbers.cpp:170 | this use reads a borrow of items in second after an assignment of items
+
 # In the unit positions a container of the standard library reads a range of its own elements while it writes
 # them (10), and a position after the call that ended its element (18).
 compile positions src/positions.cpp must-consume=on

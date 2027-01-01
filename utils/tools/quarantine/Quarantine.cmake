@@ -148,7 +148,7 @@ option(CRUCIBLE_SYNTAX_ONLY "The units of this build directory are only parsed, 
 # and no part of the plugin.
 set(_crucible_quarantine_units plugin rule_table stamps regions contract binding borrow include unit library owner
     declaration expression niche home specialization namespace definition body linear gate fresh_brand escape route
-    live narrowing abi_boundary initializer)
+    live carry keep narrowing abi_boundary initializer)
 set(_crucible_quarantine_headers plugin.h rows.h kinds.def)
 set(CRUCIBLE_QUARANTINE_SOURCES "")
 foreach(_crucible_quarantine_unit IN LISTS _crucible_quarantine_units)

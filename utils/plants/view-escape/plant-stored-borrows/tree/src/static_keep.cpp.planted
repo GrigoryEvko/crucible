@@ -1,0 +1,93 @@
+// The first of two source files.  Each function puts an address out of a parameter into an object of
+// static storage, and a caller in static_call.cpp has only its declaration.
+#include <foundation/Lifetime.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Holder final {
+    fc::View<int const> view{};
+    int const* at = nullptr;
+    void stash() const noexcept;
+};
+
+struct Door final {
+    static void keep(int const* at) noexcept;
+};
+
+static int const* kept_pointer = nullptr;
+static void const* kept_address = nullptr;
+static thread_local Holder const* kept_place = nullptr;
+
+void keep_pointer(int const* at) noexcept { kept_pointer = at; }
+
+void keep_pointer_of(Holder const& holder) noexcept { kept_pointer = holder.at; }
+
+void keep_address_of(Holder const& holder) noexcept { kept_address = holder.at; }
+
+void keep_by_atomic(Holder const& holder) noexcept { __atomic_store_n(&kept_pointer, holder.at, __ATOMIC_RELEASE); }
+
+static void put(int const*& target, int const* at) noexcept { target = at; }
+
+void keep_by_target(Holder const& holder) noexcept { put(kept_pointer, holder.at); }
+
+static void hide(Holder const& holder) noexcept { kept_pointer = holder.at; }
+
+void keep_by_callee(Holder const& holder) noexcept { hide(holder); }
+
+void Holder::stash() const noexcept { kept_pointer = at; }
+
+void Door::keep(int const* at) noexcept { kept_pointer = at; }
+
+// This unit has no body of it, and its mark states the store.
+void keep_elsewhere(int const* at CRUCIBLE_LIFETIMEBOUND) noexcept;
+
+void keep_by_mark(Holder const& holder) noexcept { keep_elsewhere(holder.at); }
+
+// The mark can state a borrow of the result or of the holder too, so a caller cannot read the store.
+int const* keep_and_give(int const* at CRUCIBLE_LIFETIMEBOUND) noexcept {
+    kept_pointer = at;
+    return at;
+}
+
+void keep_beside(Holder& holder, int const* at CRUCIBLE_LIFETIMEBOUND) noexcept {
+    holder.at = at;
+    kept_pointer = at;
+}
+
+// The body returns before the clear when the holder has no number.
+void run_with_place(Holder const* holder) noexcept {
+    kept_place = holder;
+    if (kept_place->at == nullptr) return;
+    kept_place = nullptr;
+}
+
+bool has_kept() noexcept { return kept_pointer != nullptr || kept_address != nullptr; }
+
+struct Item final {
+    int const* at = nullptr;
+};
+
+struct Shelf final {
+    Item* items = nullptr;
+    Item own{};
+};
+
+static Item kept_items[2]{};
+static Shelf kept_shelf{kept_items, {}};
+
+// The copy is a local, but its pointer leads to the static items.
+void keep_behind_a_copy(int const* at) noexcept {
+    Shelf local = kept_shelf;
+    local.items->at = at;
+}
+
+void keep_by_a_name(int const* at) noexcept {
+    Item& item = kept_items[1];
+    item.at = at;
+}
+
+}  // namespace planted

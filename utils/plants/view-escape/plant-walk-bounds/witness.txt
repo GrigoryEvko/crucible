@@ -91,6 +91,23 @@ error types src/types.cpp:76 | an object of static or thread storage duration ho
 error types src/types.cpp:77 | an object of static or thread storage duration holds a borrow that names no object of static storage: planted::shallow_mutable
 error types src/types.cpp:78 | an object of static or thread storage duration holds a borrow that names no object of static storage: planted::deep_mutable
 
+# In the unit parts a callee gets four parts of one local, and two calls give one loan for each
+# combination of the stores of these parts.  The walk makes at most 1024 such loans for one body,
+# so the whole body stays under the 2000 of the argument loans-limit.  Past the bound a loan keeps
+# its first call, so the read after the end of the items is a finding (51).  The callee has no mark
+# on the three parameters that it stores, and each of them is a line of the rule lifetime-twin (27).
+compile parts src/parts.cpp must-consume=on
+flag parts -freflection -fplugin-arg-crucible_quarantine-loans-limit=2000
+exit parts fail
+finding parts lifetime-twin unmarked-store src/parts.cpp:27:33 | planted::move_up() parameter 2 into parameter 1
+finding parts lifetime-twin unmarked-store src/parts.cpp:27:45 | planted::move_up() parameter 3 into parameter 2
+finding parts lifetime-twin unmarked-store src/parts.cpp:27:58 | planted::move_up() parameter 4 into parameter 3
+finding parts lifetime-twin missing-twin src/parts.cpp:33:27 | planted::fill_row(const planted::Items&) parameter 1
+finding parts quarantine std-entity src/parts.cpp:42:22 | std::move
+finding parts quarantine std-entity src/parts.cpp:50:22 | std::move
+finding parts view-escape stale-borrow src/parts.cpp:51:12 | borrow of items in row after an assignment of items
+error parts src/parts.cpp:51 | this use reads a borrow of items in row after an assignment of items
+
 # In the unit names one View can name each of 4160 owners, and the walk of the live borrows
 # follows at most 4096 loans of one name.  The function gets one line that says so (33), and its
 # stale read gets none.  The same read in a function of its own is a finding (46).

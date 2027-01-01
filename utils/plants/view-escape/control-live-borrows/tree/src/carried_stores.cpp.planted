@@ -1,0 +1,105 @@
+// A call stores a View in a holder, and a later call gets this holder and a second one, but one call of the chain
+// stores nothing.  So the second holder has no View of the owner that gets a new value.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct First final {
+    View view{};
+    void keep(Items const& items) noexcept { view = items.view(); }
+};
+
+struct Second final {
+    View view{};
+    int count = 0;
+    void take_from(First const& first) noexcept { view = first.view; }
+    void look_at(First const& first) noexcept { count += static_cast<int>(first.view.size()); }
+};
+
+struct Third final {
+    View view{};
+    void take_from(Second const& second) noexcept { view = second.view; }
+    void look_at(Second const& second) noexcept { static_cast<void>(second); }
+};
+
+void do_nothing(First const& first, Second& second) noexcept {
+    static_cast<void>(first);
+    static_cast<void>(second);
+}
+
+int later_member_only_reads(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.keep(items);
+    second.look_at(first);
+    items = std::move(other);
+    return static_cast<int>(second.view.size()) + second.count;
+}
+
+int later_function_does_nothing(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.keep(items);
+    do_nothing(first, second);
+    items = std::move(other);
+    return static_cast<int>(second.view.size());
+}
+
+int last_of_three_only_looks(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    Third third{};
+    first.keep(items);
+    second.take_from(first);
+    third.look_at(second);
+    items = std::move(other);
+    return static_cast<int>(third.view.size());
+}
+
+void count_in_a_word(First const& first, Second& second) noexcept {
+    static_cast<void>(__atomic_fetch_add(&second.count, static_cast<int>(first.view.size()), __ATOMIC_RELAXED));
+}
+
+int later_function_counts_in_a_word(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.keep(items);
+    count_in_a_word(first, second);
+    items = std::move(other);
+    return static_cast<int>(second.view.size()) + second.count;
+}
+
+int middle_of_three_does_nothing(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    Third third{};
+    first.keep(items);
+    do_nothing(first, second);
+    third.take_from(second);
+    items = std::move(other);
+    return static_cast<int>(third.view.size());
+}
+
+void set_a_number(First const& first, Second& second) noexcept {
+    static_cast<void>(first);
+    second.count = 1;
+}
+
+int later_function_sets_a_number(Items items, Items other) noexcept {
+    First first{};
+    Second second{};
+    first.keep(items);
+    set_a_number(first, second);
+    items = std::move(other);
+    return static_cast<int>(second.view.size()) + second.count;
+}
+
+}  // namespace planted

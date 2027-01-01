@@ -313,6 +313,19 @@
 //       from a store through a mutable member.
 //   A const object with a dynamic initializer is a finding: its initializer
 //   runs a function whose body the rule does not read.
+//   A raw pointer in static storage is no borrow type.  A function that puts
+//   an address out of a parameter there states it with CRUCIBLE_LIFETIMEBOUND
+//   (the static stores of keep.cpp).  The mark states it only when the result
+//   holds no borrow and no other parameter names an object that can keep one
+//   (mark_states_static_store).  Then a call stores the object of that argument
+//   in static storage.  So each object that does not live as long as the process
+//   is the kind stored-borrow there: a local, a temporary, a capture, an object
+//   of thread storage, and a parameter of the caller.  A parameter with the same
+//   mark passes, because the caller of that function answers for the object.
+//   The mark of a template is one text for all of its instances.  So for a
+//   callee with no body in the unit it states no such store when the result or a
+//   different parameter depends on a template argument, as the result of
+//   with_arena_frame() does (is_mark_of_each_instance, fail open).
 //
 // Retirement
 //   A View with a brand or a lifetime parameter would carry this fact in its
@@ -2964,6 +2977,10 @@ struct Store {
     // HOLDER_INDEX, of the class HOLDER (the stores into a holder), or -1.
     int holder_index = -1;
     tree holder = NULL_TREE;
+    // VALUE is a call whose mark states that the callee keeps its argument at
+    // KEPT_INDEX in static storage (mark_states_static_store), or -1.  Then the
+    // place is the callee.
+    int kept_index = -1;
 };
 
 // True for the object parameter of the call operator of a closure: the first
@@ -3090,6 +3107,13 @@ void collect_store(tree current, std::vector<Store>& stores) {
     if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL || argument_count(current) < 1) {
         return;
     }
+    for (int index = 0; index < argument_count(current); ++index) {
+        if (mark_states_static_store(callee, index)) {
+            Store store{StorePlace{callee, NULL_TREE}, current, false, location};
+            store.kept_index = index;
+            stores.push_back(store);
+        }
+    }
     bool const is_assignment = DECL_ASSIGNMENT_OPERATOR_P(callee) && argument_count(current) == 2;
     bool const is_construction = TREE_CODE(current) == CALL_EXPR && DECL_CONSTRUCTOR_P(callee);
     if (!is_assignment && !is_construction) {
@@ -3129,6 +3153,9 @@ std::string place_text(tree place) {
         return "the closure object";
     }
     std::string const name = DECL_NAME(place) != NULL_TREE ? identifier_text(DECL_NAME(place)) : "(unnamed)";
+    if (TREE_CODE(place) == FUNCTION_DECL) {
+        return "the static storage of " + name + "()";
+    }
     if (TREE_CODE(place) == PARM_DECL) {
         return "the parameter " + name;
     }
@@ -3142,10 +3169,45 @@ namespace {
 
 // True when the object ORIGIN outlives the object of static or thread storage
 // PLACE: an object of static storage, and for a place of thread storage also an
-// object of thread storage (the stores).
+// object of thread storage (the stores).  The place of a callee whose mark
+// states the store can be each object of static storage.
 bool outlives_static_place(tree origin, tree place) {
     return VAR_P(origin) && (TREE_STATIC(origin) || DECL_EXTERNAL(origin))
-        && (!DECL_THREAD_LOCAL_P(origin) || DECL_THREAD_LOCAL_P(place));
+        && (!DECL_THREAD_LOCAL_P(origin) || (VAR_P(place) && DECL_THREAD_LOCAL_P(place)));
+}
+
+// Adds to FOUND the origins of ARGUMENT, which a callee keeps in static storage:
+// the object that it names, and the borrows that it holds.  The walk of the
+// origins gives no object of thread storage, because it outlives the frame, so
+// this names one itself.
+void add_kept_origins(OriginWalk& origins, tree argument, std::vector<tree>& found) {
+    tree object = strip_conversions(argument);
+    if (object == NULL_TREE) {
+        return;
+    }
+    if (TREE_CODE(object) == ADDR_EXPR) {
+        origins.add_object(TREE_OPERAND(object, 0), found, 0);
+        object = strip_conversions(TREE_OPERAND(object, 0));
+        while (object != NULL_TREE && (TREE_CODE(object) == COMPONENT_REF || TREE_CODE(object) == ARRAY_REF)) {
+            object = strip_conversions(TREE_OPERAND(object, 0));
+        }
+        if (object != NULL_TREE && VAR_P(object) && DECL_THREAD_LOCAL_P(object)) {
+            found.push_back(object);
+        }
+    }
+    origins.add_origins(argument, found, 0);
+}
+
+// True when ORIGIN is a parameter of FUNCTION whose own mark states the store
+// into static storage, so the caller of FUNCTION answers for the object.
+// Complexity: linear in the parameters.
+bool is_kept_by_mark(tree origin, tree function) {
+    int index = 0;
+    tree parameter = DECL_ARGUMENTS(function);
+    for (; parameter != NULL_TREE && parameter != origin; parameter = DECL_CHAIN(parameter)) {
+        ++index;
+    }
+    return parameter != NULL_TREE && mark_states_static_store(function, index);
 }
 
 // The places of the findings whose store is a call that gives a borrow to an object
@@ -3163,6 +3225,17 @@ std::unordered_set<location_t> marked_value_stores;
 // The local of the frame that the name of the store of a finding can name too, by the
 // place of the finding, so the error names the way out for a correct store into it.
 std::unordered_map<location_t, std::string> locals_beside;
+
+// A call that gives an object with an end to a parameter whose mark states a store into static
+// storage, with the text of its finding (the statics).
+struct StaticCall {
+    unsigned callee = 0;  // the DECL_UID of the function
+    int index = 0;  // the index of the parameter
+    bool is_certain = false;  // the mark tells the same in each instance of the template
+    Place place{};
+    std::string text;
+};
+std::vector<StaticCall> static_calls;
 
 // The place of a store through the reference or the pointer value NAME (the stores).  Its
 // object is the one outside the frame that NAME names, or null.  A name can name more
@@ -3226,12 +3299,15 @@ void check_stores(OriginWalk& origins, const std::vector<Store>& stores, tree fu
             origins.add_call_origins(store.value, found, 0);
         } else if (store.is_assignment) {
             origins.add_held_origins(copy_source(store.value), found, 0);
+        } else if (store.kept_index >= 0) {
+            add_kept_origins(origins, argument_at(store.value, store.kept_index), found);
         } else {
             origins.add_origins(store.value, found, 0);
         }
-        bool const is_static_place = VAR_P(kept_in) && !is_capture_proxy(kept_in);
+        bool const is_static_place = store.kept_index >= 0 || (VAR_P(kept_in) && !is_capture_proxy(kept_in));
         for (tree origin : found) {
-            if (origin == NULL_TREE || origin == kept_in) {
+            bool const is_answered = store.kept_index >= 0 && is_kept_by_mark(origin, function);
+            if (origin == NULL_TREE || origin == kept_in || is_answered) {
                 continue;
             }
             bool const ends_first =
@@ -3241,7 +3317,12 @@ void check_stores(OriginWalk& origins, const std::vector<Store>& stores, tree fu
             }
             location_t location = store.location != UNKNOWN_LOCATION ? store.location : DECL_SOURCE_LOCATION(function);
             Place place = place_of(location, Scope::quarantine);
-            if (place.file != nullptr) {
+            if (place.file != nullptr && store.kept_index >= 0) {
+                tree const callee = DECL_CLONED_FUNCTION_P(kept_in) ? DECL_CLONED_FUNCTION(kept_in) : kept_in;
+                static_calls.push_back(StaticCall{DECL_UID(callee), store.kept_index,
+                                                  is_mark_of_each_instance(callee, store.kept_index), place,
+                                                  "borrow of " + object_text(origin) + " into " + place_text(kept_in)});
+            } else if (place.file != nullptr) {
                 add_finding(Kind::stored_borrow, nullptr, place,
                             "borrow of " + object_text(origin) + " into " + place_text(kept_in));
                 if (store.place.local != NULL_TREE) {
@@ -3501,6 +3582,71 @@ bool has_static_constant_initializer(tree decl) {
 void note_body_store(location_t location) { body_stores.insert(location); }
 
 bool holds_borrow(tree type) { return can_hold_borrow(type); }
+
+bool names_process_objects(tree type) {
+    return names_static_storage(type) || (is_borrow_class(type) && names_static_brand(type));
+}
+
+// The body answers where the unit has it, and the mark answers only for a callee with no body.
+void judge_static_calls() {
+    for (const StaticCall& call : static_calls) {
+        bool const has_body = has_body_in_unit(call.callee);
+        if (has_body ? keeps_in_static(call.callee, call.index) : call.is_certain) {
+            add_finding(Kind::stored_borrow, nullptr, call.place, std::string(call.text));
+        }
+    }
+    static_calls.clear();
+}
+
+// A consteval function keeps nothing in the static storage of the program.  Complexity: linear in the parameters.
+bool mark_states_static_store(tree function, int index) {
+    bool const gives_borrow = !is_marked_parameter_at(function, index) || DECL_CONSTRUCTOR_P(function)
+                           || DECL_IMMEDIATE_FUNCTION_P(function) || can_hold_borrow(TREE_TYPE(TREE_TYPE(function)));
+    if (gives_borrow) {
+        return false;
+    }
+    bool has_holder = false;
+    int position = 0;
+    for (tree parameter = DECL_ARGUMENTS(function); !has_holder && parameter != NULL_TREE;
+         parameter = DECL_CHAIN(parameter), ++position) {
+        if (position == index) {
+            continue;
+        }
+        // An object that holds a pointer to a place for writing leads to a holder, also when the object is const.
+        // A parameter by value can be a hidden reference in a lowered body, and it stays an object of the call.
+        tree const type = TREE_TYPE(parameter);
+        bool const is_address = POINTER_TYPE_P(type) && !DECL_BY_REFERENCE(parameter);
+        tree const object = TYPE_MAIN_VARIANT(POINTER_TYPE_P(type) ? TREE_TYPE(type) : type);
+        bool const is_writable = is_address && !TYPE_READONLY(TREE_TYPE(type)) && can_hold_borrow(object);
+        ReadClasses visited;
+        ReadClasses followed;
+        has_holder =
+            is_writable || holds_mutable_borrow(object, visited, 0) || gives_writable_place(object, followed, 0);
+    }
+    return !has_holder;
+}
+
+// The result or a different parameter that depends on a template argument can keep the borrow in one of the instances.
+// Complexity: linear in the parameters of the template.
+bool is_mark_of_each_instance(tree function, int index) {
+    if (DECL_LANG_SPECIFIC(function) == nullptr || DECL_TEMPLATE_INFO(function) == NULL_TREE) {
+        return true;
+    }
+    tree const general = most_general_template(DECL_TI_TEMPLATE(function));
+    tree const pattern =
+        general != NULL_TREE && TREE_CODE(general) == TEMPLATE_DECL ? DECL_TEMPLATE_RESULT(general) : NULL_TREE;
+    if (pattern == NULL_TREE || TREE_CODE(pattern) != FUNCTION_DECL) {
+        return false;
+    }
+    bool is_same = uses_template_parms(TREE_TYPE(TREE_TYPE(pattern))) == 0;
+    int position = 0;
+    for (tree parameter = DECL_ARGUMENTS(pattern); is_same && parameter != NULL_TREE;
+         parameter = DECL_CHAIN(parameter), ++position) {
+        // A pack stands for many parameters.
+        is_same = !DECL_PACK_P(parameter) && (position == index || uses_template_parms(TREE_TYPE(parameter)) == 0);
+    }
+    return is_same;
+}
 
 bool gives_place_for_writing(tree type) {
     ReadClasses visited;

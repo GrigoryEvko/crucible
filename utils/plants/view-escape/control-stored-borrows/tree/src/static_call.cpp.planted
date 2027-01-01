@@ -1,0 +1,56 @@
+// The second of two source files.  The mark of each callee states that static_keep.cpp keeps the address in
+// static storage.  Each lender here lives as long as the process, or the caller of the function answers for it.
+#include <foundation/Lifetime.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Holder final {
+    fc::View<int const> view{};
+    int const* at = nullptr;
+};
+
+void keep_pointer(int const* at CRUCIBLE_LIFETIMEBOUND) noexcept;
+void keep_pointer_of(Holder const& holder CRUCIBLE_LIFETIMEBOUND) noexcept;
+void keep_text(char const* text CRUCIBLE_LIFETIMEBOUND) noexcept;
+void read_elsewhere(int const* at) noexcept;
+int const* give_back(int const* at CRUCIBLE_LIFETIMEBOUND) noexcept;
+
+static int process_word = 7;
+static constexpr Holder process_holder{};
+
+void give_process_word() noexcept { keep_pointer(&process_word); }
+
+void give_process_holder() noexcept { keep_pointer_of(process_holder); }
+
+void give_text() noexcept { keep_text("a text lives as long as the process"); }
+
+void give_nothing() noexcept { keep_pointer(nullptr); }
+
+void give_marked_parameter(int const& word CRUCIBLE_LIFETIMEBOUND) noexcept { keep_pointer(&word); }
+
+int give_local_to_readers() noexcept {
+    int const word = 1;
+    read_elsewhere(&word);
+    return *give_back(&word);
+}
+
+// The mark of these templates can tell a borrow of the result, or a store into the place, in a different instance.
+template <typename Result>
+Result make_from(int const& word CRUCIBLE_LIFETIMEBOUND) noexcept;
+
+template <typename Place>
+void put_into(Place& place, int const& word CRUCIBLE_LIFETIMEBOUND) noexcept;
+
+int give_local_to_templates() noexcept {
+    int const word = 1;
+    int count = 0;
+    make_from<void>(word);
+    put_into(count, word);
+    return count;
+}
+
+}  // namespace planted
