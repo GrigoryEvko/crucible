@@ -396,14 +396,16 @@ void wait_region_published(Vigil& vigil) {
         .expect("the Vigil replays a region");
 }
 
-// An op of the rows of the first replay.  Each op of an iteration reads an external tensor of
-// its own, as the fill of the gradients of a model with as many parameters does.
-[[nodiscard]] OpData make_wide_op(uint64_t iter, uint32_t op_idx) noexcept {
+// An op of the rows of a wide region.  Each op of an iteration reads an external tensor of
+// its own, as the fill of the gradients of a model with as many parameters does.  The
+// address of that tensor is the one of the iteration external.
+[[nodiscard]] OpData make_wide_op(uint64_t iter, uint32_t op_idx,
+                                  IterationNumber external = kParameterIteration) noexcept {
     const auto address_in = [op_idx](uint64_t iteration) noexcept {
         return SyntheticAddress{((iteration + 1) << 36) + (uint64_t{op_idx} + 1) * 0x1000};
     };
     ::fixy::FixedList<TensorMeta, 2> records{};
-    (void)records.append(make_meta(address_in(static_cast<uint32_t>(kParameterIteration))))
+    (void)records.append(make_meta(address_in(static_cast<uint32_t>(external))))
         .expect("the list holds the two records of an op");
     (void)records.append(make_meta(address_in(iter))).expect("the list holds the two records of an op");
     return OpData{.entry = TraceRing::SealedEntry{::fixy::build_sealed,
@@ -418,10 +420,8 @@ void wait_region_published(Vigil& vigil) {
                   .records = SealedRecords<2>{std::move(records)}};
 }
 
-// The time of the op at which a Vigil starts the first replay of a region of num_ops ops, in
-// ns.  The producer builds the pool there and gives each external slot its storage, so the
-// program stops for that time.  The rows at three sizes show how it grows.
-[[nodiscard]] double first_replay_ns(Vigil& vigil, uint32_t num_ops) {
+// Records the iterations 0 to 2 of a region of num_ops wide ops, and waits for the region.
+void publish_wide_region(Vigil& vigil, uint32_t num_ops) {
     const auto record = [&vigil](uint64_t iter, uint32_t count) {
         for (uint32_t op = 0; op < count; ++op) {
             const OpData d = make_wide_op(iter, op);
@@ -433,6 +433,13 @@ void wait_region_published(Vigil& vigil) {
     record(2, IterationDetector::K);
     vigil.flush(::fixy::TestRunnerCtx{::foundation::effects::testing::test()}).expect("the pipeline of the bench runs");
     wait_region_published(vigil);
+}
+
+// The time of the op at which a Vigil starts the first replay of a region of num_ops ops, in
+// ns.  The producer builds the pool there and gives each external slot its storage, so the
+// program stops for that time.  The rows at three sizes show how it grows.
+[[nodiscard]] double first_replay_ns(Vigil& vigil, uint32_t num_ops) {
+    publish_wide_region(vigil, num_ops);
     uint64_t largest = 0;
     for (uint32_t op = 0; op < K; ++op) {
         const OpData d = make_wide_op(3, op);
@@ -453,6 +460,61 @@ void wait_region_published(Vigil& vigil) {
                 pipeline_cores, [num_ops](Vigil& vigil) noexcept { return first_replay_ns(vigil, num_ops); });
         });
     return bench::report_of_samples(bench::name_of(name), ::fixy::ElementCount{1}, samples);
+}
+
+// Whether the external tensors of a wide region keep their storages from one iteration to
+// the next, as parameters do, or each one takes another storage, as the gradients that a
+// step makes again.
+enum class WideStorages : std::uint8_t {
+    Stay,
+    Change,
+};
+
+// The state of a row that replays a region of num_ops wide ops: a Vigil that stands between
+// two iterations, and the ops of two iterations, which the row runs in turns.
+struct WideReplay {
+    Vigil vigil;
+    uint32_t unexpected_results = 0;
+    Ops const ops;
+    std::size_t position = 0;
+
+    WideReplay(uint32_t num_ops, WideStorages storages, ::fixy::AffinityMask const& pipeline_cores) noexcept
+        : vigil{make_vigil(pipeline_cores)},
+          ops{::fixy::mint_heap_array_with<OpData>(
+              ::foundation::effects::testing::test().alloc,
+              ::fixy::HeapCount<OpData>::expect_fits(std::size_t{2} * num_ops,
+                                                     "the ops of two iterations fit the heap"),
+              [num_ops, storages](std::size_t place) noexcept {
+                  const uint32_t turn = place < num_ops ? 0 : 1;
+                  const uint32_t op = static_cast<uint32_t>(place) - turn * num_ops;
+                  const uint32_t external =
+                      static_cast<uint32_t>(kParameterIteration) + (storages == WideStorages::Change ? turn : 0);
+                  return make_wide_op(4 + turn, op, IterationNumber{external});
+              })} {
+        publish_wide_region(vigil, num_ops);
+        for (uint32_t op = 0; op < num_ops; ++op) {
+            const OpData d = make_wide_op(3, op);
+            const DispatchResult result = vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
+            unexpected_results += static_cast<uint32_t>(result.is_compiled() != (op >= K));
+        }
+    }
+};
+
+[[nodiscard]] bench::Report report_wide_replay(::fixy::AffinityMask const& pipeline_cores, ::fixy::TextView name,
+                                               uint32_t num_ops, WideStorages storages) {
+    auto home = bench::build_row_home(
+        [&pipeline_cores, num_ops, storages]() noexcept { return WideReplay{num_ops, storages, pipeline_cores}; },
+        [](WideReplay& row) noexcept {
+            for (const OpData& d : row.ops.view().window(row.position, 1).expect("the position is below the ops")) {
+                const DispatchResult result = row.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
+                row.unexpected_results += static_cast<uint32_t>(result.is_record());
+            }
+            row.position = row.position + 1 == row.ops.size() ? 0 : row.position + 1;
+        });
+    bench::Report report = bench::run(name, *home);
+    CRUCIBLE_BENCH_CHECK(home->state.unexpected_results == 0);
+    CRUCIBLE_BENCH_CHECK(count_external_slots(home->state.vigil) == num_ops);
+    return report;
 }
 
 // The state of a COMPILED row in its home (bench::RowHome): a Vigil that
@@ -1152,6 +1214,17 @@ int main() {
     bench::add_report(reports, report_first_replay(pipeline_cores, "first replay of 5000 ops [external reads]", 5000));
     bench::add_report(reports,
                       report_first_replay(pipeline_cores, "first replay of 20000 ops [external reads]", 20000));
+
+    // Each op reads an external slot of its own.  The rows at two sizes show that the
+    // replay of an op whose slot takes another storage does not grow with the slots.
+    bench::add_report(reports, report_wide_replay(pipeline_cores, "replay of 1000 ops [external storages stay]", 1000,
+                                                  WideStorages::Stay));
+    bench::add_report(reports, report_wide_replay(pipeline_cores, "replay of 1000 ops [external storages change]", 1000,
+                                                  WideStorages::Change));
+    bench::add_report(reports, report_wide_replay(pipeline_cores, "replay of 20000 ops [external storages stay]", 20000,
+                                                  WideStorages::Stay));
+    bench::add_report(reports, report_wide_replay(pipeline_cores, "replay of 20000 ops [external storages change]",
+                                                  20000, WideStorages::Change));
 
     // ── Cold path ──────────────────────────────────────────────────
     bench::print("\n--- cold paths ---\n");
