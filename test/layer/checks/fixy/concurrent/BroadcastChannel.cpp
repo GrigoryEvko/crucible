@@ -37,8 +37,8 @@ inline constexpr bool ends_only_at_its_close =
     && !std::is_copy_constructible_v<End> && !std::is_move_assignable_v<End>;
 static_assert(ends_only_at_its_close<Producer> && ends_only_at_its_close<Consumer>);
 
-// An end has its channel two times and its position (the guard of an end).
-static_assert(sizeof(Producer) == 40 && sizeof(Consumer) == 32);
+// An end has its channel and its position (the guard of an end).
+static_assert(sizeof(Producer) == 32 && sizeof(Consumer) == 24);
 
 // The ends of two channels have two types, and so have their positions.  So no position fits
 // the ring of another channel.

@@ -5,8 +5,8 @@
 //   walk_the_sends     A send into a ring with room, into a full one, and after the close of each
 //                      consumer, alone and in a batch.
 //   mint_at_one_site   One call site gives several channels in turn.  Each one starts empty.
-//   lose_an_end        The producer or one of two consumers ends with no close, and the mint ends
-//                      the process.
+//   lose_an_end        The producer or one of two consumers ends with no close, and its destructor
+//                      ends the process.
 //   race_the_stream    Each consumer is on a thread of its own and gets each item in order, with
 //                      each form of the receive.  In half of the rounds some consumers close
 //                      early.
@@ -154,8 +154,7 @@ void mint_at_one_site() noexcept {
     }
 }
 
-// A holder whose member returns early, so its end is lost and no rule sees it (the look at
-// each side after the body).
+// A holder whose member returns early, so its end is lost and no rule sees it (the lost ends).
 template <class End>
 struct ForgetfulHolder final {
     End end;
@@ -376,10 +375,11 @@ void run_a_wired_farm() noexcept {
 
 int main() {
     // The children start while the test has one thread.
-    constexpr ::fixy::TextView kLost{"fatal invariant failed: channel.has_each_side_ended()"};
-    ::fixy::check::expect_dies(kTest, lose_an_end<LostEnd::producer>, kLost);
-    ::fixy::check::expect_dies(kTest, lose_an_end<LostEnd::first_consumer>, kLost);
-    ::fixy::check::expect_dies(kTest, lose_an_end<LostEnd::second_consumer>, kLost);
+    constexpr ::fixy::TextView kLostConsumer{"a consumer of a broadcast channel ended with no close"};
+    ::fixy::check::expect_dies(kTest, lose_an_end<LostEnd::producer>,
+                               ::fixy::TextView{"the producer of a broadcast channel ended with no close"});
+    ::fixy::check::expect_dies(kTest, lose_an_end<LostEnd::first_consumer>, kLostConsumer);
+    ::fixy::check::expect_dies(kTest, lose_an_end<LostEnd::second_consumer>, kLostConsumer);
     walk_the_channel();
     walk_the_sends();
     mint_at_one_site();

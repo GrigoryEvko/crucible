@@ -28,20 +28,22 @@
 //   mint also give two brands, so the ends of two channels have two types.
 //
 // Guard of an end
-//   A move empties the position of its source, and close() empties the position of its end.
-//   A door that gets an emptied position finds no room or no item, and the ring then ends the
-//   process on that path.  So a push with room and a receive with an item pay no test for a
-//   spent end.  Only a batch push of no item gives zero before the ring reads the position.
-//   The end reaches the channel through a plain reference there, because the channel is pinned.
-//   The guard holds as long as the channel lives.  A receive loads the cursor of the ring before
-//   it reads the position, so a spent consumer that outlives the mint reads a dead frame.
+//   An end reaches its channel only through its binding (foundation/ChannelBinding.h).  A move
+//   empties the binding of its source, and close() empties the binding of its end.  Each door tests
+//   the binding, and a spent end ends the process there.  So a spent end names no channel, also
+//   when it outlives the mint.  The test is one compare of a pointer that the door loads anyway.
+//
+// Lost ends
+//   No rule sees an end that is lost in a holder whose own && member returns early (the end of a
+//   right of fixy/concurrent/SlotScope.h).  The other side would then wait for ever: a consumer
+//   gets no end of the stream, and a full ring frees no cell.  The body of the mint would not
+//   return.  So the destructor of an end that did not close ends the process.
 //
 // Look at each side after the body
 //   The words of the ring hold the end of each side.  The mint reads them one time after the
 //   body and ends the process if a side did not close.  This is no test of a fact that a type
-//   could prove.  No rule sees an end that is lost in a holder whose own && member returns
-//   early (the end of a right of fixy/concurrent/SlotScope.h), and a thread with that end
-//   could still use the ring that ends with the mint.
+//   could prove.  A thread that ends itself, as with pthread_exit, runs no destructor of its end,
+//   and a thread with an end that did not close could still use the ring that ends with the mint.
 //
 // End of the stream
 //   close() of the producer stores the end in the same word as the count of the items.  So a
@@ -115,6 +117,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/algebra/Graded.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/List.h>
 #include <foundation/core/OneOf.h>
@@ -157,10 +160,8 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
     BroadcastProducer final {
     using item_type = typename Channel::value_type;
 
-    // The binding is for close() and for the identity.  The other doors go through the
-    // reference (the guard of an end).
+    // The channel, until a move or close() empties the binding (the guard of an end).
     ::foundation::ChannelBinding<Channel> channel_;
-    Channel& ring_;
     typename Channel::producer_position own_;
 
     // The key of the doors through which only the producer pushes and ends.
@@ -177,20 +178,28 @@ public:
 
     [[nodiscard]] BroadcastProducer(Channel& channel, ::foundation::BindingKey<Channel> key,
                                     typename Channel::producer_position&& own) noexcept
-        : channel_{channel, key}, ring_{channel}, own_{std::move(own)} {}
+        : channel_{channel, key}, own_{std::move(own)} {}
     BroadcastProducer(BroadcastProducer const&) = delete("a broadcast channel has one producer");
     BroadcastProducer& operator=(BroadcastProducer const&) = delete("a broadcast channel has one producer");
     [[nodiscard]] BroadcastProducer(BroadcastProducer&&) noexcept = default;
     BroadcastProducer& operator=(BroadcastProducer&&) = delete("a producer binds one channel for its life");
-    ~BroadcastProducer() = default;
+    // A producer that is lost ends the process here (the lost ends).
+    ~BroadcastProducer() {
+        if (channel_.is_bound()) [[unlikely]] {
+            ::foundation::core::fatal("the producer of a broadcast channel ended with no close, and its consumers "
+                                      "would wait for ever");
+        }
+    }
 
     // Pushes the item, or gives false when the ring is full or no consumer is left.
-    [[nodiscard]] CRUCIBLE_HOT bool try_push(item_type const& item) noexcept { return ring_.push(key_{}, own_, item); }
+    [[nodiscard]] CRUCIBLE_HOT bool try_push(item_type const& item) noexcept {
+        return channel_->push(key_{}, own_, item);
+    }
 
     // Pushes the first items of rest that the known room holds, drops them from rest, and gives
     // their count.  The consumers see them at one publish.  Complexity: linear in the items.
     [[nodiscard, gnu::hot]] std::size_t try_push_batch(::foundation::core::View<item_type const>& rest) & noexcept {
-        std::size_t const count = ring_.push_batch(key_{}, own_, rest);
+        std::size_t const count = channel_->push_batch(key_{}, own_, rest);
         rest = rest.suffix_after(count);
         return count;
     }
@@ -238,7 +247,6 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
 
     // As in the producer.
     ::foundation::ChannelBinding<Channel> channel_;
-    Channel& ring_;
     typename Channel::consumer_position own_;
 
     // The key of the doors through which only a consumer receives and ends.
@@ -255,16 +263,22 @@ public:
 
     [[nodiscard]] BroadcastConsumer(Channel& channel, ::foundation::BindingKey<Channel> key,
                                     typename Channel::consumer_position&& own) noexcept
-        : channel_{channel, key}, ring_{channel}, own_{std::move(own)} {}
+        : channel_{channel, key}, own_{std::move(own)} {}
     BroadcastConsumer(BroadcastConsumer const&) = delete("a consumer is the one right to its place in the stream");
     BroadcastConsumer&
     operator=(BroadcastConsumer const&) = delete("a consumer is the one right to its place in the stream");
     [[nodiscard]] BroadcastConsumer(BroadcastConsumer&&) noexcept = default;
     BroadcastConsumer& operator=(BroadcastConsumer&&) = delete("a consumer binds one channel for its life");
-    ~BroadcastConsumer() = default;
+    // A consumer that is lost ends the process here (the lost ends).
+    ~BroadcastConsumer() {
+        if (channel_.is_bound()) [[unlikely]] {
+            ::foundation::core::fatal("a consumer of a broadcast channel ended with no close, and its producer would "
+                                      "wait for ever");
+        }
+    }
 
     // A copy of the next item, RingEmpty, or StreamEnded after the last item.
-    [[nodiscard]] CRUCIBLE_HOT Received<item_type> try_receive() & noexcept { return ring_.receive(key_{}, own_); }
+    [[nodiscard]] CRUCIBLE_HOT Received<item_type> try_receive() & noexcept { return channel_->receive(key_{}, own_); }
 
     // Lends the items that this consumer did not read to body in their cells, and gives their
     // count, RingEmpty, or StreamEnded (the visit in place of the ring).  Complexity: the cost
@@ -272,7 +286,7 @@ public:
     template <class Body>
         requires detail::BatchBody<Body, item_type>
     [[nodiscard, gnu::hot]] Received<std::size_t> try_receive_batch(Body&& body) & noexcept {
-        return ring_.receive_batch(key_{}, own_, static_cast<Body&&>(body));
+        return channel_->receive_batch(key_{}, own_, static_cast<Body&&>(body));
     }
 
     // Waits by Policy until a receive gives an item or the end of the stream.  A producer that
