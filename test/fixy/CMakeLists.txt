@@ -12553,6 +12553,10 @@ fixy_neg_compile_test(neg_timing_sink_span_copy
   "use of deleted function .fixy::observe::TimingSink<Slots>::Span::Span\\(const fixy::observe::TimingSink<Slots>::Span&\\)"
   "a span ends one time, in the scope of its start")
 
+# test_os_cache_lines writes the lines of a run out of the caches, for each place of the ends of the
+# run in a line, and no byte changes.
+fixy_test(test_os_cache_lines)
+
 # test_os_spin_hint reads the arms of a core from its feature words, and it
 # waits on a word with each arm of the core of the run.  A store of a second
 # thread ends each wait before its deadline, and a deadline ends a wait on a

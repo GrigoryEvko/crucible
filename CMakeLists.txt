@@ -476,6 +476,7 @@ add_library(foundation STATIC
   src/foundation/os/AbiRecords.cpp
   src/foundation/os/Auxiliary.cpp
   src/foundation/os/BumpArena.cpp
+  src/foundation/os/CacheLines.cpp
   src/foundation/os/ChildProcess.cpp
   src/foundation/os/ClaimRegistry.cpp
   src/foundation/os/Directory.cpp

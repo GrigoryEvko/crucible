@@ -41,6 +41,9 @@
 //   ring.at(position)      the record in the slot of position
 //   ring.prefetch_slot<Access>(position)
 //                          asks the cache for each line of the slot
+//   ring.evict_segment(segment, evictor)
+//                          writes the lines of a segment out of the caches, for
+//                          a next writer that shares no L3 cache with the caller
 //   ring.decommit_segment(segment)
 //                          gives the frames of the whole pages of a segment
 //                          back to the kernel, which ends its records
@@ -137,6 +140,7 @@
 #include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
+#include <foundation/os/CacheLines.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/PageSource.h>
 
@@ -579,6 +583,17 @@ private:
         std::uint8_t const* const slot = slot_bytes_(position);
         for (std::size_t offset = 0; offset < sizeof(T); offset += 64)
             core::detail::prefetch_line_<Access, 3>(slot + offset);
+    }
+
+    // Writes the lines of the segment to the memory and takes them out of each cache
+    // (foundation/os/CacheLines.h).  The call changes no record, so it can run beside a reader and
+    // beside a writer.  The segment is below segment_count(), and each page of it has a frame: a line
+    // without one costs a fault.  Complexity: one instruction for each line.
+    void evict_segment(std::uint64_t segment, os::LineEvictor const& evictor) noexcept {
+        CRUCIBLE_PRE(segment < segment_count());
+        evictor.evict(storage()
+                          .window(offset_of_(segment), segment_.value() * sizeof(T))
+                          .expect("a segment lies inside the committed range of its ring"));
     }
 
     // Gives the frames of the whole pages of the segment back to the kernel
