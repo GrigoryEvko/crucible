@@ -6985,6 +6985,12 @@ function(crucible_property_test name)
   set_property(TEST ${name} APPEND PROPERTY LABELS property)
 endfunction()
 
+# Random programs that are faster than their pipeline.  ctest runs a few of them, and
+# `loop evidence run search` runs many.
+crucible_test(test_record_pause_random)
+crucible_property_test(test_record_pause_random)
+set_tests_properties(test_record_pause_random PROPERTIES TIMEOUT 240)
+
 add_subdirectory(foundation)
 add_subdirectory(fixy)
 add_subdirectory(session_oracle)
