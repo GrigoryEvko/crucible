@@ -15,7 +15,8 @@
 //   match in the value takes the plain steps of one thread.  The class
 //   states synchronized{}: its value is a plain private part, and each door
 //   takes the proof, which the alias proof_type ties to the cell (the doors
-//   of a synchronized class).  A class that states synchronized{} holds
+//   of a synchronized class).  The constructor checks this for each instance,
+//   so the class states proven_cell{} too.  A class that states synchronized{} holds
 //   state of one thread in such a cell, such as the region store of the
 //   publish stage of crucible/BackgroundThread.h.  The cell does not state
 //   synchronized_by_proof{} of foundation/core/TypeParts.h: a body can write
@@ -109,14 +110,16 @@ concept ProofCellBody = ::foundation::linear::LentNothrowCall<Body&&, Value>
                      && ::foundation::core::StoresNoBorrowOfPart<Body, std::remove_cvref_t<Value>>;
 
 template <ProofCellValue T, ThreadProof Proof>
-class[[= ::foundation::transfer::synchronized{}]] ProofCell final : ::foundation::Pinned<ProofCell<T, Proof>> {
+class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::transfer::proven_cell{}]] ProofCell final
+    : ::foundation::Pinned<ProofCell<T, Proof>> {
     T value_;
 
-    // The cell holds its value as its one member, and states synchronized{}:
-    // the fact by which the member check of a class and the rule
-    // brand-arena-member of the quarantine plugin read a member of the cell as
-    // its value (holds_one_proven_value_ of foundation/core/TypeParts.h).
-    // Each door asks it, when the class is complete.
+    // The cell holds its value as its one member, and states synchronized{}
+    // and proven_cell{}: the fact by which the member check of a class reads a
+    // member of the cell as its value (holds_one_proven_value_ of
+    // foundation/core/TypeParts.h).  The rule brand-arena-member of the
+    // quarantine plugin reads the one member and synchronized{}.  Each door asks
+    // the fact, when the class is complete.
     static constexpr bool holds_its_one_value_ =
         ::foundation::core::detail::holds_one_proven_value_(^^ProofCell<T, Proof>);
 
@@ -126,10 +129,16 @@ public:
 
     // Takes the value, before any thread can reach the cell (the build).  The
     // constructor is no template, because the check of a synchronized class
-    // reads each member function template as a door.
+    // reads each member function template as a door.  It is the one constructor
+    // of the cell, so its assertion holds the statement of proven_cell{}: a
+    // program builds no cell with a door that takes no proof, or with a proof
+    // that each thread can build.
     constexpr explicit ProofCell(T&& value) noexcept
         requires std::is_nothrow_move_constructible_v<T>
-        : value_(std::move(value)) {}
+        : value_(std::move(value)) {
+        static_assert(::foundation::transfer::is_synchronized(^^ProofCell<T, Proof>),
+                      "ProofCell: each door of the cell takes a proof that only the owner thread of the value holds");
+    }
 
     // Lends the value to body, for the holder of the proof, and gives the
     // result of body by value.  The door reads no byte of the proof.

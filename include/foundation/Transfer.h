@@ -488,6 +488,13 @@ struct payload_cell final {};
 // of it.
 struct handoff_cell final {};
 struct synchronized final {};
+// A cell that states synchronized{}, whose one member is its value, and whose constructor
+// checks that statement for each instance (is_synchronized).  So each door of a cell that
+// a program builds takes a proof of the one owner thread, as in ProofCell of
+// fixy/handle/ProofCell.h.  The member check of a class reads such a cell as its value
+// (holds_one_proven_value_ of foundation/core/TypeParts.h).  It trusts the mark only on a
+// class of the base, and it runs no walk of its own.
+struct proven_cell final {};
 // A class that two threads can write, but whose state shows no body what a sibling did.
 // Its doors keep two facts.  A door that shows what another thread did takes the tag of
 // Nondet.  A door that waits runs the work that it waits for, so its wait ends when that

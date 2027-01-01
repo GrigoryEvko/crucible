@@ -8893,6 +8893,12 @@ fixy_neg_compile_test(neg_handle_proof_cell_union_body_stores_part
 fixy_neg_compile_test(neg_handle_proof_cell_result_borrows
   "no matching function for call to .fixy::handle::ProofCell<int, OwnerProof>::with"
   "required for the satisfaction of .ProofCellResult<")
+# A proof with a public constructor names no owner thread, so no program builds the cell.
+fixy_neg_compile_test(neg_handle_proof_cell_open_proof
+  "a token of the class that each thread can build"
+  "failed: fixy::handle::ProofCell<int, OpenProof>"
+  "ProofCell<T, Proof>::with\\(const Proof&, Body&&\\) & .with T = int"
+  "failed: OpenProof")
 # A body that reaches a writer of its own cell could open the cell a second time.
 fixy_neg_compile_test(neg_handle_proof_cell_body_opens_the_cell_again
   "no matching function for call to .fixy::handle::ProofCell<foundation::core::FixedList<foundation::core::Box<int>, 4>, OwnerProof>::with"

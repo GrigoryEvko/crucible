@@ -1460,21 +1460,29 @@ consteval unsigned char read_held_brands_() {
     return std::meta::info{};
 }
 
-// True when the class is a cell of one value that only a proof reaches: it
-// states synchronized{} of foundation/Transfer.h, each of its bases is an
-// empty class, such as Pinned of foundation/Pinned.h, and it has exactly one
-// non-static data member, which is not a reference.  The check of the
-// statement of synchronized{} proves that each door of a class with a plain
-// private part takes a proof of the class (the doors of a synchronized class
-// of foundation/Transfer.h).  So such a cell holds its value in its own
-// bytes, and each door of it takes the proof of its owner thread, as
-// ProofCell of fixy/handle/ProofCell.h does.  The member check of a class
-// reads a member of such a cell as its value (proof_cell_value_), and the
-// rule brand-arena-member of the quarantine plugin reads it the same way.
+// True when the class is a cell of one value that only a proof reaches: a class
+// of the base that states synchronized{} and proven_cell{} of
+// foundation/Transfer.h, each of its bases is an empty class, such as Pinned of
+// foundation/Pinned.h, and it has exactly one non-static data member, which is
+// not a reference.  So such a cell holds its value in its own bytes.  The
+// constructor of the cell checks the statement of synchronized{}, so each door
+// of it takes the proof of its owner thread, as the doors of ProofCell of
+// fixy/handle/ProofCell.h do (the doors of a synchronized class of
+// foundation/Transfer.h).  This read runs no walk of that check, because it is a
+// part of the read of the kept parts of a class, and a walk reads kept parts.
+// The member check of a class reads a member of such a cell as its value
+// (proof_cell_value_).  The rule brand-arena-member of the quarantine plugin
+// reads the same shape and asks for synchronized{} alone, so this check is the
+// stricter one of the two.
 [[nodiscard]] consteval bool holds_one_proven_value_(std::meta::info named) {
+    namespace refl = ::foundation::reflect;
     std::meta::info const type = std::meta::dealias(std::meta::remove_cv(named));
     if (!std::meta::is_class_type(type) || !std::meta::is_complete_type(type)) return false;
-    if (!::foundation::reflect::carries_annotation(type, ^^::foundation::transfer::synchronized)) return false;
+    if (!refl::carries_annotation(type, ^^::foundation::transfer::proven_cell)
+        || !refl::carries_annotation(type, ^^::foundation::transfer::synchronized)
+        || !refl::is_class_of_the_base_(type)) {
+        return false;
+    }
     std::meta::access_context const unchecked = std::meta::access_context::unchecked();
     std::vector<std::meta::info> const bases = std::meta::bases_of(type, unchecked);
     for (std::size_t index = 0; index < bases.size(); ++index) {
@@ -1485,13 +1493,10 @@ consteval unsigned char read_held_brands_() {
 }
 
 // The type of the value of a cell of one proven value (holds_one_proven_value_),
-// or the declared type itself for each other type.  The read runs the check of
-// the statement of synchronized{} of the cell (is_synchronized of
-// foundation/Transfer.h), so a cell whose door takes no proof stops the build
-// with the message of that check.
+// or the declared type itself for each other type.
 [[nodiscard]] consteval std::meta::info proof_cell_value_(std::meta::info declared) {
     std::meta::info const type = std::meta::dealias(std::meta::remove_cv(declared));
-    if (!holds_one_proven_value_(type) || !::foundation::transfer::is_synchronized(type)) return declared;
+    if (!holds_one_proven_value_(type)) return declared;
     std::meta::access_context const unchecked = std::meta::access_context::unchecked();
     return std::meta::dealias(std::meta::type_of(std::meta::nonstatic_data_members_of(type, unchecked)[0]));
 }

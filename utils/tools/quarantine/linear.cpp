@@ -6416,10 +6416,11 @@ void check_arena_object(tree decl, const std::string& entity, location_t locatio
 // include/foundation/Transfer.h, each of its bases is an empty class, and it
 // has exactly one field, which is no reference, as ProofCell of
 // include/fixy/handle/ProofCell.h has.  The check of that statement proves
-// that each door of the cell takes a proof, and holds_one_proven_value_ of
-// include/foundation/core/TypeParts.h reads the same facts, so the member
-// check of the base and this rule read such a member alike.  A plain wrapper
-// of one field, with no statement, holds its field as a different type.
+// that each door of the cell takes a proof.  holds_one_proven_value_ of
+// include/foundation/core/TypeParts.h reads the same facts, and it asks for the
+// mark proven_cell{} of a class of the base too, so the member check of the
+// base refuses each member that this rule refuses.  A plain wrapper of one
+// field, with no statement, holds its field as a different type.
 tree proof_cell_value(tree type) {
     tree bare = TYPE_MAIN_VARIANT(strip_top_quals(type));
     if (!CLASS_TYPE_P(bare) || !COMPLETE_TYPE_P(bare)

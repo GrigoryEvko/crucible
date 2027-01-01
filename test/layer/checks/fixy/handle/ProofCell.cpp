@@ -3,6 +3,18 @@
 #include <fixy/handle/ProofCell.h>
 
 #include <fixy/Core.h>
+#include <foundation/Brand.h>
+#include <foundation/core/BumpArena.h>
+
+// A cell outside of the base with the shape and the marks of a ProofCell.  Nothing checks
+// its doors, so the member check of a class reads it as a class of its own.
+namespace proof_cell_caller {
+
+struct[[= ::foundation::transfer::synchronized{}]][[= ::foundation::transfer::proven_cell{}]] CallerCell {
+    int value = 0;
+};
+
+}  // namespace proof_cell_caller
 
 namespace fixy::handle {
 
@@ -60,6 +72,15 @@ static_assert(::foundation::transfer::Synchronized<OwningCell>);
 static_assert(::foundation::core::detail::proof_cell_value_(^^Cell) == ^^Counter);
 static_assert(!::foundation::core::detail::holds_one_proven_value_(^^PlainWrapper));
 static_assert(::foundation::core::detail::proof_cell_value_(^^PlainWrapper) == ^^PlainWrapper);
+static_assert(!::foundation::core::detail::holds_one_proven_value_(^^::proof_cell_caller::CallerCell));
+
+// A cell can hold the one arena of a member tag of its class, because the member check reads
+// the member as the arena itself.  The read of the kept parts runs that check.
+struct Stage {
+    struct[[= ::foundation::brand::arena_member_brand{}]] Nodes final {};
+    ProofCell<::foundation::core::BumpArena<Nodes>, ProbeProof> nodes;
+};
+static_assert(::foundation::core::detail::type_parts_v<Stage>.member_start == 0);
 
 // A body that gives a value passes, and a body that gives a reference to the
 // value or to a part of it does not.
