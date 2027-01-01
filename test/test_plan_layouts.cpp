@@ -250,7 +250,7 @@ void test_dense_rounds_take_one_list() {
 // and a search makes few sweeps in the mean.  With each stair in its cell, it makes some hundred.
 void test_a_staircase_leaves_its_cells() {
     PhiloxStream stream{0x4C415932U};
-    for (const uint32_t slots : ::fixy::FixedArray<uint32_t, 3>{1200, 3000, crucible::test::kPlanRoundSlots + 2000}) {
+    for (const uint32_t slots : ::fixy::FixedArray<uint32_t, 3>{1200, 3000, 6000}) {
         const Shape shape{.slots = slots, .ops = 60000, .special = Special::staircase, .percent = 45, .longest = 3};
         const Work work = pack_beside_the_plain_plan(stream, shape, "staircase in a long plan");
         CRUCIBLE_TEST_ASSERT(kTest, work.had_cells && !work.had_one_list);
@@ -259,16 +259,13 @@ void test_a_staircase_leaves_its_cells() {
     ::fixy::check::pass(kTest, "  test_a_staircase_leaves_its_cells: PASSED\n");
 }
 
-// Half of a whole round on some stairs.  The first slots of the stairs stay in their cells, and each
-// later one still climbs them in turns.  So the round ends its cells.
+// Half of a round on some stairs.  The first slots of the stairs stay in their cells, and each later one
+// still climbs them in turns.  So the round ends its cells.  A round of 3,072 such slots does not, and the
+// plain plan takes a time that grows with the square of the slots.
 void test_a_round_of_stairs_ends_its_cells() {
     PhiloxStream stream{0x4C415937U};
-    const Shape shape{.slots = crucible::test::kPlanRoundSlots,
-                      .ops = 20000,
-                      .special = Special::long_from_its_stair,
-                      .percent = 50,
-                      .longest = 5,
-                      .stairs = 6};
+    const Shape shape{
+        .slots = 4096, .ops = 20000, .special = Special::long_from_its_stair, .percent = 50, .longest = 5, .stairs = 6};
     const Work work = pack_beside_the_plain_plan(stream, shape, "round of stairs");
     CRUCIBLE_TEST_ASSERT(kTest, work.had_cells && work.had_one_list);
     CRUCIBLE_TEST_ASSERT(kTest, work.sweeps <= bound_sweeps(shape.slots));
