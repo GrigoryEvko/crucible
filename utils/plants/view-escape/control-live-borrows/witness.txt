@@ -654,6 +654,12 @@ compile taken_elements src/taken_elements.cpp must-consume=on
 flag taken_elements -freflection
 exit taken_elements pass
 
+# In the unit temporary_borrows a View comes through a temporary Ref and a member of its object, and the owner
+# behind the Ref lives, a different owner ends, the owner moves with its storage, or the read comes first.
+compile temporary_borrows src/temporary_borrows.cpp must-consume=on
+flag temporary_borrows -freflection
+exit temporary_borrows pass
+
 # In the unit positions a container of the standard library gets positions of its own elements.
 compile positions src/positions.cpp must-consume=on
 flag positions -freflection

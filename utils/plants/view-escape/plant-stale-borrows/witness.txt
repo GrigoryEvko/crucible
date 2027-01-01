@@ -1923,6 +1923,21 @@ error taken_elements src/taken_elements.cpp:111 | this use reads a borrow of thr
 error taken_elements src/taken_elements.cpp:127 | this use reads a borrow of box.owner in view after a call of planted::take_items with a temporary
 error taken_elements src/taken_elements.cpp:135 | this use reads a borrow of box.owner in view after the end of the scope of a temporary
 
+# In the unit temporary_borrows a View comes through a temporary Ref and a member of its object, in one
+# expression.  Then the Box of the object gets a new value, after operator-> (26) and after operator* (32), a
+# member of a local gets a new value (39), and the scope of a local ends (48).
+compile temporary_borrows src/temporary_borrows.cpp must-consume=on
+flag temporary_borrows -freflection
+exit temporary_borrows fail
+finding temporary_borrows view-escape stale-borrow src/temporary_borrows.cpp:26:12 | borrow of box in view after an assignment of box
+finding temporary_borrows view-escape stale-borrow src/temporary_borrows.cpp:32:12 | borrow of box in view after an assignment of box
+finding temporary_borrows view-escape stale-borrow src/temporary_borrows.cpp:39:12 | borrow of held in view after an assignment of held.items
+finding temporary_borrows view-escape stale-borrow src/temporary_borrows.cpp:48:12 | borrow of held in view after the end of the scope of held
+error temporary_borrows src/temporary_borrows.cpp:26 | this use reads a borrow of box in view after an assignment of box
+error temporary_borrows src/temporary_borrows.cpp:32 | this use reads a borrow of box in view after an assignment of box
+error temporary_borrows src/temporary_borrows.cpp:39 | this use reads a borrow of held in view after an assignment of held.items
+error temporary_borrows src/temporary_borrows.cpp:48 | this use reads a borrow of held in view after the end of the scope of held
+
 # In the unit positions a container of the standard library reads a range of its own elements while it writes
 # them (10), and a position after the call that ended its element (18).
 compile positions src/positions.cpp must-consume=on

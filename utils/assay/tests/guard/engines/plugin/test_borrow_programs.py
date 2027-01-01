@@ -130,6 +130,7 @@ OWN_DOORS = {
 # The name of each step, for the report of the steps.
 STEPS = (
     "View",
+    "View through a temporary Ref",
     "View of a member that the walk guesses",
     "new owner",
     "clear of the list",
@@ -681,16 +682,29 @@ class Writer:
                     f"auto const [first, second] = Two{{view_of({owner}), view_of({other})}}; "
                     f"static_cast<void>(second); {view} = first;"
                 ),
+                *self.views_through_a_ref(owner, view),
             )
         )
         is_guess = self.is_guessed and self.source.random() < 0.4
-        self.use("View of a member that the walk guesses" if is_guess else "View")
         if is_guess:
             form = self.guessed_view(owner, other, view)
+        name = "View of a member that the walk guesses" if is_guess else "View"
+        self.use("View through a temporary Ref" if "fc::to(" in form else name)
         self.lines.append(f"{{ {form} }}" if form.endswith(";") else f"{view} = {form};")
         self.model.views[view] = self.model.names[owner]
         if is_guess and self.source.random() < 0.5:
             self.fill(owner)
+
+    @staticmethod
+    def views_through_a_ref(owner: str, view: str) -> tuple[str, ...]:
+        """Return the forms that take `view` through a temporary Ref to a holder of `owner`, and give the owner back."""
+        wrap = f"Wrap<O> wrap{{std::move({owner}), 1U}};"
+        box = f"auto box = fc::mint_box<Wrap<O>>(eff::testing::test().alloc, Wrap<O>{{std::move({owner}), 1U}});"
+        return (
+            f"{wrap} {view} = view_of(fc::to(wrap)->owner); {owner} = std::move(wrap.owner);",
+            f"{wrap} {view} = view_of((*fc::to(wrap)).owner); {owner} = std::move(wrap.owner);",
+            f"{box} {view} = view_of(fc::to(*box)->owner); {owner} = std::move(box->owner);",
+        )
 
     def guessed_view(self, owner: str, other: str, view: str) -> str:
         """Return lines that take `view` of `owner` out of an object whose members the walk does not tell apart."""

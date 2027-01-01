@@ -1,0 +1,53 @@
+// A View comes through a temporary Ref and a member of its object, in one expression, and the owner behind the Ref
+// lives: nothing ends it, a different owner ends, the owner moves with its storage, or the read comes first.
+#include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Held {
+    Items items{};
+    int mark = 0;
+};
+
+using Box = fc::Box<Held>;
+
+unsigned long owner_lives(Box box) noexcept {
+    View const view = fc::to(*box)->items.view();
+    return view.size() + static_cast<unsigned long>(box->mark);
+}
+
+unsigned long different_owner_ends(Box box, Box other, Box third) noexcept {
+    View const view = fc::to(*box)->items.view();
+    other = std::move(third);
+    return view.size() + static_cast<unsigned long>(other->mark);
+}
+
+unsigned long owner_moves_with_its_storage(Box box) noexcept {
+    View const view = fc::to(*box)->items.view();
+    Box const kept = std::move(box);
+    return view.size() + static_cast<unsigned long>(kept->mark);
+}
+
+unsigned long read_before_the_end(Box box, Box other) noexcept {
+    unsigned long const size = fc::to(*box)->items.view().size();
+    box = std::move(other);
+    return size + static_cast<unsigned long>(box->mark);
+}
+
+int number_through_the_borrow() noexcept {
+    Held held{};
+    int const mark = fc::to(held)->mark;
+    held.items = Items{};
+    return mark;
+}
+
+}  // namespace planted

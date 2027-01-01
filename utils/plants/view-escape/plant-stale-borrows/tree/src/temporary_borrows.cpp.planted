@@ -1,0 +1,51 @@
+// A View comes through a temporary Ref and a member of its object, in one expression.  Then the owner behind the
+// Ref ends, and the caller reads the View.
+#include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Held {
+    Items items{};
+    int mark = 0;
+};
+
+using Box = fc::Box<Held>;
+
+unsigned long arrow_behind_a_box(Box box, Box other) noexcept {
+    View const view = fc::to(*box)->items.view();
+    box = std::move(other);
+    return view.size();
+}
+
+unsigned long star_behind_a_box(Box box, Box other) noexcept {
+    View const view = (*fc::to(*box)).items.view();
+    box = std::move(other);
+    return view.size();
+}
+
+unsigned long assigned_member_of_a_local() noexcept {
+    Held held{};
+    View const view = fc::to(held)->items.view();
+    held.items = Items{};
+    return view.size();
+}
+
+unsigned long scope_of_a_local() noexcept {
+    View view{};
+    {
+        Held const held{};
+        view = fc::to(held)->items.view();
+    }
+    return view.size();
+}
+
+}  // namespace planted

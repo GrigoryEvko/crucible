@@ -185,6 +185,12 @@
 //     unless the result has two parts that hold a borrow and the borrows name two objects.
 //     Then no fact tells which part has which borrow, so the member gets none (fail open).
 //     The unit temporaries of the control control-live-borrows pins the correct forms.
+//     An object behind a temporary borrow, as to(object)->member, borrows what the temporary
+//     borrows (borrow_temporary).  So a View of that member ends with the owner behind the
+//     Ref, as it does through a named Ref.  A call that writes or lends the object through the
+//     temporary records no effect on it, as in to(object)->run(job) (fail open).  The units
+//     temporary_borrows of the plant plant-stale-borrows and of the control
+//     control-live-borrows pin the Views.
 //
 // Loans of a member
 //     An object with two members that hold a borrow, as Two{one.view(), other.view()}, has the
@@ -2893,10 +2899,12 @@ private:
                 return door_part(node);
             }
             // The object behind a borrow member of a local names the one object of
-            // the loans of the member (the members).
+            // the loans of the member (the members).  For a value that borrows the object,
+            // so does the object behind a borrow in a temporary (place_of_borrowed).
             int const borrow = place_of_pointee(CALL_EXPR_ARG(node, 0));
-            int const named =
-                borrow != kNoPlace && places_.kind(borrow) == StepKind::field ? member_pointee(borrow) : kNoPlace;
+            int const named = borrow != kNoPlace && places_.kind(borrow) == StepKind::field ? member_pointee(borrow)
+                            : borrows_through_temporaries_ ? temporary_pointee(CALL_EXPR_ARG(node, 0))
+                                                           : kNoPlace;
             return named != kNoPlace ? named : places_.dereference(borrow);
         }
         if ((VAR_P(node) || TREE_CODE(node) == PARM_DECL) && !DECL_HAS_VALUE_EXPR_P(node)) {
@@ -3461,13 +3469,49 @@ private:
         if (TREE_CODE(node) == CALL_EXPR && identity_call(node) == NULL_TREE) {
             return loans_of_value(node);
         }
-        int const place = place_of_pointee(node);
+        int const place = place_of_borrowed(node);
         if (place == kNoPlace) {
             tree call = base_call(node);
             return call != NULL_TREE && call != node && identity_call(call) == NULL_TREE ? loans_of_call(call)
                                                                                          : std::vector<int>{};
         }
-        return loans_of_place(place);
+        std::vector<int> const found = loans_of_place(place);
+        // No name holds the loans of a temporary.  So when the walk knows no object behind it
+        // (temporary_pointee), its value tells them.
+        tree const temporary = found.empty() ? borrow_temporary(node) : NULL_TREE;
+        bool const is_behind = temporary != NULL_TREE && places_.root_decl(place) == TARGET_EXPR_SLOT(temporary);
+        return is_behind ? loans_of_value(temporary) : found;
+    }
+
+    // The temporary borrow through which NODE names its object, as the Ref of to(object)->member, or null.  The
+    // way goes through members and through one dereference by a door of the borrow (is_target_door).  A second
+    // dereference leads to an object that the borrow does not name.  Complexity: linear in the depth of NODE.
+    static tree borrow_temporary(tree node) {
+        for (int depth = 0; node != NULL_TREE && depth < kTypeDepth; ++depth) {
+            node = strip_value(node);
+            switch (node != NULL_TREE ? TREE_CODE(node) : ERROR_MARK) {
+                case ADDR_EXPR:
+                case COMPONENT_REF:
+                case ARRAY_REF:
+                    node = TREE_OPERAND(node, 0);
+                    continue;
+                case INDIRECT_REF:
+                    node = strip_value(TREE_OPERAND(node, 0));
+                    if (node == NULL_TREE || TREE_CODE(node) != CALL_EXPR) {
+                        return NULL_TREE;
+                    }
+                    continue;
+                case CALL_EXPR: {
+                    tree const given = is_target_door(node) ? strip_value(CALL_EXPR_ARG(node, 0)) : NULL_TREE;
+                    bool const is_address = given != NULL_TREE && TREE_CODE(given) == ADDR_EXPR;
+                    tree const object = is_address ? strip_value(TREE_OPERAND(given, 0)) : NULL_TREE;
+                    return object != NULL_TREE && TREE_CODE(object) == TARGET_EXPR ? object : NULL_TREE;
+                }
+                default:
+                    return NULL_TREE;
+            }
+        }
+        return NULL_TREE;
     }
 
     // The loans that the object at the address NODE holds in its bytes, and no loan
@@ -4356,7 +4400,7 @@ private:
         bool const is_into = route.reach == Reach::into;
         BorrowRoute const copy = is_into ? route : BorrowRoute{};
         std::vector<int> found;
-        int place = is_into ? place_of_pointee(argument) : kNoPlace;
+        int place = is_into ? place_of_borrowed(argument) : kNoPlace;
         if (place != kNoPlace && part >= 0) {
             place = places_.part(place, part, TREE_TYPE(result));
         }
@@ -4867,6 +4911,39 @@ private:
     // place, or kNoPlace (the members).
     int member_pointee(int member) {
         std::vector<int> const found = member_pointees(member);
+        return found.size() == 1 ? found.front() : kNoPlace;
+    }
+
+    // The place of the object at the address NODE for a value that borrows it.  Behind a temporary borrow, it is the
+    // one object that the borrow names (temporary_pointee).  A call that writes, lends or moves the object asks
+    // place_of_pointee, which names no object behind a temporary, so the walk records no effect on it (fail open).
+    int place_of_borrowed(tree node) {
+        bool const outer = std::exchange(borrows_through_temporaries_, true);
+        int const place = place_of_pointee(node);
+        borrows_through_temporaries_ = outer;
+        return place;
+    }
+
+    bool borrows_through_temporaries_ = false;  // place_of_borrowed asks
+
+    // The place of the one object that the borrow in a temporary names, when ARGUMENT is the address of this
+    // temporary, or kNoPlace (the temporaries).  Only a class that names one object, as a Ref, tells it.
+    // Complexity: the loans of the value of the temporary.
+    int temporary_pointee(tree argument) {
+        tree const address = strip_value(argument);
+        bool const is_address = address != NULL_TREE && TREE_CODE(address) == ADDR_EXPR;
+        tree const object = is_address ? strip_value(TREE_OPERAND(address, 0)) : NULL_TREE;
+        if (object == NULL_TREE || TREE_CODE(object) != TARGET_EXPR || !names_one_object(TREE_TYPE(object))) {
+            return kNoPlace;
+        }
+        tree const target = borrow_target(TREE_TYPE(object));
+        std::vector<int> found;
+        for (int const loan : loans_of_value(object)) {
+            int const place = loans_[loan].place;
+            if (place != kNoPlace && !is_assumed(loan) && is_object_of(place, target)) {
+                add_index(found, place);
+            }
+        }
         return found.size() == 1 ? found.front() : kNoPlace;
     }
 
