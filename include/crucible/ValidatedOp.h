@@ -459,9 +459,10 @@ concept OpRecordExtent = N > 0 && N <= kMaxOpRecords;
 //   mint_validated_op(entry, sealed)
 //                       the records of a sealed list.  The op keeps a View of
 //                       the list, so the op must not outlive the list.  The
-//                       twin below refuses a temporary list.  No rule refuses
-//                       an op that a function gives back past the end of a
-//                       list that it holds as a local
+//                       twin below refuses a temporary list.  The rule
+//                       view-escape refuses an op that leaves a function past
+//                       a local list or a local entry, as a result or in an
+//                       object of the caller
 //   mint_validated_op(entry)
 //                       an op with no records
 //

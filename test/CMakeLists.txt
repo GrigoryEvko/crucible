@@ -5376,6 +5376,17 @@ crucible_neg_compile_test(neg_validated_op_records_named_writer
 crucible_neg_compile_test(neg_validated_op_sealed_temporary
   "use of deleted function .void crucible::mint_validated_op\\(TraceRing::ValidatedEntry, SealedRecords<N>&&\\)"
   "the op keeps a View of the sealed list, and a temporary list ends at the end of the full expression")
+# An op names its sealed list and its sealed entry.  So no op leaves the function that holds one of them as
+# a local.
+crucible_neg_compile_test(neg_validated_op_past_its_list
+  "neg_validated_op_past_its_list\\.cpp:[0-9]+:[0-9]+: error: this function gives back a borrow of the local records"
+  "that object ends with the frame of the function")
+crucible_neg_compile_test(neg_validated_op_past_its_entry
+  "neg_validated_op_past_its_entry\\.cpp:[0-9]+:[0-9]+: error: this function gives back a borrow of the local entry"
+  "that object ends with the frame of the function")
+crucible_neg_compile_test(neg_validated_op_stored_past_its_list
+  "neg_validated_op_stored_past_its_list\\.cpp:[0-9]+:[0-9]+: error: this function stores a borrow of the local records into the parameter kept"
+  "the borrowed object can end before the object that keeps the borrow")
 # Only a nest door opens a nest of the record of an op, as a local of the
 # door, so the nests close in the reverse order of their opens.  Each fixture
 # builds a nest with its private constructor.
