@@ -614,6 +614,7 @@ public:
         auto const io = eff::extract_bare_from_ctx<eff::Effect::IO>(ctx);
         if (files_.start(io, eff::extract_bare_from_ctx<eff::Effect::Block>(ctx)).is_err()) return;
         levels_ = ::fixy::cgroup::watch_limits(ctx, files_);
+        has_limit_ = ::fixy::cgroup::has_memory_limit(ctx, levels_);
         // The kernel registers a process with many threads only after each CPU passed through its scheduler.  That can
         // take some milliseconds, which the first visit after a hit does not have.
         static_cast<void>(os::register_process_barrier().is_ok());
@@ -631,6 +632,10 @@ public:
     // True when the helper can sleep on the limits.
     [[nodiscard]] bool can_sleep() const noexcept { return files_.has_started() && !is_refused_; }
 
+    // True when a hit can come: a level had a limit at the start of the watch, or one was hit since then.  Each thread pays
+    // for the news of a period, and only an answer to a hit reads who sleeps.
+    [[nodiscard]] bool needs_news_of_periods() const noexcept { return can_sleep() && has_limit_; }
+
     // Sleeps for the time, or up to a hit of a level with no pause.  A program can refuse the call later, with a filter.
     // Then the shortage ends, and can_sleep is false from then on.
     template <class Ctx>
@@ -643,6 +648,7 @@ public:
             if (slept.end == os::EventSleepEnd::event) {
                 hit_ = slept.place;
                 has_hits_ = true;
+                has_limit_ = true;
                 return PeriodEnd::hit;
             }
             if (slept.end == os::EventSleepEnd::refused) {
@@ -716,6 +722,8 @@ private:
     // False while each meter is a new one and no shortage stands.  Then a sleep reads no meter.
     bool has_hits_ = false;
     bool is_refused_ = false;
+    // A limit that a program writes after the start of the watch shows at its first hit.
+    bool has_limit_ = false;
     os::EventFiles files_{};
     ::fixy::cgroup::WatchedLevels levels_{};
     core::FixedArray<LimitMeter, os::kMostEventFiles> meters_{};
@@ -777,7 +785,7 @@ void run_periods(Ctx const& ctx) noexcept {
             // it, and a short program does not pay for it.
             if (core::exchange(can_start_watch, false)) watch.start(ctx);
             // A turn of MemoryHelper::on asks the heaps at its flip, so they hear of each period.
-            if (slept == PeriodEnd::over && is_automatic() && watch.can_sleep()) tell_period(ctx);
+            if (slept == PeriodEnd::over && is_automatic() && watch.needs_news_of_periods()) tell_period(ctx);
             continue;
         }
         if (try_end(kHelperStartBytes)) return;

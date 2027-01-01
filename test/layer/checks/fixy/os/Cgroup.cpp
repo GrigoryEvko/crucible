@@ -85,6 +85,18 @@ inline constexpr os::EventPlace kRootPlace = core::StaticIndex<1>{};
 }
 static_assert(levels_are_right());
 
+// Each watched level is asked for its limit, and a level with no place is not.
+[[nodiscard]] consteval bool limit_is_found_at(core::TextView limited) {
+    WatchedLevels const levels = WatchedLevels::collect("/slice/app/part", [](core::TextView level) noexcept {
+        if (level == core::TextView{"/slice/app"}) return core::some(kOwnPlace);
+        if (level == core::TextView{"/"}) return core::some(kRootPlace);
+        return core::Option<os::EventPlace>{};
+    });
+    return levels.has_limited_level([limited](core::TextView level) noexcept { return level == limited; });
+}
+static_assert(limit_is_found_at("/slice/app") && limit_is_found_at("/"));
+static_assert(!limit_is_found_at("/slice") && !limit_is_found_at("/slice/app/part"));
+
 [[nodiscard]] consteval bool cpu_limit_is(core::Option<CpuLimit> limit, std::uint64_t thousandths) {
     return limit.is_some_and([thousandths](CpuLimit held) noexcept { return held == CpuLimit{thousandths}; });
 }

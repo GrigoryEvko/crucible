@@ -55,12 +55,15 @@ file_of_level_(core::TextView level, core::CText name, core::TextView controller
     return file;
 }
 
-// The limit of the level: no value for "max" or for a level with no file
-// memory.max.
-[[nodiscard]] core::Result<core::Option<std::uint64_t>, os::Errno> limit_of_level_(core::IO io, core::Block block,
-                                                                                   core::TextView level) noexcept {
+constexpr core::CText kHardLimit{"memory.max"};
+constexpr core::CText kSoftLimit{"memory.high"};
+
+// The limit of the level in the file of that name: no value for "max" or for a level with no such
+// file.
+[[nodiscard]] core::Result<core::Option<std::uint64_t>, os::Errno>
+limit_of_level_(core::IO io, core::Block block, core::TextView level, core::CText name) noexcept {
     using Limit = core::Result<core::Option<std::uint64_t>, os::Errno>;
-    CRUCIBLE_TRY(file, file_of_level_(level, core::CText{"memory.max"}));
+    CRUCIBLE_TRY(file, file_of_level_(level, name));
     core::FixedText<kNumberTextBytes> text{};
     core::Result<core::Unit, os::Errno> read = os::read_file(io, block, file.c_text(), text);
     if (read.is_err_and([](os::Errno error) noexcept { return error == os::Errno::enoent; })) {
@@ -88,7 +91,7 @@ file_of_level_(core::TextView level, core::CText name, core::TextView controller
 [[nodiscard]] core::Result<core::Option<std::uint64_t>, os::Errno> room_of_level_(core::IO io, core::Block block,
                                                                                   core::TextView level) noexcept {
     using Room = core::Result<core::Option<std::uint64_t>, os::Errno>;
-    CRUCIBLE_TRY(limit, limit_of_level_(io, block, level));
+    CRUCIBLE_TRY(limit, limit_of_level_(io, block, level, kHardLimit));
     CRUCIBLE_LET_ELSE(bytes, std::move(limit), Room{core::Option<std::uint64_t>{}});
     CRUCIBLE_TRY(current, current_of_level_(io, block, level));
     return Room{core::Option<std::uint64_t>::some(bytes > current ? bytes - current : 0)};
@@ -162,6 +165,17 @@ WatchedLevels watch_limits_(core::IO io, core::Block block, os::EventFiles& file
         using Place = core::Option<os::EventPlace>;
         CRUCIBLE_LET_ELSE(file, file_of_level_(level, core::CText{"memory.events.local"}).ok(), Place{});
         return files.watch(io, block, file.c_text()).ok();
+    });
+}
+
+bool has_memory_limit_(core::IO io, core::Block block, WatchedLevels const& levels) noexcept {
+    return levels.has_limited_level([io, block](core::TextView level) noexcept {
+        auto const has_number = [io, block, level](core::CText name) noexcept {
+            return limit_of_level_(io, block, level, name)
+                .ok()
+                .is_some_and([](core::Option<std::uint64_t> const& bytes) noexcept { return bytes.is_some(); });
+        };
+        return has_number(kHardLimit) || has_number(kSoftLimit);
     });
 }
 

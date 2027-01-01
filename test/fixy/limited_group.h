@@ -19,6 +19,14 @@ void remove_groups() noexcept;
 // Moves the calling process into the inner group.
 [[nodiscard]] bool enter_inner_group() noexcept;
 
+// Moves the calling process into the inner group and gives it a view of the cgroups whose root is that group, as a
+// container has one.  So the process sees no limit above it, also when the group of its user has one.  Then it goes into
+// a new group below that root, and GroupLevel::inner names this group from then on.  No call reaches the outer group any
+// more.  The process has one thread.  False on a host that refuses a user namespace.
+[[nodiscard]] bool enter_own_view() noexcept;
+// True when a child of this process can do that.
+[[nodiscard]] bool can_child_enter_own_view() noexcept;
+
 // Which group a call names.
 enum class GroupLevel : std::uint8_t {
     inner,

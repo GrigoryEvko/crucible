@@ -7,11 +7,15 @@
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[makes-limited-group]: the test limits a cgroup of its own, and no door of the base makes one")
 #include <fcntl.h>
+#include <sched.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdlib>
 #include <string>
 #include <utility>
@@ -22,8 +26,11 @@ namespace {
 
 // The process that made the groups, whose child finds them by its number.
 pid_t maker = 0;
+// True in a process whose view of the cgroups starts at the inner group.
+bool has_own_view = false;
 
 std::string path_of(GroupLevel level) {
+    if (has_own_view) return level == GroupLevel::inner ? "/sys/fs/cgroup/part" : "/no-such-group";
     std::string const user = std::to_string(::getuid());
     std::string const outer = "/sys/fs/cgroup/user.slice/user-" + user + ".slice/user@" + user
                             + ".service/crucible-limit-of-" + std::to_string(maker);
@@ -54,11 +61,10 @@ std::uint64_t read_number(std::string const& path, std::string const& name) {
     return at == std::string::npos ? 0 : std::strtoull(text.c_str() + at + name.size(), nullptr, 10);
 }
 
-// True when a child of the process can enter the inner group.  The kernel refuses a process of a login session, whose
-// own group belongs to root.
-bool can_child_enter() {
+// True when the step holds in a child of the process.
+bool holds_in_child(bool (&step)() noexcept) {
     pid_t const child = ::fork();
-    if (child == 0) ::_exit(enter_inner_group() ? 0 : 1);
+    if (child == 0) ::_exit(step() ? 0 : 1);
     int status = 0;
     return child > 0 && ::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
@@ -69,13 +75,16 @@ bool make_groups() noexcept {
     maker = ::getpid();
     std::string const outer = path_of(GroupLevel::outer);
     if (::mkdir(outer.c_str(), 0755) != 0) return false;
+    // The kernel lets no process of a login session enter the group, because its own group belongs to root.
     bool const is_made = write_text(outer + "/cgroup.subtree_control", "+memory")
-                      && ::mkdir(path_of(GroupLevel::inner).c_str(), 0755) == 0 && can_child_enter();
+                      && ::mkdir(path_of(GroupLevel::inner).c_str(), 0755) == 0 && holds_in_child(enter_inner_group);
     if (!is_made) remove_groups();
     return is_made;
 }
 
 void remove_groups() noexcept {
+    // The group that a child with a view of its own made.
+    static_cast<void>(::rmdir((path_of(GroupLevel::inner) + "/part").c_str()));
     static_cast<void>(::rmdir(path_of(GroupLevel::inner).c_str()));
     static_cast<void>(::rmdir(path_of(GroupLevel::outer).c_str()));
 }
@@ -83,6 +92,28 @@ void remove_groups() noexcept {
 bool enter_inner_group() noexcept {
     return write_text(path_of(GroupLevel::inner) + "/cgroup.procs", std::to_string(::getpid()));
 }
+
+bool enter_own_view() noexcept {
+    std::string const user = std::to_string(::getuid()), group = std::to_string(::getgid());
+    if (!enter_inner_group() || ::unshare(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWCGROUP) != 0) return false;
+    // A child of a test writes no core file, and then its files in /proc belong to root.  So it can write one for the time
+    // of these three writes.
+    int const can_dump = ::prctl(PR_GET_DUMPABLE);
+    bool const has_names = ::prctl(PR_SET_DUMPABLE, 1) == 0 && write_text("/proc/self/setgroups", "deny")
+                        && write_text("/proc/self/uid_map", user + " " + user + " 1")
+                        && write_text("/proc/self/gid_map", group + " " + group + " 1")
+                        && ::prctl(PR_SET_DUMPABLE, can_dump) == 0;
+    // The kernel refuses a mount of one file system over itself, so another one lies between the two.
+    bool const has_mounts = has_names && ::mount("none", "/sys/fs/cgroup", "tmpfs", 0, nullptr) == 0
+                         && ::mount("none", "/sys/fs/cgroup", "cgroup2", 0, nullptr) == 0;
+    if (!has_mounts) return false;
+    has_own_view = true;
+    // A group gives its children the controller of the memory only when it holds no process itself.
+    bool const is_made = ::mkdir(path_of(GroupLevel::inner).c_str(), 0755) == 0 || errno == EEXIST;
+    return is_made && enter_inner_group() && write_text("/sys/fs/cgroup/cgroup.subtree_control", "+memory");
+}
+
+bool can_child_enter_own_view() noexcept { return holds_in_child(enter_own_view); }
 
 bool limit_group(GroupLevel level, std::uint64_t bytes_more) noexcept {
     std::uint64_t const used = std::strtoull(read_text(path_of(level) + "/memory.current").c_str(), nullptr, 10);

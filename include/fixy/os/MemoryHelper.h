@@ -69,7 +69,8 @@
 //   pay for it when it wakes.  In a cgroup with a limit, the kernel ends a program as soon as the use hits the
 //   limit and no page can go, about one millisecond after that hit.  So the helper sleeps on the events of each
 //   level of the cgroup (foundation/os/EventFiles.h), and the first hit wakes it, also when another program
-//   takes the memory and each thread of this one sleeps.  While no limit is hit, the helper reads nothing.
+//   takes the memory and each thread of this one sleeps.  After the start of this watch, the helper reads nothing
+//   while no limit is hit.
 //   The budget of the returns neither bounds nor counts the answer to a hit, and the answer has three parts:
 //     - The free spans and the free chunks go back first, because no thread uses them.  A page that the program
 //       never wrote counts too, so this part can end too early.  The next hit finds that shortage again.
@@ -79,13 +80,16 @@
 //       read, because the read can take a millisecond.
 //   The thread that slept longest comes first, so the helper must know who sleeps.  With MemoryHelper::on, the flip
 //   of each period tells it.  With MemoryHelper::automatic, no flip asks a heap before a hit, because a thread that
-//   is asked walks its chunks and calls the kernel.  While the helper watches a limit, it tells the heaps only that a
-//   period passed.  A thread then notes at its next slow path that it looked, in 195 instructions, and gives nothing
-//   back.
+//   is asked walks its chunks and calls the kernel.  When a level of the cgroup has a limit, the helper tells the
+//   heaps only that a period passed.  A thread then notes at its next slow path that it looked, in 195 instructions,
+//   and gives nothing back.  With no limit, no hit can come, so the helper tells nothing and no thread pays for it.
+//   The helper reads the limits one time, at the start of the watch.  A limit that comes later shows at its first hit,
+//   and the helper tells each period from then on.
 //   When the threads at rest do not give enough, the answer asks each heap at two flips, one directly after the
 //   other.  Then a thread with no slow path between the two counts as one at rest, also when it works.  It loses no
 //   byte, and its next use of a free page can take a page fault.  The same holds for a hit in the first period of
-//   the watch, when the heaps heard of one period alone.
+//   the watch, when the heaps heard of one period alone, and for the first hit of a limit that came after the start of
+//   the watch.
 //   On an EPYC 9754, the first page comes 0.9 ms after the wake of the helper when no thread is busy, and 1.2 ms
 //   after it beside 200 busy threads.  The first 60,000 pages take 39 ms and 233 ms.  An answer interrupts the busy
 //   threads: the p99 of 40 takes went from 10.8 to 12.4 us there, and the p50 stayed at 2.9 us.

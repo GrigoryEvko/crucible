@@ -8,6 +8,8 @@
 //                               ancestors, or no value when no level has a
 //                               limit
 //   watch_limits(ctx, files)    watches the hits of the limits of each level
+//   has_memory_limit(ctx, levels)
+//                               true when a watched level has a limit
 //   read_level_pages(ctx, path) the file cache of a level and its offered pages
 //   is_cpu_limited(ctx)         true when the CPU limit of the process is less
 //                               than the CPUs of its mask
@@ -31,6 +33,9 @@
 //   for pages to take.  When it finds none at memory.max, it ends a program, about one millisecond later.
 //   The file memory.events also counts the hits of the levels below, so a neighbor at its own limit would
 //   end the sleep too.  A level with no memory controller has no such file.
+//   A level with the controller has the file also with no limit, and a program can write a limit at any time.
+//   So the watch of a level does not tell that a hit can come, and has_memory_limit tells it for the time of
+//   its call.
 //
 // Pages of a level
 //   The kernel takes the file cache of a level and its offered pages before it ends a
@@ -269,6 +274,15 @@ public:
     }
     void path_of(os::EventPlace place) const&& = delete("the view would point into an ended object");
 
+    // True when is_limited(path) holds for a level.  Complexity: one call for each level up to the first such one.
+    template <class IsLimited>
+    [[nodiscard]] constexpr bool has_limited_level(IsLimited const& is_limited) const noexcept {
+        for (os::EventPlace const place : path_bytes_.indices()) {
+            if (has_level_at(place) && ::foundation::linear::call_lent(is_limited, path_of(place))) return true;
+        }
+        return false;
+    }
+
 private:
     core::FixedText<kLevelPathBytes> path_{};
     core::FixedArray<std::uint32_t, os::kMostEventFiles> path_bytes_{};
@@ -453,6 +467,7 @@ namespace detail {
                                                                                            core::Block block) noexcept;
 
 [[nodiscard]] WatchedLevels watch_limits_(core::IO io, core::Block block, os::EventFiles& files) noexcept;
+[[nodiscard]] bool has_memory_limit_(core::IO io, core::Block block, WatchedLevels const& levels) noexcept;
 [[nodiscard]] core::Option<LevelPages> read_level_pages_(core::IO io, core::Block block, core::TextView path) noexcept;
 
 }  // namespace detail
@@ -477,6 +492,16 @@ template <typename Ctx>
 [[nodiscard]] WatchedLevels watch_limits(Ctx const& ctx, os::EventFiles& files) noexcept {
     return detail::watch_limits_(eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
                                  eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), files);
+}
+
+// True when memory.max or memory.high of a watched level names a number of bytes (hits of a limit).  A file that is not
+// there, a read that fails and a text that does not parse give no limit.  Complexity: at most two reads of a small file for
+// each level.
+template <typename Ctx>
+    requires CtxReadsCgroup<Ctx>
+[[nodiscard]] bool has_memory_limit(Ctx const& ctx, WatchedLevels const& levels) noexcept {
+    return detail::has_memory_limit_(eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
+                                     eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), levels);
 }
 
 // The pages of the level at path that the kernel can take, or no value when no file tells them (the pages of
