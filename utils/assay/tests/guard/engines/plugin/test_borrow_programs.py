@@ -22,6 +22,13 @@ Guessed programs
       * one part leaves a named object, and the object ends with the other one
     So the plugin can refuse such a program when it is right, and it can never accept it when it is stale.
 
+Root
+    The plugin trusts an annotation of the base, such as empties_holder of clear(), only in a base file under its
+    root.  So the root holds the headers of the repository, and the rule table names them as layers, as in each
+    build.  With the headers outside of the root, the test asks a plugin that no build runs.  The program
+    root_witness of each file is right, and its answer depends on the annotation of clear().  So the test fails
+    when the headers leave the root.  The programs stand in a folder of the build DIR for the time of the test.
+
 Regions
     A second file of each seed holds REGION_PROGRAMS functions with two regions and two Views.  A region holds the right
     to write a run and no storage, so no run shows a defect, and the model alone tells the answer.  A read of a View
@@ -45,6 +52,7 @@ Complexity: three compiles for each seed, one run for each program with storage,
 """
 
 import argparse
+import os
 import random
 import re
 import shlex
@@ -76,11 +84,24 @@ KEPT_ARGUMENTS = ("padded-list-limit=", "must-consume=")
 LIBRARIES = ("libfixy.a", "libfoundation.a")
 WHOLE_LIBRARY = "libfoundation_memory.a"
 HEAP_DOOR = "-Wl,--require-defined=_ZN10foundation4core6detail27heap_door_of_the_c_library_Ev"
-RULE_TABLE = """# The rule table of the random programs.  The headers of the repository are outside the root.
-layer low 0 include/foundation/
+# The rule table of the random programs (the root).  Each path is relative to the root of the plugin.
+RULE_TABLE = """# The rule table of the random programs.
+layer low 0 {foundation}/
+layer high 1 {fixy}/
 
-quarantine src/
+quarantine {programs}/
 """
+RULES_NAME = "rules.txt"
+# The lines of the program root_witness (the root).  clear() ends each View of the list, so the end of the owner after
+# it ends no borrow that a name holds.
+ROOT_WITNESS = (
+    "one = make<O>();",
+    "::fixy::FixedList<View, 2> seen{};",
+    'static_cast<void>(seen.append(view_of(one)).expect("room"));',
+    "seen.clear();",
+    "one = make<O>();",
+    "sink += static_cast<std::uint32_t>(seen.size());",
+)
 
 PRELUDE = """// Random programs with owners, homes and Views.
 #include <fixy/Core.h>
@@ -949,7 +970,7 @@ def write_region_file(seed: int) -> tuple[str, list[Program]]:
 
 
 def write_file(seed: int) -> tuple[str, list[Program]]:
-    """Return the source of one file and its programs.
+    """Return the source of one file and its programs, with root_witness as the last one (the root).
 
     The owner of an even seed is an array, and the one of an odd seed is a class with an array.
     """
@@ -958,6 +979,7 @@ def write_file(seed: int) -> tuple[str, list[Program]]:
         write_program(f"program_{number}", source, is_guessed=number >= PROGRAMS)
         for number in range(PROGRAMS + GUESSED_PROGRAMS)
     ]
+    programs.append(Program("root_witness", ROOT_WITNESS, is_stale=False, is_unclear=False))
     owner = "Held" if seed % 2 else "Items"
     calls = "".join(
         f"        case {number}: return static_cast<int>({program.name}() & 1U);\n"
@@ -972,7 +994,7 @@ class Tools:
     """What the test needs of a build.
 
     `words` is a compile with no plugin, and `arguments` holds the arguments of the plugin.  `directory` is the folder
-    of the compile, and `place` the one of the test.
+    of the compile, `place` the one of the test, and `source` the one of the repository.
     """
 
     words: tuple[str, ...]
@@ -981,16 +1003,33 @@ class Tools:
     plugin: Path
     build: Path
     place: Path
+    source: Path
+
+    def root(self) -> Path:
+        """Return the root for the plugin: the lowest folder that holds the repository and the programs."""
+        return Path(os.path.commonpath((self.source, self.place)))
+
+    def write_rules(self) -> None:
+        """Write the rule table, which names the headers as layers and the programs as judged files."""
+        paths = {
+            "foundation": self.source / "include/foundation",
+            "fixy": self.source / "include/fixy",
+            "programs": self.place,
+        }
+        rows = {name: path.relative_to(self.root()).as_posix() for name, path in paths.items()}
+        (self.place / RULES_NAME).write_text(RULE_TABLE.format(**rows), encoding="utf-8")
 
 
 def read_tools(build: Path, plugin: Path | None, place: Path) -> Tools | None:
-    """Return the tools of the test, or None for a build with no AddressSanitizer or with no plugin."""
+    """Return the tools of the test in the folder `place`, or None for a build with no AddressSanitizer or no plugin."""
     entry = next((entry for entry in compdb.entries(build) if entry.file.endswith(FLAGS_SOURCE)), None)
     if entry is None:
         return None
     given = list(entry.arguments) if entry.arguments else shlex.split(entry.command)
     loaded = next((word.removeprefix("-fplugin=") for word in given if word.startswith("-fplugin=")), None)
-    if loaded is None or "-fsanitize=address" not in given:
+    root_option = f"{runner.PLUGIN_ARGUMENT}root="
+    source = next((word.removeprefix(root_option) for word in given if word.startswith(root_option)), None)
+    if loaded is None or source is None or "-fsanitize=address" not in given:
         return None
     words: list[str] = []
     is_value = False
@@ -1007,7 +1046,13 @@ def read_tools(build: Path, plugin: Path | None, place: Path) -> Tools | None:
             words.append(word)
     kept = tuple(word for word in given if word.removeprefix(runner.PLUGIN_ARGUMENT).startswith(KEPT_ARGUMENTS))
     return Tools(
-        (*words, "-w", "-fdiagnostics-color=never"), kept, entry.directory, plugin or Path(loaded), build, place
+        (*words, "-w", "-fdiagnostics-color=never"),
+        kept,
+        entry.directory,
+        plugin or Path(loaded),
+        build,
+        place.resolve(),
+        Path(source).resolve(),
     )
 
 
@@ -1030,14 +1075,13 @@ def refused_programs(
 ) -> set[int] | str:
     """Return the number of each program that the plugin refuses with one of `texts`, or a different error."""
     argument = runner.PLUGIN_ARGUMENT
-    root = source.parent.parent
     words = [
         *tools.words,
         "-DCRUCIBLE_QUARANTINE_ACTIVE",
         f"-fplugin={tools.plugin}",
         *tools.arguments,
-        f"{argument}root={root}",
-        f"{argument}rules={root / 'rules.txt'}",
+        f"{argument}root={tools.root()}",
+        f"{argument}rules={tools.place / RULES_NAME}",
         f"{argument}mode=error",
         "-fsyntax-only",
         str(source),
@@ -1113,10 +1157,9 @@ def stale_runs(tools: Tools, source: Path, count: int) -> set[int] | str:
 def judge_file(tools: Tools, seed: int) -> tuple[list[str], int]:
     """Return the failures of one file, and the number of its stale programs."""
     folder = tools.place / f"seed-{seed}"
-    (folder / "src").mkdir(parents=True)
-    (folder / "rules.txt").write_text(RULE_TABLE, encoding="utf-8")
+    folder.mkdir()
     text, programs = write_file(seed)
-    source = folder / "src" / "programs.cpp"
+    source = folder / "programs.cpp"
     source.write_text(text, encoding="utf-8")
     with ThreadPoolExecutor(2) as pool:
         refusing = pool.submit(refused_programs, tools, source, lines_of(programs, text), (STALE_TEXT,))
@@ -1147,7 +1190,7 @@ def judge_file(tools: Tools, seed: int) -> tuple[list[str], int]:
 def judge_regions(tools: Tools, seed: int, folder: Path) -> list[str]:
     """Return the failures of the region programs of one seed: each answer that is not the one of the model."""
     text, programs = write_region_file(seed)
-    source = folder / "src" / "regions.cpp"
+    source = folder / "regions.cpp"
     source.write_text(text, encoding="utf-8")
     refused = refused_programs(tools, source, lines_of(programs, text), (STALE_TEXT, NAMES_TEXT))
     source.unlink()
@@ -1172,13 +1215,15 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--plugin", type=Path, default=None, help="a plugin in place of the one of the build")
     parser.add_argument("--build-dir", type=Path, required=True, metavar="DIR", help="a build with AddressSanitizer")
     options = parser.parse_args(argv)
-    with tempfile.TemporaryDirectory(prefix="borrow-programs-") as name:
-        tools = read_tools(options.build_dir.resolve(), options.plugin, Path(name))
+    build = options.build_dir.resolve()
+    with tempfile.TemporaryDirectory(prefix="borrow-programs-", dir=build) as name:
+        tools = read_tools(build, options.plugin, Path(name))
         if tools is None:
             check_report.write_line(
                 f"{VOICE}: {options.build_dir} has no AddressSanitizer or no plugin, so no program runs"
             )
             return ExitCode.SKIPPED
+        tools.write_rules()
         seeds = range(options.first, options.first + options.files)
         with ThreadPoolExecutor(JOBS) as pool:
             judged = list(pool.map(lambda seed: judge_file(tools, seed), seeds))
