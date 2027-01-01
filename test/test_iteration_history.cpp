@@ -42,10 +42,34 @@ T read(::fixy::HeapArray<T> const& array, uint64_t position) {
     return *array.get(position).expect("the test reads inside its arrays");
 }
 
+// The arrays of the oracle.  They have a million entries each, and most searches use some thousand of them.  So the
+// searches of a test take turns with one oracle, and each search clears the entries that it used.
+struct Oracle {
+    ::fixy::HeapArray<uint8_t> letters =
+        ::fixy::mint_heap_array(kAlloc, ::fixy::HeapCount<uint8_t>::constant<kLetters>(), uint8_t{0});
+    // The start plus one of the newest window of each number, and the held windows
+    // of it.
+    ::fixy::HeapArray<uint64_t> newest =
+        ::fixy::mint_heap_array(kAlloc, ::fixy::HeapCount<uint64_t>::constant<kWindows>(), uint64_t{0});
+    ::fixy::HeapArray<uint32_t> held =
+        ::fixy::mint_heap_array(kAlloc, ::fixy::HeapCount<uint32_t>::constant<kWindows>(), uint32_t{0});
+};
+
 // A history and its table with the steps of the search of the detector, beside
 // the oracle.
 class Search {
 public:
+    explicit Search(Oracle& oracle) : letters_{oracle.letters}, newest_{oracle.newest}, held_{oracle.held} {}
+    Search(Search const&) = delete("one search at a time uses the oracle");
+    Search& operator=(Search const&) = delete("one search at a time uses the oracle");
+    ~Search() {
+        for (uint64_t start = 0; start + K <= pos_; ++start) {
+            const uint64_t window = window_of(start);
+            newest_.set(window, 0);
+            held_.set(window, 0);
+        }
+    }
+
     // Gives the next op to both, and compares the link of the window that it ends.
     void add(uint64_t letter) {
         if (pos_ + 1 - held_from() > kMostOps) forget_before(pos_ + 2 - kMostOps);
@@ -145,23 +169,18 @@ private:
 
     IterationHistory history_{};
     IterationWindowTable table_{};
-    ::fixy::HeapArray<uint8_t> letters_ =
-        ::fixy::mint_heap_array(kAlloc, ::fixy::HeapCount<uint8_t>::constant<kLetters>(), uint8_t{0});
-    // The start plus one of the newest window of each number, and the held windows
-    // of it.
-    ::fixy::HeapArray<uint64_t> newest_ =
-        ::fixy::mint_heap_array(kAlloc, ::fixy::HeapCount<uint64_t>::constant<kWindows>(), uint64_t{0});
-    ::fixy::HeapArray<uint32_t> held_ =
-        ::fixy::mint_heap_array(kAlloc, ::fixy::HeapCount<uint32_t>::constant<kWindows>(), uint32_t{0});
+    ::fixy::HeapArray<uint8_t>& letters_;
+    ::fixy::HeapArray<uint64_t>& newest_;
+    ::fixy::HeapArray<uint32_t>& held_;
     uint64_t distinct_ = 0;
     uint64_t base_ = 0;
     uint64_t pos_ = 0;
 };
 
-void test_links_across_the_eviction() {
+void test_links_across_the_eviction(Oracle& oracle) {
     // Random letters fill the history.  Then each op evicts one, and the held ops
     // start inside a chunk, so they lie in one chunk more than the count needs.
-    Search search{};
+    Search search{oracle};
     uint64_t state = 1;
     uint64_t most_chunks = 0;
     for (uint64_t n = 0; n < kMostOps + 60000; ++n) {
@@ -173,9 +192,9 @@ void test_links_across_the_eviction() {
     CRUCIBLE_TEST_ASSERT(kTest, search.buckets() > 1000);
 }
 
-void test_links_across_trims_and_rebuilds() {
+void test_links_across_trims_and_rebuilds(Oracle& oracle) {
     for (uint64_t letters = 2; letters <= 16; letters += 7) {
-        Search search{};
+        Search search{oracle};
         uint64_t state = letters;
         for (uint32_t round = 0; round < 60; ++round) {
             const uint64_t ops = next_random(state) % 3000;
@@ -202,7 +221,7 @@ void test_links_across_trims_and_rebuilds() {
 // A stream repeats a body, and then other ops come.  So the rebuild meets copies of a
 // window one body apart, nearer copies inside the body, copies over the edge of two
 // bodies, and windows that only the ops behind the last body hold.
-void test_links_after_a_period_breaks() {
+void test_links_after_a_period_breaks(Oracle& oracle) {
     for (uint64_t seed = 1; seed <= 400; ++seed) {
         uint64_t state = seed;
         const uint64_t length = 5 + next_random(state) % 200;
@@ -211,7 +230,7 @@ void test_links_after_a_period_breaks() {
             kAlloc, ::fixy::HeapCount<uint8_t>::constant<205>(), [&state, letters](size_t) noexcept {
                 return ::fixy::narrow<uint8_t>(next_random(state) % letters).expect("a letter is below 16");
             });
-        Search search{};
+        Search search{oracle};
         for (uint32_t part = 0; part < 3; ++part) {
             for (uint64_t n = next_random(state) % 40; n > 0; --n)
                 search.add(next_random(state) % 16);
@@ -228,19 +247,19 @@ void test_links_after_a_period_breaks() {
 }
 
 // A rebuild of each small count of windows, across the edges of its groups.
-void test_a_rebuild_of_each_small_history() {
-    Search search{};
+void test_a_rebuild_of_each_small_history(Oracle& oracle) {
+    Search search{oracle};
     for (uint64_t ops = 0; ops <= 140; ++ops) {
         search.rebuild();
         search.add(ops % 7);
     }
 }
 
-void test_a_long_square_with_one_different_key() {
+void test_a_long_square_with_one_different_key(Oracle& oracle) {
     // Two copies of 2,500 letters, and one letter that differs or none.
     constexpr uint64_t kLength = 2500;
     for (const uint64_t different : ::fixy::FixedArray<uint64_t, 6>{0, 1023, 1024, 1700, kLength - 1, kLength}) {
-        Search search{};
+        Search search{oracle};
         for (uint64_t n = 0; n < 700; ++n)
             search.add(n % 3);
         for (uint64_t n = 0; n < 2 * kLength; ++n) {
@@ -281,11 +300,15 @@ void test_a_slot_gives_its_start_from_each_base() {
 }  // namespace
 
 int main() {
-    test_links_across_the_eviction();
-    test_links_across_trims_and_rebuilds();
-    test_links_after_a_period_breaks();
-    test_a_rebuild_of_each_small_history();
-    test_a_long_square_with_one_different_key();
+    Oracle oracle{};
+    test_links_across_the_eviction(oracle);
+    ::fixy::check::pass(kTest, "  links_across_the_eviction: PASSED\n");
+    test_links_across_trims_and_rebuilds(oracle);
+    ::fixy::check::pass(kTest, "  links_across_trims_and_rebuilds: PASSED\n");
+    test_links_after_a_period_breaks(oracle);
+    ::fixy::check::pass(kTest, "  links_after_a_period_breaks: PASSED\n");
+    test_a_rebuild_of_each_small_history(oracle);
+    test_a_long_square_with_one_different_key(oracle);
     test_two_windows_with_one_fingerprint_are_not_equal();
     test_a_slot_gives_its_start_from_each_base();
     ::fixy::check::pass(kTest, "test_iteration_history: passed\n");
