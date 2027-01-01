@@ -384,13 +384,17 @@ public:
 
     // Gives each plan that waits and has no running replay to drop(handle,
     // place), and frees the place when the handle status says that the library
-    // holds the plan no more (drop_replay).  Linear in the places.
+    // holds the plan no more (drop_replay).  The end of that plan can run code of a
+    // program, which can free the place first and open a plan of its own there.
+    // That plan has another number, so it stays.  Linear in the places.
     template <class Drop>
     void free_waiting(Drop&& drop) {
         for (const replay::PlanPlace place : ::fixy::IndexRange<replay::kPlanPlaces>{}) {
-            if (places_.at(place).phase != Phase::waits || places_.at(place).runs != 0) continue;
-            const uint32_t handle_status = drop(places_.at(place).handle, place);
-            if (handle_status == CRUCIBLE_HANDLE_LIVE || handle_status == CRUCIBLE_HANDLE_STALE)
+            Kept const waiting = places_.at(place);
+            if (waiting.phase != Phase::waits || waiting.runs != 0) continue;
+            const uint32_t handle_status = drop(waiting.handle, place);
+            const bool is_dropped = handle_status == CRUCIBLE_HANDLE_LIVE || handle_status == CRUCIBLE_HANDLE_STALE;
+            if (is_dropped && places_.at(place).phase == Phase::waits && places_.at(place).number == waiting.number)
                 places_.set(place, Kept{});
         }
     }

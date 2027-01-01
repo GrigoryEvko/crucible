@@ -2,7 +2,7 @@
 """The walk of the pins lives on between the tries of a plan, and no plan comes of a state that changed there.
 
 A try that gives no plan keeps its walk for the next one, and a walk with many steps takes
-more than one call (KeptWalk of crucible_native.py).  Each case but the last three gives a
+more than one call (KeptWalk of crucible_native.py).  Most of the cases give a
 walk few steps for one call, so a small model has the tries of a large one.
 
     same        a walk in many parts that learns in some forwards what the program reads finds
@@ -37,6 +37,8 @@ walk few steps for one call, so a small model has the tries of a large one.
     ends        the kept walk of a model ends with the model, with its wrap and with the
                 session, and the process then holds no plan and no watch of it
     places      a process whose places are all taken keeps no walk, and it goes on
+    waiting     the end of a plan can run code of the program, and a plan that this code opens
+                at the place of the ended one stays
     module      keep and holds of the replay module: a write, another content of a cell and a
                 name that does not count, and what the two refuse
 
@@ -55,6 +57,7 @@ import functools
 import gc
 import logging
 import sys
+import threading
 import time
 import types
 import weakref
@@ -792,6 +795,45 @@ def judge_places() -> list[str]:
     return problems
 
 
+def judge_waiting() -> list[str]:
+    """Open a plan in the end of another one, which waited for the thread of its session.
+
+    The plan holds the last reference of a weight.  So its end ends the weight, and the finalizer of the weight runs code
+    of the program.  The place of the ended plan is free for that code, and the plan that it opens there must stay.
+    """
+    problems, opened, source = [], [], torch.randn(4, WIDTH)
+    model = nn.Sequential(nn.Linear(WIDTH, WIDTH), nn.ReLU())
+    with CrucibleNative() as ctx, torch.no_grad():
+        module, handle, empty = ctx._dispatch.replay_module(), ctx._handle, ((),) * 8
+        ctx.enable_region_replay(model)
+        for _ in range(MOST_CALLS):
+            model(source)
+            ctx.flush()
+            if ctx.replay_outcomes[ReplayOutcome.DONE] > 0:
+                break
+        weakref.finalize(model[0].weight, lambda: opened.append(module.keep(handle, empty)))
+        planned = ctx._live_forwards()[0].planned
+
+        def end_plan() -> None:
+            """End the plan and each other owner of the weight, on a thread that does not hold the Vigil."""
+            planned[0] = None
+            del model[0].weight
+            gc.collect()
+
+        thread = threading.Thread(target=end_plan)
+        thread.start()
+        thread.join()
+        waits = module.counts()["plans"] == 1 and not opened
+        outer = module.keep(handle, empty)
+        held, plans = [module.holds(plan) for plan in (*opened, outer)], module.counts()["plans"]
+        # The ended plan left its place, so the two open plans are the only ones.
+        if not waits or held != [True, True] or plans != 2:
+            problems.append(f"the plan waited: {waits}, the plans of its end and of the call after it stay: {held}, and "
+                            f"{plans} places have a plan")
+        opened.clear()
+    return problems
+
+
 def judge_module() -> list[str]:
     """Ask keep and holds of the replay module for a small state."""
     problems, table, names, content = [], {"one": 1}, {"one": 1, "two": 2}, [1]
@@ -886,6 +928,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "steps": judge_steps,
     "ends": judge_ends,
     "places": judge_places,
+    "waiting": judge_waiting,
     "module": judge_module,
 }
 
