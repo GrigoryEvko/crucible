@@ -11,7 +11,9 @@ Hosts
     A second host has the main work tree of the repository at the same path, and the same compilers, tools and packages
     at the same paths.  Before a call goes there, the two hosts compare the processor, the version of Python, the
     system headers, the programs of the compiler and the names of the pinned tools.  With a difference, the call runs
-    here, and one line names the difference.
+    here, and one line names the difference.  A tool counts when the pins of the tree name it and this host has it.  A
+    tool of a different pin and the staging directory of an install do not count, because no run of the tree reads them.
+    So an install for one tree on one host keeps the calls of each other tree.
 
 Choice
     With --on auto, which is the preset value, the call goes to the host with the smallest cost (cost()).  The cost is
@@ -99,6 +101,7 @@ from pathlib import Path
 from typing import TextIO
 
 from assay.core import cache, git, jobserver
+from assay.core import pins as pin_table
 from assay.core import record as cost_record
 from assay.core import report as check_report
 from assay.loop import away_far, away_records, farm, farm_near, heavy, runs
@@ -781,6 +784,23 @@ def compared_paths() -> list[str]:
     return [farm.HEADERS, *dict.fromkeys(programs)]
 
 
+def pinned_tools(root: Path) -> list[str]:
+    """Return the names of the directories in a tools directory that hold a tool at a pin of this tree, sorted.
+
+    Complexity: linear in the tools, with one run of the compiler that names a built tool.
+    """
+    from assay.setup import install
+
+    table = pin_table.load()
+    names: list[str] = []
+    for tool in install.TOOLS.values():
+        with contextlib.suppress(install.InstallError):
+            directory = install.directory_of(tool, install.pin_of(tool, table), root, table)
+            if directory.is_dir():
+                names.append(directory.name)
+    return sorted(names)
+
+
 @dataclass(slots=True)
 class Candidate:
     """A host that answered: its connection, its look, and the path of the file outside the tree of the call there."""
@@ -800,6 +820,7 @@ class Search:
         self.must_wait = must_wait
         self.paths = compared_paths()
         self.tools = str(cache.tools_root())
+        self.pinned = pinned_tools(cache.tools_root())
         self.lines: list[Line] = []
 
     def look(self, host: Host, facts: Future[dict[str, str]]) -> Candidate:
@@ -827,7 +848,7 @@ class Search:
         )
         near = facts.result()
         different = [name for name, value in near.items() if far["facts"].get(name) != value]
-        different += [f"{self.tools}/{name}" for name in sorted(set(os.listdir(self.tools)) - set(far["tools"]))]
+        different += [f"{self.tools}/{name}" for name in self.pinned if name not in far["tools"]]
         if different:
             raise AwayError(f"{host.name} is not equal to this host, see {different[0]}")
         least = FREE_MB if far["has_build"] else FIRST_FREE_MB

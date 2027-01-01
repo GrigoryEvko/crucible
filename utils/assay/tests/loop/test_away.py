@@ -23,10 +23,12 @@ from pathlib import Path
 from unittest import mock
 
 from assay.core import cache, git, jobserver, paths, testing
+from assay.core import pins as pin_table
 from assay.core import record as cost_record
 from assay.loop import affected, away, away_far, farm_near, heavy, history, runs
 from assay.loop.away_far import AwayError
 from assay.loop.farm import Head
+from assay.setup import install
 
 # The most seconds that a case waits for a different process.  Such a wait ends only when the event never comes.
 WAIT_S = 300.0
@@ -265,14 +267,17 @@ def verdict_cases(expect: testing.Expect) -> None:
             expect("the same holds when the call names that host", code is None)
         with mock.patch.object(away_far, "host_facts", lambda _paths: {"the processor": "a different one"}):
             expect("a host with a different fact gives no run there", host.run("true") is None)
-        real = os.listdir
-
-        def listed(path: str) -> list[str]:
-            """Return the names of a folder, and one more tool in the folder of the near tools."""
-            return [*real(path), "a tool-1"] if path.endswith("/crucible/tools") else real(path)
-
-        with mock.patch.object(os, "listdir", listed):
+        with mock.patch.object(away, "pinned_tools", lambda _root: ["a tool-1"]):
             expect("a host that lacks a pinned tool gives no run there", host.run("true") is None)
+        table = pin_table.load()
+        ruff = install.TOOLS["ruff"]
+        with environment(host.work):
+            tools = cache.tools_root()
+            pinned = install.directory_of(ruff, install.pin_of(ruff, table), tools, table)
+            for name in (pinned.name, "ruff-0.0.1-x86_64-0123456789abcdef", f"{install.STAGING_PREFIX}one"):
+                (tools / name).mkdir()
+            found = away.pinned_tools(tools)
+        expect("only a tool at a pin of the tree counts, and no older tool and no staging", found == [pinned.name])
         try:
             host.run("true", on="unknown")
             text = ""
