@@ -1051,6 +1051,9 @@ crucible_test(test_vigil_handles)
 # process with no interpreter, where the weak symbol of the interpreter is
 # null.
 crucible_test(test_gil_held)
+# The rows of the traced forwards of the vessel, with the steps of other code
+# between the steps of one trace.
+crucible_test(test_trace_book)
 crucible_test(test_storage_nbytes_simd)
 # The strided view of a tensor over the run of its slot: a dense matrix, a
 # transpose, a broadcast row and a scalar, and each refusal of the door.

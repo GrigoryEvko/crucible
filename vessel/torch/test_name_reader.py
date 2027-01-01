@@ -24,6 +24,11 @@ each class that derives from it, for the time of one trace (name_reader.h).
                this thread hears of it.  Two threads can trace at one time
     late trace a trace that starts in another one gives the reader to a class that
                the first trace did not see, and the first one still tells its miss
+    end inside a trace that ends while it hears a name gives the right value, and its
+               function and its names live up to the end of the call
+    watcher at the end
+               a type watcher can read a tensor and run a trace of its own inside of
+               the end of a trace
 
 Usage:
     python test_name_reader.py [CASE ...]
@@ -36,6 +41,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import gc
+import itertools
 import operator
 import sys
 import threading
@@ -420,6 +426,165 @@ def judge_late_trace() -> list[str]:
     return problems
 
 
+class Ending:
+    """The function of a trace that ends its trace at its first name.  Only the trace holds it."""
+
+    def __init__(self, key: int, told: list[tuple[str, object]], end: Callable[[int], object]) -> None:
+        """Keep the key of the trace, the list of the names, and what ends the trace."""
+        self.key, self.told, self.end = key, told, end
+
+    def __call__(self, _tensor: torch.Tensor, name: str) -> None:
+        """End the trace, and then read the function itself."""
+        ended = self.end(self.key)
+        self.told.append((name, ended))
+
+
+def end_in_thread(key: int) -> bool:
+    """End a trace in another thread, and wait for it."""
+    ends: list[bool] = []
+    thread = threading.Thread(target=lambda: ends.append(module().end_names(key)))
+    thread.start()
+    thread.join()
+    return ends[0]
+
+
+class Answering(torch.Tensor):
+    """A subclass with a name that only its __getattr__ knows.  So it has a slot of its own."""
+
+    def __getattr__(self, name: str) -> str:
+        """Answer the one name."""
+        if name == "answer_of_test":
+            return "the answer"
+        raise AttributeError(name)
+
+
+def judge_end_inside() -> list[str]:
+    """End a trace while it hears a name: in its own function, in another thread, and in the hash of the name.
+
+    The read goes on after the end, when the reader holds no class.  So the object of a class with a slot of its own
+    must get the answer of that slot.
+    """
+    problems, plain, answering = [], torch.ones(2), torch.ones(2).as_subclass(Answering)
+    before, slot = warm_classes(), (answering.answer_of_test, fields_of(Answering))[1]
+
+    class Loud(str):
+        """A name whose hash is code of Python, which ends the trace."""
+
+        __slots__ = ()
+        __eq__ = str.__eq__
+
+        def __hash__(self) -> int:
+            """End the trace, and give the hash of the text."""
+            module().end_names(1)
+            return str.__hash__(self)
+
+    ways = (("its own function", str, lambda key: module().end_names(key)), ("another thread", str, end_in_thread),
+            ("the hash of the name", Loud, lambda _key: None))
+    for (way, kind, end), (tensor, name, answer) in itertools.product(
+            ways, ((plain, "_version", 0), (answering, "answer_of_test", "the answer"))):
+        told: list[tuple[str, object]] = []
+        function = Ending(1, told, end)
+        gone = weakref.ref(function)
+        # The set of the known names and the function belong to the trace alone.
+        if not module().read_names(1, frozenset({f"known of {way}"}), function):
+            return [*problems, f"{way}: the reader does not start"]
+        del function
+        value, late = getattr(tensor, kind(name), "no answer"), getattr(tensor, name, "no answer")
+        wanted = [(name, None if kind is Loud else True)]
+        if [value, late] != [answer, answer] or told != wanted or gone() is not None:
+            problems.append(f"{way}: the values of {name} are {value!r} and {late!r}, the names {told}, and the "
+                            f"function lives: {gone() is not None}")
+        if [fields_of(cls) for cls in CLASSES] != before or fields_of(Answering) != slot:
+            problems.append(f"{way}: the fields of the classes differ after the trace")
+    return problems
+
+
+class Watching:
+    """A type watcher of another extension, which calls a function at each change of a class."""
+
+    def __init__(self, cls: type, on_change: Callable[[], None]) -> None:
+        """Keep the class and the function."""
+        self.cls = ctypes.py_object(cls)
+
+        def call(_cls: object) -> int:
+            """Call the function, and tell CPython no error."""
+            on_change()
+            return 0
+
+        self.callback = ctypes.PYFUNCTYPE(ctypes.c_int, ctypes.py_object)(call)
+
+    def __enter__(self) -> None:
+        """Start the watch."""
+        self.place = ctypes.pythonapi.PyType_AddWatcher(self.callback)
+        ctypes.pythonapi.PyType_Watch(self.place, self.cls)
+
+    def __exit__(self, *_: object) -> None:
+        """End the watch."""
+        ctypes.pythonapi.PyType_Unwatch(self.place, self.cls)
+        ctypes.pythonapi.PyType_ClearWatcher(self.place)
+
+
+def judge_watcher_at_end() -> list[str]:
+    """Let a type watcher run code in the end of a trace, when CPython hears of a class that changed in the trace.
+
+    The watcher reads a tensor, runs a whole trace of its own, or starts a trace that goes on after the end.  The list
+    of the classes must not change under the end, and each class must get its first slot back one time.
+    """
+    problems, plain, marked = [], torch.ones(2), torch.ones(2).as_subclass(Marked)
+    slots = [fields_of(cls)[0] for cls in CLASSES]
+
+    def read(names: Names) -> None:
+        """Read a tensor with no trace."""
+        names.asked.append(("no trace", str(plain._version)))
+
+    def trace(names: Names) -> None:
+        """Run a trace."""
+        with names:
+            plain._version, marked._version
+
+    def start(names: Names) -> None:
+        """Start a trace, which the case ends later."""
+        names.__enter__()
+        plain._version
+
+    both = [("Tensor", "_version"), ("Marked", "_version")]
+    for way, act, wanted in (("a read", read, [("no trace", "0")]), ("a trace", trace, both),
+                             ("a start", start, [("Tensor", "_version"), ("Marked", "_cdata")])):
+        for turn in range(3):
+            # The change in the trace is the first event, and the ones after it come from the end.
+            inner: list[Names] = []
+            is_ending = [False]
+
+            def act_at_end(act: Callable[[Names], None] = act, inner: list[Names] = inner,
+                           is_ending: list[bool] = is_ending) -> None:
+                """Run the code of this way one time in the end."""
+                if is_ending[0] and not inner:
+                    inner.append(Names())
+                    act(inner[0])
+
+            with Watching(Marked, act_at_end):
+                with Names() as outer:
+                    Marked.late_of_test = turn
+                    marked._version
+                    is_ending[0] = True
+                is_ending[0] = False
+                marked._cdata
+            if way == "a start":
+                inner[0].__exit__()
+            if outer.asked != [("Marked", "_version")] or [names.asked for names in inner] != [wanted]:
+                problems.append(f"{way}, turn {turn}: the outer trace has {outer.asked}, and the watcher "
+                                f"{[names.asked for names in inner]}")
+            if way != "a read" and not all(names.saw_each for names in inner):
+                problems.append(f"{way}, turn {turn}: the trace of the watcher missed a name")
+            if [fields_of(cls)[0] for cls in CLASSES] != slots:
+                problems.append(f"{way}, turn {turn}: a class keeps another slot")
+    del Marked.late_of_test
+    with Names() as after:
+        values = plain._version, marked._version
+    return problems if values == (0, 0) and after.asked == both else [
+        *problems, f"the trace after the watchers has {after.asked}, and the values are {values}"]
+
+
 CASES: dict[str, Callable[[], list[str]]] = {
     "names": judge_names,
     "ways out": judge_ways_out,
@@ -428,6 +593,8 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "change": judge_change,
     "threads": judge_threads,
     "late trace": judge_late_trace,
+    "end inside": judge_end_inside,
+    "watcher at the end": judge_watcher_at_end,
 }
 
 

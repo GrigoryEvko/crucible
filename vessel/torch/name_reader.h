@@ -39,13 +39,28 @@
 // did not see each name (end_names).  Python frees a class only in a garbage
 // collection, so the trace looks at the start of each collection too
 // (see_classes).  A trace that starts while others run gives such a class the
-// slot, so it first marks that each other one missed a name.
+// slot, and each other one then counts as one that missed a name.
 //
 // Three reads of a tensor ask no slot: the __get__ of a descriptor of the class,
 // an attribute of super(), and object.__getattribute__.  The pins judge these by
 // the calls and by the code (ForwardTrace of replay_pins.py).
 //
-// The GIL guards the state.  An op of PyTorch releases it, so another thread can
+// The reader has a limit.  An extension can give a class a slot of C code that reads
+// through the slot of its base.  When that class exists before the trace, both classes
+// hold the slot of the reader.  The read of the base then comes back with the same
+// object, the reader calls the first slot of its class again, and the recursion has no
+// end.  A slot of Python code, such as __getattribute__, does not do that, because it
+// calls the function of the base and not its slot.
+//
+// The GIL guards the state, and a cell holds it (GilCell of gil_cell.h).  A frame
+// of the cell only reads and writes the rows of the traces, the list of the
+// classes and the fields of a class.  Each call of CPython stands between two
+// frames, because it can run other code: the function of a trace, the hash of a
+// name, a type watcher, and the end of an object.  That code can start and end
+// traces too, so each frame asks again whether the row of its trace still stands
+// (trace_book.h).
+//
+// An op of PyTorch releases the GIL, so another thread can
 // read a tensor during a trace.  Its reads go to the first slot, and no trace of
 // another thread hears of them.  Two traces of one thread, one inside the other,
 // both hear of a name.  A fork in a trace gives a child with one thread, and the
@@ -66,8 +81,10 @@
 
 #include <Python.h>
 
+#include "gil_cell.h"
 #include "places.h"
 #include "thp_variable.h"
+#include "trace_book.h"
 
 #include <foundation/Quarantine.h>
 #include <foundation/core/Immortal.h>
@@ -80,11 +97,6 @@
 #include <utility>
 
 namespace crucible::vessel::name_reader {
-
-// The most traces at one time.  The pins trace with two tool ids of
-// sys.monitoring, so two of their forwards trace at one time.
-inline constexpr std::size_t kMaxTraces = 8;
-using TracePlace = ::fixy::Index<kMaxTraces>;
 
 // The version 3.14 in the form of PY_VERSION_HEX with no patch number.
 inline constexpr uint64_t kKnownPython = 0x030E;
@@ -123,157 +135,6 @@ struct TraceTags {
     return TraceTags{.first = first, .trace = trace};
 }
 
-// What names a trace for its owner.  No two traces that run have one key.
-enum class TraceKey : uint64_t {
-};
-
-// The traced forwards: the number, the key and the thread of each one, at a place
-// that it keeps to its end.  A number of 0 is a free place.  The function of a
-// trace can release the GIL, and another thread then starts or ends a trace of its
-// own.  So a walk over the traces of a thread keeps only the number that it
-// reached.  Each function is linear in kMaxTraces, apart from tell_each, which is
-// quadratic.
-//
-// The caller keeps the objects of a trace at its place, and the classes that the
-// traces hold.  release_objects(place) ends the first ones, and release_classes()
-// ends the second ones when no trace is left.
-class TraceBook {
-public:
-    // Starts a trace of a thread, and calls open(place) for its objects and the
-    // classes.  has_each_slot is the look before the start (note_look).  False when
-    // the book is full or when open gives false, and nothing of the trace stays
-    // then.
-    template <class Open, class ReleaseObjects, class ReleaseClasses>
-    [[nodiscard]] bool start(TraceKey key, uint64_t thread, bool has_each_slot, Open&& open,
-                             ReleaseObjects&& release_objects, ReleaseClasses&& release_classes) {
-        static_cast<void>(note_look(has_each_slot));
-        for (const TracePlace place : ::fixy::IndexRange<kMaxTraces>{}) {
-            if (rows_.at(place).number != 0) continue;
-            ++last_number_;
-            rows_.set(place, Row{.number = last_number_, .key = key, .thread = thread});
-            if (open(place)) return true;
-            end_(place, release_objects, release_classes);
-            return false;
-        }
-        return false;
-    }
-
-    // Ends the trace with a key, after a look (note_look).  True when it saw each
-    // name.  False for a key with no trace too, as after a fork or a start that
-    // failed.
-    template <class ReleaseObjects, class ReleaseClasses>
-    [[nodiscard]] bool end(TraceKey key, bool has_each_slot, ReleaseObjects&& release_objects,
-                           ReleaseClasses&& release_classes) {
-        bool has_seen_each = false;
-        static_cast<void>(note_look(has_each_slot));
-        for (const TracePlace place : ::fixy::IndexRange<kMaxTraces>{}) {
-            const Row row = rows_.at(place);
-            if (row.number == 0 || row.key != key) continue;
-            has_seen_each = !row.has_missed;
-            end_(place, release_objects, release_classes);
-        }
-        return has_seen_each;
-    }
-
-    // Notes a look at the classes: whether each one held the slot of the reader.
-    // When one did not, each trace that runs missed a name.  Gives has_each_slot
-    // back.
-    [[nodiscard]] bool note_look(bool has_each_slot) {
-        for (const TracePlace place : ::fixy::IndexRange<kMaxTraces>{}) {
-            Row row = rows_.at(place);
-            row.has_missed = row.number != 0 && (row.has_missed || !has_each_slot);
-            rows_.set(place, row);
-        }
-        return has_each_slot;
-    }
-
-    // Ends each trace of each thread.  True when a trace ran.
-    template <class ReleaseObjects, class ReleaseClasses>
-    [[nodiscard]] bool end_each(ReleaseObjects&& release_objects, ReleaseClasses&& release_classes) {
-        bool has_ended = false;
-        for (const TracePlace place : ::fixy::IndexRange<kMaxTraces>{}) {
-            if (rows_.at(place).number == 0) continue;
-            end_(place, release_objects, release_classes);
-            has_ended = true;
-        }
-        return has_ended;
-    }
-
-    // Calls tell(place) for each trace of a thread, in the order of their
-    // numbers.  While a tell runs, no trace of the thread hears a name, so the
-    // reads of the function of a trace tell nothing.  False when a tell gives
-    // false.
-    template <class Tell>
-    [[nodiscard]] bool tell_each(uint64_t thread, Tell&& tell) {
-        if (is_telling_(thread)) return true;
-        uint64_t number = 0;
-        for (::fixy::Option<TracePlace> next = next_(thread, number); next.is_some(); next = next_(thread, number)) {
-            const TracePlace place = std::move(next).expect("a trace of the thread");
-            number = rows_.at(place).number;
-            set_telling_(place, true);
-            const bool is_told = tell(place);
-            if (rows_.at(place).number == number) set_telling_(place, false);
-            if (!is_told) return false;
-        }
-        return true;
-    }
-
-private:
-    struct Row {
-        uint64_t number = 0;
-        TraceKey key{};
-        uint64_t thread = 0;
-        bool is_telling = false;
-        bool has_missed = false;
-        ::fixy::FixedArray<uint8_t, 6> pad{};
-    };
-
-    // Another thread can mark a miss while the function of a trace runs, so this
-    // changes one field of the row.
-    void set_telling_(TracePlace place, bool is_telling) {
-        Row row = rows_.at(place);
-        row.is_telling = is_telling;
-        rows_.set(place, row);
-    }
-
-    // Frees a place and releases its objects, and the classes after the last trace.
-    template <class ReleaseObjects, class ReleaseClasses>
-    void end_(TracePlace place, ReleaseObjects&& release_objects, ReleaseClasses&& release_classes) {
-        rows_.set(place, Row{});
-        bool is_last = true;
-        for (const TracePlace other : ::fixy::IndexRange<kMaxTraces>{})
-            is_last = is_last && rows_.at(other).number == 0;
-        if (is_last) release_classes();
-        release_objects(place);
-    }
-
-    // True while the function of a trace of a thread runs.
-    [[nodiscard]] bool is_telling_(uint64_t thread) const {
-        for (const TracePlace place : ::fixy::IndexRange<kMaxTraces>{}) {
-            const Row row = rows_.at(place);
-            if (row.number != 0 && row.thread == thread && row.is_telling) return true;
-        }
-        return false;
-    }
-
-    // The place of the trace of a thread with the first number after another one,
-    // or none.
-    [[nodiscard]] ::fixy::Option<TracePlace> next_(uint64_t thread, uint64_t after) const {
-        ::fixy::Option<TracePlace> next{::fixy::none};
-        uint64_t number = 0;
-        for (const TracePlace place : ::fixy::IndexRange<kMaxTraces>{}) {
-            const Row row = rows_.at(place);
-            if (row.thread != thread || row.number <= after || (number != 0 && row.number > number)) continue;
-            number = row.number;
-            next = ::fixy::some(place);
-        }
-        return next;
-    }
-
-    ::fixy::FixedArray<Row, kMaxTraces> rows_{};
-    uint64_t last_number_ = 0;
-};
-
 // Fills a holder of a static object one time.  False when it stays empty.
 template <class Holder>
 [[nodiscard]] bool fill_once(Holder& holder) {
@@ -283,114 +144,164 @@ template <class Holder>
 
 }  // namespace crucible::vessel::name_reader
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[name-reader](downcast, escaped-borrow): the reader stands in a slot of the classes of CPython.  Each cast is between the struct of a class and the object of the same class.  The list of the reader holds each held class until the end of its trace, so a borrow of one stays right for its reader")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[name-reader](downcast): the reader stands in a slot of the classes of CPython.  Each cast is between the struct of a class and the object of the same class")
 
 namespace crucible::vessel::name_reader {
 
-// The slot of the reader.
-static PyObject* read_name(PyObject* object, PyObject* name);
+// The slot of the reader, which CPython calls for a read of an attribute.
+static PyObject* read_name(GilHeld const& gil, PyObject* object, PyObject* name);
+static constexpr getattrofunc kReaderSlot = gil_entry<&read_name>;
 
-// The two fields of one class that the reader writes.  The constructor puts the
-// slot of the reader and the tag of a trace in, and the end puts each one back,
-// so no way out of a trace can miss one.  It holds a strong reference of the
-// class, and it never moves.  A class that holds the slot of the reader already,
-// because C code made it in a forward, gets the first slot of its held base.
-class HeldClass {
-public:
-    HeldClass(PyTypeObject* cls, HeldClass const* base, uint32_t trace_tag) noexcept
-        : type_{cls},
-          first_slot_{base != nullptr ? base->first_slot() : cls->tp_getattro},
-          tags_{tags_around(cls->tp_version_tag, trace_tag)} {
-        Py_INCREF(type_);
-        type_->tp_getattro = read_name;
-        type_->tp_version_tag = tags_.in_trace();
-    }
-    HeldClass(HeldClass const&) = delete("one object puts the fields of a class back");
-    HeldClass(HeldClass&&) = delete("one object puts the fields of a class back");
-    HeldClass& operator=(HeldClass const&) = delete("one object puts the fields of a class back");
-    HeldClass& operator=(HeldClass&&) = delete("one object puts the fields of a class back");
-    ~HeldClass() {
-        if (type_->tp_getattro == read_name) type_->tp_getattro = first_slot_;
-        tags_.put_back(type_->tp_version_tag, [this] { PyType_Modified(type_); });
-        Py_DECREF(type_);
-    }
-
-    [[nodiscard]] PyTypeObject* type() const noexcept { return type_; }
-    [[nodiscard]] getattrofunc first_slot() const noexcept { return first_slot_; }
-
-private:
-    PyTypeObject* type_ = nullptr;
-    getattrofunc first_slot_ = nullptr;
-    TraceTags tags_{};
+// A class with the slot of the reader and with the tag of a trace, as a strong
+// reference, and the two fields that it had before.
+struct HeldClass {
+    PyTypeObject* type = nullptr;
+    getattrofunc first_slot = nullptr;
+    TraceTags tags{};
 };
+using HeldClasses = std::forward_list<HeldClass>;
 
-// The objects of the trace at one place of the book: the frozenset of the known
-// names, and the function of Python that takes a tensor and another name, both
-// strong references.
+// The objects of one trace: the frozenset of the known names, and the function of
+// Python that takes a tensor and another name, both strong references.
 struct TraceObjects {
     PyObject* known = nullptr;
     PyObject* on_name = nullptr;
 };
 
-// The GIL guards the state.  classes is empty when no trace runs.
+// The owner of two such references.  The end of a function can run code of a program,
+// so an owner ends where no frame of the reader is open.
+class OwnedObjects {
+public:
+    // Takes the references out of objects, which holds none after that.
+    explicit OwnedObjects(TraceObjects&& objects) noexcept : objects_{std::exchange(objects, TraceObjects{})} {}
+    OwnedObjects(OwnedObjects&& other) noexcept : objects_{std::exchange(other.objects_, TraceObjects{})} {}
+    OwnedObjects(OwnedObjects const&) = delete("one owner drops the references");
+    OwnedObjects& operator=(OwnedObjects const&) = delete("one owner drops the references");
+    OwnedObjects& operator=(OwnedObjects&&) = delete("one owner drops the references");
+    ~OwnedObjects() {
+        Py_XDECREF(objects_.known);
+        Py_XDECREF(objects_.on_name);
+    }
+
+    [[nodiscard]] TraceObjects get() const noexcept { return objects_; }
+
+private:
+    TraceObjects objects_{};
+};
+
+// A trace that hears a name, and a trace whose row is gone.  Each has its own
+// references of the objects, so they live when the trace ends before the walk over
+// it (tell_each and end_each of trace_book.h).
+struct ToldTrace {
+    TraceName trace{};
+    OwnedObjects objects;
+};
+struct EndedTrace {
+    ClosedTrace trace{};
+    OwnedObjects objects;
+};
+
 struct ReaderState {
     TraceBook book{};
+    // The objects of the trace at each place of the book.
     std::array<TraceObjects, kMaxTraces> objects{};
-    std::forward_list<HeldClass> classes{};
+    // The latest class is the first one, and a class can stand in the list two
+    // times: a program can write the slot of a held class, and a later trace holds
+    // it again.  The end of the last trace takes each one out.
+    ::foundation::core::Immortal<HeldClasses> classes{};
     // The class that takes the tags from CPython, or null.  It lives to the end
     // of the process.
     PyTypeObject* tag_source = nullptr;
 };
-CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Immortal<ReaderState> reader{};
+CRUCIBLE_PROCESS_WIDE inline constinit GilCell<ReaderState> reader{};
 
-// The nearest held class in the line of the bases of a type, or null.  Linear in
-// the held classes and in the bases.
-[[nodiscard]] static HeldClass const* held_base_of(PyTypeObject* type) noexcept {
+// Two more strong references.
+[[nodiscard]] static TraceObjects hold_objects(TraceObjects const& objects) noexcept {
+    return TraceObjects{.known = Py_XNewRef(objects.known), .on_name = Py_XNewRef(objects.on_name)};
+}
+
+// The first slot of the nearest held class in the line of the bases of a type.  A type
+// with no held base has its own slot, and the one of object when it holds the slot of
+// the reader.  The trace of a read can end while it hears the name, and then no class is
+// held, and the type has its first slot back.  Linear in the held classes and in the
+// bases.
+[[nodiscard]] static getattrofunc first_slot_in(HeldClasses const& classes, PyTypeObject* type) noexcept {
     for (PyTypeObject* base = type; base != nullptr; base = base->tp_base) {
-        for (HeldClass const& held : reader.get()->classes) {
-            if (held.type() == base) return &held;
+        for (HeldClass const& held : classes) {
+            if (held.type == base) return held.first_slot;
         }
     }
-    return nullptr;
+    return type->tp_getattro == kReaderSlot ? PyObject_GenericGetAttr : type->tp_getattro;
 }
 
-// The first slot of a type, and the one of object for a type with no held base.
-[[nodiscard]] static getattrofunc first_slot_of(PyTypeObject* type) noexcept {
-    HeldClass const* const base = held_base_of(type);
-    return base != nullptr ? base->first_slot() : PyObject_GenericGetAttr;
+// The same for a read of an object of the type.
+[[nodiscard]] static getattrofunc first_slot_of(GilHeld const& gil, PyTypeObject* type) noexcept {
+    return reader.with(gil,
+                       [type](ReaderState const& state) noexcept { return first_slot_in(*state.classes.get(), type); });
 }
 
-// Tells a trace that code asks object for name, unless the name is a known one.
-// The events of sys.monitoring rest for that time.  False with an error of
-// Python.
-[[nodiscard]] static bool tell_name(TraceObjects const& trace, PyObject* object, PyObject* name) {
-    if (PySet_Contains(trace.known, name) != 0) return PyErr_Occurred() == nullptr;
+// Calls the function of a trace for a name that code asks of object, unless the
+// name is a known one.  The events of sys.monitoring rest for that time.  False with
+// an error of Python.
+[[nodiscard]] static bool call_on_name(TraceObjects const& objects, PyObject* object, PyObject* name) {
+    if (PySet_Contains(objects.known, name) != 0) return PyErr_Occurred() == nullptr;
     PyThreadState* const thread = PyThreadState_Get();
     PyObject* const args[] = {object, name};
     PyThreadState_EnterTracing(thread);
-    PyObject* const told = PyObject_Vectorcall(trace.on_name, args, 2, nullptr);
+    PyObject* const told = PyObject_Vectorcall(objects.on_name, args, 2, nullptr);
     PyThreadState_LeaveTracing(thread);
     Py_XDECREF(told);
     return told != nullptr;
 }
 
-static PyObject* read_name(PyObject* object, PyObject* name) {
-    const bool is_told = reader.get()->book.tell_each(PyThread_get_thread_ident(), [&](TracePlace place) {
-        return tell_name(reader.get()->objects[place.raw()], object, name);
+// The next trace of a thread that hears a name (TraceBook::start_tell).
+[[nodiscard]] static ::fixy::Option<ToldTrace> start_tell(GilHeld const& gil, TraceThread thread,
+                                                          TraceNumber after) noexcept {
+    return reader.with(gil, [thread, after](ReaderState& state) noexcept {
+        return state.book.start_tell(thread, after).map([&objects = state.objects](TraceName trace) noexcept {
+            return ToldTrace{.trace = trace, .objects = OwnedObjects{hold_objects(objects[trace.place.raw()])}};
+        });
     });
-    return is_told ? first_slot_of(Py_TYPE(object))(object, name) : nullptr;
+}
+
+// Takes the mark of start_tell away.  The function of the trace can end the trace, and
+// another thread can do that while the function runs.  False then.
+[[nodiscard]] static bool end_tell(GilHeld const& gil, ToldTrace const& told) noexcept {
+    return reader.with(gil, [trace = told.trace](ReaderState& state) noexcept { return state.book.end_tell(trace); });
+}
+
+static PyObject* read_name(GilHeld const& gil, PyObject* object, PyObject* name) {
+    const TraceThread thread{PyThread_get_thread_ident()};
+    const bool is_told =
+        tell_each([&gil, thread](TraceNumber after) noexcept { return start_tell(gil, thread, after); },
+                  [object, name](ToldTrace const& told) { return call_on_name(told.objects.get(), object, name); },
+                  [&gil](ToldTrace const& told) noexcept { return end_tell(gil, told); });
+    return is_told ? first_slot_of(gil, Py_TYPE(object))(object, name) : nullptr;
+}
+
+// The class that takes the tags from CPython, or null.
+[[nodiscard]] static PyTypeObject* tag_source_of(GilHeld const& gil) noexcept {
+    return reader.with(gil, [](ReaderState const& state) noexcept { return state.tag_source; });
+}
+
+// Makes another class that takes the tags, and gives it, or null with an error of
+// Python.
+[[nodiscard]] static PyTypeObject* renew_tag_source(GilHeld const& gil) {
+    PyType_Slot slots[] = {{0, nullptr}};
+    PyType_Spec spec{"_crucible_replay.TagSource", 0, 0, Py_TPFLAGS_DEFAULT, slots};
+    PyTypeObject* const made = _PyType_CAST(PyType_FromSpec(&spec));
+    Py_XDECREF(reader.with(gil, [made](ReaderState& state) noexcept { return std::exchange(state.tag_source, made); }));
+    return tag_source_of(gil);
 }
 
 // A tag that no class has and that no class gets later, or 0 with an error of
 // Python when CPython gives none.  A class of the reader asks CPython for a tag,
 // and it gives the tag up at once.  After its 1000 tags, another class takes its
 // place.
-[[nodiscard]] static uint32_t take_fresh_tag() {
-    PyTypeObject*& source = reader.get()->tag_source;
+[[nodiscard]] static uint32_t take_fresh_tag(GilHeld const& gil) {
+    PyTypeObject* source = tag_source_of(gil);
     if (source == nullptr || PyUnstable_Type_AssignVersionTag(source) == 0) {
-        PyType_Slot slots[] = {{0, nullptr}};
-        PyType_Spec spec{"_crucible_replay.TagSource", 0, 0, Py_TPFLAGS_DEFAULT, slots};
-        Py_XDECREF(std::exchange(source, _PyType_CAST(PyType_FromSpec(&spec))));
+        source = renew_tag_source(gil);
         if (source == nullptr) return 0;
         if (PyUnstable_Type_AssignVersionTag(source) == 0)
             PyErr_SetString(PyExc_RuntimeError, "CPython gives no version tag to a class");
@@ -399,6 +310,9 @@ static PyObject* read_name(PyObject* object, PyObject* name) {
     PyType_Modified(source);
     return tag;
 }
+
+// The class torch.Tensor.
+[[nodiscard]] static PyTypeObject* tensor_class() noexcept { return _PyType_CAST(THPVariableClass); }
 
 // Calls visit(subclass) for type and for each class that derives from it.  False
 // when a visit gives false, or when CPython has no memory for the walk.  Linear in
@@ -418,45 +332,131 @@ template <class Visit>
     return is_done;
 }
 
-// Holds a class one time, with a fresh tag.  A class to which CPython gives no
-// tag has no specialized bytecode, and it stays so.  False when CPython gives no
-// fresh tag.
-[[nodiscard]] static bool hold_class(PyTypeObject* type) {
-    if (type->tp_getattro == read_name) return true;
-    const uint32_t tag = PyUnstable_Type_AssignVersionTag(type) != 0 ? take_fresh_tag() : 0;
+// Puts the slot of the reader and the tag of a trace into a class, and the class into the
+// list.
+static void add_class(HeldClasses& classes, PyTypeObject* type, uint32_t tag) {
+    const TraceTags tags = tags_around(type->tp_version_tag, tag);
+    Py_INCREF(type);
+    classes.push_front(HeldClass{.type = type, .first_slot = type->tp_getattro, .tags = tags});
+    type->tp_getattro = kReaderSlot;
+    type->tp_version_tag = tags.in_trace();
+}
+
+// Holds a class one time for a trace that starts, with a fresh tag.  A class to which
+// CPython gives no tag has no specialized bytecode, and it stays so.  False when
+// CPython gives no fresh tag, and when the row of the trace is gone.
+[[nodiscard]] static bool hold_class(GilHeld const& gil, TraceName trace, PyTypeObject* type) {
+    if (type->tp_getattro == kReaderSlot) return true;
+    const uint32_t tag = PyUnstable_Type_AssignVersionTag(type) != 0 ? take_fresh_tag(gil) : 0;
     if (PyErr_Occurred() != nullptr) {
         PyErr_Clear();
         return false;
     }
-    reader.get()->classes.emplace_front(type, nullptr, tag);
+    return reader.with(gil, [trace, type, tag](ReaderState& state) noexcept {
+        return state.book.hold_class(
+            trace, type->tp_getattro == kReaderSlot,
+            [&classes = state.classes, type, tag]() noexcept { add_class(*classes.get(), type, tag); });
+    });
+}
+
+// Gives a class the first slot of its nearest held base in place of the slot of the
+// reader, and gives true.
+static bool put_slot_back(HeldClasses const& classes, PyTypeObject* type) noexcept {
+    if (type->tp_getattro == kReaderSlot) type->tp_getattro = first_slot_in(classes, type);
     return true;
 }
 
-// Puts the fields of each class back.  A class that C code made in a forward gets
-// one more HeldClass for that.  An error of Python that is set stays set.
-static void release_classes() {
-    PyObject* const error = PyErr_GetRaisedException();
-    static_cast<void>(visit_classes(_PyType_CAST(THPVariableClass), [](PyTypeObject* type) {
-        if (type->tp_getattro == read_name) {
-            const HeldClass made{type, held_base_of(type), 0};
-        }
-        return true;
-    }));
-    reader.get()->classes.clear();
-    PyErr_SetRaisedException(error);
+// Takes each class out of the list, with its first slot.
+[[nodiscard]] static HeldClasses empty_list(HeldClasses& classes) noexcept {
+    for (HeldClass const& held : classes) {
+        if (held.type->tp_getattro == kReaderSlot) held.type->tp_getattro = held.first_slot;
+    }
+    return std::exchange(classes, HeldClasses{});
 }
 
-// Releases the objects of a trace that the book ends.
-static void release_objects(TracePlace place) {
-    Py_XDECREF(std::exchange(reader.get()->objects[place.raw()].known, nullptr));
-    Py_XDECREF(std::exchange(reader.get()->objects[place.raw()].on_name, nullptr));
+// Takes the slot of the reader out of each class when no trace starts or runs, and gives
+// the held classes, whose tags the caller puts back.  Else the classes serve the other
+// traces, the walk stops at the first one, and the list that it gives is empty.  A class
+// that C code made in a forward has the slot of the reader and stands in no list, so the
+// walk gives it the slot of its held base.
+[[nodiscard]] static HeldClasses take_classes(GilHeld const& gil) {
+    static_cast<void>(visit_classes(tensor_class(), [&gil](PyTypeObject* type) {
+        return reader.with(gil, [type](ReaderState const& state) noexcept {
+            return state.book.is_empty() && put_slot_back(*state.classes.get(), type);
+        });
+    }));
+    return reader.with(gil, [](ReaderState& state) noexcept {
+        return state.book.is_empty() ? empty_list(*state.classes.get()) : HeldClasses{};
+    });
+}
+
+// Gives each held class its fields back when no trace is left.  True when the list had a
+// class.  A type watcher can run a whole trace of its own here, so the classes are out of the
+// list, and each one has its first slot.  An error of Python that is set stays set.
+[[nodiscard]] static bool release_classes(GilHeld const& gil) {
+    PyObject* const error = PyErr_GetRaisedException();
+    const HeldClasses classes = take_classes(gil);
+    for (HeldClass const& held : classes) {
+        held.tags.put_back(held.type->tp_version_tag, [&held] { PyType_Modified(held.type); });
+        Py_DECREF(held.type);
+    }
+    PyErr_SetRaisedException(error);
+    return !classes.empty();
+}
+
+// Frees the row that close(book) selects, and gives the objects of its trace to the
+// caller.
+template <class Close>
+[[nodiscard]] static ::fixy::Option<EndedTrace> close_trace(GilHeld const& gil, Close&& close) noexcept {
+    return reader.with(gil, [&close](ReaderState& state) noexcept {
+        return close(state.book).map([&objects = state.objects](ClosedTrace closed) noexcept {
+            return EndedTrace{.trace = closed, .objects = OwnedObjects{std::move(objects[closed.place.raw()])}};
+        });
+    });
+}
+
+// Ends each trace whose row close(book) selects, one after the other.
+template <class Close>
+[[nodiscard]] static EndedTraces end_traces(GilHeld const& gil, Close&& close) {
+    return end_each([&gil, &close]() noexcept { return close_trace(gil, close); },
+                    [&gil] { return release_classes(gil); });
 }
 
 // True when torch.Tensor and each class that derives from it hold the slot of the
-// reader.  Linear in the classes.
-[[nodiscard]] static bool has_each_slot() {
-    return visit_classes(_PyType_CAST(THPVariableClass),
-                         [](PyTypeObject* type) { return type->tp_getattro == read_name; });
+// reader.  Else each trace that runs missed a name.  Linear in the classes.
+[[nodiscard]] static bool look_at_classes(GilHeld const& gil) {
+    const bool has_each =
+        visit_classes(tensor_class(), [](PyTypeObject* type) { return type->tp_getattro == kReaderSlot; });
+    return reader.with(gil, [has_each](ReaderState& state) noexcept { return state.book.note_look(has_each); });
+}
+
+// Takes a row for a trace of the calling thread, with references to its objects, or
+// gives none when each place has a trace.
+[[nodiscard]] static ::fixy::Option<TraceName> open_trace(GilHeld const& gil, TraceKey key,
+                                                          TraceObjects const& objects) noexcept {
+    const TraceThread thread{PyThread_get_thread_ident()};
+    return reader.with(gil, [key, thread, &objects](ReaderState& state) noexcept {
+        return state.book.open(key, thread).map([&state, &objects](TraceName trace) noexcept {
+            state.objects[trace.place.raw()] = hold_objects(objects);
+            return trace;
+        });
+    });
+}
+
+// Starts a trace of the calling thread (start_trace of trace_book.h).
+[[nodiscard]] static bool start_names(GilHeld const& gil, TraceKey key, TraceObjects const& objects) {
+    return start_trace(
+        [&gil, key, &objects]() noexcept { return open_trace(gil, key, objects); },
+        [&gil](TraceName trace) {
+            return visit_classes(tensor_class(),
+                                 [&gil, trace](PyTypeObject* type) { return hold_class(gil, trace, type); });
+        },
+        [&gil](TraceName trace) noexcept {
+            return reader.with(gil, [trace](ReaderState& state) noexcept { return state.book.run(trace); });
+        },
+        [&gil](TraceName trace) {
+            return end_traces(gil, [trace](TraceBook& book) noexcept { return book.close(trace); });
+        });
 }
 
 // The key of a trace from an integer of Python.
@@ -466,57 +466,60 @@ static void release_objects(TracePlace place) {
 // with an integer as its key, or gives False with the classes as before, when
 // CPython is no known version, when it gives no fresh tag, and when kMaxTraces run.
 // Linear in the classes that derive from torch.Tensor.
-static PyObject* read_names(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+static PyObject* read_names(GilHeld const& gil, PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     if (nargs != 3 || !PyLong_Check(args[0]) || !PyFrozenSet_Check(args[1]) || !PyCallable_Check(args[2])) {
         PyErr_SetString(PyExc_TypeError, "read_names takes the key of a trace, a frozenset of names and a function");
         return nullptr;
     }
-    const auto open = [args](TracePlace place) {
-        reader.get()->objects[place.raw()] = TraceObjects{.known = Py_NewRef(args[1]), .on_name = Py_NewRef(args[2])};
-        return visit_classes(_PyType_CAST(THPVariableClass), hold_class);
-    };
     const bool can_read = is_known_python(PY_VERSION_HEX, Py_Version) && THPVariableClass != nullptr;
     return PyBool_FromLong(can_read
-                           && reader.get()->book.start(key_of(args[0]), PyThread_get_thread_ident(), has_each_slot(),
-                                                       open, release_objects, release_classes));
+                           && start_names(gil, key_of(args[0]), TraceObjects{.known = args[1], .on_name = args[2]}));
 }
 
 // see_classes() -> bool.  True when each class holds the slot of the reader.  Else
 // code made a class or wrote the slot of one, and each trace that runs missed a
 // name.  Linear in the classes that derive from torch.Tensor.
-static PyObject* see_classes(PyObject* /*module*/, PyObject* /*no_argument*/) {
-    return PyBool_FromLong(reader.get()->book.note_look(has_each_slot()));
+static PyObject* see_classes(GilHeld const& gil, PyObject* /*module*/, PyObject* /*no_argument*/) {
+    return PyBool_FromLong(look_at_classes(gil));
 }
 
 // end_names(key) -> bool.  Ends the trace with a key, and tells whether it saw each
 // name.  False for a key with no trace, such as an object that is no integer.
 // Linear in the classes that derive from torch.Tensor.
-static PyObject* end_names(PyObject* /*module*/, PyObject* key) {
+static PyObject* end_names(GilHeld const& gil, PyObject* /*module*/, PyObject* key) {
     return PyBool_FromLong(PyLong_Check(key)
-                           && reader.get()->book.end(key_of(key), has_each_slot(), release_objects, release_classes));
+                           && end_after([&gil] { return look_at_classes(gil); },
+                                        [&gil, name = key_of(key)] {
+                                            return end_traces(
+                                                gil, [name](TraceBook& book) noexcept { return book.close_key(name); });
+                                        })
+                                  .has_heard_each);
 }
 
 // end_all_names() -> bool.  Ends each trace of each thread, for the child of a
 // fork.  True when a trace ran.
-static PyObject* end_all_names(PyObject* /*module*/, PyObject* /*no_argument*/) {
-    return PyBool_FromLong(reader.get()->book.end_each(release_objects, release_classes));
+static PyObject* end_all_names(GilHeld const& gil, PyObject* /*module*/, PyObject* /*no_argument*/) {
+    return PyBool_FromLong(end_traces(gil, [](TraceBook& book) noexcept { return book.close_some(); }).has_ended);
 }
 
 CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 5> entries{{
-    {"read_names", _PyCFunction_CAST(read_names), METH_FASTCALL,
+    {"read_names", _PyCFunction_CAST(gil_entry<&read_names>), METH_FASTCALL,
      "Tell a function each other name that code of the thread asks of a tensor, or give False."},
-    {"see_classes", see_classes, METH_NOARGS,
+    {"see_classes", gil_entry<&see_classes>, METH_NOARGS,
      "Mark a miss in each trace of names when a class of a tensor has no reader."},
-    {"end_names", end_names, METH_O, "End the trace of names with a key, and tell whether it saw each name."},
-    {"end_all_names", end_all_names, METH_NOARGS, "End each trace of names of each thread."},
+    {"end_names", gil_entry<&end_names>, METH_O,
+     "End the trace of names with a key, and tell whether it saw each name."},
+    {"end_all_names", gil_entry<&end_all_names>, METH_NOARGS, "End each trace of names of each thread."},
     {nullptr, nullptr, 0, nullptr},
 }};
 
 // Gives a module the entries of the reader, and the flag reads_names, which is
 // true for a version of CPython that the reader knows.  Not 0 with an error of
 // Python.
-[[nodiscard]] static int add_entries(PyObject* module) {
-    if (!fill_once(reader) || PyModule_AddFunctions(module, entries.data()) != 0) return -1;
+[[nodiscard]] static int add_entries(GilHeld const& gil, PyObject* module) {
+    if (!reader.with(gil, [](ReaderState& state) noexcept { return fill_once(state.classes); })
+        || PyModule_AddFunctions(module, entries.data()) != 0)
+        return -1;
     PyObject* const reads_names = is_known_python(PY_VERSION_HEX, Py_Version) ? Py_True : Py_False;
     return PyModule_AddObjectRef(module, "reads_names", reads_names);
 }

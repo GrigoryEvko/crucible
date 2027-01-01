@@ -2402,7 +2402,7 @@ static PyObject* make_module(GilHeld const& gil) {
     count_module(gil);
     if (PyModule_AddObjectRef(module, "HandleStatusError", read_field(gil, &ModuleState::handle_status_error)) != 0
         || PyModule_AddIntConstant(module, "MOST_EVENTS", kMostEvents) != 0
-        || crucible::vessel::name_reader::add_entries(module) != 0) {
+        || crucible::vessel::name_reader::add_entries(gil, module) != 0) {
         Py_DECREF(module);
         return nullptr;
     }
