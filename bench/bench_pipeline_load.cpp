@@ -114,8 +114,11 @@ struct Outcome {
 
 [[nodiscard]] Outcome run_program(::fixy::AffinityMask const& pipeline_cores, Outputs const& outputs,
                                   std::uint32_t nanos_of_one_op, Marks marks) {
+    // The program never pauses, so a pipeline that is too slow loses ops, and the bench sees it.
     Vigil vigil = bench::run_on_cores(pipeline_cores, [] {
-        return crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+        Vigil::Config config{};
+        config.longest_pause = crucible::RecordPauses::Time{0};
+        return crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, std::move(config));
     });
     ::fixy::TestRunnerCtx const waiter{::foundation::effects::testing::test()};
     vigil.flush(waiter).expect("the pipeline of the bench runs");
@@ -148,14 +151,13 @@ struct Outcome {
             entry.num_inputs = kRecords - 1;
             entry.num_outputs = 1;
             std::uint64_t taken = 0;
-            bool const is_recorded = crucible::test::with_synthetic_op(
+            static_cast<void>(crucible::test::with_synthetic_op(
                 entry, records, kRecords, [&vigil, &taken](crucible::ValidatedOp const& valid) noexcept {
                     std::uint64_t const from = bench::rdtsc_start();
                     bool const is_taken = vigil.record_op(valid);
                     taken = bench::rdtsc_end() - from;
                     return is_taken;
-                });
-            outcome.refused_by_the_ring += is_recorded ? 0U : 1U;
+                }));
             if (op % kOpsOfOneSample == 0)
                 outcome.record_nanos.set(op / kOpsOfOneSample,
                                          static_cast<double>(taken) * bench::Timer::ns_per_cycle());
@@ -169,6 +171,7 @@ struct Outcome {
     outcome.program_nanos =
         static_cast<double>(bench::rdtsc_start() - start) * bench::Timer::ns_per_cycle() / static_cast<double>(kOps);
     vigil.flush(waiter).expect("the pipeline of the bench runs");
+    outcome.refused_by_the_ring = vigil.ring_drops();
     outcome.refused_by_the_log = vigil.meta_log_figures().refused_ops;
     return outcome;
 }
