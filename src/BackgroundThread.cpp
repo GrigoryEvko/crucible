@@ -1610,6 +1610,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         // this batch releases their records.  A full log refuses the records of the next
         // op, and that op can come late.
         detect.drop_unclaimable_ops(stage, log);
+        // The program can wait for the places of the marks that this batch took.
+        owner.room_.tell(ctx, RoomCount::forward_marks, owner.reset_.taken_marks());
 
         // The snapshot goes out before the commit marker, so a flush that
         // reads the marker reads this snapshot or a later one.

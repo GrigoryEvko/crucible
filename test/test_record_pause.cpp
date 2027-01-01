@@ -201,6 +201,71 @@ void test_no_op_is_lost(Program const& program, ::fixy::TextView name) {
     });
 }
 
+// Forwards of one op each, which are all equal, so each one after the first is an iteration.  The gate holds
+// the pipeline, so the detect stage takes no mark, and the queue of the marks fills.  Each entry asks for
+// room as a Vigil does.  No forward loses a mark, so each iteration gives a work.
+void test_no_forward_is_lost() {
+    constexpr uint32_t kForwards = 3000;
+    constexpr IterationDetector::ModelNumber kModel{4};
+    with_gated_pipeline([](TraceRig& rig, Gate& gate, BackgroundThread const& bt, auto stopped) noexcept {
+        auto running = std::move(stopped).start(startup());
+        uint32_t waits = 0;
+        for (uint32_t forward = 0; forward < kForwards; ++forward) {
+            if (!bt.has_mark_room()) {
+                ++waits;
+                gate.is_open.store_release(true);
+                CRUCIBLE_TEST_ASSERT(
+                    kTest, bt.wait_for_room(startup(), FullBuffer::forward_marks, 0, deadline_after(kLongTime))
+                               == RoomEnd::has_room);
+            }
+            bt.note_mark(IterationDetector::MarkKind::forward_entry, rig.ring_total_produced());
+            TraceRing::Entry entry{};
+            entry.schema_hash = crucible::SchemaHash{0x600};
+            entry.shape_hash = crucible::ShapeHash{0x470};
+            CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry));
+            bt.note_exit({.length = 1, .model = kModel, .is_whole = true, .use = {}}, rig.ring_total_produced());
+        }
+        // The flush covers the entry of the last forward, which counts each lost one before it.
+        gate.is_open.store_release(true);
+        CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+        CRUCIBLE_TEST_ASSERT(kTest, bt.lost_forwards() == 0);
+        CRUCIBLE_TEST_ASSERT(kTest, waits > 0 && "the queue of the marks did not fill");
+        // The last exit has no op after it, so the detect stage takes it at the end of a batch.
+        while (bt.iterations_completed.get() != kForwards - 1)
+            CRUCIBLE_SPIN_PAUSE;
+        CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+        static_cast<void>(std::move(running).stop());
+        CRUCIBLE_TEST_ASSERT(kTest, bt.works_built() + bt.works_repeated() == kForwards - 1);
+        ::fixy::check::pass(kTest, "  test_no_forward_is_lost: PASSED ({} waits)\n", waits);
+    });
+}
+
+// Forwards with no recorded op, such as the ones that a compiled region replays, leave marks that the detect
+// stage takes only at a later op.  The pipeline is through with each op, so nobody waits for their room.
+void test_a_forward_with_no_op_waits_for_nothing() {
+    Vigil vigil = crucible::mint_vigil(startup(), Vigil::Config{});
+    const MostRecords records = make_records();
+    const auto record_one = [&vigil, &records]() {
+        CRUCIBLE_TEST_ASSERT(kTest, with_op(Program{}, records, 0, [&vigil](ValidatedOp const& op) noexcept {
+                                 (void)vigil.take_entry_marks(vigil.mint_producer_context());
+                                 return vigil.record_op(op);
+                             }));
+    };
+    record_one();
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
+    for (uint32_t forward = 0; forward < 5000; ++forward) {
+        vigil.mark_forward_entry(vigil.mint_producer_context(), IterationDetector::ModelNumber{1});
+        (void)vigil.take_entry_marks(vigil.mint_producer_context());
+        vigil.mark_forward_exit(vigil.mint_producer_context(), IterationDetector::ModelNumber{1},
+                                crucible::ForwardExit::returned);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.record_pauses().count == 0);
+    record_one();
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.lost_forwards() == 0);
+    ::fixy::check::pass(kTest, "  test_a_forward_with_no_op_waits_for_nothing: PASSED\n");
+}
+
 // Fills the ring of a rig and gives the count of its ops.
 uint64_t fill_the_ring(TraceRig& rig) {
     uint64_t ops = 0;
@@ -357,6 +422,8 @@ int main() {
     test_no_op_is_lost(kFillsTheRing, "a full trace ring");
     test_no_op_is_lost(kFillsTheRecords, "a full log of records");
     test_no_op_is_lost(kFillsTheTails, "a full ring of tails");
+    test_no_forward_is_lost();
+    test_a_forward_with_no_op_waits_for_nothing();
     test_a_wait_with_no_pipeline_ends();
     test_a_wait_ends_with_the_pipeline();
     test_a_wait_ends_at_its_deadline();

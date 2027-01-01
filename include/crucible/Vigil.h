@@ -2602,7 +2602,13 @@ private:
     // The cold half of take_entry_marks: clears the marks, and gives the
     // detect stage each mark with the point of the op that takes it: the
     // count of the ops that the producer put into the trace ring before it.
+    //
+    // A program that is many forwards ahead of the detect stage waits here for the places of
+    // its marks (BackgroundThread::has_mark_room), so no forward loses its region.  After a
+    // pause with no room, the marks go over the oldest ones, and lost_forwards counts them.
     [[gnu::cold]] EntryMarks take_pending_entry_marks_(VigilFgCtx const& /*fg*/) noexcept {
+        if (!bg_.shared().has_mark_room()) [[unlikely]]
+            static_cast<void>(has_room_after_pause_(FullBuffer::forward_marks, 0));
         const EntryMarks marks = pending_entry_marks_;
         pending_entry_marks_ = EntryMarks::none;
         const uint64_t point = ring_total_produced();
