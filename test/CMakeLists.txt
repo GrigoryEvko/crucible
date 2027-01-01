@@ -6901,7 +6901,7 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
         loop.derive.test_walk_units loop.derive.test_header_lists
         loop.derive.test_header_costs
         loop.derive.test_mint_inventory loop.derive.test_row_hashes loop.test_inputs loop.test_syntax
-        loop.test_heavy loop.test_heal loop.test_tiers loop.test_plan loop.test_readset
+        loop.test_heavy loop.test_heal loop.test_tiers loop.test_plan loop.test_plan_memo loop.test_readset
         loop.test_preflight loop.test_merge loop.test_memory_use loop.test_page_cache
         loop.test_audit loop.test_farm_far loop.test_away_far loop.test_desk loop.test_ahead
         loop.test_balance

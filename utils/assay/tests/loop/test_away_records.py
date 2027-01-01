@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from assay.core import record, testing
-from assay.loop import away_records, runs
+from assay.loop import away_far, away_records, plan_memo, runs
 
 COST = record.Cost(1.0, 0.5, 0.5, 2.0, 100, 1.0, 3.0)
 
@@ -61,24 +61,24 @@ def merge_cases(expect: testing.Expect) -> None:
 
         same = {"version": 3, "source": "s", "build": "b"}
         near = {**same, "passed": {"test_b": "old", "test_c": "old"}, "failed": {"test_a": "old"}}
-        near |= {"holes": {"test_a": "old"}, "scans": {"near": 1}, "digests": {"/near": [1]}}
-        far = {**same, "passed": {"test_a": "new"}, "failed": {"test_b": "new"}, "holes": {}}
-        far |= {"scans": {"far": 1}, "digests": {"/far": [1]}}
+        near |= {"holes": {"test_a": "old"}, "scans": {"near": 1}}
+        far = {**same, "passed": {"test_a": "new"}, "failed": {"test_b": "new"}, "holes": {}, "scans": {"far": 1}}
         path = tree / "build" / "affected-tests" / "state.json"
         records.take("build/affected-tests/state.json", json.dumps(far).encode())
         found = json.loads(path.read_text(encoding="utf-8"))
-        expect("with no state here, the far one counts with no digest", found == {**far, "digests": {}})
+        expect("with no state here, the far one counts", found == far)
         path.write_text(json.dumps(near), encoding="utf-8")
         records.take("build/affected-tests/state.json", json.dumps(far).encode())
         found = json.loads(path.read_text(encoding="utf-8"))
         results = (found["passed"], found["failed"], found["holes"])
         is_newest = results == ({"test_a": "new", "test_c": "old"}, {"test_b": "new"}, {})
         expect(f"each test has its newest result in the state here: {results}", is_newest)
-        is_own = found["digests"] == {"/near": [1]} and found["scans"] == {"near": 1, "far": 1}
-        expect("the digests of the far files do not come over", is_own)
+        expect("the scans of the two hosts stand together", found["scans"] == {"near": 1, "far": 1})
         for key in same:
             other = away_records.merged_state({**near, key: "different"}, far)
-            expect(f"a state with a different {key} gives way", other == {**far, "digests": {}})
+            expect(f"a state with a different {key} gives way", other == far)
+        own = {plan_memo.MEMO_FILE, plan_memo.TESTS_FILE}
+        expect("the memo of a plan and its list of the tests stay on their host", not own & away_far.RECORD_NAMES)
         path.write_text("no state", encoding="utf-8")
         records.take("build/affected-tests/state.json", json.dumps(far).encode())
         found = json.loads(path.read_text(encoding="utf-8"))

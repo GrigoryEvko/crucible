@@ -51,12 +51,12 @@ def merged_costs(near: str, far: str) -> str:
 def merged_state(near: Mapping[str, Any], far: Mapping[str, Any]) -> dict[str, Any]:
     """Return the state of `loop test` here with the passes and the failures of a far run (the records).
 
-    The kept digests of the far host hold the inodes of its files, so they do not come over.  A near state of a
-    different version or of a different tree gives way to the far one.
+    A near state of a different version or of a different tree gives way to the far one.  The memo of the plan holds the
+    inodes of its host, so it is no record, and it does not come over (assay.loop.plan_memo).
     """
     same = ("version", "source", "build")
     if any(near.get(name) != far.get(name) for name in same):
-        return {**far, "digests": {}}
+        return dict(far)
     found = {name: dict(near.get(name) or {}) for name in RESULTS}
     for name in RESULTS:
         # A test has one result, so its new one takes the place of each older one.

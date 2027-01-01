@@ -37,7 +37,7 @@ The mode and the link
     symbolic link ends with LINKED and the target of the link.  The other
     bits of the mode are not in the answer, because git holds none of them.
 
-Complexity: two stats for each file of a call, and one read of each file that changed or has no kept hash.
+Complexity: one stat for each file of a call, and one read of each file that changed or has no kept hash.
 
 `guard selftest tests.core.test_digests` does a test of the module.
 """
@@ -104,13 +104,13 @@ class DigestMemo:
     def digest(self, path: str) -> str:
         """Return the SHA-256 of the bytes of a file, or MISSING, DIRECTORY or the UNREADABLE reason.
 
-        The answer also tells the executable bit and the target of a link (the mode and the link).  Complexity: two
-        stats on the first call for a path in a call.  A file with no kept hash of the same stat fields also costs one
-        read.
+        The answer also tells the executable bit and the target of a link (the mode and the link).  Complexity: one
+        stat on the first call for a path in a call, and two more calls for a link.  A file with no kept hash of the
+        same stat fields also costs one read.
         """
         found = self._answers.get(path)
         if found is None:
-            found = self._answers[path] = self._read(path) + link_text(path)
+            found = self._answers[path] = self._read(path)
         return found
 
     def _read(self, path: str) -> str:
@@ -121,29 +121,34 @@ class DigestMemo:
         """
         from assay.core import meter
 
+        link = ""
         try:
-            status = os.stat(path)
+            # Most paths are no link, and one call then gives each field.
+            status = os.lstat(path)
+            if stat.S_ISLNK(status.st_mode):
+                link = link_text(path)
+                status = os.stat(path)
         except FileNotFoundError, NotADirectoryError:
-            return MISSING
+            return MISSING + link
         except OSError as error:
-            return f"{UNREADABLE}: {error.strerror}"
+            return f"{UNREADABLE}: {error.strerror}{link}"
         if stat.S_ISDIR(status.st_mode):
-            return DIRECTORY
+            return DIRECTORY + link
         fields = stat_fields(status)
         mode = EXECUTABLE if status.st_mode & stat.S_IXUSR else ""
         kept = self._used.get(path) or self._kept.get(path)
         if kept is not None and kept[:5] == fields:
             self._used[path] = kept
-            return str(kept[5]) + mode
+            return str(kept[5]) + mode + link
         try:
             with open(path, "rb") as handle:
                 digest = hashlib.file_digest(handle, "sha256").hexdigest()
             after = os.stat(path)
         except OSError as error:
-            return f"{UNREADABLE}: {error.strerror}"
+            return f"{UNREADABLE}: {error.strerror}{link}"
         if stat_fields(after) == fields and meter.has_settled(after.st_ctime_ns, self._settle_ns):
             self._used[path] = [*fields, digest]
-        return digest + mode
+        return digest + mode + link
 
     def holds(self, path: str) -> bool:
         """Tell if the memo holds the hash of a file with its stat fields of now.  Complexity: one stat."""

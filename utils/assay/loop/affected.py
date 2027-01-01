@@ -434,7 +434,18 @@ Warm start
     stops only the warm start, and the decision then reports the problem.
     The Planner keeps the parse of each module by its text when forget()
     drops the other facts of a tree.  The decision after the tests then
-    parses only a module with a changed text.
+    parses only a module with a changed text.  A call whose source tree has
+    each fact of the plan memo needs no warm start.
+
+Plan memo
+    The Planner keeps the decision of each test with each fact of the disk
+    that it read (assay.loop.plan_memo).  The next call reads each fact one
+    time, and it decides only the tests with a changed fact again.  A
+    decision reads the disk only through the facts of the Planner (facts).
+    Each new read of the disk in a decision must go through them too, else
+    the memo gives an old decision.  The memo also keeps the digests, and the
+    list of the tests stands beside it.  A test of the master guard has the
+    state of the source tree as one fact (tree_state()).
 
 Reads ahead
     After a change of a base header, each program of the build has new bytes,
@@ -479,8 +490,8 @@ Record
 Digest memo
     A fingerprint holds the SHA-256 of each input file.  The planner reads
     each hash through a memo of the stat fields of the file
-    (assay.core.digests).  The state keeps the memo of the files of the last
-    call.  The next call then hashes only a file with different stat fields.
+    (assay.core.digests).  The plan memo keeps the hashes of the files of the
+    last call.  The next call then hashes only a file with different stat fields.
     After the tests, the record of the record compares the stat fields of
     each input again.  It then hashes only a file that a test changed.  On
     2026-10-17, the decision of 2861 tests took 2.47 s and the record took
@@ -596,6 +607,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import functools
 import hashlib
 import io
 import itertools
@@ -605,6 +617,7 @@ import re
 import select
 import shutil
 import signal
+import stat
 import struct
 import sys
 import tempfile
@@ -626,7 +639,7 @@ from assay.core import record as cost_record
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core.paths import LOOP
-from assay.loop import away, farm, heavy, readset
+from assay.loop import away, farm, heavy, plan_memo, readset
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
 from assay.loop import teststep as test_launcher
@@ -674,6 +687,16 @@ LABELS_PROPERTY = "LABELS"
 # The option of a check that reads the objects or the records of each unit of a build, such as guard_plugin
 # (checks_the_build()).
 BUILD_DIR_OPTION = "--build-dir"
+# The kinds of the facts that a decision reads, apart from the kinds of a read set (the plan memo): the digest of a file,
+# the real path and the kind of a path, the shared libraries of a folder, the environment of a test, the state of the
+# source tree for assay.loop.inputs, its HEAD commit, and the files and the rows of a launcher.
+FACT_DIGEST, FACT_REAL, FACT_PLACE, FACT_LIBRARIES = "digest", "real", "place", "libraries"
+FACT_ENVIRONMENT, FACT_TREE, FACT_HEAD, FACT_LAUNCHER = "environment", "tree", "head", "launcher"
+# The values of FACT_PLACE, and the two environments of FACT_ENVIRONMENT.
+FOLDER, FILE, OTHER, NOTHING = "folder", "file", "other", "nothing"
+LAUNCHED, PLAIN = "launched", "plain"
+# The folder of the tools in the source tree.  assay.loop.inputs reads the text of no other file.
+TOOLS = "utils/"
 # The plan of the last call in the state directory, and its format (the plan).
 PLAN_FILE = "plan.json"
 PLAN_FORMAT = 2
@@ -871,6 +894,15 @@ class Scan:
 def real(path: str) -> str:
     """Return the real absolute path of `path`, without a final slash."""
     return os.path.realpath(path).rstrip("/") or "/"
+
+
+def place_of(path: str) -> str:
+    """Return the kind of a path, with each link followed: FOLDER, FILE, OTHER, or NOTHING for a path with no file."""
+    try:
+        mode = os.stat(path).st_mode
+    except OSError, ValueError:
+        return NOTHING
+    return FOLDER if stat.S_ISDIR(mode) else FILE if stat.S_ISREG(mode) else OTHER
 
 
 def read_trees(build_dir: Path) -> Trees:
@@ -1194,18 +1226,24 @@ def record_digest(build_root: str, name: str) -> str:
 def empty_state(trees: Trees) -> dict[str, object]:
     """Return a state with no record."""
     return {"version": STATE_VERSION, "source": trees.source_root, "build": trees.build_root, "passed": {},
-            "failed": {}, "holes": {}, "scans": {}, "digests": {}}
+            "failed": {}, "holes": {}, "scans": {}}
 
 
-def kept_digests(state: Mapping[str, object]) -> dict[str, list[object]]:
-    """Return the kept hashes of the files of the last call of a state (the digest memo), or none.
-
-    A state of an earlier script has no such field, and each file then gets its hash again.
-    """
-    kept = state.get("digests")
+def kept_digests(memo: Mapping[str, object]) -> dict[str, list[object]]:
+    """Return the kept hashes of the files of the last call in its memo (the digest memo), or none."""
+    kept = memo.get("digests")
     if not isinstance(kept, dict):
         return {}
     return {path: value for path, value in kept.items() if isinstance(path, str) and isinstance(value, list)}
+
+
+def kept_launchers(memo: Mapping[str, object]) -> dict[str, tuple[list[str], tuple[str, ...]]]:
+    """Return the files and the rows of each launcher of a memo (the plan memo), or none for a different shape."""
+    kept = memo.get("launchers")
+    with contextlib.suppress(TypeError, ValueError):
+        if isinstance(kept, dict):
+            return {path: ([str(file) for file in files], tuple(map(str, rows))) for path, (files, rows) in kept.items()}
+    return {}
 
 
 def kept_holes(state: Mapping[str, object]) -> dict[str, str]:
@@ -1233,7 +1271,7 @@ def load_state(path: Path, trees: Trees) -> tuple[dict[str, object], str]:
         return empty_state(trees), f"the state file {path} is not in format {STATE_VERSION}: each executable test runs"
     if state.get("source") != trees.source_root or state.get("build") != trees.build_root:
         return empty_state(trees), f"the state file {path} belongs to other trees: each executable test runs"
-    return state, ""
+    return {part: state.get(part, empty) for part, empty in empty_state(trees).items()}, ""
 
 
 def save_state(path: Path, state: dict[str, object]) -> None:
@@ -1249,23 +1287,58 @@ def save_state(path: Path, state: dict[str, object]) -> None:
 class Planner:
     """Decides for each test if it runs, and computes the fingerprint of each executable test."""
 
-    def __init__(self, trees: Trees, state: dict[str, object], store: ResultStore) -> None:
-        """Keep the trees, the state and the shared store, and start the digest memo with the kept hashes of the state."""
+    def __init__(self, trees: Trees, state: dict[str, object], store: ResultStore,
+                 kept: Mapping[str, object] | None = None) -> None:
+        """Keep the trees, the state and the shared store, and start with the memo of the last call (the plan memo).
+
+        `kept` is the document of memo_document(), or None for a planner with no memo.
+        """
         self.trees = trees
         self.state = state
         self.store = store
-        self.digests = digest_memo.DigestMemo(kept_digests(state))
+        given_memo = {} if kept is None else kept
+        self.digests = digest_memo.DigestMemo(kept_digests(given_memo))
+        # Each decision reads the disk only through the facts.  The memo then knows what each one depends on.
+        self.facts = plan_memo.Facts({
+            FACT_DIGEST: lambda path: self.digests.digest(path),
+            FACT_REAL: real,
+            FACT_PLACE: place_of,
+            FACT_LIBRARIES: lambda path: "\0".join(shared_libraries(path)),
+            FACT_ENVIRONMENT: lambda word: text_digest(self.environment(word)),
+            FACT_TREE: self.tree_state,
+            FACT_HEAD: lambda root: self.deriver(root).head_text(),
+            FACT_LAUNCHER: lambda launcher: text_digest(json.dumps(self.launcher_facts(launcher))),
+            **{kind: functools.partial(readset.state_of, kind) for kind in readset.KINDS},
+        })
+        self.memo = plan_memo.PlanMemo(self.facts)
+        # The state of the source tree of the memo, and the files and the rows of each launcher in that state.
+        self.kept_tree, self.kept_launchers = "", {}
+        # The digest of each module that made one of the kept decisions (the plan memo).
+        self.code: dict[str, str] = {}
+        code = given_memo.get("code")
+        if (given_memo.get("owner") == self.memo_owner() and isinstance(code, dict)
+                and plan_memo.are_same(self.digests, code)):
+            self.memo.load(given_memo)
+            self.kept_tree, self.kept_launchers = str(given_memo.get("tree")), kept_launchers(given_memo)
+            self.code.update(code)
+        self.note_code()
+        # The path of the master guard of the source tree.
+        self.master = os.path.join(trees.source_root, "utils", "bin", GUARD_MASTER)
+        # The text of each environment of FACT_ENVIRONMENT.
+        self.environments: dict[str, str] = {}
         self.used_scans: dict[str, object] = {}
+        # The digest of each ELF file that the decision of now scans.
+        self.scanned: set[str] = set()
         self.launcher_files: dict[str, tuple[list[str], tuple[str, ...]]] = {}
+        # The Deriver of each tree, and the state of its tree from before its first read.
         self.derivers: dict[str, guard_inputs.Deriver] = {}
+        self.derived_states: dict[str, str] = {}
         # The parse of each module, for each Deriver of the planner.  forget() keeps it (the warm start).
         self.parses: guard_inputs.ParseCache = {}
         # The roots of the shared key, the longest first.  A build directory in the source tree then gets its own mark.
         given = ((trees.build_root, cost_store.BUILD_MARK), (trees.source_root, cost_store.ROOT_MARK))
         self.marks = tuple(sorted(given, key=lambda item: -len(item[0])))
-        # The state of each key part, by its kind and its path, and the answer of is_elf() for each file.  Most tests
-        # read the same files, so one decision asks for each answer about four times.  forget() drops both.
-        self.part_states: dict[tuple[str, str], str] = {}
+        # The answer of is_elf() for each digest of a file, which depends only on the bytes.
         self.elf_answers: dict[str, bool] = {}
         # The parsed lines of the read sets and the result of moved() for each path.  Each depends only on its text.
         self.read_lines: dict[str, readset.Entry | None] = {}
@@ -1277,38 +1350,108 @@ class Planner:
         """Forget each digest of this call and each changed fact of a tree.  The next decision compares each input again.
 
         The next answer for a file compares its stat fields with the kept hash (the digest memo).  The next state of a
-        key part comes from the disk.  A Deriver with a changed fact goes, with the inputs of the launchers (the facts
-        of a call of assay.loop.inputs).  The parse of a module stays, by its text.  A module with a new text gets a
-        new parse (the warm start).
+        key part comes from the disk.  A Deriver goes when its tree has a different state than before its first read,
+        else a decision would hold the inputs of the earlier tree as good for the tree of now.  The inputs of the
+        launchers go too.  The parse of a module stays, by its text.  A module with a new text gets a new parse (the
+        warm start).
         """
         self.digests.forget()
+        self.memo.forget()
         self.ahead.clear()
-        self.part_states.clear()
-        self.elf_answers.clear()
-        changed = [root for root, deriver in self.derivers.items() if not deriver.is_current()]
-        for root in changed:
+        self.launcher_files.clear()
+        for root in [root for root, deriver in self.derivers.items() if not self.is_derived_now(root, deriver)]:
             del self.derivers[root]
-        if changed:
-            self.launcher_files.clear()
+
+    def is_derived_now(self, root: str, deriver: guard_inputs.Deriver) -> bool:
+        """Tell if the tree of a Deriver has the state from before the first read, and the same HEAD commit."""
+        with contextlib.suppress(OSError, git.GitError):
+            return deriver.is_current() and self.facts.known(FACT_TREE, root) == self.derived_states.get(root)
+        return False
 
     def deriver(self, root: str) -> guard_inputs.Deriver:
         """Return the reader of the inputs of the tests of the master guard of a tree, one for each tree."""
         if root not in self.derivers:
+            self.derived_states.pop(root, None)
+            with contextlib.suppress(OSError, git.GitError):
+                self.derived_states[root] = self.facts.known(FACT_TREE, root)
             self.derivers[root] = guard_inputs.Deriver(Path(root), self.parses)
         return self.derivers[root]
 
+    def environment(self, word: str) -> str:
+        """Return the text of the environment LAUNCHED or PLAIN for a fingerprint, one time for each call.
+
+        The memo holds only the digest of the text, because the environment of a shell can hold a secret.
+        """
+        if word not in self.environments:
+            self.environments[word] = environment_text(is_launched=word == LAUNCHED)
+        return self.environments[word]
+
+    def note_code(self) -> dict[str, str]:
+        """Add each module that this process loaded to the code of the memo, and return the code (the plan memo).
+
+        The first digest of a module stays, because the process runs the text that it loaded.  Complexity: one digest
+        of each new module.
+        """
+        for path in plan_memo.code_files():
+            if path not in self.code:
+                self.code[path] = self.digests.digest(path)
+        return self.code
+
     def warm(self) -> None:
-        """Calculate the inputs of each rule of the source tree, and keep them for the decision (the warm start)."""
+        """Calculate the inputs of each rule of the source tree, and keep them for the decision (the warm start).
+
+        When the memo still holds for each fact outside the build, no decision needs them, and the function calculates
+        nothing.
+        """
+        build = self.trees.build_root + "/"
+        with contextlib.suppress(OSError, git.GitError):
+            if self.memo.holds_outside(build):
+                return
         self.deriver(self.trees.source_root).warm()
+
+    def tree_state(self, root: str) -> str:
+        """Return the state of a tree for assay.loop.inputs: the list of its files and each file and folder of TOOLS.
+
+        The inputs of the tests of the master guard depend on nothing else, apart from the HEAD commit.  The list comes
+        from git and not from the Deriver, which keeps the list of its first read.
+
+        Raises:
+            git.GitError: If the root is not a git work tree
+        """
+        tracked = git.tracked_files(Path(root), with_new=True)
+        tools = [path for path in tracked if path.startswith(TOOLS)]
+        folders = {os.path.dirname(path) for path in tools}
+        state = hashlib.sha256("\n".join(tracked).encode("utf-8", "surrogateescape"))
+        for path in tools:
+            state.update(self.digests.digest(f"{root}/{path}").encode("utf-8", "surrogateescape"))
+        for folder in sorted(folders):
+            state.update(f"{folder} {readset.state_of(readset.LIST, f'{root}/{folder}')}\n".encode())
+        return state.hexdigest()
+
+    def memo_owner(self) -> list[str]:
+        """Return what the memo belongs to: the Python and the two trees."""
+        return [sys.version, self.trees.source_root, self.trees.build_root]
+
+    def memo_document(self) -> dict[str, object]:
+        """Return the memo of this call for the next one: the decisions with their facts, the code and the digests."""
+        root = self.trees.source_root
+        has_tree = root in self.derivers
+        with contextlib.suppress(OSError, git.GitError):
+            if has_tree:
+                self.kept_tree = self.facts.known(FACT_TREE, root)
+                self.kept_launchers = {path: self.launcher_facts(path) for path in self.launcher_files}
+        return {**self.memo.document(), "owner": self.memo_owner(), "code": self.note_code(), "tree": self.kept_tree,
+                "launchers": self.kept_launchers, "digests": self.digests.entries()}
 
     def scan(self, path: str) -> Scan:
         """Return the scan of an ELF file, from the state when the state holds the scan of the same bytes."""
-        digest = self.digests.digest(path)
+        digest = self.facts.value(FACT_DIGEST, path)
         scans = self.state["scans"]
         assert isinstance(scans, dict)
         stored = Scan.from_json(scans.get(digest))
         result = stored if stored is not None else scan_elf(path, self.trees)
         self.used_scans[digest] = result.to_json()
+        self.scanned.add(digest)
         return result
 
     def read_ahead(self, tests: tuple[ctest_reader.TestEntry, ...]) -> None:
@@ -1344,25 +1487,36 @@ class Planner:
             scans.update(found)
 
     def classify_ahead(self, tests: Sequence[ctest_reader.TestEntry]) -> None:
-        """Classify each test that is no fixture in forked children, and keep each decision (the reads ahead).
+        """Take the kept decision of each test that is no fixture, and classify the others in forked children (the reads
+        ahead).
 
-        After a failure of a child, decision_of() classifies each test itself.  Complexity: classify() for each test,
-        with CLASSIFY_BATCH tests in each child.
+        After a failure of a child, decision_of() classifies each test itself.  Complexity: one look at the memo for
+        each test, and classify() for each test with no kept decision, with CLASSIFY_BATCH tests in each child.
         """
-        chosen = [test for test in tests if not is_fixture(test.command)]
+        chosen: list[ctest_reader.TestEntry] = []
+        for test in tests:
+            if is_fixture(test.command):
+                continue
+            kept = self.kept_decision(test)
+            if kept is None:
+                chosen.append(test)
+            else:
+                self.ahead[test.name] = kept
         if len(chosen) <= CLASSIFY_BATCH:
             return
+        if any(self.master in test.command for test in chosen):
+            # Each child then finds the inputs of the rules, and does not calculate them again.
+            self.deriver(self.trees.source_root).warm()
         unnamed = ctest_reader.TestEntry("", ())
 
-        def classify(batch: Sequence[ctest_reader.TestEntry]) -> tuple[list[Decision], dict[str, digest_memo.Entry],
-                                                                       dict[str, object]]:
-            """Return the decisions of some tests, and the hashes and the scans that only this child used."""
+        def classify(batch: Sequence[ctest_reader.TestEntry]) -> tuple[
+                list[Decision], dict[str, digest_memo.Entry], dict[str, object], plan_memo.Part, dict[str, str]]:
+            """Return the decisions of some tests, their part of the memo and its code, and the hashes and the scans
+            that only this child used."""
             before = self.digests.entries()
-            found = [self.classify(test) for test in batch]
-            decisions = [replace(decision, test=unnamed, reads=None,
-                                 is_current=decision.reads is None or decision.reads.is_current()) for decision in found]
+            decisions = [replace(self.classify(test), test=unnamed, reads=None) for test in batch]
             hashes = {path: entry for path, entry in self.digests.entries().items() if before.get(path) != entry}
-            return decisions, hashes, self.used_scans
+            return decisions, hashes, self.used_scans, self.memo.part(test.name for test in batch), self.note_code()
 
         batches = list(itertools.batched(chosen, CLASSIFY_BATCH, strict=False))
         try:
@@ -1370,11 +1524,25 @@ class Planner:
         except jobserver.ChildFailed as problem:
             check_report.write_line(f"loop test: the decisions ahead stop: {problem}")
             return
-        for batch, (decisions, hashes, scans) in zip(batches, results, strict=True):
+        for batch, (decisions, hashes, scans, part, code) in zip(batches, results, strict=True):
             self.digests.adopt(hashes, is_used=True)
             self.used_scans.update(scans)
+            self.memo.adopt(part)
+            self.code = {**code, **self.code}
             self.ahead.update({test.name: replace(decision, test=test)
                                for test, decision in zip(batch, decisions, strict=True)})
+
+    def kept_decision(self, test: ctest_reader.TestEntry) -> Decision | None:
+        """Return the decision of the memo for a test when each fact of it is the same, else None (the plan memo)."""
+        answer = self.memo.find(test.name, text_digest(canonical(test)))
+        if answer is None:
+            return None
+        kind, reason, fingerprint, shared, static, is_build_free, is_current, scanned = answer
+        scans = self.state["scans"]
+        assert isinstance(scans, dict) and isinstance(scanned, list)
+        self.used_scans.update({digest: scans[digest] for digest in scanned if digest in scans})
+        return Decision(test, str(kind), str(reason), fingerprint=str(fingerprint), shared=str(shared),
+                        static=str(static), is_build_free=bool(is_build_free), is_current=bool(is_current))
 
     def decision_of(self, test: ctest_reader.TestEntry) -> Decision:
         """Return the decision of a child for a test, one time, else the decision of classify() (the reads ahead)."""
@@ -1392,16 +1560,30 @@ class Planner:
         index = program_index(test.command)
         if index is None:
             return None
-        program = real(test.command[index]) if os.path.isabs(test.command[index]) else test.command[index]
+        named = test.command[index]
+        program = self.facts.value(FACT_REAL, named) if os.path.isabs(named) else named
         if not os.path.isabs(program) or not self.trees.is_in_build(program):
             return None
-        return None if os.path.exists(program) and not elf_file.is_elf(program) else program
+        return None if self.facts.value(FACT_PLACE, program) != NOTHING and not self.is_elf(program) else program
 
     def classify(self, test: ctest_reader.TestEntry) -> Decision:
-        """Return the kind of a test and, for an executable test, its fingerprint."""
-        trees = self.trees
+        """Return the kind of a test and, for an executable test, its fingerprint, and keep the decision in the memo."""
         if is_fixture(test.command):
             return Decision(test, KIND_FIXTURE, REASON_FIXTURE)
+        self.scanned = set()
+        self.facts.begin()
+        try:
+            decision = self.decided(test)
+        finally:
+            noted = self.facts.end()
+        self.memo.keep(test.name, text_digest(canonical(test)), noted, [
+            decision.kind, decision.reason, decision.fingerprint, decision.shared, decision.static,
+            decision.is_build_free, decision.is_current, sorted(self.scanned)])
+        return decision
+
+    def decided(self, test: ctest_reader.TestEntry) -> Decision:
+        """Return the decision of classify() for a test that is no fixture.  It reads the disk only through the facts."""
+        trees = self.trees
         index = program_index(test.command)
         if index is None:
             return Decision(test, KIND_SCRIPT, REASON_SCRIPT)
@@ -1415,13 +1597,11 @@ class Planner:
         always = self.property_reason(test)
         if always:
             return Decision(test, KIND_ALWAYS, always)
-        files = sorted({real(item) for item in test.command[start:]
-                        if os.path.isabs(item) and trees.is_in_build(real(item)) and not os.path.isdir(item)})
-        inputs: set[str] = set(files) | {program}
-        texts: tuple[str, ...] = (environment_text(is_launched=False),)
-        if launcher:
-            launcher_files, texts = self.launcher_inputs(launcher)
-            inputs.update(launcher_files)
+        named = {self.facts.value(FACT_REAL, item) for item in test.command[start:] if os.path.isabs(item)}
+        inputs = {path for path in named if trees.is_in_build(path) and self.facts.value(FACT_PLACE, path) != FOLDER}
+        inputs.add(program)
+        launcher_files, texts = self.launcher_inputs(launcher)
+        inputs.update(launcher_files)
         directories: set[str] = set()
         lifted = self.source_reason(test, start)
         for item in sorted(inputs):
@@ -1438,7 +1618,8 @@ class Planner:
         if not is_usable or (lifted and reads is None):
             return Decision(test, KIND_ALWAYS, lifted if is_usable else REASON_READS, static=static)
         fingerprint, shared = self.fingerprints(test, inputs, directories, texts, reads)
-        return Decision(test, KIND_EXECUTABLE, "", fingerprint=fingerprint, shared=shared, static=static, reads=reads)
+        return Decision(test, KIND_EXECUTABLE, "", fingerprint=fingerprint, shared=shared, static=static, reads=reads,
+                        is_current=reads is None or self.is_current(reads))
 
     def script_decision(self, test: ctest_reader.TestEntry) -> Decision:
         """Return the decision for a script test: KIND_TRACED with a usable read set, else KIND_SCRIPT (the script test).
@@ -1451,12 +1632,11 @@ class Planner:
             return Decision(test, KIND_ALWAYS, always)
         start, launcher, options = launcher_options(test.command)
         build_root = self.trees.build_root
-        named = [real(item) for item in test.command[start:] if os.path.isabs(item)]
-        inputs = {path for path in named if self.trees.is_in_build(path) and not os.path.isdir(path)}
-        texts: tuple[str, ...] = (environment_text(is_launched=False),)
-        if launcher:
-            launcher_files, texts = self.launcher_inputs(launcher)
-            inputs.update(launcher_files)
+        named = [self.facts.value(FACT_REAL, item) for item in test.command[start:] if os.path.isabs(item)]
+        inputs = {path for path in named
+                  if self.trees.is_in_build(path) and self.facts.value(FACT_PLACE, path) != FOLDER}
+        launcher_files, texts = self.launcher_inputs(launcher)
+        inputs.update(launcher_files)
         static, _ = self.fingerprints(test, inputs, set(), texts)
         if options.trace == test_launcher.TRACE_NEVER:
             return Decision(test, KIND_SCRIPT, REASON_UNTRACED, static=static)
@@ -1466,9 +1646,18 @@ class Planner:
         fingerprint, shared = self.fingerprints(test, inputs, set(), texts, reads)
         names_build = any(build_root in item for item in (*test.command[start:], *test.words_of("ENVIRONMENT")))
         reads_build = any(self.trees.is_in_build(entry.path) for entry in reads.key_parts())
-        is_build_free = not names_build and not reads_build and reads.is_current()
+        is_current = self.is_current(reads)
+        is_build_free = not names_build and not reads_build and is_current
         return Decision(test, KIND_TRACED, "", fingerprint=fingerprint, shared=shared, static=static, reads=reads,
-                        is_build_free=is_build_free)
+                        is_build_free=is_build_free, is_current=is_current)
+
+    def is_current(self, reads: readset.ReadSet) -> bool:
+        """Tell if each key part of a read set has the signature that it had at the end of the run.
+
+        Complexity: one look at a fact for each key part.
+        """
+        return all(self.facts.value(readset.READ if entry.kind == readset.EXEC else entry.kind, entry.path) == entry.end
+                   for entry in reads.key_parts())
 
     def read_set(self, test: ctest_reader.TestEntry, start: int) -> tuple[bool, readset.ReadSet | None]:
         """Return True when a test has no read set or a usable one, and its usable read set or None (the read set).
@@ -1476,9 +1665,11 @@ class Planner:
         `start` is the index of the command after the test launcher.  Complexity: one read of the read set.
         """
         path = readset.read_set_file(self.trees.build_root, test.name)
+        if self.facts.value(FACT_DIGEST, path) == digest_memo.MISSING:
+            return True, None
         found = readset.read(path, self.read_lines)
         if found is None:
-            return not os.path.exists(path), None
+            return False, None
         is_pass = found.status == 0 or not self.is_pass_at_zero(test)
         is_usable = is_pass and found.is_settled and found.command == tuple(test.command[start:])
         return is_usable, found if is_usable else None
@@ -1505,21 +1696,29 @@ class Planner:
         position = index + 1
         while position < len(command) and command[position].startswith("-"):
             position += 1
-        master = os.path.join(self.trees.source_root, "utils", "bin", GUARD_MASTER)
-        if position >= len(command) or not os.path.isabs(command[position]) or real(command[position]) != master:
+        if (position >= len(command) or not os.path.isabs(command[position])
+                or self.facts.value(FACT_REAL, command[position]) != self.master):
             return None
         start, launcher = launcher_prefix(command)
         assignments = [*test.words_of("ENVIRONMENT"), *env_assignments(command, start, index)]
         variables = {item.split("=", 1)[0] for item in assignments if "=" in item}
         words = command[position + 1:]
-        found = self.deriver(self.trees.source_root).test_inputs(words, variables)
+        root = self.trees.source_root
+        found = self.deriver(root).test_inputs(words, variables)
+        try:
+            self.facts.value(FACT_TREE, root)
+            if found is not None and any(text.startswith(guard_inputs.HEAD_TEXT) for text in found.texts):
+                self.facts.value(FACT_HEAD, root)
+        except git.GitError:
+            self.facts.refuse()
         if found is None:
             return None
         values = [*command[start:], *(item.split("=", 1)[1] for item in assignments if "=" in item)]
-        named = tuple(real(value) for value in values if os.path.isabs(value))
+        named = tuple(self.facts.value(FACT_REAL, value) for value in values if os.path.isabs(value))
         build = found.build
         if not build and words[:1] == ("selftest",):
-            directory = next((path for path in named if self.trees.is_in_build(path) and os.path.isdir(path)), "")
+            directory = next((path for path in named if self.trees.is_in_build(path)
+                              and self.facts.value(FACT_PLACE, path) == FOLDER), "")
             build = f"the group test reads the build directory {directory}" if directory else ""
         unknown = (found.always or self.property_reason(test, frozenset({guard_inputs.TREE_FIXTURE}))
                    or self.source_reason(test, start, position))
@@ -1527,7 +1726,7 @@ class Planner:
         built = next((path for path in found.files if self.trees.is_in_build(path)), "")
         if not build and built:
             build = f"the test reads {built} of the build directory"
-        return GuardFacts(found, always, unknown, build, start, launcher, master, named)
+        return GuardFacts(found, always, unknown, build, start, launcher, self.master, named)
 
     def guard_decision(self, test: ctest_reader.TestEntry, index: int) -> Decision | None:
         """Return the decision of a test of the master guard with inputs, or None for each other test.
@@ -1542,16 +1741,11 @@ class Planner:
             return None
         if facts.always:
             return Decision(test, KIND_ALWAYS, facts.always)
-        files = set(facts.found.files)
-        texts = list(facts.found.texts)
-        if facts.launcher:
-            launcher_files, launcher_texts = self.launcher_inputs(facts.launcher)
-            files.update(launcher_files)
-            texts += launcher_texts
-        else:
-            texts.append(environment_text(is_launched=False))
-        files.update(path for path in facts.named if path != facts.master and os.path.isfile(path))
-        fingerprint, shared = self.fingerprints(test, files, set(), tuple(texts))
+        launcher_files, launcher_texts = self.launcher_inputs(facts.launcher)
+        files = {*facts.found.files, *launcher_files}
+        files.update(path for path in facts.named
+                     if path != facts.master and self.facts.value(FACT_PLACE, path) == FILE)
+        fingerprint, shared = self.fingerprints(test, files, set(), (*facts.found.texts, *launcher_texts))
         return Decision(test, KIND_GUARD, "", fingerprint=fingerprint, shared=shared, static=fingerprint)
 
     def launcher_inputs(self, launcher: str) -> tuple[list[str], tuple[str, ...]]:
@@ -1561,14 +1755,31 @@ class Planner:
         meters of a test).  The texts are the rows of the rules of the launcher in the registry, and
         the clean environment of the test (environment_text()).  A change of
         a different row then changes no input.  One time for each call of the
-        script.
+        script.  A test with no launcher, "", gets the whole environment of the script and reads no such file.
+        """
+        word = LAUNCHED if launcher else PLAIN
+        self.facts.value(FACT_ENVIRONMENT, word)
+        if not launcher:
+            return [], (self.environment(word),)
+        self.facts.value(FACT_LAUNCHER, launcher)
+        files, rows = self.launcher_facts(launcher)
+        return files, (*rows, self.environment(word))
+
+    def launcher_facts(self, launcher: str) -> tuple[list[str], tuple[str, ...]]:
+        """Return the files and the rows of a launcher, from the memo while the source tree is the one of the memo.
+
+        One time for each call of the script.  Complexity: one parse of each module of the closure, or one look at the
+        state of the tree.
         """
         if launcher not in self.launcher_files:
             root = os.path.dirname(os.path.dirname(os.path.dirname(real(launcher))))
+            kept = self.kept_launchers.get(launcher) if root == self.trees.source_root else None
+            with contextlib.suppress(git.GitError):
+                if kept is not None and self.facts.known(FACT_TREE, root) == self.kept_tree:
+                    self.launcher_files[launcher] = kept
+                    return kept
             meter = self.deriver(root).meter_inputs(LAUNCHER_MODULE, test_launcher.ROWS)
-            files = list(meter.files)
-            texts = (*meter.texts, environment_text(is_launched=True))
-            self.launcher_files[launcher] = (files, texts)
+            self.launcher_files[launcher] = (list(meter.files), meter.texts)
         return self.launcher_files[launcher]
 
     def property_reason(self, test: ctest_reader.TestEntry, fixtures: frozenset[str] = frozenset()) -> str:
@@ -1602,7 +1813,7 @@ class Planner:
                 if found:
                     return f"the property {name} names {found[0]} of the source tree"
         for directory in test.words_of("WORKING_DIRECTORY"):
-            if self.trees.is_source_only(real(directory)):
+            if self.trees.is_source_only(self.facts.value(FACT_REAL, directory)):
                 return f"the working directory {directory} is in the source tree"
         return ""
 
@@ -1616,9 +1827,10 @@ class Planner:
         digest cache does not hold.
         """
         files = set(inputs)
+        value = self.facts.value
         for directory in directories:
-            files.update(shared_libraries(directory))
-        digests = sorted((path, self.digests.digest(path)) for path in files)
+            files.update(path for path in value(FACT_LIBRARIES, directory).split("\0") if path)
+        digests = sorted((path, value(FACT_DIGEST, path)) for path in files)
         read_parts = None if reads is None else sorted(
             (entry.kind, entry.path, self.part_state(entry.kind, entry.path)) for entry in reads.key_parts()
         )
@@ -1646,18 +1858,14 @@ class Planner:
 
         One time for each kind and path between two calls of forget().
         """
-        key = (kind, path)
-        found = self.part_states.get(key)
-        if found is None:
-            is_file = kind in (readset.READ, readset.EXEC)
-            found = self.part_states[key] = self.digests.digest(path) if is_file else readset.state_of(kind, path)
-        return found
+        return self.facts.value(FACT_DIGEST if kind in (readset.READ, readset.EXEC) else kind, path)
 
     def is_elf(self, path: str) -> bool:
-        """Tell if a file starts with the ELF magic, one time for each path between two calls of forget()."""
-        found = self.elf_answers.get(path)
+        """Tell if a file starts with the ELF magic, one time for each digest of a file."""
+        digest = self.facts.value(FACT_DIGEST, path)
+        found = self.elf_answers.get(digest)
         if found is None:
-            found = self.elf_answers[path] = elf_file.is_elf(path)
+            found = self.elf_answers[digest] = elf_file.is_elf(path)
         return found
 
     def moved(self, path: str) -> str:
@@ -2544,7 +2752,6 @@ def update_state(state: dict[str, object], planner: Planner, decisions: list[Dec
             after.kind in FINGERPRINTED
             and after.static == decision.static
             and after.is_current
-            and (after.reads is None or after.reads.is_current())
         )
         status = statuses.get(name)
         if status == ctest_reader.TestStatus.RUN and is_same:
@@ -2564,8 +2771,6 @@ def update_state(state: dict[str, object], planner: Planner, decisions: list[Dec
             passed.pop(name, None)
     earlier = state["scans"] if is_partial and isinstance(state["scans"], dict) else {}
     state["scans"] = {**earlier, **planner.used_scans}
-    earlier_digests = kept_digests(state) if is_partial else {}
-    state["digests"] = {**earlier_digests, **planner.digests.entries()}
 
 
 def save_history(recorder: loop_history.Recorder, build_dir: Path) -> None:
@@ -2645,11 +2850,12 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
         recorder = loop_history.Recorder(build_dir, Path(trees.source_root), jobs)
         state_path = state_dir / "state.json"
         state, note = load_state(state_path, trees)
-        planner = Planner(trees, state, ResultStore())
-        warmer = threading.Thread(target=planner.warm, name="loop-test-warm", daemon=True)
-        warmer.start()
+        memo_path = state_dir / plan_memo.MEMO_FILE
+        planner = Planner(trees, state, ResultStore(), plan_memo.read_file(memo_path))
         parse: ParseRuns | None = None
         if should_build and not plan_only:
+            warmer = threading.Thread(target=planner.warm, name="loop-test-warm", daemon=True)
+            warmer.start()
             with recorder.start_build():
                 status = build(build_dir, jobs)
             recorder.finish_build(status)
@@ -2657,20 +2863,26 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
                 print(f"loop test: the build failed with exit code {status}.  No test ran.")
                 save_history(recorder, build_dir)
                 return 1
+            warmer.join()
+            # The warm start read the facts beside the build, and the build and a person can change them.
+            planner.forget()
         elif not should_build:
             print("loop test: --no-build: the script does not make sure that each executable is current.")
         if note:
             print(f"loop test: {note}")
         if not plan_only:
             farm.announce_build(str(build_dir))
-        tests = list_tests(build_dir)
-        warmer.join()
+        tests = plan_memo.kept_tests(build_dir, state_dir / plan_memo.TESTS_FILE, build_program(build_dir, "ctest"),
+                                     planner.digests, lambda: list_tests(build_dir))
+        planner.memo.retain({test.name for test in tests})
         if is_build_only:
             shutil.rmtree(build_dir / cost_record.FIXTURE_DIRECTORY, ignore_errors=True)
         unsettled = unsettled_fixtures(build_dir, Path(trees.source_root), tests) if only is not None else frozenset()
         planner.read_ahead(tuple(test for test in tests
                                  if (only is None or test.name in only) and is_labeled(test, labels)))
         decisions = planner.decide(tests, run_all, only, is_build_only, unsettled, labels, is_own_only)
+        # A call that stops in its tests leaves the memo too.
+        plan_memo.write_file(memo_path, planner.memo_document())
         if is_parse_apart:
             leave_parse_builds(decisions)
         elif should_build and not plan_only and not is_build_only and not leaves_parse_builds(decisions):
@@ -2714,6 +2926,7 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
             return 2
         update_state(state, planner, decisions, statuses, tests)
         save_state(state_path, state)
+        plan_memo.write_file(memo_path, planner.memo_document())
         planner.store.hold_bound()
         rows_cache = cache.cache_root(cost_meter.ROWS_CACHE)
         if rows_cache is not None:
@@ -3845,8 +4058,19 @@ def read_ahead_cases(expect: DetailedExpect) -> None:
         planner.classify_ahead(many)
         planner.forget()
         expect("a later change forgets each decision of a child", planner.ahead == {}, "")
+        paths[0].write_bytes(synthetic_elf(allocated=b"\0", other=b"a new program"))
+        touched = {test.name for test in many if test.command[0] == str(paths[0])}
+        with mock.patch.object(planner, "classify", side_effect=AssertionError):
+            planner.classify_ahead(many)
+        expect("the memo of the children gives back each decision but those of the changed program",
+               set(planner.ahead) == {test.name for test in many} - touched and len(touched) == 2
+               and all(planner.ahead[test.name] == decision for test, decision in zip(many, wanted, strict=True)
+                       if test.name not in touched), str(sorted(planner.ahead)[:3]))
+        planner = planner_of()
         planner.classify_ahead(many[:CLASSIFY_BATCH])
         expect("one batch stays in the process", planner.ahead == {}, "")
+        wanted[0] = planner.classify(many[0])
+        planner = planner_of()
         captured = io.StringIO()
         with (contextlib.redirect_stdout(captured),
               mock.patch.object(planner, "classify", side_effect=AssertionError("a planted defect"))):
