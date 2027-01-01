@@ -4,8 +4,10 @@ Run
     The rule starts the pinned mypy (`setup install mypy`, assay.setup.install)
     through assay.core.proc, in the directory utils/ of the tree, on each file
     of the scope (assay.guard.engines.meta.package).  The options are
-    --strict, --output json, --scripts-are-modules, --python-version 3.14 and
-    --no-sqlite-cache.  The cache of mypy is the cache "mypy" of the cache
+    --strict, --output json, --scripts-are-modules, --no-site-packages,
+    --python-version 3.14 and --no-sqlite-cache.  With --no-site-packages,
+    mypy reads no package that a host happens to have, so each host gives the
+    same verdict.  The cache of mypy is the cache "mypy" of the cache
     root (assay.core.cache).  mypy checks the hash of each file against its
     cache, and each run writes a cache file with one rename.  The runs of the
     tree and of the plants can then share the cache.  The SQLite cache of
@@ -86,6 +88,7 @@ OPTIONS = (
     "--output",
     "json",
     "--scripts-are-modules",
+    "--no-site-packages",
     "--python-version",
     PYTHON_VERSION,
     "--no-color-output",

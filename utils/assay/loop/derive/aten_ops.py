@@ -69,6 +69,7 @@ from __future__ import annotations
 import argparse
 import ast
 import hashlib
+import importlib
 import itertools
 import sys
 import tempfile
@@ -290,8 +291,10 @@ def load_schema_model(torch_dir: Path) -> ModuleType:
         raise SystemExit(f"no torchgen under {torch_dir}. The schema grammar must come from the fork "
                          f"that built the wheel, so point --torch-dir at its site-packages.")
     sys.path.insert(0, str(torch_dir))
-    import torchgen.model as model  # noqa: PLC0415  (the path insert above decides which one loads)
-    if Path(model.__file__).resolve() != model_file.resolve():
+    # The path insert above decides which torchgen loads.  A name in a string keeps the package out of the types of this
+    # module, because most hosts have no torchgen.
+    model = importlib.import_module("torchgen.model")
+    if model.__file__ is None or Path(model.__file__).resolve() != model_file.resolve():
         raise SystemExit(f"torchgen loads from {model.__file__}, not from {torch_dir}. "
                          f"Remove the other torchgen from the path.")
     return model
