@@ -303,9 +303,9 @@ struct BroadcastOwner final {
     }
 };
 
-// The ends of mint_broadcast after a move or a close.  The emptied binding stops each door (the
-// guard of an end of fixy/concurrent/BroadcastChannel.h).  A holder keeps the end, because no rule
-// reads the member of a holder.
+// The ends of mint_broadcast after a move or a close.  The emptied position stops a push, and the
+// emptied binding each other door (the guard of an end of fixy/concurrent/BroadcastChannel.h).  A
+// holder keeps the end, because no rule reads the member of a holder.
 enum class SpentBroadcastEnd : std::uint8_t {
     push_after_a_move,
     push_after_the_close,
@@ -680,8 +680,8 @@ void moved_from_handles_end_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(test, BroadcastOwner::attack<BroadcastAttack::second_end_of_the_producer>, kEmptied);
     ::fixy::check::expect_dies(test, BroadcastOwner::attack<BroadcastAttack::visit_after_a_move>, kEmptied);
     ::fixy::check::expect_dies(test, BroadcastOwner::attack<BroadcastAttack::second_end_of_a_consumer>, kEmptied);
-    ::fixy::check::expect_dies(test, use_a_spent_broadcast_end<SpentBroadcastEnd::push_after_a_move>, kNoChannel);
-    ::fixy::check::expect_dies(test, use_a_spent_broadcast_end<SpentBroadcastEnd::push_after_the_close>, kNoChannel);
+    ::fixy::check::expect_dies(test, use_a_spent_broadcast_end<SpentBroadcastEnd::push_after_a_move>, kEmptied);
+    ::fixy::check::expect_dies(test, use_a_spent_broadcast_end<SpentBroadcastEnd::push_after_the_close>, kEmptied);
     ::fixy::check::expect_dies(test, use_a_spent_broadcast_end<SpentBroadcastEnd::second_close>, kNoChannel);
     ::fixy::check::expect_dies(test, use_a_spent_broadcast_end<SpentBroadcastEnd::receive_after_a_move>, kNoChannel);
     ::fixy::check::expect_dies(test, use_a_spent_broadcast_end<SpentBroadcastEnd::batch_receive_after_the_close>,

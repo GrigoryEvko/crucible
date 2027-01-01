@@ -28,10 +28,16 @@
 //   mint also give two brands, so the ends of two channels have two types.
 //
 // Guard of an end
-//   An end reaches its channel only through its binding (foundation/ChannelBinding.h).  A move
-//   empties the binding of its source, and close() empties the binding of its end.  Each door tests
-//   the binding, and a spent end ends the process there.  So a spent end names no channel, also
-//   when it outlives the mint.  The test is one compare of a pointer that the door loads anyway.
+//   An end has a binding of its channel (foundation/ChannelBinding.h) and its position in the ring.
+//   A move empties both in its source, and close() empties both in its end.
+//   A receive reads the ring first, so a consumer reaches the ring only through its binding.  Each
+//   of its doors tests the binding, and a spent consumer ends the process there.  The test is one
+//   compare of a pointer that the door loads anyway.
+//   A push compares the two counts of its position first, and an emptied position has no room.  The
+//   path with no room ends the process for it before it reads the ring.  So a producer pushes
+//   through a Ref of the channel, and a push with room pays no test for a spent end.  Only a batch
+//   push of no item gives zero before that look.
+//   So no spent end reads the ring, also when it outlives the mint.
 //
 // Lost ends
 //   No rule sees an end that is lost in a holder whose own && member returns early (the end of a
@@ -122,6 +128,7 @@
 #include <foundation/core/List.h>
 #include <foundation/core/OneOf.h>
 #include <foundation/core/Record.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/RingCells.h>
 #include <foundation/core/ScopeMint.h>
@@ -160,8 +167,10 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
     BroadcastProducer final {
     using item_type = typename Channel::value_type;
 
-    // The channel, until a move or close() empties the binding (the guard of an end).
+    // The channel, until a move or close() empties the binding, and the same channel for a push,
+    // which its position guards (the guard of an end).
     ::foundation::ChannelBinding<Channel> channel_;
+    ::foundation::core::Ref<Channel, ::foundation::core::stated_brand_t<typename Channel::brand_type>> const ring_;
     typename Channel::producer_position own_;
 
     // The key of the doors through which only the producer pushes and ends.
@@ -178,7 +187,7 @@ public:
 
     [[nodiscard]] BroadcastProducer(Channel& channel, ::foundation::BindingKey<Channel> key,
                                     typename Channel::producer_position&& own) noexcept
-        : channel_{channel, key}, own_{std::move(own)} {}
+        : channel_{channel, key}, ring_{::foundation::core::to(channel)}, own_{std::move(own)} {}
     BroadcastProducer(BroadcastProducer const&) = delete("a broadcast channel has one producer");
     BroadcastProducer& operator=(BroadcastProducer const&) = delete("a broadcast channel has one producer");
     [[nodiscard]] BroadcastProducer(BroadcastProducer&&) noexcept = default;
@@ -192,14 +201,12 @@ public:
     }
 
     // Pushes the item, or gives false when the ring is full or no consumer is left.
-    [[nodiscard]] CRUCIBLE_HOT bool try_push(item_type const& item) noexcept {
-        return channel_->push(key_{}, own_, item);
-    }
+    [[nodiscard]] CRUCIBLE_HOT bool try_push(item_type const& item) noexcept { return ring_->push(key_{}, own_, item); }
 
     // Pushes the first items of rest that the known room holds, drops them from rest, and gives
     // their count.  The consumers see them at one publish.  Complexity: linear in the items.
     [[nodiscard, gnu::hot]] std::size_t try_push_batch(::foundation::core::View<item_type const>& rest) & noexcept {
-        std::size_t const count = channel_->push_batch(key_{}, own_, rest);
+        std::size_t const count = ring_->push_batch(key_{}, own_, rest);
         rest = rest.suffix_after(count);
         return count;
     }
