@@ -3109,6 +3109,10 @@ private:
         return found;
     }
 
+    // True for a loan that the walk of a body assumes.  The body does not know the object of such a loan, so
+    // no pointer names it (the order in a body).
+    bool is_assumed(int loan) const { return loans_[loan].pair.lender != 0; }
+
     // The number of the assumed loans of the parameter DECL in the loans of a path, beside the ones that the
     // caller gives it (the order in a body).  No name has a negative number.
     static int assumed_id(int id) { return -2 - id; }
@@ -4290,7 +4294,7 @@ private:
         int found = kNoPlace;
         for (int loan : held->second) {
             int const named = loans_[loan].place;
-            if (named == kNoPlace || named == found) {
+            if (named == kNoPlace || named == found || is_assumed(loan)) {
                 continue;
             }
             if (found != kNoPlace) {
@@ -4314,7 +4318,7 @@ private:
         int found = kNoPlace;
         for (int loan : loans_at(call)) {
             int const place = loans_[loan].place;
-            if (place == kNoPlace || place == found) {
+            if (place == kNoPlace || place == found || is_assumed(loan)) {
                 continue;
             }
             if (found != kNoPlace) {
@@ -4583,7 +4587,8 @@ private:
         std::vector<int> runs;
         for (int loan : loans) {
             int const place = loans_[loan].place;
-            if (place == kNoPlace || places_.holds(places_.root(places_.root_decl(member)), place)) {
+            if (place == kNoPlace || is_assumed(loan)
+                || places_.holds(places_.root(places_.root_decl(member)), place)) {
                 continue;
             }
             if (is_object_of(place, target)) {
@@ -4785,7 +4790,7 @@ private:
         }
         for (int index : lent) {
             int const place = loans_[index].place;
-            if (loans_[index].is_guess || loans_[index].pair.lender != 0 || !ends_with_frame(place)) {
+            if (loans_[index].is_guess || is_assumed(index) || !ends_with_frame(place)) {
                 continue;
             }
             tree const type = place == object ? places_.type(object) : part;
@@ -5133,7 +5138,7 @@ private:
         }
         for (int index : loans) {
             Loan const loan = loans_[index];
-            if (loan.pair.lender != 0) {
+            if (is_assumed(index)) {
                 continue;
             }
             int const member = loan.place != kNoPlace ? sibling_member(loan.place, target) : kNoPlace;
@@ -8539,7 +8544,7 @@ private:
     // in the callee gives a fact of this body (the order in a body).
     void keep_assumed_apart(Argument& argument) const {
         auto const first = std::stable_partition(argument.loans.begin(), argument.loans.end(),
-                                                 [&](int loan) { return loans_[loan].pair.lender == 0; });
+                                                 [&](int loan) { return !is_assumed(loan); });
         argument.assumed.assign(first, argument.loans.end());
         argument.loans.erase(first, argument.loans.end());
     }

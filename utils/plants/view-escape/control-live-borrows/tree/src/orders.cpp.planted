@@ -1,5 +1,7 @@
 // A call gives a View and its owner to two parameters, and the body of the callee reads the View
-// before the end of the owner, or it ends an owner of a different View.
+// before the end of the owner, or it ends an owner of a different View.  An element can hold a View
+// too, and a pointer into an array of such elements names no element that goes into the array.
+#include <foundation/Platform.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Region.h>
 
@@ -52,6 +54,27 @@ unsigned long read_and_drop(Items&& items, View view) noexcept {
     unsigned long const size = view.size();
     static_cast<void>(take_items(std::move(items)));
     return size;
+}
+
+struct Note {
+    View view{};
+    Items items{};
+};
+
+struct Seat {
+    Note* note = nullptr;
+};
+
+using Notes = fc::HeapArray<Note>;
+
+Seat seat_of(Notes& notes CRUCIBLE_LIFETIMEBOUND) noexcept;
+void seat_of(Notes&& notes) = delete("a seat of a temporary array outlives it");
+
+Note exchange_in(Notes& notes, Note&& value) noexcept {
+    Seat const seat = seat_of(notes);
+    Note held = std::move(*seat.note);
+    *seat.note = std::move(value);
+    return held;
 }
 
 unsigned long callee_reads_first() noexcept {

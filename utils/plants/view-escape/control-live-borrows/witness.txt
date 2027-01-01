@@ -595,9 +595,11 @@ flag two_members -freflection
 exit two_members pass
 
 # In the unit orders the callee reads the View first, or the owner that ends is no owner of the View.
+# The pointer of the seat (65) is a quarantine line.
 compile orders src/orders.cpp must-consume=on
 flag orders -freflection
 exit orders pass
+finding orders quarantine raw-pointer-object src/orders.cpp:65:11 | note
 
 # In the unit owner_swaps a callee moves the owner into the object of a different argument, which lives.
 compile owner_swaps src/owner_swaps.cpp must-consume=on
