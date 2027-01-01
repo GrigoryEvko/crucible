@@ -357,6 +357,12 @@ public:
         detail::own_elements_(&cells_[first.raw()], room_to_end_(first));
     }
 
+    // The same for at most count cells from first on, and for no cell past the end of the cells.
+    [[gnu::always_inline]] void own_run(Index<Capacity> first, std::size_t count) noexcept {
+        std::size_t const room = room_to_end_(first);
+        detail::own_elements_(&cells_[first.raw()], count < room ? count : room);
+    }
+
     // Asks the cache for the lines of Count cells from first on, and wraps at the end of the
     // cells.  It asks for each line in which a cell of the run starts, and for each later line of
     // a cell that is longer than a line.  The end of the last cell can lie in one line more, and
