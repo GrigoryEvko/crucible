@@ -332,7 +332,11 @@
 //     holds a borrow that is not const, through a reference, a pointer or a
 //     class that refers to an object, of a part that two threads cannot
 //     write.  Such a borrow can name a plain private part of the class, and
-//     no type tells which object it names.  Such a door holds the rule when the nested class
+//     no type tells which object it names.  An array hides neither one: the
+//     check reads its elements (OwnerWriter and PlainBorrow).  A value in a
+//     cell that states handoff_cell{} belongs to the cell on its way between
+//     two sides, so the pointer of an owner in it, such as a BoxCell, names
+//     the block of that owner.  Such a door holds the rule when the nested class
 //     is a proof holder, when it takes a proof of the class, or when it gives
 //     the token of a claim door.  A const door gets no exemption, because a
 //     pointer, a Ref or a binding of the nested class still writes the class.
@@ -1175,132 +1179,226 @@ struct DoorFinding {
     return DoorFinding{.verdict = DoorVerdict::unproven};
 }
 
-// True when an object of the type can write the owner (the nested classes):
-// the type is the owner, a reference or a pointer to the owner that is not
-// const, or a class whose base, member or type argument reaches it, read by
-// the walk of foundation/reflect/TypeComponents.h.  A walk deeper than depth
-// levels counts as a reach, so the check fails closed.  Complexity: linear in
-// the parts of the type, to depth levels.
-[[nodiscard]] consteval bool can_write_owner(std::meta::info type, std::meta::info owner, int depth) {
-    namespace refl = ::foundation::reflect;
-    if (depth <= 0) return true;
-    std::meta::info target = std::meta::dealias(type);
-    if (std::meta::is_reference_type(target)) target = std::meta::remove_reference(target);
-    if (std::meta::is_pointer_type(target)) target = std::meta::remove_pointer(target);
-    if (std::meta::is_const_type(target)) return false;
-    const std::meta::info bare = refl::bare_type(target);
-    if (bare == owner) return true;
-    if (!is_class_or_union(bare) || !std::meta::is_complete_type(bare)) return false;
-    for (const refl::TypeNode& part : refl::member_components_of(refl::TypeNode{bare, true})) {
-        if (part.was_const) continue;
-        if (part.type == owner || can_write_owner(part.type, owner, depth - 1)) return true;
-    }
-    // A class that refers to an object states it, as a Ref and a
-    // ChannelBinding do, and the target is the one that borrow_target_of
-    // reads.  A cell holds the object of its first type argument, and an
-    // owner states the arguments that it owns, as a Box does.  Each other type
-    // argument can be a tag or a brand, which names no object.  The walk
-    // follows the owned arguments of each class, also outside the base: the
-    // mark only adds a reach.
-    const StatedMarks marks{bare};
-    if (std::meta::has_template_arguments(bare)) {
-        for (const refl::TypeNode& owned : owned_argument_nodes(bare, marks.owned())) {
-            if (owned.was_const) continue;
-            if (owned.type == owner || can_write_owner(owned.type, owner, depth - 1)) return true;
+// True when is_hit(type) is true for an object that the class keeps, that no member names and
+// that is not const: each type argument that the class owns (rule 6), and the payload of a
+// cell (the annotations).  parts are the kept parts of the class.  A scalar argument is no
+// part, so is_hit does not get it.  Complexity: linear in the type arguments.
+template <class Test>
+[[nodiscard]] consteval bool keeps_object(std::meta::info type, ::foundation::core::detail::TypeParts const& parts,
+                                          Test const& is_hit) {
+    using ::foundation::core::detail::PartFact;
+    const ::foundation::core::detail::PartRun run = parts.run();
+    for (std::size_t index = 0; index < parts.argument_count; ++index) {
+        const ::foundation::core::detail::TypePart argument = run[index];
+        if (argument.has(PartFact::is_owned) && !argument.has(PartFact::was_const) && is_hit(argument.type)) {
+            return true;
         }
     }
-    if (marks.has(^^refers) || marks.has(^^refers_unique) || marks.has(^^refers_deep)) {
-        const BorrowTarget borrowed = borrow_target_of(bare);
-        if (!borrowed.is_found || borrowed.node.was_const) return false;
-        return borrowed.node.type == owner || can_write_owner(borrowed.node.type, owner, depth - 1);
-    }
-    if (!marks.has(^^payload_cell) || !std::meta::has_template_arguments(bare)) return false;
-    const refl::TypeNodeList arguments = refl::argument_components_of(refl::TypeNode{bare, true});
-    if (arguments.empty() || arguments.begin()->is_value_argument || arguments.begin()->was_const) return false;
-    return arguments.begin()->type == owner || can_write_owner(arguments.begin()->type, owner, depth - 1);
+    // The kept fact of a payload cell holds only for a class of the base, and the mark of each
+    // other class counts here too, because it only adds a reach.
+    const bool is_cell = parts.is_payload_cell || (parts.states_cell && states(type, ^^payload_cell));
+    return is_cell && parts.first_argument != std::meta::info{} && !parts.is_first_argument_const
+        && is_hit(parts.first_argument);
 }
 
-// The depth of the walks of a nested class and of the parameters of its doors
-// (can_write_owner and holds_plain_borrow).  A walk deeper than it counts as a
-// write of the owner, so the check fails closed.  The walks reach the cells of
-// the ring of a channel, such as the value of a cell, at about six levels.  The
-// deepest door takes the iteration detector of the background pipeline.  Its walk
-// ends at a column of the chunks of a ChunkQueue, at 18 levels.
-inline constexpr int nested_walk_depth = 20;
+// The predicate "a place of the type can write the owner" on the walk engine of
+// foundation/core/TypeWalk.h (the nested classes).  A hit is a place of the owner that is not
+// const, and that the root holds or reaches: a base, a member, an element of an array, the
+// target of a reference, of a pointer or of a borrow, and an object that a class keeps
+// (keeps_object).  Each other type argument can be a tag or a brand, which names no
+// object.  The walk follows the owned arguments of each class, also outside the base, because
+// the mark only adds a reach.
+//
+// A borrow can name its target in its statement alone, as a class that holds a number does, so
+// the walk reads the target that the kept parts give (TypeParts).  A class that is only
+// declared shows no part, and it counts as no writer.  A class whose state reflection does not
+// show counts as one, so the check fails closed.
+class OwnerWriter {
+public:
+    using Walk = ::foundation::core::detail::TypeWalk;
+    using Node = ::foundation::core::detail::WalkNode;
+    using Region = ::foundation::core::detail::WalkRegion;
 
-consteval bool can_write_plain_through(std::meta::info type, std::meta::info owner, int depth);
+    consteval explicit OwnerWriter(std::meta::info owner) noexcept : owner_{owner} {}
 
-// True when an object of the type holds a borrow that is not const, through a
-// reference, a pointer or a class that refers to an object, of a part that
-// two threads cannot write (the nested classes).  A borrow of the owner is a
-// reach of the owner, which can_write_owner reads.  Complexity: linear in the
-// components of the type, to closed_walk_depth levels.
-[[nodiscard]] consteval bool holds_plain_borrow(std::meta::info type, std::meta::info owner, int depth) {
-    namespace refl = ::foundation::reflect;
-    if (depth <= 0) return true;
-    std::meta::info target = std::meta::dealias(type);
-    bool is_borrow = false;
-    if (std::meta::is_reference_type(target)) {
-        target = std::meta::remove_reference(target);
-        is_borrow = true;
-    }
-    if (std::meta::is_pointer_type(target)) {
-        target = std::meta::remove_pointer(target);
-        is_borrow = true;
-    }
-    if (std::meta::is_const_type(target)) return false;
-    const std::meta::info bare = refl::bare_type(target);
-    if (is_borrow) return can_write_plain_through(bare, owner, depth - 1);
-    if (!is_class_or_union(bare) || !std::meta::is_complete_type(bare)) return false;
-    for (const refl::TypeNode& part : refl::member_components_of(refl::TypeNode{bare, true})) {
-        if (part.was_const) continue;
-        const bool is_plain = part.was_reference ? can_write_plain_through(part.type, owner, depth - 1)
-                                                 : holds_plain_borrow(part.type, owner, depth - 1);
-        if (is_plain) return true;
-    }
-    const StatedMarks marks{bare};
-    if (std::meta::has_template_arguments(bare)) {
-        for (const refl::TypeNode& owned : owned_argument_nodes(bare, marks.owned())) {
-            if (!owned.was_const && holds_plain_borrow(owned.type, owner, depth - 1)) return true;
+    // True for a place of the owner that is not const.  A place of another class goes to the
+    // list.  A pointer and an array stand for their target and their element, at each depth,
+    // and a const pointer still names its target as its target type tells.
+    [[nodiscard]] consteval bool lists_writer(Walk& walk, std::meta::info type) const {
+        std::meta::info place = std::meta::dealias(type);
+        if (std::meta::is_reference_type(place)) place = std::meta::dealias(std::meta::remove_reference(place));
+        for (;;) {
+            if (std::meta::is_pointer_type(place)) {
+                place = std::meta::dealias(std::meta::remove_pointer(place));
+            } else if (std::meta::is_array_type(place)) {
+                place = std::meta::dealias(std::meta::remove_all_extents(place));
+            } else {
+                break;
+            }
         }
+        if (std::meta::is_const_type(place)) return false;
+        const std::meta::info bare = ::foundation::reflect::bare_type(place);
+        if (bare == owner_) return true;
+        if (is_class_or_union(bare)) walk.push_reached(bare, Region::first);
+        return false;
     }
-    if (marks.has(^^refers) || marks.has(^^refers_unique) || marks.has(^^refers_deep)) {
-        const BorrowTarget borrowed = borrow_target_of(bare);
-        if (!borrowed.is_found || borrowed.node.was_const) return false;
-        return can_write_plain_through(borrowed.node.type, owner, depth - 1);
+
+    [[nodiscard]] consteval bool visit(Walk& walk, Node const& node) const {
+        namespace engine = ::foundation::core::detail;
+        if (!node.may_read) return false;
+        const engine::HeldRun members = walk.held_parts(node);
+        for (std::size_t index = 0; index < members.size(); ++index) {
+            const engine::TypePart part = members[index];
+            if (part.has(engine::PartFact::was_const)) continue;
+            // A part with kept parts is a class that the node holds by value, so the walk
+            // opens it with no second read of its name.
+            if (part.kept != std::meta::info{} && part.type != owner_) {
+                walk.push_held(part, Region::first);
+            } else if (lists_writer(walk, part.type)) {
+                return true;
+            }
+        }
+        // A closure states nothing about its captures.
+        if (engine::is_closure_class_(node.type)) return false;
+        const engine::TypeParts parts = walk.open(node);
+        const auto is_hit = [this, &walk](std::meta::info type) consteval { return lists_writer(walk, type); };
+        if (keeps_object(node.type, parts, is_hit)) return true;
+        return parts.borrow_target != std::meta::info{} && !parts.is_borrow_target_const
+            && lists_writer(walk, parts.borrow_target);
     }
-    if (!marks.has(^^payload_cell) || !std::meta::has_template_arguments(bare)) return false;
-    const refl::TypeNodeList arguments = refl::argument_components_of(refl::TypeNode{bare, true});
-    if (arguments.empty() || arguments.begin()->is_value_argument || arguments.begin()->was_const) return false;
-    return holds_plain_borrow(arguments.begin()->type, owner, depth - 1);
+
+    consteval void on_unreadable(Node const& /*node*/) const noexcept {}
+
+private:
+    std::meta::info owner_{};
+};
+
+// The predicate "a value of the type holds a borrow that is not const of a part that two
+// threads cannot write" on the walk engine (the nested classes).  Such a borrow can name a
+// plain private part of the owner, and no type tells which object it names.  A borrow of the
+// owner itself is a reach of the owner, which OwnerWriter reads.
+//
+//   held       a value of the nested class, at each depth, and each element of an array.  Each
+//              reference, each pointer and each borrow in it that is not const gives its
+//              target to the region borrowed
+//   handed     a value in a cell of the base that states handoff_cell{}, such as a cell of a
+//              ring, at each depth.  The cell owns the value from the moment one side puts it
+//              in until the other side takes it out.  In such a value, an owner of the base that
+//              states by_arguments{} gives the objects that it owns, and the walk reads no
+//              member of it, as rule 6 does.  The pointer of a BoxCell names the block that the
+//              cell owns, so it names no part of the owner.  Each other pointer and each borrow
+//              gives its target to the region borrowed, as in held
+//   borrowed   an object behind such a borrow.  Each part of it is borrowed too.  A scalar and
+//              a pointer are plain, so each one is a hit, and so is a class that is only
+//              declared.  A class that states synchronized{} or payload_cell{} ends the way:
+//              the walk of the shared write checks that statement where it reads the class.
+//              So this walk asks no property, and it does not come back to the check of the
+//              owner
+class PlainBorrow {
+public:
+    using Walk = ::foundation::core::detail::TypeWalk;
+    using Node = ::foundation::core::detail::WalkNode;
+    using Region = ::foundation::core::detail::WalkRegion;
+
+    static constexpr Region held = Region::first;
+    static constexpr Region handed = Region::second;
+    static constexpr Region borrowed = Region::third;
+
+    consteval explicit PlainBorrow(std::meta::info owner) noexcept : owner_{owner} {}
+
+    // Lists the class that a value of the type holds in the region, held or handed, or the
+    // target of the type when it is a reference, a pointer or an array of pointers.  True for a
+    // plain target.
+    [[nodiscard]] consteval bool lists_held(Walk& walk, std::meta::info type, Region region) const {
+        std::meta::info place = std::meta::dealias(type);
+        bool is_borrow = std::meta::is_reference_type(place);
+        if (is_borrow) place = std::meta::dealias(std::meta::remove_reference(place));
+        if (std::meta::is_array_type(place)) place = std::meta::dealias(std::meta::remove_all_extents(place));
+        if (std::meta::is_pointer_type(place)) {
+            place = std::meta::dealias(std::meta::remove_pointer(place));
+            is_borrow = true;
+        }
+        if (is_borrow) return lists_borrowed(walk, place);
+        if (std::meta::is_const_type(place)) return false;
+        const std::meta::info bare = ::foundation::reflect::bare_type(place);
+        if (is_class_or_union(bare)) walk.push_reached(bare, region);
+        return false;
+    }
+
+    // Lists the class of a borrowed object.  True for an object that two plain writes race on.
+    [[nodiscard]] consteval bool lists_borrowed(Walk& walk, std::meta::info type) const {
+        std::meta::info place = std::meta::dealias(type);
+        if (std::meta::is_reference_type(place)) place = std::meta::dealias(std::meta::remove_reference(place));
+        if (std::meta::is_array_type(place)) place = std::meta::dealias(std::meta::remove_all_extents(place));
+        if (std::meta::is_const_type(place)) return false;
+        const std::meta::info bare = ::foundation::reflect::bare_type(place);
+        if (bare == owner_ || std::meta::is_function_type(bare)) return false;
+        if (!is_class_or_union(bare)) return true;
+        if (states(bare, ^^synchronized) || states(bare, ^^payload_cell)) return false;
+        if (!std::meta::is_complete_type(bare)) return true;
+        walk.push_reached(bare, borrowed);
+        return false;
+    }
+
+    [[nodiscard]] consteval bool visit(Walk& walk, Node const& node) const {
+        namespace engine = ::foundation::core::detail;
+        if (!node.may_read) return false;
+        if (node.region == borrowed) {
+            // The kept parts hold no scalar member, and each scalar is a hit here.
+            for (const ::foundation::reflect::TypeNode& part : walk.direct_parts(node)) {
+                if (!part.was_const && lists_borrowed(walk, part.type)) return true;
+            }
+            return false;
+        }
+        // A closure states nothing about its captures.
+        const bool is_closure = engine::is_closure_class_(node.type);
+        const engine::TypeParts parts = is_closure ? engine::TypeParts{} : walk.open(node);
+        const Region region = parts.is_handoff_cell ? handed : node.region;
+        // The kept fact states_by_arguments holds only for a class of the base.
+        if (region == held || !parts.states_by_arguments) {
+            const engine::HeldRun members = walk.held_parts(node);
+            for (std::size_t index = 0; index < members.size(); ++index) {
+                const engine::TypePart part = members[index];
+                if (part.has(engine::PartFact::was_const)) continue;
+                if (part.kept != std::meta::info{}) {
+                    walk.push_held(part, region);
+                } else if (part.has(engine::PartFact::was_reference) ? lists_borrowed(walk, part.type)
+                                                                     : lists_held(walk, part.type, region)) {
+                    return true;
+                }
+            }
+        }
+        const auto is_hit = [this, &walk, region](std::meta::info type) consteval {
+            return lists_held(walk, type, region);
+        };
+        if (keeps_object(node.type, parts, is_hit)) return true;
+        return parts.borrow_target != std::meta::info{} && !parts.is_borrow_target_const
+            && lists_borrowed(walk, parts.borrow_target);
+    }
+
+    // A class whose state reflection does not show counts as plain, so the check fails closed.
+    consteval void on_unreadable(Node const& /*node*/) const noexcept {}
+
+private:
+    std::meta::info owner_{};
+};
+
+// True when a place of the type can write the owner (OwnerWriter).  Complexity: linear in the
+// distinct classes that the type reaches, times the scan of the list.
+[[nodiscard]] consteval bool can_write_owner(std::meta::info type, std::meta::info owner) {
+    namespace engine = ::foundation::core::detail;
+    const OwnerWriter predicate{owner};
+    engine::TypeWalk walk{type, engine::unread_class_rule_v<OwnerWriter>};
+    return predicate.lists_writer(walk, type) || engine::drain_walk_(walk, predicate);
 }
 
-// True when a borrow that is not const of an object of the type can write a
-// part that two threads cannot write.  The walk reads the parts of the type
-// one by one, and each part of a borrowed object is borrowed too.  A scalar
-// and a pointer are plain.  The walk trusts a class that states synchronized{}
-// or payload_cell{}: the walk of the shared write checks the statement where
-// it reads that class.  It runs no walk of a property, so it does not come
-// back to the check of the owner.  A part that it cannot read counts as plain.
-// Complexity: linear in the parts of the type, to nested_walk_depth levels.
-consteval bool can_write_plain_through(std::meta::info type, std::meta::info owner, int depth) {
-    namespace refl = ::foundation::reflect;
-    if (depth <= 0) return true;
-    std::meta::info target = std::meta::dealias(type);
-    if (std::meta::is_reference_type(target)) target = std::meta::remove_reference(target);
-    if (std::meta::is_const_type(target)) return false;
-    if (std::meta::is_array_type(target)) {
-        return can_write_plain_through(std::meta::remove_all_extents(target), owner, depth);
-    }
-    const std::meta::info bare = refl::bare_type(target);
-    if (bare == owner || std::meta::is_function_type(bare)) return false;
-    if (!is_class_or_union(bare)) return true;
-    if (states(bare, ^^synchronized) || states(bare, ^^payload_cell)) return false;
-    if (!std::meta::is_complete_type(bare)) return true;
-    for (const refl::TypeNode& part : refl::member_components_of(refl::TypeNode{bare, true})) {
-        if (!part.was_const && can_write_plain_through(part.type, owner, depth - 1)) return true;
-    }
-    return false;
+// True when a value of the type holds a plain borrow (PlainBorrow).  Complexity: that of
+// can_write_owner.
+[[nodiscard]] consteval bool holds_plain_borrow(std::meta::info type, std::meta::info owner) {
+    namespace engine = ::foundation::core::detail;
+    const PlainBorrow predicate{owner};
+    engine::TypeWalk walk{type, engine::unread_class_rule_v<PlainBorrow>};
+    return predicate.lists_held(walk, type, PlainBorrow::held) || engine::drain_walk_(walk, predicate);
 }
 
 // True when the nested class is a proof holder of the owner (the nested
@@ -1363,9 +1461,7 @@ consteval bool can_write_plain_through(std::meta::info type, std::meta::info own
     static_cast<void>(
         refl::find_parameter(function, [owner, &does_reach_owner, &has_proof, &open_token](std::meta::info parameter) {
             const refl::TypeNode part = refl::node_reached_indirectly(std::meta::type_of(parameter));
-            if (!part.was_const && (part.type == owner || can_write_owner(part.type, owner, nested_walk_depth))) {
-                does_reach_owner = true;
-            }
+            if (!part.was_const && can_write_owner(part.type, owner)) does_reach_owner = true;
             if (is_proof_parameter(part, owner)) has_proof = true;
             if (open_token == std::meta::info{} && is_open_token_of(part.type, owner)) open_token = part.type;
             return false;
@@ -1453,8 +1549,7 @@ consteval void check_nested_doors(std::meta::info scope, std::meta::info owner, 
             // no door of it, also no template door that a probe body cannot
             // fill.
             if (!is_proof_holder(nested, owner)) {
-                const bool does_class_reach = can_write_owner(nested, owner, nested_walk_depth)
-                                           || holds_plain_borrow(nested, owner, nested_walk_depth);
+                const bool does_class_reach = can_write_owner(nested, owner) || holds_plain_borrow(nested, owner);
                 DoorFinding finding{};
                 const std::meta::info door =
                     refl::find_member(nested, std::meta::access_context::unchecked(),

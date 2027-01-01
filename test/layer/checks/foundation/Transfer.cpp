@@ -6,12 +6,14 @@
 #include <foundation/Sharded.h>
 #include <foundation/SlotCell.h>
 #include <foundation/SoleWriterProof.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/OneOf.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/RingCells.h>
 #include <foundation/core/RunSet.h>
 #include <foundation/core/StaticText.h>
 #include <foundation/core/Strided.h>
@@ -340,13 +342,81 @@ template <class First, class T>
 struct[[= refers{^^T}]] NamesTargetOnly {
     int count = 0;
 };
-static_assert(detail::can_write_owner(^^NamesTargetOnly<OwnerOfDoors const, OwnerOfDoors>, ^^OwnerOfDoors,
-                                      detail::nested_walk_depth));
-static_assert(!detail::can_write_owner(^^NamesTargetOnly<OwnerOfDoors, OwnerOfDoors const>, ^^OwnerOfDoors,
-                                       detail::nested_walk_depth));
-static_assert(detail::holds_plain_borrow(^^NamesTargetOnly<int const, int>, ^^OwnerOfDoors, detail::nested_walk_depth));
-static_assert(!detail::holds_plain_borrow(^^NamesTargetOnly<int, int const>, ^^OwnerOfDoors,
-                                          detail::nested_walk_depth));
+static_assert(detail::can_write_owner(^^NamesTargetOnly<OwnerOfDoors const, OwnerOfDoors>, ^^OwnerOfDoors));
+static_assert(!detail::can_write_owner(^^NamesTargetOnly<OwnerOfDoors, OwnerOfDoors const>, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^NamesTargetOnly<int const, int>, ^^OwnerOfDoors));
+static_assert(!detail::holds_plain_borrow(^^NamesTargetOnly<int, int const>, ^^OwnerOfDoors));
+
+// An array hides no writer, and neither does a pointer to a pointer or a pointer to an array.
+// The const of the target counts, and the const of a pointer does not.
+static_assert(detail::can_write_owner(^^OwnerOfDoors* [2], ^^OwnerOfDoors));
+static_assert(detail::can_write_owner(^^OwnerOfDoors* const*, ^^OwnerOfDoors));
+static_assert(detail::can_write_owner(^^OwnerOfDoors (*)[2], ^^OwnerOfDoors));
+static_assert(!detail::can_write_owner(^^OwnerOfDoors const* [2], ^^OwnerOfDoors));
+struct HoldsPointers {
+    ::foundation::core::FixedArray<int*, 2> counts{};
+};
+struct HoldsReaders {
+    ::foundation::core::FixedArray<int const*, 2> counts{};
+};
+static_assert(detail::holds_plain_borrow(^^HoldsPointers, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^HoldsPointers[3], ^^OwnerOfDoors));
+static_assert(!detail::holds_plain_borrow(^^HoldsReaders[3], ^^OwnerOfDoors));
+static_assert(!detail::holds_plain_borrow(^^::foundation::core::Atomic<int>* [2], ^^OwnerOfDoors));
+
+// A class can keep the object of its type argument as a number, which no member names.  The
+// mark tells it, and a class that holds such a class reaches the object too.
+template <class T>
+struct[[= by_arguments{}]] KeepsByNumber {
+    std::uint64_t number = 0;
+};
+struct HoldsKeepers {
+    KeepsByNumber<int*> counts{};
+    KeepsByNumber<OwnerOfDoors*> owners{};
+};
+static_assert(detail::can_write_owner(^^KeepsByNumber<OwnerOfDoors*>, ^^OwnerOfDoors));
+static_assert(!detail::can_write_owner(^^KeepsByNumber<OwnerOfDoors const*>, ^^OwnerOfDoors));
+static_assert(detail::can_write_owner(^^HoldsKeepers, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^KeepsByNumber<int*>, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^HoldsKeepers, ^^OwnerOfDoors));
+
+// A cell of a ring owns its value from the push to the pop.  The value of a BoxCell names the
+// block that the cell owns, so its pointer names no part of the owner.  A cell with a raw
+// pointer, or with a class that holds one, owns no block behind it.  A BoxCell outside of such a
+// cell is a place of the nested class itself, and its pointer counts.
+class RingAuthority;
+using OwnedBlock = ::foundation::core::BoxCell<OwnerOfDoors, RingAuthority>;
+static_assert(!detail::holds_plain_borrow(^^::foundation::core::RingCells<OwnedBlock, 4>, ^^HoldsReaders));
+static_assert(!detail::holds_plain_borrow(^^::foundation::core::RingCell<OwnedBlock>, ^^HoldsReaders));
+static_assert(detail::holds_plain_borrow(^^::foundation::core::RingCells<int*, 4>, ^^HoldsReaders));
+static_assert(detail::holds_plain_borrow(^^::foundation::core::RingCells<HoldsPointers, 4>, ^^HoldsReaders));
+static_assert(!detail::holds_plain_borrow(^^::foundation::core::RingCells<HoldsReaders, 4>, ^^OwnerOfDoors));
+static_assert(detail::holds_plain_borrow(^^OwnedBlock[4], ^^HoldsReaders));
+static_assert(detail::holds_plain_borrow(^^OwnedBlock, ^^HoldsReaders));
+static_assert(detail::holds_plain_borrow(^^::foundation::core::RingCell<int*>, ^^HoldsReaders));
+
+// The control of the fixtures neg_synchronized_nested_array_of_owners and
+// neg_synchronized_nested_array_of_plain_borrows: a class of their shape, whose nested class
+// holds one cell of a ring with a box in it.  The door of the nested class takes no proof, and
+// the check admits the class, because the cell owns the block that the pointer of the box names.
+class[[= synchronized{}]] CountsBesideACell {
+public:
+    CountsBesideACell() = default;
+    CountsBesideACell(CountsBesideACell const&) = delete("a count of two threads does not copy");
+    CountsBesideACell& operator=(CountsBesideACell const&) = delete("a count of two threads does not copy");
+
+    class Handle {
+        ::foundation::core::RingCell<OwnedBlock> cell_{};
+        int uses_ = 0;
+
+    public:
+        void count_use() noexcept { ++uses_; }
+    };
+
+private:
+    int count_ = 0;
+};
+static_assert(Synchronized<CountsBesideACell>);
 
 // A class whose parts are Synchronized is a target that two threads can
 // write.  EndpointClaim holds one Atomic of the base.

@@ -2526,6 +2526,18 @@ foundation_neg_compile_test(neg_synchronized_nested_part_reference
   "failed: .anonymous.::Counter"
   "Counter::Handle::bump\\(\\)"
   "Counter::count_")
+# An array hides no writer: the check looks into an array of pointers to the class, and into
+# an array of pointers to a plain part of it.
+foundation_neg_compile_test(neg_synchronized_nested_array_of_owners
+  "and a door of a nested class of it can write the class"
+  "failed: .anonymous.::Counter"
+  "Counter::Handle::bump\\(\\)"
+  "Counter::count_")
+foundation_neg_compile_test(neg_synchronized_nested_array_of_plain_borrows
+  "and a door of a nested class of it can write the class"
+  "failed: .anonymous.::Counter"
+  "Counter::Handle::bump\\(\\)"
+  "Counter::count_")
 # The cell of an owner names its writer in its type, so a proof of another
 # owner of the same role does not store.
 foundation_neg_compile_test(neg_atomic_owner_cell_proof_of_another_owner

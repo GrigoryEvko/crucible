@@ -34,6 +34,7 @@ rule step-cost
 @build/test/CMakeFiles/test_product_borrow_roster.dir/test_product_borrow_roster.cpp.o | compile | 165.045 | - | the owner decision of 2026-11-15 on budget limits: the metadata log in segments adds the turns and the huge pages of its ring to the headers of these units
 @build/test/CMakeFiles/test_record_pause_random.dir/test_record_pause_random.cpp.o | compile | 140.016 | - | the owner decision of 2026-11-15 on budget limits
 @build/test/CMakeFiles/test_region_cache.dir/test_region_cache.cpp.o | compile | 142.393 | - | the owner decision of 2026-11-15 on budget limits: each unit with the record path compiles the wait for room one time
+@build/test/CMakeFiles/test_resnet.dir/test_resnet.cpp.o | compile | 140.06 | - | the owner decision of 2026-11-15 on budget limits
 @build/test/CMakeFiles/test_serialize.dir/test_serialize.cpp.o | compile | 170.603 | - | the owner decision of 2026-11-15 on budget limits: the metadata log in segments adds the turns and the huge pages of its ring to the headers of these units
 @build/test/CMakeFiles/test_trace_loader.dir/test_trace_loader.cpp.o | compile | 140.052 | - | the owner decision of 2026-11-15 on budget limits: the parts of a loaded trace say when their blocks end, and each such type is one more instance
 @build/test/CMakeFiles/test_vigil.dir/test_vigil.cpp.o | compile | 198.432 | - | the owner decision of 2026-11-15 on budget limits: each unit with the record path compiles the wait for room one time
