@@ -734,8 +734,8 @@ def check_scan(paths: list[str]) -> int:
     if is_cold_seen:
         print(
             "check_windows: a window in cold code follows a cold call on each path to its row.  Print through the "
-            "doors of the harness (THE PRINT DOORS of bench/bench_harness.h), and call no report() or other cold "
-            "function before the rows"
+            "doors of the harness (the print doors of bench/bench_harness.h), load the facts of the host with "
+            "bench::load_host_facts(), and call no report() or other cold function before the rows"
         )
     if is_undrained_seen:
         print(

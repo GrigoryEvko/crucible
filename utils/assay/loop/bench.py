@@ -8,6 +8,10 @@ Steps for each bench
     2. A bench whose x86-64 level is above the level of the host does not
        start, and a warning names the two levels (the check of
        assay.core.x86level).  The next bench runs.
+       A bench with a timed window in cold code, or with one that holds no
+       work of its row, does not start either.  The command prints the
+       windows, the next bench runs, and the exit is 1
+       (assay.loop.bench_windows).
     3. It runs the bench through the launcher of assay.loop.caps, when the
        build loads BPF (the cache entry BPF_ENTRY) and the launcher is ready
        (the capabilities).
@@ -386,6 +390,7 @@ from assay.loop import (
     bench_line,
     bench_record,
     bench_scale,
+    bench_windows,
     caps,
     heavy,
 )
@@ -2136,6 +2141,7 @@ def run(root: Path, request: Request, settings: Settings) -> int:
     if request.should_build:
         build_steal_tool(build_cmake, build_dir)
     clock = steal_clock_of((build_dir,))
+    has_refused = False
     for target in request.targets:
         binary = built_binary(build_cmake, build_dir, target, request.should_build)
         try:
@@ -2144,6 +2150,10 @@ def run(root: Path, request: Request, settings: Settings) -> int:
             raise BenchError(f"the x86-64 level of the host cannot be read: {problem}") from None
         if refusal is not None:
             warn(refusal)
+            continue
+        if warn_of_windows(root, build_dir, binary):
+            warn(f"{target} does not run, because a row of it gives no time of its code")
+            has_refused = True
             continue
         words = (str(binary), *request.bench_args, *host_profile_words(os.environ))
         placed = tuple(caps.wrapped(words)) if is_launched else words
@@ -2162,7 +2172,22 @@ def run(root: Path, request: Request, settings: Settings) -> int:
         if status != 0:
             return status
         print()
-    return 0
+    return 1 if has_refused else 0
+
+
+def warn_of_windows(root: Path, build_dir: Path, program: Path) -> bool:
+    """Print each timed window of a bench that the scan of assay.loop.bench_windows refuses, and tell if it refuses one.
+
+    Raises:
+        BenchError: If the scan gives no verdict
+    """
+    try:
+        lines = bench_windows.refusal_of(root, build_dir, program)
+    except bench_windows.ScanError as problem:
+        raise BenchError(str(problem)) from None
+    for line in lines:
+        warn(line)
+    return bool(lines)
 
 
 def rounds_status(
@@ -2285,6 +2310,10 @@ def run_ab(root: Path, request: AbRequest, settings: Settings) -> int:
     if count is None and request.first.is_dir():
         plain = Request(False, False, (request.target,), ())
         count = core_counts(request.first, plain).get(request.target)
+    # A program alone has no build that tells its type, so the scan reads the two builds only.
+    for label, build_dir in (("A", request.first), ("B", request.second)):
+        if build_dir.is_dir() and warn_of_windows(root, build_dir, programs[label]):
+            warn(f"the program {label} has such a row, so no number of this row is of record")
     launched = {label: uses_launcher(program.parent.parent) for label, program in programs.items()}
     # The tool of the steal clock comes from the build of A, then from the build of the tree.
     clock = steal_clock_of((programs["A"].parent.parent, root / settings.build))
