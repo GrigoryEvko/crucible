@@ -272,7 +272,7 @@ jobs:
       - name: Install toolchain + BPF stack
         run: >
           dnf install -y --setopt=install_weak_deps=False --setopt=keepcache=1
-          gcc-c++ isl gmp-devel ninja-build git ripgrep diffutils
+          gcc-c++ isl gmp-devel ninja-build git ripgrep diffutils make m4
           clang llvm clang-tools-extra bpftool libbpf-devel python3-pip
 
       # The patched GCC that the patched-gcc job built.  CRUCIBLE_CXX names it.
@@ -320,6 +320,12 @@ jobs:
 
       - name: Install the pinned CMake and ctest
         uses: ./.github/actions/pinned-cmake
+
+      # The tests of the order of the kernels run only in the Debug build with
+      # sanitizers on x86_64, and its configure step stops without the library.
+      - name: Install the pinned sail-x86
+        if: ${{ matrix.arch == 'x86_64' && matrix.preset == 'default' }}
+        uses: ./.github/actions/pinned-sail-x86
 
       # The aarch64 legs get the mold of the row of linux-aarch64.
       - name: Install the pinned mold
@@ -540,9 +546,11 @@ jobs:
           grep -q '^+  c10::CrucibleState crucible_tls_;' "$PATCH" || {
             echo "::error::the patch no longer adds the c10::CrucibleState member to at::ThreadLocalState -- the mode and the context stop travelling to the autograd engine's per-device workers, and the backward window of an accelerator model drops out of the trace"; exit 1; }
 
+      # The preset release, because the preset default also needs the library of
+      # sail-x86, which no source of the Vessel reads.
       - name: Configure with TORCH_DIR
         run: >
-          cmake --preset default
+          cmake --preset release
           -DTORCH_DIR="$TORCH_DIR"
 
       # The whole point of this job. vessel/torch/CMakeLists.txt SKIPS the
@@ -550,14 +558,14 @@ jobs:
       # let this rot unnoticed. A skip here is a failure, not a pass.
       - name: Assert the dispatch target was actually generated
         run: |
-          cmake --build build --target help 2>/dev/null | grep -qw crucible_dispatch \
-            || ninja -C build -t targets all | grep -q crucible_dispatch \
+          cmake --build build-release --target help 2>/dev/null | grep -qw crucible_dispatch \
+            || ninja -C build-release -t targets all | grep -q crucible_dispatch \
             || { echo "::error::crucible_dispatch was not generated -- TORCH_DIR was not honoured, so this job would have passed without compiling anything"; exit 1; }
 
       # Object, not library: see the link note in the job header.
       - name: Compile crucible_fallback.cpp
         run: >
-          cmake --build build -j 3
+          cmake --build build-release -j 3
           --target vessel/torch/CMakeFiles/crucible_dispatch.dir/crucible_fallback.cpp.o
 
   # ---------------------------------------------------------------------------

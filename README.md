@@ -81,7 +81,13 @@ The host must have Linux on x86_64 or aarch64, Python 3.14 or a subsequent versi
    export PATH="$(python3 utils/bin/setup install --print-bin cmake):$(python3 utils/bin/setup install --print-bin mold):$PATH"
    ```
 
-5. Configure, build and do the tests. Without a compile cache, this step takes approximately 84,000 seconds of CPU, which is 6 hours with 4 CPUs:
+5. On x86_64, build the formal model of the processor that the tests of the float kernels use. Its compiler takes approximately 35 minutes of one CPU:
+
+   ```bash
+   python3 utils/bin/setup sail-x86
+   ```
+
+6. Configure, build and do the tests. Without a compile cache, this step takes approximately 84,000 seconds of CPU, which is 6 hours with 4 CPUs:
 
    ```bash
    cmake --preset default

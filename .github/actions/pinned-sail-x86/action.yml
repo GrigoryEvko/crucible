@@ -1,0 +1,44 @@
+# The library of sail-x86, the formal model of x86-64, that the rows of
+# sail-x86, sail and gmp of utils/pins.txt pin.
+#
+# The configure step of the preset default on x86_64 needs it, because the
+# tests of test/order_proof/ run the kernels in the model (cmake/SailX86.cmake).
+# `setup sail-x86` (utils/assay/setup/sail_x86.py) builds it with the patched
+# GCC.  The Sail compiler takes approximately 35 minutes of one CPU for the
+# model, so the Actions cache keeps the install.  Its key holds the three rows
+# and the hash of the module.  The step that saves the cache runs at once after
+# the build, so a job that fails after it still keeps the install.
+#
+# The job must check out the tree first, and CRUCIBLE_CXX must name the patched
+# GCC.  It must have Python 3.14, git, tar, make, m4 and the binutils.
+name: pinned sail-x86
+description: Install the pinned library of the model of x86-64, and name its prefix for the configure step.
+runs:
+  using: composite
+  steps:
+    - name: Find the prefix and the key of the library
+      id: locate
+      shell: bash
+      run: |
+        rows="$(grep -E '^pin (gmp|sail|sail-x86) ' utils/pins.txt | sha256sum | cut -d ' ' -f 1)"
+        echo "CRUCIBLE_SAIL_X86_PREFIX=/opt/sail-x86" >> "$GITHUB_ENV"
+        echo "key=sail-x86-$rows-${{ hashFiles('utils/assay/setup/sail_x86.py') }}" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the library
+      id: restore
+      uses: actions/cache/restore@v5
+      with:
+        path: /opt/sail-x86
+        key: ${{ steps.locate.outputs.key }}
+
+    - name: Build the library
+      if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      run: python3 utils/bin/setup sail-x86 /opt/sail-x86 "$(nproc)"
+
+    - name: Save the library
+      if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: /opt/sail-x86
+        key: ${{ steps.locate.outputs.key }}

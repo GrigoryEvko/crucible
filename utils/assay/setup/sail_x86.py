@@ -1,8 +1,8 @@
 """setup sail-x86 — build and install the library of sail-x86, the formal model of x86-64 that the order check steps.
 
 usage:
-    setup sail-x86 PREFIX [JOBS] [--work DIR]   build the library and install it into PREFIX
-    setup sail-x86 --print-prefix               print the prefix of an install that meets the pins.  No network
+    setup sail-x86 [PREFIX] [JOBS] [--work DIR]  build the library and install it into PREFIX (the prefix)
+    setup sail-x86 --print-prefix                print the prefix of an install that meets the pins.  No network
 
 Model
     sail-x86 is a model of x86-64 in the language Sail.  The Sail compiler
@@ -51,11 +51,12 @@ Install
     a directory with other contents stays and stops the command.
 
 Prefix
-    CRUCIBLE_SAIL_X86_PREFIX names the prefix that a build reads.  If it is not
-    set, the prefix is ~/.local/sail-x86-COMMIT, with the first 7 digits of
-    the commit of the pin, so two pins never share a prefix.  --print-prefix
-    reads the manifest, compares its pins and its recipe, and takes the
-    SHA-256 of each file.
+    CRUCIBLE_SAIL_X86_PREFIX names the prefix that a build of the tree reads,
+    and a command with no PREFIX installs there.  If the variable is not set,
+    the prefix is ~/.local/sail-x86-COMMIT, with the first 7 digits of the
+    commit of the pin, so two pins never share a prefix.  --print-prefix reads
+    the manifest, compares its pins and its recipe, and takes the SHA-256 of
+    each file.
 
 Exit status: 0 on success, 1 when a step or a check fails, 2 on a usage error.
 
@@ -553,7 +554,13 @@ def main(argv: list[str]) -> int:
     from assay.setup import install
 
     parser = cli.parser("setup sail-x86", "build the library of the formal model of x86-64 from its pinned commit")
-    parser.add_argument("prefix", metavar="PREFIX", nargs="?", default="", help="the install prefix")
+    parser.add_argument(
+        "prefix",
+        metavar="PREFIX",
+        nargs="?",
+        default="",
+        help="the install prefix, by default the one that a build of the tree reads",
+    )
     parser.add_argument("jobs", metavar="JOBS", nargs="?", default=None, help="the number of make jobs")
     parser.add_argument(
         "--work", metavar="DIR", default=None, help="keep the trees in DIR, so a second run continues the build there"
@@ -564,8 +571,8 @@ def main(argv: list[str]) -> int:
         help="print the prefix of an install that meets the pins, and build nothing",
     )
     options = parser.parse_args(argv)
-    if options.print_prefix == bool(options.prefix):
-        parser.error("give the install prefix, or --print-prefix with no prefix")
+    if options.print_prefix and options.prefix:
+        parser.error("--print-prefix takes no prefix")
     jobs = patched_gcc.default_jobs() if options.jobs is None else options.jobs
     if not str(jobs).isdigit() or int(jobs) < 1:
         parser.error(f"JOBS must be a positive integer, not '{jobs}'")
@@ -574,7 +581,8 @@ def main(argv: list[str]) -> int:
             print_prefix()
             return 0
         work = None if options.work is None else Path(os.path.realpath(options.work))
-        build(Path(os.path.realpath(options.prefix)), int(jobs), work)
+        prefix = options.prefix or default_prefix(read_pins(pin_table.load()))
+        build(Path(os.path.realpath(prefix)), int(jobs), work)
     except (ModelError, patched_gcc.BuildError, install.InstallError) as error:
         check_report.write_line(f"setup sail-x86: {error}", is_error=True)
         return 1
