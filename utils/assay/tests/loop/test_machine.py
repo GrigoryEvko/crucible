@@ -67,6 +67,32 @@ def planted_cases(expect: testing.Expect) -> None:
         expect(f"the other facts come from their files: {rest}", rest == ("Planted CPU", 2048, "yes", "madvise"))
 
 
+def setting_cases(expect: testing.Expect) -> None:
+    """Hold the text of the settings of the kernel, which changes with each of them and names no address."""
+    with tempfile.TemporaryDirectory(prefix="test-machine-") as scratch:
+        root = Path(scratch)
+        expect("a host with no file has settings too", "governor=none" in machine.kernel_settings(root))
+        plant(root)
+        boot, scan = root / machine.BOOT_FILE, root / machine.SETTING_FILES["numa_balancing"]
+        scan.parent.mkdir(parents=True)
+        boot.write_text("root=/dev/vda ip=192.0.2.7 nohz_full=2,4\n", encoding="utf-8")
+        scan.write_text("0\n", encoding="utf-8")
+        first = machine.kernel_settings(root)
+        expect(
+            f"the settings are one text with a name for each value: {first}",
+            first.startswith("cpu=Planted CPU, kernel=") and ", huge_pages=madvise, numa_balancing=0, " in first,
+        )
+        expect("they hold no address of the boot", "192.0.2.7" not in first and "vda" not in first)
+        expect("two reads give one text", machine.kernel_settings(root) == first)
+        scan.write_text("1\n", encoding="utf-8")
+        second = machine.kernel_settings(root)
+        boot.write_text("root=/dev/vda ip=192.0.2.7 nohz_full=2,4,6\n", encoding="utf-8")
+        expect(
+            "a setting and a word of the boot each change the text",
+            len({first, second, machine.kernel_settings(root)}) == 3,
+        )
+
+
 def own_cases(expect: testing.Expect) -> None:
     """Hold the facts of this host against each other, and that two reads give one record."""
     found = machine.read_machine()
@@ -77,4 +103,4 @@ def own_cases(expect: testing.Expect) -> None:
 
 def main(argv: list[str]) -> int:
     """Run each group of cases, and return 0 when each case holds."""
-    return testing.run(__name__.removeprefix("assay."), argv, (text_cases, planted_cases, own_cases))
+    return testing.run(__name__.removeprefix("assay."), argv, (text_cases, planted_cases, setting_cases, own_cases))

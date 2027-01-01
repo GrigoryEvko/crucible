@@ -37,6 +37,9 @@ Tables
     bench_rows      the numbers of each such measurement: a name, a kind and a unit, with the median, the least and the
                     most over its runs.  A number that is no time, such as the share of huge pages, is a row of its own
                     kind.  The view bench_values gives each number with its commit and its host
+    core_times      the speed of one core of a host in one run of `loop bench` (assay.loop.core_times): the run, the
+                    host, the CPU, the settings of its kernel, the clock, the time of an add and the time of a memory
+                    read.  It tells of one machine, so it stays on this host and never goes into the tree of main
     memory_samples  the memory of a run in each second (assay.loop.memory_use)
     kills           the kills for lack of memory (assay.loop.gate)
     suite_rounds, suite_left_out, full_round, landings, landing_files
@@ -198,9 +201,14 @@ CREATE VIEW IF NOT EXISTS bench_values AS
         versions, condition, name, kind, unit, median, least, most, runs
     FROM bench_rows JOIN bench_runs ON bench_runs.id = bench_rows.bench_run
     JOIN machines ON machines.id = bench_runs.machine;
+CREATE TABLE IF NOT EXISTS core_times (
+    id INTEGER PRIMARY KEY, time TEXT NOT NULL, run TEXT NOT NULL, host TEXT NOT NULL, cpu INTEGER NOT NULL,
+    settings TEXT NOT NULL, clock_ghz REAL NOT NULL, add_ps REAL NOT NULL, memory_ns REAL NOT NULL) STRICT;
+CREATE INDEX IF NOT EXISTS core_times_of_cpu ON core_times (host, cpu, id);
 """
 BENCH_RUN_COLUMNS = ("suite", "time", "commit_id", "versions", "condition", "program")
 BENCH_ROW_COLUMNS = ("name", "kind", "unit", "median", "least", "most", "runs")
+CORE_TIME_COLUMNS = ("time", "run", "host", "cpu", "settings", "clock_ghz", "add_ps", "memory_ns")
 # The letters of the whole name of a commit.
 COMMIT_LETTERS = 40
 
@@ -272,6 +280,14 @@ class BenchRow(NamedTuple):
     least: float
     most: float
     runs: int
+
+
+class CoreTime(NamedTuple):
+    """The speed of one core in one run: its clock, the time of an add in ps, and the time of a memory read in ns."""
+
+    clock_ghz: float
+    add_ps: float
+    memory_ns: float
 
 
 class Cost(NamedTuple):
@@ -688,6 +704,49 @@ def add_bench_run(work: Path, run: BenchRun, machine: Machine, rows: Sequence[Be
             (kept, *map(_stored, astuple(run)), *facts),
         ).lastrowid
         insert(connection, "bench_rows", ("bench_run", *BENCH_ROW_COLUMNS), ((number, *row) for row in rows))
+
+
+def last_core_times(work: Path, host: str, cpu: int, settings: str, count: int) -> list[CoreTime]:
+    """Return the last `count` speeds of a core with some settings of the kernel, the newest one first.
+
+    A work directory with no database, and a database with no such table, give none.  Complexity: linear in `count`, and
+    in the rows of the core when fewer rows have these settings.
+
+    Raises:
+        DatabaseError: As opened()
+    """
+    if not (work / FILE_NAME).exists():
+        return []
+    with opened(work) as connection:
+        if connection.execute("SELECT 1 FROM sqlite_schema WHERE name = 'core_times'").fetchone() is None:
+            return []
+        query = (
+            "SELECT clock_ghz, add_ps, memory_ns FROM core_times WHERE host = ? AND cpu = ? AND settings = ? "
+            "ORDER BY id DESC LIMIT ?"
+        )
+        found = connection.execute(query, (_stored(host), cpu, _stored(settings), count))
+        return [CoreTime(*row) for row in found]
+
+
+def add_core_times(
+    work: Path, time_text: str, run: str, host: str, settings: str, times: Mapping[int, CoreTime]
+) -> None:
+    """Write the speed of each core of one run of `loop bench`.
+
+    Args:
+        work: The work directory of the gate
+        time_text: The time of the run in UTC, as ISO 8601 text
+        run: The name of the record of the run
+        host: The name of the host
+        settings: The settings of its kernel, as kernel_settings() of assay.loop.machine gives them
+        times: The speed of each core, by the number of its CPU
+
+    Raises:
+        DatabaseError: As opened()
+    """
+    rows = ((time_text, run, host, cpu, settings, *found) for cpu, found in sorted(times.items()))
+    with writing(work) as connection:
+        insert(connection, "core_times", CORE_TIME_COLUMNS, rows)
 
 
 # ── The kills for lack of memory ───────────────────────────────────────────

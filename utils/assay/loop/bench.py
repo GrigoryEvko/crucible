@@ -317,6 +317,15 @@ Steal time
     pairs, from the steal time of the two runs of the last pair, and never
     between the two runs of one pair, so A and B of a pair share their cores.
 
+Speed of a core
+    The harness compares the control of a window with the best one of its
+    process, so a process that was slow from its start to its end shows no
+    slow window.  The command compares each run with the last runs of the
+    same core too (assay.loop.core_times).  A note of the run tells when the
+    core or its memory was slow for the whole run, and when the core has too
+    few earlier runs for an answer.  The speeds stand in the database of the
+    gate of this host (gate_work() of assay.loop.bench_rows).
+
 Scale run
     The form --scale N runs a bench on N CPUs that the host does not reserve,
     for the rows of more threads than the reserved cores.  Those CPUs have no
@@ -404,7 +413,7 @@ import signal
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -418,10 +427,14 @@ from assay.loop import (
     bench_leftovers,
     bench_line,
     bench_record,
+    bench_rows,
     bench_scale,
     bench_windows,
     caps,
+    core_times,
+    database,
     heavy,
+    machine,
 )
 from assay.loop import history as loop_history
 from assay.loop.bench_groups import Share
@@ -520,6 +533,10 @@ SPIN_SHARE_LINE = "inline constexpr std::uint64_t kSpinLostShareDivisor = "
 # window in ns, which CLEAN_WINDOWS and WINDOW_BOUND_US of assay.loop.bench_record state (the judgment).
 CLEAN_WINDOWS_LINE = "inline constexpr std::size_t kCleanWindowsNeeded = "
 WINDOW_BOUND_LINE = "inline constexpr std::uint64_t kWindowLostBoundNs = "
+# The lines of the harness that bound a slow part of its control, which ADD_FACTOR and MEMORY_FACTOR of
+# assay.loop.core_times state for a whole run (the speed of a core).
+CONTROL_SHARE_LINE = "inline constexpr std::uint32_t kControlShareDivisor = "
+CONTROL_MEMORY_LINE = "inline constexpr double kControlMemoryFactor = "
 # The age of the oldest line that a write of the record keeps, in seconds, and the size of the record in bytes above
 # which a write drops the older lines (the steal time).
 RECORD_KEEP_S = 24 * 3600
@@ -2274,7 +2291,9 @@ def run(root: Path, request: Request, settings: Settings) -> int:
             announce(where)
             log(f"run  {' '.join(request.command)}   (cpu {where.listed()})")
             program = Path(shutil.which(request.command[0]) or request.command[0])
-            record = run_placed(request.command, where, COMMAND_TARGET, program, root, clock=clock)
+            record = run_placed(
+                request.command, where, COMMAND_TARGET, program, root, clock=clock, gate_work=bench_rows.gate_work()
+            )
             return record.exit if record.exit is not None else 1
     build_cmake = cmake_of_build(build_dir, settings.preset)
     if request.should_list:
@@ -2569,6 +2588,39 @@ def streamed(command: proc.Command) -> tuple[proc.Completed, str]:
     return running.wait(), "".join(lines)
 
 
+def speed_notes(
+    where: Placement,
+    found: tuple[bench_reader.Report, ...] | str | None,
+    reasons: Sequence[str],
+    run: str,
+    time_text: str,
+    gate_work: Path | None,
+) -> tuple[str, ...]:
+    """Return the notes of a run that was slow as a whole, and keep the speeds of its cores (the speed of a core).
+
+    A run on no reserved core and a run with no report give none.  A database that does not read or write gives a
+    warning, because the numbers of the run stand without it.
+
+    Args:
+        where: The placement of the run
+        found: Its reports, or the error of its tail
+        reasons: The reasons why the run does not count
+        run: The name of its record
+        time_text: Its time in UTC, as ISO 8601 text
+        gate_work: The work directory of the gate whose database holds the speeds, or None to keep and judge none
+    """
+    if gate_work is None or where.share is None or not isinstance(found, tuple):
+        return ()
+    does_count = core_times.does_count(reasons, where.cores, where.share.value)
+    settings = machine.kernel_settings()
+    place = core_times.Place(gate_work, bench_record.host_name(), settings, run, time_text, does_count)
+    try:
+        return core_times.judged(found, place)
+    except database.DatabaseError as problem:
+        warn(f"no reference judges the speed of the cores of this run: {problem}")
+        return ()
+
+
 def run_placed(
     words: tuple[str, ...],
     where: Placement,
@@ -2580,6 +2632,7 @@ def run_placed(
     is_scale: bool = False,
     limit_s: float = proc.BUILD_S,
     read_host: bench_scale.HostRead = bench_scale.read_threads,
+    gate_work: Path | None = None,
 ) -> bench_record.RunRecord:
     """Run a program on the cores of a placement, print its text and the steal time, and write the record of the run.
 
@@ -2592,7 +2645,9 @@ def run_placed(
     The command prints the output of the program before that tail when the program ends.  It judges the run with
     reasons_of() of assay.loop.bench_record, and it writes the record into `records`, or the directory of the records
     (the record).  The steal of the run comes from the steal clock of `clock` when the tool reads each core at both
-    ends, and else from the steal ticks, after a wake of each core (steal_of_run(), wake_cores()).
+    ends, and else from the steal ticks, after a wake of each core (steal_of_run(), wake_cores()).  `gate_work` is the
+    work directory of the gate whose database holds the speeds of the cores, or None for a run that keeps none
+    (speed_notes()).
 
     Returns:
         The record of the run, with the exit status of the program
@@ -2656,10 +2711,15 @@ def run_placed(
         )
     reasons = judgment.reasons
     is_blind = bool(where.cores) and steal_source == bench_record.SOURCE_TICKS
-    notes = (*judgment.notes, bench_record.TICKS_NOTE) if is_blind else judgment.notes
     moment = time.time()
+    run, time_text = bench_record.run_name(target, moment), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment))
+    notes = (
+        *judgment.notes,
+        *((bench_record.TICKS_NOTE,) if is_blind else ()),
+        *speed_notes(where, found, reasons, run, time_text, None if is_scale else gate_work),
+    )
     record = bench_record.RunRecord(
-        bench_record.run_name(target, moment),
+        run,
         target,
         str(root),
         head_of(root),
@@ -2671,7 +2731,7 @@ def run_placed(
         completed.exit,
         tuple(bench_record.report_fields(report) for report in found) if isinstance(found, tuple) else (),
         reasons,
-        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment)),
+        time_text,
         notes,
         judgment.drops,
         where.order,
@@ -2894,7 +2954,7 @@ class Rounds:
         side = f"{label}: " if label else ""
         log(f"run  {side}{target}   (cpu {where.listed()}{order})")
         started = time.monotonic()
-        record = run_placed(words, where, target, program, root, clock=self.clock)
+        record = run_placed(words, where, target, program, root, clock=self.clock, gate_work=bench_rows.gate_work())
         self.note(stolen_by_core(record.stolen_ms), time.monotonic() - started)
         return record
 
@@ -3409,6 +3469,13 @@ def self_test() -> int:
         f"by WINDOW_BOUND_US: {clean_counts} {window_bounds}",
         clean_counts == [str(bench_record.CLEAN_WINDOWS)]
         and window_bounds == [str(bench_record.WINDOW_BOUND_US * 1000)],
+    )
+    control_shares, memory_factors = harness_values(CONTROL_SHARE_LINE), harness_values(CONTROL_MEMORY_LINE)
+    expect(
+        f"a run is slow as a whole by the bounds of the harness for a window: {control_shares} {memory_factors}",
+        len(control_shares) == 1
+        and 1 + 1 / int(control_shares[0]) == core_times.ADD_FACTOR
+        and memory_factors == [str(core_times.MEMORY_FACTOR)],
     )
     planted_report: dict[str, float | str] = {"name": "push", "p50": 10.0, "p99": 12.0, "max": 20.0}
     planted_round = bench_record.RunRecord(
