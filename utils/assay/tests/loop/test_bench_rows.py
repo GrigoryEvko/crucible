@@ -58,6 +58,12 @@ def choice_cases(expect: testing.Expect) -> None:
     again = [*close, measurement("near", "t8", row(2))]
     earlier, _ = bench_rows.chosen(again, times)
     expect("a commit with two measurements gives the last one", earlier is not None and earlier.run.time == "t8")
+    trial = row(3)._replace(runs=1)
+    found = bench_rows.chosen([*close, measurement("near", "t9", trial), measurement("last", "t9", trial)], times)
+    expect(
+        "a later trial of fewer runs replaces no measurement of its commit, on neither side",
+        [item.runs if item is not None else 0 for item in found] == [5, 5],
+    )
 
 
 def difference_cases(expect: testing.Expect) -> None:
@@ -79,13 +85,24 @@ def difference_cases(expect: testing.Expect) -> None:
     expect(
         f"the lines give the change in MiB, the count of the level rows, and the rows of one side alone: {lines}",
         "+50.0%" in text
-        and "100.0 MiB  ->  150.0 (149.0 to 151.0) MiB" in text
+        and "100.0 MiB n=5  ->  150.0 (149.0 to 151.0) MiB n=5" in text
         and "1 rows differ, and 1 are level" in text
         and "only earlier: left peak" in text
         and "only later: added peak" in text
         and "held" not in text,
     )
     expect("--all gives the level rows too", "held" in "\n".join(bench_rows.compare_lines(first, second, True)))
+    for title, earlier, later, change in (
+        ("a rise from zero has no share", row(0), row(5), "from 0"),
+        ("two level rows have no change", row(100, 10), row(115, 5), "level"),
+        ("a fall has its sign", row(200), row(100), "-50.0%"),
+    ):
+        found = bench_rows.Difference(earlier, later).change
+        expect(f"{title}: {found}", found == change)
+    other = replace(second, run=replace(second.run, program="0123456789abcdef"))
+    warned = [line for line in bench_rows.compare_lines(first, other, False) if "programs differ" in line]
+    expect(f"a compare of two programs says it: {warned}", len(warned) == 1)
+    expect("a compare of one program does not", "programs differ" not in text)
 
 
 def refusal_of(work: Path, commit: str, moment: str, rows: list[database.BenchRow]) -> str:

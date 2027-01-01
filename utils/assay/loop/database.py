@@ -32,7 +32,8 @@ Tables
                     or a different count of its CPUs gives a new one
     bench_runs      one row for each measurement of a suite of benches that no landing makes, such as `loop beside`: the
                     suite, the start, the whole commit of the measured code, the row of machines of its host, the
-                    versions of the references, and how the run held the host.  A run names no gate run
+                    versions of the references, how the run held the host, and the digest of the program that measured.
+                    A run names no gate run
     bench_rows      the numbers of each such measurement: a name, a kind and a unit, with the median, the least and the
                     most over its runs.  A number that is no time, such as the share of huge pages, is a row of its own
                     kind.  The view bench_values gives each number with its commit and its host
@@ -186,19 +187,19 @@ CREATE TABLE IF NOT EXISTS costs (
     PRIMARY KEY (configuration, kind, name)) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS bench_runs (
     id INTEGER PRIMARY KEY, suite TEXT NOT NULL, time TEXT NOT NULL, kept TEXT NOT NULL, commit_id TEXT NOT NULL,
-    machine INTEGER NOT NULL, versions TEXT NOT NULL, condition TEXT NOT NULL,
+    program TEXT NOT NULL, machine INTEGER NOT NULL, versions TEXT NOT NULL, condition TEXT NOT NULL,
     UNIQUE (suite, time, commit_id)) STRICT;
 CREATE TABLE IF NOT EXISTS bench_rows (
     bench_run INTEGER NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, unit TEXT NOT NULL, median REAL NOT NULL,
     least REAL NOT NULL, most REAL NOT NULL, runs INTEGER NOT NULL,
     PRIMARY KEY (bench_run, name, kind)) STRICT, WITHOUT ROWID;
 CREATE VIEW IF NOT EXISTS bench_values AS
-    SELECT suite, time, commit_id, machines.host, machines.cpu_model, machines.cores, machines.kernel, versions,
-        condition, name, kind, unit, median, least, most, runs
+    SELECT suite, time, commit_id, program, machines.host, machines.cpu_model, machines.cores, machines.kernel,
+        versions, condition, name, kind, unit, median, least, most, runs
     FROM bench_rows JOIN bench_runs ON bench_runs.id = bench_rows.bench_run
     JOIN machines ON machines.id = bench_runs.machine;
 """
-BENCH_RUN_COLUMNS = ("suite", "time", "commit_id", "versions", "condition")
+BENCH_RUN_COLUMNS = ("suite", "time", "commit_id", "versions", "condition", "program")
 BENCH_ROW_COLUMNS = ("name", "kind", "unit", "median", "least", "most", "runs")
 # The letters of the whole name of a commit.
 COMMIT_LETTERS = 40
@@ -249,6 +250,8 @@ class BenchRun:
         commit_id: The whole name of the commit whose code the run measured
         versions: The name and the version of each reference, such as "jemalloc 5.4.0, mimalloc 3.7.0"
         condition: How the run held the host, such as "quiet host, 16 cells at one time"
+        program: The digest of the sources of the program that gave the numbers, or "" for a suite that has none.  The
+            program can be of a different commit than the measured code, and a changed program changes the numbers too
     """
 
     suite: str
@@ -256,6 +259,7 @@ class BenchRun:
     commit_id: str
     versions: str
     condition: str
+    program: str = ""
 
 
 class BenchRow(NamedTuple):
@@ -679,8 +683,8 @@ def add_bench_run(work: Path, run: BenchRun, machine: Machine, rows: Sequence[Be
     with writing(work) as connection:
         connection.execute(f"INSERT OR IGNORE INTO machines ({columns}) VALUES ({marks})", facts)
         number = connection.execute(
-            f"INSERT INTO bench_runs (kept, machine, {', '.join(BENCH_RUN_COLUMNS)}) SELECT ?, id, ?, ?, ?, ?, ? "
-            f"FROM machines WHERE ({columns}) = ({marks})",
+            f"INSERT INTO bench_runs (kept, machine, {', '.join(BENCH_RUN_COLUMNS)}) "
+            f"SELECT ?, id, {', '.join('?' * len(BENCH_RUN_COLUMNS))} FROM machines WHERE ({columns}) = ({marks})",
             (kept, *map(_stored, astuple(run)), *facts),
         ).lastrowid
         insert(connection, "bench_rows", ("bench_run", *BENCH_ROW_COLUMNS), ((number, *row) for row in rows))

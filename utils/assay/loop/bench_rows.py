@@ -5,8 +5,10 @@ usage: loop metrics --bench SUITE [--before DATE] [--all] [--revision REVISION]
 Write
     keep() writes one measurement into the database of the gate (the tables bench_runs and bench_rows of
     assay.loop.database).  `loop beside` calls it, and so does each other command that measures a bench outside of a
-    landing.  The next landing of this host carries the rows into test/metrics, with the file of the landed round
-    whose end comes after them (assay.loop.metrics).  A host that lands nothing keeps its rows in its own database.
+    landing.  The second landing of this host after the measurement carries the rows into test/metrics: they stand in
+    the file of the first one, and a landing adds the file of the landing before it (assay.loop.metrics).  The compare
+    also reads the database of the host, so it sees the rows at once there.  A host that lands nothing keeps its rows in
+    its own database.  That database stands under $XDG_CACHE_HOME, and $CRUCIBLE_CACHE_DIR does not move it.
 
 Compare
     The command reads the measurements of a suite from the files of REVISION and from the database of this host.  It
@@ -16,13 +18,18 @@ Compare
                 that is DAYS or more older than the later commit.  When no commit is that old, it is the first one
     The time of a measurement is the time of its commit, because a commit can get its measurement later.  Only the
     commits that REVISION holds count, and the two measurements come from one host.  A commit with more than one
-    measurement gives the last one.
+    measurement gives the one with the most runs, and of two with as many runs the last one.  So a trial of few runs
+    replaces no longer measurement of its commit.
 
 Difference
-    A row holds the median, the least and the most of its runs.  Two rows are level when the two ranges meet, or when
-    the medians differ by less than FLOOR_PCT of the larger one.  The command prints each row that differs, and the
-    count of the level ones.  With --all it prints each row.  It gives no verdict, because a unit does not tell if a
-    smaller value is better.
+    A row holds the median, the least and the most of its runs, and the count of the runs, which each line prints as n.
+    Two rows are level when the two ranges meet, or when the medians differ by less than FLOOR_PCT of the larger one.
+    The command prints each row that differs, and the count of the level ones.  With --all it prints each row.  It gives
+    no verdict, because a unit does not tell if a smaller value is better.  A change from zero has no percent, so its
+    line says "from 0".
+
+    The numbers also depend on the program that measures.  When the two measurements have different programs, a line
+    says so, because a changed program can look like a changed code.
 
 Exit 0 when the command compared two measurements or found only one, and 1 when it found none.
 
@@ -72,6 +79,11 @@ class Measurement:
         """Return the facts that two measurements of a compare share."""
         return tuple(self.facts[name] for name in HOST_FACTS)
 
+    @property
+    def runs(self) -> int:
+        """Return the fewest runs of a row, or 0 for a measurement with no row."""
+        return min((row.runs for row in self.rows.values()), default=0)
+
 
 @dataclass(frozen=True, slots=True)
 class Difference:
@@ -89,11 +101,13 @@ class Difference:
         return abs(self.later.median - self.earlier.median) * 100 < FLOOR_PCT * larger
 
     @property
-    def change_pct(self) -> float:
-        """Return the change of the median in percent of the earlier one, or 0 for an earlier median of 0."""
+    def change(self) -> str:
+        """Return the change for a person: level, the change of the median in percent, or that it starts from zero."""
+        if self.is_level:
+            return "level"
         if self.earlier.median == 0:
-            return 0.0
-        return (self.later.median - self.earlier.median) * 100 / self.earlier.median
+            return "from 0"
+        return f"{(self.later.median - self.earlier.median) * 100 / self.earlier.median:+.1f}%"
 
 
 # ── Write ──────────────────────────────────────────────────────────────────
@@ -122,6 +136,7 @@ def keep(
     versions: str = "",
     work: Path | None = None,
     machine: Machine | None = None,
+    program: str = "",
 ) -> None:
     """Write one measurement of a suite into the database of the gate of this host (the write).
 
@@ -135,14 +150,15 @@ def keep(
         condition: How the run held the host.  It names no tree, no path of a home directory and no user
         rows: The numbers, with one row for each name and kind
         versions: The name and the version of each reference, or "" for a suite with none
-        work: The work directory of the gate, or None for the one of this host
+        work: The work directory of the gate, or None for the one of this host.  A test gives a directory of its own
         machine: The facts of the host, or None to read them
+        program: The digest of the sources of the program, or "" for a suite that gives none
 
     Raises:
         database.DatabaseError: If the database cannot be written, or it holds this measurement
         ValueError: If the commit is no whole name, or there is no row
     """
-    run = database.BenchRun(suite, time, commit, versions, condition)
+    run = database.BenchRun(suite, time, commit, versions, condition, program)
     facts = machine or read_machine()
     database.add_bench_run(work or gate_work(), run, facts, rows, loop_history.iso_now())
 
@@ -231,7 +247,8 @@ def chosen(
         before: The time in seconds since 1970 below which the earlier commit stands, or None for DAYS
     """
     counted = [item for item in measurements if item.run.commit_id in times]
-    counted.sort(key=lambda item: (times[item.run.commit_id], item.run.time))
+    # The last measurement of a commit in this order is the one that counts.
+    counted.sort(key=lambda item: (times[item.run.commit_id], item.run.commit_id, item.runs, item.run.time))
     if not counted:
         return None, None
     later = counted[-1]
@@ -265,8 +282,8 @@ def numbers(row: database.BenchRow) -> str:
 
 
 def shown(row: database.BenchRow) -> str:
-    """Return the numbers and the unit of a row for a person."""
-    return f"{numbers(row)} {shown_unit(row)}"
+    """Return the numbers, the unit and the count of the runs of a row for a person."""
+    return f"{numbers(row)} {shown_unit(row)} n={row.runs}"
 
 
 def describe(measurement: Measurement) -> str:
@@ -284,10 +301,12 @@ def compare_lines(earlier: Measurement, later: Measurement, is_every: bool) -> l
     pairs = differences(earlier, later)
     unlike = [pair for pair in pairs if not pair.is_level]
     lines = [f"earlier: {describe(earlier)}", f"later:   {describe(later)}"]
+    if earlier.run.program != later.run.program:
+        names = " and ".join(item.run.program or "unknown" for item in (earlier, later))
+        lines.append(f"the two programs differ ({names}), so a row can differ with no change of the measured code")
     for pair in pairs if is_every else unlike:
-        state = "level" if pair.is_level else f"{pair.change_pct:+.1f}%"
         name = f"{pair.later.name}  {pair.later.kind}"
-        lines.append(f"{state:>8}  {name:<58}  {shown(pair.earlier)}  ->  {shown(pair.later)}")
+        lines.append(f"{pair.change:>8}  {name:<58}  {shown(pair.earlier)}  ->  {shown(pair.later)}")
     lines.append(f"{len(unlike)} rows differ, and {len(pairs) - len(unlike)} are level")
     for title, rows in (
         ("only earlier", earlier.rows.keys() - later.rows.keys()),
