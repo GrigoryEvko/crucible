@@ -383,6 +383,21 @@ Budget
     each slot at UNKNOWN_GB_PER_JOB.  Such a lease does not obey the budget
     until it ends.
 
+Short memory
+    The two limits of the budget hold a take, and not the jobs that run.  A
+    job can need more than its reservation, and the compiles that a landing
+    of a second host places here have none.  On 2027-01-01, five builds and
+    such compiles brought the user slice of a host to memory.high, and the
+    host stood still for seven minutes, also for a login.
+
+    So the pump of each lease that is not of the gate also reads the free
+    memory at each tick.  Below SHORT_MEMORY_PART of the ceiling of the pool,
+    the memory is short (is_memory_short()).  The lease then does not grow,
+    and it gives back each slot above its least one when a job ends.  No job
+    stops.  The leases of the gate keep their slots, and the desk of the farm
+    has a rule of its own for its compiles (assay.loop.desk).  A private pool
+    has no such limit.
+
 Second host
     With --on HOST or --on auto, the command runs in the copy of the tree on
     a different build host, in a lease of the pool of that host
@@ -489,6 +504,9 @@ RESERVE_GB = 8.0
 # With five full builds at one time, the factor 1.5 was at most 3 % faster than 1.3, and one of its two runs reached the
 # memory limit of the user slice.
 MEMORY_OVERCOMMIT = 1.3
+# The part of the ceiling of the pool of the host below which its free memory is short (the short memory).  In 39,561
+# seconds of 120 rounds of the gate up to 2027-01-01, the free memory of the host was below it for 155 seconds.
+SHORT_MEMORY_PART = 1 / 8
 MEMORY_FILE = Path("/proc/meminfo")
 MEMORY_FIELD = "MemAvailable:"
 TOTAL_FIELD = "MemTotal:"
@@ -966,6 +984,7 @@ class Pool:
     None puts no limit on a growth from the runnable tasks of the host (the load).  The overcommit is the reservations
     that the pool admits for each GB below its ceiling (the budget).  The quiet limit is the runnable tasks up to which
     the other leases grow while a lease of the gate is hungry.  With None, they keep one job (the priority of the gate).
+    Below `short_gb` of free memory, the other leases give slots back, and None gives no such limit (the short memory).
     """
 
     directory: Path
@@ -974,6 +993,7 @@ class Pool:
     runnable_limit: int | None = None
     overcommit: float = 1.0
     quiet_limit: int | None = None
+    short_gb: float | None = None
 
     @property
     def gate_slots(self) -> int:
@@ -991,15 +1011,18 @@ def host_pool() -> Pool:
 
     The directory is the value of POOL_VARIABLE when the variable is set, else POOL_NAME in the work root.  The
     ceiling is memory_ceiling_gb() (the budget).  The pool of POOL_NAME has RUNNABLE_PER_CPU runnable tasks for each
-    CPU as its runnable limit (the load), and the overcommit MEMORY_OVERCOMMIT (the budget).  A private pool has no
-    limit and the overcommit 1, so the leases of a test do not change with the load of the host.
+    CPU as its runnable limit (the load), the overcommit MEMORY_OVERCOMMIT (the budget), and SHORT_MEMORY_PART of its
+    ceiling as the limit of a short memory.  A private pool has no such limits and the overcommit 1, so the leases of a
+    test do not change with the load of the host.
     """
     moved = os.environ.get(POOL_VARIABLE)
     directory = Path(moved) if moved else cache.work_root() / POOL_NAME
     limit = None if moved else math.floor(proc.DEFAULT_JOBS * RUNNABLE_PER_CPU)
     quiet = None if moved else math.floor(proc.DEFAULT_JOBS * QUIET_PER_CPU)
     overcommit = 1.0 if moved else MEMORY_OVERCOMMIT
-    return Pool(directory, proc.DEFAULT_JOBS * SLOTS_PER_CPU, memory_ceiling_gb(), limit, overcommit, quiet)
+    ceiling_gb = memory_ceiling_gb()
+    short_gb = None if moved or ceiling_gb is None else ceiling_gb * SHORT_MEMORY_PART
+    return Pool(directory, proc.DEFAULT_JOBS * SLOTS_PER_CPU, ceiling_gb, limit, overcommit, quiet, short_gb)
 
 
 def room_of(pool: Pool, runnable: float | None) -> int | None:
@@ -1194,7 +1217,7 @@ class Lease:
     runs, else the owner of the lease.  The owner can change `gb_per_job` while the pump runs, under the lock of the
     budget (set_gb_per_job()).  `least` is the count of the slots that the lease keeps while its tokens are idle (the
     first look of Ninja).  `outside_gb` reads the memory that work with no slot of its own memory holds on this host,
-    such as the compiles of the farm.
+    such as the compiles of the farm.  `is_short` tells that the last tick of the pump found a short memory.
     """
 
     __slots__ = (
@@ -1205,6 +1228,7 @@ class Lease:
         "gb_per_job",
         "hungry",
         "is_gate",
+        "is_short",
         "least",
         "lent",
         "outside_gb",
@@ -1227,6 +1251,7 @@ class Lease:
         self.least = 1
         self.lent = 0
         self.outside_gb: Callable[[], float] = no_memory
+        self.is_short = False
         self.slot_seconds = 0.0
 
     @property
@@ -1465,15 +1490,28 @@ def is_locked_descriptor(descriptor: int) -> bool:
     return False
 
 
+def is_memory_short(lease: Lease, read: Reader) -> bool:
+    """Tell if a lease has to make the host use less memory (the short memory).
+
+    A lease of the gate and a pool with no such limit read nothing.  `read` gives the free memory of the host in GB.
+    """
+    if lease.is_gate or lease.pool.short_gb is None:
+        return False
+    free_gb = read()
+    return free_gb is not None and free_gb < lease.pool.short_gb
+
+
 def pulled_count(lease: Lease, demand: Demand, idle: int, idle_ticks: int) -> int:
     """Return the count of idle tokens that the pump pulls at one tick (the pool).
 
-    A lease that is not of the gate gives each idle token above one while a lease of the gate is hungry and the quiet
-    room is below 0.  A lease above its cap gives the idle tokens above its cap while a different lease waits that it makes room for
+    A lease gives each idle token above its least slots while the memory is short.  A lease that is not of the gate
+    gives each idle token above one while a lease of the gate is hungry and the quiet room is below 0.  A lease above its cap gives the idle tokens above its cap while a different lease waits that it makes room for
     (Demand.is_waiting_for()).  A lease above its fair share gives the idle tokens above that share while a hungry lease
     of its class holds less.  Else a lease gives its idle tokens after IDLE_TICKS ticks, with Lease.least slots as the
     minimum.  Each comparison takes the used slots of the lease (the lent slots).
     """
+    if lease.is_short:
+        return max(0, min(idle, lease.used - lease.least))
     fair = lease.fair_slots(demand)
     if not lease.is_gate and demand.hungry_gate and demand.quiet_room < 0:
         return max(0, min(idle, lease.used - 1))
@@ -1494,8 +1532,8 @@ def most_used(lease: Lease, burst: int) -> int:
 def grown_count(lease: Lease, demand: Demand, burst: int, room: int | None = None) -> int:
     """Return the count of slots that the pump tries to add at one tick to a lease that uses each slot (the pool).
 
-    The count doubles the slots.  A lease grows to `burst` while no different lease waits that it makes room for
-    (Demand.is_waiting_for()), and to its cap else.  A lease with a hungry peer below the fair share grows only to that
+    The count doubles the slots, and it is zero while the memory is short.  A lease grows to `burst` while no different
+    lease waits that it makes room for (Demand.is_waiting_for()), and to its cap else.  A lease with a hungry peer below the fair share grows only to that
     share.  A lease that is not of the gate grows only into the quiet room while a lease of the gate is hungry, and it
     divides that room among the hungry leases outside the gate with itself.  `room` is the room of the host (room_of()): a lease grows only into its part of the room, rounded up (the load).  A lease of the gate
     divides the room among the hungry leases of the gate with itself, because no other lease grows while it is hungry.
@@ -1503,7 +1541,7 @@ def grown_count(lease: Lease, demand: Demand, burst: int, room: int | None = Non
     itself.  The limits count the used slots, so a lease gets one more slot for each one that it lent (the lent slots).
     """
     is_second = not lease.is_gate and demand.hungry_gate > 0
-    if is_second and demand.quiet_room <= 0:
+    if lease.is_short or (is_second and demand.quiet_room <= 0):
         return 0
     fair = lease.fair_slots(demand)
     limit = lease.kept_cap if demand.is_waiting_for(lease.is_gate) else most_used(lease, burst)
@@ -1524,9 +1562,11 @@ def must_give_back(lease: Lease, demand: Demand) -> bool:
     A lease gives back each slot above its fair share while a hungry lease of its class holds less than its own.  A lease
     that is not of the gate gives back each slot above one while a lease of the gate is hungry and the quiet room is
     below 0.  A lease above its cap
-    gives back the slots above it while a different lease waits that it makes room for.  Each comparison takes the used
-    slots of the lease (the lent slots).
+    gives back the slots above it while a different lease waits that it makes room for.  While the memory is short, a
+    lease gives back each slot above its least ones.  Each comparison takes the used slots of the lease (the lent slots).
     """
+    if lease.is_short and lease.used > lease.least:
+        return True
     if lease.used > lease.kept_cap and demand.is_waiting_for(lease.is_gate):
         return True
     if not lease.is_gate and demand.hungry_gate > 0 and demand.quiet_room < 0 and lease.used > 1:
@@ -1572,6 +1612,9 @@ def pumped(
             average = current if average is None else average + RUNNABLE_WEIGHT * (current - average)
         room = room_of(lease.pool, None if current is None or average is None else max(current, average))
         demand = lease.demand(room)
+        lease.is_short = is_memory_short(lease, read)
+        if lease.is_short:
+            hold_until = now + HOLDOFF_S
         if caught and must_give_back(lease, demand):
             lease.give(caught)
         else:

@@ -21,6 +21,9 @@ each slot must give its idle slots above its fair share to a hungry lease.
 A lease that is not of the gate must give its idle slots to a waiting lease
 of the gate, and a waiting exclusive step must stop each new lease.  A lease
 must start and grow only into the room below the runnable limit of its pool.
+While the free memory of the host is short, a lease that is not of the gate
+must give back each slot above one when its jobs end, and it must grow again
+after that time.
 
 A signal to `loop heavy` must interrupt its command, and no process of the
 command goes on after it.  Two builds of one build directory must not run at
@@ -1969,6 +1972,81 @@ def quiet_cases(expect: testing.Expect) -> None:
     )
 
 
+def short_cases(expect: testing.Expect) -> None:
+    """Hold a lease in a short memory: it gives back each slot above its least one, and it grows again after that time.
+
+    The memory of the pool is short below 20 GB.  Each of 16 workers takes a slot for one short job after the other, so
+    no token stays idle, as in a build with a long queue.  Each step waits for a state of the pool and not for a time.
+    """
+    finish = threading.Event()
+    free_gb = [MUCH_MEMORY_GB]
+    held: list[heavy.Share] = []
+
+    def do_jobs(share: heavy.Share) -> None:
+        """Take a slot for one short job after the other until the end of the case."""
+        while not finish.is_set():
+            with share.client.held(finish) as is_held:
+                if is_held:
+                    time.sleep(0.02)
+
+    def hold_lease(root: Path, pool: heavy.Pool) -> None:
+        """Hold the lease with its workers until the end of the case."""
+        with heavy.leased(root, 16, pool, lambda: free_gb[0], stop=finish, is_capped=True) as share:
+            if share is None:
+                return
+            held.append(share)
+            workers = [threading.Thread(target=do_jobs, args=(share,)) for _ in range(16)]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join()
+
+    def holds(count: int) -> bool:
+        """Tell if the lease holds exactly so many slots now."""
+        return bool(held) and held[0].lease.held == count
+
+    steps: list[bool] = []
+    with tempfile.TemporaryDirectory(prefix="heavy-short-") as work_text:
+        root = Path(work_text)
+        pool = heavy.Pool(root / "slots", 64, short_gb=20.0)
+        holder = threading.Thread(target=hold_lease, args=(root, pool))
+
+        def run() -> None:
+            """Change the free memory, and wait for the slots of the lease after each change."""
+            holder.start()
+            try:
+                for memory_gb, count in ((MUCH_MEMORY_GB, 16), (19.0, 1), (21.0, 16)):
+                    free_gb[0] = memory_gb
+                    steps.append(testing.wait_until(functools.partial(holds, count), limit_s=STATE_LIMIT_S))
+            finally:
+                finish.set()
+                holder.join()
+
+        testing.captured(run)
+
+        def is_short(pool: heavy.Pool, is_gate: bool, memory_gb: float | None) -> bool:
+            """Tell if the memory is short for a lease of a class."""
+            return heavy.is_memory_short(heavy.Lease(pool, 4, is_gate), lambda: memory_gb)
+
+        answers = [is_short(pool, False, memory_gb) for memory_gb in (19.9, 20.0, None)]
+        others = is_short(pool, True, 1.0), is_short(heavy.Pool(root / "slots", 64), False, 1.0)
+    expect(
+        f"a busy lease goes from 16 slots to one in a short memory, and back to 16 after it: {steps}",
+        steps == [True, True, True],
+    )
+    expect(f"the memory is short only below the limit: {answers}", answers == [True, False, False])
+    expect(f"a lease of the gate and a pool with no limit know no short memory: {others}", others == (False, False))
+    with heavy.private_pool():
+        private = heavy.host_pool().short_gb
+    with testing.environment_variable(heavy.POOL_VARIABLE, None):
+        host = heavy.host_pool()
+    expect("a private pool has no limit of a short memory", private is None)
+    expect(
+        "the pool of the host has a part of its ceiling as the limit",
+        host.ceiling_gb is None or host.short_gb == host.ceiling_gb * heavy.SHORT_MEMORY_PART,
+    )
+
+
 def cap_cases(expect: testing.Expect) -> None:
     """Hold the cap of the lease of a command, and the burst of a lease of the gate."""
     with tempfile.TemporaryDirectory(prefix="heavy-cap-") as work_text:
@@ -2099,6 +2177,7 @@ def main(argv: list[str]) -> int:
             lent_cases,
             yield_cases,
             quiet_cases,
+            short_cases,
         ),
         is_lock_test=True,
     )
