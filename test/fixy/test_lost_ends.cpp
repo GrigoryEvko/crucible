@@ -1,5 +1,5 @@
-// An end of a broadcast channel or of a merge channel that is lost with no close ends the process, while
-// the other side of the channel waits for it.
+// An end of a broadcast channel or of a merge channel, or a pool of a merge channel, that is lost with no
+// close ends the process, while the other side of the channel waits for it.
 //
 //   A holder whose own && member returns early loses the end, and no rule sees it (the end of a right of
 //   fixy/concurrent/SlotScope.h).  The holder stands on a thread of its own.  The other side parks at once
@@ -15,6 +15,7 @@
 //                                   channel of Boxes and the parked channel
 //     lose_the_merge_consumer       The producer waits for room in a full lane, for a channel of values and
 //                                   the parked channel
+//     lose_the_pool                 The consumer waits for the end of a stream that only a pool keeps open
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -24,6 +25,7 @@
 #include <fixy/concurrent/MergeChannel.h>
 #include <fixy/concurrent/ParkedMergeChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
+#include <fixy/concurrent/ProducerPool.h>
 #include <fixy/os/Process.h>
 
 #include <foundation/Linear.h>
@@ -200,6 +202,23 @@ void lose_the_merge_consumer() noexcept {
     });
 }
 
+// No producer lives, and the pool alone keeps the stream open.
+void lose_the_pool() noexcept {
+    using Shape = c::Late<Merge<Item>>;
+    WorkerCtx const ctx{eff::testing::bg()};
+    c::EventCount items{};
+    auto body = [&ctx, &items](auto&, auto consumer, auto producers, auto pool) noexcept {
+        lose_beside(
+            ctx, std::move(pool), [&items]() noexcept { return items.has_waiters(kNondet); },
+            [&ctx, &items, own = std::move(consumer)]() mutable noexcept {
+                static_cast<void>(own.template receive_waiting<ParkAtOnce>(ctx, items, kNondet));
+                static_cast<void>(std::move(own).close());
+            });
+        std::move(producers).expect_empty("the channel starts with no producer");
+    };
+    static_cast<void>(c::mint_merge<Shape>(eff::testing::test().alloc, Shape::producer_count::constant<0, 1>(), body));
+}
+
 // A wait of a parked end has its count in the channel.  So the end that waits tells that its wait comes next.
 void lose_the_parked_producer() noexcept {
     WorkerCtx const ctx{eff::testing::bg()};
@@ -239,6 +258,7 @@ constexpr ::fixy::TextView kBroadcastProducer{"the producer of a broadcast chann
 constexpr ::fixy::TextView kBroadcastConsumer{"a consumer of a broadcast channel ended with no close"};
 constexpr ::fixy::TextView kMergeProducer{"a producer of a merge channel ended with no close"};
 constexpr ::fixy::TextView kMergeConsumer{"the consumer of a merge channel ended with no close"};
+constexpr ::fixy::TextView kMergePool{"a pool of a merge channel ended with no close"};
 
 }  // namespace
 
@@ -250,6 +270,7 @@ int main() {
         expect_end(checks, "a merge producer", lose_the_merge_producer<Item>, kMergeProducer);
         expect_end(checks, "a merge producer of Boxes", lose_the_merge_producer<Box>, kMergeProducer);
         expect_end(checks, "a merge consumer", lose_the_merge_consumer, kMergeConsumer);
+        expect_end(checks, "a pool of a merge channel", lose_the_pool, kMergePool);
         expect_end(checks, "a parked merge producer", lose_the_parked_producer, kMergeProducer);
         expect_end(checks, "a parked merge consumer", lose_the_parked_consumer, kMergeConsumer);
     });

@@ -34,10 +34,11 @@
 //   ends in a holder whose own && member returns early.  A lost producer would keep the count
 //   above zero, so the consumer would get no end.  A lost consumer would store no end, so the
 //   items in the lanes would reach nobody, and a send into a full lane would answer LaneFull for
-//   ever.  So the destructor of an end that did not close ends the process.
-//   A lost pool keeps the count above zero too, and no destructor ends the process for it.  The mint
-//   reads the count after the body, and it ends the process when an end or a pool did not close,
-//   because a thread with it could still touch a lane.
+//   ever.  A lost pool would keep the count above zero too.  So the destructor of an end or of a
+//   pool that did not close ends the process.
+//   The mint also reads the count after the body, and it ends the process when an end or a pool did
+//   not close.  A thread that ends itself, as with pthread_exit, runs no destructor of its end, and
+//   a thread with an end that did not close could still touch a lane.
 //
 // End of the consumer
 //   The consumer can close before its producers.  After that close, a lane still takes the

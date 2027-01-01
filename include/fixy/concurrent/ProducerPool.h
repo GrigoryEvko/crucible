@@ -23,8 +23,8 @@
 //   live pool adds to it, and that pool is in the count at that time.  So the count never leaves
 //   zero, and no producer joins after the end of the stream.
 //   The consumer gets the end of the stream only after each pool closed too.  A pool that nobody
-//   uses thus keeps the stream open, and a consumer waits for ever for a pool that is lost.  So a
-//   pool owes its close(), as a producer does.  Three things refuse a loss:
+//   uses thus keeps the stream open.  So a pool owes its close(), as a producer does.  Three things
+//   refuse a loss when the program compiles:
 //     - A worker of run_beside_rights that gives back no proof of its pool does not compile
 //       (fixy/os/ThreadTasks.h).
 //     - A split() whose pool the code discards does not compile, because the class is [[nodiscard]],
@@ -32,8 +32,9 @@
 //     - The rule must-consume of the quarantine plugin finds a local pool that a path drops, and a
 //       pool that a cast to void discards.  Only this rule finds a pool that the caller of
 //       run_beside_rights keeps for the work beside the workers, and then forgets.
-//   Nothing sees a pool that is lost in a holder (the ends of fixy/concurrent/MergeChannel.h).  When
-//   the body then returns, the mint ends the process.
+//   No rule sees a pool that is lost in a holder (the ends of fixy/concurrent/MergeChannel.h).  The
+//   consumer would then wait for ever, and the body of the mint would not return.  So the destructor
+//   of a pool that did not close ends the process.
 //
 // Lanes
 //   The caller gives the mint the count of the first producers and the count of the lanes.  The
@@ -207,7 +208,13 @@ public:
     ProducerPool& operator=(ProducerPool const&) = delete("a pool is one right to let producers join.  Call split");
     [[nodiscard]] constexpr ProducerPool(ProducerPool&&) noexcept = default;
     ProducerPool& operator=(ProducerPool&&) = delete("a pool binds one channel for its life");
-    ~ProducerPool() = default;
+    // A pool that is lost ends the process here (the count of the ends).
+    constexpr ~ProducerPool() {
+        if (channel_.is_bound()) [[unlikely]] {
+            ::foundation::core::fatal("a pool of a merge channel ended with no close, and its consumer would wait for "
+                                      "ever");
+        }
+    }
 
     // A second pool of the channel.  Complexity: one read-modify-write.
     [[nodiscard]] Child split() & noexcept { return channel_->split_pool(key_{}, inner_); }

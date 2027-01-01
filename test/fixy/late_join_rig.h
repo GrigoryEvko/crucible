@@ -10,7 +10,8 @@
 //                        last pool closes.
 //   walk_the_withdrawal  A pool gives the proof only when no producer and no other pool lives.
 //                        The proof gives the items that are left, and then it says Drained.
-//   lose_the_pool        A pool ends with no close, and the mint ends the process.
+//   lose_the_pool        A pool ends with no close, and its destructor ends the process.  In
+//                        test_lost_ends, the consumer waits at that time.
 //   race_the_joins       Four threads own a pool each.  Each one lets producers join in turn, through
 //                        fewer lanes than threads.  Each item comes one time, in the order of its
 //                        producer, and then the end of the stream.
@@ -349,7 +350,7 @@ void run_each_walk() noexcept {
 template <class Values, class Boxes>
 void run_each_test() noexcept {
     // The child starts while the test has one thread.
-    constexpr ::fixy::TextView kLost{"fatal invariant failed: channel.has_each_side_ended()"};
+    constexpr ::fixy::TextView kLost{"a pool of a merge channel ended with no close"};
     ::fixy::check::expect_dies(kTest, lose_the_pool<Values>, kLost);
     run_each_walk<Values>();
     run_each_walk<Boxes>();
