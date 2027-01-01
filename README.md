@@ -52,28 +52,36 @@ The build presets set no job count, so Ninja uses its default for the host. The 
 
 ### First build on a new host
 
-The host must have Linux on x86_64 or aarch64, Python 3.14 or a subsequent version, and a C++ compiler that can build GCC.
+The host must have Linux on x86_64 or aarch64, Python 3.14 or a subsequent version, 16 GB of memory for 4 jobs, and 60 GB of free disk space.
 
-1. Get the source code:
+1. Install the packages that the next steps need. On Fedora 44:
+
+   ```bash
+   sudo dnf install git python3 gcc-c++ make flex tar diffutils ninja-build ripgrep rpm cpio \
+     gmp-devel mpfr-devel libmpc-devel isl-devel zlib-devel libzstd-devel libbpf-devel
+   ```
+
+2. Get the source code:
 
    ```bash
    git clone https://github.com/GrigoryEvko/crucible && cd crucible
    ```
 
-2. Build the patched compiler. This step builds all of GCC, so it is the longest step:
+3. Build the patched compiler and the compiler of the BPF programs. This step builds GCC from its source two times, so it is the longest step. It takes approximately 4 hours with 4 CPUs, and less than one hour with 64:
 
    ```bash
    python3 utils/bin/setup gcc ~/.local/gcc16-patched-p20
+   python3 utils/bin/setup gcc ~/.local/gcc16-patched-bpf-p14 --target bpf-unknown-none
    ```
 
-3. Install the pinned tools of `utils/pins.txt`, and put the pinned CMake and mold first on the `PATH`. The presets need CMake 4.3 or a subsequent version:
+4. Install the pinned tools of `utils/pins.txt`, and put the pinned CMake and mold first on the `PATH`. This step builds CMake from its source, which takes approximately 40 minutes of one CPU. The presets need CMake 4.3 or a subsequent version:
 
    ```bash
    python3 utils/bin/setup install
    export PATH="$(python3 utils/bin/setup install --print-bin cmake):$(python3 utils/bin/setup install --print-bin mold):$PATH"
    ```
 
-4. Configure, build and do the tests:
+5. Configure, build and do the tests. Without a compile cache, this step takes approximately 84,000 seconds of CPU, which is 6 hours with 4 CPUs:
 
    ```bash
    cmake --preset default
@@ -84,7 +92,8 @@ The host must have Linux on x86_64 or aarch64, Python 3.14 or a subsequent versi
 These notes apply to a new host:
 
 - `python3 utils/bin/setup check` tells you if an installed tool does not agree with its pin.
-- The preset `no-bpf` is the build for a host with no libbpf or no BPF compiler. `python3 utils/bin/setup gcc PREFIX --target bpf-unknown-none` builds the BPF compiler.
+- The preset `no-bpf` is the build for a host with no libbpf or no BPF compiler. It does not need the second compiler of step 3.
+- These packages are optional. With `ccache`, a second build compiles only what changed, also in a different work tree. With `valgrind` and `valgrind-devel`, the build adds the constant-time tests.
 - The PyTorch Vessel is a different build. The preset `vessel` needs the wheel of the patched PyTorch 2.16.0 in the virtual environment `.venv-torch-216` of the source root. The wheel carries the two patches of `patches/`. The base, the product library and their tests do not need PyTorch.
 - `cmake` and `ctest` are sufficient for a build and a test run. The `loop` commands of `utils/bin` add a slot pool and the landing gate for a host that many jobs share.
 
