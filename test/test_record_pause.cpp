@@ -240,15 +240,12 @@ void test_no_forward_is_lost() {
             CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry));
             bt.note_exit({.length = 1, .model = kModel, .is_whole = true, .use = {}}, rig.ring_total_produced());
         }
-        // The flush covers the entry of the last forward, which counts each lost one before it.
+        // The flush covers the entry of the last forward, which counts each lost one before it, and its exit.
         gate.is_open.store_release(true);
         CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
         CRUCIBLE_TEST_ASSERT(kTest, bt.lost_forwards() == 0);
         CRUCIBLE_TEST_ASSERT(kTest, waits > 0 && "the queue of the marks did not fill");
-        // The last exit has no op after it, so the detect stage takes it at the end of a batch.
-        while (bt.iterations_completed.get() != kForwards - 1)
-            Gate::pause_a_moment();
-        CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+        CRUCIBLE_TEST_ASSERT(kTest, bt.iterations_completed.get() == kForwards - 1);
         static_cast<void>(std::move(running).stop());
         CRUCIBLE_TEST_ASSERT(kTest, bt.works_built() + bt.works_repeated() == kForwards - 1);
         ::fixy::check::pass(kTest, "  test_no_forward_is_lost: PASSED ({} waits)\n", waits);

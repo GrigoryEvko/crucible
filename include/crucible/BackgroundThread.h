@@ -987,6 +987,8 @@ struct BgBuildWork {
     // The ops of the batches that the marker counts, or 0 on an iteration with no
     // marker in front.
     uint32_t commit_count = 0;
+    // The marks that the detect stage looked at behind these batches (BgGraphCommit).
+    uint64_t looked_marks = 0;
     // The point of the last reset before the cut of this work.  Meaningless on
     // a commit-only marker, which is never dropped.
     StreamPoint reset_point{};
@@ -1016,7 +1018,7 @@ struct BgBuildWork {
     IterationDetector::ForwardOwner forward{};
     // A commit marker goes on in the block of its work, so a work has the size of
     // a message to the publish stage.
-    ::fixy::FixedArray<uint8_t, 20> pad{};
+    ::fixy::FixedArray<uint8_t, 12> pad{};
 };
 
 // Lifetime: a Box owns each message.  The producing stage owns the Box until
@@ -1062,7 +1064,18 @@ struct BgBuildWork {
 //     the drain stage and the build stage notify (detect_park_), and it sends the
 //     marker when the build stage has few messages left, or at the end of its input.
 struct BgGraphCommit {
+    // The marks of the front end that the detect stage looked at behind the ops, as the count of all marks
+    // up to there.  The region of the last forward follows from the mark of its exit and not from an op.  So a
+    // flush after an exit waits for a marker behind the look at it (BackgroundThread::flush).
+    uint64_t looked_marks = 0;
     uint32_t commit_count = 0;
+    uint32_t pad = 0;
+
+    // The marker of two runs of batches that follow each other.
+    [[nodiscard]] constexpr BgGraphCommit joined_with(BgGraphCommit const& later) const noexcept {
+        return BgGraphCommit{.looked_marks = ::fixy::max(looked_marks, later.looked_marks),
+                             .commit_count = ::fixy::strict_add(commit_count, later.commit_count)};
+    }
 };
 
 // The payload of an iteration that is equal to the last region of the build stage.
@@ -1805,11 +1818,11 @@ private:
                      TraceRing::Entry const& entry, MetaIndex meta_start, ScopeHash scope_hash,
                      CallsiteHash callsite_hash, OpDepth depth) noexcept;
 
-        // Makes a commit marker: a work item that carries only the count of
-        // entries that some batches consumed and the release floor after them.
+        // Makes a commit marker: a work item that carries only the counts of
+        // some batches (BgGraphCommit) and the release floor after them.
         // The Box takes the allocation capability of the detect stage.
         [[nodiscard]] ::fixy::Box<BgBuildWork>
-        make_commit_work(DetectStage const& stage, ::foundation::effects::Alloc alloc, uint32_t count) const;
+        make_commit_work(DetectStage const& stage, ::foundation::effects::Alloc alloc, BgGraphCommit commit) const;
 
         // The ops of the work that a cut with ops_past ops after it gives.  The detect
         // stage counts them in the rows in flight before the cut (RowsInFlight).
@@ -1823,8 +1836,8 @@ private:
         // which begin the next iteration: K for a boundary that check()
         // reports, and 0 for the exit of a forward.  The work item and its
         // buffers take the allocation capability of the detect stage.  It gives
-        // no work item when the iteration is empty.  The work carries the marker of the
-        // ops_before ops whose count the stage keeps.  The op of a boundary makes at
+        // no work item when the iteration is empty.  The work carries in_front, the
+        // marker that the stage keeps.  The op of a boundary makes at
         // most two chunks in each of the three queues of the held ops: the chunk
         // that its push opens, and the chunk of the rows that stay
         // (PendingOps::take_oldest).  It reads no row of the iteration.  Its cost
@@ -1832,7 +1845,7 @@ private:
         // scalars of the tails.
         [[nodiscard]] ::fixy::Option<::fixy::Box<BgBuildWork>>
         prepare_iteration_build_work(DetectStage const& stage, ::foundation::effects::Alloc alloc,
-                                     StreamPoint reset_point, uint32_t ops_past, uint32_t ops_before);
+                                     StreamPoint reset_point, uint32_t ops_past, BgGraphCommit in_front);
 
         // Reads an op between two forwards, which is part of no iteration
         // (IterationDetector::is_between_forwards): moves the cursors past its
@@ -2250,6 +2263,15 @@ public:
     // total_processed make each write of the pipeline before the count
     // visible to the caller.
     //
+    // The flush also covers each exit of a forward that the producer noted before the
+    // call (note_exit).  The region of the last forward follows from its exit, which has
+    // no op after it, and the count of the ops does not show it.  So the flush waits for
+    // settled_marks_ too: the marks that the detect stage looked at in front of a marker
+    // that the publish stage counted.  The detect stage looks at the marks at the end of
+    // each batch, and the ask of the flush brings a batch, also one with no op.  An exit
+    // that the stage cannot take, because the ring refused an op in front of it, counts as
+    // looked at.  So the wait ends for each order of the marks.
+    //
     // The first flush also waits for the first fill of the metadata log
     // (has_first_fill_), when the ring took an op since the construction.  On a
     // host with small pages the publish stage makes a segment in more time than a
@@ -2278,7 +2300,9 @@ public:
     // wakes lowers it again.  Each side runs a sequentially consistent fence
     // between its write and its read, so either the flush reads the count, or
     // the publish stage reads the target.  So a flush over many batches pays
-    // one wake, and no wake is lost.  The pipeline thread notifies the event
+    // one wake, and no wake is lost.  A flush whose ops are processed, and that
+    // waits for an exit alone, can wake at each marker in front of the one that
+    // looked at the exit.  The pipeline thread notifies the event
     // count after the stop (the protocol of fixy/concurrent/EventCount.h).  A
     // region callback or a job of the publish stage must not flush: it would
     // wait on its own stage, so the check ends the process in each build.
@@ -2306,24 +2330,30 @@ public:
         // The test captures the cells that it reads and not this object, which
         // holds borrows (StoresNoBorrowOutside of
         // foundation/core/CaptureStore.h).
-        const auto is_settled = [&asked = flush_target_, &processed = total_processed, &run = pipeline_run_,
-                                 &has_fill = has_first_fill_, base = ring_base_, target_produced]() noexcept {
+        const uint64_t target_marks = reset_.last_needed_mark();
+        const auto is_settled = [&asked = flush_target_, &processed = total_processed, &settled = settled_marks_,
+                                 &run = pipeline_run_, &has_fill = has_first_fill_, base = ring_base_, target_produced,
+                                 target_marks]() noexcept {
             if (asked.load_acquire() > target_produced) {
                 static_cast<void>(asked.fetch_min_acq_rel(target_produced));
             }
             ::fixy::fence_seq_cst();
             const bool is_filled = target_produced == base || has_fill.load_acquire();
-            return (is_filled && base + processed.load_acquire() >= target_produced)
-                || run.load_acquire() != PipelineRun::running;
+            const bool is_processed =
+                base + processed.load_acquire() >= target_produced && settled.load_acquire() >= target_marks;
+            return (is_filled && is_processed) || run.load_acquire() != PipelineRun::running;
+        };
+        const auto is_processed = [this, target_produced, target_marks]() noexcept {
+            return count_processed_ring_ops() >= target_produced && settled_marks_.load_acquire() >= target_marks;
         };
         // The drain stage can wait for more ops or rest, so the flush asks it for
         // the ops that the ring holds, and it ends the rest.
-        if (count_processed_ring_ops() < target_produced) {
+        if (!is_processed()) {
             ask_drain_();
             drain_rest_park_.notify();
         }
         ::fixy::concurrent::wait_for<FlushPolicy>(ctx, processed_events_, is_settled);
-        if (count_processed_ring_ops() >= target_produced) return ::fixy::Unit{};
+        if (is_processed()) return ::fixy::Unit{};
         return ::fixy::err(FlushRefusal::pipeline_stopped);
     }
 
@@ -2651,8 +2681,7 @@ public:
     // that recorded an op asks the drain stage for its ops.  The stage then
     // sends a batch at once, also one with no op, when it took the last op of
     // the forward before the exit.  So the region of a forward waits for no op
-    // after it.  A flush after the exit covers the ops of the forward, and the
-    // region can come after the flush.
+    // after it.  A flush after the exit covers the region too.
     //
     // No other exit can give a region, so it asks for nothing and pays no
     // wake: a forward with no recorded op is one that a compiled region
@@ -2785,6 +2814,8 @@ private:
                 .with_floor(last_needed_mark());
         }
         [[nodiscard]] uint64_t taken_marks() const noexcept { return marks_.taken(); }
+        // The count of the marks that the producer wrote.
+        [[nodiscard]] uint64_t written_marks() const noexcept { return marks_.written(); }
         // The count of the marks up to the last exit that can give a region.
         [[nodiscard]] uint64_t last_needed_mark() const noexcept { return last_needed_mark_.load_acquire(); }
 
@@ -4070,6 +4101,11 @@ private:
     // raises it to kNoFlushTarget when its count reaches it.  It has a line of
     // its own, and it is mutable, because the const flush writes it.
     alignas(64) mutable ::fixy::Atomic<uint64_t> flush_target_{kNoFlushTarget};
+
+    // The marks of the front end that the detect stage looked at in front of a marker that
+    // the publish stage counted, as the count of all marks up to there (the flush).  The
+    // region of each exit up to there is published.  The publish stage is the one writer.
+    ::fixy::Atomic<uint64_t> settled_marks_{0};
 
     // The notifies of the flushes that the publish stage issued
     // (flush_notifies).  The publish stage is the one writer.

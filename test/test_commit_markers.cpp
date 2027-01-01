@@ -30,14 +30,14 @@ namespace {
 
 using crucible::BackgroundThread;
 using crucible::BgGraphCommit;
-using crucible::detail::WaitingOps;
+using crucible::detail::KeptMarker;
 
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 // The marker with a number, from 1.  Each count is different, so a marker that is lost, or that
-// counts two times, changes the sum.
+// counts two times, changes the sum.  The look at the marks tells the number.
 [[nodiscard]] constexpr BgGraphCommit marker_of(uint32_t number) noexcept {
-    return BgGraphCommit{.commit_count = number};
+    return BgGraphCommit{.looked_marks = number, .commit_count = number};
 }
 
 // The sum of the counts of the first markers.
@@ -113,19 +113,20 @@ struct Ledger final {
 // Each count holds the ops of all markers that the stage took.
 [[nodiscard]] Ledger run_script(Script const& script, uint32_t steps, ::fixy::Option<uint32_t> reset_before) {
     ScriptInput input{script};
-    WaitingOps waiting{};
+    KeptMarker waiting{};
     ::fixy::Option<Received> stashed{};
     Ledger ledger{};
     uint32_t steps_left = steps;
     bool is_packing = true;
 
-    auto const count = [&ledger, &input, &is_packing, &script](uint32_t ops) noexcept {
+    auto const count = [&ledger, &input, &is_packing, &script](BgGraphCommit const& marker) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, !is_packing && "the ops of a marker wait for the publish of the region in hand");
         uint32_t const regions_before = input.taken_markers() > script.markers_before ? 2 : 1;
         CRUCIBLE_TEST_ASSERT(kTest, ledger.published + ledger.stale >= regions_before
                                         && "the ops of a marker wait for each region in front of it");
-        ledger.processed += ops;
+        ledger.processed += marker.commit_count;
         CRUCIBLE_TEST_ASSERT(kTest, ledger.processed == count_of_first(input.taken_markers()));
+        CRUCIBLE_TEST_ASSERT(kTest, marker.looked_marks == input.taken_markers() && "the last look counts");
     };
     auto const pack_on = [&ledger, &steps_left, &is_packing, reset_before, steps]() noexcept {
         for (uint32_t const step : reset_before) {
@@ -156,7 +157,7 @@ struct Ledger final {
                         is_packing = true;
                         steps_left = steps;
                     },
-                    [&count](BgGraphCommit const& marker) noexcept { count(marker.commit_count); },
+                    [&count](BgGraphCommit const& marker) noexcept { count(marker); },
                     // The region in front of it is published, so this publish takes no packing.
                     [&ledger](crucible::RepeatedRegion) noexcept { ++ledger.published; });
                 return true;
@@ -175,20 +176,25 @@ struct Ledger final {
 constexpr ::fixy::FixedArray<uint32_t, 6> kWaiting{0U, 1U, 63U, 64U, 65U, 200U};
 constexpr ::fixy::FixedArray<uint32_t, 3> kSteps{1U, 2U, 119U};
 
-// The marker that the detect stage keeps counts the ops of each batch that joined.  A batch
-// with no op makes a marker too, because the marker brings a floor.
+// The marker that the detect stage keeps counts the ops of each batch that joined, and it tells the
+// last look at the marks.  A batch with no op makes a marker too, because the marker brings a floor
+// and a look.
 void test_a_kept_marker_counts_each_batch_one_time() {
-    crucible::detail::KeptMarker kept{};
-    CRUCIBLE_TEST_ASSERT(kTest, kept.is_none() && kept.take() == 0 && kept.is_none());
-    kept.join(0);
+    KeptMarker kept{};
+    CRUCIBLE_TEST_ASSERT(kTest, kept.is_none() && kept.take().commit_count == 0 && kept.is_none());
+    kept.join(BgGraphCommit{.looked_marks = 5});
     CRUCIBLE_TEST_ASSERT(kTest, !kept.is_none());
-    CRUCIBLE_TEST_ASSERT(kTest, kept.take() == 0 && kept.is_none());
+    BgGraphCommit const empty = kept.take();
+    CRUCIBLE_TEST_ASSERT(kTest, empty.commit_count == 0 && empty.looked_marks == 5 && kept.is_none());
     uint64_t sent = 0;
     for (uint32_t batch = 1; batch <= 200; ++batch) {
-        kept.join(marker_of(batch).commit_count);
-        if (batch % 7 == 0) sent += kept.take();
+        kept.join(marker_of(batch));
+        if (batch % 7 != 0) continue;
+        BgGraphCommit const marker = kept.take();
+        CRUCIBLE_TEST_ASSERT(kTest, marker.looked_marks == batch);
+        sent += marker.commit_count;
     }
-    sent += kept.take();
+    sent += kept.take().commit_count;
     CRUCIBLE_TEST_ASSERT(kTest, sent == count_of_first(200) && kept.is_none());
 }
 

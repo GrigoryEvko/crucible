@@ -70,7 +70,7 @@ from torch import nn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import crucible_native
-from case_runner import run_cases, wait_for_regions
+from case_runner import run_cases
 from crucible_native import (CrucibleNative, ForwardTrace, NameRecorder, ReplayOutcome, ReplayPins, StateLog, run_uncollected,
                              same_bits)
 
@@ -241,9 +241,7 @@ def judge_results() -> list[str]:
                     if not torch.equal(result, twin(source)) or not torch.equal(model.total, twin.total):
                         problems.append(f"{reason}: the call {call} gives a wrong result")
                         break
-                if call == 1:
-                    wait_for_regions(ctx, 1)
-            ctx.flush()
+                ctx.flush()
             tried = ctx.prepare_outcomes[REASONS[reason][0]]
             kept, model.reason, errors = model.reason, "error", 0
             for _ in range(REFUSED_CALLS):
@@ -680,7 +678,7 @@ def try_with_write(kind: str, point: int | None, is_inside: bool = False) -> tup
         ctx.enable_region_replay(model)
         # Two calls give the region, and the next one is the try.
         call_model(ctx, model, source, 2)
-        wait_for_regions(ctx, 1)
+        ctx.flush()
         tries = ctx.prepare_outcomes[ReplayOutcome.DONE]
         monitoring.use_tool_id(tool, "writes in a try")
         try:
@@ -780,7 +778,7 @@ def call_with_swap(point: int | None) -> tuple[int, int, bool]:
         with CrucibleNative() as ctx, torch.no_grad():
             ctx.enable_region_replay(model)
             call_model(ctx, model, source, 2)
-            wait_for_regions(ctx, 1)
+            ctx.flush()
             monitoring.use_tool_id(tool, "writes in a try")
             try:
                 monitoring.register_callback(tool, event, note_point)
@@ -1052,7 +1050,7 @@ def try_with_two_writes(first: int, second: int) -> tuple[int, int, bool, bool]:
         ctx.enable_region_replay(model)
         # Two calls give the region, and the next one is the try.
         call_model(ctx, model, source, 2)
-        wait_for_regions(ctx, 1)
+        ctx.flush()
         monitoring.use_tool_id(tool, "writes in a try")
         try:
             monitoring.register_callback(tool, events.INSTRUCTION, note_point)

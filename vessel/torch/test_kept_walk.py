@@ -72,7 +72,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crucible_native
 import replay_pins
 import test_late_writes
-from case_runner import run_cases, wait_for_regions
+from case_runner import run_cases
 from crucible_native import CrucibleNative, KeptWalk, ReplayOutcome, ReplayPins
 from replay_pins import Told
 from test_plan_start import HELD_KINDS, SILENT_KINDS, WARM_CALLS, WIDTH, Config, Held, Meta, SlotHolder, make_held
@@ -212,7 +212,6 @@ def follow_with_write(kind: str, point: int | None = None, after: int | None = N
         for _ in range(2):
             model(source)
             ctx.flush()
-        wait_for_regions(ctx, 1)
         monitoring.use_tool_id(tool, "writes in some tries")
         try:
             monitoring.register_callback(tool, events.PY_START, note_start)
@@ -424,7 +423,7 @@ def judge_later() -> list[str]:
                 calls = 0
                 while ctx.prepare_outcomes[ReplayOutcome.DONE] == plans and calls < MOST_CALLS:
                     model(source)
-                    wait_for_regions(ctx, 1) if calls == 1 and not rows else ctx.flush()
+                    ctx.flush()
                     calls += 1
                 # A new plan compares its first two calls with the forward, so four of these calls replay.
                 for _ in range(6):
@@ -521,7 +520,7 @@ def judge_refused() -> list[str]:
             if ctx.prepare_outcomes[ReplayOutcome.DONE] > 0:
                 break
             model(source)
-            wait_for_regions(ctx, 1)
+            ctx.flush()
         if sum(parts) <= crucible_native.TRY_CALLS or calls > sum(parts) + 8:
             problems.append(f"the plan comes {calls} calls after the cause of the refusal went away, with a walk in "
                             f"{sum(parts)} parts: {ctx.replay_refusal}")
@@ -559,7 +558,7 @@ def judge_calls() -> list[str]:
                 ctx.enable_region_replay(model)
                 for calls in range(1, 20):
                     model(source)
-                    wait_for_regions(ctx, 1) if calls == 2 else ctx.flush()
+                    ctx.flush()
                     if ctx.prepare_outcomes[ReplayOutcome.DONE] > 0:
                         break
             if calls > most:
@@ -678,7 +677,6 @@ def judge_layers() -> list[str]:
             for _ in range(2):
                 model(source)
                 ctx.flush()
-            wait_for_regions(ctx, 1)
             monitoring.use_tool_id(tool, "layers of the tries")
             try:
                 monitoring.register_callback(tool, monitoring.events.PY_START, note_start)

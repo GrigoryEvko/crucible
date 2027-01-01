@@ -3435,7 +3435,9 @@ class _VesselLib:
         check_handle_status(self._lib.crucible_release_claim(h), "crucible_release_claim")
 
     def flush(self, h: int) -> None:
-        """Wait until the background thread of the Vigil processed each recorded op.
+        """Wait until the background thread of the Vigil processed each recorded op and the exit of each forward.
+
+        So the region of a forward that ended before the call is there after it.
 
         crucible_flush writes 1 when the work is complete, and 0 when the
         background thread stopped first.  The ops after the stop stay
@@ -5810,7 +5812,9 @@ class CrucibleNative:
         return self._vessel
 
     def flush(self) -> None:
-        """Wait until the background thread processed each recorded op.
+        """Wait until the background thread processed each recorded op and the exit of each forward.
+
+        So the region of a forward that ended before the call is there after it, and the next call can replay it.
 
         Raises:
             RuntimeError: If the background thread stopped before the flush completed

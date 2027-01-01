@@ -10,11 +10,13 @@
 // check of ThreadSanitizer.
 
 #include <crucible/BackgroundThread.h>
+#include <crucible/IterationDetector.h>
 #include <crucible/MetaLog.h>
 #include <crucible/TraceRing.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Time.h>
 #include <foundation/effects/Effect.h>
 
 #include "trace_rig.h"
@@ -219,6 +221,67 @@ void test_flush_of_a_second_thread_on_a_used_ring(RigLog& shared_log) {
                                      });
 }
 
+// The publish of each region takes long, and only then does the count grow.
+struct SlowRegions final {
+    ::fixy::Atomic<uint64_t> published{0};
+    void on_region_ready(crucible::MakeRegionCtx const&, BackgroundThread::PublishStage const&,
+                         BackgroundThread::PublishedRegion const&) noexcept {
+        constexpr uint64_t kPublishNanos = 20000000;
+        static_cast<void>(::fixy::time::mint_bounded_sleep<kPublishNanos>(kTest).sleep_for(kPublishNanos));
+        static_cast<void>(published.fetch_add_acq_rel(1));
+    }
+};
+
+// The exit of a forward comes after the last op of it, and the pipeline can be through with that op before.  The
+// region of the forward follows from the exit alone.  A flush after the exit covers the region too, so the next
+// forward finds it on a host of any speed.  The forwards are equal, so each one after the first has a region.
+//
+// After a stop, no stage reads an exit, so the flush gives pipeline_stopped.  A start reads it.
+void test_a_flush_covers_the_exit_of_a_forward(RigLog& shared_log) {
+    constexpr uint64_t kForwards = 8;
+    RigRing ring{};
+    SlowRegions regions{};
+    const BackgroundThread::RegionReadyCall on_ready =
+        BackgroundThread::RegionReadyCall::bind<&SlowRegions::on_region_ready>(regions);
+    crucible::with_background_thread(
+        kAlloc, ring.side(), shared_log.side(),
+        {.on_region_ready = ::fixy::some(::fixy::erase_brand(::fixy::to(on_ready)))},
+        [&ring, &regions](BackgroundThread const& bt, auto stopped) noexcept {
+            const auto run_ops = [&ring, &bt]() {
+                bt.note_mark(crucible::IterationDetector::MarkKind::forward_entry, ring.total_produced());
+                static_cast<void>(record_ops(ring, 0, kPeriod));
+                CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+            };
+            const auto end_forward = [&ring, &bt]() {
+                bt.note_exit({.length = kPeriod,
+                              .model = crucible::IterationDetector::ModelNumber{1},
+                              .is_whole = true,
+                              .use = {}},
+                             ring.total_produced());
+            };
+            auto running = std::move(stopped).start(startup());
+            for (uint64_t forward = 0; forward < kForwards; ++forward) {
+                run_ops();
+                CRUCIBLE_TEST_ASSERT(kTest, regions.published.load_acquire() + 1 == ::fixy::max(forward, uint64_t{1}));
+                end_forward();
+                CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+                CRUCIBLE_TEST_ASSERT(kTest, regions.published.load_acquire() == forward
+                                                && "a flush returned before the region of the last forward");
+            }
+
+            run_ops();
+            auto stopped_again = std::move(running).stop();
+            end_forward();
+            CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_err_and([](FlushRefusal why) noexcept {
+                return why == FlushRefusal::pipeline_stopped;
+            }) && "no stage reads the exit of a forward after the stop");
+            auto running_again = std::move(stopped_again).start(startup());
+            CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+            CRUCIBLE_TEST_ASSERT(kTest, regions.published.load_acquire() == kForwards);
+            static_cast<void>(std::move(running_again).stop());
+        });
+}
+
 }  // namespace
 
 int main() {
@@ -230,6 +293,7 @@ int main() {
     test_flush_with_no_op_left_after_stop(shared_log);
     test_flush_before_start(shared_log);
     test_flush_of_a_second_thread_on_a_used_ring(shared_log);
+    test_a_flush_covers_the_exit_of_a_forward(shared_log);
     ::fixy::check::pass(kTest, "test_background_thread_flush: PASSED\n");
     return 0;
 }

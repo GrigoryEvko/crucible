@@ -22,7 +22,6 @@
 #include <fixy/check/Check.h>
 #include <fixy/check/Property.h>
 #include <fixy/os/Process.h>
-#include <fixy/os/Time.h>
 #include <foundation/effects/Effect.h>
 
 #include "property_main.h"
@@ -308,16 +307,6 @@ void run_empty_forwards(Session& session, uint64_t forwards) {
     }
 }
 
-// The last exit has no op after it, so the detect stage can take it after a flush.
-void wait_for_the_last_forward(Session& session) {
-    constexpr uint64_t kPollNanos = 1000000;
-    for (uint32_t polls = 0; polls < 10000; ++polls) {
-        CRUCIBLE_TEST_ASSERT(kTest, session.vigil.flush(kTest).is_ok());
-        if (session.vigil.bg_iterations_completed() + session.vigil.lost_forwards() >= session.iterations) return;
-        static_cast<void>(::fixy::time::mint_bounded_sleep<kPollNanos>(kTest).sleep_for(kPollNanos));
-    }
-}
-
 [[nodiscard]] bool run_forwards(uint64_t word) {
     Random random{.state = mix(word)};
     MostRecords records{};
@@ -331,7 +320,8 @@ void wait_for_the_last_forward(Session& session) {
         if (random.happens(10)) check_active_region(session);
         check_losses(session);
     }
-    wait_for_the_last_forward(session);
+    // The flush covers the exit of the last forward.
+    CRUCIBLE_TEST_ASSERT(kTest, session.vigil.flush(kTest).is_ok());
     check_losses(session);
     check_active_region(session);
     // A gap can also end a whole forward beside it (TraceRing::GAP_BLOCK_OPS).

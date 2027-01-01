@@ -11,18 +11,17 @@
 //
 // The records of the metadata log do not wait for a publish (crucible/CopiedFloors.h).
 //
-//   WaitingOps waiting{}          no op waits
-//   waiting.add(marker)           the ops of a marker that came
-//   waiting.take()                the ops of all of them, or 0
 //   take_markers(...)             takes the markers that the channel holds
 //   take_packing_turn(...)        one turn of the stage with a packing in hand
 //
 // Before the build stage, the detect stage keeps one marker while that stage has some messages
-// left, so the markers do not fill the channel between the two (BgGraphCommit):
+// left, so the markers do not fill the channel between the two (BgGraphCommit).
+//
+// Each of the two stages joins its markers in one:
 //
 //   KeptMarker kept{}      no marker
-//   kept.join(ops)         the ops of a batch join the kept marker
-//   kept.take()            the ops of the marker that goes
+//   kept.join(marker)      a marker joins the kept one
+//   kept.take()            the marker that goes
 //
 // The stage handles no region and no end of the stream before the packing in hand ends.  The one that
 // comes stays in the stash of the stage, and the markers after it stay in the channel.  So the
@@ -37,41 +36,33 @@
 
 namespace crucible::detail {
 
-// The ops of the markers that wait for the publish of the region in hand.  The thread of the publish
-// stage owns the object.
-class WaitingOps final {
+// The marker that a stage keeps (BgGraphCommit of crucible/BackgroundThread.h): the sum of each
+// marker that joined.  It has no floor, because a marker takes its floors when it goes.  The detect
+// stage keeps one while the build stage has some messages left, and the publish stage keeps one for
+// the publish of the region in hand.  A batch of an ask can hold no op, and its marker still brings
+// a floor and the look at the marks, so a kept count of 0 is a marker.  The thread of the stage owns
+// the object.
+class KeptMarker final {
 public:
-    // Complexity: O(1).
-    void add(BgGraphCommit const& marker) noexcept { ops_ = ::fixy::strict_add(ops_, marker.commit_count); }
+    [[nodiscard]] bool is_none() const noexcept { return !has_marker_; }
 
-    // The ops of each marker since the call before.  No op waits after the call.
-    [[nodiscard]] uint32_t take() noexcept {
-        uint32_t const ops = ops_;
-        ops_ = 0;
-        return ops;
+    // Complexity: O(1).
+    void join(BgGraphCommit const& later) noexcept {
+        sum_ = sum_.joined_with(later);
+        has_marker_ = true;
+    }
+
+    // The marker, or one that counts nothing.  The stage keeps no marker after the call.
+    [[nodiscard]] BgGraphCommit take() noexcept {
+        BgGraphCommit const gone = sum_;
+        sum_ = BgGraphCommit{};
+        has_marker_ = false;
+        return gone;
     }
 
 private:
-    uint32_t ops_ = 0;
-};
-
-// The marker that the detect stage keeps while the build stage has some messages left
-// (BgGraphCommit of crucible/BackgroundThread.h): the count of the ops of each batch that
-// joined, and no floor, because a marker takes its floors when it goes.  A batch of an ask
-// can hold no op, and its marker still brings a floor, so a kept count of 0 is a marker.
-// The thread of the detect stage owns the object.
-class KeptMarker final {
-public:
-    [[nodiscard]] bool is_none() const noexcept { return ops_.is_none(); }
-
-    // Complexity: O(1).
-    void join(uint32_t ops) noexcept { ops_ = ::fixy::some(::fixy::strict_add(take(), ops)); }
-
-    // The ops of the marker, or 0 with no marker.  The stage keeps no marker after the call.
-    [[nodiscard]] uint32_t take() noexcept { return ops_.take().value_or(0u); }
-
-private:
-    ::fixy::Option<uint32_t> ops_{};
+    BgGraphCommit sum_{};
+    bool has_marker_ = false;
 };
 
 // The most receives of one turn.  It is the count of the messages that the channel holds, so a turn
@@ -79,12 +70,12 @@ private:
 inline constexpr uint32_t kMarkersOfTurn = 64;
 
 // Takes the markers that the input holds, up to the first region, the end of the stream or an empty
-// channel.  It adds the ops of each marker to the waiting ones.  A region, an iteration that is equal
+// channel.  Each one joins the waiting marker.  A region, an iteration that is equal
 // to the region in hand, and the end go into the stash.  With a stash that holds one already, the call
 // takes nothing.  The Box of the message is a parameter, so a test can send regions with no graph.
 // Complexity: O(kMarkersOfTurn).
 template <class Ctx, class Input, class Item>
-void take_markers(Ctx const& ctx, Input& input, WaitingOps& waiting,
+void take_markers(Ctx const& ctx, Input& input, KeptMarker& waiting,
                   ::fixy::Option<::fixy::concurrent::Received<Item>>& stashed) noexcept {
     using Received = ::fixy::concurrent::Received<Item>;
     for (uint32_t receive = 0; receive < kMarkersOfTurn && stashed.is_none(); ++receive) {
@@ -95,7 +86,7 @@ void take_markers(Ctx const& ctx, Input& input, WaitingOps& waiting,
                                         [](BgGraphCommit const& marker) noexcept { return ::fixy::some(marker); },
                                         [](RepeatedRegion) noexcept { return ::fixy::Option<BgGraphCommit>{}; });
                 for (BgGraphCommit const& marker : came)
-                    waiting.add(marker);
+                    waiting.join(marker);
                 if (came.is_none()) stashed.fill(Received{std::move(item)});
                 return false;
             },
@@ -111,15 +102,14 @@ void take_markers(Ctx const& ctx, Input& input, WaitingOps& waiting,
 // One turn of the publish stage with a packing in hand.  The stage takes the markers that came since
 // the turn before, and then one step of the packing.  pack_on takes that step, and it is true while the
 // packing goes on.  When it ends, the region is published, or a reset made it stale.  The turn then
-// gives the waiting ops to count.  True while the packing goes on.
+// gives the waiting marker to count, if one came.  True while the packing goes on.
 template <class Ctx, class Input, class Item, class PackOn, class Count>
-[[nodiscard]] bool take_packing_turn(Ctx const& ctx, Input& input, WaitingOps& waiting,
+[[nodiscard]] bool take_packing_turn(Ctx const& ctx, Input& input, KeptMarker& waiting,
                                      ::fixy::Option<::fixy::concurrent::Received<Item>>& stashed, PackOn const& pack_on,
                                      Count const& count) noexcept {
     take_markers(ctx, input, waiting, stashed);
     if (pack_on()) return true;
-    uint32_t const ops = waiting.take();
-    if (ops != 0) count(ops);
+    if (!waiting.is_none()) count(waiting.take());
     return false;
 }
 

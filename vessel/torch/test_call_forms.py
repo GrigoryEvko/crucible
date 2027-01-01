@@ -68,7 +68,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import call_form
 import crucible_native
 from call_form import MISSES_BETWEEN_PAUSES, MISSES_TO_PAUSE, MOST_FORMS
-from case_runner import run_cases, wait_for_other_region, wait_for_regions
+from case_runner import run_cases
 from crucible_native import CrucibleNative, ReplayOutcome
 
 SIZE = 4
@@ -164,12 +164,10 @@ def is_plain(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
     return not kwargs and all(isinstance(value, torch.Tensor) for value in args)
 
 
-def run_styles(styles: tuple[Style, ...], row: int = 5, calls: int = CALLS,
-               can_replay: bool = False) -> tuple[list[int], int, dict[str, int], str]:
+def run_styles(styles: tuple[Style, ...], row: int = 5, calls: int = CALLS) -> tuple[list[int], int, dict[str, int], str]:
     """Call one model with each style in turn, row calls of each.
 
-    With can_replay, each style gets a region from its first two forwards that the session records, and the calls wait for
-    it.  So the count of the replays is the same on a slow host.
+    The flush after each call covers the region of its forward.  So the count of the replays is the same on a slow host.
 
     Returns:
         The calls whose result differs from the one of the forward itself, the calls that a replay answered, the counts of
@@ -177,21 +175,16 @@ def run_styles(styles: tuple[Style, ...], row: int = 5, calls: int = CALLS,
     """
     torch.manual_seed(1)
     model, wrong = Net(), []
-    # The recorded calls that each style still needs for its region.  A form begins with its second call.
-    needed: dict[Style, int] = {}
     with CrucibleNative() as ctx, torch.no_grad():
         ctx.enable_region_replay(model)
         for call in range(calls):
             style = styles[call // row % len(styles)]
             args, kwargs = style(torch.rand(SIZE, SIZE))
-            needed[style] = needed.get(style, 2 if is_plain(args, kwargs) else 3) - 1
             result = model(*args, **kwargs)
             with ctx.unrecorded():
                 if not torch.equal(result, Net.forward(model, *args, **kwargs)):
                     wrong.append(call)
             ctx.flush()
-            if can_replay and needed[style] == 0:
-                wait_for_regions(ctx, sum(calls_left <= 0 for calls_left in needed.values()))
         return wrong, ctx.replay_outcomes[ReplayOutcome.DONE], dict(ctx.replay_refusals), str(ctx.replay_refusal)
 
 
@@ -199,7 +192,7 @@ def judge_replayed() -> list[str]:
     """Judge each style of REPLAYED."""
     problems = []
     for name, style in REPLAYED.items():
-        wrong, replays, reasons, refusal = run_styles((style,), can_replay=True)
+        wrong, replays, reasons, refusal = run_styles((style,))
         # Two calls form the region, one prepares the plan, and three are follows.
         if wrong or replays < CALLS - 8 or refusal != "None":
             problems.append(f"{name}: the calls {wrong} are wrong, {replays} of {CALLS} calls replay, and the reasons are "
@@ -228,7 +221,7 @@ def judge_turns() -> list[str]:
     problems = []
     for name, (styles, row) in mixes.items():
         calls = 100 if row == 1 else 2 * row * len(styles)
-        wrong, replays, reasons, refusal = run_styles(styles, row, calls, can_replay=True)
+        wrong, replays, reasons, refusal = run_styles(styles, row, calls)
         if wrong or replays < calls - sum(map(eager_calls, set(styles))):
             problems.append(f"{name}: the calls {wrong} are wrong, {replays} of {calls} calls replay, and the reasons are "
                             f"{reasons} and {refusal!r}")
@@ -626,16 +619,15 @@ def judge_paused() -> list[str]:
     return problems
 
 
-# The rows of the source in each call of a program, the place of the first replay of its plain calls, or None for a
-# program that no plan can answer, and the calls up to it after which the background thread gives another region.  A plan
-# needs two calls in a row with one shape.
-SHAPES: dict[str, tuple[Callable[[int], tuple[int, int]], int | None, tuple[int, ...]]] = {
-    "one shape": (lambda call: (4, 1), 5, (1,)),
-    "two shapes, five calls of each": (lambda call: (4 + call // 5 % 2, 1), 14, (1, 7, 10)),
-    "nine calls of one shape and one of another": (lambda call: (4 + (call % 10 == 9), 1), 5, (1,)),
-    "three shapes in turns": (lambda call: (4 + call % 3, 1), None, ()),
-    "ten shapes in turns": (lambda call: (4 + call % 10, 1), None, ()),
-    "forty shapes in turns": (lambda call: (4 + call % 40, 1), None, ()),
+# The rows of the source in each call of a program, and the place of the first replay of its plain calls, or None for a
+# program that no plan can answer.  A plan needs two calls in a row with one shape.
+SHAPES: dict[str, tuple[Callable[[int], tuple[int, int]], int | None]] = {
+    "one shape": (lambda call: (4, 1), 5),
+    "two shapes, five calls of each": (lambda call: (4 + call // 5 % 2, 1), 14),
+    "nine calls of one shape and one of another": (lambda call: (4 + (call % 10 == 9), 1), 5),
+    "three shapes in turns": (lambda call: (4 + call % 3, 1), None),
+    "ten shapes in turns": (lambda call: (4 + call % 10, 1), None),
+    "forty shapes in turns": (lambda call: (4 + call % 40, 1), None),
 }
 
 
@@ -648,12 +640,12 @@ def judge_tries() -> list[str]:
     """
     problems = []
 
-    def run_program(shape_of: Callable[[int], tuple[int, int]], calls: int, is_by_name: bool,
-                    region_calls: tuple[int, ...] = ()) -> tuple[list[int], int | None, int]:
+    def run_program(shape_of: Callable[[int], tuple[int, int]], calls: int,
+                    is_by_name: bool) -> tuple[list[int], int | None, int]:
         """The places of the walks, the place of the first replay or None, and the place of the last recorded call that no
-        plan answered.  The program waits for another region after each call of region_calls."""
+        plan answered.  The flush after each call covers the region of its forward."""
         torch.manual_seed(1)
-        model, places, first, last_recorded, region = Clocked(), [], None, 0, 0
+        model, places, first, last_recorded = Clocked(), [], None, 0
         history = crucible_native.InputHistory
         with (CrucibleNative() as ctx, torch.no_grad(),
               mock.patch.object(crucible_native, "ReplayPins", wraps=crucible_native.ReplayPins) as walk,
@@ -669,16 +661,12 @@ def judge_tries() -> list[str]:
                 if record.call_count != before[2]:
                     last_recorded = call
                 ctx.flush()
-                if call in region_calls:
-                    region = wait_for_other_region(ctx, region)
         return places, first, last_recorded
 
     for is_by_name in (False, True):
         way = "by name" if is_by_name else "by position"
-        for name, (shape_of, expected, region_calls) in SHAPES.items():
-            # A form begins with its second call, so its first region comes one call later.
-            region_calls = tuple(call + (is_by_name and call == 1) for call in region_calls)
-            places, first, last_recorded = run_program(shape_of, 60 if expected is not None else 3000, is_by_name, region_calls)
+        for name, (shape_of, expected) in SHAPES.items():
+            places, first, last_recorded = run_program(shape_of, 60 if expected is not None else 3000, is_by_name)
             wanted = expected if expected is None or not is_by_name else expected + (name != "two shapes, five calls of each")
             if first != wanted or (expected is None and (places or is_by_name and last_recorded > MISSES_TO_PAUSE)):
                 problems.append(f"{name}, {way}: the first replay is at {first} and not at {wanted}, the walks are at "
@@ -748,9 +736,6 @@ def judge_replaced() -> list[str]:
                     if not torch.equal(result, model.lin(source) * number):
                         problems.append(f"a call with {number} gives a wrong result")
                 ctx.flush()
-                if call == 2 and number < 2 * MOST_FORMS:
-                    # A form begins with its second call, and the eighth one is its first replay.
-                    wait_for_other_region(ctx)
             return ctx.replay_outcomes[ReplayOutcome.DONE] - before
 
         replays = [count_replays(number, 8) for number in numbers]
@@ -937,8 +922,7 @@ def judge_library() -> list[str]:
                 with ctx.unrecorded():
                     if values_of(result) != values_of(Decoder.forward(model, **kwargs)):
                         wrong.append(call)
-                # A form begins with its second call, and two recorded calls give its region.
-                wait_for_regions(ctx, int(call >= 2))
+                ctx.flush()
             replays, refusal = ctx.replay_outcomes[ReplayOutcome.DONE], str(ctx.replay_refusal)
         if wrong or replays < CALLS - 8:
             problems.append(f"{name}: the calls {wrong} are wrong, {replays} of {CALLS} calls replay, and the refusal is "

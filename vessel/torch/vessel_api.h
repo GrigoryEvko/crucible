@@ -665,8 +665,9 @@ CRUCIBLE_VESSEL_API int crucible_is_structural_scalar(uint64_t schema_hash, uint
 // is null or not aligned for its type gives REFUSED.
 
 // Waits until the background thread completes the work for each ring entry
-// that exists at the call.  That work includes the build and the publication
-// of a region.  The wait spins, and then it parks in the kernel.  out: 1 when
+// that exists at the call, and for each exit of a forward before the call.  That
+// work includes the build and the publication of a region, also of the region of
+// the last forward.  The wait spins, and then it parks in the kernel.  out: 1 when
 // the work is complete, and 0 when the background thread stopped before it
 // completed the work.  The call does not wait for a stopped background.  In a
 // child of a fork the background thread runs only in the parent, so an op that

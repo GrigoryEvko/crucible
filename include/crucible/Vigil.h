@@ -907,7 +907,9 @@ public:
     // Waits until the background thread has fully processed every entry the
     // ring held when this was called.  Fully processed means drained, fed to
     // the iteration detector, and carried through the whole boundary
-    // handler, region publication included.
+    // handler, region publication included.  The wait covers each exit of a
+    // forward before the call too, so the region of the last forward is
+    // published on return.
     //
     // Waiting for the ring to empty instead would be wrong: the drain
     // empties the ring before processing starts, so the wait would return

@@ -433,6 +433,10 @@ template <class Input>
 // (DrainTraceRingFn), and PublishStage the bump of the count, the serve of
 // the mailbox and the region callback.
 //
+// A flush also waits for the exit of the last forward.  One marker brings the count of
+// the ops and the look at the exit (BgGraphCommit), and the flush asks the drain stage
+// for it.  So the wait for the exit is the wait on the count, which the loop holds.
+//
 // The loop does not hold the pause of the program at a full buffer (crucible/RoomWait.h):
 // the ring, the metadata log, the tail ring and the marks of the forwards each can stop the
 // record until a stage gives room back.  ensure_arms_live proves nothing about these waits.
@@ -593,7 +597,7 @@ void wait_for_room(auto const& ctx, ::fixy::concurrent::ParkWord const& word, Ro
 
 // The marker that a message to the build stage carries, for the publish stage: its count.
 [[nodiscard]] BgGraphCommit commit_of(BgBuildWork const& work) noexcept {
-    return BgGraphCommit{.commit_count = work.commit_count};
+    return BgGraphCommit{.looked_marks = work.looked_marks, .commit_count = work.commit_count};
 }
 
 // The commit marker for the publish stage, in the block of the marker that the
@@ -891,11 +895,14 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
 
 ::fixy::Box<BgBuildWork> BackgroundThread::DetectState::make_commit_work(DetectStage const& stage,
                                                                          ::foundation::effects::Alloc alloc,
-                                                                         uint32_t count) const {
+                                                                         BgGraphCommit commit) const {
     MetaIndex const meta_floor = this->meta_floor(stage);
-    return ::fixy::mint_box_built<BgBuildWork>(alloc, [count, meta_floor, tail_floor = tail_cursor]() noexcept {
-        return BgBuildWork{
-            .commit_only = true, .commit_count = count, .meta_floor = meta_floor, .tail_floor = tail_floor};
+    return ::fixy::mint_box_built<BgBuildWork>(alloc, [commit, meta_floor, tail_floor = tail_cursor]() noexcept {
+        return BgBuildWork{.commit_only = true,
+                           .commit_count = commit.commit_count,
+                           .looked_marks = commit.looked_marks,
+                           .meta_floor = meta_floor,
+                           .tail_floor = tail_floor};
     });
 }
 
@@ -1019,7 +1026,7 @@ uint32_t BackgroundThread::DetectState::count_rows_of_cut(DetectStage const& /*s
 ::fixy::Option<::fixy::Box<BgBuildWork>>
 BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& stage,
                                                             ::foundation::effects::Alloc alloc, StreamPoint reset_point,
-                                                            uint32_t ops_past, uint32_t ops_before) {
+                                                            uint32_t ops_past, BgGraphCommit in_front) {
     const uint32_t completed_len = count_rows_of_cut(stage, ops_past);
     // The bound of a work (BgBuildWork::most_rows), one test for each iteration.
     CRUCIBLE_FATAL_INVARIANT(completed_len <= BgBuildWork::most_rows.raw());
@@ -1042,9 +1049,10 @@ BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& s
         MetaIndex const floor_behind =
             pending_ops.size() == completed_len ? meta_cursor : pending_ops.record_start(completed_len);
         built = ::fixy::some(::fixy::mint_box_built<BgBuildWork>(
-            alloc, [&stage_ops = pending_ops, alloc, completed_len, reset_point, numerics, forward, ops_before, floor,
+            alloc, [&stage_ops = pending_ops, alloc, completed_len, reset_point, numerics, forward, in_front, floor,
                     floor_behind, tail_floor = tail_cursor]() noexcept {
-                return BgBuildWork{.commit_count = ops_before,
+                return BgBuildWork{.commit_count = in_front.commit_count,
+                                   .looked_marks = in_front.looked_marks,
                                    .reset_point = reset_point,
                                    .numerics = numerics,
                                    .meta_floor = floor,
@@ -1581,7 +1589,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
                 in_flight.take(stage, work_rows);
             }
             made = state.prepare_iteration_build_work(stage, alloc, reset.applied_by_detect_stage(stage), ops_past,
-                                                      work_rows == 0 ? 0 : kept.take());
+                                                      work_rows == 0 ? BgGraphCommit{} : kept.take());
             detail::bg_pipeline::push_some(ctx, output, made.take(), can_spin);
         };
         const auto detect_rows = [&stage, &push_iteration, alloc, log,
@@ -1633,6 +1641,9 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         // program gave before the refused op.  The next op applies the gap again, after
         // the marks at its point that this read did not take.
         const bool has_gap = ring->has_gap_from(detect.trace_cursor);
+        // The marks that the read below looks at.  It takes each exit up to there whose ops the stage read, and
+        // the marker of the batch comes behind the region of that exit.
+        const uint64_t looked_marks = owner.reset_.written_marks();
         owner.reset_.apply_due(stage, detect);
         if (owner.reset_.give_due_marks(detect.marks, detect.stream_ops, detect.detector, DueMarks::exits))
             push_iteration(owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, hand.made,
@@ -1655,7 +1666,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
 
         // The marker of this batch goes at the start of the next call, or later
         // (settle_marker).  The batch ends here, so its envelopes go now.
-        kept_marker.join(op_count);
+        kept_marker.join(BgGraphCommit{.looked_marks = looked_marks, .commit_count = op_count});
         detail::bg_pipeline::post_open_envelopes(ctx);
         return StageStep::Next;
     };
@@ -1711,7 +1722,8 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
 
         // The marker of the batches in front of the work goes on before the build, and
         // also for a stale work.  Each region of those batches is in the channel before
-        // it.  A marker with no op counts nothing, so it does not go.
+        // it.  A marker with no op counts nothing, so it does not go.  The look at the marks
+        // that it tells comes again in the marker behind the work.
         ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
         if (hand.work->commit_count != 0) {
             hand.made = ::fixy::some(detail::bg_pipeline::marker_in_front(
@@ -1894,7 +1906,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     using detail::bg_pipeline::RunningPacking;
     ::fixy::Option<RunningPacking> running{};
     ::fixy::Option<DroppedRegion> dropped{};
-    detail::WaitingOps waiting{};
+    detail::KeptMarker waiting{};
     // Publishes the region, or keeps it when the store is full.
     const auto publish_or_drop = [&owner, &ctx, &dropped](PlannedRegion planned, StreamPoint reset_point,
                                                           IterationDetector::ForwardOwner forward) noexcept {
@@ -1955,15 +1967,17 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         owner.release_tails(PublishStage{}, floors.tails);
         owner.room_.tell(ctx, RoomCount::log_tails, ::fixy::bit_cast<uint64_t>(floors.tails));
     };
-    // Counts the ops of a marker, or of the markers that waited for a publish.  The count
-    // comes after the publish of each region in front of them, because a flush returns at
-    // it.  It comes after the release of their records too, so a caller that sees the
-    // count after a flush sees the tail: the build stage stored the floors of a marker
-    // before it sent the marker on.  The bump's release pairs with the foreground's
-    // acquire load.
-    const auto count_ops = [&owner, &ctx, &release_copied_records](uint32_t ops) noexcept {
+    // Counts the ops of a marker, or of the markers that waited for a publish, and tells
+    // the marks that they looked at.  The count comes after the publish of each region in
+    // front of them, because a flush returns at it.  It comes after the release of their
+    // records too, so a caller that sees the count after a flush sees the tail: the build
+    // stage stored the floors of a marker before it sent the marker on.  The bump's release
+    // pairs with the foreground's acquire load.
+    const auto count_marker = [&owner, &ctx, &release_copied_records](BgGraphCommit const& marker) noexcept {
         release_copied_records();
-        (void)owner.total_processed.bump_by(PublishStage{}.prove_sole_writer<PublishStageTag>(), ops);
+        // A later marker never looked at fewer marks.
+        if (marker.looked_marks != 0) owner.settled_marks_.store_release(marker.looked_marks);
+        (void)owner.total_processed.bump_by(PublishStage{}.prove_sole_writer<PublishStageTag>(), marker.commit_count);
         // The count comes first, and then the notify wakes each flush that parks, only
         // when the count reaches the target of the flushes (BackgroundThread::flush).
         // So a flush over many batches pays one wake.
@@ -2022,7 +2036,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     };
 
     const auto publish_message = [&owner, &idle, &log_rest, &dropped, &pack_parts, &publish_repeated,
-                                  &count_ops](::fixy::Box<BgGraphPublish> item) noexcept {
+                                  &count_marker](::fixy::Box<BgGraphPublish> item) noexcept {
         idle.reset();
         log_rest.note_message();
 
@@ -2045,8 +2059,8 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                     owner.base_region_ = ::fixy::none;
                     return pack_parts(std::move(parts), reset_point, forward);
                 },
-                [&count_ops](BgGraphCommit commit) noexcept {
-                    count_ops(commit.commit_count);
+                [&count_marker](BgGraphCommit commit) noexcept {
+                    count_marker(commit);
                     return StageStep::Next;
                 },
                 [&publish_repeated, reset_point, forward](RepeatedRegion) noexcept {
@@ -2104,7 +2118,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         if (log_work == LogWork::none) owner.end_first_fill_(ctx);
         if (step == StageStep::Pack) {
             // A region or the end of the input that comes now stays in the stash.
-            const bool goes_on = detail::take_packing_turn(ctx, in, waiting, hand.stashed, pack_on, count_ops);
+            const bool goes_on = detail::take_packing_turn(ctx, in, waiting, hand.stashed, pack_on, count_marker);
             step = goes_on ? StageStep::Pack : StageStep::Next;
         } else {
             // The receive wakes the build stage when that stage waits for room.

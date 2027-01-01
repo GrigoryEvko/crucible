@@ -142,9 +142,7 @@ void test_a_fast_program_loses_no_op() {
         CRUCIBLE_TEST_ASSERT(kTest, has_lost_nothing(vigil) && "a buffer refused an op of an iteration");
     }
     CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
-    // The last exit has no op after it, so the detect stage can take it after the flush.
-    while (vigil.bg_iterations_completed() != whole_pairs)
-        pause_a_moment();
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.bg_iterations_completed() == whole_pairs);
     ::fixy::check::pass(kTest, "  test_a_fast_program_loses_no_op: PASSED ({} of {} pairs, {} forwards left out)\n",
                         whole_pairs, kIterations, vigil.record_pauses().left_out);
 }
