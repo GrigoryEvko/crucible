@@ -335,8 +335,10 @@ that the axis does not apply to the row.
 | `mint_parked_threads` | `include/fixy/os/ParkedThreads.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_perf_event` | `include/fixy/os/PerfEvent.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
 | `mint_priority` | `include/fixy/os/Sched.h` | Y | - | Y | Y | ctx | Y | HS14: 5 |
+| `mint_process_range_right` | `include/fixy/os/RangeSnapshot.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_ptp_clock_reader` | `include/fixy/os/Time.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
-| `mint_range_snapshot` | `include/fixy/os/RangeSnapshot.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
+| `mint_range_right` | `include/fixy/os/RangeSnapshot.h` | Y | - | Y | Y | ctx | Y | HS14: 5 |
+| `mint_range_snapshot` | `include/fixy/os/RangeSnapshot.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_root_set` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_scheduler_policy` | `include/fixy/os/Sched.h` | Y | - | Y | Y | ctx | Y | HS14: 5 |
 | `mint_sealed_memory` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
@@ -539,4 +541,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 90 | 51 | 29 | 10 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 285 | 117 | 163 | 5 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 287 | 119 | 163 | 5 | 0 | 0 |

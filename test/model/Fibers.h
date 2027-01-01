@@ -201,14 +201,18 @@ private:
         }
         if (first >= end) return;
         constexpr ::fixy::TestRunnerCtx kContext{::foundation::effects::testing::test()};
-        ::fixy::snapshot::PageRange const range{.first = ::fixy::snapshot::RangeAddress{first},
-                                                .size = ::fixy::ByteCount{end - first}};
-        static_cast<void>(segments_
-                              .append(::fixy::snapshot::mint_range_snapshot(kContext, range)
-                                          .ok()
-                                          .expect("the kernel keeps the data of the program"))
-                              .ok()
-                              .expect("the program has at most eight writable segments"));
+        // The loader gives each segment one time, and the list takes them one time.
+        ::fixy::snapshot::RangeRight right = ::fixy::snapshot::mint_process_range_right(
+            kContext, ::fixy::snapshot::PageRange{.first = ::fixy::snapshot::RangeAddress{first},
+                                                  .size = ::fixy::ByteCount{end - first}});
+        ::fixy::snapshot::RangeSnapshot taken =
+            ::fixy::snapshot::mint_range_snapshot(kContext, std::move(right))
+                .match([](::fixy::snapshot::RangeSnapshot snapshot) noexcept { return snapshot; },
+                       [](::fixy::snapshot::RefusedSnapshot) noexcept -> ::fixy::snapshot::RangeSnapshot {
+                           ::fixy::fatal("the kernel keeps no copy of the data of the program");
+                       });
+        static_cast<void>(
+            segments_.append(std::move(taken)).ok().expect("the program has at most eight writable segments"));
     }
 
     ::fixy::FixedList<::fixy::snapshot::RangeSnapshot, 8> segments_{};

@@ -7301,8 +7301,40 @@ fixy_neg_compile_test(neg_concurrent_mint_fenced_fence_plain_struct
 # fixy/os/RangeSnapshot.h has two fixtures that its constraint refuses: the
 # context of a background thread, which owns no Test, and a value that is no
 # context.  The third fixture copies a snapshot.  The witness rows of
-# utils/rule-table.txt forge the snapshot and its door.
+# utils/rule-table.txt forge the right, the snapshot and its door.
+#
+# A range is the range of an object that stays until the process ends, and each
+# range has one right.  So a local, an object of a thread and a const object give
+# no right, a plain range is no right, and a second snapshot does not take the
+# right of the first one.
 fixy_test(test_range_snapshot)
+fixy_neg_compile_test(neg_range_right_of_a_local
+  "ref_of_static: an object of a function is not in place for the whole process: a local one ends with its block"
+  "use of local variable with automatic storage from containing function")
+fixy_neg_compile_test(neg_range_right_of_a_thread_object
+  "ref_of_static: an object of thread storage ends with its thread, and the borrow would outlive it"
+  "mint_range_right\\(const Ctx&\\) .with std::meta::info Object = \\^\\^[^;]*pages_of_thread")
+fixy_neg_compile_test(neg_range_right_of_a_const_object
+  "mint_range_right: a rewind writes the object, and this one is const"
+  "mint_range_right\\(const Ctx&\\) .with std::meta::info Object = \\^\\^[^;]*pages")
+fixy_neg_compile_test(neg_range_right_of_a_constexpr_object
+  "mint_range_right: a rewind writes the object, and this one is const"
+  "mint_range_right\\(const Ctx&\\) .with std::meta::info Object = \\^\\^[^;]*kPages")
+fixy_neg_compile_test(neg_range_right_from_the_background
+  "no matching function for call to .mint_range_right<"
+  "CtxTakesSnapshots")
+fixy_neg_compile_test(neg_process_range_right_from_the_background
+  "no matching function for call to .mint_process_range_right"
+  "CtxTakesSnapshots")
+fixy_neg_compile_test(neg_process_range_right_from_a_plain_struct
+  "no matching function for call to .mint_process_range_right"
+  "CtxTakesSnapshots")
+fixy_neg_compile_test(neg_range_snapshot_of_a_plain_range
+  "no matching function for call to .mint_range_snapshot\\(const fixy::TestRunnerCtx&, fixy::snapshot::PageRange&\\)."
+  "cannot convert .range. \\(type .fixy::snapshot::PageRange.\\) to type .fixy::snapshot::RangeRight.")
+fixy_neg_compile_test(neg_range_snapshot_second_of_one_right
+  "use of deleted function .fixy::snapshot::RangeRight::RangeRight\\(const fixy::snapshot::RangeRight&\\)"
+  "a second snapshot takes the right that open_range\\(\\) of the first one gives")
 fixy_neg_compile_test(neg_range_snapshot_from_the_background
   "no matching function for call to .mint_range_snapshot"
   "CtxTakesSnapshots")

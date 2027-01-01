@@ -5,10 +5,12 @@
 #include <fixy/Ctx.h>
 #include <fixy/os/RangeSnapshot.h>
 
+#include <utility>
+
 namespace {
 
-[[maybe_unused]] void attempt(fixy::BgLoadCtx const& ctx, fixy::snapshot::PageRange range) {
-    [[maybe_unused]] auto refused = fixy::snapshot::mint_range_snapshot(ctx, range);
+[[maybe_unused]] void attempt(fixy::BgLoadCtx const& ctx, fixy::snapshot::RangeRight right) {
+    [[maybe_unused]] auto refused = fixy::snapshot::mint_range_snapshot(ctx, std::move(right));
 }
 
 }  // namespace

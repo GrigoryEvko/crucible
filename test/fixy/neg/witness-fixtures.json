@@ -2942,6 +2942,11 @@
       "constructor": "(?<!~)\\bSlotRowsKey\\("
     },
     {
+      "name": "neg_witness_snapshot_rangeright_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bRangeRight\\("
+    },
+    {
       "name": "neg_witness_snapshot_rangesnapshot_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bRangeSnapshot\\("
@@ -3525,6 +3530,10 @@
     {
       "type": "fixy::membarrier::BarrierDoor",
       "header": "fixy/os/Membarrier.h"
+    },
+    {
+      "type": "fixy::snapshot::RangeRight",
+      "header": "fixy/os/RangeSnapshot.h"
     },
     {
       "type": "fixy::snapshot::RangeSnapshot",

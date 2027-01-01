@@ -3,7 +3,12 @@
 // The snapshot of a range of memory: the bytes of some whole pages of the
 // process, which a test can put back again and again.
 //
-//   mint_range_snapshot(ctx, range)
+//   mint_range_right<^^pages>(ctx)
+//                    the one right to the range of an object of the process
+//   mint_process_range_right(ctx, range)
+//                    the same for memory with no object, such as a segment of
+//                    the program
+//   mint_range_snapshot(ctx, std::move(right))
 //                    maps the memory for a copy of the range, or gives the step
 //                    that the kernel refused
 //   snapshot.keep()  keeps the present bytes of the range, in place of the ones
@@ -14,14 +19,13 @@
 //                    puts each byte of the range back as it was at the last
 //                    keep()
 //   std::move(snapshot).open_range()
-//                    ends the snapshot and changes no byte of the range
+//                    ends the snapshot, changes no byte of the range, and gives
+//                    the right back
 //   snapshot.range() the range
-//   range_of_object(object)
-//                    the range of the bytes of one object
 //
 // Caller
 //   A test that runs one program many times from the same first state, such
-//   as the model checker of test/model/.  The mint takes a context that owns
+//   as the model checker of test/model/.  Each mint takes a context that owns
 //   Test, so no product code makes a snapshot.  Production code that keeps a
 //   state writes it to the Cipher.
 //
@@ -42,11 +46,16 @@
 //   The range has whole pages of private memory that the process can read and
 //   write.  An address or a size that is no multiple of the page size, a size
 //   of zero, an end that wraps and a range with the frame of the mint give
-//   einval with no call.  The door cannot see the other rules, and the caller
-//   holds them:
-//     - The range holds no part of a stack that runs, no thread-local block
-//       of a running thread and no byte that the door itself or the handler
-//       uses.
+//   einval with no call.
+//   The object of a range is in place for the whole process, so no rewind
+//   writes memory of an object that ended.  mint_range_right takes the
+//   reflection of the object, and ref_of_static of foundation/core/Ref.h gives
+//   the proof.  So the range of a local, of an object of thread storage and of
+//   an object with a destructor does not compile.  An object on the heap has
+//   no reflection.  A const object does not compile either, because a rewind
+//   writes it.
+//   The door cannot see the other rules, and the caller holds them:
+//     - The range holds no byte that the door itself or the handler uses.
 //     - The handler of SIGSEGV stands before the first keep(), and it stays
 //       until the end of the snapshot.
 //     - No other thread writes the range during a call of the door.
@@ -58,13 +67,32 @@
 //   source file, so the compiler reads each object of the range again after
 //   it, apart from a const one.
 //
+// Memory with no object
+//   The segments of the program come from the loader as an address and a size,
+//   and no type proves a number.  mint_process_range_right takes such a range,
+//   and the caller states three facts with the call: the memory stays until the
+//   process ends, it holds no part of a stack that runs and no thread-local
+//   block of a running thread, and no other right to a part of it is out.
+//
+// Right
+//   A second snapshot of a range would copy the changes of the program as the
+//   first state, and its open pages would be closed pages of the first one.  So
+//   each range has one RangeRight.  The mint of a snapshot takes it, and only
+//   open_range() and a refusal give it back.  A second snapshot thus needs the
+//   right that the first one holds.  The right moves and does not copy.
+//   An object gives its right one time in the process.  No type tells two calls
+//   of one mint apart (fact 2 of foundation/Brand.h), so the door keeps the
+//   address of each object that gave a right, at most 64, in one table of the
+//   process.  A second call of mint_range_right for the object ends the process,
+//   also when the two calls stand in two shared libraries.
+//
 // Owner
-//   The object is the right to rewind the range.  It moves and does not copy.
+//   The snapshot is the right to rewind the range.  It moves and does not copy.
 //   open_range() ends it: the program can write each page again, and the
 //   memory of the copy goes back.  A snapshot with no such end keeps both
 //   until the process ends, so an object of static storage can hold it, as the
-//   engine of the model checker does.  No second snapshot of a range begins
-//   before the end of the first one.
+//   engine of the model checker does.  Its right is gone then, so no later
+//   snapshot begins on the closed range.
 //
 //   The handler reaches the snapshot through an object of the caller.  So the
 //   caller first puts the snapshot into its place, and then calls keep().  The
@@ -73,12 +101,9 @@
 //   which gets the address of the snapshot and stands in a source file.  A
 //   value of the caller that the handler changes is atomic for the same reason.
 //
-//   The object of a range must outlive each rewind.  The snapshot keeps the
-//   address as a number, so no type tells that the object ended, and a rewind
-//   then changes what lies there.
-//
 // Refusal
-//   A refused range stays as it was, and the mint gives the step and the error.
+//   A refused range stays as it was, and the mint gives the step, the error and
+//   the right.
 //   The mint asks the kernel for the rights to read and write the range, which the
 //   range has already.  So a range with a hole is an error of the mint, and not a
 //   fault of the first keep().  A page that the kernel does not close or open ends
@@ -90,10 +115,13 @@
 // kernel.
 
 #include <fixy/os/GrantKey.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Quantity.h>
+#include <foundation/core/Record.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Values.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
@@ -101,6 +129,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <meta>
+#include <type_traits>
+#include <utility>
 
 namespace fixy::snapshot {
 
@@ -116,13 +147,33 @@ struct PageRange final {
     friend constexpr bool operator==(PageRange const&, PageRange const&) noexcept = default;
 };
 
-// The range of the bytes of one object.  It has whole pages when the alignment
-// and the size of the object are multiples of the page size.
-template <class T>
-[[nodiscard]] PageRange range_of_object(T const& object) noexcept {
-    return PageRange{.first = RangeAddress{__builtin_bit_cast(std::uint64_t, __builtin_addressof(object))},
-                     .size = ::foundation::core::ByteCount{sizeof(T)}};
-}
+class SnapshotDoor;
+class RangeSnapshot;
+
+// The one right to take a snapshot of a range (the right).  It is linear, so each
+// path gives it to a mint or ends it with drop() of foundation/Linear.h.  After
+// that end, no snapshot of the range begins.  A moved-from object names the empty
+// range.
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::authority{}]] RangeRight final {
+public:
+    RangeRight(RangeRight&& other) noexcept : range_{::foundation::core::exchange(other.range_, PageRange{})} {}
+    RangeRight(RangeRight const&) =
+        delete("a range has one right: a second snapshot takes the right that open_range() of the first one gives");
+    RangeRight& operator=(RangeRight const&) =
+        delete("a range has one right: a second snapshot takes the right that open_range() of the first one gives");
+    RangeRight& operator=(RangeRight&&) = delete("a right names one range for its life");
+    ~RangeRight() = default;
+
+    [[nodiscard]] PageRange range() const noexcept { return range_; }
+
+private:
+    explicit RangeRight(PageRange range) noexcept : range_{range} {}
+
+    friend class SnapshotDoor;
+    friend class RangeSnapshot;
+
+    PageRange range_{};
+};
 
 // The step of a mint that the door or the kernel refused (the refusal).
 enum class SnapshotStep : std::uint8_t {
@@ -136,6 +187,9 @@ struct SnapshotRefusal final {
     SnapshotStep step = SnapshotStep::range;
     ::foundation::os::Errno error{};
 };
+
+// A refused mint, with the right that it did not use.
+using RefusedSnapshot = ::foundation::core::Record<SnapshotRefusal, RangeRight>;
 
 // The keys of the calls of a snapshot.
 using SnapshotKeys =
@@ -151,7 +205,9 @@ concept CtxTakesSnapshots = ::foundation::effects::IsCtx<Ctx>
                          && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::munmap, Ctx>
                          && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::mprotect, Ctx>;
 
-class SnapshotDoor;
+// Such a context, with the reflection of a variable.
+template <class Ctx, std::meta::info Object>
+concept CtxTakesObject = CtxTakesSnapshots<Ctx> && (std::meta::is_variable(Object));
 
 // The right to put a range back (the owner).  A moved-from object names the
 // empty range, and its rewind does nothing.
@@ -189,9 +245,9 @@ public:
     // process.  Complexity: linear in the bytes of the open pages.
     void rewind() const noexcept;
 
-    // Ends the snapshot (the owner).  The object then names the empty range.
-    // Complexity: two system calls.
-    void open_range() && noexcept;
+    // Ends the snapshot, and gives the right to the range back (the owner).  The
+    // object then names the empty range.  Complexity: two system calls.
+    [[nodiscard]] RangeRight open_range() && noexcept;
 
     [[nodiscard]] PageRange range() const noexcept { return range_; }
 
@@ -214,34 +270,77 @@ private:
     mutable bool is_closed_ = false;
 };
 
+template <std::meta::info Object, class Ctx>
+    requires CtxTakesObject<Ctx, Object>
+[[nodiscard]] RangeRight mint_range_right(Ctx const& ctx) noexcept;
+
 template <class Ctx>
     requires CtxTakesSnapshots<Ctx>
-[[nodiscard]] ::foundation::core::Result<RangeSnapshot, SnapshotRefusal> mint_range_snapshot(Ctx const& ctx,
-                                                                                             PageRange range) noexcept;
+[[nodiscard]] RangeRight mint_process_range_right(Ctx const& ctx, PageRange range) noexcept;
 
-// The one maker of a RangeSnapshot.  Its member is private, and its one
-// friend is mint_range_snapshot.  No object of the class exists.
+template <class Ctx>
+    requires CtxTakesSnapshots<Ctx>
+[[nodiscard]] ::foundation::core::Result<RangeSnapshot, RefusedSnapshot> mint_range_snapshot(Ctx const& ctx,
+                                                                                             RangeRight right) noexcept;
+
+// The one maker of a RangeRight and of a RangeSnapshot.  Its members are
+// private, and its friends are the three mints.  No object of the class exists.
 class SnapshotDoor final : ::foundation::NoObject<SnapshotDoor> {
-    // Examines the range and maps the memory for its copy.
-    [[nodiscard]] static ::foundation::core::Result<RangeSnapshot, SnapshotRefusal> prepare_(SnapshotKeys keys,
-                                                                                             PageRange range) noexcept;
+    [[nodiscard]] static RangeRight make_right_(PageRange range) noexcept { return RangeRight{range}; }
 
+    // The same for the range of an object, one time for each address (the right).
+    [[nodiscard]] static RangeRight make_first_right_(PageRange range) noexcept;
+
+    // Examines the range and maps the memory for its copy.
+    [[nodiscard]] static ::foundation::core::Result<RangeSnapshot, RefusedSnapshot> prepare_(SnapshotKeys keys,
+                                                                                             RangeRight right) noexcept;
+
+    template <std::meta::info Object, class Ctx>
+        requires CtxTakesObject<Ctx, Object>
+    friend auto ::fixy::snapshot::mint_range_right(Ctx const& ctx) noexcept -> RangeRight;
     template <class Ctx>
         requires CtxTakesSnapshots<Ctx>
-    friend auto ::fixy::snapshot::mint_range_snapshot(Ctx const& ctx, PageRange range) noexcept
-        -> ::foundation::core::Result<RangeSnapshot, SnapshotRefusal>;
+    friend auto ::fixy::snapshot::mint_process_range_right(Ctx const& ctx, PageRange range) noexcept -> RangeRight;
+    template <class Ctx>
+        requires CtxTakesSnapshots<Ctx>
+    friend auto ::fixy::snapshot::mint_range_snapshot(Ctx const& ctx, RangeRight right) noexcept
+        -> ::foundation::core::Result<RangeSnapshot, RefusedSnapshot>;
 };
 
-// The snapshot of the range, which keeps no byte before its first keep(), or the
-// step that was refused (the refusal).  Complexity: two system calls.
+// The one right to the range of the object that the reflection names (the right).
+// The range has whole pages when the alignment of the object is a multiple of the
+// page size.  A second call for the object ends the process.  Complexity: linear in
+// the objects that gave a right.
+template <std::meta::info Object, class Ctx>
+    requires CtxTakesObject<Ctx, Object>
+[[nodiscard]] RangeRight mint_range_right(Ctx const& /*ctx*/) noexcept {
+    using Held = [:std::meta::type_of(Object):];
+    auto const object = ::foundation::core::ref_of_static<Object>();
+    static_assert(!std::is_const_v<Held>, "mint_range_right: a rewind writes the object, and this one is const");
+    return SnapshotDoor::make_first_right_(
+        PageRange{.first = RangeAddress{__builtin_bit_cast(std::uint64_t, __builtin_addressof(*object))},
+                  .size = ::foundation::core::ByteCount{sizeof(Held)}});
+}
+
+// The one right to memory with no object, by the statement of the caller (the
+// memory with no object).
 template <class Ctx>
     requires CtxTakesSnapshots<Ctx>
-[[nodiscard]] ::foundation::core::Result<RangeSnapshot, SnapshotRefusal> mint_range_snapshot(Ctx const& ctx,
-                                                                                             PageRange range) noexcept {
+[[nodiscard]] RangeRight mint_process_range_right(Ctx const& /*ctx*/, PageRange range) noexcept {
+    return SnapshotDoor::make_right_(range);
+}
+
+// The snapshot of the range of the right, which keeps no byte before its first
+// keep(), or the step that was refused (the refusal).  Complexity: two system
+// calls.
+template <class Ctx>
+    requires CtxTakesSnapshots<Ctx>
+[[nodiscard]] ::foundation::core::Result<RangeSnapshot, RefusedSnapshot>
+mint_range_snapshot(Ctx const& ctx, RangeRight right) noexcept {
     return SnapshotDoor::prepare_(
         ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::mmap, ::fixy::atom::syscall::SyscallId::munmap,
                                 ::fixy::atom::syscall::SyscallId::mprotect>(ctx),
-        range);
+        std::move(right));
 }
 
 }  // namespace fixy::snapshot
