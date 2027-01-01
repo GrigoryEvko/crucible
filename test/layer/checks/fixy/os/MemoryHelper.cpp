@@ -93,6 +93,18 @@ static_assert(pauses_with_file_cache());
 static_assert(answers_in_time());
 static_assert(LimitMeter::kFirstAnswer < LimitMeter::kFirstReserve);
 
+// The MiB that a level lacks of the ready pages, with so many MiB of file cache and of offered pages.
+[[nodiscard]] consteval std::uint64_t missing_ready(std::size_t cache, std::size_t offered) {
+    return LimitMeter::missing_ready({.cache = ::foundation::core::ByteCount{cache << 20},
+                                      .offered = ::foundation::core::ByteCount{offered << 20}})
+        >> 20;
+}
+// A level holds the ready pages before its first hit, and they are fewer than the reserve of a shortage.  One with much
+// file cache needs none, because the kernel takes that cache first.
+static_assert(missing_ready(0, 0) == 64 && missing_ready(63, 40) == 24 && missing_ready(64, 0) == 0);
+static_assert(missing_ready(0, 64) == 0 && missing_ready(0, 300) == 0);
+static_assert(LimitMeter::kFirstAnswer < LimitMeter::kReady && LimitMeter::kReady < LimitMeter::kFirstReserve);
+
 }  // namespace
 
 }  // namespace detail

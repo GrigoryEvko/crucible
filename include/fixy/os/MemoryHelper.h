@@ -25,7 +25,8 @@
 //       foundation/alloc/HeldMemory.h).  So a program whose blocks are all smaller has no helper.
 //   While the program works, the helper returns only what its budget pays for (fixy/os/ReturnBudget.h).  While the
 //   program rests, it returns nothing, because the first step after the rest would pay for each page.  Only a hit of
-//   the limit of a cgroup makes it return more (scarce memory).
+//   the limit of a cgroup makes it return more (scarce memory).  In a cgroup with a limit, it offers a small amount
+//   before that (ready pages).
 //   With MemoryHelper::on, the program asks for its free memory back.  The helper then starts past
 //   kHelperStartBytes in each process, and it returns a whole generation in each turn.
 //   The start step memory_helper of foundation/StartOrder.h arms the first start before main, or while
@@ -65,12 +66,12 @@
 //   time that is small beside its takes.  A refused automatic start comes again at the next large map.
 //
 // Scarce memory
-//   While memory is free, the helper gives no page of a sleeping thread to the kernel, because the thread would
-//   pay for it when it wakes.  In a cgroup with a limit, the kernel ends a program as soon as the use hits the
+//   While memory is free, the helper gives few pages of a sleeping thread to the kernel, because the thread would
+//   pay for them when it wakes.  In a cgroup with a limit, the kernel ends a program as soon as the use hits the
 //   limit and no page can go, about one millisecond after that hit.  So the helper sleeps on the events of each
 //   level of the cgroup (foundation/os/EventFiles.h), and the first hit wakes it, also when another program
-//   takes the memory and each thread of this one sleeps.  After the start of this watch, the helper reads nothing
-//   while no limit is hit.
+//   takes the memory and each thread of this one sleeps.  After the start of this watch, the helper reads nothing in
+//   a program with no limit.
 //   The budget of the returns neither bounds nor counts the answer to a hit, and the answer has three parts:
 //     - The free spans and the free chunks go back first, because no thread uses them.  A page that the program
 //       never wrote counts too, so this part can end too early.  The next hit finds that shortage again.
@@ -106,6 +107,28 @@
 //   which comes up to one decay time later, and the kernel can end a program before that.
 //   Some programs that take memory at full speed at the same moment can use up the offered pages before the
 //   next answer of the helper.  The kernel can then still end one of them, or this program.
+//
+// Ready pages
+//   Programs that take memory at the same moment use up the pages of an answer faster than the helper offers them,
+//   and the kernel waits for about one millisecond only.  So in a cgroup with a limit, 64 MiB of free pages stand
+//   offered before the first hit (detail::LimitMeter::kReady).  After each period, the helper reads the pages of the
+//   level of the process and offers the ones that are missing.  When the kernel took some at a hit, the answer to that
+//   hit offers more.  The programs of one group count the same pages, so they keep one amount together.
+//   Eight programs that took memory at the same moment ended this one in 19 of 36 runs with no ready page, and in one
+//   of 36 runs with them.  Sixteen such programs can still end it.
+//   The pages come from the threads that slept longest, and from the upper half of the heap of each one (the visits
+//   of foundation/alloc/HeapState.h).  So a thread that wakes finds no offered page in its first takes.  With 8 MiB
+//   in each heap, these are the first 400 and more.  A thread that uses its whole heap again pays 0.17 us for each
+//   offered page, and 2 to 3 us for each one that the host took in between.  The offer also writes its marks into the
+//   slab records, so they stand in the cache of the helper.  When a thread empties its bins after the rest, it fetches
+//   them, which takes about 0.5 us.
+//   The helper keeps no page ready in these cases:
+//     - No level of the cgroup has a limit, up to the first hit of one that comes later.
+//     - The level holds 64 MiB of file cache or more.  The kernel takes that cache first.
+//     - The host gives each map huge pages, which is the mode "always" of transparent huge pages.  An offer of a part
+//       of a huge page splits it.  The heaps never ask for huge pages themselves, so they have none in the other
+//       modes.  The helper reads the mode only before an offer.
+//     - Another purger of the host lives, such as the publish stage of a pipeline.
 //
 // Another purger
 //   The helper claims the purger of the host only for the time of a step (one purger of
@@ -153,13 +176,13 @@
 //   its first period.  The last one takes no more step then.  So at most two threads of the helper that nobody
 //   joined live at one time, and at most one of them purges.
 //   The helper takes the steps of a purger and serves no box (the wait of foundation/alloc/RunBox.h).  So a
-//   slow heap makes its own calls beside it, and while memory is free, no take waits for a call of the helper.
-//   One take can wait for the helper: the one of a thread at rest, while memory runs out (scarce memory).  The
-//   helper then offers the free pages of its heap to the kernel in its place (the visits of
-//   foundation/alloc/HeapState.h).  When the thread wakes in the middle of that, its first slow path waits
-//   for the walk of one chunk, and a take of a page of that call waits for its end.  The helper has the
-//   scheduling policy of an ordinary thread.  So real-time threads that hold each CPU make the wait longer,
-//   and nothing bounds it.  A take from a bin and a release into a bin never wait.
+//   slow heap makes its own calls beside it, and no take of a thread that works waits for a call of the helper.
+//   One take can wait for the helper: the one of a thread at rest, while memory runs out (scarce memory) and while
+//   the helper fills the ready pages.  The helper then offers the free pages of its heap to the kernel in its
+//   place (the visits of foundation/alloc/HeapState.h).  When the thread wakes in the middle of that, its first
+//   slow path waits for the walk of one chunk, and a take of a page of that call waits for its end.  The helper
+//   has the scheduling policy of an ordinary thread.  So real-time threads that hold each CPU make the wait
+//   longer, and nothing bounds it.  A take from a bin and a release into a bin never wait.
 //
 // Last look
 //   A take can pass the limit while another thread has the turn.  The take then starts nothing.  So each
@@ -244,8 +267,9 @@
 //   Its watch of the limits: fstatfs for each open number below 64, close_range, pipe2, epoll_create1, dup3,
 //   epoll_ctl, gettid and membarrier, and openat2 or openat, read, pread and close for the files of each level of the
 //   cgroup.  From then on, its periods take epoll_pwait2 in place of futex, and a hit takes pread and a read of
-//   memory.stat.
-//   Its steps: madvise, process_madvise, mmap and munmap, and membarrier while memory is scarce.
+//   memory.stat.  With a limit, each period takes a read of memory.stat too, and one of the mode of the huge pages when
+//   ready pages are missing.
+//   Its steps: madvise, process_madvise, mmap and munmap, and membarrier for the visits of heaps at rest.
 //   Its look at the first thread, only when another thread loaded the library: openat2 or openat, read and close.
 //   Its end: futex, rt_sigprocmask, madvise, munmap and exit.
 //   Off, on the thread of the caller: futex and sched_getattr.  For a helper with a watch, also the calls of its
@@ -398,6 +422,8 @@ namespace detail {
 //     end a program before that.  So the helper answers the first hit with kFirstAnswer, and then it reads.  Later it
 //     reads first, because the last reading found file cache, or it made a reserve.
 //   - A sleep with no hit ends the shortage and forgets the readings.  A sleep in a pause tells nothing.
+//   - Between the hits, kReady of offered pages stand in the level (the ready pages).  A level with much file cache
+//     needs none, because the kernel takes that cache first.
 class LimitMeter final {
 public:
     static constexpr std::uint64_t kAmpleCache = std::uint64_t{64} << 20;
@@ -405,8 +431,17 @@ public:
     // A thread that writes fresh pages takes the first reserve in about 130 ms.  In that time, the kernel tells about ten
     // hits.
     static constexpr std::uint64_t kFirstReserve = std::uint64_t{256} << 20;
+    // With 32 MiB, eight programs that take memory at the same moment still ended this one in six of 20 runs, and with
+    // 64 MiB in one of 36.
+    static constexpr std::uint64_t kReady = std::uint64_t{64} << 20;
     // Ten minutes, so the readings of a level full of file cache cost less than the usual wakes of the helper.
     static constexpr std::uint64_t kLongestPause = 600000000000;
+
+    // The bytes that a level lacks of kReady.
+    [[nodiscard]] static constexpr std::uint64_t missing_ready(::fixy::cgroup::LevelPages pages) noexcept {
+        if (pages.cache.raw() >= kAmpleCache) return 0;
+        return ::foundation::core::saturating_sub(kReady, std::uint64_t{pages.offered.raw()});
+    }
 
     // True when the helper has to offer pages before it reads the ones of the level.
     [[nodiscard]] constexpr bool has_to_answer_first() const noexcept { return !has_reading_; }

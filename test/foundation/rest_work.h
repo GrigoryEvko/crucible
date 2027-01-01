@@ -9,7 +9,9 @@
 //   visit_up_to_the_flip(test, news)
 //                               the same, with the count of the pages of heaps at rest that the visits offered
 //   tell_period(test)           the news of a period with no flip
-//   Work                        the takes and the releases of a thread.  Each block holds its number
+//   offer_ready(test, wanted)   the steps of the purger that offer pages before a hit of a limit, with the count of the
+//                               pages that the visits offered
+//   Work                       the takes and the releases of a thread.  Each block holds its number
 //   Offsets, count_frames       the places of the blocks of a thread, and the pages of them that have a frame
 //   count_frames_in_a_shortage  the same after the kernel took each offered page of them
 
@@ -104,6 +106,24 @@ inline void tell_period(TestRunnerCtx const& test) noexcept {
     bool const has_purger = ::fixy::pages::with_host_chunk_purger(
         test, [&test](::fixy::pages::HostChunkPurger& purger) noexcept { purger.tell_period(test); });
     CRUCIBLE_TEST_ASSERT(test, has_purger);
+}
+
+// Lets the visits offer so many pages, as the memory helper does after a period.  No step returns a chunk or a span.
+[[nodiscard]] inline std::size_t offer_ready(TestRunnerCtx const& test, std::size_t wanted) noexcept {
+    // The thread of the heap took its last page faults just before, on another CPU.
+    settle_new_pages();
+    std::size_t pages = 0;
+    for (std::uint32_t steps = 0; steps < kMostSteps; ++steps) {
+        alloc::PurgeStep step{};
+        bool const has_purger =
+            ::fixy::pages::with_host_chunk_purger(test, [&test, &step, wanted, pages](auto& purger) noexcept {
+                step = purger.offer_ready(test, core::ElementCount{core::saturating_sub(wanted, pages)});
+            });
+        CRUCIBLE_TEST_ASSERT(test, has_purger && step.census.returned_bytes.raw() == 0);
+        pages += step.census.offered_pages.raw();
+        if (step.progress == alloc::PurgeProgress::flipped) return pages;
+    }
+    core::fatal("the visits made {} steps with no end", kMostSteps);
 }
 
 class Work final {

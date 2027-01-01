@@ -9,6 +9,8 @@
 //   - The news of a period with no flip takes no page from a thread, and it tells the purger who sleeps.
 //   - A visit starts no step of the thread and hides none.  After its wake, a thread gives its noted pages back when a
 //     flip asked it, and else it keeps them.
+//   - An offer before a hit of a limit takes pages of the upper half of a heap at rest alone, one time in a rest.  A
+//     shortage then still gets each free page of the heap, also when the offer stopped in the middle of the half.
 //   - After a rest of 2^30 flips, a heap gets no visit for one flip, because its thread would pass the gate.
 //   - A thread frees most of its blocks and takes no slow path after that.  After some flips, the kernel can
 //     take each page but the ones of its live blocks and of the blocks in its bin.  Each page keeps its frame
@@ -444,6 +446,61 @@ void visit_leaves_the_step_of_the_thread(TestRunnerCtx const& test) {
     static_cast<void>(run_in_child(test, []() noexcept { run_wake_after_a_visit(0); }));
     static_cast<void>(run_in_child(test, []() noexcept { run_wake_after_a_visit(alloc::kFlipsToRest); }));
     pass(test, "  visit_leaves_the_step_of_the_thread: PASSED\n");
+}
+
+// How many pages an offer before a hit wants.
+enum class ReadyPages : std::uint8_t {
+    // More than the heap has.
+    each_one,
+    // One, so the offer stops behind the first call.
+    one,
+};
+
+// A thread rests for two periods.  The pages of its lowest chunk, which its next takes need first, keep their frames in
+// a shortage of the host after the offer.  Then the memory of the process runs out, and the kernel gets the other free
+// pages too.  The thread takes its blocks again, and each live block has its bytes.
+void run_ready_offer(ReadyPages wanted) noexcept {
+    TestRunnerCtx const inner = test_ctx();
+    alloc::process_shortage.note_look(0, 0);
+    Blocks blocks{};
+    Work work{heap_of_thread()};
+    work.fill(blocks);
+    Offsets offsets{};
+    offsets.publish(blocks);
+    work.free_most(blocks);
+    constexpr std::size_t kUsed = kBlocks / 4;
+    CRUCIBLE_TEST_ASSERT(inner, ::crucible::test::offer_ready(inner, kUsed) == 0);
+    for (std::uint32_t count = 0; count < alloc::kFlipsToRest; ++count)
+        ::crucible::test::tell_period(inner);
+    std::size_t const offered = ::crucible::test::offer_ready(inner, wanted == ReadyPages::one ? 1 : kBlocks);
+    CRUCIBLE_TEST_ASSERT(inner, offered != 0);
+    if (wanted == ReadyPages::each_one) {
+        // The heap gave its half, so neither the next call nor the next period gets a page.
+        CRUCIBLE_TEST_ASSERT(inner, ::crucible::test::offer_ready(inner, kBlocks) == 0);
+        ::crucible::test::tell_period(inner);
+        CRUCIBLE_TEST_ASSERT(inner, ::crucible::test::offer_ready(inner, kBlocks) == 0);
+    }
+    std::size_t const kept = count_frames_in_a_shortage(offsets, kUsed - 1);
+    CRUCIBLE_TEST_ASSERT(inner, kept < kUsed && kept >= kUsed / 2 && kept + offered >= kUsed);
+    std::uint64_t const lowest_chunk = ::crucible::test::first_chunk_of(offsets);
+    ChunkFrames const lowest{lowest_chunk};
+    for (core::Index<kBlocks> const index : core::IndexRange<kBlocks>{}) {
+        std::uint64_t const offset = offsets.at(index);
+        if (offset >> alloc::kChunkShift != lowest_chunk) continue;
+        CRUCIBLE_TEST_ASSERT(inner, lowest.has_frame(alloc::ChunkPageIndex::mask(offset >> alloc::kPageShift)));
+    }
+    make_memory_scarce();
+    for (std::uint32_t count = 0; count < kFlips; ++count)
+        flip(inner);
+    CRUCIBLE_TEST_ASSERT(inner, count_frames_in_a_shortage(offsets, most_kept_pages()) <= most_kept_pages());
+    work.refill(blocks);
+    work.free_each(blocks);
+}
+
+void ready_pages_come_from_the_upper_half(TestRunnerCtx const& test) {
+    static_cast<void>(run_in_child(test, []() noexcept { run_ready_offer(ReadyPages::each_one); }));
+    static_cast<void>(run_in_child(test, []() noexcept { run_ready_offer(ReadyPages::one); }));
+    pass(test, "  ready_pages_come_from_the_upper_half: PASSED\n");
 }
 
 // A rest of 2^30 flips with news.  The word of the look is the same again, so a slow path of the thread would pass a closed
@@ -1107,6 +1164,7 @@ int main() {
     quiet_flips_bring_no_visit(test);
     periods_tell_who_sleeps(test);
     visit_leaves_the_step_of_the_thread(test);
+    ready_pages_come_from_the_upper_half(test);
     rest_of_a_whole_turn_brings_no_visit(test);
     // The purger of each later child visits heaps at rest, also on a host with free memory.
     make_memory_scarce();

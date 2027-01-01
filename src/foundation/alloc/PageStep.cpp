@@ -239,9 +239,12 @@ struct PageStepDoor {
     // foundation/alloc/HeapState.h).  It runs on the thread of the purger, inside of the gate of the heap, and
     // it hands each box to the call that the purger makes after it.  No call of the purger runs beside it, so
     // each box has its answer or waits in the chain of a purger that serves one, and no step here waits.  A
-    // step starts when each answer of the step before it is there.  epoch is the count of all news, as a rest counts
-    // them.  base is the first byte of the window of the heap.  Complexity: the bound of kVisitSlice.
-    [[nodiscard]] static VisitEnd visit(HeapState& heap, AddressWord base, std::uint32_t epoch) noexcept {
+    // step starts when each answer of the step before it is there.  The last visit of a step reads the answers, so
+    // the thread has none to read when it wakes.  epoch is the count of all news, as a rest counts them.  base is the
+    // first byte of the window of the heap, and a step that starts passes so many halves of chunks before its first
+    // page.  Complexity: the bound of kVisitSlice.
+    [[nodiscard]] static VisitEnd visit(HeapState& heap, AddressWord base, std::uint32_t epoch,
+                                        std::uint32_t passed_halves) noexcept {
         HeapBoxes& boxes = heap.run_boxes_();
         RepairCount const now = present_repairs();
         bool has_free_box = false;
@@ -258,6 +261,7 @@ struct PageStepDoor {
         bool const can_walk = is_start || (has_rest && has_free_box);
         if (is_start) {
             heap.visit_epoch_ = epoch;
+            heap.passed_halves_ = passed_halves;
             // The step of the visits stands for the one of the thread, for each flip that asked the thread up to now.  So
             // the thread walks no heap after its wake, up to the next such flip.
             heap.page_epoch_ = alloc_root_.asked_epoch(heap.claimed_());
@@ -268,7 +272,10 @@ struct PageStepDoor {
                 fill_boxes<true>(heap, base, heap.visit_cursor_, kVisitSlice, HostPage{os::host_page_bytes()});
         }
         bool const has_more = heap.visit_cursor_.has_rest() || heap.has_open_box_() || heap.visit_epoch_ != epoch;
-        if (!has_more) return VisitEnd::step_ended;
+        if (!has_more) {
+            read_late_answers(heap);
+            return VisitEnd::step_ended;
+        }
         bool const has_call = has_box_in_a_call(boxes);
         return can_walk || has_call ? VisitEnd::goes_on : VisitEnd::waits_for_chain;
     }
@@ -298,6 +305,7 @@ struct PageStepDoor {
         note_boxes(heap);
         heap.page_cursor_ = PageCursor{};
         heap.visit_cursor_ = PageCursor{};
+        heap.passed_halves_ = 0;
         --heap.visit_epoch_;
         --heap.page_epoch_;
         ClaimedHeap const claimed = heap.claimed_();
@@ -524,6 +532,15 @@ private:
                 continue;
             }
             --bound.map_entries;
+            if constexpr (IsVisit) {
+                // The lower half of the heap comes first in the order of the addresses, and a visit of the upper half
+                // reads no record of it.
+                if (heap.passed_halves_ > 1) {
+                    heap.passed_halves_ -= 2;
+                    continue;
+                }
+                if (core::exchange(heap.passed_halves_, std::uint32_t{0}) == 1) page = kPagesPerChunk / 2;
+            }
             if (!is_guard_chunk(index)) {
                 AddressWord const first_byte{static_cast<std::uint64_t>(base) + (std::uint64_t{raw} << kChunkShift)};
                 core::Option<OwnedChunk> owned = OwnedChunk::check(heap.chunk_map(), first_byte, base, self_id);
@@ -957,8 +974,10 @@ OwnedChunk HeapState::owned_chunk_(ChunkIndex chunk) const noexcept {
 
 void HeapState::empty_boxes_() noexcept { detail::PageStepDoor::empty_boxes(*this); }
 
-VisitEnd HeapState::visit_at_rest_(std::uint32_t epoch) noexcept {
-    return detail::PageStepDoor::visit(*this, front_.window_base_, epoch);
+VisitEnd HeapState::visit_at_rest_(std::uint32_t epoch, VisitReach reach) noexcept {
+    // A chunk has two halves, so as many halves as the heap has chunks are the lower half of the heap.
+    std::uint32_t const passed_halves = reach == VisitReach::upper_half ? front_.owned_chunks_ : 0;
+    return detail::PageStepDoor::visit(*this, front_.window_base_, epoch, passed_halves);
 }
 
 void HeapState::wait_for_visit_() noexcept {

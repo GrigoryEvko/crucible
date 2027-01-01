@@ -277,12 +277,17 @@
 //   chain, so the thread of another heap never waits for a visit or for its call.
 //   It moves no block and changes no bitmap, so each address that a take gives stays the same.
 //
-//   The purger visits heaps only while the memory of the process runs out, and only until the heaps at
-//   rest gave the pages that are missing (MemoryShortage of foundation/alloc/Purge.h).  While memory
+//   The purger visits a whole heap only while the memory of the process runs out, and only until the heaps
+//   at rest gave the pages that are missing (MemoryShortage of foundation/alloc/Purge.h).  While memory
 //   is free, or full with a use that does not grow, nobody uses a page that a sleeping thread gives, and
 //   the thread would pay for it when it wakes.  The heap with the longest rest comes first, because its
 //   thread wakes least likely soon.  So a small shortage costs only the threads that slept longest.
 //   Of two equal rests, the heap that a claim built last comes first.
+//   Some pages stand offered before the memory runs out (the ready pages of fixy/os/MemoryHelper.h).
+//   They come from the upper half of the chunks of a heap, and a heap gives them one time in a rest
+//   (VisitReach of foundation/alloc/Purge.h).  A refill takes the slab with the lowest address first, so
+//   the first takes of a thread that wakes find pages with no offer.  A thread that uses its whole heap
+//   again pays 0.17 us for each offered page.  The steps for a shortage still go over the whole heap.
 //   The pages that a visit offered count as given until the thread looks at a slow path again.  After
 //   that, the thread can have written each of them, and the purger takes the pages of another heap.
 //   The call offers the pages to the kernel and takes no frame (the offers of
@@ -1104,7 +1109,7 @@ private:
 
     // One visit of the purger, inside of the gate (PageStep.cpp, the visits).  The chain of the boxes is
     // open.  Complexity: the bound of kVisitSlice.
-    [[nodiscard, gnu::cold, gnu::noinline]] VisitEnd visit_at_rest_(std::uint32_t epoch) noexcept;
+    [[nodiscard, gnu::cold, gnu::noinline]] VisitEnd visit_at_rest_(std::uint32_t epoch, VisitReach reach) noexcept;
 
     // Counts one slow path, and runs the event at its count: the tick at each
     // kHeapTickPeriod-th one, and the slices of a page step (the ticks, the page
@@ -1525,8 +1530,9 @@ private:
     // The open HeapScopes of the heap (lend_to_scope).
     ::foundation::core::LendCount<std::uint32_t> scope_lends_{};
     // The words of the purger (the visits): the value of look_epoch_ in the last rest of the thread that it saw, the
-    // pages that it offered in that rest, the rest of its step there, the epoch at the start of the step, the low byte
-    // of the one of the last step that it ended here, and the whole steps in the rest.  The owner reads none of them, so a
+    // pages that it offered in that rest, the rest of its step there, the halves of chunks that this step still passes
+    // before its first page, the epoch at the start of the step, the low byte of the one of the last step that it ended
+    // here, the whole steps in the rest, and if a step of the upper half ended in it.  The owner reads none of them, so a
     // thread that wakes does not go on with a step of the visits.  The epoch of a visit counts all news, and the one of a
     // page step counts the asked flips alone.  One word for both would start a step that no flip asked for, or hide one
     // that a flip asked for.  256 flips after a step, the byte is the same again, and then one generation passes over the
@@ -1534,14 +1540,17 @@ private:
     std::uint32_t rest_epoch_ = 0;
     std::uint32_t given_pages_ = 0;
     PageCursor visit_cursor_{};
+    std::uint32_t passed_halves_ = 0;
     std::uint32_t visit_epoch_ = 0;
     std::uint8_t visited_epoch_ = 0;
     std::uint8_t rest_steps_ = 0;
+    bool has_given_upper_half_ = false;
+    std::uint8_t purger_padding_ = 0;
     // The heap that a claim built before this one, or none for the first one.  The claim writes it before the
     // root names this heap, and it changes no more, so the purger walks from the last built heap to the first.
     ChunkOwner built_before_{ChunkOwner::none};
     // The bytes to the end of the last cache line.
-    std::uint8_t last_padding_[24]{};
+    std::uint8_t last_padding_[18]{};
 };
 
 // The place of the boxes from the first byte of a heap slot: behind the bin stacks (the boxes of a heap).

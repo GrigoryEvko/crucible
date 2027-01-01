@@ -15,6 +15,9 @@
 //                    the period itself and says who hears of a flip
 //   purger.tell_period(ctx)
 //                    tells each heap that a period passed, with no flip
+//   purger.offer_ready(ctx, pages)
+//                    offers so many pages of heaps at rest to the kernel, and
+//                    returns no chunk and no span
 //   purger.purge(ctx, now)
 //                    one bounded step of the purge of the host source when
 //                    the decay time passed or a generation is carried, and
@@ -252,6 +255,9 @@ class foundation::alloc::HostChunkPurgeDoor final : ::foundation::NoObject<HostC
     // One step of the purge of the host source.
     [[nodiscard]] static PurgeStep purge_(FlipNews news) noexcept { return HostChunkPurge::step_(news); }
     static void tell_period_() noexcept { HostChunkPurge::tell_period_(); }
+    [[nodiscard]] static PurgeStep offer_ready_(::foundation::core::ElementCount pages) noexcept {
+        return HostChunkPurge::offer_ready_(pages);
+    }
 
     // One call for the boxes of the heaps, and the end of the service of them.
     [[nodiscard]] static BoxService serve_boxes_() noexcept { return HostChunkPurge::serve_boxes_(); }
@@ -316,6 +322,17 @@ public:
         tell_period_();
     }
 
+    // One step that offers so many pages of heaps at rest, which the kernel then takes at the first hit of a limit
+    // (the visits of foundation/alloc/HeapState.h).  The census tells the offered pages, and the progress is carried
+    // while another heap can give more.  A purger that lost its claim offers nothing.  Complexity: the visits of one
+    // step of the purge.
+    template <class Ctx>
+        requires CtxPurgesChunks<Ctx>
+    [[nodiscard]] ::foundation::alloc::PurgeStep offer_ready(Ctx const& /*ctx*/,
+                                                             ::foundation::core::ElementCount pages) noexcept {
+        return offer_ready_(pages);
+    }
+
     // The time from now to the next work of purge, a step or a look at the
     // boxes, whichever comes first: zero before the first call, which starts
     // the period, while a generation is carried, while a box waits for the next
@@ -354,6 +371,7 @@ private:
     purge_at_(MonotonicReading const& now) noexcept;
     [[nodiscard]] ::foundation::alloc::PurgeStep step_(::foundation::alloc::FlipNews news) noexcept;
     void tell_period_() noexcept;
+    [[nodiscard]] ::foundation::alloc::PurgeStep offer_ready_(::foundation::core::ElementCount pages) noexcept;
     [[nodiscard]] ::foundation::alloc::PurgeCensus trim_() noexcept;
 
     // One look at the boxes, and the time to the next one (the boxes).

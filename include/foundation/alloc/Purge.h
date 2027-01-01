@@ -204,10 +204,11 @@ struct PurgeStep final {
 };
 
 // The shortage of memory of the process, in pages of 4 KiB: what the memory helper found at its last look (scarce memory
-// of fixy/os/MemoryHelper.h), and what the purge of the host gave since then.  With no shortage, no heap at rest gets
-// a visit (the visits of foundation/alloc/HeapState.h): an offer would bring nothing, and the thread that uses the page
-// again would pay for it.  A process with no helper has no shortage, and the child hook of a fork ends the one of the
-// parent.
+// of fixy/os/MemoryHelper.h), and what the purge of the host gave since then.  With no shortage, no step of the purge
+// visits a heap at rest (the visits of foundation/alloc/HeapState.h): an offer would bring nothing, and the thread that
+// uses the page again would pay for it.  The ready pages are no shortage, and a door of their own offers them
+// (offer_ready_ of HostChunkPurge).  A process with no helper has no shortage, and the child hook of a fork ends the one
+// of the parent.
 //
 // The pages that the heaps at rest gave before the look count as free only up to the count of the kernel, because the
 // kernel can have taken some of them (the offered pages of fixy/os/Cgroup.h).  The pages of free spans and free chunks
@@ -286,6 +287,14 @@ enum class FlipNews : std::uint8_t {
     heaps_too,
     // The sources of the chunks and of the spans.  No thread of the program does more work.
     sources_only,
+};
+
+// Which free pages of a heap at rest a visit offers (the visits of foundation/alloc/HeapState.h).
+enum class VisitReach : std::uint8_t {
+    // Each one, for a program whose memory runs out.
+    whole_heap,
+    // The ones behind the lower half of its chunks, for the pages that stand ready before a hit of a limit.
+    upper_half,
 };
 
 // The words of a chunk source that its chunks at rest share (the chunks at
@@ -598,6 +607,11 @@ class HostChunkPurge final : ::foundation::NoObject<HostChunkPurge> {
     // Complexity: one step of each purge, so at most kSpanPurgeBytesPerStep bytes
     // of spans and kChunkPurgeBytesPerStep bytes of chunks.
     [[nodiscard]] static PurgeStep step_(FlipNews news) noexcept;
+
+    // Offers so many pages of the upper halves of heaps at rest, which then stand ready for a hit of a limit (the
+    // visits of foundation/alloc/HeapState.h).  It takes no chunk and no span, flips nothing and changes no shortage.
+    // The progress is carried while another heap can give more.  Complexity: the visits of one step.
+    [[nodiscard]] static PurgeStep offer_ready_(::foundation::core::ElementCount pages) noexcept;
 
     // Tells each heap that a period passed, with no flip and no page step (the look).  The heaps at rest are
     // then the ones whose threads had no slow path for some periods (the visits of

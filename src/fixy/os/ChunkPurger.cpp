@@ -90,6 +90,12 @@ void HostChunkPurger::tell_period_() noexcept {
     if (claim_.try_use()) ::foundation::alloc::HostChunkPurgeDoor::tell_period_();
 }
 
+::foundation::alloc::PurgeStep HostChunkPurger::offer_ready_(::foundation::core::ElementCount pages) noexcept {
+    if (!claim_.try_use())
+        return ::foundation::alloc::PurgeStep{.progress = ::foundation::alloc::PurgeProgress::flipped};
+    return ::foundation::alloc::HostChunkPurgeDoor::offer_ready_(pages);
+}
+
 ::foundation::core::Option<::foundation::alloc::PurgeStep>
 HostChunkPurger::purge_at_(MonotonicReading const& now) noexcept {
     using Stepped = ::foundation::core::Option<::foundation::alloc::PurgeStep>;

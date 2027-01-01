@@ -9,6 +9,7 @@
 #include <fixy/os/CpuPinned.h>
 #include <fixy/os/Futex.h>
 #include <fixy/os/GrantKey.h>
+#include <fixy/os/Pages.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/RawThread.h>
 #include <fixy/os/ReturnBudget.h>
@@ -633,7 +634,7 @@ public:
     [[nodiscard]] bool can_sleep() const noexcept { return files_.has_started() && !is_refused_; }
 
     // True when a hit can come: a level had a limit at the start of the watch, or one was hit since then.  Each thread pays
-    // for the news of a period, and only an answer to a hit reads who sleeps.
+    // for the news of a period, and only an answer to a hit and the ready pages read who sleeps.
     [[nodiscard]] bool needs_news_of_periods() const noexcept { return can_sleep() && has_limit_; }
 
     // Sleeps for the time, or up to a hit of a level with no pause.  A program can refuse the call later, with a filter.
@@ -683,6 +684,27 @@ public:
         meters_.set(hit_, meter);
         alloc::process_shortage.note_look(reserve / kPageBytes, pages.offered.raw() / kPageBytes);
         return reserve != 0;
+    }
+
+    // The pages that the level of the process lacks of the ready ones (the ready pages of fixy/os/MemoryHelper.h).
+    // Each program in the group counts the same pages, so they keep one amount together.  Zero with no limit, for a
+    // level that tells no pages, and on a host that gives each map huge pages.  Complexity: no read with no limit, and
+    // else the read of the level and of one small file.
+    template <class Ctx>
+    [[nodiscard]] std::uint64_t missing_ready_pages(Ctx const& ctx) const noexcept {
+        if (!needs_news_of_periods()) return 0;
+        for (os::EventPlace const place : meters_.indices()) {
+            if (!levels_.has_level_at(place)) continue;
+            ::fixy::cgroup::LevelPages const pages =
+                ::fixy::cgroup::read_level_pages(ctx, levels_.path_of(place))
+                    .value_or(::fixy::cgroup::LevelPages{.cache = core::ByteCount{LimitMeter::kAmpleCache}});
+            std::uint64_t const missing = LimitMeter::missing_ready(pages) / kPageBytes;
+            bool const has_huge_heaps = missing != 0 && read_thp_mode(ctx).ok().is_some_and([](ThpMode mode) noexcept {
+                return mode == ThpMode::always;
+            });
+            return has_huge_heaps ? 0 : missing;
+        }
+        return 0;
     }
 
 private:
@@ -751,6 +773,22 @@ void answer_hit(Ctx const& ctx, LimitWatch& watch) noexcept {
     if (watch.tell_shortage(ctx)) static_cast<void>(give_missing_pages(ctx));
 }
 
+// Offers the pages that are missing of the ready ones, after a period (the ready pages of fixy/os/MemoryHelper.h).  It
+// returns no memory of the sources, so the budget does not hear of it.  While another purger of the host lives, it
+// offers nothing.  Complexity: the reads of missing_ready_pages, and the visits of the heaps that did not give yet.
+template <class Ctx>
+void offer_ready_pages(Ctx const& ctx, LimitWatch const& watch) noexcept {
+    std::uint64_t missing = watch.missing_ready_pages(ctx);
+    while (missing != 0 && memory_helper_cell.thread.run() == MemoryHelperRun::runs) {
+        alloc::PurgeStep step{.progress = alloc::PurgeProgress::flipped};
+        static_cast<void>(with_host_chunk_purger(ctx, [&ctx, &step, missing](HostChunkPurger& purger) noexcept {
+            step = purger.offer_ready(ctx, core::ElementCount{missing});
+        }));
+        if (step.progress == alloc::PurgeProgress::flipped) return;
+        missing = core::saturating_sub(missing, std::uint64_t{step.census.offered_pages.raw()});
+    }
+}
+
 template <class Ctx>
 void run_periods(Ctx const& ctx) noexcept {
     os::Nanoseconds const decay = decay_of_helper();
@@ -776,6 +814,8 @@ void run_periods(Ctx const& ctx) noexcept {
             take_slice(kHelperSlice);
             pace.note(take_turn(ctx, sleep));
             take_slice(kHostSlice);
+            // A thread that wakes waits for the visit of its heap, so this visit has the slice of the host too.
+            offer_ready_pages(ctx, watch);
         }
         look_at_first_thread(ctx);
         // The one read of the held bytes in a turn, because a take writes them.

@@ -177,10 +177,10 @@ struct HeapStateDoor {
         return core::wrapping_narrow<std::uint8_t>(epoch);
     }
 
-    // The flips since the last look of a heap that wants a visit in the epoch (the visits).  Zero for a heap that is
-    // not at rest, for one whose steps ended, and for one that had its visits in this epoch.  Complexity: two loads
-    // for a heap with zero.
-    [[nodiscard]] static std::uint32_t rest_to_visit(HeapState& heap, std::uint32_t epoch) noexcept {
+    // The flips since the last look of a heap that wants a visit of this reach in the epoch (the visits).  Zero for a
+    // heap that is not at rest, for one whose steps ended, and for one that had its visits in this epoch.  Complexity:
+    // two loads for a heap with zero.
+    [[nodiscard]] static std::uint32_t rest_to_visit(HeapState& heap, std::uint32_t epoch, VisitReach reach) noexcept {
         std::uint32_t const looked = heap.look_epoch_.load_acquire();
         std::uint32_t const rest = core::wrapping_sub(epoch, looked);
         if (rest < kFlipsToRest) return 0;
@@ -189,8 +189,13 @@ struct HeapStateDoor {
             heap.given_pages_ = 0;
             heap.rest_steps_ = 0;
             heap.visit_cursor_ = PageCursor{};
+            heap.has_given_upper_half_ = false;
         }
-        return heap.rest_steps_ < kStepsAtRest && heap.visited_epoch_ != low_byte_of(epoch) ? rest : 0;
+        // A whole step gave the upper half too.
+        bool const has_step_left = reach == VisitReach::whole_heap
+                                     ? heap.rest_steps_ < kStepsAtRest
+                                     : !heap.has_given_upper_half_ && heap.rest_steps_ == 0;
+        return has_step_left && heap.visited_epoch_ != low_byte_of(epoch) ? rest : 0;
     }
 
     // The pages that the visits of the present rest offered, and zero after a look of the thread, which can have written
@@ -211,12 +216,13 @@ struct HeapStateDoor {
     }
 
     // One visit of the purger to a heap at rest, behind the barrier of its gate (the visits).  An owner that is in a slow
-    // path keeps its heap, and the visit does not run.  Complexity: some loads for a visit that does not run, and else
-    // the bound of the visit.
+    // path keeps its heap, and the visit does not run.  A step of the upper half is no whole step, so the steps for a
+    // shortage still come.  Complexity: some loads for a visit that does not run, and else the bound of the visit.
     using SettledGate = core::SettledGate<core::RecallGate<>>;
-    [[nodiscard]] static VisitEnd visit(HeapState& heap, std::uint32_t epoch, SettledGate settled) noexcept {
+    [[nodiscard]] static VisitEnd visit(HeapState& heap, std::uint32_t epoch, VisitReach reach,
+                                        SettledGate settled) noexcept {
         VisitEnd end = VisitEnd::not_run;
-        static_cast<void>(std::move(settled).recall([&heap, &end, epoch]() noexcept {
+        static_cast<void>(std::move(settled).recall([&heap, &end, epoch, reach]() noexcept {
             // The thread can have looked since the question of rest_to_visit, and its slow paths do not read the
             // gate then.  Behind the barrier, the epoch tells each such look (own_unless of
             // foundation/core/RecallGate.h).
@@ -225,11 +231,13 @@ struct HeapStateDoor {
             // the closed gate.  A thread that finds another word waits at the gate before it writes the one that it
             // keeps.
             bool const passes_gate = has_seen(LookWord{SeenLook{epoch}}, heap.seen_look_);
-            if (!has_looked && !passes_gate) end = heap.visit_at_rest_(epoch);
+            if (!has_looked && !passes_gate) end = heap.visit_at_rest_(epoch, reach);
         }));
         if (end == VisitEnd::not_run || end == VisitEnd::goes_on) return end;
         heap.visited_epoch_ = low_byte_of(epoch);
-        if (end == VisitEnd::step_ended) ++heap.rest_steps_;
+        if (end != VisitEnd::step_ended) return end;
+        if (reach == VisitReach::whole_heap) ++heap.rest_steps_;
+        if (reach == VisitReach::upper_half) heap.has_given_upper_half_ = true;
         return end;
     }
 
@@ -837,13 +845,13 @@ struct RootDoor {
         return given;
     }
 
-    // The longest rest of less than bound flips among the heaps that want a visit in the epoch, or zero for none.
-    // Complexity: O(n) for the n heaps of the process.
-    [[nodiscard]] static std::uint32_t longest_rest_below(AllocRoot& root, std::uint32_t epoch,
+    // The longest rest of less than bound flips among the heaps that want a visit of this reach in the epoch, or zero
+    // for none.  Complexity: O(n) for the n heaps of the process.
+    [[nodiscard]] static std::uint32_t longest_rest_below(AllocRoot& root, std::uint32_t epoch, VisitReach reach,
                                                           std::uint32_t bound) noexcept {
         std::uint32_t longest = 0;
-        for_each_heap(root, [&longest, epoch, bound](HeapState& heap, ChunkOwner) noexcept {
-            std::uint32_t const rest = HeapStateDoor::rest_to_visit(heap, epoch);
+        for_each_heap(root, [&longest, epoch, reach, bound](HeapState& heap, ChunkOwner) noexcept {
+            std::uint32_t const rest = HeapStateDoor::rest_to_visit(heap, epoch, reach);
             if (rest < bound) longest = core::max(longest, rest);
             return true;
         });
@@ -876,12 +884,16 @@ struct RootDoor {
     // the name of a heap and not the list, because a closure can use up a list that it holds by reference.
     // Complexity: O(n) for n heaps.
     [[nodiscard]] static ChunkOwner close_heaps_at_rest(AllocRoot& root, ChunkOwner first, std::uint32_t epoch,
-                                                        std::uint32_t rest, ClosedHeaps& closed) noexcept {
+                                                        VisitReach reach, std::uint32_t rest,
+                                                        ClosedHeaps& closed) noexcept {
         ChunkOwner next = first;
+        auto const is_other = [epoch, reach, rest](HeapState& heap) noexcept {
+            return HeapStateDoor::rest_to_visit(heap, epoch, reach) != rest;
+        };
         while (next != ChunkOwner::none && !closed.is_full()) {
             ChunkOwner resting = ChunkOwner::none;
-            next = for_heaps_from(root, next, [&resting, epoch, rest](HeapState& heap, ChunkOwner owner) noexcept {
-                if (HeapStateDoor::rest_to_visit(heap, epoch) != rest) return true;
+            next = for_heaps_from(root, next, [&resting, &is_other](HeapState& heap, ChunkOwner owner) noexcept {
+                if (is_other(heap)) return true;
                 resting = owner;
                 return false;
             });
@@ -900,9 +912,9 @@ struct RootDoor {
         return std::move(closed).try_settle_each(barrier, body);
     }
 
-    // Visits heaps at rest until they gave each missing page (MemoryShortage of foundation/alloc/Purge.h), and makes the
-    // call for the boxes that a visit filled (the visits of foundation/alloc/HeapState.h).  A step visits heaps behind
-    // one barrier, and at most kVisitsOfStep of them that give pages.  The heap with the longest rest comes first,
+    // Visits heaps at rest until they gave each missing page, and makes the call for the boxes that a visit filled (the
+    // visits of foundation/alloc/HeapState.h).  The census tells the pages that the heaps gave.  A step visits heaps
+    // behind one barrier, and at most kVisitsOfStep of them that give pages.  The heap with the longest rest comes first,
     // because its thread wakes least likely soon.  The progress is carried after a visit, because other heaps can wait.
     // The step opens no chain, so no thread that is awake puts a box in front of these calls.  A host or a later
     // filter that refuses the barrier of the process ends the visits.  The purger passes over a heap that a repair
@@ -911,25 +923,22 @@ struct RootDoor {
     // Complexity: O(n) for the n heaps of the process and each rest of the step, one barrier for each kGatesOfBarrier
     // heaps that look at rest and are awake, and for each visit its bound and the calls for its boxes.
     [[nodiscard]] static PurgeStep visit_heaps_at_rest(AllocRoot& root,
-                                                       ChunkPurgeWriter<HostChunkPurge> const& /*writer*/) noexcept {
+                                                       ChunkPurgeWriter<HostChunkPurge> const& /*writer*/,
+                                                       VisitReach reach, std::uint64_t missing) noexcept {
         PurgeStep step{.progress = PurgeProgress::flipped};
-        // While memory is free, a visit has no use, and it would move the records of the heap to the CPU of the purger.
-        if (process_shortage.is_over() || !is_live(root)) return step;
-        std::uint64_t missing = process_shortage.pages_to_offer(count_given_pages(root));
-        process_shortage.note_left(missing);
-        if (missing == 0) return step;
+        if (missing == 0 || !is_live(root)) return step;
         // The heaps count the news that they hear of.  An awake thread reads no gate after another flip.
         std::uint32_t const epoch = root.host_source_.get()->told_epoch();
         std::uint32_t visits = 0;
         VisitsOfStep state = VisitsOfStep::go_on;
-        auto const visit = [&root, &step, &missing, &visits, epoch](ChunkOwner owner,
-                                                                    HeapStateDoor::SettledGate settled) noexcept {
+        auto const visit = [&root, &step, &missing, &visits, epoch,
+                            reach](ChunkOwner owner, HeapStateDoor::SettledGate settled) noexcept {
             if (visits == kVisitsOfStep) {
                 std::move(settled).open();
                 return VisitsOfStep::full;
             }
             HeapState& heap = *root.heap_slots_.get()->view().at(HeapSlotVoucher::built_of(owner));
-            VisitEnd const end = HeapStateDoor::visit(heap, epoch, std::move(settled));
+            VisitEnd const end = HeapStateDoor::visit(heap, epoch, reach, std::move(settled));
             // A heap with no visit has no box for a call, and it does not count, so stuck threads hold no flip.
             if (end == VisitEnd::not_run) return VisitsOfStep::go_on;
             step.progress = PurgeProgress::carried;
@@ -937,7 +946,6 @@ struct RootDoor {
             // A visit with no page makes no call, so it does not count.
             if (pages.raw() != 0) ++visits;
             HeapStateDoor::add_given_pages(heap, pages);
-            process_shortage.note_offered(pages.raw());
             step.census.offered_pages = core::ElementCount{step.census.offered_pages.raw() + pages.raw()};
             missing = core::saturating_sub(missing, std::uint64_t{pages.raw()});
             return missing == 0 ? VisitsOfStep::end : VisitsOfStep::go_on;
@@ -948,12 +956,12 @@ struct RootDoor {
         };
         std::uint32_t rest = ~std::uint32_t{0};
         while (has_room()) {
-            rest = longest_rest_below(root, epoch, rest);
+            rest = longest_rest_below(root, epoch, reach, rest);
             if (rest == 0) break;
             ChunkOwner next = root.last_built_.load_acquire();
             while (has_room() && next != ChunkOwner::none) {
                 ClosedHeaps closed{};
-                next = close_heaps_at_rest(root, next, epoch, rest, closed);
+                next = close_heaps_at_rest(root, next, epoch, reach, rest, closed);
                 if (closed.is_empty()) {
                     std::move(closed).open_each();
                     break;
@@ -967,9 +975,22 @@ struct RootDoor {
                 if (!has_settled) state = VisitsOfStep::end;
             }
         }
-        process_shortage.note_left(missing);
         if (state == VisitsOfStep::full) step.progress = PurgeProgress::carried;
         if (state == VisitsOfStep::end) step.progress = PurgeProgress::flipped;
+        return step;
+    }
+
+    // The visits of one step for the shortage of the process (MemoryShortage of foundation/alloc/Purge.h).  While memory
+    // is free, a visit has no use, and it would move the records of the heap to the CPU of the purger.  Complexity: O(n)
+    // for the n heaps of the process, and the visits.
+    [[nodiscard]] static PurgeStep visit_for_shortage(AllocRoot& root,
+                                                      ChunkPurgeWriter<HostChunkPurge> const& writer) noexcept {
+        if (process_shortage.is_over() || !is_live(root)) return PurgeStep{.progress = PurgeProgress::flipped};
+        std::uint64_t const missing = process_shortage.pages_to_offer(count_given_pages(root));
+        PurgeStep const step = visit_heaps_at_rest(root, writer, VisitReach::whole_heap, missing);
+        std::uint64_t const offered = step.census.offered_pages.raw();
+        process_shortage.note_offered(offered);
+        process_shortage.note_left(core::saturating_sub(missing, offered));
         return step;
     }
 
@@ -1065,7 +1086,7 @@ struct RootDoor {
         process_shortage.note_returned(spans.census.returned_bytes);
         if (spans.progress == PurgeProgress::carried) return spans;
         // The heaps at rest come before the chunks, because the step of the chunks flips.
-        PurgeStep visits = visit_heaps_at_rest(root, chunk_writer);
+        PurgeStep visits = visit_for_shortage(root, chunk_writer);
         visits.census = add_census(spans.census, visits.census);
         if (visits.progress == PurgeProgress::carried) return visits;
         PurgeStep const chunks = root.host_source_.get()->purge_step(chunk_writer);
@@ -1079,6 +1100,12 @@ struct RootDoor {
         }
         return PurgeStep{
             .census = add_census(visits.census, chunks.census), .progress = chunks.progress, .has_due_pages = is_due};
+    }
+
+    // One step of the visits for the pages that stand ready before a hit, for the one purger of the host.
+    [[nodiscard]] static PurgeStep offer_ready(AllocRoot& root, core::ElementCount pages,
+                                               ChunkPurgeWriter<HostChunkPurge> const& writer) noexcept {
+        return visit_heaps_at_rest(root, writer, VisitReach::upper_half, pages.raw());
     }
 
 private:
@@ -1450,6 +1477,12 @@ PurgeStep HostChunkPurge::step_(FlipNews news) noexcept {
     ChunkPurgeWriter<HostChunkPurge> const chunk_writer{};
     SpanPurgeWriter<HostChunkPurge> const span_writer{};
     return detail::RootDoor::purge_host(alloc_root_, news, chunk_writer, span_writer);
+}
+
+PurgeStep HostChunkPurge::offer_ready_(core::ElementCount pages) noexcept {
+    if (!alloc_root_.is_ready()) return PurgeStep{.progress = PurgeProgress::flipped};
+    ChunkPurgeWriter<HostChunkPurge> const writer{};
+    return detail::RootDoor::offer_ready(alloc_root_, pages, writer);
 }
 
 void HostChunkPurge::tell_period_() noexcept {

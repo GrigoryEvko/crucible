@@ -8,8 +8,9 @@
 //     more, until 20 of these stops came in the middle of an answer to a hit.  Each stop ends the helper.  A build with
 //     AddressSanitizer needs half of both counts.
 //   - The helper of a program that states no setting offers the pages of threads that slept before its start.
-//   - In a program with no limit, such a helper tells the heaps of no period, so no thread pays for the news.  A limit
-//     that comes later still gets its answer at the first hit.  With a limit from the start, the heaps hear of periods.
+//   - In a program with no limit, such a helper tells the heaps of no period, so no thread pays for the news, and it
+//     offers no page.  A limit that comes later still gets its answer at the first hit.  With a limit from the start, the
+//     heaps hear of periods, and some pages of sleeping threads stand offered before any hit.
 //   - The process ends while the helper answers a hit.
 //   - The same stops with no limit.  A build with ThreadSanitizer runs only this case, because the helper gets no table
 //     of descriptors there and watches nothing.
@@ -22,6 +23,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Pages.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
@@ -366,30 +368,27 @@ void run_beside_automatic_helper(Prepare const& prepare, Body const& body) noexc
     CRUCIBLE_TEST_ASSERT(kTest, joined.is_ok());
 }
 
-// Limits the inner group to its present use, and takes memory until the helper offered half of the free pages of the
-// sleepers.  Then it ends the limit.
+// Limits the inner group to its present use, and takes memory until the helper offered three quarters of the free pages of
+// the sleepers.  At most the upper half of each heap stands ready before a hit, so these pages need an answer to one.
+// Then it ends the limit.
 void find_the_offers_at_a_limit(HelperStart start) noexcept {
     // On a busy host, the kernel would move the free pages to the swap before the helper comes.
     CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::take_swap_from_group(GroupLevel::inner));
     CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::limit_group(GroupLevel::inner, kRoom));
     auto const has_offers = []() noexcept {
         test_limited_group::touch_fresh_bytes(kBytesPastALimit, LastWrite::before_shortage);
-        return test_limited_group::count_offered_pages(GroupLevel::inner) >= kFreePages / 2;
+        return test_limited_group::count_offered_pages(GroupLevel::inner) >= kFreePages * 3 / 4;
     };
     CRUCIBLE_TEST_ASSERT(kTest, start == HelperStart::has_one_core || wait_until(has_offers));
     // The sleepers take their blocks again after this, and at the limit each of them would sleep at its writes.
     CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::open_group(GroupLevel::inner));
 }
 
-// With no hit of a limit, the helper offers no page.  At the limit, it offers the free pages of the sleepers to the kernel.
+// At the limit, the helper offers the free pages of the sleepers to the kernel.
 void automatic_helper_offers_the_pages_of_sleepers() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::enter_inner_group());
-    auto const meet_the_limit = [](HelperStart start) noexcept {
-        sleep_for(50 * kMillisecond);
-        CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::count_offered_pages(GroupLevel::inner) == 0);
-        find_the_offers_at_a_limit(start);
-    };
-    run_beside_automatic_helper([]() noexcept {}, meet_the_limit);
+    run_beside_automatic_helper([]() noexcept {},
+                                [](HelperStart start) noexcept { find_the_offers_at_a_limit(start); });
 }
 
 // The periods that the helper told the heaps with no flip.  Each asked flip raises both counts, the asked one first.  So a
@@ -406,32 +405,62 @@ void automatic_helper_offers_the_pages_of_sleepers() noexcept {
     return start == HelperStart::has_one_core || wait_until([]() noexcept { return count_told_periods() != 0; });
 }
 
-// The process sees no limit, and its heaps hear of no period in a rest of some hundred periods.  Then its group gets a
-// limit.  The first hit still finds the free pages of the sleepers, and from then on the helper tells each period.
+// The process sees no limit.  Its heaps hear of no period in a rest of some hundred periods, and no page stands ready.
+// Then its group gets a limit.  The first hit still finds the free pages of the sleepers, and from then on the helper
+// tells each period.
 void limit_that_comes_later_gets_its_answer() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::enter_own_view());
     auto const rest_and_meet_a_limit = [](HelperStart start) noexcept {
         for (std::uint32_t sleeps = 0; sleeps < 4; ++sleeps)
             sleep_for(kLongestSleep);
         CRUCIBLE_TEST_ASSERT(kTest, count_told_periods() == 0);
+        CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::count_offered_pages(GroupLevel::inner) == 0);
         find_the_offers_at_a_limit(start);
         CRUCIBLE_TEST_ASSERT(kTest, hears_of_periods(start));
     };
     run_beside_automatic_helper([]() noexcept {}, rest_and_meet_a_limit);
 }
 
+// Gives the group a limit that nobody reaches.
+void set_a_far_limit() noexcept {
+    constexpr std::uint64_t kFarAbove = std::uint64_t{4} << 30;
+    CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::limit_group(GroupLevel::inner, kFarAbove));
+}
+
 // The group has a limit before the helper starts, far above its use.  So the heaps hear of periods before the first hit.
 void periods_come_with_a_limit() noexcept {
-    constexpr std::uint64_t kFarAbove = std::uint64_t{4} << 30;
     CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::enter_own_view());
-    auto const set_a_limit = []() noexcept {
-        CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::limit_group(GroupLevel::inner, kFarAbove));
-    };
     auto const hear_before_a_hit = [](HelperStart start) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, hears_of_periods(start));
         CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::count_hits(GroupLevel::inner) == 0);
     };
-    run_beside_automatic_helper(set_a_limit, hear_before_a_hit);
+    run_beside_automatic_helper([]() noexcept { set_a_far_limit(); }, hear_before_a_hit);
+}
+
+// The group has such a limit too.  After some periods, pages of the upper half of each heap stand offered, and no hit
+// brought them.  More periods bring no page of the lower halves.  On a host that gives each map huge pages, no page
+// stands offered.
+void ready_pages_stand_before_a_hit() noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::enter_own_view());
+    bool const has_huge_heaps = pages::read_thp_mode(kTest).ok().is_some_and(
+        [](pages::ThpMode mode) noexcept { return mode == pages::ThpMode::always; });
+    auto const count_the_pages = [has_huge_heaps](HelperStart start) noexcept {
+        auto const count_ready = []() noexcept { return test_limited_group::count_offered_pages(GroupLevel::inner); };
+        bool const wants_pages = start == HelperStart::started && !has_huge_heaps;
+        bool const has_pages =
+            wants_pages && wait_until([&count_ready]() noexcept { return count_ready() >= kFreePages / 8; });
+        sleep_for(50 * kMillisecond);
+        std::uint64_t const ready = count_ready();
+        core::report(core::Sink::Err, "{} of {} free pages stand ready\n", ready, kFreePages);
+        CRUCIBLE_TEST_ASSERT(kTest, has_pages == wants_pages && ready <= (wants_pages ? kFreePages * 5 / 8 : 0));
+        CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::count_hits(GroupLevel::inner) == 0 && !is_memory_short());
+    };
+    auto const set_a_limit_with_no_swap = []() noexcept {
+        // The kernel does not count the offer of a page that it moved to the swap.
+        CRUCIBLE_TEST_ASSERT(kTest, test_limited_group::take_swap_from_group(GroupLevel::inner));
+        set_a_far_limit();
+    };
+    run_beside_automatic_helper(set_a_limit_with_no_swap, count_the_pages);
 }
 
 // Four threads end and leave heaps with live blocks and many free pages, 16 MiB in total, so a helper runs.  The first
@@ -492,13 +521,15 @@ template <class Body>
 
 // Runs the cases that need the groups.
 [[nodiscard]] bool hold_at_a_limit() noexcept {
-    bool has_passed = is_held_in_own_groups("stops_come_in_the_middle_of_an_answer",
-                                            [] noexcept { stops_come_in_the_middle_of_an_answer(); })
-                   && is_held_in_own_groups("automatic_helper_offers_the_pages_of_sleepers",
-                                            [] noexcept { automatic_helper_offers_the_pages_of_sleepers(); })
-                   && is_held_in_own_groups("limit_that_comes_later_gets_its_answer",
-                                            [] noexcept { limit_that_comes_later_gets_its_answer(); })
-                   && is_held_in_own_groups("periods_come_with_a_limit", [] noexcept { periods_come_with_a_limit(); });
+    bool has_passed =
+        is_held_in_own_groups("stops_come_in_the_middle_of_an_answer",
+                              [] noexcept { stops_come_in_the_middle_of_an_answer(); })
+        && is_held_in_own_groups("automatic_helper_offers_the_pages_of_sleepers",
+                                 [] noexcept { automatic_helper_offers_the_pages_of_sleepers(); })
+        && is_held_in_own_groups("limit_that_comes_later_gets_its_answer",
+                                 [] noexcept { limit_that_comes_later_gets_its_answer(); })
+        && is_held_in_own_groups("periods_come_with_a_limit", [] noexcept { periods_come_with_a_limit(); })
+        && is_held_in_own_groups("ready_pages_stand_before_a_hit", [] noexcept { ready_pages_stand_before_a_hit(); });
     for (std::uint32_t round = 0; round < 3 && has_passed; ++round) {
         has_passed = is_held_in_own_groups("process_ends_in_the_middle_of_an_answer",
                                            [] noexcept { process_ends_in_the_middle_of_an_answer(); });
