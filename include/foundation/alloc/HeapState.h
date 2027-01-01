@@ -1525,20 +1525,23 @@ private:
     // The open HeapScopes of the heap (lend_to_scope).
     ::foundation::core::LendCount<std::uint32_t> scope_lends_{};
     // The words of the purger (the visits): the value of look_epoch_ in the last rest of the thread that it saw, the
-    // pages that it offered in that rest, the rest of its step there, the low byte of the epoch of the last step that
-    // it ended here, and the whole steps in the rest.  The owner reads none of them, so a thread that wakes does not
-    // go on with a step of the visits.  256 flips after a step, the byte is the same again, and then one generation
-    // passes over the heap.
+    // pages that it offered in that rest, the rest of its step there, the epoch at the start of the step, the low byte
+    // of the one of the last step that it ended here, and the whole steps in the rest.  The owner reads none of them, so a
+    // thread that wakes does not go on with a step of the visits.  The epoch of a visit counts all news, and the one of a
+    // page step counts the asked flips alone.  One word for both would start a step that no flip asked for, or hide one
+    // that a flip asked for.  256 flips after a step, the byte is the same again, and then one generation passes over the
+    // heap.
     std::uint32_t rest_epoch_ = 0;
     std::uint32_t given_pages_ = 0;
     PageCursor visit_cursor_{};
+    std::uint32_t visit_epoch_ = 0;
     std::uint8_t visited_epoch_ = 0;
     std::uint8_t rest_steps_ = 0;
     // The heap that a claim built before this one, or none for the first one.  The claim writes it before the
     // root names this heap, and it changes no more, so the purger walks from the last built heap to the first.
     ChunkOwner built_before_{ChunkOwner::none};
     // The bytes to the end of the last cache line.
-    std::uint8_t last_padding_[28]{};
+    std::uint8_t last_padding_[24]{};
 };
 
 // The place of the boxes from the first byte of a heap slot: behind the bin stacks (the boxes of a heap).

@@ -7,6 +7,8 @@
 //   - A thread that wakes in the middle of the visits of its heap does not go on with their step.
 //   - Flips of the sources alone bring no visit, because an awake thread hears of none of them.
 //   - The news of a period with no flip takes no page from a thread, and it tells the purger who sleeps.
+//   - A visit starts no step of the thread and hides none.  After its wake, a thread gives its noted pages back when a
+//     flip asked it, and else it keeps them.
 //   - After a rest of 2^30 flips, a heap gets no visit for one flip, because its thread would pass the gate.
 //   - A thread frees most of its blocks and takes no slow path after that.  After some flips, the kernel can
 //     take each page but the ones of its live blocks and of the blocks in its bin.  Each page keeps its frame
@@ -403,6 +405,45 @@ void periods_tell_who_sleeps(TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(inner, offered >= kBlocks / 4 - most_kept_pages());
     }));
     pass(test, "  periods_tell_who_sleeps: PASSED\n");
+}
+
+// A flip asks a thread, and its own step notes each free page, which is due at the next such flip.  Then only periods
+// pass, and the thread rests.  A shortage of one page brings a visit that stops in the middle of the heap.  After it,
+// so many flips ask the thread before it wakes.  With none, the thread gives no page back, and each page without an
+// offer keeps its frame.  With as many as the periods before the visit, it gives the noted pages back.
+void run_wake_after_a_visit(std::uint32_t asked_flips) noexcept {
+    TestRunnerCtx const inner = test_ctx();
+    alloc::process_shortage.note_look(0, 0);
+    alloc::HeapState& heap = heap_of_thread();
+    Blocks blocks{};
+    Work work{heap};
+    work.fill(blocks);
+    Offsets offsets{};
+    offsets.publish(blocks);
+    work.free_most(blocks);
+    flip(inner);
+    run_slow_paths(heap);
+    CRUCIBLE_TEST_ASSERT(inner, count_frames(offsets) == kBlocks / 4);
+    for (std::uint32_t count = 0; count < alloc::kFlipsToRest; ++count)
+        ::crucible::test::tell_period(inner);
+    make_memory_scarce(1);
+    std::size_t const offered = visit_up_to_the_flip(inner, alloc::FlipNews::sources_only);
+    CRUCIBLE_TEST_ASSERT(inner, offered >= 1 && offered <= alloc::kPagesPerChunk);
+    alloc::process_shortage.note_look(0, 0);
+    for (std::uint32_t count = 0; count < asked_flips; ++count)
+        flip(inner);
+    run_slow_paths(heap);
+    // The kernel takes the offered pages first, so they do not hide another page that lost its frame.
+    std::size_t const others = kBlocks / 4 - offered;
+    std::size_t const frames = count_frames_in_a_shortage(offsets, asked_flips == 0 ? others : most_kept_pages());
+    CRUCIBLE_TEST_ASSERT(inner, asked_flips != 0 || frames >= others);
+    CRUCIBLE_TEST_ASSERT(inner, asked_flips == 0 || frames <= most_kept_pages());
+}
+
+void visit_leaves_the_step_of_the_thread(TestRunnerCtx const& test) {
+    static_cast<void>(run_in_child(test, []() noexcept { run_wake_after_a_visit(0); }));
+    static_cast<void>(run_in_child(test, []() noexcept { run_wake_after_a_visit(alloc::kFlipsToRest); }));
+    pass(test, "  visit_leaves_the_step_of_the_thread: PASSED\n");
 }
 
 // A rest of 2^30 flips with news.  The word of the look is the same again, so a slow path of the thread would pass a closed
@@ -1065,6 +1106,7 @@ int main() {
     waking_thread_leaves_the_step_of_the_visits(test);
     quiet_flips_bring_no_visit(test);
     periods_tell_who_sleeps(test);
+    visit_leaves_the_step_of_the_thread(test);
     rest_of_a_whole_turn_brings_no_visit(test);
     // The purger of each later child visits heaps at rest, also on a host with free memory.
     make_memory_scarce();

@@ -239,8 +239,8 @@ struct PageStepDoor {
     // foundation/alloc/HeapState.h).  It runs on the thread of the purger, inside of the gate of the heap, and
     // it hands each box to the call that the purger makes after it.  No call of the purger runs beside it, so
     // each box has its answer or waits in the chain of a purger that serves one, and no step here waits.  A
-    // step starts when each answer of the step before it is there.  base is the first byte of the window of the
-    // heap.  Complexity: the bound of kVisitSlice.
+    // step starts when each answer of the step before it is there.  epoch is the count of all news, as a rest counts
+    // them.  base is the first byte of the window of the heap.  Complexity: the bound of kVisitSlice.
     [[nodiscard]] static VisitEnd visit(HeapState& heap, AddressWord base, std::uint32_t epoch) noexcept {
         HeapBoxes& boxes = heap.run_boxes_();
         RepairCount const now = present_repairs();
@@ -254,15 +254,20 @@ struct PageStepDoor {
             has_free_box = has_free_box || !boxes.is_open_at(place);
         }
         bool const has_rest = heap.visit_cursor_.has_rest();
-        bool const is_start = !has_rest && !heap.has_open_box_() && heap.page_epoch_ != epoch;
+        bool const is_start = !has_rest && !heap.has_open_box_() && heap.visit_epoch_ != epoch;
         bool const can_walk = is_start || (has_rest && has_free_box);
-        if (is_start) heap.page_epoch_ = epoch;
+        if (is_start) {
+            heap.visit_epoch_ = epoch;
+            // The step of the visits stands for the one of the thread, for each flip that asked the thread up to now.  So
+            // the thread walks no heap after its wake, up to the next such flip.
+            heap.page_epoch_ = alloc_root_.asked_epoch(heap.claimed_());
+        }
         if (can_walk) {
             read_late_answers(heap);
             heap.visit_cursor_ =
                 fill_boxes<true>(heap, base, heap.visit_cursor_, kVisitSlice, HostPage{os::host_page_bytes()});
         }
-        bool const has_more = heap.visit_cursor_.has_rest() || heap.has_open_box_() || heap.page_epoch_ != epoch;
+        bool const has_more = heap.visit_cursor_.has_rest() || heap.has_open_box_() || heap.visit_epoch_ != epoch;
         if (!has_more) return VisitEnd::step_ended;
         bool const has_call = has_box_in_a_call(boxes);
         return can_walk || has_call ? VisitEnd::goes_on : VisitEnd::waits_for_chain;
@@ -293,6 +298,7 @@ struct PageStepDoor {
         note_boxes(heap);
         heap.page_cursor_ = PageCursor{};
         heap.visit_cursor_ = PageCursor{};
+        --heap.visit_epoch_;
         --heap.page_epoch_;
         ClaimedHeap const claimed = heap.claimed_();
         HeapId const self_id = heap_of(heap.self()).expect("a claimed heap has the entry of a heap");
