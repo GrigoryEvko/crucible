@@ -1688,7 +1688,7 @@ error ended_arenas src/ended_arenas.cpp:64 | this use reads a borrow of run in v
 
 # In the unit bound_parts an owner in the hidden object of a structured binding ends with the scope
 # of a Record (30) and of an aggregate (40), or it moves out by its name (48).  A View of a name
-# (58) and a name that is the View (65) read after the end too.
+# (58), a name that is the View (65) and a name with two Views (78) read after the end too.
 compile bound_parts src/bound_parts.cpp must-consume=on
 flag bound_parts -freflection
 exit bound_parts fail
@@ -1697,15 +1697,18 @@ finding bound_parts view-escape stale-borrow src/bound_parts.cpp:40:12 | borrow 
 finding bound_parts view-escape stale-borrow src/bound_parts.cpp:48:12 | borrow of items in view after a call of planted::take_items with a temporary
 finding bound_parts view-escape stale-borrow src/bound_parts.cpp:58:12 | borrow of own in view after the end of the scope of the object of a binding
 finding bound_parts view-escape stale-borrow src/bound_parts.cpp:65:21 | borrow of items in view after a call of planted::take_items with a temporary
+finding bound_parts view-escape stale-borrow src/bound_parts.cpp:78:12 | borrow of other in two after a call of planted::take_items with a temporary
 error bound_parts src/bound_parts.cpp:30 | this use reads a borrow of items in view after the end of the scope of the object of a binding
 error bound_parts src/bound_parts.cpp:40 | this use reads a borrow of items in view after the end of the scope of the object of a binding
 error bound_parts src/bound_parts.cpp:48 | this use reads a borrow of items in view after a call of planted::take_items with a temporary
 error bound_parts src/bound_parts.cpp:58 | this use reads a borrow of own in view after the end of the scope of the object of a binding
 error bound_parts src/bound_parts.cpp:65 | this use reads a borrow of items in view after a call of planted::take_items with a temporary
+error bound_parts src/bound_parts.cpp:78 | this use reads a borrow of other in two after a call of planted::take_items with a temporary
 
 # In the unit two_members the code reads the View of one member after the end of its owner: of an
 # initializer (37), of a store (46) and of a copy (55).  A door also gives a reference to the View
-# that its object holds (63).
+# that its object holds (63).  A member of a base (81), a callee (90) and a closure (100) that write
+# the members leave no member of a loan.
 compile two_members src/two_members.cpp must-consume=on
 flag two_members -freflection
 exit two_members fail
@@ -1713,10 +1716,16 @@ finding two_members view-escape stale-borrow src/two_members.cpp:37:12 | borrow 
 finding two_members view-escape stale-borrow src/two_members.cpp:46:12 | borrow of other in two after a call of planted::take_items with a temporary
 finding two_members view-escape stale-borrow src/two_members.cpp:55:12 | borrow of other in copy after a call of planted::take_items with a temporary
 finding two_members view-escape stale-borrow src/two_members.cpp:63:12 | borrow of items in view after a call of planted::take_items with a temporary
+finding two_members view-escape stale-borrow src/two_members.cpp:81:12 | borrow of other in three after a call of planted::take_items with a temporary
+finding two_members view-escape stale-borrow src/two_members.cpp:90:12 | borrow of other in two after a call of planted::take_items with a temporary
+finding two_members view-escape stale-borrow src/two_members.cpp:100:12 | borrow of other in two after a call of planted::take_items with a temporary
 error two_members src/two_members.cpp:37 | this use reads a borrow of other in two after a call of planted::take_items with a temporary
 error two_members src/two_members.cpp:46 | this use reads a borrow of other in two after a call of planted::take_items with a temporary
 error two_members src/two_members.cpp:55 | this use reads a borrow of other in copy after a call of planted::take_items with a temporary
 error two_members src/two_members.cpp:63 | this use reads a borrow of items in view after a call of planted::take_items with a temporary
+error two_members src/two_members.cpp:81 | this use reads a borrow of other in three after a call of planted::take_items with a temporary
+error two_members src/two_members.cpp:90 | this use reads a borrow of other in two after a call of planted::take_items with a temporary
+error two_members src/two_members.cpp:100 | this use reads a borrow of other in two after a call of planted::take_items with a temporary
 
 # In the unit orders the callee reads the View after the end of the owner that the same call gives
 # it: itself (58), in a callee of its own (64), through an object with the View (70), after the end
@@ -1740,7 +1749,8 @@ error orders src/orders.cpp:88 | this use reads a borrow of items in a closure a
 # In the unit owner_swaps a callee moves the owner into the object of a different argument, and that
 # object ends: after a swap (38), two swaps (48), a swap into an inner scope (58) and a turn of three
 # (68).  The old value of the target of a move ends in the callee (76).  The second pass of a loop
-# reads after the first one ended the new home (86).
+# reads after the first one ended the new home (86).  A callee also ends the new home itself (107),
+# or it swaps two times (116), and a loop swaps in each pass (127).
 compile owner_swaps src/owner_swaps.cpp must-consume=on
 flag owner_swaps -freflection
 exit owner_swaps fail
@@ -1750,12 +1760,18 @@ finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:58:12 | borrow 
 finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:68:12 | borrow of second in view after an assignment of first
 finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:76:12 | borrow of second in view after a call of planted::put_into with second
 finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:86:17 | borrow of first in view after an assignment of second
+finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:107:12 | borrow of second in view after a call of planted::swap_and_end with second
+finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:116:12 | borrow of first in view after a call of planted::swap_two_times with first
+finding owner_swaps view-escape stale-borrow src/owner_swaps.cpp:127:12 | borrow of first in view after an assignment of second
 error owner_swaps src/owner_swaps.cpp:38 | this use reads a borrow of first in view after an assignment of second
 error owner_swaps src/owner_swaps.cpp:48 | this use reads a borrow of first in view after an assignment of first
 error owner_swaps src/owner_swaps.cpp:58 | this use reads a borrow of first in view after the end of the scope of inner
 error owner_swaps src/owner_swaps.cpp:68 | this use reads a borrow of second in view after an assignment of first
 error owner_swaps src/owner_swaps.cpp:76 | this use reads a borrow of second in view after a call of planted::put_into with second
 error owner_swaps src/owner_swaps.cpp:86 | this use reads a borrow of first in view after an assignment of second
+error owner_swaps src/owner_swaps.cpp:107 | this use reads a borrow of second in view after a call of planted::swap_and_end with second
+error owner_swaps src/owner_swaps.cpp:116 | this use reads a borrow of first in view after a call of planted::swap_two_times with first
+error owner_swaps src/owner_swaps.cpp:127 | this use reads a borrow of first in view after an assignment of second
 
 # In the unit kept_owners the owner goes into a Box (33) or into one of two arguments (44), and each
 # home ends.  The body of a loop ends the owner of the View that the loop reads (50).

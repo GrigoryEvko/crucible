@@ -63,4 +63,41 @@ unsigned long view_by_a_reference() noexcept {
     return view.size();
 }
 
+struct Three : Two {
+    View third{};
+};
+
+void turn_members(Two& two) noexcept {
+    View const kept = two.first;
+    two.first = two.second;
+    two.second = kept;
+}
+
+unsigned long member_of_a_base() noexcept {
+    Items const items{};
+    Items other{};
+    Three const three{{items.view(), other.view()}, items.view()};
+    static_cast<void>(take_items(std::move(other)));
+    return three.second.size();
+}
+
+unsigned long callee_writes_the_members() noexcept {
+    Items const items{};
+    Items other{};
+    Two two{items.view(), other.view()};
+    turn_members(two);
+    static_cast<void>(take_items(std::move(other)));
+    return two.first.size();
+}
+
+unsigned long closure_writes_the_members() noexcept {
+    Items const items{};
+    Items other{};
+    Two two{items.view(), other.view()};
+    auto const turn = [&two]() noexcept { turn_members(two); };
+    turn();
+    static_cast<void>(take_items(std::move(other)));
+    return two.first.size();
+}
+
 }  // namespace planted

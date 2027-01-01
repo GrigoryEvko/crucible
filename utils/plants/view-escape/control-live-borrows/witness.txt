@@ -589,7 +589,8 @@ compile bound_parts src/bound_parts.cpp must-consume=on
 flag bound_parts -freflection
 exit bound_parts pass
 
-# In the unit two_members the owner of the View of a different member ends.
+# In the unit two_members the owner of the View of a different member ends.  A callee that only reads
+# the object leaves each loan at its member.
 compile two_members src/two_members.cpp must-consume=on
 flag two_members -freflection
 exit two_members pass

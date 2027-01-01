@@ -77,4 +77,15 @@ unsigned long member_beside_an_inner_object() noexcept {
     return outer.third.size();
 }
 
+unsigned long size_of_both(Two const& two) noexcept { return two.first.size() + two.second.size(); }
+
+unsigned long callee_reads_the_members() noexcept {
+    Items const items{};
+    Items other{};
+    Two two{items.view(), other.view()};
+    unsigned long const size = size_of_both(two);
+    static_cast<void>(take_items(std::move(other)));
+    return size + two.first.size();
+}
+
 }  // namespace planted

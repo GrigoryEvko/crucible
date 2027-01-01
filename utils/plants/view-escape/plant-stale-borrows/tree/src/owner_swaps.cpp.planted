@@ -89,4 +89,42 @@ unsigned long loop_ends_the_new_home() noexcept {
     return size;
 }
 
+void swap_and_end(Items& first, Items& second) noexcept {
+    swap_owners(first, second);
+    first = Items{};
+}
+
+void swap_two_times(Items& first, Items& second) noexcept {
+    swap_owners(first, second);
+    swap_owners(first, second);
+}
+
+unsigned long callee_ends_the_new_home() noexcept {
+    Items first{};
+    Items second{};
+    View const view = second.view();
+    swap_and_end(first, second);
+    return view.size();
+}
+
+unsigned long two_swaps_in_a_callee() noexcept {
+    Items first{};
+    Items second{};
+    View const view = first.view();
+    swap_two_times(first, second);
+    first = Items{};
+    return view.size();
+}
+
+unsigned long swaps_in_a_loop() noexcept {
+    Items first{};
+    Items second{};
+    View const view = first.view();
+    for (int turn = 0; turn < 3; ++turn) {
+        swap_owners(first, second);
+    }
+    second = Items{};
+    return view.size();
+}
+
 }  // namespace planted

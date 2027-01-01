@@ -65,4 +65,17 @@ unsigned long name_is_the_view() noexcept {
     return view.size() + static_cast<unsigned long>(mark);
 }
 
+struct Two {
+    View first{};
+    View second{};
+};
+
+unsigned long name_has_two_views() noexcept {
+    Items const items{};
+    Items other{};
+    auto const [two, mark] = fc::Record<Two, int>{Two{items.view(), other.view()}, 3};
+    static_cast<void>(take_items(std::move(other)));
+    return two.second.size() + static_cast<unsigned long>(mark);
+}
+
 }  // namespace planted
