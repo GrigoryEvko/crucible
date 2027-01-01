@@ -28,12 +28,6 @@ void turn_three(Items& first, Items& second, Items& third) noexcept {
 
 void put_into(Items&& from, Items& to) noexcept { to = std::move(from); }
 
-void swap_when(Items& first, Items& second, bool is_on) noexcept {
-    if (is_on) {
-        swap_owners(first, second);
-    }
-}
-
 unsigned long swap_in_a_callee() noexcept {
     Items first{};
     Items second{};
@@ -61,14 +55,6 @@ unsigned long swap_out_of_an_inner_scope() noexcept {
         swap_owners(first, inner);
     }
     return view.size() + first.size();
-}
-
-unsigned long swap_on_one_path(bool is_on) noexcept {
-    Items first{};
-    Items second{};
-    View const view = first.view();
-    swap_when(first, second, is_on);
-    return view.size();
 }
 
 unsigned long turn_of_three() noexcept {

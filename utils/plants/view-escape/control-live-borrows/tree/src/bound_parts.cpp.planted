@@ -51,19 +51,6 @@ unsigned long first_of_two_owners_leaves() noexcept {
     return view.size() + home.size();
 }
 
-unsigned long owner_leaves_by_a_reference() noexcept {
-    Items items{};
-    View const view = items.view();
-    Items home{};
-    {
-        fc::Record<Items, int> record{std::move(items), 3};
-        auto& [own, mark] = record;
-        home = std::move(own);
-        static_cast<void>(mark);
-    }
-    return view.size() + home.size();
-}
-
 unsigned long name_is_the_view() noexcept {
     Items const items{};
     Items other{};

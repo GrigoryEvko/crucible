@@ -75,6 +75,24 @@ unsigned long owner_of_the_same_class(Two two) noexcept {
     return view.size();
 }
 
+// The record of a callee holds no order, so a callee that reads a borrow and
+// then gives the owner beside it to a call that ends the owner ends the borrow.
+void drop(Items items) noexcept {
+    items = Items{};
+}
+
+unsigned long read_and_end(Items&& items, View view) noexcept {
+    unsigned long const size = view.size();
+    drop(std::move(items));
+    return size;
+}
+
+unsigned long read_before_the_end() noexcept {
+    Items items{};
+    View const view = items.view();
+    return read_and_end(std::move(items), view);
+}
+
 // A constructor names each of its arguments, so a capture of a class that holds
 // no borrow and that a constructor builds from the View counts as a capture of
 // the View, while the callee moves the owner on.
@@ -122,6 +140,23 @@ unsigned long view_beside_a_lend_of_a_different_member() noexcept {
         read();
         static_cast<void>(lent.size());
     });
+}
+
+// A callee moves the two owners on one path only, so no one home holds the owner.
+void swap_when(Items& first, Items& second, bool is_on) noexcept {
+    if (is_on) {
+        Items held = std::move(first);
+        first = std::move(second);
+        second = std::move(held);
+    }
+}
+
+unsigned long swap_on_one_path(bool is_on) noexcept {
+    Items first{};
+    Items second{};
+    View const view = first.view();
+    swap_when(first, second, is_on);
+    return view.size();
 }
 
 }  // namespace planted

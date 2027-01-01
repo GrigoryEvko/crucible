@@ -88,10 +88,11 @@
 //     matches each of them (fail closed).  A name of a structured binding names the part
 //     that its door gives (name_bound_part), of the object behind a reference or of the
 //     hidden object of a binding by value.  That object ends with the scope of the binding.
-//     A door gives a part by an index, and a loan can stand at a field.  When the object
-//     has one owner that the part can be, the part is that field, so the owner leaves by the
-//     name.  When it has two, a name of a binding gives the loan no place (fail open), and a
-//     door of a named object matches both (fail closed).
+//     A door gives a part by an index, and a loan can stand at a field.  So a door of a named
+//     object matches each field, and when one part leaves that object, a loan of the whole
+//     object stays there and ends with it (fail closed).  The hidden object of a binding has no
+//     other name.  When it has one owner that the part can be, the part is that field, so the
+//     owner leaves by the name.  When it has two, the name gives the loan no place (fail open).
 //     The units bound_parts of the plant plant-stale-borrows and of the control
 //     control-live-borrows pin these forms.
 //     A member of a std::pair whose class has a move is the part at its index, so
@@ -192,8 +193,14 @@
 //     A copy of the whole object keeps the members.  A loan that a call gave has no member, so
 //     each member can have it (fail closed).  A member of an inner object counts as the member
 //     of the outer object that holds it, and a member of a base tells nothing about the object
-//     (fail closed).  A callee or a closure that can write the object can move a borrow from one
-//     member to the other one, so its loans have no member from there on (forget_members).
+//     (fail closed).
+//     Only an object with one name tells its members (tells_members).  A second name, such as a
+//     reference, a pointer, a capture or an argument that a callee can write or keep, can move a
+//     borrow from one member to the other one.  So the walk looks at each address that the whole
+//     body takes, and it lets only a closed list pass: a read through a const parameter of a call
+//     that can not keep the address (only_reads), and a store that the compiler wrote
+//     (note_plain_store).  A union, and a class with a written constructor or assignment, tell no
+//     member either.  In each such object, each member has each loan (fail closed).
 //     A door that gives a reference to a borrow, as lender.look() and the hook of a structured
 //     binding, gives the borrows that its object holds (loans_behind_door, give_bound_loans).
 //     A Record with two borrows of different objects gives none, because the index of the door
@@ -289,19 +296,17 @@
 //     assume_capture_loans).  It moves that loan with the owner and ends it with the owner, as
 //     for a local.  A read of the borrow after that end is a fact of the body and no finding,
 //     because the body does not see if the borrow names the owner (StaleUse::pair).
-//     A call that gives the borrow and its owner to such a pair sees that, and it is the finding
-//     when the body has the fact (StaleUse::needs): a call with two arguments
-//     (note_end_beside), a call of the closure (check_owned_capture), and a call that ends the
-//     captured owner through an object with the closure in it (check_inner_captures).  Such a
+//     Such a fact only adds a finding.  A call that gives the borrow and its owner to such a pair
+//     is the finding when the body has the fact (StaleUse::needs): a call that gets the owner by
+//     a value (note_end_beside), a call of the closure (check_owned_capture), and a call that ends
+//     the captured owner through an object with the closure in it (check_inner_captures).  Such a
 //     call with an assumed loan is a fact of the body around it, so the facts close over the
 //     calls of the unit (close_orders).
-//     A function with no body in the unit, one whose types tell no loan, and one that captures
-//     the parameter of the borrow in a closure have no order, so the call counts (has_order,
-//     fail closed).  An owner by a value counts only with the fact, because a callee can read the
-//     borrow while it has the owner.
-//     An assumed loan judges no store and no other pair of arguments.
-//     Limit: a callee that gets the borrow and a closure that ends the owner has no order, and an
-//     assumed loan gives no fact there (fail open).
+//     A callee that gets the owner by a reference and ends it needs no fact: the call counts, also
+//     when the body reads the borrow first (fail closed).  The walk can miss a read, as the one of
+//     a copy or of a destructor, so no fact is no proof of the order.
+//     An assumed loan judges no store and no other pair of arguments.  A late read that the walk
+//     of the callee does not see gives no finding for an owner by a value (fail open).
 //     The units orders of the plant plant-stale-borrows and of the control control-live-borrows
 //     pin the order of parameters, and the units closure_orders the one of captures.
 //
@@ -373,25 +378,35 @@
 //     walk only guesses its home, so both homes must have an end (has_paths).
 //     A callee with an answer that the walk knows at once, as std::exchange, needs no split
 //     (one_home).  A loan with kMostHomes questions gets no further home (fail open).
-//     A call can also move an owner that it gets by a reference into the object of a different
-//     argument, as swap() does.  Then the loans get a form at each such object and one at the
-//     old place (Exchange).  The form at a different object has only the ends from before the
-//     call, and the ends in the body of an owner that stays.  The forms multiply with each such
-//     call, so a loan with kMostExchanges questions gets no place there.  It keeps the ends that
-//     it has, and no later end meets it (fail open).
-//     After such a move in a body, the owner of one parameter can stand in the object of a
-//     different one, as a guest (FlowState::guests).  The body keeps no order of these events,
-//     so an end of the object there counts for each guest (fail closed).
-//     A loop can swap one time or two, and the forms of both paths meet after it.  An end in
-//     one of them is enough there (are_of_two_paths).
-//     Limits: no fact tells which element of a list a door gives out.  So after take_last() the
+//     Two forms can also stand on two paths that join, as after a loop with one pass or with two.
+//     An end in one of them is enough there (are_of_two_paths).
+//     The units owner_homes of the plant plant-stale-borrows and of the control
+//     control-live-borrows pin these forms.
+//
+// Turn of a body
+//     A call that gets an owner by a reference and moves it ends each borrow of the owner, because
+//     the record of a body has no order and no path (fail closed).  One form of a body has a proof:
+//     swap() and its kind only turn the owners of their parameters.  Each parameter is a reference
+//     to an owner, and the body is a row of whole moves between their objects and its locals, each
+//     one into an object with no owner.  So there is no branch and no other call, the body ends no
+//     owner, and each owner has one new home (turn_of_body, turned_homes).
+//     The caller can come before the body.  Then each loan of the owner gets a form at each object
+//     that can be the new home, with the ends from before the call, and one form in the old place,
+//     with the ends of the call (Exchange).  The answer of the body picks one of them at the end of
+//     the unit (HomeCall::is_turn), and with no answer it is the old place.  The forms multiply
+//     with each such call.  So a loan with kMostTurnForms forms asks no more, and each later call
+//     judges it in its place (fail closed).
+//     The units owner_swaps and split_homes of the plant plant-stale-borrows, and the units
+//     owner_swaps and many_owners of the control control-live-borrows, pin these forms.
+//
+// Limits of the homes
+//     No fact tells which element of a list a door gives out.  So after take_last() the
 //     end of the list and the end of the element both have to come before the use (fail
 //     open).  A body that keeps the owner on one path and ends it on a path that the program
 //     never takes, as append() of a full list before an expect(), ends the borrow (fail
 //     closed).
-//     The units owner_homes of the plant plant-stale-borrows and of the control
-//     control-live-borrows pin these forms, and the test borrow_programs of the guard
-//     compares random programs with their runs under AddressSanitizer.
+//     The test borrow_programs of the guard compares random programs with their runs under
+//     AddressSanitizer.
 //
 // Own bytes
 //     An object that holds its elements in its own bytes, as a FixedArray or a
@@ -1446,14 +1461,16 @@ constexpr int kOwnHome = -2;  // the object that had the owner before the call
 
 // The question if the callee gives the owner of the parameter KEY the home HOME.  CALLEE is
 // the function of KEY, or 0 for an unknown function.  With IS_PATH, the homes of this call are
-// paths through the callee, so an end in one of them is enough.
+// paths through the callee, so an end in one of them is enough.  With IS_TURN, the question is
+// if the callee only turns owners and this one goes to HOME (the turn of a body).
 struct HomeCall {
     std::uint64_t key = 0;
     unsigned callee = 0;
     int home = kResultHome;
     bool is_path = false;
+    bool is_turn = false;
 
-    auto tied() const { return std::tie(key, callee, home, is_path); }
+    auto tied() const { return std::tie(key, callee, home, is_path, is_turn); }
     bool operator<(const HomeCall& other) const { return tied() < other.tied(); }
     bool operator==(const HomeCall& other) const { return tied() == other.tied(); }
 };
@@ -1663,8 +1680,8 @@ struct StaleUse {
     std::vector<HomeOfLoan> homes;
     // With PAIR, the use is a fact of its body and no finding: the body reads the borrow of the pair after
     // an end of the owner.  With NEEDS, the use is a call that gives a borrow and its owner to such a pair,
-    // and it counts when the body of the callee has that fact (the order in a body).  With NEEDS_FACT, a
-    // callee whose body tells no order gives no finding.
+    // and it counts only when the body of the callee has that fact (the order in a body).  With NEEDS_FACT,
+    // the callee got the owner by a value, and only an end of it in the body counts.
     OrderPair pair;
     OrderPair needs;
     bool needs_fact = false;
@@ -1913,7 +1930,7 @@ struct Reading {
     std::vector<SiblingBorrow> sibling_borrows;
     std::vector<FrameStore> frame_stores;
     std::vector<MovedUse> moved_uses;
-    std::set<OrderPair> ordered;  // the pairs of parameters with an assumed loan (the order in a body)
+    std::vector<int> turn;  // the new home of each parameter, or none (the turn of a body)
 };
 
 // The effects of the unit, the functions with a body, the uses, and the owners of
@@ -1942,9 +1959,9 @@ std::unordered_set<unsigned> own_borrow_members;
 std::vector<MovedUse> moved_uses;
 std::unordered_map<unsigned, TypeSet> taken_owners;
 
-// The pairs of parameters whose order the body of the function tells: each one that the walk
-// assumed a loan for (the order in a body).
-std::set<OrderPair> ordered_pairs;
+// The new home of each owner that a body turns, by the key of its parameter: the index of the parameter
+// whose object has it at the end (the turn of a body).
+std::unordered_map<std::uint64_t, int> turned_homes;
 
 // The owners of a right to write in the sets of taken_owners (the right to write).
 TypeSet right_owners;
@@ -2113,10 +2130,6 @@ struct FlowState {
     std::map<int, std::set<HomeCall>> passed;
     std::set<int> moved;  // the parameters by value that each path moved away
     std::set<int> taken_out;  // the places whose owner each path moved to a local
-    std::set<int> left;  // the same places, also after a place got a new owner (the homes of an owner)
-    // The parameters whose owner can stand in the object of a different parameter, by the index of the
-    // latter: its guests (the homes of an owner).
-    std::map<int, std::set<int>> guests;
     std::map<int, int> moved_from;  // the head of the history of each place that a path can leave moved from
     std::set<int> built;  // the places that the path stores whole after their last event
     std::set<int> replaced;  // the parameters that a path gave a different borrow (the loans of a parameter)
@@ -2719,6 +2732,7 @@ public:
             leave();
         }
         note_exit_builds();
+        reading_.turn = turn_of_body();
         for (const auto& [index, homes] : exits_) {
             bool const stays_plainly = !homes.is_taken && homes.stays.size() == 1 && homes.stays.begin()->empty();
             if (!stays_plainly) {
@@ -3057,9 +3071,11 @@ private:
         if (dereferences != 0) {
             return {};
         }
+        tree const object = places_.root_decl(place);
         int const step = places_.depth(place) >= 1 ? places_.ancestor(place, 1) : kNoPlace;
-        tree const field = step != kNoPlace && places_.kind(step) == StepKind::field ? places_.decl(step) : NULL_TREE;
-        return loans_of_member_of(loans_of_name(places_.root_decl(place)), field);
+        bool const is_field = step != kNoPlace && places_.kind(step) == StepKind::field;
+        return loans_of_member_of(loans_of_name(object),
+                                  is_field && tells_members(object) ? places_.decl(step) : NULL_TREE);
     }
 
     // ── The loans of a member ──
@@ -3091,16 +3107,162 @@ private:
             || loans_[loan].member == DECL_UID(field) || loans_[loan].member_class != class_of_field(field);
     }
 
-    // The body can write each member of the object at PLACE, as a callee does that gets it by a reference.
-    // So its loans have no member from here on.  Complexity: linear in the loans of the local.
-    void forget_members(int place) {
-        if (place == kNoPlace || places_.depth(place) != 0) {
+    // True when the loans of the local or the parameter by value DECL tell the member that holds them.  The
+    // proof is closed: the object has two borrows, it is no union, a copy of it keeps each member, and it has
+    // one name in the whole body.  A second name, such as a reference, a pointer or a capture, can write a
+    // member or read it, and the walk does not follow that (fail closed).
+    bool tells_members(tree decl) {
+        bool const is_local =
+            decl != NULL_TREE && ((VAR_P(decl) && !TREE_STATIC(decl)) || TREE_CODE(decl) == PARM_DECL);
+        tree const type = is_local ? TREE_TYPE(decl) : NULL_TREE;
+        if (type == NULL_TREE || TREE_CODE(type) != RECORD_TYPE || !CLASS_TYPE_P(type) || !COMPLETE_TYPE_P(type)
+            || is_closure_type(type) || !copies_in_place(type) || count_borrow_parts(type) < 2) {
+            return false;
+        }
+        if (!knows_names_) {
+            knows_names_ = true;
+            static_cast<void>(cp_walk_tree_without_duplicates(&DECL_SAVED_TREE(function_), note_second_name, this));
+        }
+        return second_names_.count(DECL_UID(decl)) == 0;
+    }
+
+    // True when each copy of an object of the class TYPE keeps each member in its place: no constructor and no
+    // assignment of the class or of a base has a written body.
+    static bool copies_in_place(tree type) {
+        for (tree const functions : {CLASSTYPE_CONSTRUCTORS(type), get_class_binding(type, assign_op_identifier)}) {
+            for (ovl_iterator one(functions); one; ++one) {
+                if (TREE_CODE(*one) != FUNCTION_DECL || user_provided_p(*one)) {
+                    return false;
+                }
+            }
+        }
+        tree base = NULL_TREE;
+        for (int index = 0; BINFO_BASE_ITERATE(TYPE_BINFO(type), index, base); ++index) {
+            if (!copies_in_place(BINFO_TYPE(base))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The statement of NODE is an assignment that the compiler wrote, and nothing uses its result.  It copies
+    // each member, so it keeps neither of its two addresses.
+    void note_plain_store(tree node) {
+        tree call = strip_value(node);
+        if (call != NULL_TREE && TREE_CODE(call) == INDIRECT_REF) {
+            call = strip_value(TREE_OPERAND(call, 0));
+        }
+        tree const callee =
+            call != NULL_TREE && TREE_CODE(call) == CALL_EXPR ? cp_get_callee_fndecl_nofold(call) : NULL_TREE;
+        if (callee == NULL_TREE || !DECL_ASSIGNMENT_OPERATOR_P(callee) || user_provided_p(callee)) {
             return;
         }
-        auto const held = state_.loans.find(root_id(place));
-        if (held != state_.loans.end()) {
-            held->second = with_member(std::vector<int>{held->second}, NULL_TREE);
+        for (int index = 0; index < argument_count(call); ++index) {
+            tree const given = strip_value(argument_at(call, index));
+            if (given != NULL_TREE && TREE_CODE(given) == ADDR_EXPR) {
+                read_addresses_.insert(given);
+            }
         }
+    }
+
+    // The callback of cp_walk_tree for the addresses of a body.  Each address of an object is a second name
+    // of it, but for an argument of a call that only reads the object (only_reads).  The walk comes to the
+    // call before it comes to its arguments.
+    static tree note_second_name(tree* slot, int* walk_subtrees, void* data) {
+        LiveWalk& walk = *static_cast<LiveWalk*>(data);
+        tree const node = *slot;
+        bool const is_statement =
+            TREE_CODE(node) == EXPR_STMT
+            || ((TREE_CODE(node) == CONVERT_EXPR || TREE_CODE(node) == NOP_EXPR) && VOID_TYPE_P(TREE_TYPE(node)));
+        if (is_statement) {
+            walk.note_plain_store(TREE_OPERAND(node, 0));
+        }
+        if (TYPE_P(node)) {
+            *walk_subtrees = 0;
+        } else if (TREE_CODE(node) == CALL_EXPR || TREE_CODE(node) == AGGR_INIT_EXPR) {
+            for (int index = 0; index < argument_count(node); ++index) {
+                tree const given = strip_value(argument_at(node, index));
+                if (given != NULL_TREE && TREE_CODE(given) == ADDR_EXPR && only_reads(node, index)) {
+                    walk.read_addresses_.insert(given);
+                }
+            }
+        } else if (tree const address = read_address(node)) {
+            walk.read_addresses_.insert(address);
+        } else if (TREE_CODE(node) == ADDR_EXPR && walk.read_addresses_.count(node) == 0) {
+            walk.add_second_name(TREE_OPERAND(node, 0));
+        }
+        return NULL_TREE;
+    }
+
+    // The address that the access NODE reads at once, as the front end writes the copy of an object with a
+    // trivial copy, or null.  Such an access is the object itself.
+    static tree read_address(tree node) {
+        tree const address = TREE_CODE(node) == INDIRECT_REF ? strip_value(TREE_OPERAND(node, 0)) : NULL_TREE;
+        return address != NULL_TREE && TREE_CODE(address) == ADDR_EXPR ? address : NULL_TREE;
+    }
+
+    // The address of the lvalue NODE is a second name of each local that NODE is or names a part of.
+    void add_second_name(tree node) {
+        for (node = strip_value(node); node != NULL_TREE; node = strip_value(node)) {
+            if (TREE_CODE(node) == COMPONENT_REF || TREE_CODE(node) == ARRAY_REF) {
+                node = TREE_OPERAND(node, 0);
+            } else if (TREE_CODE(node) == COMPOUND_EXPR) {
+                node = TREE_OPERAND(node, 1);
+            } else if (TREE_CODE(node) == COND_EXPR) {
+                add_second_name(TREE_OPERAND(node, 1));
+                node = TREE_OPERAND(node, 2);
+            } else if (VAR_P(node) && DECL_HAS_VALUE_EXPR_P(node)) {
+                node = DECL_VALUE_EXPR(node);
+            } else if (tree const address = read_address(node)) {
+                node = TREE_OPERAND(address, 0);
+            } else {
+                if (DECL_P(node)) {
+                    second_names_.insert(DECL_UID(node));
+                }
+                return;
+            }
+        }
+    }
+
+    // True when the call CALL gets the address at INDEX only for a read.  The parameter names a const object
+    // with no mutable member, and nothing of the call can keep the address: no result whose borrow can name
+    // the object, and no argument that can write an object with a borrow.
+    static bool only_reads(tree call, int index) {
+        tree const callee = cp_get_callee_fndecl_nofold(call);
+        tree const function = callee != NULL_TREE ? type_of_callee(call, callee) : NULL_TREE;
+        if (function == NULL_TREE || DECL_CONSTRUCTOR_P(callee)) {
+            return false;
+        }
+        // The type that the parameter declares, or the one of the argument past the declared ones.
+        auto const type_at = [&](int position) {
+            tree parameter = TYPE_ARG_TYPES(function);
+            for (int at = 0; at < position && parameter != NULL_TREE; ++at) {
+                parameter = TREE_CHAIN(parameter);
+            }
+            bool const is_declared = parameter != NULL_TREE && !VOID_TYPE_P(TREE_VALUE(parameter));
+            return is_declared ? TREE_VALUE(parameter) : TREE_TYPE(argument_at(call, position));
+        };
+        tree const type = type_at(index);
+        if (!is_indirect_type(type) || !is_const_target(type) || can_change_behind_const(TREE_TYPE(type))) {
+            return false;
+        }
+        tree const result = TREE_TYPE(function);
+        if (!VOID_TYPE_P(result) && holds_borrow(result)
+            && can_name_one_object(types_named_by(result), inline_types(TREE_TYPE(type)))) {
+            return false;
+        }
+        for (int other = 0; other < argument_count(call); ++other) {
+            tree const beside = type_at(other);
+            bool const is_indirect = is_indirect_type(beside);
+            tree const held = is_indirect ? TREE_TYPE(beside) : beside;
+            bool const can_keep = other != index && holds_borrow(held)
+                               && (is_indirect ? !is_const_target(beside) || can_change_behind_const(held)
+                                               : gives_place_for_writing(held));
+            if (can_keep) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // The loans of LOANS, which an object holds, that its member FIELD can have.  A null FIELD gives each one.
@@ -3127,7 +3289,7 @@ private:
         auto const known = state_.loans.find(static_cast<int>(DECL_UID(decl)));
         std::vector<int> found;
         if (known != state_.loans.end()) {
-            found = known->second;
+            found = tells_members(decl) ? known->second : with_member(known->second, NULL_TREE);
         } else if (is_given_object(decl) && borrow_target(TREE_TYPE(decl)) != NULL_TREE) {
             add_given_loans(places_.root(decl), TREE_TYPE(decl), false, 0, found);
         }
@@ -3492,6 +3654,19 @@ private:
         return inner != NULL_TREE && TREE_CODE(inner) == INDIRECT_REF
                  ? loans_behind_reference(strip_value(TREE_OPERAND(inner, 0)), type)
                  : std::vector<int>{};
+    }
+
+    // True when no object that CALL gets by a reference has storage that a borrow of the type TYPE can name:
+    // no owner, and no such object in its bytes.  So a copy of a borrow out of it names something else.
+    static bool is_bare_lender(tree call, tree type) {
+        for (int index = 0; index < argument_count(call); ++index) {
+            tree const given = TREE_TYPE(argument_at(call, index));
+            tree const held = is_indirect_type(given) ? TREE_TYPE(given) : given;
+            if (has_end(held) || can_name_one_object(types_named_by(type), inline_types(held))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // The same for the value of the type TYPE behind the reference that CALL gives.
@@ -3978,7 +4153,6 @@ private:
             return {};
         }
         std::vector<int> found;
-        bool is_whole_copy = false;  // a copy has the same members, so its loans keep them
         tree parameter = type != NULL_TREE ? TYPE_ARG_TYPES(type) : NULL_TREE;
         long const part = part_index_of(callee);
         // A constructor that stores an address of its own object in a member of
@@ -4021,10 +4195,9 @@ private:
             add_indices(found, passed_loans(lent, result, is_guess, is_carried, is_changed));
             if (is_constructor && (DECL_COPY_CONSTRUCTOR_P(callee) || DECL_MOVE_CONSTRUCTOR_P(callee))) {
                 add_indices(found, loans_of_copy(place_of_pointee(argument)));
-                is_whole_copy = element_class(held) == element_class(result);
             }
         }
-        return is_whole_copy ? found : with_member(found, NULL_TREE);
+        return with_member(found, NULL_TREE);
     }
 
     // True when the argument at INDEX is the object of a member function CALLEE that is no
@@ -4437,9 +4610,7 @@ private:
         int const id = static_cast<int>(DECL_UID(object));
         int const step = places_.depth(member) >= 1 ? places_.ancestor(member, 1) : kNoPlace;
         bool const is_field = step != kNoPlace && places_.kind(step) == StepKind::field;
-        tree const field = is_field && !is_closure_type(TREE_TYPE(object)) && count_borrow_parts(TREE_TYPE(object)) > 1
-                             ? places_.decl(step)
-                             : NULL_TREE;
+        tree const field = is_field && tells_members(object) ? places_.decl(step) : NULL_TREE;
         auto const held = state_.loans.find(id);
         if (field != NULL_TREE && step == member && held != state_.loans.end()) {
             std::vector<int>& loans = held->second;
@@ -4673,7 +4844,10 @@ private:
         tree const type = from != kNoPlace ? places_.type(from) : NULL_TREE;
         if (from != kNoPlace && from != to && type != NULL_TREE) {
             transfer_loans(from, to, type, NULL_TREE, MoveKind::whole);
-            if (to != kNoPlace && has_end(type) && places_.root_decl(from) != places_.root_decl(to)) {
+            // An object behind a pointer is no home that the walk follows, so the owner counts as one that
+            // stays and ends with its parameter (fail closed).
+            bool const is_known_home = to != kNoPlace && (!places_.has_dereference(to) || parameter_index(to) >= 0);
+            if (is_known_home && has_end(type) && places_.root_decl(from) != places_.root_decl(to)) {
                 note_moved(from);
                 note_kept(from, to, type);
             }
@@ -5282,7 +5456,6 @@ private:
     // does not end there.
     void note_ended(int place, const TypeSet& owners) {
         if (!owners.empty()) {
-            end_guests(place, owners);
             bool const is_inner = !is_taken_out(place);
             visit_effects(place, [&](Effect& effect) {
                 add_types(effect.all.ended, owners);
@@ -5363,7 +5536,6 @@ private:
         if (parts.empty()) {
             return;
         }
-        end_guests(place, parts);
         visit_effects(place, [&](Effect& effect) {
             add_types(effect.all.moved, parts);
             add_types(effect.inner.moved, parts);
@@ -5382,10 +5554,6 @@ private:
     // The call of TAKING takes the object at PLACE.  With GIVES_INNER, its result can
     // get an owner inside the object.
     void note_taking(int place, const Taking& taking, bool gives_inner = false) {
-        visit_guests(place, [&](Effect& effect) {
-            effect.all.takings.insert(taking);
-            effect.inner.takings.insert(taking);
-        });
         bool const is_inner = !is_taken_out(place);
         Taking inner = taking;
         inner.is_inner = gives_inner;
@@ -5433,7 +5601,6 @@ private:
         for (int const index : owner_parameters(place)) {
             if (index != target) {
                 homes_of(index).direct.insert(target);
-                state_.guests[target].insert(index);
             }
         }
         auto const sent = place != kNoPlace ? state_.sent.find(root_id(place)) : state_.sent.end();
@@ -5470,7 +5637,7 @@ private:
         int found = kNoAnswer;
         int count = 0;
         for (int const home : homes) {
-            bool const is_left = given.is_taken && given.stays.empty() && !given.direct.empty();
+            bool const is_left = given.is_taken && given.stays.empty() && given.direct.count(kResultHome) != 0;
             if (home == kOwnHome ? !is_left : given.direct.count(home) != 0) {
                 found = home;
                 ++count;
@@ -5490,31 +5657,8 @@ private:
                 state_.sent[root_id(home)].emplace(index, call);
             } else if (index != target) {
                 homes_of(index).steps.emplace(target, call);
-                state_.guests[target].insert(index);
             }
         }
-    }
-
-    // Calls VISIT with the effect on each guest of the parameter of PLACE.  The body does not know if the
-    // guest is there, so an event on the object counts as one of the guest (fail closed).
-    template <typename Visit>
-    void visit_guests(int place, Visit visit) {
-        auto const found = state_.guests.find(parameter_index(place));
-        if (found == state_.guests.end()) {
-            return;
-        }
-        for (int const guest : found->second) {
-            visit(reading_.effects[parameter_key(function_, guest)]);
-        }
-    }
-
-    // The owners OWNERS of each guest of the parameter of PLACE end there, or go on to a home that the walk
-    // does not follow.
-    void end_guests(int place, const TypeSet& owners) {
-        visit_guests(place, [&](Effect& effect) {
-            add_types(effect.all.ended, owners);
-            add_types(effect.inner.ended, owners);
-        });
     }
 
     // The body ends here: the result has each owner that its object holds, and the object of
@@ -5545,7 +5689,7 @@ private:
             int const whole = places_.dereference(places_.root(parameter));
             tree const given = result != NULL_TREE ? TREE_TYPE(result) : NULL_TREE;
             bool const has_one = given != NULL_TREE && count_owner_parts(TREE_TYPE(type), given) == 1;
-            bool const is_taken = std::any_of(state_.left.begin(), state_.left.end(), [&](int taken) {
+            bool const is_taken = std::any_of(state_.taken_out.begin(), state_.taken_out.end(), [&](int taken) {
                 return places_.holds(taken, whole)
                     || (has_one && places_.holds(whole, taken) && can_hold_object(given, places_.type(taken)));
             });
@@ -5562,10 +5706,9 @@ private:
     // The most questions of one loan.  An owner that goes through more calls has a home that the
     // walk does not know (fail open).
     static constexpr std::size_t kMostHomes = 8;
-    // The same for a call that gets the owner by a reference and can move it.  Such a call has a home for
-    // each argument that can keep the owner, so the forms grow faster than for a result.  Past this number
-    // the owner has no known home, and its forms get no later end (lose_homes).
-    static constexpr std::size_t kMostExchanges = 5;
+    // The most forms of one owner that a call with a question for a turn can make.  Past this number, the
+    // loan asks no such question, and the call judges it as each other call does (the turn of a body).
+    static constexpr std::size_t kMostTurnForms = 64;
 
     // The number of the split of the loan LOAN at the call in hand.  A loop comes to a call again
     // with a value that a new pass made at the site of LOAN.  When no name holds a form of the
@@ -5595,7 +5738,10 @@ private:
     Loan loan_at_home(int loan, int split, int place, const HomeCall& call) {
         Loan made = loans_[loan];
         made.split = split;
-        bool const is_known = made.homes.count(call) != 0 || made.homes.size() < kMostHomes;
+        auto const asked =
+            std::count_if(made.homes.begin(), made.homes.end(), [](const HomeCall& known) { return !known.is_turn; });
+        bool const is_known =
+            call.is_turn || made.homes.count(call) != 0 || static_cast<std::size_t>(asked) < kMostHomes;
         made.place = is_known ? place : kNoPlace;
         if (is_known) {
             made.homes.insert(call);
@@ -5611,7 +5757,6 @@ private:
             note_home(root, place);
             if (parameter_index(place) >= 0) {
                 state_.taken_out.insert(place);
-                state_.left.insert(place);
             } else {
                 state_.held.erase(root_id(place));
             }
@@ -5625,7 +5770,6 @@ private:
             return;
         }
         state_.taken_out.insert(place);
-        state_.left.insert(place);
         std::vector<HeldOwner>& held = state_.held[root_id(root)];
         for (const HeldOwner& known : held) {
             if (known.place == place) {
@@ -5740,8 +5884,12 @@ private:
         for (tree parameter = DECL_ARGUMENTS(function_); parameter != NULL_TREE; parameter = DECL_CHAIN(parameter)) {
             if (!is_indirect_type(TREE_TYPE(parameter)) && has_end(TREE_TYPE(parameter))
                 && state_.moved.count(static_cast<int>(DECL_UID(parameter))) == 0) {
+                // A class with a destructor ends whole.  One with no destructor ends only the rights that
+                // no path moved out of it (the right to write).
+                tree const type = TREE_TYPE(parameter);
                 int const whole = places_.root(parameter);
-                note_ended(whole, left_parts(whole, TREE_TYPE(parameter)));
+                bool const ends_whole = TYPE_HAS_NONTRIVIAL_DESTRUCTOR(type) || holds_write_right(type);
+                note_ended(whole, ends_whole ? ended_parts(type) : left_parts(whole, type));
             }
         }
     }
@@ -6091,6 +6239,21 @@ private:
         }
     }
 
+    // The place that an object of the class OBJECT gets in HOME: the one object that an owner such as a Box has
+    // behind its operator* (kOwnedIndex), or HOME itself.  So a move out through that operator finds the loan.
+    int place_in(int home, tree object) {
+        tree const keeper = home != kNoPlace ? element_class(places_.type(home)) : NULL_TREE;
+        if (keeper == NULL_TREE || object == NULL_TREE || !CLASS_TYPE_P(keeper) || keeper == object) {
+            return home;
+        }
+        for (ovl_iterator door(get_class_binding(keeper, ovl_op_identifier(false, INDIRECT_REF))); door; ++door) {
+            if (is_owned_object_door(*door) && element_class(TREE_TYPE(TREE_TYPE(TREE_TYPE(*door)))) == object) {
+                return places_.part(home, kOwnedIndex, object);
+            }
+        }
+        return home;
+    }
+
     // The loans of FROM go to TO with the owner that the route names (the
     // transfer).  A move ends a loan of a part of the moved object.  A move of an
     // object of a class that states linear{} leaves it spent, so it also ends a loan
@@ -6127,25 +6290,25 @@ private:
         std::vector<bool> const is_held = held_loans();
         std::set<int> fresh;
         TypeSet const rights = to == kNoPlace && result == NULL_TREE ? right_owners_in(object) : TypeSet{};
-        // A door gives a part by its index, and a loan can stand at a field.  When the object has one such
-        // owner, the part is that field.  Else a name of a binding tells no field (fail open), and a door
-        // of a named object matches each one (fail closed).
-        bool const is_part_of_object = places_.is_door_part(from);
+        // A door gives a part by its index, and a loan can stand at a field.  A door of a named object matches
+        // each field, and a loan of the whole object stays there (fail closed).  The hidden object of a binding
+        // has no other name: when it has one such owner, the part is that field, and else a name of the binding
+        // tells no field (fail open).
+        bool const is_bound_part = places_.is_door_part(from) && VAR_P(places_.root_decl(from))
+                                && DECL_DECOMPOSITION_P(places_.root_decl(from));
         bool const is_sole =
-            is_part_of_object && count_owner_parts(object_type(places_.type(places_.parent(from))), type) == 1;
-        bool const is_bound_part = is_part_of_object && DECL_P(places_.root_decl(from))
-                                && VAR_P(places_.root_decl(from)) && DECL_DECOMPOSITION_P(places_.root_decl(from));
+            is_bound_part && count_owner_parts(object_type(places_.type(places_.parent(from))), type) == 1;
         for (std::size_t index = 0; index < count; ++index) {
             int const loan = static_cast<int>(index);
-            // A part leaves an object that holds the owner somewhere, as the name of a binding does.
-            bool const is_around = !places_.holds(from, loans_[index].place) && places_.is_door_part(from)
+            // A part leaves the hidden object of a binding, which holds the owner somewhere.
+            bool const is_around = is_bound_part && !places_.holds(from, loans_[index].place)
                                 && places_.holds(loans_[index].place, from)
                                 && have_common_type(loans_[index].route, parts);
             if (!places_.holds(from, loans_[index].place) && !is_around) {
                 continue;
             }
             bool const is_exact = places_.ancestor(loans_[index].place, places_.depth(from)) == from;
-            bool const is_open = !is_exact && !is_sole && (is_around || is_bound_part);
+            bool const is_open = !is_exact && !is_sole && is_bound_part;
             auto const place_at = [&](int home) {
                 return home == kNoPlace || is_open ? kNoPlace
                      : is_around                   ? home
@@ -6173,7 +6336,7 @@ private:
             std::vector<int>& forms = (is_on_path ? moved : matched)[loan];
             int const split = homes.empty() ? -1 : split_of(loan);
             for (const auto& [home, call] : homes) {
-                Loan at_home = loan_at_home(loan, split, place_at(home), call);
+                Loan at_home = loan_at_home(loan, split, place_at(place_in(home, object)), call);
                 at_home.is_moved = true;
                 at_home.is_carried = true;
                 add_keepers(at_home, home, object);
@@ -6186,7 +6349,7 @@ private:
             if (result != NULL_TREE) {
                 made.place = is_inner_loan(made, result) ? to : kNoPlace;
             } else {
-                made.place = place_at(to);
+                made.place = place_at(place_in(to, object));
             }
             made.is_moved = true;
             add_keepers(made, to, object);
@@ -6407,6 +6570,7 @@ private:
     // A use of the local DECL by the name NAME, or of its member FIELD alone.
     void read_use(tree decl, tree name, tree field = NULL_TREE) {
         std::string const text = DECL_ARTIFICIAL(name) ? "the cursor of a loop" : identifier_text(DECL_NAME(name));
+        field = field != NULL_TREE && tells_members(decl) ? field : NULL_TREE;
         read_loans(static_cast<int>(DECL_UID(decl)), text, field);
         if (TREE_CODE(decl) == PARM_DECL) {
             read_loans(assumed_id(decl), text, field);
@@ -7047,7 +7211,6 @@ private:
                 loan.targets = route.targets;
                 loan.types = types_named_by(held);
                 loan.pair = OrderPair{parameter_key(function_, index), parameter_key(function_, other)};
-                reading_.ordered.insert(loan.pair);
                 add_index(loans, add_loan(std::move(loan)));
             }
             if (!loans.empty()) {
@@ -7628,10 +7791,6 @@ private:
         into.replaced_parts.insert(other.replaced_parts.begin(), other.replaced_parts.end());
         keep_common(into.moved, other.moved);
         keep_common(into.taken_out, other.taken_out);
-        keep_common(into.left, other.left);
-        for (const auto& [host, owners] : other.guests) {
-            into.guests[host].insert(owners.begin(), owners.end());
-        }
         // An object that one path leaves moved from stays moved from: the joined
         // history reads each path, so a call builds the object again only on the
         // paths that make it (the moves).
@@ -8955,6 +9114,34 @@ private:
         }
     }
 
+    // True when the first parameter of the member function CALLEE, of the type PARAMETER, is a position of its
+    // container of the standard library, as the one of erase() is.  The contract of the container reads the
+    // position before the element ends.  The function must declare the iterator of the container.  A range that
+    // a template takes is no such position, because the container reads it while it writes.
+    static bool is_own_position(tree callee, tree parameter) {
+        tree const container =
+            callee != NULL_TREE && DECL_OBJECT_MEMBER_FUNCTION_P(callee) ? DECL_CONTEXT(callee) : NULL_TREE;
+        if (container == NULL_TREE || parameter == NULL_TREE || is_indirect_type(parameter)
+            || TYPE_MAIN_DECL(container) == NULL_TREE || !is_std_scope(TYPE_MAIN_DECL(container))) {
+            return false;
+        }
+        if (DECL_TEMPLATE_INFO(callee) != NULL_TREE) {
+            tree const general = DECL_TEMPLATE_RESULT(most_general_template(DECL_TI_TEMPLATE(callee)));
+            tree const declared = TREE_CHAIN(TYPE_ARG_TYPES(TREE_TYPE(general)));
+            if (declared == NULL_TREE || TREE_CODE(TREE_VALUE(declared)) == TEMPLATE_TYPE_PARM) {
+                return false;
+            }
+        }
+        for (const char* const name : {"const_iterator", "iterator"}) {
+            tree const found = lookup_member(container, get_identifier(name), 0, true, tf_none);
+            if (found != NULL_TREE && TREE_CODE(found) == TYPE_DECL
+                && same_type_p(TYPE_MAIN_VARIANT(TREE_TYPE(found)), TYPE_MAIN_VARIANT(parameter))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // The callee can use the borrow BORROW of the argument at BORROW_INDEX after the
     // argument at WRITER_INDEX ends its object.  The use is at the call.  A plain
     // borrow gets the judge of a borrow through a capture too: a move of an owner of
@@ -8989,7 +9176,9 @@ private:
             use.is_plain = true;
             use.named = loans_[borrow.loan].types;
             use.borrow_taking = taking_of_parameter(callee, borrow_index, borrow_argument.held);
-            if (!writer.is_capture) {
+            // An owner by a value can end after each read, and an assumed loan is a guess of this body.  So
+            // only a late read that the walk of the callee found counts for them (the order in a body).
+            if (!writer.is_capture && (writer.is_value || is_assumed(borrow.loan))) {
                 use.needs = OrderPair{use.borrow_taking.key, end.taking.key};
                 use.needs_fact = writer.is_value;
             }
@@ -9045,12 +9234,7 @@ private:
                     check_inner_captures(arguments[lender], lender, callee);
                     continue;
                 }
-                // A container of the standard library takes a position of its own element, as erase() does,
-                // and its contract reads the position before the element ends.
-                bool const is_position = writer == 0 && callee != NULL_TREE && DECL_OBJECT_MEMBER_FUNCTION_P(callee)
-                                      && !is_indirect_type(arguments[lender].parameter)
-                                      && TYPE_MAIN_DECL(DECL_CONTEXT(callee)) != NULL_TREE
-                                      && is_std_scope(TYPE_MAIN_DECL(DECL_CONTEXT(callee)));
+                bool const is_position = writer == 0 && lender == 1 && is_own_position(callee, arguments[1].parameter);
                 for (const Binding& borrow : bindings[lender]) {
                     for (const Binding& end : bindings[writer]) {
                         if (!is_position && is_read_beside(borrow, arguments[lender].held, end)
@@ -9713,16 +9897,6 @@ private:
             take_borrow(facts, argument, index);
             pass_borrowed_parameters(facts, argument, index);
         }
-        if (argument.is_write && is_indirect_type(argument.parameter) && !facts.is_assignment) {
-            for (int const place : argument.places) {
-                forget_members(place);
-            }
-        }
-        for (int const loan : argument.loans) {
-            if (loans_[loan].source == LoanSource::capture && loans_[loan].is_unique) {
-                forget_members(loans_[loan].place);
-            }
-        }
         if (!argument.is_write) {
             end_behind_const(facts, argument, index);
             return;
@@ -9756,11 +9930,11 @@ private:
             } else if (argument.is_rvalue) {
                 take_moved(facts, arguments, index, place);
             } else {
-                bool const can_leave = note_exchange(facts, arguments, index, place);
+                note_exchange(facts, arguments, index, place);
                 bool const gives_inner = can_give_to_result(facts, argument, place);
                 std::map<int, int> const given =
                     gives_inner ? give_to_result(facts, argument, index, place) : std::map<int, int>{};
-                end_by_call(facts, argument, index, place, NULL_TREE, gives_inner || can_leave);
+                end_by_call(facts, argument, index, place, NULL_TREE, gives_inner);
                 keep_beside_result(taking_of_parameter(facts.callee, index, argument.held), given,
                                    !given.empty() && count_owner_parts(argument.held, facts.result) != 1);
                 if (argument.is_named && is_indirect_type(argument.parameter) && is_whole_of(place, argument.held)) {
@@ -9770,135 +9944,223 @@ private:
         }
     }
 
+    // ── The turn of a body ──
+
+    // The object that a whole move in a turn can name at PLACE: a local of the body, or the object of a
+    // parameter by a reference.  Null for each other place, as a member or an object behind a pointer.
+    tree whole_object(int place) const {
+        tree const decl = place != kNoPlace ? places_.root_decl(place) : NULL_TREE;
+        if (decl == NULL_TREE || DECL_HAS_VALUE_EXPR_P(decl)) {
+            return NULL_TREE;
+        }
+        bool const is_given = TREE_CODE(decl) == PARM_DECL && TREE_CODE(TREE_TYPE(decl)) == REFERENCE_TYPE;
+        bool const is_local = VAR_P(decl) && !TREE_STATIC(decl) && !is_indirect_type(TREE_TYPE(decl));
+        bool const is_whole = is_given ? places_.depth(place) == 1 && places_.kind(place) == StepKind::dereference
+                                       : is_local && places_.depth(place) == 0;
+        return is_whole ? decl : NULL_TREE;
+    }
+
+    // Moves the owner of FROM into TO in OWNERS, which has the parameter whose owner each object holds.
+    // Returns false when TO still has an owner, because that one ends there, and when FROM has none.
+    bool turn_owner(int from, int to, std::map<tree, int>& owners) const {
+        tree const source = whole_object(from);
+        tree const target = whole_object(to);
+        auto const held = owners.find(source);
+        if (source == NULL_TREE || target == NULL_TREE || held == owners.end() || owners.count(target) != 0
+            || element_class(object_type(TREE_TYPE(source))) != element_class(object_type(TREE_TYPE(target)))) {
+            return false;
+        }
+        int const index = held->second;
+        owners.erase(held);
+        owners.emplace(target, index);
+        return true;
+    }
+
+    // Runs the statement NODE of a turn on OWNERS.  Returns false for each statement that is no whole move
+    // between two objects, so a branch, a loop and each other call end the proof.  Complexity: linear in the
+    // statements.
+    bool run_turn(tree node, std::map<tree, int>& owners) {
+        node = node != NULL_TREE ? strip_value(node) : NULL_TREE;
+        if (node == NULL_TREE) {
+            return true;
+        }
+        switch (TREE_CODE(node)) {
+            case BIND_EXPR:
+                return run_turn(BIND_EXPR_BODY(node), owners);
+            case STATEMENT_LIST: {
+                bool is_turn = true;
+                for (tree_stmt_iterator at = tsi_start(node); is_turn && !tsi_end_p(at); tsi_next(&at)) {
+                    is_turn = run_turn(tsi_stmt(at), owners);
+                }
+                return is_turn;
+            }
+            case CLEANUP_STMT:
+                // The destructor of a local runs here, so the local must be empty.
+                return CLEANUP_DECL(node) != NULL_TREE && VAR_P(CLEANUP_DECL(node))
+                    && run_turn(CLEANUP_BODY(node), owners) && owners.count(CLEANUP_DECL(node)) == 0;
+            case MUST_NOT_THROW_EXPR:
+            case EXPR_STMT:
+            case INDIRECT_REF:
+                return run_turn(TREE_OPERAND(node, 0), owners);
+            case DECL_EXPR: {
+                tree const decl = DECL_EXPR_DECL(node);
+                if (!VAR_P(decl)) {
+                    return TREE_CODE(decl) == TYPE_DECL;
+                }
+                return DECL_INITIAL(decl) == NULL_TREE || turn_value(DECL_INITIAL(decl), places_.root(decl), owners);
+            }
+            case INIT_EXPR:
+            case MODIFY_EXPR:
+                return turn_value(TREE_OPERAND(node, 1), place_of_lvalue(TREE_OPERAND(node, 0)), owners);
+            case CALL_EXPR: {
+                tree const callee = cp_get_callee_fndecl_nofold(node);
+                bool const is_move =
+                    callee != NULL_TREE && argument_count(node) == 2
+                    && is_rvalue_reference(TREE_TYPE(argument_at(node, 1)))
+                    && (DECL_MOVE_CONSTRUCTOR_P(callee) || (DECL_ASSIGNMENT_OPERATOR_P(callee) && move_fn_p(callee)));
+                return is_move
+                    && turn_owner(place_of_pointee(argument_at(node, 1)), place_of_pointee(argument_at(node, 0)),
+                                  owners);
+            }
+            default:
+                return false;
+        }
+    }
+
+    bool turn_value(tree value, int to, std::map<tree, int>& owners) {
+        int const trivial = trivially_moved_place(value);
+        return turn_owner(trivial != kNoPlace ? trivial : moved_source(value), to, owners);
+    }
+
+    // The new home of the owner of each parameter when the body only turns them, as swap() does: each
+    // parameter is a reference to an owner, and the body is a row of whole moves between their objects and
+    // its locals.  Then each owner has one new home on each path, and the body ends none.  Else an empty list,
+    // and a call of the function ends each borrow of an owner that it can move.
+    std::vector<int> turn_of_body() {
+        std::map<tree, int> owners;
+        std::map<tree, int> indices;
+        for (tree parameter = DECL_ARGUMENTS(function_); parameter != NULL_TREE; parameter = DECL_CHAIN(parameter)) {
+            tree const type = TREE_TYPE(parameter);
+            if (TREE_CODE(type) != REFERENCE_TYPE || is_const_target(type) || !has_end(TREE_TYPE(type))) {
+                return {};
+            }
+            int const index = static_cast<int>(indices.size());
+            owners.emplace(parameter, index);
+            indices.emplace(parameter, index);
+        }
+        if (indices.size() < 2 || !run_turn(DECL_SAVED_TREE(function_), owners) || owners.size() != indices.size()) {
+            return {};
+        }
+        std::vector<int> homes(indices.size(), kOwnHome);
+        for (const auto& [object, owner] : owners) {
+            auto const home = indices.find(object);
+            if (home == indices.end()) {
+                return {};
+            }
+            homes[static_cast<std::size_t>(owner)] = home->second == owner ? kOwnHome : home->second;
+        }
+        return homes;
+    }
+
     // An argument that can keep the object of a different argument, by its index and its place.
     struct Keeper {
         int index = 0;
         int place = kNoPlace;  // none for an argument that names no place, or more than one
     };
 
-    // An owner at PLACE that a call gets by a reference, and that it can move into the object of a
-    // different argument by a reference, as swap() does.  BEFORE has the loans of the owner before the
-    // call, with their ends.
+    // An owner at PLACE of the argument INDEX that a call of CALLEE can turn.  BEFORE has the loans of the
+    // owner before the call, with their ends.
     struct Exchange {
         int place = kNoPlace;
-        tree type = NULL_TREE;
-        End end;
+        std::uint64_t key = 0;
+        unsigned callee = 0;
+        bool is_known = false;  // the walk read the callee, and KEEPERS has the one new home
         std::vector<Keeper> keepers;
         std::map<int, std::vector<int>> before;
     };
 
-    // The call of FACTS can move the owner at PLACE, of the argument INDEX, into a different argument.
-    // The walk keeps the loans of now, because the call takes each argument before one gets a new owner.
-    // Returns false for a call that can not do so.  Complexity: linear in the loans.
-    bool note_exchange(const CallFacts& facts, const std::vector<Argument>& arguments, std::size_t index, int place) {
+    // The call of FACTS can turn the owner at PLACE, of the argument INDEX, into the object of a different
+    // argument.  The walk keeps the loans of now, because the call takes each argument before one gets a new
+    // owner.  A call with an argument at no known place, and an owner with too many forms, asks no question.
+    // Complexity: linear in the loans.
+    void note_exchange(const CallFacts& facts, const std::vector<Argument>& arguments, std::size_t index, int place) {
         const Argument& argument = arguments[index];
         if (!state_.is_reachable || facts.callee == NULL_TREE || facts.is_constructor || facts.is_assignment
             || !argument.is_named || !is_indirect_type(argument.parameter) || !has_end(argument.held)
             || !is_whole_of(place, argument.held)) {
-            return false;
+            return;
         }
         Exchange made;
-        std::vector<int> asked{kOwnHome};
-        for (const Keeper& keeper : keepers_of(arguments, index, place)) {
-            if (keeper.place != kNoPlace) {
-                made.keepers.push_back(keeper);
-                asked.push_back(keeper.index);
+        made.keepers = keepers_of(arguments, index, place);
+        bool const has_places = std::all_of(made.keepers.begin(), made.keepers.end(), [&](const Keeper& keeper) {
+            return keeper.place != kNoPlace && is_whole_of(keeper.place, argument.held);
+        });
+        Taking const taking = taking_of_parameter(facts.callee, index, argument.held);
+        if (made.keepers.empty() || !has_places) {
+            return;
+        }
+        // The walk of the callee told the answer already, so the loan goes to the one new home.
+        if (read_functions.count(taking.callee) != 0) {
+            made.is_known = true;
+            auto const turned = turned_homes.find(taking.key);
+            auto const is_other = [&](const Keeper& keeper) {
+                return turned == turned_homes.end() || keeper.index != turned->second;
+            };
+            made.keepers.erase(std::remove_if(made.keepers.begin(), made.keepers.end(), is_other), made.keepers.end());
+            if (made.keepers.empty()) {
+                return;
             }
         }
-        if (made.keepers.empty() || one_home(facts.callee, index, asked) == kOwnHome) {
-            return false;
-        }
         made.place = place;
-        made.type = argument.held;
-        made.end = make_end(EndKind::call, place);
-        made.end.callee = facts.callee;
-        made.end.taking = taking_of_parameter(facts.callee, index, argument.held);
-        made.end.taking.keeps_right = true;
+        made.key = taking.key;
+        made.callee = taking.callee;
         const TypeSet& parts = ended_parts(argument.held);
         std::vector<bool> const is_held = held_loans();
+        std::map<int, std::size_t> forms;
         for (std::size_t loan = 0; loan < loans_.size(); ++loan) {
-            if (is_held[loan] && places_.holds(place, loans_[loan].place)
+            forms[loans_[loan].split] += is_held[loan] ? 1U : 0U;
+        }
+        for (std::size_t loan = 0; loan < loans_.size(); ++loan) {
+            bool const has_room = made.is_known || loans_[loan].split < 0
+                               || forms[loans_[loan].split] * made.keepers.size() < kMostTurnForms;
+            if (is_held[loan] && has_room && places_.holds(place, loans_[loan].place)
                 && have_common_type(loans_[loan].route, parts)) {
                 auto const ended = state_.ended.find(static_cast<int>(loan));
                 made.before.emplace(static_cast<int>(loan),
                                     ended != state_.ended.end() ? ended->second : std::vector<int>{});
             }
         }
-        exchanges_.push_back(std::move(made));
-        return true;
-    }
-
-    // The owners of the splits LOST have no known home from here on: each form of them keeps its questions and
-    // the ends that it has, but it has no place, so no later end meets it (fail open).  Complexity: linear in
-    // the loans of the names.
-    void lose_homes(const std::set<int>& lost) {
-        if (lost.empty()) {
-            return;
-        }
-        std::vector<bool> const is_held = held_loans();
-        std::set<int> fresh;
-        for (auto& [local, loans] : state_.loans) {
-            std::vector<int> kept;
-            for (int const loan : loans) {
-                if (lost.count(loans_[loan].split) == 0) {
-                    add_index(kept, loan);
-                    continue;
-                }
-                Loan none = loans_[loan];
-                none.place = kNoPlace;
-                none.is_moved = true;
-                auto const ended = state_.ended.find(loan);
-                std::vector<int> const ends = ended != state_.ended.end() ? ended->second : std::vector<int>{};
-                add_index(kept, add_form(std::move(none), ends, is_held, fresh));
-            }
-            loans = std::move(kept);
+        if (!made.before.empty()) {
+            exchanges_.push_back(std::move(made));
         }
     }
 
     // After the call took each argument, each loan of MADE has one form in its old place, with the ends of
-    // the call, and one form at each keeper, with the ends from before the call.  An end in the body of an
-    // owner that stays in its place ends the second form too.  Complexity: linear in the loans of the names.
+    // the call, and one form at each keeper, with the ends from before the call.  The body of the callee
+    // proves one of them, and the form in the old place counts when it proves none (gives_home).
+    // Complexity: linear in the loans of the names.
     void give_to_keepers(const Exchange& made) {
-        HomeCall const stays{made.end.taking.key, made.end.taking.callee, kOwnHome};
-        for (const Keeper& keeper : made.keepers) {
-            note_sent(keeper.place, made.place, HomeCall{stays.key, stays.callee, keeper.index});
-        }
-        if (is_whole_of_caller(made.place)) {
-            state_.passed[made.place].insert(stays);
-        }
-        if (made.before.empty()) {
-            return;
-        }
-        std::set<int> lost;
-        for (const auto& [loan, ends] : made.before) {
-            if (loans_[loan].homes.size() >= kMostExchanges && loans_[loan].homes.count(stays) == 0) {
-                lost.insert(loans_[loan].split);
-            }
-        }
-        lose_homes(lost);
-        End inner = made.end;
-        inner.taking.is_inner = true;
         std::vector<bool> const is_held = held_loans();
         std::set<int> fresh;
         std::map<int, std::vector<int>> forms;
         for (const auto& [loan, ends] : made.before) {
-            if (lost.count(loans_[loan].split) != 0) {
+            int const old_place = loans_[loan].place;
+            std::vector<int>& of_loan = forms[loan];
+            if (made.is_known) {
+                Loan turned = loans_[loan];
+                turned.place = places_.rebase(old_place, made.place, made.keepers.front().place);
+                turned.is_moved = true;
+                of_loan.push_back(add_form(std::move(turned), ends, is_held, fresh));
                 continue;
             }
             int const split = split_of(loan);
-            int const old_place = loans_[loan].place;
-            std::vector<int>& of_loan = forms[loan];
-            of_loan.push_back(add_moved_loan(loan_at_home(loan, split, old_place, stays), loan, is_held, fresh));
+            HomeCall const own{made.key, made.callee, kOwnHome, false, true};
+            of_loan.push_back(add_moved_loan(loan_at_home(loan, split, old_place, own), loan, is_held, fresh));
             for (const Keeper& keeper : made.keepers) {
-                Loan moved = loan_at_home(loan, split, places_.rebase(old_place, made.place, keeper.place),
-                                          HomeCall{stays.key, stays.callee, keeper.index});
+                HomeCall const turned{made.key, made.callee, keeper.index, false, true};
+                Loan moved = loan_at_home(loan, split, places_.rebase(old_place, made.place, keeper.place), turned);
                 moved.is_moved = true;
-                int const form = add_form(std::move(moved), ends, is_held, fresh);
-                End end = inner;
-                if (ends_loan(loans_[loan], made.place, end, made.type)) {
-                    end_loan(form, end);
-                }
-                of_loan.push_back(form);
+                of_loan.push_back(add_form(std::move(moved), ends, is_held, fresh));
             }
         }
         for (auto& [local, loans] : state_.loans) {
@@ -10399,8 +10661,6 @@ private:
     void note_kept(int place, int to, tree type) {
         if (to != kNoPlace && parameter_index(to) >= 0 && parameter_index(place) >= 0) {
             note_home(to, place);
-            state_.taken_out.insert(place);
-            state_.left.insert(place);
         }
         if (to != kNoPlace && (parameter_index(to) < 0 || parameter_index(place) < 0)) {
             hold_owner(to, place, type);
@@ -10871,11 +11131,14 @@ private:
             return;
         }
         int const place = arguments[0].places[0];
-        // A copy of the object behind the reference that a call gives has the borrows in this object, and it
-        // is no borrow of it.
+        // A copy of the object behind the reference that a call gives has the borrows in this object.  It is no
+        // borrow of a lender that has no storage for its target (is_bare_lender).
         tree const source = strip_value(arguments[1].node);
-        bool const is_behind = facts.is_copy && is_door_call(source) && is_indirect_type(TREE_TYPE(source));
-        std::vector<int> lent = is_behind ? loans_behind_reference(source, arguments[1].held) : arguments[1].loans;
+        bool const is_behind = facts.is_copy && is_door_call(source) && is_indirect_type(TREE_TYPE(source))
+                            && is_bare_lender(source, arguments[1].held);
+        std::vector<int> const behind =
+            is_behind ? loans_behind_reference(source, arguments[1].held) : std::vector<int>{};
+        std::vector<int> lent = behind.empty() ? arguments[1].loans : behind;
         add_indices(lent, arguments[1].assumed);
         if (facts.is_copy) {
             note_replaced_part(place);
@@ -11023,6 +11286,11 @@ private:
     std::vector<JumpTarget> jumps_;
     std::vector<tree> scopes_;
     std::set<std::string> recorded_;
+    // The locals with a second name in the body, by their DECL_UID, and the addresses that a call only reads
+    // (the loans of a member).
+    std::unordered_set<unsigned> second_names_;
+    std::unordered_set<tree> read_addresses_;
+    bool knows_names_ = false;
     Reading reading_;
 };
 
@@ -11411,6 +11679,9 @@ tree note_value_of_initializer(tree* node, int*, void*) {
 // Adds the records of the body of FUNCTION to the records of the unit.
 void commit(tree function, Reading&& reading) {
     read_functions.insert(DECL_UID(function));
+    for (std::size_t index = 0; index < reading.turn.size(); ++index) {
+        turned_homes[parameter_key(function, static_cast<int>(index))] = reading.turn[index];
+    }
     bool has_store = false;
     bool has_move = false;
     if (!reading.runs.nodes.empty()) {
@@ -11439,9 +11710,6 @@ void commit(tree function, Reading&& reading) {
     }
     if (has_move && !DECL_DESTRUCTOR_P(function) && moving_function_ids.insert(DECL_UID(function)).second) {
         add_moving_parameters(function);
-    }
-    if (!reading.is_unjudged) {
-        ordered_pairs.insert(reading.ordered.begin(), reading.ordered.end());
     }
     if (reading.is_unjudged) {
         Place const place = place_of(DECL_SOURCE_LOCATION(function), Scope::quarantine);
@@ -11722,19 +11990,13 @@ void close_homes() {
     }
 }
 
-// True when a body gives the owner of the parameter KEY to its result or to a different parameter.
-bool has_given_home(std::uint64_t key) {
-    auto const first = given_homes.lower_bound({key, kOwnHome});
-    return first != given_homes.end() && first->first == key;
-}
-
 // True when the object of the parameter KEY of CALLEE can stay there: no exit of the body tells
-// that it left, or the body gives it no other home, so the object ended in its place.  ASKED has
+// that it left, or the body gives it to no result, so the object ended in its place.  ASKED has
 // the parameters of the calls around this one, and a cycle answers yes.
 bool stays_home(std::uint64_t key, std::set<std::uint64_t>& asked) {
     auto const effect = unit_effects.find(key);
     if (effect == unit_effects.end() || (!effect->second.homes.is_taken && effect->second.homes.stays.empty())
-        || !has_given_home(key) || !asked.insert(key).second) {
+        || given_homes.count({key, kResultHome}) == 0 || !asked.insert(key).second) {
         return true;
     }
     const std::set<std::set<HomeCall>>& exits = effect->second.homes.stays;
@@ -11749,6 +12011,10 @@ bool stays_home(std::uint64_t key, std::set<std::uint64_t>& asked) {
 // The answer of the unit to the question CALL.  A function with no body in the unit gives no
 // home, and the object of its caller can stay.
 bool gives_home(const HomeCall& call) {
+    if (call.is_turn) {
+        auto const turned = turned_homes.find(call.key);
+        return (turned != turned_homes.end() ? turned->second : kOwnHome) == call.home;
+    }
     bool const has_body = call.callee != 0 && read_functions.count(call.callee) != 0;
     if (call.home == kOwnHome) {
         std::set<std::uint64_t> asked;
@@ -12710,11 +12976,12 @@ bool are_of_two_paths(const std::set<HomeCall>& one, const std::set<HomeCall>& o
 }
 
 // The end that makes USE stale, with its text, or an empty text (the homes of an owner).  The
-// homes that count are the ones whose questions all have the answer yes, or each home when no
-// one has: then the owner is in one of them, and the walk does not know in which one.  The use
-// is stale when the owner ended in each home that counts.  Two forms with the same questions are
-// one home on two paths that join before the use, so an end on one of the paths is enough.  The
-// homes of a call that are paths through its body count as one home too (HomeCall::is_path).
+// homes that count are the ones whose questions all have the answer yes.  When no one has, each home
+// counts that no turn of a body proves wrong: then the owner is in one of them, and the walk does not
+// know in which one.  The use is stale when the owner ended in each home of one path that counts.  Two
+// forms with the same questions are one home on two paths that join before the use, so an end on one of
+// the paths is enough, and the same holds for two forms of two paths (are_of_two_paths).  The homes of a
+// call that are paths through its body count as one home too (HomeCall::is_path).
 std::string stale_text(const StaleUse& use, const JudgedEnd*& found) {
     auto const text_of = [&](const JudgedEnd& end, bool is_own) {
         bool const is_lent = !use.is_holder || use.is_receiver || ends_of(use.lender).is_lent;
@@ -12742,16 +13009,23 @@ std::string stale_text(const StaleUse& use, const JudgedEnd*& found) {
     if (use.homes.empty()) {
         return first_text(use.ends, true, HomeOfLoan{});
     }
-    std::vector<const HomeOfLoan*> counted;
-    for (const HomeOfLoan& home : use.homes) {
-        if (std::all_of(home.calls.begin(), home.calls.end(), gives_home)) {
-            counted.push_back(&home);
+    // The homes of which each question that ASKS picks has the answer yes.
+    auto const homes_with = [&](auto asks) {
+        std::vector<const HomeOfLoan*> chosen;
+        for (const HomeOfLoan& home : use.homes) {
+            if (std::all_of(home.calls.begin(), home.calls.end(),
+                            [&](const HomeCall& call) { return !asks(call) || gives_home(call); })) {
+                chosen.push_back(&home);
+            }
         }
+        return chosen;
+    };
+    std::vector<const HomeOfLoan*> counted = homes_with([](const HomeCall&) { return true; });
+    if (counted.empty()) {
+        counted = homes_with([](const HomeCall& call) { return call.is_turn; });
     }
     if (counted.empty()) {
-        for (const HomeOfLoan& home : use.homes) {
-            counted.push_back(&home);
-        }
+        counted = homes_with([](const HomeCall&) { return false; });
     }
     // The questions of a home, with one name for the homes of a call that are paths.
     auto const home_of = [](const HomeOfLoan& form) {
@@ -12770,7 +13044,6 @@ std::string stale_text(const StaleUse& use, const JudgedEnd*& found) {
             end = found;
         }
     }
-    // An end in one home is enough when each other home has an end too, or is one of a different path.
     for (const HomeOfLoan* const form : counted) {
         std::set<HomeCall> const calls = home_of(*form);
         auto const& [text, end] = texts.at(calls);
@@ -12785,15 +13058,9 @@ std::string stale_text(const StaleUse& use, const JudgedEnd*& found) {
     return std::string();
 }
 
-// True when the facts FACTS have the order that USE needs.  A function with no body in the unit, and one
-// whose types tell no loan between the two parameters, has no order, so the use counts (fail closed).  A
-// callee that captures the parameter of the borrow in a closure can read it at each time.
+// True when USE needs no fact of a callee, or when FACTS have it (the order in a body).
 bool has_order(const StaleUse& use, const std::set<OrderPair>& facts) {
-    if (use.needs.lender == 0 || facts.count(use.needs) != 0) {
-        return true;
-    }
-    return use.is_plain && !use.needs_fact
-        && (ordered_pairs.count(use.needs) == 0 || ends_of(use.borrow_taking).is_captured);
+    return use.needs.lender == 0 || facts.count(use.needs) != 0;
 }
 
 // The least fixed point of the reads after an end: the pairs whose body reads the borrow after the end of
@@ -12889,6 +13156,7 @@ void finish_live_borrows() {
     sibling_borrows.clear();
     own_borrow_members.clear();
     stale_uses.clear();
+    turned_homes.clear();
     unit_effects.clear();
     taking_ends.clear();
     member_chains_of_classes.clear();
