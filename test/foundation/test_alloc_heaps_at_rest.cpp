@@ -1055,10 +1055,15 @@ void child_ends_the_visit_of_its_parent(TestRunnerCtx const& test) {
 // A child of a fork with no hook, whose own purger steps with no pause while the thread that forked makes the repair.
 // The fork stopped the visit of the parent in its body, so the repair empties the boxes and marks the chunks.  The purger
 // of the child can visit the same heap only behind that work.  The gate of the calling thread and the wiped canary stand
-// for the fork.  Many chunks make the repair long, so the purger meets it.
+// for the fork.  Many chunks make the repair long, so the purger meets it in one of three rounds.  ThreadSanitizer then
+// reports a visit before the end of the repair as a race.  No other build sees it, so it runs the path two times only.
 void repair_of_a_child_ends_before_a_visit_of_its_purger(TestRunnerCtx const& test) {
     static_cast<void>(run_in_child(test, []() noexcept {
+#if defined(__SANITIZE_THREAD__)
         constexpr std::uint32_t kRounds = 20;
+#else
+        constexpr std::uint32_t kRounds = 2;
+#endif
         constexpr std::size_t kChunks = 2000;
         constexpr alloc::SizeClass kWholeChunk = alloc::SizeClass::constant<alloc::kSizeClassCount>();
         TestRunnerCtx const inner = test_ctx();
