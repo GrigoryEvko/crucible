@@ -885,16 +885,16 @@ if(_fp_sweep_ready)
   # The correct round of exp(double): each input of the list exp.wc of the
   # pinned CORE-MATH on standard input, through exp and its slow path, and the
   # error of the pair of its fast path against the bound of its budget.
-  add_test(NAME fp_sweep_exp_hard
-           COMMAND sh -c "\"$<TARGET_FILE:bench_fp_sweep>\" hard exp < \"${_core_math_directory}/src/binary64/exp/exp.wc\"")
+  crucible_script_test(NAME fp_sweep_exp_hard
+    COMMAND sh -c "\"$<TARGET_FILE:bench_fp_sweep>\" hard exp < \"${_core_math_directory}/src/binary64/exp/exp.wc\"")
   set_tests_properties(fp_sweep_exp_hard PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
   add_test(NAME fp_sweep_exp_fast_bound COMMAND bench_fp_sweep fast-bound exp)
   set_tests_properties(fp_sweep_exp_fast_bound PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
   # The correct round of log(double): each input of the list log.wc, the
   # errors of its three paths against the bounds of its budget, and 2^28
   # subnormal inputs against MPFR with the closest midpoint.
-  add_test(NAME fp_sweep_log_hard
-           COMMAND sh -c "\"$<TARGET_FILE:bench_fp_sweep>\" hard log < \"${_core_math_directory}/src/binary64/log/log.wc\"")
+  crucible_script_test(NAME fp_sweep_log_hard
+    COMMAND sh -c "\"$<TARGET_FILE:bench_fp_sweep>\" hard log < \"${_core_math_directory}/src/binary64/log/log.wc\"")
   set_tests_properties(fp_sweep_log_hard PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
   add_test(NAME fp_sweep_log_fast_bound COMMAND bench_fp_sweep fast-bound log)
   set_tests_properties(fp_sweep_log_fast_bound PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
@@ -904,8 +904,8 @@ if(_fp_sweep_ready)
   # are close to a midpoint (bench/fp_sweep_midpoints.h).  All chunks take about 10
   # CPU hours.  This one holds two inputs of the list, and the test demands both by
   # their count, because a chunk with no input of the list passes too.
-  add_test(NAME fp_sweep_log_midpoints
-           COMMAND sh -c "\"$<TARGET_FILE:bench_fp_sweep>\" midpoints 109 < \"${_core_math_directory}/src/binary64/log/log.wc\"")
+  crucible_script_test(NAME fp_sweep_log_midpoints
+    COMMAND sh -c "\"$<TARGET_FILE:bench_fp_sweep>\" midpoints 109 < \"${_core_math_directory}/src/binary64/log/log.wc\"")
   set_tests_properties(fp_sweep_log_midpoints PROPERTIES TIMEOUT 3600 LABELS "fp_sweep"
     PASS_REGULAR_EXPRESSION "2 within 2\\^-48, 2 of the list, the same")
   # Each bounded recipe against the bound of its header.
@@ -928,15 +928,15 @@ if(_fp_sweep_ready)
   # erf and its slow path, the errors of its two pairs against the bounds of
   # its budget, the slow path alone on each of its rows, and the tiny path on
   # the list scaled into each binade below 2^-61.
-  add_test(NAME fp_sweep_erf_hard
-           COMMAND sh -c "\"$<TARGET_FILE:bench_fp_sweep>\" hard erf < \"${_core_math_directory}/src/binary64/erf/erf.wc\"")
+  crucible_script_test(NAME fp_sweep_erf_hard
+    COMMAND sh -c "\"$<TARGET_FILE:bench_fp_sweep>\" hard erf < \"${_core_math_directory}/src/binary64/erf/erf.wc\"")
   set_tests_properties(fp_sweep_erf_hard PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
   add_test(NAME fp_sweep_erf_fast_bound COMMAND bench_fp_sweep fast-bound erf)
   set_tests_properties(fp_sweep_erf_fast_bound PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
   add_test(NAME fp_sweep_erf_slow COMMAND bench_fp_sweep slow erf)
   set_tests_properties(fp_sweep_erf_slow PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
-  add_test(NAME fp_sweep_erf_tiny
-           COMMAND sh -c "\"$<TARGET_FILE:bench_fp_sweep>\" tiny erf < \"${_core_math_directory}/src/binary64/erf/erf.wc\"")
+  crucible_script_test(NAME fp_sweep_erf_tiny
+    COMMAND sh -c "\"$<TARGET_FILE:bench_fp_sweep>\" tiny erf < \"${_core_math_directory}/src/binary64/erf/erf.wc\"")
   set_tests_properties(fp_sweep_erf_tiny PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
   # The baseline unit of the fma sweep compiles for x86-64, which has no fused
   # multiply-add, so its fp::fma is the form in doubles.  The other units
