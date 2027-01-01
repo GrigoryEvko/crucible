@@ -9,6 +9,17 @@
 //                                      none when no record holds it
 //   advice_of_mapping(test, address)   the advice of that record, or
 //                                      no_record
+//   bytes_with_advice(test, advice)    the bytes of each record with the advice,
+//                                      mapped and held
+//   anonymous_bytes_held(test)         the anonymous bytes of the process,
+//                                      resident and in the swap
+//   for_each_mapping(test, body)       calls body with each record
+//
+// The kernel takes resident pages of a process away when the host has little free
+// memory.  It drops a page of a file, and it moves an anonymous page to the swap.  So
+// the resident bytes of a process can fall while a test adds pages.
+// anonymous_bytes_held reads no page of a file and counts the pages in the swap too,
+// so only the calls and the writes of the process change its answer.
 //
 // The kernel joins two neighbor mappings of the same flags into one record,
 // so the record of a mapping can start before its first byte and end after
@@ -47,6 +58,8 @@ struct MappingRange {
 struct MappingRecord {
     MappingRange range{};
     std::uint64_t resident_bytes = 0;
+    std::uint64_t anonymous_bytes = 0;
+    std::uint64_t swapped_bytes = 0;
     std::uint64_t anonymous_huge_bytes = 0;
     MappingAdvice advice = MappingAdvice::none;
 };
@@ -99,16 +112,16 @@ bytes_of_line(::foundation::core::TextView line, ::foundation::core::TextView ke
         [](std::uint64_t kibibytes) noexcept { return kibibytes << 10; });
 }
 
-// The record that holds ADDRESS.  The test ends when the file does not read
-// or fills the text.  Complexity: O(n) in the bytes of the file.
-[[nodiscard]] inline ::foundation::core::Option<MappingRecord> record_of_mapping(::fixy::TestRunnerCtx const& test,
-                                                                                 std::uint64_t address) noexcept {
+// Calls body with each record of the file, in the order of the addresses.  The
+// line VmFlags ends a record.  The test ends when the file does not read or
+// fills the text.  Complexity: O(n) in the bytes of the file.
+template <class Body>
+void for_each_mapping(::fixy::TestRunnerCtx const& test, Body const& body) noexcept {
     namespace core = ::foundation::core;
     CRUCIBLE_TEST_ASSERT(
         test, ::foundation::os::read_file(test.cap().io, test.cap().block, "/proc/self/smaps", smaps_text).is_ok());
     CRUCIBLE_TEST_ASSERT(test, smaps_text.size() < kSmapsBytes);
     core::TextView rest = smaps_text.view();
-    bool is_in_record = false;
     MappingRecord record{};
     while (rest.size() != 0) {
         std::size_t const line_size = core::find(rest, '\n').value_or(rest.size());
@@ -116,21 +129,58 @@ bytes_of_line(::foundation::core::TextView line, ::foundation::core::TextView ke
         rest = rest.suffix_after(line_size + 1);
         core::Option<MappingRange> range = record_range_of(line);
         if (range.is_some()) {
-            if (is_in_record) break;
-            is_in_record = range.is_some_and([address](MappingRange const& opened) noexcept {
-                return opened.first <= address && address < opened.end;
-            });
-            record.range = std::move(range).value_or(MappingRange{});
+            record = MappingRecord{.range = std::move(range).value_or(MappingRange{})};
             continue;
         }
-        if (!is_in_record) continue;
         record.resident_bytes = bytes_of_line(line, core::TextView{"Rss:"}).value_or(record.resident_bytes);
+        record.anonymous_bytes = bytes_of_line(line, core::TextView{"Anonymous:"}).value_or(record.anonymous_bytes);
+        record.swapped_bytes = bytes_of_line(line, core::TextView{"Swap:"}).value_or(record.swapped_bytes);
         record.anonymous_huge_bytes =
             bytes_of_line(line, core::TextView{"AnonHugePages:"}).value_or(record.anonymous_huge_bytes);
-        if (core::starts_with(line, core::TextView{"VmFlags:"})) record.advice = advice_of_flags(line);
+        if (!core::starts_with(line, core::TextView{"VmFlags:"})) continue;
+        record.advice = advice_of_flags(line);
+        body(record);
     }
-    if (!is_in_record) return core::none;
-    return core::Option<MappingRecord>::some(record);
+}
+
+// The record that holds ADDRESS.  Complexity: O(n) in the bytes of the file.
+[[nodiscard]] inline ::foundation::core::Option<MappingRecord> record_of_mapping(::fixy::TestRunnerCtx const& test,
+                                                                                 std::uint64_t address) noexcept {
+    ::foundation::core::Option<MappingRecord> found{};
+    for_each_mapping(test, [&found, address](MappingRecord const& record) noexcept {
+        if (record.range.first <= address && address < record.range.end) found = ::foundation::core::some(record);
+    });
+    return found;
+}
+
+// The anonymous bytes that the kernel holds for the process, resident and in the swap.
+// The text of the file takes pages of the process at its first read, so a test reads the
+// count one time before the first one that it keeps.  Complexity: O(n) in the bytes of
+// the file.
+[[nodiscard]] inline std::uint64_t anonymous_bytes_held(::fixy::TestRunnerCtx const& test) noexcept {
+    std::uint64_t bytes = 0;
+    for_each_mapping(test, [&bytes](MappingRecord const& record) noexcept {
+        bytes += record.anonymous_bytes + record.swapped_bytes;
+    });
+    return bytes;
+}
+
+// The bytes of each mapping of the process with the advice, and the ones that the
+// kernel holds for them, resident or in the swap.
+struct AdvisedBytes {
+    std::uint64_t mapped = 0;
+    std::uint64_t held = 0;
+};
+
+// Complexity: O(n) in the bytes of the file.
+[[nodiscard]] inline AdvisedBytes bytes_with_advice(::fixy::TestRunnerCtx const& test, MappingAdvice advice) noexcept {
+    AdvisedBytes bytes{};
+    for_each_mapping(test, [&bytes, advice](MappingRecord const& record) noexcept {
+        if (record.advice != advice) return;
+        bytes.mapped += record.range.end - record.range.first;
+        bytes.held += record.resident_bytes + record.swapped_bytes;
+    });
+    return bytes;
 }
 
 // The advice of the record that holds ADDRESS.  Complexity: O(n) in the
