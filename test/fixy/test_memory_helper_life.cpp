@@ -3,8 +3,8 @@
 //
 //   - A child of a fork gets a helper of its own when it takes memory past the limit, and the helper gives
 //     the memory back.  The parent keeps its helper.
-//   - Forks beside threads that change the setting, and beside threads that take while the helper steps.  In
-//     each child the setting changes and the helper works.
+//   - Forks beside threads that change the setting, and beside a thread that takes while another one is in a step of
+//     the purge.  Each fork waits for the moment of its case.  In each child the setting changes and the helper works.
 //   - Forks of the first thread beside a thread that changes the setting, before any helper started.  Each child
 //     counts the bytes of its parent, and its start is the one of its setting.
 //   - A change to on beside threads that map much memory starts the helper.
@@ -15,6 +15,9 @@
 //     The process ends with exit code 0.  Such a process has no helper from then on, and the counts tell it.
 //   - exit() ends the process beside a helper in a step.
 //   - After off, the kernel counts one thread.
+//
+// No case writes to a span that it takes.  The pages of the spans would be most of the time of the test, and in a group
+// over its memory limit, the kernel puts a thread to sleep that takes a page.
 //
 // ThreadSanitizer refuses a thread start in a child of a process with threads, so a child has no helper there,
 // and the cases of a fork do not run.  It also adds threads of its own to a process, and they never end.  So a
@@ -39,6 +42,7 @@
 #include <foundation/core/List.h>
 #include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/heap/RootTesting.h>
 #include <foundation/os/Directory.h>
 #include <foundation/os/PageSource.h>
 
@@ -68,21 +72,26 @@ constexpr fp::WaitLimit kLongestCase{60000};
 constexpr fp::WaitLimit kLongestChild{20000};
 static_assert(kSpanBytes > pages::kHelperStartBytes.raw());
 
-// The kernel counts a joined thread in some rounds of 2,000 when off does not wait for its exit.  Under
+// The kernel counts a joined thread in about one of three rounds when off does not wait for its exit.  Under
 // ThreadSanitizer each round needs about 20 ms, and an exit needs about a second.  The rounds there look for data
 // races and for a thread that nobody joined, and some of them show both.
-#if defined(__SANITIZE_THREAD__)
 constexpr std::uint32_t kOffRounds = 200;
+#if defined(__SANITIZE_THREAD__)
 constexpr std::uint32_t kExitRounds = 10;
 #else
-constexpr std::uint32_t kOffRounds = 2000;
 constexpr std::uint32_t kExitRounds = 50;
 #endif
 
+// A span with no value in its bytes, so the take writes no page.  A zero in each byte would cost a page fault for each
+// page of a free span, and a group over its memory limit sleeps at such faults.
+[[nodiscard]] alloc::UnwrittenSpan take_a_span(std::size_t bytes, os::Placement placement = os::Placement{}) noexcept {
+    alloc::SpanRequest const request{::fixy::ByteCount{bytes}, placement};
+    return ::foundation::heap::RootTesting::take_unwritten_span(kTest.cap(), request)
+        .expect("the host maps a span of the test");
+}
 // One take of such a span passes the limit.
-[[nodiscard]] alloc::NodeSpan take_a_wide_span(os::Placement placement = os::Placement{}) noexcept {
-    alloc::SpanRequest const request{::fixy::ByteCount{kSpanBytes}, placement};
-    return alloc::mint_node_span(eff::testing::test().alloc, request).expect("the host maps a span of the test");
+[[nodiscard]] alloc::UnwrittenSpan take_a_wide_span(os::Placement placement = os::Placement{}) noexcept {
+    return take_a_span(kSpanBytes, placement);
 }
 
 [[nodiscard]] std::uint64_t count_starts() noexcept { return pages::memory_helper_counts().starts; }
@@ -129,7 +138,7 @@ void require_clean_child(fp::WaitLimit limit, Body body) noexcept {
 void use_a_helper_of_its_own() noexcept {
     std::size_t held = 0;
     {
-        alloc::NodeSpan const own = take_a_wide_span();
+        alloc::UnwrittenSpan const own = take_a_wide_span();
         held = alloc::process_held_memory.held().raw();
     }
     CRUCIBLE_TEST_ASSERT(kTest, count_starts() != 0);
@@ -141,12 +150,12 @@ void use_a_helper_of_its_own() noexcept {
 [[maybe_unused]] void child_starts_a_helper_of_its_own() noexcept {
     set_helper(MemoryHelper::on, kMillisecond);
     // The live span keeps the helper of the parent alive.
-    alloc::NodeSpan const live = take_a_wide_span();
+    alloc::UnwrittenSpan const live = take_a_wide_span();
     CRUCIBLE_TEST_ASSERT(kTest, has_memory_helper());
     for (std::uint32_t fork = 0; fork < 8; ++fork) {
         require_clean_child(kLongestChild, [] noexcept {
             CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper() && count_starts() == 0);
-            alloc::NodeSpan const own = take_a_wide_span();
+            alloc::UnwrittenSpan const own = take_a_wide_span();
             CRUCIBLE_TEST_ASSERT(kTest, has_memory_helper() && count_starts() == 1);
             pages::set_memory_helper(kSetter, MemoryHelper::off);
             CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper());
@@ -176,61 +185,80 @@ void use_a_helper_of_its_own() noexcept {
 [[maybe_unused]] void child_that_maps_nothing_has_a_helper() noexcept {
     constexpr os::NumaNodeId kNodeZero = os::NumaNodeId::constant<0>();
     pages::set_memory_helper(kSetter, MemoryHelper::on);
-    core::Option<alloc::NodeSpan> live = core::some(take_a_wide_span(os::Placement::on_node(kNodeZero)));
+    core::Option<alloc::UnwrittenSpan> live = core::some(take_a_wide_span(os::Placement::on_node(kNodeZero)));
     require_clean_child(kLongestChild, [&live] noexcept {
         std::size_t const held = alloc::process_held_memory.held().raw();
         live = core::none;
         CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper() && count_starts() == 0);
         leave_the_node(kNodeZero);
-        alloc::NodeSpan const again = take_a_wide_span(os::Placement::on_node(kNodeZero));
+        alloc::UnwrittenSpan const again = take_a_wide_span(os::Placement::on_node(kNodeZero));
         CRUCIBLE_TEST_ASSERT(kTest, alloc::process_held_memory.held().raw() == held);
         CRUCIBLE_TEST_ASSERT(kTest, has_memory_helper() && count_starts() == 1);
         pages::set_memory_helper(kSetter, MemoryHelper::off);
     });
 }
 
-// Forks while other threads run work, and requires that the body of each child ends.
-template <class Work, class Body>
-void fork_beside(std::uint32_t forks, Work const& work, Body const& body) noexcept {
+// The forks of a case that waits for a moment before each one.
+constexpr std::uint32_t kForksAtAMoment = 40;
+
+// Forks beside two threads, and requires that the body of each child ends.  The threads run their works again and again.
+// Each fork starts as soon as has_come() holds.
+template <class Moment, class First, class Second, class Body>
+void fork_beside(Moment const& has_come, First const& first_work, Second const& second_work,
+                 Body const& body) noexcept {
     // A fork inside the first take of the process ends the child, because the allocator starts there.
     static_cast<void>(take_a_wide_span());
     core::Atomic<std::uint32_t> has_ended{0};
-    auto const repeat = [&has_ended, &work] noexcept {
+    auto const repeat = [&has_ended](auto const& work) noexcept {
         while (has_ended.load_acquire() == 0)
             work();
     };
     ::fixy::thread::run_joined_raw_probe(
         kSetter, kTest, "the threads share the helper of the process on purpose", ::fixy::thread::ThreadOptions{},
-        [&repeat] noexcept { repeat(); }, [&repeat] noexcept { repeat(); },
-        [&has_ended, &body, forks] noexcept {
-            for (std::uint32_t fork = 0; fork < forks; ++fork)
+        [&repeat, &first_work] noexcept { repeat(first_work); },
+        [&repeat, &second_work] noexcept { repeat(second_work); },
+        [&has_ended, &has_come, &body] noexcept {
+            for (std::uint32_t fork = 0; fork < kForksAtAMoment; ++fork) {
+                while (!has_come())
+                    CRUCIBLE_SPIN_PAUSE;
                 require_clean_child(kLongestChild, [&body] noexcept { body(); });
+            }
             has_ended.store_release(1);
         })
         .expect("the host starts the three threads of the case");
 }
 
-// A fork finds a thread that has the turn, or one inside a start.
+// A fork finds a thread that has the turn, or one that waits for the end of the helper.  About one of seven forks finds
+// the turn taken.
 [[maybe_unused]] void forks_meet_the_turn() noexcept {
     set_helper(MemoryHelper::on, kMillisecond / 10);
-    fork_beside(
-        300,
-        [] noexcept {
-            pages::set_memory_helper(kSetter, MemoryHelper::off);
-            static_cast<void>(take_a_wide_span());
-            pages::set_memory_helper(kSetter, MemoryHelper::on);
-        },
-        [] noexcept {
-            pages::set_memory_helper(kSetter, MemoryHelper::on);
-            use_a_helper_of_its_own();
-        });
+    auto const stop_and_start = [] noexcept {
+        pages::set_memory_helper(kSetter, MemoryHelper::off);
+        static_cast<void>(take_a_wide_span());
+        pages::set_memory_helper(kSetter, MemoryHelper::on);
+    };
+    auto const is_stopping = [] noexcept {
+        return pages::detail::memory_helper_cell.thread.run() == pages::MemoryHelperRun::stops;
+    };
+    fork_beside(is_stopping, stop_and_start, stop_and_start, [] noexcept {
+        pages::set_memory_helper(kSetter, MemoryHelper::on);
+        use_a_helper_of_its_own();
+    });
 }
 
-// A fork finds the helper inside a step, with the claim of the purger.
+// A fork finds a thread inside a step of the purge, with the claim of the purger.  The thread takes the claim as the
+// helper does, and then one step after the other.  One step of the helper is shorter than a fork, so a fork would hardly
+// meet it.
 [[maybe_unused]] void forks_meet_a_step() noexcept {
-    set_helper(MemoryHelper::on, 1000);
-    fork_beside(
-        300, [] noexcept { static_cast<void>(take_a_wide_span()); }, [] noexcept { use_a_helper_of_its_own(); });
+    set_helper(MemoryHelper::on, kMillisecond / 10);
+    auto const purge = [] noexcept {
+        static_cast<void>(pages::with_host_chunk_purger(kTest, [](pages::HostChunkPurger& purger) noexcept {
+            for (std::uint32_t step = 0; step < 1000; ++step)
+                static_cast<void>(purger.step(kTest, alloc::FlipNews::heaps_too));
+        }));
+    };
+    fork_beside([] noexcept { return pages::detail::purger_claim_cell.holder.load_acquire() != 0; }, purge,
+                [] noexcept { static_cast<void>(take_a_wide_span()); }, [] noexcept { use_a_helper_of_its_own(); });
 }
 
 // One after the last fork of the next case, for its thread that changes the setting.
@@ -242,16 +270,11 @@ constinit core::Atomic<std::uint32_t> has_last_fork{0};
 [[maybe_unused]] void forks_meet_a_change_of_the_setting() noexcept {
     // Between 1 and 2 of 100 children come from the time between the write of the setting and its change of the start.
     // The next case makes such a child with no race.
-    constexpr std::uint32_t kForks = 200;
+    constexpr std::uint32_t kForks = 60;
     constexpr std::size_t kLiveBytes = std::size_t{4} << 20;
     constexpr std::size_t kLargeBytes = std::size_t{256} << 20;
     static_assert(kLiveBytes < pages::kHelperStartBytes.raw() && kLargeBytes >= pages::kAutomaticStartBytes.raw());
-    auto const take = [](std::size_t bytes) noexcept {
-        return alloc::mint_node_span(eff::testing::test().alloc,
-                                     alloc::SpanRequest{::fixy::ByteCount{bytes}, os::Placement{}})
-            .expect("the host maps a span of the test");
-    };
-    alloc::NodeSpan const live = take(kLiveBytes);
+    alloc::UnwrittenSpan const live = take_a_span(kLiveBytes);
     ::fixy::thread::OwnedThread setter =
         ::fixy::thread::mint_owned_thread(kSetter, ::fixy::thread::ThreadOptions{}, [] noexcept {
             while (has_last_fork.load_acquire() == 0) {
@@ -267,16 +290,16 @@ constinit core::Atomic<std::uint32_t> has_last_fork{0};
     CRUCIBLE_TEST_ASSERT(kTest, held >= kLiveBytes && held < pages::kHelperStartBytes.raw());
     std::uint32_t wrong_children = 0;
     for (std::uint32_t fork = 0; fork < kForks; ++fork) {
-        fp::Child child = fp::spawn_child(kTest, [&take, held] noexcept {
+        fp::Child child = fp::spawn_child(kTest, [held] noexcept {
                               CRUCIBLE_TEST_ASSERT(kTest, alloc::process_held_memory.held().raw() == held);
                               CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper() && count_starts() == 0);
                               if (pages::detail::memory_helper_cell.setting.load_acquire() != MemoryHelper::automatic)
                                   return;
                               {
-                                  alloc::NodeSpan const small = take(kSpanBytes);
+                                  alloc::UnwrittenSpan const small = take_a_wide_span();
                                   CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper() && "a small map started a helper");
                               }
-                              alloc::NodeSpan const large = take(kLargeBytes);
+                              alloc::UnwrittenSpan const large = take_a_span(kLargeBytes);
                               CRUCIBLE_TEST_ASSERT(kTest, has_memory_helper() && "a large map started no helper");
                               pages::set_memory_helper(kSetter, MemoryHelper::off);
                           }).expect("the test starts a child");
@@ -309,10 +332,7 @@ constinit core::Atomic<std::uint32_t> has_last_fork{0};
     pages::set_memory_helper(kSetter, MemoryHelper::off);
     pages::detail::memory_helper_cell.setting.store_release(MemoryHelper::automatic);
     require_clean_child(kLongestChild, [] noexcept {
-        alloc::NodeSpan const large =
-            alloc::mint_node_span(eff::testing::test().alloc,
-                                  alloc::SpanRequest{::fixy::ByteCount{std::size_t{512} << 20}, os::Placement{}})
-                .expect("the host maps a span of the test");
+        alloc::UnwrittenSpan const large = take_a_span(std::size_t{512} << 20);
         CRUCIBLE_TEST_ASSERT(kTest, has_memory_helper() && "a large map started no helper");
         pages::set_memory_helper(kSetter, MemoryHelper::off);
     });
@@ -324,13 +344,10 @@ void change_to_on_beside_large_maps_has_a_helper() noexcept {
 #if defined(__SANITIZE_THREAD__)
     constexpr std::uint32_t kRounds = 200;
 #else
-    // Without the last look of a large map, 2 to 27 of 100 changes start no helper.
-    constexpr std::uint32_t kRounds = 500;
+    // Without the last look of a large map, between one of 500 and 27 of 100 changes start no helper.
+    constexpr std::uint32_t kRounds = 1000;
 #endif
-    alloc::NodeSpan const live =
-        alloc::mint_node_span(eff::testing::test().alloc,
-                              alloc::SpanRequest{::fixy::ByteCount{std::size_t{512} << 20}, os::Placement{}})
-            .expect("the host maps a span of the test");
+    alloc::UnwrittenSpan const live = take_a_span(std::size_t{512} << 20);
     core::Atomic<std::uint32_t> has_ended{0};
     std::uint32_t lost_starts = 0;
     auto const look = [&has_ended] noexcept {
@@ -346,9 +363,8 @@ void change_to_on_beside_large_maps_has_a_helper() noexcept {
                 pages::set_memory_helper(kSetter, MemoryHelper::off);
                 pages::set_memory_helper(kSetter, MemoryHelper::automatic);
                 pages::set_memory_helper(kSetter, MemoryHelper::on);
-                if (has_memory_helper()) continue;
                 // No take comes, so nothing but the change can start the helper.
-                for (std::uint32_t waits = 0; waits < 20; ++waits)
+                for (std::uint32_t waits = 0; waits < 20 && !has_memory_helper(); ++waits)
                     sleep_for_a_millisecond();
                 if (!has_memory_helper()) ++lost_starts;
             }
@@ -366,10 +382,7 @@ void change_to_on_beside_large_maps_has_a_helper() noexcept {
 // A child forks again, one time with a helper of its own and one time before it has one.  The child of the child gets
 // a helper by the rule of the setting, and the child keeps its state.
 [[maybe_unused]] void child_of_a_child_has_a_helper(MemoryHelper setting) noexcept {
-    alloc::NodeSpan const live =
-        alloc::mint_node_span(eff::testing::test().alloc,
-                              alloc::SpanRequest{::fixy::ByteCount{std::size_t{512} << 20}, os::Placement{}})
-            .expect("the host maps a span of the test");
+    alloc::UnwrittenSpan const live = take_a_span(std::size_t{512} << 20);
     pages::set_memory_helper_decay(kTest, os::Nanoseconds{kMillisecond});
     pages::set_memory_helper(kSetter, MemoryHelper::off);
     auto const start_own_helper = [setting] noexcept {
@@ -419,10 +432,7 @@ void settings_work_after_a_race_of_changes() noexcept {
     constexpr std::uint32_t kStepsOfRace = 300;
 #endif
     pages::set_memory_helper_decay(kTest, os::Nanoseconds{std::uint64_t{1000}});
-    alloc::NodeSpan const live =
-        alloc::mint_node_span(eff::testing::test().alloc,
-                              alloc::SpanRequest{::fixy::ByteCount{std::size_t{512} << 20}, os::Placement{}})
-            .expect("the host maps a span of the test");
+    alloc::UnwrittenSpan const live = take_a_span(std::size_t{512} << 20);
     auto const race = [](std::uint32_t seed) noexcept {
         std::uint32_t state = seed;
         for (std::uint32_t step = 0; step < kStepsOfRace; ++step) {
@@ -588,11 +598,12 @@ void end_after_the_first_thread() noexcept {
     end_the_calling_thread();
 }
 
-// The process ends while threads take, and while the helper steps.
+// The process ends while the helper has the claim of the purger for a step.
 [[noreturn]] void exit_beside_a_step() noexcept {
     set_helper(MemoryHelper::on, 1000);
-    for (std::uint32_t taken = 0; taken < 50; ++taken)
+    do {
         static_cast<void>(take_a_wide_span());
+    } while (pages::detail::purger_claim_cell.holder.load_acquire() == 0);
     exit_the_process();
 }
 

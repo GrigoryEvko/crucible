@@ -23,6 +23,13 @@
 //                                   source of the process as a flip does, calls
 //                                   body between the two exchanges, and ends the
 //                                   flip (the purge of foundation/alloc/Spans.h)
+//   RootTesting::take_unwritten_span(test, request)
+//                                   a span of the process whose bytes hold no
+//                                   value.  mint_node_span writes zero over a
+//                                   span that had an owner before, which takes a
+//                                   page fault for each page.  This take writes
+//                                   no byte, for a test that takes large spans
+//                                   many times and reads none
 //   RootTesting::purge_with_no_root(test)
 //                                   one step of the purge of the host in a
 //                                   process with no ready root
@@ -242,6 +249,15 @@ public:
     static void with_host_source(::foundation::effects::Test const& test, Body const& body) noexcept {
         static_cast<void>(test);
         ::foundation::linear::call_lent(body, ::foundation::alloc::detail::RootTestingDoor::host_source_());
+    }
+
+    // A span of the span source of the process, as mint_node_span gives one, but with no value in its bytes
+    // (SpanSource::take_unwritten).  The first call of the process starts the root.  Complexity: the take.
+    [[nodiscard]] static ::foundation::core::Result<::foundation::alloc::UnwrittenSpan, ::foundation::alloc::AllocError>
+    take_unwritten_span(::foundation::effects::Test const& test,
+                        ::foundation::alloc::SpanRequest const& request) noexcept {
+        static_cast<void>(test);
+        return ::foundation::alloc::detail::process_span_source_().take_unwritten(request);
     }
 
     // Tells the heaps that the host source flipped, for a test that flips the source with
