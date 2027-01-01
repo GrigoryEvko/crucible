@@ -31,9 +31,10 @@ using WaitCtx =
 inline constexpr std::uint64_t kWaitMostNanos = std::uint64_t{20} * 1000 * 1000 * 1000;
 
 // Waits until pred holds.  A wait past kWaitMostNanos of the monotonic clock
-// ends the process with the name of the wait.
-template <class Pred>
-void wait_for(::fixy::TextView what, Pred const& pred) noexcept {
+// calls at_bound, which can report the state, and ends the process with the name
+// of the wait.
+template <class Pred, class AtBound>
+void wait_for(::fixy::TextView what, Pred const& pred, AtBound const& at_bound) noexcept {
     WaitCtx const ctx{eff::testing::bg()};
     eff::cap::Nondet const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
     auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx);
@@ -49,10 +50,16 @@ void wait_for(::fixy::TextView what, Pred const& pred) noexcept {
             ::fixy::report(::fixy::Sink::Err,
                            "the wait for {} passed its failure bound of {} ns of the monotonic clock\n", what,
                            kWaitMostNanos);
+            at_bound();
             ::fixy::fatal("a wait of a test passed its failure bound of the monotonic clock");
         }
         CRUCIBLE_SPIN_PAUSE;
     }
+}
+
+template <class Pred>
+void wait_for(::fixy::TextView what, Pred const& pred) noexcept {
+    wait_for(what, pred, []() noexcept {});
 }
 
 }  // namespace bounded_wait

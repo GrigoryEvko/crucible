@@ -12149,6 +12149,8 @@ fixy_test(test_os_parked_threads)
 # test_os_parked_threads_edges runs the same calls on new threads and on an owner, with the
 # acts of foreign code in a body and a fork, and a mix of random calls beside threads that end.
 fixy_test(test_os_parked_threads_edges)
+# test_threads_at_rest holds the tool of the tests that show that a call leaves no thread behind.
+fixy_test(test_threads_at_rest)
 # test_os_start_report lets a thread tell its start, a refusal and nothing, and the
 # starter waits for each one.  test_os_start_gate holds the thread door until a thread
 # sleeps at its gate, which then opens or closes.  Both look for a thread that sleeps, as
