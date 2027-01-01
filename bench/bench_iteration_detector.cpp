@@ -6,9 +6,10 @@
 // increment + ONE jne on the hot path. No ring, no fingerprint, no
 // multiply.
 //
-// Eight Reports: steady-state, boundary-every-100, cold-start build,
-// match-advance, reset, a 1000-op tight loop, and the exit of a forward of
-// 5000 ops with other keys and with equal keys. Each scenario gets
+// Ten Reports: steady-state, boundary-every-100, cold-start build,
+// match-advance, reset, a 1000-op tight loop, the exit of a forward of
+// 5000 ops with other keys and with equal keys, and the end of a period of
+// 10000 and of 250000 ops. Each scenario gets
 // a freshly warmed detector so the bench observes the right phase.
 
 #include <cstddef>
@@ -164,6 +165,33 @@ struct ForwardRow {
     }
 };
 
+// The largest time of one op while a confirmed period ends, in ns.  The stream leaves the
+// period at its middle, and the period ends at its next boundary.  The detector then builds
+// its search again from the held ops, so the time grows with the period.  The detect stage
+// reads no op in that time.  An op each 0.19 us or faster fills the trace ring while a period
+// of 250,000 ops ends.
+[[nodiscard]] double break_ns(uint32_t period) noexcept {
+    IterationDetector detector{};
+    for (uint64_t op = 0; op < 4ULL * period + period / 2; ++op)
+        (void)detector.check(kAlloc, SchemaHash{op % period + 1});
+    if (!detector.confirmed) ::fixy::fatal("the detector confirmed no period of {} ops", period);
+    uint64_t largest = 0;
+    for (uint64_t other = uint64_t{1} << 40; detector.confirmed; ++other) {
+        const uint64_t start = bench::rdtsc_start();
+        bench::do_not_optimize(detector.check(kAlloc, SchemaHash{other}));
+        largest = ::fixy::max(largest, bench::rdtsc_end() - start);
+    }
+    return static_cast<double>(largest) * bench::Timer::ns_per_cycle();
+}
+
+template <std::size_t Runs>
+[[nodiscard]] bench::Report report_break(::fixy::TextView name, uint32_t period) {
+    ::fixy::HeapArray<double> samples =
+        ::fixy::mint_heap_array_with<double>(kAlloc, ::fixy::HeapCount<double>::constant<Runs>(),
+                                             [period](std::size_t) noexcept { return break_ns(period); });
+    return bench::report_of_samples(bench::name_of(name), ::fixy::ElementCount{1}, samples);
+}
+
 // A row of the exits that gives the op at the next position of the pool.
 struct OtherForwardRow {
     ForwardRow forwards{SchemaHash{splitmix64()}};
@@ -183,7 +211,7 @@ int main() {
 
     init_random_hashes();
 
-    ::fixy::FixedArray<bench::Report, 8> reports{
+    ::fixy::FixedArray<bench::Report, 10> reports{
         // 1. Steady state — no boundary, ~99.5% of real calls. Hot path
         // is one cmp + one inc, everything in the same cache line.
         // The mask keeps the position below NUM_HASHES, so the compiler
@@ -285,6 +313,10 @@ int main() {
                 bool b = row.end_forward(SIG.at(::fixy::index<0>()));
                 bench::do_not_optimize(b);
             }),
+
+        // 9 and 10. The end of a confirmed period (break_ns).
+        report_break<21>("end of a period of 10000 ops", 10000),
+        report_break<9>("end of a period of 250000 ops", 250000),
     };
 
     bench::emit_reports(reports.view(), json);

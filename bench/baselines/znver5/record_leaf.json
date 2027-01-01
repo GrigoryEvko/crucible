@@ -24,5 +24,8 @@
    "p50_ns":51.4, "p99_ns":92.7, "gate":0},
 
   {"name":"dispatch_op [RECORD leaf, 8 sizes with a tail, later lap]",
-   "p50_ns":119.0, "p99_ns":177.8, "gate":0}
+   "p50_ns":119.0, "p99_ns":177.8, "gate":0},
+
+  {"name":"burst of 57000 ops [4 metas, new Vigil]",
+   "p50_ns":0, "p99_ns":0, "gate":0}
 ]

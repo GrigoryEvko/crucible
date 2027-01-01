@@ -16,14 +16,14 @@
 //
 // The first lap of the metadata log
 // ---------------------------------
-// The first lap of the log writes pages that no record wrote before, and each
+// The first lap of the log writes segments that no record wrote before, and a
 // later lap writes over old records.  A program is in a later lap after some
 // iterations, so two cases record a whole lap before they measure.  One of
 // them has the op of the other cases.  The other one has an op with eight
 // sizes, such as a view of rank 8.  Its scalars do not fit the slots of an
 // entry, so the recorder also writes a tail (crucible/ScalarTail.h).
 //
-// The four other cases, and which of them to believe
+// The five other cases, and which of them to believe
 // --------------------------------------------------
 // "record leaf [2 appends, no drainer]" is the producer-side cost of one
 // record: the MetaLog append and the ring append that record_op makes, with
@@ -42,10 +42,14 @@
 // quotable, and the baseline marks them advisory so they report without ever
 // failing the build.
 //
-// A batch of eight on the Vigil cases, because the timer costs about 26
+// "burst of 57000 ops" is the price of the first records of a program that
+// records with no pause: the mean of one op, with the page faults of the
+// metadata log.  The baseline marks it advisory.
+//
+// A batch of eight on the other Vigil cases, because the timer costs about 26
 // cycles and the body is shorter than that at batch one. Each recorded
 // sample is then a mean of eight, which attenuates the tail: p99.9 and max
-// on those two are floors, not estimates.
+// on them are floors, not estimates.
 
 #include "bench_harness.h"
 #include "../test/trace_rig.h"
@@ -417,6 +421,54 @@ template <class Seal, class GiveTail>
     return report;
 }
 
+// ── A burst with no pause ──────────────────────────────────────────
+//
+// The first records of a program go into segments of the metadata log that no
+// record used.  The publish stage gives some of them their pages ahead of the
+// producer.  A producer with no pause passes these, and then it takes one page
+// fault for each 23 records (crucible/LogRows.h).  So each run has a new
+// Vigil.  The ring has room for the whole burst, so it refuses no op.
+constexpr uint32_t BURST_OPS = 57000;
+constexpr uint32_t BURST_RECORDS = 4;
+constexpr std::size_t BURST_RUNS = 9;
+static_assert(BURST_OPS < RING_CAPACITY, "a burst fits the ring, or it measures the reject path");
+
+// The mean time of one op of one burst, in ns.
+[[nodiscard]] double burst_op_ns(RowCores const& cores, SealedRecords<BURST_RECORDS> const& records) {
+    Vigil vigil = make_vigil(cores);
+    start_pipeline(vigil);
+    const uint64_t start = bench::rdtsc_start();
+    for (uint32_t op = 0; op < BURST_OPS; ++op) {
+        const TraceRing::SealedEntry entry{::fixy::build_sealed, [op]() noexcept {
+                                               TraceRing::Entry built{};
+                                               built.schema_hash = SchemaHash{0x1000000u + op};
+                                               built.shape_hash = SHAPE.at(::fixy::index<1>());
+                                               built.num_inputs = BURST_RECORDS - 1;
+                                               built.num_outputs = 1;
+                                               return built;
+                                           }};
+        const ValidatedOp validated =
+            crucible::mint_validated_op(validate_entry_within_ceiling<BURST_RECORDS>(mint_ffi_entry(entry)), records)
+                .expect("the count of the records agrees with the entry");
+        if (!vigil.record_op(validated)) ::fixy::fatal("the ring refused an op of a burst that fits it");
+    }
+    const uint64_t end = bench::rdtsc_end();
+    return static_cast<double>(end - start) * bench::Timer::ns_per_cycle() / BURST_OPS;
+}
+
+[[nodiscard]] bench::Report report_burst(RowCores const& cores) {
+    ::fixy::FixedList<TensorMeta, BURST_RECORDS> list{};
+    for (uint32_t record = 0; record < BURST_RECORDS; ++record)
+        (void)list.append(make_meta(fake_address(IterationNumber{0}, OpPosition{record})))
+            .expect("the list holds the records of one op");
+    const SealedRecords<BURST_RECORDS> records{std::move(list)};
+    ::fixy::HeapArray<double> samples = ::fixy::mint_heap_array_with<double>(
+        ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<double>::constant<BURST_RUNS>(),
+        [&cores, &records](std::size_t) noexcept { return burst_op_ns(cores, records); });
+    return bench::report_of_samples(bench::name_of("burst of 57000 ops [4 metas, new Vigil]"),
+                                    ::fixy::ElementCount{BURST_OPS}, samples);
+}
+
 // ── The gate ───────────────────────────────────────────────────────
 //
 // A ceiling per case, in nanoseconds, read from a committed file, plus a
@@ -597,8 +649,8 @@ int main() {
     }
     bench::elevate_priority();
 
-    // The five recording cases below, and the compiled one.
-    ::fixy::FixedList<bench::Report, 6> reports{};
+    // The six recording cases below, and the compiled one.
+    ::fixy::FixedList<bench::Report, 7> reports{};
 
     // ── The recording leaf with no drainer behind it ────────────────
     //
@@ -631,19 +683,23 @@ int main() {
         const crucible::MetaRun records = crucible::mint_checked_meta_run(d.records->view());
         // Each door of the ring and of the log of the bench opens the side
         // of the door for one call (test/trace_rig.h), as record_op opens
-        // the two producer sides of a Vigil.
+        // the two producer sides of a Vigil.  The body is forced inline: the
+        // harness has two timed loops, and the inliner can put the body into
+        // the one and call it from the other.  The call adds 3 ns to the row.
         return report_on_ring_and_log(
             ::foundation::effects::testing::test().alloc, [&](auto const ring, auto const log) {
-                return bench::Run("record leaf [2 appends, no drainer]").core(record_core_of(cores)).measure([&] {
-                    MetaIndex meta_start = log->try_append(records);
-                    if (!meta_start.is_valid()) [[unlikely]] {
-                        log->reset();
-                        meta_start = log->try_append(records);
-                    }
-                    if (!ring->try_append(entry, meta_start, ScopeHash{}, CallsiteHash{})) [[unlikely]] {
-                        ring->reset();
-                    }
-                });
+                return bench::Run("record leaf [2 appends, no drainer]")
+                    .core(record_core_of(cores))
+                    .measure([&] [[gnu::always_inline]] () {
+                        MetaIndex meta_start = log->try_append(records);
+                        if (!meta_start.is_valid()) [[unlikely]] {
+                            log->reset();
+                            meta_start = log->try_append(records);
+                        }
+                        if (!ring->try_append(entry, meta_start, ScopeHash{}, CallsiteHash{})) [[unlikely]] {
+                            ring->reset();
+                        }
+                    });
             });
     }());
 
@@ -764,6 +820,9 @@ int main() {
         bench::print_thread_cpus("dispatch_op [COMPILED leaf, cyclic]");
         return report;
     }());
+
+    // ── The burst into new segments of the metadata log ─────────────
+    bench::add_report(reports, report_burst(cores));
 
     bench::emit_reports_text(reports.view());
     // The JSON tail comes last on each path, because the reader reads each

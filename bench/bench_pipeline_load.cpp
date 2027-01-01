@@ -48,8 +48,11 @@ constexpr std::uint32_t kIterations = 40;
 constexpr std::uint32_t kRecords = 4;
 constexpr std::uint32_t kBoundNanos = 1000;
 
-// One kept time for so many ops, so that a run keeps a small list.
-constexpr std::uint32_t kOpsOfOneSample = 16;
+// One kept time for so many ops, so that a run keeps a small list.  A segment of the metadata log
+// holds a power of two of these ops, and two of them cost more: the one that prepares the next
+// segment and the first one in it.  A step of a power of two would keep these two alone of each
+// segment and too few of the others.  With a prime step, each place of a segment counts alike.
+constexpr std::uint32_t kOpsOfOneSample = 17;
 
 enum class Marks : std::uint8_t {
     none,
@@ -118,8 +121,9 @@ struct Outcome {
     vigil.flush(waiter).expect("the pipeline of the bench runs");
     constexpr std::uint32_t kOps = kPeriod * kIterations;
     Outcome outcome{};
+    constexpr std::uint32_t kSamples = (kOps + kOpsOfOneSample - 1) / kOpsOfOneSample;
     outcome.record_nanos = ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc,
-                                                   ::fixy::HeapCount<double>::constant<kOps / kOpsOfOneSample>(), 0.0);
+                                                   ::fixy::HeapCount<double>::constant<kSamples>(), 0.0);
     double const cycles_of_one_op = static_cast<double>(nanos_of_one_op) / bench::Timer::ns_per_cycle();
     std::uint64_t const start = bench::rdtsc_start();
     std::uint32_t op = 0;
