@@ -676,7 +676,9 @@ int main() {
     bench::elevate_priority();
     bench::JsonTail const json = bench::env_json();
     bench::Spread const spread = bench::Spread::of_calling_thread();
-    Reports reports{};
+    // The list holds 280 reports, too many for the frame of a thread.
+    ::fixy::Box<Reports> kept = ::fixy::mint_box<Reports>(kAlloc);
+    Reports& reports = *kept;
     run_place(spread, Place::OneGroup, reports);
     run_place(spread, Place::TwoGroups, reports);
     bench::emit_reports_json(reports.view(), json);
