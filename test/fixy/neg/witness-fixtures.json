@@ -467,6 +467,26 @@
       "constructor": "(?<!~)\\bStealerEnd\\("
     },
     {
+      "name": "neg_witness_concurrent_chunkloop_direct_construction",
+      "reason": "no matching function for call",
+      "constructor": "(?<!~)\\bChunkLoop\\("
+    },
+    {
+      "name": "neg_witness_concurrent_chunkring_readerposition_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bReaderPosition\\("
+    },
+    {
+      "name": "neg_witness_concurrent_chunkring_sideproof_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bSideProof\\("
+    },
+    {
+      "name": "neg_witness_concurrent_chunkring_writerposition_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bWriterPosition\\("
+    },
+    {
       "name": "neg_witness_concurrent_completioncell_direct_construction",
       "reason": "no matching function for call",
       "constructor": "(?<!~)\\bCompletionCell\\("
@@ -485,6 +505,11 @@
       "name": "neg_witness_concurrent_consumerhandle_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bConsumerHandle\\("
+    },
+    {
+      "name": "neg_witness_concurrent_contentsink_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bContentSink\\("
     },
     {
       "name": "neg_witness_concurrent_countlatch_direct_construction",
@@ -3644,6 +3669,14 @@
       "header": "fixy/concurrent/BroadcastChannel.h"
     },
     {
+      "type": "fixy::concurrent::ChunkLoop<int, fixy::concurrent::ChunkBytes{128}, fixy::concurrent::MostChunks{2}, forge::brand>",
+      "header": "fixy/concurrent/ChunkLoop.h"
+    },
+    {
+      "type": "fixy::concurrent::ContentSink<fixy::concurrent::ChunkLoop<int, fixy::concurrent::ChunkBytes{128}, fixy::concurrent::MostChunks{2}, forge::brand>, fixy::concurrent::DefaultSpin, foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg>>>",
+      "header": "fixy/concurrent/ChunkLoop.h"
+    },
+    {
       "type": "fixy::concurrent::StageCpuClaim<1>",
       "header": "fixy/concurrent/StageCpus.h"
     },
@@ -4214,6 +4247,18 @@
     {
       "type": "fixy::concurrent::BroadcastRing<int, 8, fixy::row_discipline::broadcast_ring>::ConsumerPosition",
       "header": "fixy/concurrent/BroadcastRing.h"
+    },
+    {
+      "type": "fixy::concurrent::ChunkRing<int, fixy::concurrent::ChunkBytes{128}, fixy::concurrent::MostChunks{2}, fixy::row_discipline::chunk_ring>::SideProof<fixy::concurrent::ChunkWriterRole>",
+      "header": "fixy/concurrent/ChunkRing.h"
+    },
+    {
+      "type": "fixy::concurrent::ChunkRing<int, fixy::concurrent::ChunkBytes{128}, fixy::concurrent::MostChunks{2}, fixy::row_discipline::chunk_ring>::WriterPosition",
+      "header": "fixy/concurrent/ChunkRing.h"
+    },
+    {
+      "type": "fixy::concurrent::ChunkRing<int, fixy::concurrent::ChunkBytes{128}, fixy::concurrent::MostChunks{2}, fixy::row_discipline::chunk_ring>::ReaderPosition",
+      "header": "fixy/concurrent/ChunkRing.h"
     },
     {
       "type": "fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::lanes, int, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand, fixy::concurrent::LaneCount{2}>::LaneToken",
