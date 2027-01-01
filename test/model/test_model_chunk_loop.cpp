@@ -157,14 +157,15 @@ void run_a_close_inside_a_call(model::Run run) noexcept {
             [run, own = std::move(writer)]() mutable noexcept {
                 WaitCtx const ctx{eff::testing::bg()};
                 bool is_put = true;
-                bool const is_passed = own.template write_content<ParkAtOnce>(
-                                              ctx,
-                                              [&is_put](auto& sink) noexcept {
-                                                  is_put = sink.put_each(5, [](std::size_t position) noexcept {
-                                                      return static_cast<Item>(position);
-                                                  });
-                                              })
-                                           .template is<cc::ContentPassed>();
+                bool const is_passed =
+                    own.template write_content<ParkAtOnce>(ctx,
+                                                           [&is_put](auto& sink) noexcept {
+                                                               is_put =
+                                                                   sink.put_each(5, [](std::size_t position) noexcept {
+                                                                       return static_cast<Item>(position);
+                                                                   });
+                                                           })
+                        .template is<cc::ContentPassed>();
                 // A reader that closes late lets the last chunk go.
                 run.require(is_put || !is_passed, "a content with a refused put is passed");
                 static_cast<void>(std::move(own).close(ctx));
@@ -193,13 +194,13 @@ void run_a_close_between_contents(model::Run run) noexcept {
                 WaitCtx const ctx{eff::testing::bg()};
                 Item next = 0;
                 for (Item content = 0; content != Contents; ++content) {
-                    bool const is_whole = own.template read_content<ParkAtOnce>(
-                                                 ctx,
-                                                 [run, &next](Items part) noexcept {
-                                                     for (Item const item : part)
-                                                         run.require(item == next++, "an item is lost");
-                                                 })
-                                              .template is<cc::ContentWhole>();
+                    bool const is_whole =
+                        own.template read_content<ParkAtOnce>(ctx,
+                                                              [run, &next](Items part) noexcept {
+                                                                  for (Item const item : part)
+                                                                      run.require(item == next++, "an item is lost");
+                                                              })
+                            .template is<cc::ContentWhole>();
                     run.require(is_whole && next == content + 1, "a content of one item is whole");
                 }
                 static_cast<void>(std::move(own).close(ctx));

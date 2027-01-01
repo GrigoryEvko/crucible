@@ -106,8 +106,9 @@ void close_with_a_chunk_in_hand(Door door, Item later_puts) noexcept {
                                                                            if (put_one(sink, door)) ++taken;
                                                                    })
                                 .template is<c::ContentPassed>();
-                CRUCIBLE_TEST_ASSERT(kTest, own.write_content(ctx, [&](auto&) noexcept { is_called = true; })
-                                                .template is<c::ConsumerGone>());
+                CRUCIBLE_TEST_ASSERT(
+                    kTest,
+                    own.write_content(ctx, [&](auto&) noexcept { is_called = true; }).template is<c::ConsumerGone>());
                 static_cast<void>(std::move(own).close(ctx));
             });
     }));
@@ -122,19 +123,27 @@ void close_at_each_point(std::size_t limit, Item contents, Item reads, bool writ
     WorkerCtx const ctx{eff::testing::bg()};
     static_cast<void>(c::mint_chunk_loop<Shape>(host_of(limit), [&](auto& loop, auto writer, auto reader) noexcept {
         for (Item content = 0; content < contents; ++content) {
-            CRUCIBLE_TEST_ASSERT(kTest, writer.write_content(ctx, [](auto& sink) noexcept {
-                                                  static_cast<void>(sink.put_each(
-                                                      kItems + 1, [](std::size_t position) noexcept { return Item{position}; }));
-                                              }).template is<c::ContentPassed>());
+            CRUCIBLE_TEST_ASSERT(kTest, writer
+                                            .write_content(ctx,
+                                                           [](auto& sink) noexcept {
+                                                               static_cast<void>(sink.put_each(
+                                                                   kItems + 1, [](std::size_t position) noexcept {
+                                                                       return Item{position};
+                                                                   }));
+                                                           })
+                                            .template is<c::ContentPassed>());
         }
         for (Item read = 0; read < reads; ++read)
             static_cast<void>(reader.try_read(ctx, [](Items) noexcept {}));
         // One more content reuses a chunk that came back, when two of them are free.
         if (2 * contents + 2 <= limit + reads) {
-            CRUCIBLE_TEST_ASSERT(kTest, writer.write_content(ctx, [](auto& sink) noexcept {
-                                                  for (Item put = 0; put <= kItems; ++put)
-                                                      static_cast<void>(sink.put(put));
-                                              }).template is<c::ContentPassed>());
+            CRUCIBLE_TEST_ASSERT(kTest, writer
+                                            .write_content(ctx,
+                                                           [](auto& sink) noexcept {
+                                                               for (Item put = 0; put <= kItems; ++put)
+                                                                   static_cast<void>(sink.put(put));
+                                                           })
+                                            .template is<c::ContentPassed>());
         }
         if (writer_first) {
             static_cast<void>(std::move(writer).close(ctx));
@@ -179,8 +188,8 @@ constexpr c::CachePlace kSecond{::fixy::topology::L3Slot{std::uint16_t{1}}};
 using WideShape = c::ChunksOf<Wide, c::ChunkBytes{10000}, c::MostChunks{4}>;
 void walk_the_wide_items() noexcept {
     WorkerCtx const ctx{eff::testing::bg()};
-    for (Item const items : ::fixy::FixedArray<Item, 14>{0, 1, 169, 170, 171, 340, 341, 413, 414, 415, 828, 829, 1655,
-                                                         1656}) {
+    for (Item const items :
+         ::fixy::FixedArray<Item, 14>{0, 1, 169, 170, 171, 340, 341, 413, 414, 415, 828, 829, 1655, 1656}) {
         static_cast<void>(c::mint_chunk_loop<WideShape>(
             c::HostFacts{.l2_bytes = 20000}, [&ctx, items](auto& loop, auto writer, auto reader) noexcept {
                 CRUCIBLE_TEST_ASSERT(kTest, loop.limit() == 4);
@@ -205,8 +214,7 @@ void walk_the_wide_items() noexcept {
                                                    ::fixy::FixedArray<Wide, 5> run{};
                                                    for (::fixy::Index<5> const place : ::fixy::IndexRange<5>{})
                                                        run.set(place, wide_of(at + place.raw()));
-                                                   static_cast<void>(
-                                                       sink.put_run(run.view().prefix_up_to(items - at)));
+                                                   static_cast<void>(sink.put_run(run.view().prefix_up_to(items - at)));
                                                }
                                            })
                             .template is<c::ContentPassed>();
