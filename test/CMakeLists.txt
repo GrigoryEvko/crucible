@@ -6425,7 +6425,7 @@ crucible_script_test(NAME plugin_moved_use_growth
 # same answer from the kind stale-borrow of the rule view-escape
 # (utils/tools/quarantine/live.cpp, the homes of an owner) and from their run
 # under AddressSanitizer.  Programs with regions get the answer of a model.  The
-# test has two fixed seeds, with 120 programs for each one, and the step
+# test has two fixed seeds, with 150 programs for each one, and the step
 # borrow-programs of `loop nightly` has 800 seeds.  A build with no
 # AddressSanitizer or with no plugin gives 77.
 crucible_script_test(NAME plugin_borrow_programs

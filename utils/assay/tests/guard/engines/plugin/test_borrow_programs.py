@@ -14,6 +14,12 @@ Model
     elements stay.  So a program that takes an element out of a list has no clear static answer.  The plugin can
     accept such a program when it is stale, and it can never refuse it when it is right.
 
+Guessed programs
+    GUESSED_PROGRAMS more functions of each file have steps whose callee moves two owners or writes the members of an
+    object, and then ends one of them.  The walk of the plugin does not follow the order of these events, so it counts
+    each one for each owner.  So the plugin can refuse such a program when it is right, and it can never accept it when
+    it is stale.
+
 Regions
     A second file of each seed holds REGION_PROGRAMS functions with two regions and two Views.  A region holds the right
     to write a run and no storage, so no run shows a defect, and the model alone tells the answer.  A read of a View
@@ -25,7 +31,7 @@ Answers
     The test compiles each file two times: with the plugin, and with no plugin as a program.  It runs each function
     under AddressSanitizer.  These answers fail the test:
       * the run of a program is stale and the model tells that it is right, or the opposite
-      * the plugin refuses a right program
+      * the plugin refuses a right program that is no guessed one
       * the plugin accepts a stale program with a clear answer
     The text of each failure holds the seed, the number and the lines of the program.
 
@@ -54,6 +60,7 @@ from assay.readers import compdb
 VOICE = "borrow programs"
 FLAGS_SOURCE = "/test/fixy/test_completion.cpp"
 PROGRAMS = 90
+GUESSED_PROGRAMS = 30
 REGION_PROGRAMS = 30
 DEFAULT_FILES = 2
 JOBS = 8
@@ -97,9 +104,12 @@ struct Snap final {
     View view{};
     std::uint32_t count = 0;
 };
-struct Two final {
+struct Two {
     View first{};
     View second{};
+};
+struct Three final : Two {
+    View third{};
 };
 template <class Owner>
 struct Wrap final {
@@ -188,46 +198,32 @@ template <class Owner>
     owner = Owner{};
     return sum_of(view);
 }
-}  // namespace
-
-"""
-
-REGION_PRELUDE = """// Random programs with regions and Views of their runs.
-#include <fixy/Core.h>
-#include <fixy/OwnedRegion.h>
-#include <foundation/Linear.h>
-#include <foundation/core/Region.h>
-#include <foundation/effects/Effect.h>
-
-#include <cstdint>
-#include <utility>
-
-namespace {
-struct RunTag final {
-    using permission_row = ::foundation::effects::Row<>;
-};
-using Region = ::fixy::OwnedRegion<std::uint32_t, RunTag>;
-using View = ::fixy::View<std::uint32_t const>;
-}  // namespace
-
-// The functions with no body stand for the ones of a different unit.
-void hand_on(Region region) noexcept;
-[[nodiscard]] Region pass_on(Region region) noexcept;
-[[nodiscard]] Region pass_value_first(Region region, View view) noexcept;
-[[nodiscard]] Region pass_view_first(View view, Region region) noexcept;
-void write_run(Region& region) noexcept;
-
-namespace {
-[[maybe_unused, nodiscard]] std::size_t size_of(View view) noexcept { return view.size(); }
-[[maybe_unused]] void end(Region region) noexcept { ::foundation::linear::drop(std::move(region).release()); }
-[[maybe_unused, nodiscard]] Region give_back(Region region) noexcept { return region; }
-[[maybe_unused, nodiscard]] Region take_value_first(Region region, View view) noexcept {
-    static_cast<void>(view.size());
-    return region;
+template <class Owner>
+[[maybe_unused]] void swap_times(Owner& one, Owner& two, std::uint32_t times) noexcept {
+    for (std::uint32_t turn = 0; turn < times; ++turn)
+        fc::swap(one, two);
 }
-[[maybe_unused, nodiscard]] Region take_view_first(View view, Region region) noexcept {
-    static_cast<void>(view.size());
-    return region;
+template <class Owner>
+[[maybe_unused]] void swap_and_end(Owner& one, Owner& two) noexcept {
+    fc::swap(one, two);
+    one = make<Owner>();
+}
+template <class Owner>
+[[maybe_unused]] void swap_and_take(Owner& one, Owner& two) noexcept {
+    fc::swap(one, two);
+    take(std::move(one));
+    one = make<Owner>();
+}
+template <class Owner>
+[[maybe_unused]] void put_over_and_end(Owner& one, Owner& two) noexcept {
+    one = std::move(two);
+    one = make<Owner>();
+    two = make<Owner>();
+}
+[[maybe_unused]] void turn_members(Two& two) noexcept {
+    View const kept = two.first;
+    two.first = two.second;
+    two.second = kept;
 }
 }  // namespace
 
@@ -342,6 +338,7 @@ class Program:
     is_stale: bool
     is_unclear: bool
     has_regions: bool = False
+    is_guessed: bool = False
 
     def text(self) -> str:
         """Return the function of the program."""
@@ -361,9 +358,10 @@ class Program:
 class Writer:
     """The writer of one program: each method adds one step, and tells the model what it does."""
 
-    def __init__(self, source: random.Random) -> None:
-        """Start with two owners that have storage."""
+    def __init__(self, source: random.Random, is_guessed: bool = False) -> None:
+        """Start with two owners that have storage.  With `is_guessed`, the program gets the guessed steps too."""
         self.source = source
+        self.is_guessed = is_guessed
         self.model = Model()
         self.lines: list[str] = []
         for name in ("one", "two"):
@@ -399,8 +397,26 @@ class Writer:
                 ),
             )
         )
+        if self.is_guessed and self.source.random() < 0.4:
+            form = self.guessed_view(owner, other, view)
         self.lines.append(f"{{ {form} }}" if form.endswith(";") else f"{view} = {form};")
         self.model.views[view] = self.model.names[owner]
+
+    def guessed_view(self, owner: str, other: str, view: str) -> str:
+        """Return lines that take `view` of `owner` out of an object whose members the walk does not tell apart."""
+        both = f"Two{{view_of({other}), view_of({owner})}}"
+        return self.source.choice(
+            (
+                f"Three const three{{{both}, view_of({other})}}; {view} = three.second;",
+                f"Three const three{{{both}, view_of({other})}}; Two const part = three; {view} = part.second;",
+                f"Two pair = {both}; turn_members(pair); {view} = pair.first;",
+                f"Two pair = {both}; auto const turn = [&pair]() noexcept {{ turn_members(pair); }}; turn(); "
+                f"{view} = pair.first;",
+                f"Two pair = {both}; fc::swap(pair.first, pair.second); {view} = pair.first;",
+                f"auto const [pair, mark] = fc::Record<Two, std::uint32_t>{{{both}, 3U}}; "
+                f"static_cast<void>(mark); {view} = pair.second;",
+            )
+        )
 
     def step(self) -> None:
         """Add one step that each owner of it can take."""
@@ -409,6 +425,9 @@ class Writer:
         name = source.choice(full) if full else ""
         other = "two" if name == "one" else "one"
         view = source.choice(("early", "late"))
+        if self.is_guessed and len(full) == 2 and source.random() < 0.4:
+            self.change_both(name, other)
+            return
         steps = [self.new_owner, self.clear]
         if len(full) == 2:
             steps += [
@@ -508,6 +527,25 @@ class Writer:
         self.lines.append(f"{self.source.choice(('fc::swap', 'std::swap'))}({name}, {other});")
         self.model.exchange(name, other)
 
+    def change_both(self, name: str, other: str) -> None:
+        """Let a callee or a loop move two owners, and end one of them."""
+        door = self.source.choice(("loop", "swap_times", "swap_and_end", "swap_and_take", "put_over_and_end"))
+        times = self.source.randint(0, 3)
+        if door == "loop":
+            self.lines.append(f"for (std::uint32_t turn = 0; turn < {times}U; ++turn) {{ fc::swap({name}, {other}); }}")
+        else:
+            self.lines.append(f"{door}({name}, {other}{f', {times}U' if door == 'swap_times' else ''});")
+        if door in ("loop", "swap_times"):
+            if times % 2 == 1:
+                self.model.exchange(name, other)
+        elif door == "put_over_and_end":
+            self.model.move(other, name)
+            self.model.make(name)
+            self.model.make(other)
+        else:
+            self.model.exchange(name, other)
+            self.model.make(name)
+
     def give_both(self, name: str, view: str) -> None:
         """Give a View and an owner to one call, whose body reads first or ends the owner first."""
         door = self.source.choice(("read_and_end", "end_and_read", "read_beside", "end_the_value_and_read"))
@@ -606,9 +644,9 @@ class Writer:
         self.lines.append(f"{{ {form} }}")
 
 
-def write_program(name: str, source: random.Random) -> Program:
+def write_program(name: str, source: random.Random, is_guessed: bool = False) -> Program:
     """Return one random program with the answers of the model."""
-    writer = Writer(source)
+    writer = Writer(source, is_guessed)
     writer.view()
     for _ in range(source.randint(1, 5)):
         writer.step()
@@ -617,7 +655,7 @@ def write_program(name: str, source: random.Random) -> Program:
     for view in ("early", "late"):
         writer.lines.append(f"sink += sum_of({view});")
         writer.model.read(view)
-    return Program(name, tuple(writer.lines), writer.model.is_stale, writer.model.is_unclear)
+    return Program(name, tuple(writer.lines), writer.model.is_stale, writer.model.is_unclear, is_guessed=is_guessed)
 
 
 def write_region_program(name: str, source: random.Random) -> Program:
@@ -675,7 +713,10 @@ def write_file(seed: int) -> tuple[str, list[Program]]:
     The owner of an even seed is an array, and the one of an odd seed is a class with an array.
     """
     source = random.Random(seed)
-    programs = [write_program(f"program_{number}", source) for number in range(PROGRAMS)]
+    programs = [
+        write_program(f"program_{number}", source, is_guessed=number >= PROGRAMS)
+        for number in range(PROGRAMS + GUESSED_PROGRAMS)
+    ]
     owner = "Held" if seed % 2 else "Items"
     calls = "".join(
         f"        case {number}: return static_cast<int>({program.name}() & 1U);\n"
@@ -850,7 +891,7 @@ def judge_file(tools: Tools, seed: int) -> tuple[list[str], int]:
             reasons.append(
                 f"the model tells {'stale' if program.is_stale else 'right'}, and the run tells the opposite"
             )
-        if number in refused and not program.is_stale:
+        if number in refused and not program.is_stale and not program.is_guessed:
             reasons.append("the plugin refuses a right program")
         if number not in refused and program.is_stale and not program.is_unclear:
             reasons.append("the plugin accepts a stale program")
@@ -905,7 +946,8 @@ def main(argv: list[str]) -> int:
         check_report.write_line(f"{VOICE}: {text}", is_error=True)
     stale = sum(count for _, count in judged)
     check_report.write_line(
-        f"{VOICE}: {options.files * PROGRAMS} programs of {options.files} seeds, {stale} of them stale, "
+        f"{VOICE}: {options.files * (PROGRAMS + GUESSED_PROGRAMS)} programs of {options.files} seeds, "
+        f"{stale} of them stale, "
         f"{options.files * REGION_PROGRAMS} programs with regions, {len(failures)} failures"
     )
     return ExitCode.FINDINGS if failures else ExitCode.OK
