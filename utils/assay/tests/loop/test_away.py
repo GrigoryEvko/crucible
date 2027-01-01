@@ -26,6 +26,7 @@ from assay.core import cache, git, jobserver, paths, testing
 from assay.core import record as cost_record
 from assay.loop import affected, away, away_far, farm_near, heavy, history, runs
 from assay.loop.away_far import AwayError
+from assay.loop.farm import Head
 
 # The most seconds that a case waits for a different process.  Such a wait ends only when the event never comes.
 WAIT_S = 300.0
@@ -333,12 +334,22 @@ def lost_cases(expect: testing.Expect) -> None:
         pids = host.work / "pids"
         script = f"echo $$ > '{host.work}/new'; mv '{host.work}/new' '{pids}'; while true; do sleep 0.05; done"
         lines: list[away.Line] = []
-        real = away.Line.__init__
+        real, real_send = away.Line.__init__, away.Line.send
 
         def opened(line: away.Line, far: away.Host, work: Path) -> None:
             """Open a connection, and keep it for the case."""
             real(line, far, work)
             lines.append(line)
+
+        def sent(line: away.Line, head: Head, body: bytes = b"") -> None:
+            """Send a message.  When the command runs, each later sign of life of the far process comes too late.
+
+            A busy host needs more than the short limit for the steps before the command, so they keep the long one.
+            """
+            real_send(line, head, body)
+            if head["kind"] == "run":
+                testing.wait_until(pids.is_file, WAIT_S)
+                away.LOST_S = 0.5
 
         def cut() -> None:
             """End the process of the connection when the command runs, as the end of ssh does."""
@@ -351,8 +362,9 @@ def lost_cases(expect: testing.Expect) -> None:
             with contextlib.ExitStack() as stack:
                 stack.enter_context(mock.patch.object(away.Line, "__init__", opened))
                 if silent:
-                    # The signs of life of the far process come too late.
-                    stack.enter_context(mock.patch.object(away, "LOST_S", 0.5))
+                    # sent() shortens the limit, and the end of this patch puts the preset value back.
+                    stack.enter_context(mock.patch.object(away, "LOST_S", away.LOST_S))
+                    stack.enter_context(mock.patch.object(away.Line, "send", sent))
                 else:
                     breaking.start()
                 code = host.run(script)
