@@ -92,8 +92,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Install ripgrep and fd
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep fd-find
+      # The build of the pinned CMake runs ninja (.github/actions/pinned-cmake).
+      - name: Install ripgrep, fd and ninja
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep fd-find ninja-build
 
       # The masters utils/bin/guard, utils/bin/loop and utils/bin/setup refuse
       # a Python that is older than 3.14, and the runner image ships an older one.
