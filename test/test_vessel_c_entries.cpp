@@ -109,6 +109,10 @@ struct CallerBytes {
 // case of the defaults holds the reports FAILURES, the period of each event
 // and the empty path, which names no directory, and it gives a Vigil.  The
 // record of the defaults of create_vigil holds a null path.
+//
+// A case with foreign bytes holds an address that no process maps at the place
+// of the path.  The shorter record of version 1 has such bytes behind it.  So a
+// create that follows them ends the test.
 struct RecordCase {
     uint32_t version = CRUCIBLE_CONFIGURATION_VERSION;
     uint32_t size = uint32_t{sizeof(CrucibleConfiguration)};
@@ -117,6 +121,7 @@ struct RecordCase {
     uint64_t pmu_period_hardware = 0;
     uint64_t recording_pause_ms = 10000;
     ::fixy::CText host_profiles{""};
+    bool has_foreign_bytes = false;
     uint32_t expected = CRUCIBLE_HANDLE_LIVE;
     ::fixy::TextView label{"the record of the defaults, with the empty path, gives a Vigil"};
 };
@@ -144,13 +149,22 @@ constexpr std::size_t kLongPathBytes = 4103;
 // is relative, holds a ".." part or passes 4096 characters.  It gives a Vigil
 // for an empty path, an absolute path, a period, each reports value, each
 // memory value and each longest pause.
-[[nodiscard]] ::fixy::FixedArray<RecordCase, 11> record_cases(::fixy::CText long_path) noexcept {
+[[nodiscard]] ::fixy::FixedArray<RecordCase, 13> record_cases(::fixy::CText long_path) noexcept {
     constexpr uint32_t kRefusedStatus = CRUCIBLE_HANDLE_REFUSED;
-    return ::fixy::FixedArray<RecordCase, 11>{
+    return ::fixy::FixedArray<RecordCase, 13>{
         RecordCase{.version = CRUCIBLE_CONFIGURATION_VERSION + 1,
                    .expected = kRefusedStatus,
                    .label = "a record of another version is refused"},
         RecordCase{.size = 40, .expected = kRefusedStatus, .label = "a record of another size is refused"},
+        RecordCase{.version = 1,
+                   .size = 48,
+                   .has_foreign_bytes = true,
+                   .expected = kRefusedStatus,
+                   .label = "the record of version 1 is refused, and nothing follows the bytes behind it"},
+        RecordCase{.size = 48,
+                   .has_foreign_bytes = true,
+                   .expected = kRefusedStatus,
+                   .label = "a record of another size is refused before a read of its path"},
         RecordCase{.perf_reports = 3, .expected = kRefusedStatus, .label = "a reports value past EACH_STEP is refused"},
         RecordCase{.tensor_memory = 2, .expected = kRefusedStatus, .label = "a memory value with no name is refused"},
         RecordCase{.tensor_memory = CRUCIBLE_TENSOR_MEMORY_OF_CRUCIBLE,
@@ -299,7 +313,8 @@ constexpr CrucibleConfiguration kDefaultConfiguration{
         .pmu_period_dynamic = 0,
         .pmu_period_software = 0,
         .recording_pause_ms = item.recording_pause_ms,
-        .host_profiles = ::foundation::core::foreign_c_str(item.host_profiles),
+        .host_profiles = item.has_foreign_bytes ? std::bit_cast<const char*>(uintptr_t{0x10})
+                                                : ::foundation::core::foreign_c_str(item.host_profiles),
     };
     return create_of(&record);
 }
@@ -862,7 +877,7 @@ void test_create_takes_the_record_of_the_configuration() {
            "a create with no record of the configuration is refused");
     ::fixy::FixedText<kLongPathBytes> const path = long_path_text();
     ::fixy::CText const long_path = ::fixy::mint_c_text(path.view()).expect("the long path ends with its zero");
-    ::fixy::FixedArray<RecordCase, 11> const cases = record_cases(long_path);
+    ::fixy::FixedArray<RecordCase, 13> const cases = record_cases(long_path);
     for (RecordCase const& item : cases.view()) {
         EXPECT(is_create_as_expected(item.expected, create_of_case(item)), item.label);
     }

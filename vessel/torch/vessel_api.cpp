@@ -272,12 +272,29 @@ struct ConfiguredParts {
     return ::foundation::core::NonZeroCount::check(::fixy::ElementCount{word});
 }
 
-// The words of a record of the configuration that a C caller gives, and the
-// foreign text of its path of the host profiles, which is no value for a null
-// path (configuration_words_of reads them).
+// The proof that a record of the configuration has the version and the size of
+// this library.  Another version keeps other bytes, or no byte at all, where
+// this one has a field.  So the words of a record hold this proof, and the one
+// door to it tests the two words that each version has.
+class KnownRecord final {
+public:
+    // The proof as an Option<KnownRecord>, or no value for another version or
+    // size.  The body deduces the Option, because the class is complete there.
+    [[nodiscard]] static constexpr auto check(uint32_t version, uint32_t size) noexcept {
+        using Known = ::fixy::Option<KnownRecord>;
+        const bool is_known = version == CRUCIBLE_CONFIGURATION_VERSION && size == sizeof(CrucibleConfiguration);
+        return is_known ? Known::some(KnownRecord{}) : Known{};
+    }
+
+private:
+    explicit constexpr KnownRecord() noexcept = default;
+};
+
+// The words of a known record of the configuration that a C caller gives, and
+// the foreign text of its path of the host profiles, which is no value for a
+// null path (configuration_words_of reads them).
 struct ConfigurationWords {
-    uint32_t version = 0;
-    uint32_t size = 0;
+    KnownRecord record;
     uint32_t perf_reports = 0;
     uint32_t tensor_memory = 0;
     uint64_t pmu_period_hardware = 0;
@@ -295,10 +312,7 @@ struct ConfigurationWords {
 configured_parts_of(::fixy::Option<ConfigurationWords> given) noexcept {
     using Parts = ::fixy::Option<ConfiguredParts>;
     CRUCIBLE_LET_ELSE(words, std::move(given), ::fixy::none);
-    const bool is_known_record = words.version == CRUCIBLE_CONFIGURATION_VERSION
-                              && words.size == sizeof(CrucibleConfiguration)
-                              && words.tensor_memory <= CRUCIBLE_TENSOR_MEMORY_OF_CRUCIBLE;
-    if (!is_known_record) return ::fixy::none;
+    if (words.tensor_memory > CRUCIBLE_TENSOR_MEMORY_OF_CRUCIBLE) return ::fixy::none;
     CRUCIBLE_LET_ELSE(reports, reports_of(words.perf_reports), ::fixy::none);
     ConfiguredParts parts{};
     parts.perf.reports = reports;
@@ -536,18 +550,20 @@ template <crucible::SlotSide Side>
 // the configuration, in characters before its zero: PATH_MAX of Linux.
 constexpr ::fixy::ElementCount kHostProfilesCharacters{4096};
 
-// The words of the record at configuration, or no value for a null record
-// and a path that passes the bound.  The door of a foreign C text reads the
+// The words of the record at configuration, or no value for a null record, for
+// one with another version or size, and for a path that passes the bound.  The
+// test of the version and the size reads the first eight bytes, and it comes
+// before each other read (KnownRecord).  The door of a foreign C text reads the
 // path with a bound of kHostProfilesCharacters characters and then the zero.
 // configured_parts_of checks the words outside this region.
 [[nodiscard]] static ::fixy::Option<ConfigurationWords>
 configuration_words_of(const CrucibleConfiguration* configuration) noexcept {
     CRUCIBLE_LET_ELSE(checked, crucible::vessel::as_array_typed(configuration, 1), ::fixy::none);
+    CRUCIBLE_LET_ELSE(known, KnownRecord::check(checked.value()->version, checked.value()->size), ::fixy::none);
     CRUCIBLE_LET_ELSE(path, ::fixy::mint_foreign_c_text(checked.value()->host_profiles, kHostProfilesCharacters),
                       ::fixy::none);
     return ::fixy::Option<ConfigurationWords>::some(ConfigurationWords{
-        .version = checked.value()->version,
-        .size = checked.value()->size,
+        .record = known,
         .perf_reports = checked.value()->perf_reports,
         .tensor_memory = checked.value()->tensor_memory,
         .pmu_period_hardware = checked.value()->pmu_period_hardware,
