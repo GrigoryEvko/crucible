@@ -1,7 +1,8 @@
 #pragma once
 
-// The proof that the calling thread holds the GIL of the Python interpreter,
-// and the read of the dispatch library that needs the proof.
+// The mint of the proof that the calling thread holds the GIL of the Python
+// interpreter (gil_proof.h), and the reads of the dispatch library that need
+// the proof.
 //
 // A C entry that reads a PyTorch object by its address reads the object only
 // while the calling thread holds the GIL.  Then no other Python thread runs,
@@ -12,33 +13,21 @@
 // the GIL.  So the entry asks the interpreter one time at its boundary, and
 // GilHeld carries the answer in its type.
 //
-// The door
-//   mint_gil_held is the only door to GilHeld.  It calls PyGILState_Check of
-//   the interpreter.  The library declares that function as a weak C symbol,
-//   and it does not link libpython.  In the Python process the symbol
-//   resolves to the interpreter.  In a process with no interpreter, the
-//   address of the symbol is null.  A null symbol and a thread that does not
-//   hold the GIL each give none, so a failed lookup refuses each read and
-//   reads no memory.
-//
-// The interpreter
-//   The proof is sound for an interpreter with a GIL.  A free-threaded
-//   interpreter runs Python threads at the same time, so the Python side
-//   calls no GIL entry in it (is_gil_enabled of crucible_native.py).
-//
-// The proof
-//   GilHeld holds nothing.  It does not copy, and the attribute thread_bound
-//   keeps it on the thread that made it.  The proof lives in the frame of the
-//   entry that made it, and the GIL stays held while that frame runs, because
-//   no code of the entry releases the GIL.
+// The mint
+//   mint_gil_held calls PyGILState_Check of the interpreter.  The library
+//   declares that function as a weak C symbol, and it does not link libpython.
+//   In the Python process the symbol resolves to the interpreter.  In a
+//   process with no interpreter, the address of the symbol is null.  A null
+//   symbol and a thread that does not hold the GIL each give none, so a failed
+//   lookup refuses each read and reads no memory.
 
+#include "gil_proof.h"
 #include "vessel_api.h"
 
 #include <crucible/Types.h>
 #include <fixy/Core.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
-#include <foundation/Transfer.h>
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[interpreter-python-check]: the interpreter of Python gives the check of its GIL as a weak C symbol")
 extern "C" {
@@ -47,21 +36,6 @@ extern "C" {
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 namespace crucible::vessel {
-
-// An Option of GilHeld needs the full class, so the friend declaration of the
-// mint deduces its return type, and the definition below gives it.
-class[[= ::foundation::transfer::thread_bound{}]] GilHeld {
-public:
-    GilHeld(GilHeld&&) noexcept = default;
-    GilHeld(const GilHeld&) = delete("a proof of the GIL names one call of one thread");
-    GilHeld& operator=(const GilHeld&) = delete("a proof of the GIL names one call of one thread");
-    GilHeld& operator=(GilHeld&&) = delete("a proof of the GIL names one call of one thread");
-    ~GilHeld() = default;
-
-private:
-    constexpr GilHeld() noexcept = default;
-    friend auto mint_gil_held() noexcept;
-};
 
 // Gives the proof when the calling thread holds the GIL of the interpreter,
 // and none when the process has no interpreter or the thread does not hold

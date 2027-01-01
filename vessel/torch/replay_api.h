@@ -10,8 +10,9 @@
 // prepare_replay builds the plan from the tensors of the forward that the
 // Vigil followed last, which ran under set_output_watch.  run_replay runs one
 // forward through it and gives the tensor of the returned value.  drop_replay
-// drops it.  Each entry runs under the GIL, on the thread that holds the Vigil
-// of the handle.
+// drops it.  The GIL guards the plans, so each entry that reads them takes the
+// proof of it (gil_proof.h).  It runs on the thread that holds the Vigil of the
+// handle.
 //
 // The outcome is a CRUCIBLE_REPLAY_* code (vessel_api.h), and the handle
 // status a CRUCIBLE_HANDLE_* code.  An error of PyTorch gives the status
@@ -19,6 +20,7 @@
 // libraries and the module build together, so these C++ entries carry no
 // layout note.
 
+#include "gil_proof.h"
 #include "vessel_api.h"
 
 #include <crucible/Types.h>
@@ -103,9 +105,10 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten-kernels-region]: the replay
 // gives the outcome RANDOM for a forward that drew.  The plan keeps a reference
 // of each bound tensor.  Each outcome other than DONE leaves the place with no
 // plan.
-CRUCIBLE_API ReplayStatus prepare_replay(CrucibleHandle handle, PlanPlace place, std::span<at::Tensor const> bound,
-                                         uint32_t n_asked, std::span<at::Tensor const> args,
-                                         std::span<at::Tensor const> returned, ForwardDraws draws) noexcept;
+CRUCIBLE_API ReplayStatus prepare_replay(GilHeld const& gil, CrucibleHandle handle, PlanPlace place,
+                                         std::span<at::Tensor const> bound, uint32_t n_asked,
+                                         std::span<at::Tensor const> args, std::span<at::Tensor const> returned,
+                                         ForwardDraws draws) noexcept;
 
 // The tensors that a replay gives.  Most forwards return one, which needs no memory of the
 // heap.
@@ -119,8 +122,8 @@ using ReplayResults = c10::SmallVector<at::Tensor, 1>;
 // caller gives an empty list.  A plan that no follow proved gives
 // UNPROVEN for the use answer when the input bytes are not those of the
 // prepare.
-CRUCIBLE_API ReplayStatus run_replay(CrucibleHandle handle, PlanPlace place, std::span<at::Tensor const> args,
-                                     ReplayUse use, ReplayResults& results) noexcept;
+CRUCIBLE_API ReplayStatus run_replay(GilHeld const& gil, CrucibleHandle handle, PlanPlace place,
+                                     std::span<at::Tensor const> args, ReplayUse use, ReplayResults& results) noexcept;
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
@@ -136,12 +139,11 @@ enum class OutputWatch : uint8_t {
 // The caller starts it before the forward that a prepare reads, and ends it
 // after.  A watched forward also keeps the bytes of the tensors that its Python code
 // makes from data (keep_made_tensor), up to drop_made_tensors.
-CRUCIBLE_API uint32_t set_output_watch(CrucibleHandle handle, OutputWatch watch) noexcept;
+CRUCIBLE_API uint32_t set_output_watch(GilHeld const& gil, CrucibleHandle handle, OutputWatch watch) noexcept;
 
 // Drops the bytes that the last watched forward left (keep_made_tensor), after its
-// prepare or its refusal.  Inside of a watched forward it changes nothing.  The caller
-// holds the GIL.
-CRUCIBLE_API void drop_made_tensors() noexcept;
+// prepare or its refusal.  Inside of a watched forward it changes nothing.
+CRUCIBLE_API void drop_made_tensors(GilHeld const& gil) noexcept;
 
 // The handle status, and the content hash of the region that the next forward
 // of a wrapped module replays in the Vigil, or 0 when the Vigil records it.
@@ -153,13 +155,13 @@ struct ModelRegion {
 
 // The region of the wrapped module with the number model
 // (Vigil::find_region_of_model).  The caller stands between two forwards.
-CRUCIBLE_API ModelRegion region_of_model(CrucibleHandle handle, uint8_t model) noexcept;
+CRUCIBLE_API ModelRegion region_of_model(GilHeld const& gil, CrucibleHandle handle, uint8_t model) noexcept;
 
 // Looks for a refused op in the region of region_of_model before its next forward.  The
 // outcome is the one that a prepare after a forward with no draw gives for the first such
 // op, DONE with no such op, or NO_REGION.  A prepare needs a trace of the forward, and this
 // scan needs none.  Linear in the ops of the region.
-CRUCIBLE_API ReplayStatus scan_region_of_model(CrucibleHandle handle, uint8_t model) noexcept;
+CRUCIBLE_API ReplayStatus scan_region_of_model(GilHeld const& gil, CrucibleHandle handle, uint8_t model) noexcept;
 
 // The mark that an eager call of a wrapped module gives the Vigil: its entry,
 // or its exit with a result or with an error.  The mark forgotten tells that the
@@ -208,8 +210,8 @@ enum class OpsAfterExit : uint8_t {
 // weight with another storage or another layout fails the compare of
 // run_replay, and the outcome is BINDING.  Another tensor in the place of a
 // weight is a write to a watched dict of the module, and the outcome is STALE.
-CRUCIBLE_API uint32_t mark_forward(CrucibleHandle handle, ForwardMark mark, uint8_t model, OpsAfterExit after,
-                                   OutputWatch watch) noexcept;
+CRUCIBLE_API uint32_t mark_forward(GilHeld const& gil, CrucibleHandle handle, ForwardMark mark, uint8_t model,
+                                   OpsAfterExit after, OutputWatch watch) noexcept;
 
 // The name of the op of a schema hash, such as the refused_op of a prepare,
 // which lives as long as the process, or none for a hash that no schema table
@@ -235,11 +237,11 @@ CRUCIBLE_API bool runs_unseen() noexcept;
 // Drops the plan at place, which a prepare for handle put there, and gives the
 // handle status.  LIVE and STALE mean that the plan is gone: a plan whose Vigil
 // ended belongs to no thread.  Each other status, such as WRONG_THREAD, leaves
-// the plan where it is.  The caller holds the GIL.
-CRUCIBLE_API uint32_t drop_replay(CrucibleHandle handle, PlanPlace place) noexcept;
+// the plan where it is.
+CRUCIBLE_API uint32_t drop_replay(GilHeld const& gil, CrucibleHandle handle, PlanPlace place) noexcept;
 
 // Drops each plan, also the plan of a Vigil that ended, so no plan holds a
-// tensor after the interpreter ends.  The caller holds the GIL.
-CRUCIBLE_API void drop_all_replays() noexcept;
+// tensor after the interpreter ends.
+CRUCIBLE_API void drop_all_replays(GilHeld const& gil) noexcept;
 
 }  // namespace crucible::vessel::replay

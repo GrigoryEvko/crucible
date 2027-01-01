@@ -1349,7 +1349,7 @@ class KeptWalk:
 
     def take(self, module: Any, session_hooks: frozenset[int]) -> ReplayPins | None:
         """Give the walk back when what it read is as it was, and keep none.  The caller opened the log of its try before,
-        and the log hears each object of the walk after the end of the watch too (unwatch_later of replay_module.cpp)."""
+        and the log hears each object of the walk after the end of the watch too (release_watch of replay_module.cpp)."""
         pins, watch = self._pins, self._watch
         self.clear()
         if watch is None:

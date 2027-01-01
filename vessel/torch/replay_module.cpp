@@ -257,6 +257,7 @@
 #include <Python.h>
 
 #include "dispatch_api.h"
+#include "gil_cell.h"
 #include "name_reader.h"
 #include "places.h"
 #include "replay_api.h"
@@ -300,13 +301,19 @@ struct PlanName {
     uint64_t number = 0;
 };
 
+// A plan that ended and that the library still has, and the handle of its Vigil.
+struct WaitingPlan {
+    PlanName name{};
+    CrucibleHandle handle = 0;
+};
+
 // The places of the plans.  Each one holds the number of its plan, the handle
 // of the Vigil, and the gate of the plan.  The table also holds the counts of the
 // module.  The GIL guards the table, so it holds no atomic.
 //
 // A plan can end while the library must not drop it: on another thread than the
 // one of its Vigil, or while a replay runs on it.  Its place then waits, and it
-// takes no other plan before free_waiting.
+// takes no other plan before free_waited.
 class PlanTable {
 public:
     // A free place for a plan of handle, with a name of its own, or none when
@@ -338,32 +345,25 @@ public:
     // The Vigil of the plan at a place.
     [[nodiscard]] CrucibleHandle handle_at(replay::PlanPlace place) const noexcept { return places_.at(place).handle; }
 
-    // Ends the plan with the name, when it did not end yet.  release(place) then
-    // ends its watch, and the place waits for free_waiting.
-    template <class Release>
-    void end(PlanName name, Release&& release) {
-        if (!holds(name)) return;
+    // Ends the plan with the name, and gives true when it did not end yet.  The caller then
+    // ends its watch (release_watch), and the place waits for free_waiting_places.
+    [[nodiscard]] bool end(PlanName name) noexcept {
+        if (!holds(name)) return false;
         set_phase_(name.place, Phase::waits);
-        release(name.place);
+        return true;
     }
 
-    // Ends the watch of the plan with the name through release(place), when the
-    // plan did not end yet.  The plan stays, and it can answer no call.
-    template <class Release>
-    void end_watch(PlanName name, Release&& release) {
-        if (!holds(name)) return;
+    // Closes the gate of the plan with the name, and gives true when the plan did not end
+    // yet.  The caller then ends its watch (release_watch).  The plan stays, and it can answer
+    // no call.
+    [[nodiscard]] bool end_watch(PlanName name) noexcept {
+        if (!holds(name)) return false;
         set_gate_(name.place, PlanGate::absent);
-        release(name.place);
+        return true;
     }
 
-    // Frees each place, and ends its watch through release(place).
-    template <class Release>
-    void free_every_place(Release&& release) {
-        for (const replay::PlanPlace place : ::fixy::IndexRange<replay::kPlanPlaces>{}) {
-            places_.set(place, Kept{});
-            release(place);
-        }
-    }
+    // Frees a place.
+    void free_place(replay::PlanPlace place) noexcept { places_.set(place, Kept{}); }
 
     // A replay starts on the plan with the name.  A kernel that runs Python code
     // can call the model again, so one replay can stand inside another.
@@ -382,21 +382,20 @@ public:
         return !holds(name);
     }
 
-    // Gives each plan that waits and has no running replay to drop(handle,
-    // place), and frees the place when the handle status says that the library
-    // holds the plan no more (drop_replay).  The end of that plan can run code of a
-    // program, which can free the place first and open a plan of its own there.
-    // That plan has another number, so it stays.  Linear in the places.
-    template <class Drop>
-    void free_waiting(Drop&& drop) {
-        for (const replay::PlanPlace place : ::fixy::IndexRange<replay::kPlanPlaces>{}) {
-            Kept const waiting = places_.at(place);
-            if (waiting.phase != Phase::waits || waiting.runs != 0) continue;
-            const uint32_t handle_status = drop(waiting.handle, place);
-            const bool is_dropped = handle_status == CRUCIBLE_HANDLE_LIVE || handle_status == CRUCIBLE_HANDLE_STALE;
-            if (is_dropped && places_.at(place).phase == Phase::waits && places_.at(place).number == waiting.number)
-                places_.set(place, Kept{});
-        }
+    // The plan at a place that waits and has no running replay, or none.
+    [[nodiscard]] ::fixy::Option<WaitingPlan> waiting_at(replay::PlanPlace place) const noexcept {
+        Kept const kept = places_.at(place);
+        if (kept.phase != Phase::waits || kept.runs != 0) return ::fixy::none;
+        return ::fixy::some(
+            WaitingPlan{.name = PlanName{.place = place, .number = kept.number}, .handle = kept.handle});
+    }
+
+    // Frees the place of a plan that waited, after the library dropped the plan.  The end of
+    // that plan can run code of a program, which can free the place first and open a plan of
+    // its own there.  That plan has another number, so it stays.
+    void free_waited(PlanName name) noexcept {
+        Kept const kept = places_.at(name.place);
+        if (kept.phase == Phase::waits && kept.number == name.number) free_place(name.place);
     }
 
     // The count of the places that hold a plan or wait.  Linear in the places.
@@ -417,17 +416,25 @@ public:
     // Counts an event that made a count of plans stale, when there is one.
     void count_event(std::size_t stale_plans) noexcept { watched_writes_ += stale_plans == 0 ? 0U : 1U; }
 
-    // True when the plan with the name can answer a call: it did not end, no
-    // event changed what it reads, and holds_references() finds each reference
-    // that no watcher sees.  A plan that a change made useless counts one stale
+    // Keeps the arguments of the class torch.nn.Parameter at the prepare of the plan with the
+    // name (parameters_of).
+    void keep_parameters(PlanName name, uint32_t parameter_arguments) noexcept {
+        Kept kept = places_.at(name.place);
+        kept.parameter_arguments = parameter_arguments;
+        places_.set(name.place, kept);
+    }
+
+    // The arguments of keep_parameters, when the plan with the name can answer a call: it did
+    // not end, no event changed what it reads, and holds_references() finds each reference
+    // that no watcher sees.  Else none.  A plan that a change made useless counts one stale
     // call.
     template <class HoldsReferences>
-    [[nodiscard]] bool admit(PlanName name, HoldsReferences&& holds_references) {
-        const PlanGate gate = holds(name) ? places_.at(name.place).gate : PlanGate::absent;
-        if (gate == PlanGate::absent) return false;
-        if (gate == PlanGate::current && holds_references()) return true;
+    [[nodiscard]] ::fixy::Option<uint32_t> admit(PlanName name, HoldsReferences&& holds_references) {
+        Kept const kept = places_.at(name.place);
+        if (!holds(name) || kept.gate == PlanGate::absent) return ::fixy::none;
+        if (kept.gate == PlanGate::current && holds_references()) return ::fixy::some(kept.parameter_arguments);
         ++stale_calls_;
-        return false;
+        return ::fixy::none;
     }
 
     [[nodiscard]] uint64_t watched_writes() const noexcept { return watched_writes_; }
@@ -450,6 +457,8 @@ private:
         PlanGate gate = PlanGate::absent;
         ::fixy::FixedArray<uint8_t, 2> pad{};
         uint32_t runs = 0;
+        uint32_t parameter_arguments = 0;
+        uint32_t pad1 = 0;
     };
 
     void set_gate_(replay::PlanPlace place, PlanGate gate) noexcept {
@@ -469,50 +478,17 @@ private:
     ::fixy::FixedArray<Kept, replay::kPlanPlaces> places_{};
 };
 
-// The places of the plans of the process.  The GIL guards them.
-CRUCIBLE_PROCESS_WIDE inline constinit PlanTable plan_table{};
-
-// Drops each plan that ended on another thread than the one of its Vigil.  Each
-// prepare, each end of a plan and the end of a session do it, so such a plan holds
-// its weights only up to the next one of its session.  Linear in the places.
-static void free_waiting_places() {
-    plan_table.free_waiting(
-        [](CrucibleHandle handle, replay::PlanPlace place) { return replay::drop_replay(handle, place); });
-}
-
-// A place for a plan of handle (PlanTable::open), after the plans that waited.
-[[nodiscard]] static ::fixy::Option<PlanName> open_place(CrucibleHandle handle) {
-    free_waiting_places();
-    return plan_table.open(handle);
-}
-
-// Ends the plan with the name, when it did not end yet: its watch at once through
-// release(place), and the plan of the library now or later (PlanTable).
-template <class Release>
-static void end_plan(PlanName name, Release&& release) {
-    plan_table.end(name, release);
-    free_waiting_places();
-}
-
-// Ends the plan with the name (end_plan), and drops what the last armed forward left for
-// its prepare.
-template <class Release>
-static void end_plan_and_forward(PlanName name, Release&& release) {
-    end_plan(name, release);
-    replay::drop_made_tensors();
-}
-
 // The handle status of the mark of a word of Python: the mark in its low two
 // bits (ForwardMark), an option of the mark in the next bit, and the number of
 // the module above them.  The option of an entry is the watch of the forward
 // (OutputWatch), and the option of an exit is the reader of the ops after it
 // (OpsAfterExit).
-[[nodiscard]] static uint32_t mark_by_word(CrucibleHandle handle, uint64_t word) noexcept {
+[[nodiscard]] static uint32_t mark_by_word(GilHeld const& gil, CrucibleHandle handle, uint64_t word) noexcept {
     return ::fixy::enum_from<replay::ForwardMark>(static_cast<uint8_t>(word & 3))
         .match(
-            [handle, word](replay::ForwardMark mark) noexcept {
+            [&gil, handle, word](replay::ForwardMark mark) noexcept {
                 const bool has_option = (word & 4) != 0;
-                return replay::mark_forward(handle, mark, ::fixy::saturating_narrow<uint8_t>(word >> 3),
+                return replay::mark_forward(gil, handle, mark, ::fixy::saturating_narrow<uint8_t>(word >> 3),
                                             has_option ? replay::OpsAfterExit::unread : replay::OpsAfterExit::read,
                                             has_option ? replay::OutputWatch::on : replay::OutputWatch::off);
             },
@@ -520,7 +496,7 @@ static void end_plan_and_forward(PlanName name, Release&& release) {
 }
 
 // The watch of the outputs of one Vigil across an armed forward
-// (set_output_watch of replay_api.h).  The GIL guards it.
+// (set_output_watch of replay_api.h).
 class OutputArm {
 public:
     // Starts the watch of the Vigil of handle, and gives the status of the
@@ -529,23 +505,23 @@ public:
     // One Vigil has a watch at one time, because the dispatch library keeps one set of the
     // tensors that a forward makes from data.  So a start inside of the forward of another
     // Vigil, on another thread, gives REFUSED.
-    [[nodiscard]] uint32_t start(CrucibleHandle handle) noexcept {
+    [[nodiscard]] uint32_t start(GilHeld const& gil, CrucibleHandle handle) noexcept {
         if (watched_.is_some() && !is_of(handle)) return CRUCIBLE_HANDLE_REFUSED;
-        const uint32_t handle_status = replay::set_output_watch(handle, replay::OutputWatch::on);
+        const uint32_t handle_status = replay::set_output_watch(gil, handle, replay::OutputWatch::on);
         if (handle_status == CRUCIBLE_HANDLE_LIVE) watched_ = ::fixy::Option<CrucibleHandle>::some(handle);
         return handle_status;
     }
 
     // Ends the watch of the Vigil of handle, and leaves the one of another Vigil.
-    void end_of(CrucibleHandle handle) noexcept {
-        if (is_of(handle)) end();
+    void end_of(GilHeld const& gil, CrucibleHandle handle) noexcept {
+        if (is_of(handle)) end(gil);
     }
 
     // Ends the watch, when there is one.  A Vigil that ended inside the
     // forward has no watch to end, so the status of its handle says nothing.
-    void end() noexcept {
+    void end(GilHeld const& gil) noexcept {
         for (CrucibleHandle const handle : watched_)
-            static_cast<void>(replay::set_output_watch(handle, replay::OutputWatch::off));
+            static_cast<void>(replay::set_output_watch(gil, handle, replay::OutputWatch::off));
         watched_ = ::fixy::none;
     }
 
@@ -802,6 +778,220 @@ template <typename Fold>
     return has_plain_arguments && replay::has_plain_dispatch_state() ? word | 1 : 0;
 }
 
+// The places of the plans of the process.  The GIL guards them, so each function that opens
+// the table takes the proof of the GIL.  The end of a plan can run code of a program, which
+// can open the table again.  So each function here closes its frame before it ends one
+// (GilCell).
+CRUCIBLE_PROCESS_WIDE inline constinit GilCell<PlanTable> plan_table{};
+
+// Drops each plan that ended on another thread than the one of its Vigil.  Each
+// prepare, each end of a plan and the end of a session do it, so such a plan holds
+// its weights only up to the next one of its session.  Linear in the places.
+static void free_waiting_places(GilHeld const& gil) {
+    for (const replay::PlanPlace place : ::fixy::IndexRange<replay::kPlanPlaces>{}) {
+        const ::fixy::Option<WaitingPlan> waiting =
+            plan_table.with(gil, [place](PlanTable const& table) noexcept { return table.waiting_at(place); });
+        for (WaitingPlan const& plan : waiting) {
+            const uint32_t handle_status = replay::drop_replay(gil, plan.handle, place);
+            // The library holds the plan no more.
+            if (handle_status == CRUCIBLE_HANDLE_LIVE || handle_status == CRUCIBLE_HANDLE_STALE)
+                plan_table.with(gil, [name = plan.name](PlanTable& table) noexcept { table.free_waited(name); });
+        }
+    }
+}
+
+// A place for a plan of handle (PlanTable::open), after the plans that waited.
+[[nodiscard]] static ::fixy::Option<PlanName> open_place(GilHeld const& gil, CrucibleHandle handle) {
+    free_waiting_places(gil);
+    return plan_table.with(gil, [handle](PlanTable& table) noexcept { return table.open(handle); });
+}
+
+// True while the plan with the name did not end.
+[[nodiscard]] static bool holds_plan(GilHeld const& gil, PlanName name) noexcept {
+    return plan_table.with(gil, [name](PlanTable const& table) noexcept { return table.holds(name); });
+}
+
+// Ends the plan with the name, when it did not end yet: its watch at once through
+// release(gil, place), and the plan of the library now or later (PlanTable).
+template <class Release>
+static void end_plan(GilHeld const& gil, PlanName name, Release&& release) {
+    if (plan_table.with(gil, [name](PlanTable& table) noexcept { return table.end(name); })) release(gil, name.place);
+    free_waiting_places(gil);
+}
+
+// Ends the plan with the name (end_plan), and drops what the last armed forward left for
+// its prepare.
+template <class Release>
+static void end_plan_and_forward(GilHeld const& gil, PlanName name, Release&& release) {
+    end_plan(gil, name, release);
+    replay::drop_made_tensors(gil);
+}
+
+// Ends the watch of the plan with the name through release(gil, place), when the plan did not
+// end yet.
+template <class Release>
+static void end_watch_of_plan(GilHeld const& gil, PlanName name, Release&& release) {
+    if (plan_table.with(gil, [name](PlanTable& table) noexcept { return table.end_watch(name); }))
+        release(gil, name.place);
+}
+
+// Frees each place, and ends its watch through release(gil, place).
+template <class Release>
+static void free_every_place(GilHeld const& gil, Release&& release) {
+    for (const replay::PlanPlace place : ::fixy::IndexRange<replay::kPlanPlaces>{}) {
+        plan_table.with(gil, [place](PlanTable& table) noexcept { table.free_place(place); });
+        release(gil, place);
+    }
+}
+
+// True when the plan with the name did not end and no event changed what it reads.
+[[nodiscard]] static bool is_current_plan(GilHeld const& gil, PlanName name) noexcept {
+    return plan_table.with(gil, [name](PlanTable const& table) noexcept { return table.is_current(name); });
+}
+
+// A replay starts on the plan with the name (PlanTable::start_run).  Gives the Vigil of the plan.
+[[nodiscard]] static CrucibleHandle start_run(GilHeld const& gil, PlanName name) noexcept {
+    return plan_table.with(gil, [name](PlanTable& table) noexcept {
+        table.start_run(name);
+        return table.handle_at(name.place);
+    });
+}
+
+// A replay ends on the plan with the name.  Gives true when the plan ended during the replay.
+[[nodiscard]] static bool end_run(GilHeld const& gil, PlanName name) noexcept {
+    return plan_table.with(gil, [name](PlanTable& table) noexcept { return table.end_run(name); });
+}
+
+// The counts of the watched writes, of the stale calls and of the used places.
+struct PlanCounts {
+    uint64_t watched_writes = 0;
+    uint64_t stale_calls = 0;
+    uint64_t used_places = 0;
+};
+
+[[nodiscard]] static PlanCounts counts_of_plans(GilHeld const& gil) noexcept {
+    return plan_table.with(gil, [](PlanTable const& table) noexcept {
+        return PlanCounts{.watched_writes = table.watched_writes(),
+                          .stale_calls = table.stale_calls(),
+                          .used_places = table.used_places()};
+    });
+}
+
+// Keeps the arguments of the class torch.nn.Parameter of a plan (PlanTable::keep_parameters).
+static void keep_parameters(GilHeld const& gil, PlanName name, uint32_t parameter_arguments) noexcept {
+    plan_table.with(gil, [name, parameter_arguments](PlanTable& table) noexcept {
+        table.keep_parameters(name, parameter_arguments);
+    });
+}
+
+// The arguments of keep_parameters, when the plan with the name can answer a call, or none
+// (PlanTable::admit).  holds_references() runs inside of the frame of the table.
+template <class HoldsReferences>
+[[nodiscard]] static ::fixy::Option<uint32_t> admit_plan(GilHeld const& gil, PlanName name,
+                                                         HoldsReferences&& holds_references) {
+    return plan_table.with(
+        gil, [name, &holds_references](PlanTable& table) noexcept { return table.admit(name, holds_references); });
+}
+
+// Makes each plan of a run of watch rows stale that reads what an event changed, and counts
+// the event when there is one.  The run starts at the row first, and place_at(row) gives the
+// place of the plan of a row.  Linear in the rows of the run.
+template <class IsInRun, class PlaceAt, class IsRead>
+static void note_event(GilHeld const& gil, std::size_t first, IsInRun&& is_in_run, PlaceAt&& place_at,
+                       IsRead&& is_read) {
+    plan_table.with(gil, [first, &is_in_run, &place_at, &is_read](PlanTable& table) noexcept {
+        table.count_event(count_run(first, is_in_run, [&table, &place_at, &is_read](std::size_t row) {
+            return table.note_change(place_at(row), is_read(row));
+        }));
+    });
+}
+
+// The ids of the watchers of the dicts, of the types and of the functions, or -1 for none.
+struct WatcherIds {
+    int dicts = -1;
+    int types = -1;
+    int functions = -1;
+};
+
+// The words of the module that name no object of Python: the ids of its watchers, the count of
+// the live module objects, and the arm of an eager forward (arm and disarm).
+//
+// The words belong to the process, not to one module object: each exec of the module from
+// this library, such as a second module_from_spec of its path, gives a new module object over
+// the same words.  A watcher is a resource of the interpreter, which gives an interpreter only
+// a few ids of each kind, so the first exec registers them and each later exec takes the same
+// ids.  The free of the last live module object drops the plans and the watches and clears the
+// three watchers.
+struct ModuleWords {
+    WatcherIds watchers{};
+    uint32_t live_modules = 0;
+    OutputArm armed_outputs{};
+};
+CRUCIBLE_PROCESS_WIDE inline constinit GilCell<ModuleWords> module_words{};
+
+[[nodiscard]] static WatcherIds watchers_of_module(GilHeld const& gil) noexcept {
+    return module_words.with(gil, [](ModuleWords const& words) noexcept { return words.watchers; });
+}
+
+// Gives the module each id that it does not have, in the order of the functions, and true.
+// False when a function gives none, and the later ones do not run then.
+template <class AddDicts, class AddTypes, class AddFunctions>
+[[nodiscard]] static bool add_watchers(GilHeld const& gil, AddDicts&& add_dicts, AddTypes&& add_types,
+                                       AddFunctions&& add_functions) {
+    WatcherIds ids = watchers_of_module(gil);
+    const auto fill = [](int& id, auto&& add) {
+        if (id < 0) id = add();
+        return id >= 0;
+    };
+    const bool has_each =
+        fill(ids.dicts, add_dicts) && fill(ids.types, add_types) && fill(ids.functions, add_functions);
+    module_words.with(gil, [ids](ModuleWords& words) noexcept { words.watchers = ids; });
+    return has_each;
+}
+
+// Takes each id from the module, and gives it to the function that clears it.
+template <class ClearDicts, class ClearTypes, class ClearFunctions>
+static void clear_watchers(GilHeld const& gil, ClearDicts&& clear_dicts, ClearTypes&& clear_types,
+                           ClearFunctions&& clear_functions) {
+    const WatcherIds ids = watchers_of_module(gil);
+    module_words.with(gil, [](ModuleWords& words) noexcept { words.watchers = WatcherIds{}; });
+    if (ids.dicts >= 0) static_cast<void>(clear_dicts(ids.dicts));
+    if (ids.types >= 0) static_cast<void>(clear_types(ids.types));
+    if (ids.functions >= 0) static_cast<void>(clear_functions(ids.functions));
+}
+
+[[nodiscard]] static bool has_live_module(GilHeld const& gil) noexcept {
+    return module_words.with(gil, [](ModuleWords const& words) noexcept { return words.live_modules != 0; });
+}
+
+// Counts one more live module object.
+static void count_module(GilHeld const& gil) noexcept {
+    module_words.with(gil, [](ModuleWords& words) noexcept { ++words.live_modules; });
+}
+
+// Counts one live module object less.  Gives true for the last one, and ends the watch of the
+// outputs then.
+[[nodiscard]] static bool uncount_module(GilHeld const& gil) noexcept {
+    return module_words.with(gil, [&gil](ModuleWords& words) noexcept {
+        if (words.live_modules == 0) return false;
+        --words.live_modules;
+        if (words.live_modules != 0) return false;
+        words.armed_outputs.end(gil);
+        return true;
+    });
+}
+
+// Starts the watch of the outputs of a Vigil (OutputArm::start).
+[[nodiscard]] static uint32_t start_arm(GilHeld const& gil, CrucibleHandle handle) noexcept {
+    return module_words.with(
+        gil, [&gil, handle](ModuleWords& words) noexcept { return words.armed_outputs.start(gil, handle); });
+}
+
+// Ends the watch of the outputs of a Vigil (OutputArm::end_of).
+static void end_arm(GilHeld const& gil, CrucibleHandle handle) noexcept {
+    module_words.with(gil, [&gil, handle](ModuleWords& words) noexcept { words.armed_outputs.end_of(gil, handle); });
+}
+
 }  // namespace crucible::vessel::replay_module
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-module](downcast, stale-borrow): the replay module gives the replay entries to CPython.  A test of the type comes before each cast to the struct of an object, in the same function or at the prepare.  The pinned tuple holds a strong reference of each object of a watch row")
@@ -845,46 +1035,6 @@ struct PinnedState {
     std::vector<PinnedObject> objects{};
 };
 
-// The state of the module: the id of its dict watcher, of its type watcher
-// and of its function watcher, the count of the live module objects, and the
-// exception type of a refused handle.  The GIL guards each field.  plan_table
-// keeps the handle and the gate of the plan of each pinned state (plan_pins).
-//
-// The state belongs to the process, not to one module object: each exec of
-// the module from this library, such as a second module_from_spec of its
-// path, gives a new module object over the same state.  A watcher is a
-// resource of the interpreter, which gives an interpreter only a few ids of
-// each kind, so the first exec registers them and each later exec takes the
-// same ids.  The free of the last live module object drops the plans and the
-// watches and clears the three watchers.
-struct ModuleState {
-    int watcher = -1;
-    int type_watcher = -1;
-    int function_watcher = -1;
-    uint32_t live_modules = 0;
-    // The arguments of the class torch.nn.Parameter at the prepare of each
-    // plan (parameters_of).
-    std::array<uint32_t, crucible::vessel::replay::kPlanPlaces> parameter_arguments{};
-    PyObject* handle_status_error = nullptr;
-    // The arm of an eager forward (arm and disarm): the watch of the outputs of its Vigil.
-    OutputArm armed_outputs{};
-    // The open logs (begin_log and end_log), and each dict and each type whose watch can end
-    // after the last log (stop_listening).  The first exec makes the two lists of Python, and
-    // the process keeps them.
-    PyObject* logs = nullptr;
-    PyObject* listened = nullptr;
-};
-
-CRUCIBLE_PROCESS_WIDE inline constinit ModuleState state{};
-
-// The pinned state of the plan at each place, which the first exec of the
-// module fills.  The GIL guards it.  The arrays of a pinned state have a
-// destructor, and a static object with one registers with the C library.  So the
-// states are in an Immortal, and release_watch empties each one.
-CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Immortal<
-    std::array<PinnedState, crucible::vessel::replay::kPlanPlaces>>
-    plan_pins{};
-
 // One object that a plan watches: a dict, a type or a function, or a globals
 // dict with the names that the plan reads in it.  The names are null for an
 // object whose each change makes the plan stale.  The tuple of the pinned state
@@ -895,12 +1045,54 @@ struct WatchRow {
     crucible::vessel::replay::PlanPlace place = ::fixy::index<0>();
 };
 
-// The watch rows of all plans, in the order of the address of their objects.  So
-// an event finds the plans of its object with one search, however many plans the
-// process holds.  A loop of a script writes some globals in each iteration, and
-// each of these writes is an event.  The order decides nothing that a caller
-// sees.  The GIL guards the rows, and they are in an Immortal as plan_pins is.
-CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Immortal<std::vector<WatchRow>> watch_rows{};
+// The objects of Python that the module holds: the exception type of a refused
+// handle, the lists of its logs, and what each plan of plan_table watches.  They
+// belong to the process, as ModuleWords does.
+struct ModuleState {
+    PyObject* handle_status_error = nullptr;
+    // The open logs (begin_log and end_log), and each dict and each type whose watch can end
+    // after the last log (stop_listening).  The first exec makes the two lists of Python, and
+    // the process keeps them.
+    PyObject* logs = nullptr;
+    PyObject* listened = nullptr;
+    // The pinned state of the plan at each place, which the first exec of the
+    // module fills.  The arrays of a pinned state have a destructor, and a static
+    // object with one registers with the C library.  So the states are in an
+    // Immortal, and release_watch empties each one.
+    ::foundation::core::Immortal<std::array<PinnedState, crucible::vessel::replay::kPlanPlaces>> pins{};
+    // The watch rows of all plans, in the order of the address of their objects.  So
+    // an event finds the plans of its object with one search, however many plans the
+    // process holds.  A loop of a script writes some globals in each iteration, and
+    // each of these writes is an event.  The order decides nothing that a caller
+    // sees.  The rows are in an Immortal as the pinned states are.
+    ::foundation::core::Immortal<std::vector<WatchRow>> rows{};
+
+    // The pinned state of the plan at a place.
+    [[nodiscard]] PinnedState& pins_at(crucible::vessel::replay::PlanPlace place) noexcept {
+        return (*pins.get())[place.raw()];
+    }
+};
+
+// The one such state.  The GIL guards it, so each function that opens it takes
+// the proof of the GIL.  No body calls anything that can run code of a program, such as
+// the end of an object of Python, because that code can end a plan and open the state
+// again (GilCell).
+CRUCIBLE_PROCESS_WIDE inline constinit crucible::vessel::GilCell<ModuleState> module_state{};
+
+// A field of the state that holds one object of Python, or null.
+using ObjectField = PyObject* ModuleState::*;
+
+// The object of a field, a borrow of the reference that the state holds.
+[[nodiscard]] static PyObject* read_field(GilHeld const& gil, ObjectField field) noexcept {
+    return module_state.with(gil, [field](ModuleState const& state) noexcept { return state.*field; });
+}
+
+// Gives a field the reference of an object, or null, and gives the reference before it to the
+// caller, who ends it after the frame.
+[[nodiscard]] static PyObject* exchange_field(GilHeld const& gil, ObjectField field, PyObject* next) noexcept {
+    return module_state.with(gil,
+                             [field, next](ModuleState& state) noexcept { return std::exchange(state.*field, next); });
+}
 
 // The item at place of a tuple, a borrow of the reference that the tuple holds.
 // CPython makes sure that the object is a tuple with that place, and the process
@@ -1189,24 +1381,24 @@ private:
 
 // The place of the first watch row of object, or of a row of another object when
 // no plan watches it.  Logarithmic in the rows.
-[[nodiscard]] static std::size_t first_watch_of(PyObject* object) {
-    std::vector<WatchRow> const& rows = *watch_rows.get();
+[[nodiscard]] static std::size_t first_watch_of(std::vector<WatchRow> const& rows, PyObject* object) noexcept {
     const WatchRow sought{.object = object};
     return first_place(rows.size(), [&rows, &sought](std::size_t at) { return stands_before(rows[at], sought); });
 }
 
 // True when the row at a place is a watch row of object.
-[[nodiscard]] static bool is_watch_of(PyObject* object, std::size_t place) {
-    std::vector<WatchRow> const& rows = *watch_rows.get();
+[[nodiscard]] static bool is_watch_of(std::vector<WatchRow> const& rows, PyObject* object, std::size_t place) noexcept {
     return place < rows.size() && rows[place].object == object;
 }
 
 // True when a plan watches object.
-[[nodiscard]] static bool is_watched(PyObject* object) { return is_watch_of(object, first_watch_of(object)); }
+[[nodiscard]] static bool is_watched(std::vector<WatchRow> const& rows, PyObject* object) noexcept {
+    return is_watch_of(rows, object, first_watch_of(rows, object));
+}
 
 // Adds the watch rows of the pinned state of the plan at a place.  Linear in the
 // rows of all plans, plus the sort of the new ones.
-static void add_watches(PyObject* pinned, replay::PlanPlace place) {
+static void add_watches(GilHeld const& gil, PyObject* pinned, replay::PlanPlace place) {
     std::vector<WatchRow> added{};
     const auto add = [&added, place](PyObject* object) { added.push_back({.object = object, .place = place}); };
     for_each_item(part_of(pinned, PinnedPart::dicts), add);
@@ -1216,10 +1408,12 @@ static void add_watches(PyObject* pinned, replay::PlanPlace place) {
         added.push_back({.object = item_of(pair, 0), .names = item_of(pair, 1), .place = place});
     });
     std::sort(added.begin(), added.end(), stands_before);
-    std::vector<WatchRow>& rows = *watch_rows.get();
-    std::vector<WatchRow> merged(rows.size() + added.size());
-    std::merge(rows.begin(), rows.end(), added.begin(), added.end(), merged.begin(), stands_before);
-    rows = std::move(merged);
+    module_state.with(gil, [&added](ModuleState& state) noexcept {
+        std::vector<WatchRow>& rows = *state.rows.get();
+        std::vector<WatchRow> merged(rows.size() + added.size());
+        std::merge(rows.begin(), rows.end(), added.begin(), added.end(), merged.begin(), stands_before);
+        rows = std::move(merged);
+    });
 }
 
 // True when a change of the watched object of a row, at key, changes what its
@@ -1237,14 +1431,16 @@ static void add_watches(PyObject* pinned, replay::PlanPlace place) {
 // code: such code can end a plan, whose rows leave, and the walk would then pass
 // over the row of another plan.  Logarithmic in the rows, and linear in the plans
 // that watch object.
-static void note_change(PyObject* object, PyObject* key) {
+static void note_change(GilHeld const& gil, PyObject* object, PyObject* key) {
     const PendingError program{PyErr_GetRaisedException()};
-    std::vector<WatchRow> const& rows = *watch_rows.get();
-    plan_table.count_event(count_run(
-        first_watch_of(object), [object](std::size_t place) { return is_watch_of(object, place); },
-        [&rows, key](std::size_t place) {
-            return plan_table.note_change(rows[place].place, is_read(rows[place], key));
-        }));
+    module_state.with(gil, [&gil, object, key](ModuleState& state) noexcept {
+        std::vector<WatchRow> const& rows = *state.rows.get();
+        note_event(
+            gil, first_watch_of(rows, object),
+            [&rows, object](std::size_t row) { return is_watch_of(rows, object, row); },
+            [&rows](std::size_t row) { return rows[row].place; },
+            [&rows, key](std::size_t row) { return is_read(rows[row], key); });
+    });
 }
 
 // The item at place of a list, a borrow of the reference that the list holds.  The caller
@@ -1300,20 +1496,22 @@ static void add_event(PyObject* log, PyObject* object, PyObject* key, PyObject* 
 
 // Adds an event of a watched dict, type or function to each open log.  The key is null for a
 // change of the whole object, and the log then holds None.  Linear in the logs.
-static void log_event(PyObject* object, PyObject* key) {
-    if (count_of(state.logs) == 0) return;
+static void log_event(GilHeld const& gil, PyObject* object, PyObject* key) {
+    PyObject* const logs = read_field(gil, &ModuleState::logs);
+    if (count_of(logs) == 0) return;
     const PendingError program{PyErr_GetRaisedException()};
     PyObject* const code = code_of_writer();
-    for_each_row(state.logs,
+    for_each_row(logs,
                  [object, key, code](PyObject* log) { add_event(log, object, key == nullptr ? Py_None : key, code); });
     Py_DECREF(code);
 }
 
 // The callback of the dict watcher: the plans that read what the event changed
 // are stale (note_change), and each open log gets the event.
-static int on_dict_event(PyDict_WatchEvent /*event*/, PyObject* dict, PyObject* key, PyObject* /*value*/) {
-    note_change(dict, key);
-    log_event(dict, key);
+static int on_dict_event(GilHeld const& gil, PyDict_WatchEvent /*event*/, PyObject* dict, PyObject* key,
+                         PyObject* /*value*/) {
+    note_change(gil, dict, key);
+    log_event(gil, dict, key);
     return 0;
 }
 
@@ -1329,9 +1527,9 @@ static int on_dict_event(PyDict_WatchEvent /*event*/, PyObject* dict, PyObject* 
 // The change that clears a tag ends the plan first, also when the tag was the
 // last one that CPython gives to the type.  The next prepare then finds a type
 // with no tag.
-static int on_type_event(PyTypeObject* type) {
-    note_change(&type->ob_base.ob_base, nullptr);
-    log_event(&type->ob_base.ob_base, nullptr);
+static int on_type_event(GilHeld const& gil, PyTypeObject* type) {
+    note_change(gil, &type->ob_base.ob_base, nullptr);
+    log_event(gil, &type->ob_base.ob_base, nullptr);
     return 0;
 }
 
@@ -1339,47 +1537,58 @@ static int on_type_event(PyTypeObject* type) {
 // each function of the interpreter, so an event other than a change returns
 // at once.  A change of the code, the defaults or the keyword defaults of a
 // function makes each plan stale that watches the function.
-static int on_function_event(PyFunction_WatchEvent event, PyFunctionObject* function, PyObject* /*new_value*/) {
+static int on_function_event(GilHeld const& gil, PyFunction_WatchEvent event, PyFunctionObject* function,
+                             PyObject* /*new_value*/) {
     if (event != PyFunction_EVENT_MODIFY_CODE && event != PyFunction_EVENT_MODIFY_DEFAULTS
         && event != PyFunction_EVENT_MODIFY_KWDEFAULTS)
         return 0;
-    note_change(&function->ob_base, nullptr);
-    log_event(&function->ob_base, nullptr);
+    note_change(gil, &function->ob_base, nullptr);
+    log_event(gil, &function->ob_base, nullptr);
     return 0;
 }
 
-// Unwatches a dict or a type that no plan watches.
-static void unwatch(PyObject* object) {
-    if (is_watched(object)) return;
-    static_cast<void>(is_dict(object) ? PyDict_Unwatch(state.watcher, object)
-                                      : PyType_Unwatch(state.type_watcher, object));
+// The id of the watcher of a dict or of a type.
+[[nodiscard]] static int watcher_of(WatcherIds ids, PyObject* object) noexcept {
+    return is_dict(object) ? ids.dicts : ids.types;
 }
 
-// Takes a dict or a type whose watch can end after the last log (stop_listening).
-static void unwatch_later(PyObject* object) { static_cast<void>(PyList_Append(state.listened, object)); }
+// Unwatches a dict or a type that no plan watches.
+static void unwatch(GilHeld const& gil, PyObject* object) {
+    if (module_state.with(gil, [object](ModuleState& state) noexcept { return is_watched(*state.rows.get(), object); }))
+        return;
+    const int watcher = watcher_of(watchers_of_module(gil), object);
+    static_cast<void>(is_dict(object) ? PyDict_Unwatch(watcher, object) : PyType_Unwatch(watcher, object));
+}
 
-// Ends the watch of each object of listened that no plan watches.  A try can listen to it, so
-// an open log of logs keeps them all.  Linear in these objects.
-static void stop_listening(PyObject* logs, PyObject* listened) {
-    if (count_of(logs) != 0) return;
-    for_each_row(listened, unwatch);
+// Ends the watch of each object that waits for the end of the last log and that no plan
+// watches.  A try can listen to it, so an open log keeps them all.  Linear in these objects.
+static void stop_listening(GilHeld const& gil, PyObject* listened) {
+    if (count_of(read_field(gil, &ModuleState::logs)) != 0) return;
+    for_each_row(listened, [&gil](PyObject* object) { unwatch(gil, object); });
     static_cast<void>(PyList_SetSlice(listened, 0, count_of(listened), nullptr));
 }
 
 // Ends the watch of the plan at a place: takes its watch rows away, unwatches
 // each of its dicts, globals dicts and types that no other plan watches, and
 // releases its pinned state.  The function watcher reads the rows, so their end
-// is the end of the watch of the functions.  It needs the GIL and no thread of a
-// session.  Linear in the rows of all plans.
-static void release_watch(replay::PlanPlace place) {
-    PinnedState& slot = (*plan_pins.get())[place.raw()];
-    PyObject* const pinned = std::exchange(slot, PinnedState{}).tuple;
+// is the end of the watch of the functions.  It needs no thread of a session.
+// Linear in the rows of all plans.
+static void release_watch(GilHeld const& gil, replay::PlanPlace place) {
+    PyObject* const pinned = module_state.with(gil, [place](ModuleState& state) noexcept {
+        PyObject* const tuple = std::exchange(state.pins_at(place), PinnedState{}).tuple;
+        if (tuple != nullptr)
+            std::erase_if(*state.rows.get(), [place](WatchRow const& row) { return row.place == place; });
+        return tuple;
+    });
     if (pinned == nullptr) return;
-    std::erase_if(*watch_rows.get(), [place](WatchRow const& row) { return row.place == place; });
+    // The watch of each object can end after the last log (stop_listening).
+    PyObject* const listened = read_field(gil, &ModuleState::listened);
+    const auto unwatch_later = [listened](PyObject* object) { static_cast<void>(PyList_Append(listened, object)); };
     for_each_item(part_of(pinned, PinnedPart::dicts), unwatch_later);
-    for_each_item(part_of(pinned, PinnedPart::globals), [](PyObject* pair) { unwatch_later(item_of(pair, 0)); });
+    for_each_item(part_of(pinned, PinnedPart::globals),
+                  [&unwatch_later](PyObject* pair) { unwatch_later(item_of(pair, 0)); });
     for_each_item(part_of(pinned, PinnedPart::types), unwatch_later);
-    stop_listening(state.logs, state.listened);
+    stop_listening(gil, listened);
     Py_DECREF(pinned);
     PyErr_Clear();
 }
@@ -1427,26 +1636,28 @@ static void set_name(PyObject* object, PlanName name) noexcept {
 
 // The tuple of the pinned state of the plan of an object, a borrow, or null after
 // the end of the plan or of its watch.
-[[nodiscard]] static PyObject* pinned_tuple_of(PyObject* object) noexcept {
-    return plan_table.holds(name_of(object)) ? (*plan_pins.get())[name_of(object).place.raw()].tuple : nullptr;
+[[nodiscard]] static PyObject* pinned_tuple_of(GilHeld const& gil, PyObject* object) noexcept {
+    return module_state.with(gil, [&gil, name = name_of(object)](ModuleState& state) noexcept {
+        return holds_plan(gil, name) ? state.pins_at(name.place).tuple : nullptr;
+    });
 }
 
-static int traverse_plan(PyObject* self, visitproc visit, void* arg) {
-    PyObject* const pinned = pinned_tuple_of(self);
+static int traverse_plan(GilHeld const& gil, PyObject* self, visitproc visit, void* arg) {
+    PyObject* const pinned = pinned_tuple_of(gil, self);
     return pinned == nullptr ? 0 : visit(pinned, arg);
 }
 
-static int clear_plan(PyObject* self) {
-    plan_table.end_watch(name_of(self), release_watch);
+static int clear_plan(GilHeld const& gil, PyObject* self) {
+    end_watch_of_plan(gil, name_of(self), release_watch);
     return 0;
 }
 
 // The free of a plan object, on the thread that dropped the last reference or
 // that ran the garbage collector.  The error of the thread stays as it is.
-static void free_plan(PyObject* self) {
+static void free_plan(GilHeld const& gil, PyObject* self) {
     PyObject_GC_UnTrack(self);
     const PendingError program{PyErr_GetRaisedException()};
-    end_plan(name_of(self), release_watch);
+    end_plan(gil, name_of(self), release_watch);
     Py_TYPE(self)->tp_free(self);
 }
 
@@ -1459,9 +1670,9 @@ static void free_plan(PyObject* self) {
     type.tp_basicsize = sizeof(PlanObject);
     type.tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC | Py_TPFLAGS_DISALLOW_INSTANTIATION;
     type.tp_doc = "The plan of a replay, from prepare to drop or to the end of its model.";
-    type.tp_traverse = &traverse_plan;
-    type.tp_clear = &clear_plan;
-    type.tp_dealloc = &free_plan;
+    type.tp_traverse = gil_entry<&traverse_plan>;
+    type.tp_clear = gil_entry<&clear_plan>;
+    type.tp_dealloc = gil_entry<&free_plan>;
     return type;
 }
 
@@ -1479,7 +1690,7 @@ CRUCIBLE_PROCESS_WIDE inline PyTypeObject plan_type = make_plan_type();
 [[nodiscard]] static bool refuse_with_type_error(char const* text) { return raise_type_error(text) != nullptr; }
 
 // Raises the error of a handle status other than LIVE and gives null.
-static PyObject* raise_status(uint32_t handle_status) {
+static PyObject* raise_status(GilHeld const& gil, uint32_t handle_status) {
     if (handle_status == CRUCIBLE_HANDLE_FOREIGN_ERROR) {
         std::array<char, kErrorTextBytes> text{};
         uint32_t length = 0;
@@ -1489,7 +1700,7 @@ static PyObject* raise_status(uint32_t handle_status) {
     }
     PyObject* const code = outcome_object(handle_status);
     if (code != nullptr) {
-        PyErr_SetObject(state.handle_status_error, code);
+        PyErr_SetObject(read_field(gil, &ModuleState::handle_status_error), code);
         Py_DECREF(code);
     }
     return nullptr;
@@ -1536,8 +1747,11 @@ template <class IsItem>
 // True when tuple is a tuple of dicts, else false with a TypeError.
 [[nodiscard]] static bool is_dict_tuple(PyObject* tuple) { return is_tuple_of(tuple, is_dict, "dicts"); }
 
-// Watches a dict, and gives true with a Python error when the watch fails.
-[[nodiscard]] static bool fails_to_watch(PyObject* dict) { return PyDict_Watch(state.watcher, dict) != 0; }
+// Watches a dict or a type, and gives true with a Python error when the watch fails.
+[[nodiscard]] static bool fails_to_watch(WatcherIds ids, PyObject* object) {
+    const int watcher = watcher_of(ids, object);
+    return (is_dict(object) ? PyDict_Watch(watcher, object) : PyType_Watch(watcher, object)) != 0;
+}
 
 // The result of a prepare: the outcome, the name and the index of the refused
 // op (RefusedOp), whether an op of the plan can draw, and the plan, a strong
@@ -1558,9 +1772,11 @@ static PyObject* refused_prepare(crucible::vessel::replay::ReplayStatus const& s
 // The result of a prepare that a status refused after it made the object of its
 // plan, whose reference the call takes: the outcome, or the error of a handle
 // status other than LIVE.
-static PyObject* refused_prepare_of(PyObject* plan, crucible::vessel::replay::ReplayStatus const& status) {
+static PyObject* refused_prepare_of(GilHeld const& gil, PyObject* plan,
+                                    crucible::vessel::replay::ReplayStatus const& status) {
     Py_DECREF(plan);
-    return status.handle_status == CRUCIBLE_HANDLE_LIVE ? refused_prepare(status) : raise_status(status.handle_status);
+    return status.handle_status == CRUCIBLE_HANDLE_LIVE ? refused_prepare(status)
+                                                        : raise_status(gil, status.handle_status);
 }
 
 // True when item is a tuple with a count of items.
@@ -1597,12 +1813,11 @@ template <std::ptrdiff_t kCount>
 
 // Watches each dict, each globals dict and each type of the pinned state, or
 // returns false with a Python error.  Linear in them.
-[[nodiscard]] static bool watch_pinned(PyObject* pinned) {
-    return !has_item(part_of(pinned, PinnedPart::dicts), fails_to_watch)
+[[nodiscard]] static bool watch_pinned(WatcherIds ids, PyObject* pinned) {
+    return !has_item(part_of(pinned, PinnedPart::dicts), [ids](PyObject* dict) { return fails_to_watch(ids, dict); })
         && !has_item(part_of(pinned, PinnedPart::globals),
-                     [](PyObject* pair) { return fails_to_watch(item_of(pair, 0)); })
-        && !has_item(part_of(pinned, PinnedPart::types),
-                     [](PyObject* type) { return PyType_Watch(state.type_watcher, type) != 0; });
+                     [ids](PyObject* pair) { return fails_to_watch(ids, item_of(pair, 0)); })
+        && !has_item(part_of(pinned, PinnedPart::types), [ids](PyObject* type) { return fails_to_watch(ids, type); });
 }
 
 // True when tuple is a flat tuple of entries with a count of items each.  Else
@@ -1666,16 +1881,19 @@ template <class ArgumentAt>
 // Gives a plan object with a name its pinned state, whose tuple its place then holds, and
 // watches the state.  Gives the object back, or drops it and gives null with a Python error
 // when a watch fails.  Linear in the state and in the rows of all plans.
-[[nodiscard]] static PyObject* start_watch(PyObject* plan, PyObject* tuple, PinnedState pinned) {
-    Py_INCREF(tuple);
-    (*plan_pins.get())[name_of(plan).place.raw()] = std::move(pinned);
-    add_watches(tuple, name_of(plan).place);
-    if (watch_pinned(tuple)) return plan;
+[[nodiscard]] static PyObject* start_watch(GilHeld const& gil, PyObject* plan, PinnedState pinned) {
+    PyObject* const tuple = Py_NewRef(pinned.tuple);
+    const replay::PlanPlace place = name_of(plan).place;
+    module_state.with(gil, [place, pinned = std::move(pinned)](ModuleState& state) mutable noexcept {
+        state.pins_at(place) = std::move(pinned);
+    });
+    add_watches(gil, tuple, place);
+    if (watch_pinned(watchers_of_module(gil), tuple)) return plan;
     Py_DECREF(plan);
     return nullptr;
 }
 
-static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+static PyObject* prepare(GilHeld const& gil, PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     if (nargs != 7 || !PyBool_Check(args[6]) || !is_tuple(args[5]))
         return raise_type_error("prepare takes a handle, the tuple of the pinned state, three tuples of tensors, the "
                                 "tuple of the objects that the forward returned, and a bool that tells whether the "
@@ -1699,23 +1917,24 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
     PyObject* const plan = plan_type.tp_alloc(&plan_type, 0);
     if (plan == nullptr) return nullptr;
     CRUCIBLE_LET_ELSE(
-        name, open_place(handle),
-        refused_prepare_of(plan, crucible::vessel::replay::ReplayStatus{.outcome = CRUCIBLE_REPLAY_NO_PLACE}));
+        name, open_place(gil, handle),
+        refused_prepare_of(gil, plan, crucible::vessel::replay::ReplayStatus{.outcome = CRUCIBLE_REPLAY_NO_PLACE}));
     set_name(plan, name);
     const crucible::vessel::replay::ReplayStatus status = crucible::vessel::replay::prepare_replay(
-        handle, name.place, bound, ::fixy::narrow<uint32_t>(count_of(args[3])).expect("the tensors of one forward"),
-        call, returned,
+        gil, handle, name.place, bound,
+        ::fixy::narrow<uint32_t>(count_of(args[3])).expect("the tensors of one forward"), call, returned,
         args[6] == Py_True ? crucible::vessel::replay::ForwardDraws::some
                            : crucible::vessel::replay::ForwardDraws::none);
     if (status.handle_status != CRUCIBLE_HANDLE_LIVE || status.outcome != CRUCIBLE_REPLAY_DONE)
-        return refused_prepare_of(plan, status);
-    state.parameter_arguments[name.place.raw()] = parameters_of(call.size(), [items = args[4]](std::size_t position) {
-        return item_of(items, ::fixy::narrow<Py_ssize_t>(position).expect("a position of one call"));
-    });
-    if (start_watch(plan, args[1], std::move(pinned)) == nullptr) return nullptr;
-    PyObject* const types = part_of(args[1], PinnedPart::types);
+        return refused_prepare_of(gil, plan, status);
+    keep_parameters(gil, name, parameters_of(call.size(), [items = args[4]](std::size_t position) {
+                        return item_of(items, ::fixy::narrow<Py_ssize_t>(position).expect("a position of one call"));
+                    }));
+    if (start_watch(gil, plan, std::move(pinned)) == nullptr) return nullptr;
+    // The plan holds the tuple now.
+    PyObject* const types = part_of(pinned_tuple_of(gil, plan), PinnedPart::types);
     if (has_item(types, is_silent_type))
-        return refused_prepare_of(plan, silent_type_status(place_of_item(types, is_silent_type)));
+        return refused_prepare_of(gil, plan, silent_type_status(place_of_item(types, is_silent_type)));
     return prepare_result(status, plan);
 }
 
@@ -1727,21 +1946,22 @@ static PyObject* none_after(PyObject* plan) {
 
 // A plan object with no op that watches a state, or None when no place is free or a type of
 // the state is silent.  Null with a Python error when a watch fails.
-static PyObject* watch_of(CrucibleHandle handle, PyObject* tuple, PinnedState pinned) {
+static PyObject* watch_of(GilHeld const& gil, CrucibleHandle handle, PinnedState pinned) {
     PyObject* const plan = plan_type.tp_alloc(&plan_type, 0);
     if (plan == nullptr) return nullptr;
-    CRUCIBLE_LET_ELSE(name, open_place(handle), none_after(plan));
+    CRUCIBLE_LET_ELSE(name, open_place(gil, handle), none_after(plan));
     set_name(plan, name);
-    if (start_watch(plan, tuple, std::move(pinned)) == nullptr) return nullptr;
-    return has_item(part_of(tuple, PinnedPart::types), is_silent_type) ? none_after(plan) : plan;
+    if (start_watch(gil, plan, std::move(pinned)) == nullptr) return nullptr;
+    return has_item(part_of(pinned_tuple_of(gil, plan), PinnedPart::types), is_silent_type) ? none_after(plan) : plan;
 }
 
 // holds(plan) -> bool.  Linear in the references of the state.
-static PyObject* holds(PyObject* /*module*/, PyObject* plan) {
+static PyObject* holds(GilHeld const& gil, PyObject* /*module*/, PyObject* plan) {
     if (!Py_IS_TYPE(plan, &plan_type)) return raise_type_error("holds takes the plan of a keep or of a prepare");
-    return PyBool_FromLong(
-        plan_table.is_current(name_of(plan)) && holds_references((*plan_pins.get())[name_of(plan).place.raw()]) ? 1
-                                                                                                                : 0);
+    const bool is_held = module_state.with(gil, [&gil, name = name_of(plan)](ModuleState& state) noexcept {
+        return is_current_plan(gil, name) && holds_references(state.pins_at(name.place));
+    });
+    return PyBool_FromLong(is_held ? 1 : 0);
 }
 
 // give_back_tags(cls, count) -> None: lowers the count of the version tags that the class
@@ -1767,20 +1987,50 @@ static PyObject* give_back_tags(PyObject* /*module*/, PyObject* const* args, Py_
 // the free of an ended plan keeps the error.
 class PlanRun {
 public:
-    explicit PlanRun(PyObject* plan) : plan_{Py_NewRef(plan)} { plan_table.start_run(name_of(plan)); }
+    PlanRun(GilHeld const& gil, PyObject* plan)
+        : gil_{gil}, plan_{Py_NewRef(plan)}, handle_{start_run(gil, name_of(plan))} {}
     PlanRun(PlanRun const&) = delete("a run is on the stack of one call");
     PlanRun& operator=(PlanRun const&) = delete("a run is on the stack of one call");
     ~PlanRun() {
-        if (plan_table.end_run(name_of(plan_))) {
+        if (end_run(gil_, name_of(plan_))) {
             const PendingError program{PyErr_GetRaisedException()};
-            free_waiting_places();
+            free_waiting_places(gil_);
         }
         Py_DECREF(plan_);
     }
 
+    // The Vigil of the plan.
+    [[nodiscard]] CrucibleHandle handle() const noexcept { return handle_; }
+
 private:
+    GilHeld const& gil_;
     PyObject* plan_;
+    CrucibleHandle handle_;
 };
+
+// Whether the plan with the name can answer a call with these arguments, as an outcome: STALE
+// for a plan that ended or that a change made useless, BINDING for arguments of other classes
+// than at the prepare (parameters_of) and for a pinned object, else DONE.  Linear in the
+// pinned state, and logarithmic in its objects for each argument.
+//
+// A forward can compare its argument with a tensor that it knows, such as a buffer, with "is",
+// which runs no op.  So a plan stands only for calls whose arguments are no pinned object.
+[[nodiscard]] static uint32_t admit_call(GilHeld const& gil, PlanName name, std::span<PyObject* const> arguments) {
+    return module_state.with(gil, [&gil, name, arguments](ModuleState& state) noexcept {
+        return admit_plan(gil, name, [&pinned = state.pins_at(name.place)] { return holds_references(pinned); })
+            .match(
+                [&pinned = state.pins_at(name.place), arguments](uint32_t parameter_arguments) noexcept {
+                    return parameters_of(arguments.size(), [arguments](std::size_t at) { return arguments[at]; })
+                                    == parameter_arguments
+                                && holds_every(
+                                    arguments,
+                                    [&pinned](PyObject* argument) { return !is_pinned_object(pinned, argument); })
+                             ? uint32_t{CRUCIBLE_REPLAY_DONE}
+                             : uint32_t{CRUCIBLE_REPLAY_BINDING};
+                },
+                [] noexcept { return uint32_t{CRUCIBLE_REPLAY_STALE}; });
+    });
+}
 
 // The tuple of the tensors that a replay gave, or null with an error of Python.  Linear in
 // the tensors.
@@ -1798,47 +2048,40 @@ static PyObject* tuple_of_results(crucible::vessel::replay::ReplayResults& resul
 
 // One forward through a plan for a call of Python, whose arguments are the plan
 // and the tensors of the forward: the body of replay and of follow.
-static PyObject* run_call(PyObject* const* args, Py_ssize_t nargs, crucible::vessel::replay::ReplayUse use) {
+static PyObject* run_call(GilHeld const& gil, PyObject* const* args, Py_ssize_t nargs,
+                          crucible::vessel::replay::ReplayUse use) {
     if (nargs < 1 || !Py_IS_TYPE(args[0], &plan_type))
         return raise_type_error("a replay takes the plan of a prepare and the tensors of the forward");
     const PlanName name = name_of(args[0]);
-    PinnedState const& pinned = (*plan_pins.get())[name.place.raw()];
-    if (!plan_table.admit(name, [&pinned] { return holds_references(pinned); }))
-        return outcome_object(CRUCIBLE_REPLAY_STALE);
     const std::size_t count = ::fixy::narrow<std::size_t>(nargs - 1).expect("a count of arguments of one call");
+    const std::span<PyObject* const> arguments{args + 1, count};
+    const uint32_t admission = admit_call(gil, name, arguments);
+    if (admission != CRUCIBLE_REPLAY_DONE) return outcome_object(admission);
     if (count > kMaxArgs) return outcome_object(CRUCIBLE_REPLAY_BINDING);
     std::array<at::Tensor, kMaxArgs> tensors{};
     for (std::size_t position = 0; position < count; ++position) {
-        PyObject* const argument = args[position + 1];
-        at::Tensor const* const tensor = crucible::vessel::plain_tensor_of(argument);
-        // A forward can compare its argument with a tensor that it knows, such
-        // as a buffer, with "is", which runs no op.  So a plan stands only for
-        // calls whose arguments are no pinned object.
-        if (tensor == nullptr || crucible::vessel::has_own_attributes(argument) || is_pinned_object(pinned, argument))
+        at::Tensor const* const tensor = crucible::vessel::plain_tensor_of(arguments[position]);
+        if (tensor == nullptr || crucible::vessel::has_own_attributes(arguments[position]))
             return outcome_object(CRUCIBLE_REPLAY_BINDING);
         tensors[position] = *tensor;
     }
-    if (parameters_of(count, [args](std::size_t position) { return args[position + 1]; })
-        != state.parameter_arguments[name.place.raw()])
-        return outcome_object(CRUCIBLE_REPLAY_BINDING);
     crucible::vessel::replay::ReplayResults results;
-    const PlanRun run{args[0]};
-    const crucible::vessel::replay::ReplayStatus status = status_of_run(
-        crucible::vessel::replay::run_replay(plan_table.handle_at(name.place), name.place,
-                                             std::span<at::Tensor const>{tensors.data(), count}, use, results));
-    if (status.handle_status != CRUCIBLE_HANDLE_LIVE) return raise_status(status.handle_status);
+    const PlanRun run{gil, args[0]};
+    const crucible::vessel::replay::ReplayStatus status = status_of_run(crucible::vessel::replay::run_replay(
+        gil, run.handle(), name.place, std::span<at::Tensor const>{tensors.data(), count}, use, results));
+    if (status.handle_status != CRUCIBLE_HANDLE_LIVE) return raise_status(gil, status.handle_status);
     if (status.outcome != CRUCIBLE_REPLAY_DONE) return outcome_object(status.outcome);
     return results.size() == 1 ? THPVariable_Wrap(std::move(results[0])) : tuple_of_results(results);
 }
 
 // replay(plan, *args) -> Tensor | tuple | int.
-static PyObject* replay(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    return run_call(args, nargs, crucible::vessel::replay::ReplayUse::answer);
+static PyObject* replay(GilHeld const& gil, PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+    return run_call(gil, args, nargs, crucible::vessel::replay::ReplayUse::answer);
 }
 
 // follow(plan, *args) -> Tensor | tuple | int.
-static PyObject* follow(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    return run_call(args, nargs, crucible::vessel::replay::ReplayUse::compare);
+static PyObject* follow(GilHeld const& gil, PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+    return run_call(gil, args, nargs, crucible::vessel::replay::ReplayUse::compare);
 }
 
 // input_of(*args) -> int.  Linear in the arguments and their ranks.
@@ -1899,103 +2142,106 @@ static PyObject* call_with_word(PyObject* const* args, Py_ssize_t nargs, char co
 }
 
 // mark_forward(handle, word) -> int.
-static PyObject* mark_forward(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+static PyObject* mark_forward(GilHeld const& gil, PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     return call_with_word(
         args, nargs, "mark_forward takes a handle and the word of a mark",
-        [](CrucibleHandle handle, uint64_t word) { return outcome_object(mark_by_word(handle, word)); });
+        [&gil](CrucibleHandle handle, uint64_t word) { return outcome_object(mark_by_word(gil, handle, word)); });
 }
 
 // The content hash of the region of a module, or the error of its handle status.
-static PyObject* region_result(crucible::vessel::replay::ModelRegion region) {
+static PyObject* region_result(GilHeld const& gil, crucible::vessel::replay::ModelRegion region) {
     return region.handle_status == CRUCIBLE_HANDLE_LIVE ? PyLong_FromUnsignedLongLong(region.content_hash)
-                                                        : raise_status(region.handle_status);
+                                                        : raise_status(gil, region.handle_status);
 }
 
 // region_of(handle, model) -> int.
-static PyObject* region_of(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    return call_with_word(
-        args, nargs, "region_of takes a handle and the number of a module", [](CrucibleHandle handle, uint64_t model) {
-            return region_result(
-                crucible::vessel::replay::region_of_model(handle, ::fixy::saturating_narrow<uint8_t>(model)));
-        });
+static PyObject* region_of(GilHeld const& gil, PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+    return call_with_word(args, nargs, "region_of takes a handle and the number of a module",
+                          [&gil](CrucibleHandle handle, uint64_t model) {
+                              return region_result(gil, crucible::vessel::replay::region_of_model(
+                                                            gil, handle, ::fixy::saturating_narrow<uint8_t>(model)));
+                          });
 }
 
 // The result of a scan in the form of a prepare that gave no plan, or the error of its handle status.
-static PyObject* scan_result(crucible::vessel::replay::ReplayStatus const& status) {
+static PyObject* scan_result(GilHeld const& gil, crucible::vessel::replay::ReplayStatus const& status) {
     return status.handle_status == CRUCIBLE_HANDLE_LIVE ? prepare_result(status, Py_NewRef(Py_None))
-                                                        : raise_status(status.handle_status);
+                                                        : raise_status(gil, status.handle_status);
 }
 
 // scan(handle, model) -> tuple.
-static PyObject* scan(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    return call_with_word(
-        args, nargs, "scan takes a handle and the number of a module", [](CrucibleHandle handle, uint64_t model) {
-            return scan_result(
-                crucible::vessel::replay::scan_region_of_model(handle, ::fixy::saturating_narrow<uint8_t>(model)));
-        });
+static PyObject* scan(GilHeld const& gil, PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+    return call_with_word(args, nargs, "scan takes a handle and the number of a module",
+                          [&gil](CrucibleHandle handle, uint64_t model) {
+                              return scan_result(gil, crucible::vessel::replay::scan_region_of_model(
+                                                          gil, handle, ::fixy::saturating_narrow<uint8_t>(model)));
+                          });
 }
 
 // keep(handle, pinned) -> Plan | None.  Linear in the state and in the rows of all plans.
-static PyObject* keep(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+static PyObject* keep(GilHeld const& gil, PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     return call_with_two(args, nargs, "keep takes a handle and the tuple of the pinned state",
-                         [](PyObject* number, PyObject* tuple) -> PyObject* {
+                         [&gil](PyObject* number, PyObject* tuple) -> PyObject* {
                              CRUCIBLE_LET_ELSE(handle, handle_of(number), nullptr);
                              if (!is_pinned_state(tuple)) return nullptr;
                              PinnedState pinned = pinned_state_of(tuple);
                              return !holds_right_types(pinned) ? nullptr
-                                  : holds_references(pinned)   ? watch_of(handle, tuple, std::move(pinned))
+                                  : holds_references(pinned)   ? watch_of(gil, handle, std::move(pinned))
                                                                : Py_NewRef(Py_None);
                          });
 }
 
 // drop(plan | None) -> None.  None gives the name of no plan.
-static PyObject* drop(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+static PyObject* drop(GilHeld const& gil, PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     if (nargs != 1 || (!Py_IS_TYPE(args[0], &plan_type) && args[0] != Py_None))
         return raise_type_error("drop takes the plan of a prepare, or None");
-    end_plan_and_forward(args[0] == Py_None ? PlanName{} : name_of(args[0]), release_watch);
+    end_plan_and_forward(gil, args[0] == Py_None ? PlanName{} : name_of(args[0]), release_watch);
     Py_RETURN_NONE;
 }
 
+// The counts of the plans as a dict of Python.
+static PyObject* dict_of_counts(PlanCounts held) {
+    return Py_BuildValue("{s:K,s:K,s:K}", "watched_writes", static_cast<unsigned long long>(held.watched_writes),
+                         "stale_calls", static_cast<unsigned long long>(held.stale_calls), "plans",
+                         static_cast<unsigned long long>(held.used_places));
+}
+
 // counts() -> dict.
-static PyObject* counts(PyObject* /*module*/, PyObject* const* /*args*/, Py_ssize_t /*nargs*/) {
-    return Py_BuildValue("{s:K,s:K,s:K}", "watched_writes",
-                         static_cast<unsigned long long>(plan_table.watched_writes()), "stale_calls",
-                         static_cast<unsigned long long>(plan_table.stale_calls()), "plans",
-                         static_cast<unsigned long long>(plan_table.used_places()));
+static PyObject* counts(GilHeld const& gil, PyObject* /*module*/, PyObject* const* /*args*/, Py_ssize_t /*nargs*/) {
+    return dict_of_counts(counts_of_plans(gil));
 }
 
 // None for the status LIVE of a handle, or the error of the status.
-static PyObject* none_or_raise(uint32_t handle_status) {
-    return handle_status == CRUCIBLE_HANDLE_LIVE ? Py_NewRef(Py_None) : raise_status(handle_status);
+static PyObject* none_or_raise(GilHeld const& gil, uint32_t handle_status) {
+    return handle_status == CRUCIBLE_HANDLE_LIVE ? Py_NewRef(Py_None) : raise_status(gil, handle_status);
 }
 
 // arm(handle) -> None: watches the outputs of the ops of the Vigil of handle across one
 // eager forward of a bound module.
-static PyObject* arm(PyObject* /*module*/, PyObject* argument) {
+static PyObject* arm(GilHeld const& gil, PyObject* /*module*/, PyObject* argument) {
     CRUCIBLE_LET_ELSE(handle, handle_of(argument), nullptr);
-    return none_or_raise(state.armed_outputs.start(handle));
+    return none_or_raise(gil, start_arm(gil, handle));
 }
 
 // disarm(handle) -> None: ends the watch of arm for this handle.  It leaves the one of another
 // handle, so the end of a forward whose arm failed ends no other arm.
-static PyObject* disarm(PyObject* /*module*/, PyObject* argument) {
+static PyObject* disarm(GilHeld const& gil, PyObject* /*module*/, PyObject* argument) {
     CRUCIBLE_LET_ELSE(handle, handle_of(argument), nullptr);
-    state.armed_outputs.end_of(handle);
+    end_arm(gil, handle);
     Py_RETURN_NONE;
 }
 
 // begin_log(log) -> None: opens a log.
-static PyObject* begin_log(PyObject* /*module*/, PyObject* log) {
+static PyObject* begin_log(GilHeld const& gil, PyObject* /*module*/, PyObject* log) {
     if (!PyList_CheckExact(log)) return raise_type_error("begin_log takes a list");
-    return PyList_Append(state.logs, log) == 0 ? Py_NewRef(Py_None) : nullptr;
+    return PyList_Append(read_field(gil, &ModuleState::logs), log) == 0 ? Py_NewRef(Py_None) : nullptr;
 }
 
 // listen(object) -> None: watches a dict or a type up to the end of the last log.  The watch
 // comes first, so an object that listened holds has one.
-static PyObject* listen(PyObject* /*module*/, PyObject* object) {
-    const bool is_heard =
-        (is_dict(object) ? PyDict_Watch(state.watcher, object) : PyType_Watch(state.type_watcher, object)) == 0
-        && PyList_Append(state.listened, object) == 0;
+static PyObject* listen(GilHeld const& gil, PyObject* /*module*/, PyObject* object) {
+    const bool is_heard = !fails_to_watch(watchers_of_module(gil), object)
+                       && PyList_Append(read_field(gil, &ModuleState::listened), object) == 0;
     return is_heard ? Py_NewRef(Py_None) : nullptr;
 }
 
@@ -2004,17 +2250,17 @@ static PyObject* listen(PyObject* /*module*/, PyObject* object) {
 // module that comes after the watch of the dict has an event there.  Most of these dicts are in
 // no cache at the first try of a process, so a first pass asks for each one.  Then their misses
 // overlap.  Linear in the modules.
-static PyObject* listen_to_modules(PyObject* module, PyObject* modules) {
+static PyObject* listen_to_modules(GilHeld const& gil, PyObject* module, PyObject* modules) {
     if (!is_dict(modules)) return raise_type_error("listen_to_modules takes a dict of modules");
-    Py_XDECREF(listen(module, modules));
+    Py_XDECREF(listen(gil, module, modules));
     PyObject* const values = PyDict_Values(modules);
     if (values == nullptr) return nullptr;
     for_each_row(values, [](PyObject* value) {
         if (PyModule_Check(value))
             ::foundation::core::prefetch<::foundation::core::PrefetchAccess::write, 3>(*PyModule_GetDict(value));
     });
-    for_each_row(values, [module](PyObject* value) {
-        if (PyModule_Check(value)) Py_XDECREF(listen(module, PyModule_GetDict(value)));
+    for_each_row(values, [&gil, module](PyObject* value) {
+        if (PyModule_Check(value)) Py_XDECREF(listen(gil, module, PyModule_GetDict(value)));
     });
     Py_DECREF(values);
     return PyErr_Occurred() == nullptr ? Py_NewRef(Py_None) : nullptr;
@@ -2022,14 +2268,14 @@ static PyObject* listen_to_modules(PyObject* module, PyObject* modules) {
 
 // end_log(log) -> None: closes a log, and leaves each other one.  The process ends when CPython
 // has no memory for the list of the others, because a lost log misses events (add_event).
-static PyObject* end_log(PyObject* /*module*/, PyObject* log) {
+static PyObject* end_log(GilHeld const& gil, PyObject* /*module*/, PyObject* log) {
     PyObject* const others = PyList_New(0);
     CRUCIBLE_FATAL_INVARIANT(others != nullptr);
-    for_each_row(state.logs, [others, log](PyObject* open) {
+    for_each_row(read_field(gil, &ModuleState::logs), [others, log](PyObject* open) {
         if (open != log) CRUCIBLE_FATAL_INVARIANT(PyList_Append(others, open) == 0);
     });
-    Py_SETREF(state.logs, others);
-    stop_listening(state.logs, state.listened);
+    Py_DECREF(exchange_field(gil, &ModuleState::logs, others));
+    stop_listening(gil, read_field(gil, &ModuleState::listened));
     Py_RETURN_NONE;
 }
 
@@ -2037,34 +2283,60 @@ static PyObject* end_log(PyObject* /*module*/, PyObject* log) {
 // plan and each watch, clears the watcher and releases the exception type,
 // as the last step of the state.  An earlier free keeps the state, which the
 // other module objects still use.
-static void free_module(void* /*module*/) {
-    if (state.live_modules == 0) return;
-    --state.live_modules;
-    if (state.live_modules != 0) return;
-    state.armed_outputs.end();
-    static_cast<void>(PyList_SetSlice(state.logs, 0, count_of(state.logs), nullptr));
-    plan_table.free_every_place(release_watch);
-    stop_listening(state.logs, state.listened);
-    *watch_rows.get() = {};
-    crucible::vessel::replay::drop_all_replays();
-    if (state.watcher >= 0) static_cast<void>(PyDict_ClearWatcher(state.watcher));
-    state.watcher = -1;
-    if (state.type_watcher >= 0) static_cast<void>(PyType_ClearWatcher(state.type_watcher));
-    state.type_watcher = -1;
-    if (state.function_watcher >= 0) static_cast<void>(PyFunction_ClearWatcher(state.function_watcher));
-    state.function_watcher = -1;
-    Py_CLEAR(state.handle_status_error);
+static void free_module(GilHeld const& gil, void* /*module*/) {
+    if (!uncount_module(gil)) return;
+    PyObject* const logs = read_field(gil, &ModuleState::logs);
+    static_cast<void>(PyList_SetSlice(logs, 0, count_of(logs), nullptr));
+    free_every_place(gil, release_watch);
+    stop_listening(gil, read_field(gil, &ModuleState::listened));
+    const std::vector<WatchRow> ended = module_state.with(
+        gil, [](ModuleState& state) noexcept { return std::exchange(*state.rows.get(), std::vector<WatchRow>{}); });
+    crucible::vessel::replay::drop_all_replays(gil);
+    clear_watchers(gil, PyDict_ClearWatcher, PyType_ClearWatcher, PyFunction_ClearWatcher);
+    Py_XDECREF(exchange_field(gil, &ModuleState::handle_status_error, nullptr));
     PyErr_Clear();
 }
 
+// Fills an empty field of the state with the object that make() gives outside of a frame.
+// False when make() failed, with a Python error.
+template <class Make>
+[[nodiscard]] static bool fill_field(GilHeld const& gil, ObjectField field, Make&& make) {
+    if (read_field(gil, field) != nullptr) return true;
+    PyObject* const made = make();
+    return made != nullptr && exchange_field(gil, field, made) == nullptr;
+}
+
+// Registers the three watchers and makes the exception type for the first live module object.
+// Each later one takes them, so an interpreter gives this library one id of each watcher
+// however often the module execs.  The lists of the logs come first, because each callback
+// reads them.  False with a Python error.
+[[nodiscard]] static bool fill_state(GilHeld const& gil) {
+    return has_live_module(gil)
+        || (module_state.with(gil,
+                              [](ModuleState& state) noexcept {
+                                  return name_reader::fill_once(state.pins) && name_reader::fill_once(state.rows);
+                              })
+            && fill_field(gil, &ModuleState::logs, [] { return PyList_New(0); })
+            && fill_field(gil, &ModuleState::listened, [] { return PyList_New(0); })
+            && add_watchers(
+                gil, [] { return PyDict_AddWatcher(gil_entry<&on_dict_event>); },
+                [] { return PyType_AddWatcher(gil_entry<&on_type_event>); },
+                [] { return PyFunction_AddWatcher(gil_entry<&on_function_event>); })
+            && fill_field(
+                gil, &ModuleState::handle_status_error,
+                [] { return PyErr_NewException("_crucible_replay.HandleStatusError", PyExc_RuntimeError, nullptr); })
+            && PyType_Ready(&plan_type) == 0);
+}
+
 // The methods of the module.  _PyCFunction_CAST of CPython gives a fast-call
-// function the type of the slot of a method.
+// function the type of the slot of a method.  A method that opens the state of the
+// module or a plan takes the proof of the GIL (gil_entry).
 CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 23> methods{{
-    {"prepare", _PyCFunction_CAST(prepare), METH_FASTCALL,
+    {"prepare", _PyCFunction_CAST(gil_entry<&prepare>), METH_FASTCALL,
      "Build the plan of the active region, and watch the pinned dicts."},
-    {"replay", _PyCFunction_CAST(replay), METH_FASTCALL,
+    {"replay", _PyCFunction_CAST(gil_entry<&replay>), METH_FASTCALL,
      "Run one forward through the plan: the output tensor, or the outcome that refused the call."},
-    {"follow", _PyCFunction_CAST(follow), METH_FASTCALL,
+    {"follow", _PyCFunction_CAST(gil_entry<&follow>), METH_FASTCALL,
      "Run one forward through the plan for a compare with the eager forward, which proves the plan."},
     {"input_of", _PyCFunction_CAST(input_of), METH_FASTCALL,
      "The word of the sizes and the element types of the arguments, or 0 for a call that no replay can stand for."},
@@ -2074,27 +2346,28 @@ CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 23> methods{{
      "Whether two tensors have equal types, sizes and bytes, or None when the bytes alone do not tell it."},
     {"runs_unseen", runs_unseen, METH_O,
      "Whether the calling thread has a number, and an eager forward of it leaves nothing to the session."},
-    {"mark_forward", _PyCFunction_CAST(mark_forward), METH_FASTCALL,
+    {"mark_forward", _PyCFunction_CAST(gil_entry<&mark_forward>), METH_FASTCALL,
      "Mark the entry or the exit of an eager forward of a wrapped module."},
-    {"region_of", _PyCFunction_CAST(region_of), METH_FASTCALL,
+    {"region_of", _PyCFunction_CAST(gil_entry<&region_of>), METH_FASTCALL,
      "The content hash of the region that the next forward of a wrapped module replays, or 0."},
-    {"scan", _PyCFunction_CAST(scan), METH_FASTCALL,
+    {"scan", _PyCFunction_CAST(gil_entry<&scan>), METH_FASTCALL,
      "The first op of that region which a replay refuses, in the form of the result of a prepare."},
-    {"keep", _PyCFunction_CAST(keep), METH_FASTCALL,
+    {"keep", _PyCFunction_CAST(gil_entry<&keep>), METH_FASTCALL,
      "Watch a pinned state with a plan that answers no call, or give None."},
-    {"holds", holds, METH_O, "Whether the pinned state of a plan is still the one of its start."},
-    {"drop", _PyCFunction_CAST(drop), METH_FASTCALL, "End a plan and its watch now."},
+    {"holds", gil_entry<&holds>, METH_O, "Whether the pinned state of a plan is still the one of its start."},
+    {"drop", _PyCFunction_CAST(gil_entry<&drop>), METH_FASTCALL, "End a plan and its watch now."},
     {"give_back_tags", _PyCFunction_CAST(give_back_tags), METH_FASTCALL,
      "Lower the count of the version tags that a class got."},
-    {"counts", _PyCFunction_CAST(counts), METH_FASTCALL, "The counts of the watched writes and of the stale calls."},
-    {"arm", arm, METH_O, "Watch the outputs of a Vigil across one eager forward."},
-    {"disarm", disarm, METH_O, "End the watch of the outputs of a Vigil."},
-    {"begin_log", begin_log, METH_O,
+    {"counts", _PyCFunction_CAST(gil_entry<&counts>), METH_FASTCALL,
+     "The counts of the watched writes and of the stale calls."},
+    {"arm", gil_entry<&arm>, METH_O, "Watch the outputs of a Vigil across one eager forward."},
+    {"disarm", gil_entry<&disarm>, METH_O, "End the watch of the outputs of a Vigil."},
+    {"begin_log", gil_entry<&begin_log>, METH_O,
      "Append each write of a watched object to a list: the object, the key, the value before it, the thread and the code."},
-    {"listen", listen, METH_O, "Watch a dict or a type up to the end of the last log."},
-    {"listen_to_modules", listen_to_modules, METH_O,
+    {"listen", gil_entry<&listen>, METH_O, "Watch a dict or a type up to the end of the last log."},
+    {"listen_to_modules", gil_entry<&listen_to_modules>, METH_O,
      "Watch a dict of modules and the names of each one up to the end of the last log."},
-    {"end_log", end_log, METH_O, "Close a log."},
+    {"end_log", gil_entry<&end_log>, METH_O, "Close a log."},
     {nullptr, nullptr, 0, nullptr},
 }};
 
@@ -2107,8 +2380,25 @@ CRUCIBLE_PROCESS_WIDE inline PyModuleDef module_def{
     nullptr,
     nullptr,
     nullptr,
-    &free_module,
+    gil_entry<&free_module>,
 };
+
+// A module object over the state of the module, or null with a Python error.
+static PyObject* make_module(GilHeld const& gil) {
+    if (!fill_state(gil)) return nullptr;
+    PyObject* const module = PyModule_Create(&module_def);
+    if (module == nullptr) return nullptr;
+    // The count goes up before the first DECREF that can free the module, so
+    // the free of a refused module object takes back its own count only.
+    count_module(gil);
+    if (PyModule_AddObjectRef(module, "HandleStatusError", read_field(gil, &ModuleState::handle_status_error)) != 0
+        || PyModule_AddIntConstant(module, "MOST_EVENTS", kMostEvents) != 0
+        || crucible::vessel::name_reader::add_entries(module) != 0) {
+        Py_DECREF(module);
+        return nullptr;
+    }
+    return module;
+}
 
 }  // namespace crucible::vessel::replay_module
 
@@ -2116,49 +2406,13 @@ CRUCIBLE_PROCESS_WIDE inline PyModuleDef module_def{
 PyMODINIT_FUNC PyInit__crucible_replay();
 
 PyMODINIT_FUNC PyInit__crucible_replay() {
-    namespace replay_module = crucible::vessel::replay_module;
 #ifdef Py_GIL_DISABLED
     PyErr_SetString(PyExc_ImportError,
                     "_crucible_replay needs the GIL: its counts, its watches and the plans of the replay have no lock, "
                     "so a free-threaded interpreter cannot load it");
     return nullptr;
 #else
-    replay_module::ModuleState& state = replay_module::state;
-    if (!replay_module::plan_pins.is_filled()) static_cast<void>(replay_module::plan_pins.fill());
-    if (!replay_module::watch_rows.is_filled()) static_cast<void>(replay_module::watch_rows.fill());
-    // The first live module object registers the three watchers and makes the
-    // exception type.  Each later one takes them, so an interpreter gives
-    // this library one id of each watcher however often the module execs.  The
-    // lists of the logs come first, because each callback reads them.
-    if (state.live_modules == 0) {
-        if (state.logs == nullptr) state.logs = PyList_New(0);
-        if (state.listened == nullptr) state.listened = PyList_New(0);
-        if (state.logs == nullptr || state.listened == nullptr) return nullptr;
-        if (state.watcher < 0) state.watcher = PyDict_AddWatcher(&replay_module::on_dict_event);
-        if (state.watcher < 0) return nullptr;
-        if (state.type_watcher < 0) state.type_watcher = PyType_AddWatcher(&replay_module::on_type_event);
-        if (state.type_watcher < 0) return nullptr;
-        if (state.function_watcher < 0)
-            state.function_watcher = PyFunction_AddWatcher(&replay_module::on_function_event);
-        if (state.function_watcher < 0) return nullptr;
-        if (state.handle_status_error == nullptr)
-            state.handle_status_error =
-                PyErr_NewException("_crucible_replay.HandleStatusError", PyExc_RuntimeError, nullptr);
-        if (state.handle_status_error == nullptr) return nullptr;
-        if (PyType_Ready(&replay_module::plan_type) != 0) return nullptr;
-    }
-    PyObject* const module = PyModule_Create(&replay_module::module_def);
-    if (module == nullptr) return nullptr;
-    // The count goes up before the first DECREF that can free the module, so
-    // the free of a refused module object takes back its own count only.
-    ++state.live_modules;
-    if (PyModule_AddObjectRef(module, "HandleStatusError", state.handle_status_error) != 0
-        || PyModule_AddIntConstant(module, "MOST_EVENTS", replay_module::kMostEvents) != 0
-        || crucible::vessel::name_reader::add_entries(module) != 0) {
-        Py_DECREF(module);
-        return nullptr;
-    }
-    return module;
+    return crucible::vessel::gil_entry<&crucible::vessel::replay_module::make_module>();
 #endif
 }
 

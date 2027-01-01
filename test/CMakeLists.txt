@@ -6231,11 +6231,22 @@ crucible_neg_compile_test(neg_vessel_c_object_without_value
     "this object has no initializer, and its class leaves a field with no value"
     "scalar of CrucibleBoundScalar")
 
-# Only mint_gil_held makes the proof that the calling thread holds the GIL,
+# Only its two doors make the proof that the calling thread holds the GIL,
 # and the read of a storage by its address takes the proof.
 crucible_neg_compile_test(neg_vessel_gil_held_direct_construction
     "constexpr crucible::vessel::GilHeld::GilHeld\\(\\). is private within this context"
     "neg_vessel_gil_held_direct_construction.cpp:11")
+# No bytes make the proof.  A cell that the GIL guards has no door with no
+# proof, and no body gives a reference to its value.
+crucible_neg_compile_test(neg_vessel_gil_held_from_bytes
+    "no matching function for call to .bit_cast<crucible::vessel::GilHeld>\\(char\\)."
+    "required for the satisfaction of .BitValid<To>. .with To = crucible::vessel::GilHeld.")
+crucible_neg_compile_test(neg_vessel_gil_cell_with_no_proof
+    "no matching function for call to .crucible::vessel::GilCell<int>::with\\(main\\(\\)::<lambda\\(int&\\)>\\)."
+    "candidate expects 2 arguments, 1 provided")
+crucible_neg_compile_test(neg_vessel_gil_cell_gives_a_reference
+    "no matching function for call to .crucible::vessel::GilCell<int>::with\\(const crucible::vessel::GilHeld&, "
+    "required for the satisfaction of .GilCellBody<Body, T>.")
 crucible_neg_compile_test(neg_vessel_storage_generation_with_no_gil
     "invalid initialization of reference of type .const crucible::vessel::GilHeld&. from expression of type .std::nullptr_t."
     "in passing argument 1 of .crucible::StorageGeneration crucible::vessel::storage_generation_at\\(const GilHeld&, void\\*\\).")

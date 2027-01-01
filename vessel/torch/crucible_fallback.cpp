@@ -17,6 +17,7 @@
 #include "copied_region.h"
 #include "dispatch_api.h"
 #include "eager_numerics.h"
+#include "gil_cell.h"
 #include "gil_held.h"
 #include "layout_note.h"
 #include "record_kernel.h"
@@ -3595,23 +3596,25 @@ template <class... Checks>
     return outcome;
 }
 
+// Ends the value in the slot at place.  The slot is empty before the value ends,
+// because the end of a value can run code that reads the slots.
+template <class Value, std::size_t Count>
+static void drop_value(crucible::vessel::GilHeld const& gil, crucible::vessel::GilSlots<Value, Count>& slots,
+                       ::fixy::Index<Count> place) noexcept {
+    static_cast<void>(slots.exchange(gil, place, ::fixy::Option<Value>{::fixy::none}));
+}
+
 // The answer of body(value) for the value in the slot at place, or absent for
 // an empty slot.  The value leaves its slot for the body and comes back after it,
 // so an error of PyTorch in the body drops the value.
 template <class Value, std::size_t Count, class Answer, class Body>
-[[nodiscard]] static Answer with_taken_value(::fixy::FixedArray<::fixy::Option<Value>, Count>& slots,
+[[nodiscard]] static Answer with_taken_value(crucible::vessel::GilHeld const& gil,
+                                             crucible::vessel::GilSlots<Value, Count>& slots,
                                              ::fixy::Index<Count> place, Answer absent, Body&& body) {
-    CRUCIBLE_LET_ELSE(value, slots.exchange(place, ::fixy::Option<Value>{::fixy::none}), absent);
+    CRUCIBLE_LET_ELSE(value, slots.exchange(gil, place, ::fixy::Option<Value>{::fixy::none}), absent);
     const Answer answer = body(value);
-    slots.set(place, ::fixy::some(std::move(value)));
+    static_cast<void>(slots.exchange(gil, place, ::fixy::some(std::move(value))));
     return answer;
-}
-
-// Ends the value in the slot at place.  The slot is empty before the value ends,
-// because the end of a value can run code that reads the slots.
-template <class Value, std::size_t Count>
-static void drop_value(::fixy::FixedArray<::fixy::Option<Value>, Count>& slots, ::fixy::Index<Count> place) noexcept {
-    static_cast<void>(slots.exchange(place, ::fixy::Option<Value>{::fixy::none}));
 }
 
 // Calls the function of boxed for the kind of a step, with the own data of the
@@ -3670,17 +3673,14 @@ struct PlanKey {
     PlanPlace place = ::fixy::index<0>();
 };
 
-// The handle status of a replay entry: that of body(vigil), under the GIL, on
-// the thread that holds the Vigil of the handle, or the status of the refusal.
+// The handle status of a replay entry: that of body(vigil), on the thread that holds
+// the Vigil of the handle, or the status of the refusal.
 template <class Body>
-[[nodiscard]] static uint32_t call_on_vigil(CrucibleHandle handle, Body&& body) noexcept {
-    return crucible::vessel::mint_gil_held().match(
-        [handle, &body](crucible::vessel::GilHeld /*gil*/) noexcept {
-            // A body of a replay can hold tensors of PyTorch.
-            return crucible::vessel::vigil_handles.with_foreign_held_vigil(crucible::vessel::VigilHandle{handle}, body,
-                                                                           crucible::vessel::answer_refusal);
-        },
-        [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
+[[nodiscard]] static uint32_t call_on_vigil(crucible::vessel::GilHeld const& /*gil*/, CrucibleHandle handle,
+                                            Body&& body) noexcept {
+    // A body of a replay can hold tensors of PyTorch.
+    return crucible::vessel::vigil_handles.with_foreign_held_vigil(crucible::vessel::VigilHandle{handle}, body,
+                                                                   crucible::vessel::answer_refusal);
 }
 
 // The addresses that make a kernel, as numbers: its functor, its boxed function and
@@ -3734,8 +3734,7 @@ template <class Operators, class Read>
 //
 // A key names a storage by its address and by its generation.  The process gives a known
 // generation to one storage alone, so a later storage at the same address has another key.
-// So nothing keeps the tensor of the program or its storage alive.  The GIL guards each
-// member.
+// So nothing keeps the tensor of the program or its storage alive.
 struct MakeWatch {
     // The Vigil of the watched forward, or none.
     ::fixy::Option<CrucibleHandle> armed{::fixy::none};
@@ -3747,20 +3746,16 @@ struct MakeWatch {
     static constexpr std::size_t kMostMade = 256;
     ::fixy::FixedList<crucible::StorageKey, kMostMade> made{};
 
-    // Takes a step of a make in a forward of the Vigil of caller.  find_storage() gives the
-    // storage of the tensor of the step, or none for a tensor that no plan can hold, and
-    // keep_copy() puts its copy behind the others.  A thread without the GIL runs no code of
-    // the forward, so its step changes nothing.
-    template <class FindStorage, class KeepCopy>
-    void take_step(MakeStep step, CrucibleHandle caller, FindStorage&& find_storage, KeepCopy&& keep_copy) noexcept {
-        if (crucible::vessel::mint_gil_held().is_none() || armed != ::fixy::some(caller)) return;
+    // Takes a step of a make in the watched forward.  storage is the one of the tensor of the
+    // step, or none for a tensor that no plan can hold.  Gives true when the step ends a make,
+    // and the caller then puts the copy of the tensor behind the others.
+    [[nodiscard]] bool take_step(MakeStep step, ::fixy::Option<crucible::StorageKey> const& storage) noexcept {
         const ::fixy::Option<crucible::StorageKey> last = lifted;
-        const ::fixy::Option<crucible::StorageKey> storage = find_storage();
         lifted = step == MakeStep::lift_fresh ? storage : ::fixy::Option<crucible::StorageKey>{::fixy::none};
-        if (step != MakeStep::detach || last != storage) return;
-        for (crucible::StorageKey const& ended : storage) {
-            if (made.append(ended).is_ok()) keep_copy();
-        }
+        if (step != MakeStep::detach || last != storage) return false;
+        for (crucible::StorageKey const& ended : storage)
+            return made.append(ended).is_ok();
+        return false;
     }
 
     // The position of the made tensor with a storage, or none.  Linear in the made tensors.
@@ -3773,7 +3768,33 @@ struct MakeWatch {
         return ::fixy::none;
     }
 };
-CRUCIBLE_PROCESS_WIDE inline constinit MakeWatch make_watch{};
+CRUCIBLE_PROCESS_WIDE inline constinit crucible::vessel::GilCell<MakeWatch> make_watch{};
+
+// Takes a step of a make in a forward of the Vigil of caller.  find_storage() gives the
+// storage of the tensor of the step, or none for a tensor that no plan can hold, and
+// keep_copy(gil) puts its copy behind the others.  A thread without the GIL runs no code of
+// the watched forward, so its step changes nothing, and so does a step of another forward.
+template <class FindStorage, class KeepCopy>
+static void note_make_step(MakeStep step, CrucibleHandle caller, FindStorage&& find_storage,
+                           KeepCopy&& keep_copy) noexcept {
+    crucible::vessel::mint_gil_held().match(
+        [step, caller, &find_storage, &keep_copy](crucible::vessel::GilHeld gil) noexcept {
+            const bool is_watched = make_watch.with(
+                gil, [caller](MakeWatch const& watch) noexcept { return watch.armed == ::fixy::some(caller); });
+            if (!is_watched) return;
+            const ::fixy::Option<crucible::StorageKey> storage = find_storage();
+            const bool ends_make = make_watch.with(
+                gil, [step, &storage](MakeWatch& watch) noexcept { return watch.take_step(step, storage); });
+            if (ends_make) keep_copy(gil);
+        },
+        [] noexcept {});
+}
+
+// The position of the made tensor with a storage, or none (MakeWatch::find).
+[[nodiscard]] static ::fixy::Option<uint32_t> find_made_tensor(crucible::vessel::GilHeld const& gil,
+                                                               crucible::StorageKey const& storage) noexcept {
+    return make_watch.with(gil, [&storage](MakeWatch const& watch) noexcept { return watch.find(storage); });
+}
 
 // The storage of the tensor whose record fill(meta) writes, or none for a tensor with no
 // record and for a storage with no known generation, which names no storage after its end.
@@ -4582,7 +4603,7 @@ struct ReplayPlan {
 //
 // Each place holds a box, so a replay moves one pointer out of its place and back.
 using PlanBox = ::fixy::Box<ReplayPlan>;
-CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::FixedArray<::fixy::Option<PlanBox>, kPlanPlaces> replay_plans{};
+CRUCIBLE_PROCESS_WIDE inline constinit crucible::vessel::GilSlots<PlanBox, kPlanPlaces> replay_plans{};
 
 // One tensor that the followed forward of a call returned: its position in the
 // call, or the slot that holds its storage and its view, as the watch of the
@@ -4622,7 +4643,8 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::FixedArray<::fixy::Option<PlanBox
 // makes, and the values of the returned tensors, into out, and DONE.
 // bind_sources_with decides, and this function reads the tensors of the call
 // for it, with the bounds of that function.
-[[nodiscard]] static uint32_t bind_sources(CopiedRegion const& region, CallTensors const& block, crucible::Vigil& vigil,
+[[nodiscard]] static uint32_t bind_sources(crucible::vessel::GilHeld const& gil, CopiedRegion const& region,
+                                           CallTensors const& block, crucible::Vigil& vigil,
                                            crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
                                            BoundSources& out) {
     const ::fixy::HeapArray<ReturnedTensor> returned = list_returned_tensors(block, vigil, fg, alloc);
@@ -4640,7 +4662,7 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::FixedArray<::fixy::Option<PlanBox
             return facts;
         },
         [&block](uint32_t one, uint32_t other) noexcept { return are_same_at(block, one, other); },
-        [](crucible::StorageKey const& storage) noexcept { return make_watch.find(storage); },
+        [&gil](crucible::StorageKey const& storage) noexcept { return find_made_tensor(gil, storage); },
         [&block](uint32_t position) {
             // PyTorch gives a tensor of an inference mode no request outside of such a mode.
             at::Tensor const& copy = tensor_of_call(block, position);
@@ -4654,7 +4676,8 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::FixedArray<::fixy::Option<PlanBox
 // generator across the followed forward.  status takes the refused op and
 // whether an op of the plan can draw.  Linear in the ops of the region and the
 // arguments of each, and then the bounds of bind_sources_with.
-[[nodiscard]] static uint32_t prepare_plan(CopiedRegion const& region, CallTensors const& block, crucible::Vigil& vigil,
+[[nodiscard]] static uint32_t prepare_plan(crucible::vessel::GilHeld const& gil, CopiedRegion const& region,
+                                           CallTensors const& block, crucible::Vigil& vigil,
                                            crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
                                            ForwardDraws draws, ReplayPlan& plan, ReplayStatus& status) {
     // A mode can add its own ops to the region, so the state of the thread
@@ -4667,8 +4690,8 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::FixedArray<::fixy::Option<PlanBox
         [&region, draws, &status] { return scan_refused_ops(region, draws, status.can_draw, status.refused_op); },
         [&region, &status] { return check_region_slots(region, status.refused_op); },
         [&region, &status] { return check_calls(region, status.refused_op); },
-        [&region, &block, &vigil, &fg, alloc, &plan] {
-            return bind_sources(region, block, vigil, fg, alloc, plan.sources);
+        [&gil, &region, &block, &vigil, &fg, alloc, &plan] {
+            return bind_sources(gil, region, block, vigil, fg, alloc, plan.sources);
         },
         [&region, &block, alloc, &plan]() -> uint32_t {
             plan.n_bound = block.n_bound();
@@ -4722,14 +4745,17 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::FixedArray<::fixy::Option<PlanBox
 
 // The copies of the tensors that the last watched forward made from data (MakeWatch), up to
 // drop_made_tensors.  No code of the program sees a copy, so the end of one runs no code of
-// Python.  The GIL guards the list, and the first watch makes it.
-CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Immortal<std::vector<at::Tensor>> made_copies{};
+// Python.  The first watch makes the list.
+using MadeCopies = ::foundation::core::Immortal<std::vector<at::Tensor>>;
+CRUCIBLE_PROCESS_WIDE inline constinit crucible::vessel::GilCell<MadeCopies> made_copies{};
 
-static void empty_made_copies() noexcept {
-    if (made_copies.is_filled())
-        made_copies.get()->clear();
-    else
-        static_cast<void>(made_copies.fill());
+// Takes each copy out of the list, and ends them after the frame of the list.
+static void empty_made_copies(crucible::vessel::GilHeld const& gil) noexcept {
+    const std::vector<at::Tensor> ended = made_copies.with(gil, [](MadeCopies& copies) noexcept {
+        if (copies.is_filled()) return std::exchange(*copies.get(), std::vector<at::Tensor>{});
+        static_cast<void>(copies.fill());
+        return std::vector<at::Tensor>{};
+    });
 }
 
 // The storage of a tensor whose copy a plan can hold in its place, or none.  The tensor lies
@@ -4758,10 +4784,13 @@ static void empty_made_copies() noexcept {
 }
 
 void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept {
-    make_watch.take_step(
+    note_make_step(
         step, CrucibleHandle{crucible_dispatch_get_tls_context()},
         [&made] noexcept { return storage_of_new_tensor(made); },
-        [&made] noexcept { made_copies.get()->push_back(copy_of(made)); });
+        [&made](crucible::vessel::GilHeld const& gil) noexcept {
+            made_copies.with(gil,
+                             [copy = copy_of(made)](MadeCopies& copies) noexcept { copies.get()->push_back(copy); });
+        });
 }
 
 // True when each argument of a call has the bytes of its copy.  Each argument
@@ -4813,16 +4842,16 @@ void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept {
 }
 
 // The prepare of the plan of the region that the Vigil of key replays, for the
-// tensors of the call, into the place of key.  A newer region that the
-// background published, and that the Vigil does not replay yet, is not it.  The
-// plan keeps a reference of each bound tensor, and a copy of each one that the forward
+// tensors of the call, into the place of key, which holds no plan (prepare_replay).  A newer
+// region that the background published, and that the Vigil does not replay yet, is not it.
+// The plan keeps a reference of each bound tensor, and a copy of each one that the forward
 // made from data (MakeWatch).  A refusal leaves the place with no plan.  prepare_plan gives
 // the parts of status.
-[[nodiscard]] static uint32_t prepare_entry(crucible::Vigil& vigil, crucible::VigilFgCtx const& fg, PlanKey key,
-                                            CallTensors const& block, ForwardDraws draws, ReplayStatus& status) {
+[[nodiscard]] static uint32_t prepare_entry(crucible::vessel::GilHeld const& gil, crucible::Vigil& vigil,
+                                            crucible::VigilFgCtx const& fg, PlanKey key, CallTensors const& block,
+                                            ForwardDraws draws, ReplayStatus& status) {
     const ::fixy::InitLoadCtx init{::foundation::effects::host::InitOwner::mint_init_context()};
     const ::foundation::effects::Alloc alloc = init.cap().alloc;
-    drop_value(replay_plans, key.place);
     CRUCIBLE_LET_ELSE(region, copy_replayed_region(vigil, fg, alloc), uint32_t{CRUCIBLE_REPLAY_NO_REGION});
     ReplayPlan plan{.key = key,
                     .state = {},
@@ -4832,19 +4861,21 @@ void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept {
                     .sources = {},
                     .kernels = {},
                     .warm_inputs = {}};
-    std::vector<at::Tensor> bound{};
-    if (made_copies.is_filled()) bound = *made_copies.get();
+    std::vector<at::Tensor> bound = made_copies.with(gil, [](MadeCopies& copies) noexcept {
+        return copies.is_filled() ? *copies.get() : std::vector<at::Tensor>{};
+    });
     const uint32_t n_made = ::fixy::narrow<uint32_t>(bound.size()).expect("the tensors of one forward");
     bound.append_range(block.bound);
     const uint32_t outcome = prepare_plan(
-        region,
+        gil, region,
         CallTensors{
             .bound = bound, .args = block.args, .n_asked = block.n_asked, .n_made = n_made, .returned = block.returned},
         vigil, fg, alloc, draws, plan, status);
     if (outcome != CRUCIBLE_REPLAY_DONE) return outcome;
     plan.kernels.bound = std::move(bound);
     plan.warm_inputs = copy_inputs(block.args);
-    replay_plans.set(key.place, ::fixy::some(::fixy::mint_box<ReplayPlan>(alloc, std::move(plan))));
+    static_cast<void>(
+        replay_plans.exchange(gil, key.place, ::fixy::some(::fixy::mint_box<ReplayPlan>(alloc, std::move(plan)))));
     return CRUCIBLE_REPLAY_DONE;
 }
 
@@ -4858,25 +4889,28 @@ void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept {
 // compare: the pins and the watch of the replay module, the state of the
 // dispatcher, and the place and the storage of each source.  A new region says
 // only that some eager forwards ran.
-[[nodiscard]] static uint32_t replay_entry(PlanKey key, std::span<at::Tensor const> args, ReplayUse use,
+[[nodiscard]] static uint32_t replay_entry(crucible::vessel::GilHeld const& gil, PlanKey key,
+                                           std::span<at::Tensor const> args, ReplayUse use,
                                            crucible::Vigil const& vigil, ReplayResults& results) {
-    return with_taken_value(
-        replay_plans, key.place, uint32_t{CRUCIBLE_REPLAY_STALE}, [key, args, use, &vigil, &results](PlanBox& plan) {
-            return is_live_plan(plan->key.handle, key.handle, plan->ended_operators, plan->kernels.operators,
-                                [](PlanOperator const& one) { return read_kernels(one.places); })
-                     ? run_plan(*plan, args, use, vigil, results)
-                     : uint32_t{CRUCIBLE_REPLAY_STALE};
-        });
+    return with_taken_value(gil, replay_plans, key.place, uint32_t{CRUCIBLE_REPLAY_STALE},
+                            [key, args, use, &vigil, &results](PlanBox& plan) {
+                                return is_live_plan(plan->key.handle, key.handle, plan->ended_operators,
+                                                    plan->kernels.operators,
+                                                    [](PlanOperator const& one) { return read_kernels(one.places); })
+                                         ? run_plan(*plan, args, use, vigil, results)
+                                         : uint32_t{CRUCIBLE_REPLAY_STALE};
+                            });
 }
 
-// The common part of the replay entries: the GIL, the Vigil of the handle,
-// grad mode and the place of the call in the program, then body(vigil, fg),
-// which gives the outcome.  An error of PyTorch gives the handle status
-// FOREIGN_ERROR, and crucible_dispatch_last_error gives its text.
+// The common part of the replay entries: the Vigil of the handle, grad mode
+// and the place of the call in the program, then body(vigil, fg), which gives
+// the outcome.  An error of PyTorch gives the handle status FOREIGN_ERROR, and
+// crucible_dispatch_last_error gives its text.
 template <class Body>
-[[nodiscard]] static ReplayStatus enter_replay(CrucibleHandle handle, Body&& body) noexcept {
+[[nodiscard]] static ReplayStatus enter_replay(crucible::vessel::GilHeld const& gil, CrucibleHandle handle,
+                                               Body&& body) noexcept {
     ReplayStatus status{};
-    status.handle_status = call_on_vigil(handle, [&status, &body](crucible::Vigil& vigil) noexcept -> uint32_t {
+    status.handle_status = call_on_vigil(gil, handle, [&status, &body](crucible::Vigil& vigil) noexcept -> uint32_t {
         return run_foreign_call([&status, &body, &vigil]() -> uint32_t {
             if (is_grad_mode_enabled()) {
                 status.outcome = CRUCIBLE_REPLAY_GRAD_MODE;
@@ -4901,15 +4935,18 @@ template <class Body>
     return status;
 }
 
-ReplayStatus prepare_replay(CrucibleHandle handle, PlanPlace place, std::span<at::Tensor const> bound, uint32_t n_asked,
-                            std::span<at::Tensor const> args, std::span<at::Tensor const> returned,
-                            ForwardDraws draws) noexcept {
+ReplayStatus prepare_replay(GilHeld const& gil, CrucibleHandle handle, PlanPlace place,
+                            std::span<at::Tensor const> bound, uint32_t n_asked, std::span<at::Tensor const> args,
+                            std::span<at::Tensor const> returned, ForwardDraws draws) noexcept {
+    // The end of a plan can run code of a program, which can end the Vigil.  So the plan of
+    // the place ends before any code here holds the Vigil.
+    drop_value(gil, replay_plans, place);
     ReplayStatus prepared{};
     const ReplayStatus status = enter_replay(
-        handle,
-        [handle, place, bound, n_asked, args, returned, draws, &prepared](crucible::Vigil& vigil,
-                                                                          crucible::VigilFgCtx const& fg) -> uint32_t {
-            return prepare_entry(vigil, fg, PlanKey{.handle = handle, .place = place},
+        gil, handle,
+        [&gil, handle, place, bound, n_asked, args, returned, draws,
+         &prepared](crucible::Vigil& vigil, crucible::VigilFgCtx const& fg) -> uint32_t {
+            return prepare_entry(gil, vigil, fg, PlanKey{.handle = handle, .place = place},
                                  CallTensors{.bound = bound, .args = args, .n_asked = n_asked, .returned = returned},
                                  draws, prepared);
         });
@@ -4919,31 +4956,32 @@ ReplayStatus prepare_replay(CrucibleHandle handle, PlanPlace place, std::span<at
                         .can_draw = prepared.can_draw};
 }
 
-ReplayStatus run_replay(CrucibleHandle handle, PlanPlace place, std::span<at::Tensor const> args, ReplayUse use,
-                        ReplayResults& results) noexcept {
-    return enter_replay(
-        handle,
-        [handle, place, args, use, &results](crucible::Vigil& vigil, crucible::VigilFgCtx const& /*fg*/) -> uint32_t {
-            return replay_entry(PlanKey{.handle = handle, .place = place}, args, use, vigil, results);
-        });
+ReplayStatus run_replay(GilHeld const& gil, CrucibleHandle handle, PlanPlace place, std::span<at::Tensor const> args,
+                        ReplayUse use, ReplayResults& results) noexcept {
+    return enter_replay(gil, handle,
+                        [&gil, handle, place, args, use, &results](crucible::Vigil& vigil,
+                                                                   crucible::VigilFgCtx const& /*fg*/) -> uint32_t {
+                            return replay_entry(gil, PlanKey{.handle = handle, .place = place}, args, use, vigil,
+                                                results);
+                        });
 }
 
 ::fixy::Option<crucible::InternedSchemaName> schema_name_of(crucible::SchemaHash schema_hash) noexcept {
     return crucible::schema_name(schema_hash);
 }
 
-uint32_t drop_replay(CrucibleHandle handle, PlanPlace place) noexcept {
-    const uint32_t handle_status = call_on_vigil(handle, [place](crucible::Vigil& /*vigil*/) noexcept {
-        drop_value(replay_plans, place);
+uint32_t drop_replay(GilHeld const& gil, CrucibleHandle handle, PlanPlace place) noexcept {
+    const uint32_t handle_status = call_on_vigil(gil, handle, [&gil, place](crucible::Vigil& /*vigil*/) noexcept {
+        drop_value(gil, replay_plans, place);
         return uint32_t{CRUCIBLE_HANDLE_LIVE};
     });
-    if (handle_status == CRUCIBLE_HANDLE_STALE) drop_value(replay_plans, place);
+    if (handle_status == CRUCIBLE_HANDLE_STALE) drop_value(gil, replay_plans, place);
     return handle_status;
 }
 
-void drop_all_replays() noexcept {
+void drop_all_replays(GilHeld const& gil) noexcept {
     for (const PlanPlace place : ::fixy::IndexRange<kPlanPlaces>{})
-        drop_value(replay_plans, place);
+        drop_value(gil, replay_plans, place);
 }
 
 bool has_plain_dispatch_state() noexcept { return is_plain_state(read_dispatch_state()); }
@@ -4954,10 +4992,10 @@ bool runs_unseen() noexcept {
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-ReplayStatus scan_region_of_model(CrucibleHandle handle, uint8_t model) noexcept {
+ReplayStatus scan_region_of_model(GilHeld const& gil, CrucibleHandle handle, uint8_t model) noexcept {
     ReplayStatus scanned{};
-    const ReplayStatus status =
-        enter_replay(handle, [model, &scanned](crucible::Vigil& vigil, crucible::VigilFgCtx const& fg) -> uint32_t {
+    const ReplayStatus status = enter_replay(
+        gil, handle, [model, &scanned](crucible::Vigil& vigil, crucible::VigilFgCtx const& fg) -> uint32_t {
             CRUCIBLE_LET_ELSE(region, copy_region_of_model(vigil, fg, crucible::IterationDetector::ModelNumber{model}),
                               uint32_t{CRUCIBLE_REPLAY_NO_REGION});
             return scan_refused_ops(region, ForwardDraws::none, scanned.can_draw, scanned.refused_op);
@@ -4967,14 +5005,15 @@ ReplayStatus scan_region_of_model(CrucibleHandle handle, uint8_t model) noexcept
     return scanned;
 }
 
-uint32_t set_output_watch(CrucibleHandle handle, OutputWatch watch) noexcept {
+uint32_t set_output_watch(GilHeld const& gil, CrucibleHandle handle, OutputWatch watch) noexcept {
     // Also when the Vigil of the forward ended inside of it.
-    make_watch.armed = ::fixy::none;
-    return call_on_vigil(handle, [handle, watch](crucible::Vigil& vigil) noexcept -> uint32_t {
+    make_watch.with(gil, [](MakeWatch& held) noexcept { held.armed = ::fixy::none; });
+    return call_on_vigil(gil, handle, [&gil, handle, watch](crucible::Vigil& vigil) noexcept -> uint32_t {
         const crucible::VigilFgCtx fg = vigil.mint_producer_context();
         if (watch == OutputWatch::on) {
-            make_watch = MakeWatch{.armed = ::fixy::some(handle)};
-            empty_made_copies();
+            make_watch.with(gil,
+                            [handle](MakeWatch& held) noexcept { held = MakeWatch{.armed = ::fixy::some(handle)}; });
+            empty_made_copies(gil);
             vigil.start_output_watch(fg);
         } else {
             vigil.end_output_watch(fg);
@@ -4983,16 +5022,19 @@ uint32_t set_output_watch(CrucibleHandle handle, OutputWatch watch) noexcept {
     });
 }
 
-void drop_made_tensors() noexcept {
-    if (make_watch.armed.is_some()) return;
-    make_watch = MakeWatch{};
-    empty_made_copies();
+void drop_made_tensors(GilHeld const& gil) noexcept {
+    const bool is_armed = make_watch.with(gil, [](MakeWatch& held) noexcept {
+        if (held.armed.is_some()) return true;
+        held = MakeWatch{};
+        return false;
+    });
+    if (!is_armed) empty_made_copies(gil);
 }
 
-ModelRegion region_of_model(CrucibleHandle handle, uint8_t model) noexcept {
+ModelRegion region_of_model(GilHeld const& gil, CrucibleHandle handle, uint8_t model) noexcept {
     uint64_t content_hash = 0;
     const uint32_t handle_status =
-        call_on_vigil(handle, [model, &content_hash](crucible::Vigil& vigil) noexcept -> uint32_t {
+        call_on_vigil(gil, handle, [model, &content_hash](crucible::Vigil& vigil) noexcept -> uint32_t {
             const crucible::VigilFgCtx fg = vigil.mint_producer_context();
             content_hash = vigil.find_region_of_model(fg, crucible::IterationDetector::ModelNumber{model}).raw();
             return CRUCIBLE_HANDLE_LIVE;
@@ -5000,9 +5042,9 @@ ModelRegion region_of_model(CrucibleHandle handle, uint8_t model) noexcept {
     return ModelRegion{.content_hash = content_hash, .handle_status = handle_status};
 }
 
-uint32_t mark_forward(CrucibleHandle handle, ForwardMark mark, uint8_t model, OpsAfterExit after,
+uint32_t mark_forward(GilHeld const& gil, CrucibleHandle handle, ForwardMark mark, uint8_t model, OpsAfterExit after,
                       OutputWatch watch) noexcept {
-    return call_on_vigil(handle, [mark, model, after, watch](crucible::Vigil& vigil) noexcept {
+    return call_on_vigil(gil, handle, [mark, model, after, watch](crucible::Vigil& vigil) noexcept {
         return run_foreign_call([mark, model, after, watch, &vigil]() -> uint32_t {
             const crucible::VigilFgCtx fg = vigil.mint_producer_context();
             if (mark == ForwardMark::forgotten) {
