@@ -31,6 +31,9 @@
 //   ring.put_run(position, run)
 //                          the write alone, for an Owner that proves the room
 //                          with counters of its own
+//   ring.put_run_inside(slot, run)
+//                          the same into the slots from slot on, for an Owner
+//                          that also proves that the run ends inside the slots
 //   ring.window_parts(position, count)
 //                          the count records from the slot of position, as the
 //                          View before the end of the slots and the View after
@@ -62,6 +65,34 @@
 //   frame, so no access of a record takes a fault of the NUMA balancing of the
 //   kernel (the balancing of foundation/os/PageSource.h).  The kernel then
 //   moves no page of the ring to a writer that went to another node.
+//
+// Huge pages
+//   A ring whose mint gets HugeSegments can take huge pages for them.  The slots
+//   then start at an offset, so the segments before them end at the border of a
+//   unit of 2 MiB.  The mint gives the advice MADV_HUGEPAGE to the units one
+//   time, before a page has a frame.  A later change of the advice would change
+//   the map of the process, and a fault of a writer waits for such a change.
+//
+//   On a host whose setting names the advice, a fault with it compacts memory and
+//   waits, up to some hundred milliseconds with fragmented memory (ThpDefrag of
+//   fixy/os/ThpMode.h).  An Owner whose thread must not wait gives HugeSegments
+//   only on a host of the other settings.  On each host, the Owner writes no
+//   advised segment whose pages lack, so only the thread that calls
+//   populate_segment takes such a fault.  A unit with a page already, a host
+//   with no free huge page and a host whose small page is not 4 KiB keep small
+//   pages (has_huge_page).  A huge page of 2 MiB costs one fault, and the small
+//   pages of a unit cost 512.
+//
+//   A decommit of a segment inside a huge page splits its map into a table of
+//   small pages.  No fault gives that unit a huge page again, until one call gives
+//   the whole unit back.  So the Owner gives back units (unit_of, decommit_unit)
+//   where it can.
+//
+//   The advice also holds for khugepaged, a thread of the kernel.  Some seconds
+//   later it can join the small pages of an advised unit into a huge page, and it
+//   then gives frames to the pages of the unit that have none.  So a unit with one
+//   segment in use can hold 2 MiB again after its other segments went back.  A ring
+//   holds at most 2 MiB for each unit with a segment that the Owner keeps.
 //
 // Room
 //   Two doors of the Owner write a slot.  put_run tests nothing: the Owner proves
@@ -99,6 +130,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Compare.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/PowerOfTwo.h>
 #include <foundation/core/Quantity.h>
@@ -196,6 +228,49 @@ struct RingRecordsTag final {};
 // A count of the records of a ring, a power of two, so the slot of a position
 // is one AND and the segment count is one shift.
 using RingRecords = core::PowerOfTwo<RingRecordsTag, std::uint64_t>;
+
+// A count of the segments of a ring.
+struct RingSegmentDomain final {};
+using RingSegments = core::CountOf<RingSegmentDomain, std::uint64_t>;
+
+// The segments of a ring that can take huge pages, from first up to end (the
+// huge pages).
+struct HugeSegments {
+    RingSegments first{0};
+    RingSegments end{0};
+};
+
+// A unit of 2 MiB of the huge pages: its offset in the range of its ring, and
+// the segments from first up to end that have a byte in it.
+struct HugeUnit {
+    core::ByteCount start{0};
+    std::uint64_t first = 0;
+    std::uint64_t end = 0;
+};
+
+// The place of the slots of a ring in its reservation (the huge pages), which
+// mint_reserved_ring chooses.
+struct RingPlace {
+    // The page of a host whose huge page has kHugePageBytes.
+    static constexpr std::size_t kSmallPage = 4096;
+
+    // The bytes before the first slot, and the offsets of the units that can
+    // take huge pages, from huge_from up to huge_end.
+    core::ByteCount lead{0};
+    core::ByteCount huge_from{0};
+    core::ByteCount huge_end{0};
+
+    // The place of a ring whose bytes from first up to end can take huge
+    // pages.  The bytes before first end at the border of a unit, or less than
+    // one page before it.
+    [[nodiscard]] static constexpr RingPlace of(core::ByteCount first, core::ByteCount end) noexcept {
+        std::size_t const unit = core::kHugePageBytes.raw();
+        std::size_t const lead = (unit - first.raw() % unit) % unit / kSmallPage * kSmallPage;
+        return RingPlace{.lead = core::ByteCount{lead},
+                         .huge_from = core::ByteCount{(lead + first.raw() + unit - 1) / unit * unit},
+                         .huge_end = core::ByteCount{(lead + end.raw()) / unit * unit}};
+    }
+};
 
 namespace detail {
 
@@ -299,7 +374,7 @@ public:
         CRUCIBLE_PRE(parts > 0 && part < parts);
         std::size_t const page = reservation_.page_size().raw();
         std::size_t const segment_bytes = segment_.value() * sizeof(T);
-        std::size_t const segment_first = segment * segment_bytes;
+        std::size_t const segment_first = lead_.raw() + segment * segment_bytes;
         std::size_t const first = (segment_first + part * segment_bytes / parts) / page * page;
         std::size_t const end = (segment_first + (part + 1) * segment_bytes / parts + page - 1) / page * page;
         os::CommittedRange const pages =
@@ -310,19 +385,72 @@ public:
         return reservation_.populate_by_kernel(pages);
     }
 
+    // True when some segments of the ring can take huge pages (the huge pages).
+    [[nodiscard]] bool takes_huge_pages() const noexcept { return huge_from_ < huge_end_; }
+
+    // Tells whether the unit of 2 MiB that holds the end of the segment has a huge page, right after
+    // a populate of the segment.  The last page of that unit lies in a later segment, and it has a
+    // frame when the page is a huge one.  Only the first segment of a unit tells: with the pages of
+    // an earlier one, the unit takes small pages on each host.  So there is no value for another
+    // segment, for a unit that ends with the segment, and for one that takes no huge page.  A host
+    // that refuses the question, such as one with a filter of its calls, gives no value either.  When
+    // a later segment of the unit had its pages before, the answer is true.  The segment is below
+    // segment_count().  Complexity: one call of the kernel.
+    [[nodiscard]] core::Option<bool> has_huge_page(std::uint64_t segment) noexcept {
+        CRUCIBLE_PRE(segment < segment_count());
+        std::size_t const unit = core::kHugePageBytes.raw();
+        std::size_t const end = offset_of_(segment + 1);
+        std::size_t const unit_end = (end + unit - 1) / unit * unit;
+        if (unit_end == end || unit_end <= huge_from_.raw() || unit_end > huge_end_.raw()) return core::none;
+        if (unit_end - unit < offset_of_(segment)) return core::none;
+        core::ByteCount const page = reservation_.page_size();
+        // The kernel gives enoent for a page with no frame.
+        return reservation_.node_of_first_page(part_(unit_end - page.raw(), page))
+            .match([](os::NumaNodeId) noexcept { return core::some(true); },
+                   [](os::Errno refusal) noexcept {
+                       return refusal == os::Errno::enoent ? core::some(false) : core::Option<bool>{core::none};
+                   });
+    }
+
+    // The unit of the huge pages that holds the end of the segment, or none for a segment whose end
+    // lies outside them.  O(1).
+    [[nodiscard]] core::Option<HugeUnit> unit_of(std::uint64_t segment) const noexcept {
+        std::size_t const unit = core::kHugePageBytes.raw();
+        std::size_t const segment_bytes = segment_.value() * sizeof(T);
+        std::size_t const start = (offset_of_(segment + 1) - 1) / unit * unit;
+        if (start < huge_from_.raw() || start + unit > huge_end_.raw()) return core::none;
+        return core::some(HugeUnit{.start = core::ByteCount{start},
+                                   .first = (start - lead_.raw()) / segment_bytes,
+                                   .end = (start + unit - lead_.raw() + segment_bytes - 1) / segment_bytes});
+    }
+
 private:
+    // The offset of the first byte of a segment in the committed range.
+    [[nodiscard]] std::size_t offset_of_(std::uint64_t segment) const noexcept {
+        return lead_.raw() + segment * segment_.value() * sizeof(T);
+    }
+
+    // The part of bytes at the offset at of the committed range.
+    [[nodiscard]] os::CommittedRange part_(std::size_t at, core::ByteCount bytes) const noexcept {
+        return reservation_.part_of(committed_, core::side_as<os::side::RangeStart>(core::ByteCount{at}), bytes)
+            .expect("the part lies inside the committed range of its ring");
+    }
+
     friend Owner;
     friend struct detail::ReservedRingBuild;
 
-    ReservedRing(os::Reservation&& reservation, os::CommittedRange committed, RingRecords capacity,
-                 RingRecords segment) noexcept
+    ReservedRing(os::Reservation&& reservation, os::CommittedRange committed, RingRecords capacity, RingRecords segment,
+                 RingPlace place) noexcept
         : reservation_{static_cast<os::Reservation&&>(reservation)},
           committed_{committed},
           capacity_{capacity},
-          segment_{segment} {
+          segment_{segment},
+          lead_{place.lead},
+          huge_from_{place.huge_from},
+          huge_end_{place.huge_end} {
         // first_of_ is a hidden friend of View, which the lookup of its
         // arguments finds.
-        first_ = first_of_(core::detail::BaseLayerRead{}, reservation_.bytes_of(committed_));
+        first_ = first_of_(core::detail::BaseLayerRead{}, reservation_.bytes_of(committed_)) + lead_.raw();
     }
 
     // The address of the slot of position.
@@ -390,6 +518,21 @@ private:
         copy_run_(position, run.view());
     }
 
+    // Writes the run into the slots from slot on, for an Owner that proved two facts: these slots
+    // hold no kept record, and the run ends at or before the end of the slots.  An Owner whose runs
+    // lie in segments has the second fact from the segment.  So the door computes no slot from a
+    // position and tests for no wrap.  Complexity: O(1) for each record.
+    template <std::uint64_t Most>
+        requires(Most <= Least)
+    CRUCIBLE_INLINE void put_run_inside(std::uint64_t slot, RingRun<T, Most> const& run) noexcept {
+        copy_inside_(slot, run.view());
+    }
+
+    // The copy of put_run_inside, a function of its own for the reason of copy_run_.
+    [[gnu::noinline, gnu::hot]] void copy_inside_(std::uint64_t slot, core::View<T const> run) noexcept {
+        construct_(slot, run);
+    }
+
     // Copy-constructs each record of run into the slots from the slot of
     // position on, and wraps at the end of the slots.  Only try_put_run and put_run
     // call it, so the run holds at most Least records.  Complexity: O(run.size()).
@@ -452,8 +595,8 @@ private:
         CRUCIBLE_PRE(segment < segment_count());
         std::size_t const page = reservation_.page_size().raw();
         std::size_t const segment_bytes = segment_.value() * sizeof(T);
-        std::size_t const first = (segment * segment_bytes + page - 1) / page * page;
-        std::size_t const end = ((segment + 1) * segment_bytes) / page * page;
+        std::size_t const first = lead_.raw() + (segment * segment_bytes + page - 1) / page * page;
+        std::size_t const end = lead_.raw() + ((segment + 1) * segment_bytes) / page * page;
         if (end <= first) return std::uint64_t{0};
         os::CommittedRange const pages =
             reservation_
@@ -463,6 +606,18 @@ private:
         CRUCIBLE_TRY(released, reservation_.decommit(pages, os::PurgeKind::dont_need));
         static_cast<void>(released);
         return std::uint64_t{pages.size().raw()};
+    }
+
+    // Gives the frames of a whole unit back in one call, so the unit can take a huge page again (the
+    // huge pages).  Each record with a byte in the unit ends.  The Owner proves that no reader and no
+    // writer is in a segment of the unit during the call.  The unit comes from unit_of.  Complexity:
+    // one call of the kernel, two for a range that a lock holds.
+    [[nodiscard]] core::Result<core::Unit, os::DecommitRefusal> decommit_unit(HugeUnit const& unit) noexcept {
+        CRUCIBLE_PRE(huge_from_ <= unit.start && unit.start < huge_end_);
+        CRUCIBLE_TRY(released,
+                     reservation_.decommit(part_(unit.start.raw(), core::kHugePageBytes), os::PurgeKind::dont_need));
+        static_cast<void>(released);
+        return core::Unit{};
     }
 
     // The record in the slot of position, which the Owner proves written.
@@ -486,6 +641,11 @@ private:
     std::uint8_t* first_ = nullptr;
     RingRecords capacity_{std::uint64_t{1}};
     RingRecords segment_{std::uint64_t{1}};
+    // The bytes of the range before the first slot, a whole count of pages, and the offsets of the
+    // units that can hold huge pages.
+    core::ByteCount lead_{0};
+    core::ByteCount huge_from_{0};
+    core::ByteCount huge_end_{0};
 };
 
 namespace detail {
@@ -494,8 +654,9 @@ struct ReservedRingBuild {
     template <ReservedRingElement T, class Owner, std::uint64_t Least>
     [[nodiscard]] static ReservedRing<T, Owner, Least> build(os::Reservation&& reservation,
                                                              os::CommittedRange committed, RingRecords capacity,
-                                                             RingRecords segment) noexcept {
-        return ReservedRing<T, Owner, Least>{static_cast<os::Reservation&&>(reservation), committed, capacity, segment};
+                                                             RingRecords segment, RingPlace place) noexcept {
+        return ReservedRing<T, Owner, Least>{static_cast<os::Reservation&&>(reservation), committed, capacity, segment,
+                                             place};
     }
 };
 
@@ -507,19 +668,41 @@ struct ReservedRingBuild {
 // allocation capability (foundation/core/AllocTag.h), because the ring takes
 // pages of memory.  The reserve and the commit give the error of the kernel.
 // A kernel that refuses the placement leaves the ring as it is.
-// Complexity: three calls of the kernel.
+//
+// With HugeSegments, these segments get the advice for huge pages (the huge pages).  A kernel that
+// refuses the advice gives small pages.  Complexity: three calls of the kernel, and three more with
+// HugeSegments.
 template <ReservedRingElement T, class Owner, std::uint64_t Least = 1>
     requires(Least >= 1)
 [[nodiscard]] core::Result<ReservedRing<T, Owner, Least>, os::Errno>
-mint_reserved_ring(core::Alloc /*allocation*/, RingRecords capacity, RingRecords segment) noexcept {
+mint_reserved_ring(core::Alloc /*allocation*/, RingRecords capacity, RingRecords segment,
+                   core::Option<HugeSegments> huge = core::none) noexcept {
     CRUCIBLE_FATAL_INVARIANT(capacity.value() >= Least);
     CRUCIBLE_PRE(segment <= capacity);
     CRUCIBLE_PRE(capacity.value() <= (std::uint64_t{1} << 40) / sizeof(T));
-    CRUCIBLE_TRY(reservation, os::reserve(core::ByteCount{capacity.value() * sizeof(T)}, os::ReserveAlignment::page));
+    RingPlace place{};
+    os::ReserveAlignment alignment = os::ReserveAlignment::page;
+    for (HugeSegments const segments : huge) {
+        CRUCIBLE_PRE(segments.first <= segments.end && segments.end.raw() <= segment.quotient(capacity.value()));
+        std::size_t const segment_bytes = segment.value() * sizeof(T);
+        place = RingPlace::of(core::ByteCount{segments.first.raw() * segment_bytes},
+                              core::ByteCount{segments.end.raw() * segment_bytes});
+        alignment = os::ReserveAlignment::huge_page;
+    }
+    CRUCIBLE_TRY(reservation, os::reserve(core::ByteCount{place.lead.raw() + capacity.value() * sizeof(T)}, alignment));
+    if (reservation.page_size().raw() != RingPlace::kSmallPage) place.huge_end = place.huge_from;
     static_cast<void>(reservation.bind(reservation.whole(), os::Placement::first_touch()));
     CRUCIBLE_TRY(committed, reservation.commit(reservation.whole()));
+    if (place.huge_from < place.huge_end) {
+        os::ReservedRange const units =
+            reservation
+                .range(core::side_as<os::side::RangeStart>(place.huge_from),
+                       core::ByteCount{place.huge_end.raw() - place.huge_from.raw()})
+                .expect("the units of the huge pages lie inside the reservation of their ring");
+        static_cast<void>(reservation.advise_huge(units));
+    }
     return detail::ReservedRingBuild::build<T, Owner, Least>(static_cast<os::Reservation&&>(reservation), committed,
-                                                             capacity, segment);
+                                                             capacity, segment, place);
 }
 
 }  // namespace foundation::alloc

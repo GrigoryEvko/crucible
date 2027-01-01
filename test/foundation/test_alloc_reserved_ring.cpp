@@ -68,6 +68,8 @@ struct RingOwner {
     static void put(Ring& ring, std::uint64_t position, ::fixy::View<Record const, Extent> run) noexcept {
         ring.put_run(position, Run::of(run));
     }
+    // Writes the run into the slots from slot on, with the end of the run inside the slots.
+    static void put_inside(Ring& ring, std::uint64_t slot, Run const& run) noexcept { ring.put_run_inside(slot, run); }
     // Writes the run at head beside the records from released on, or gives
     // false when the ring has no room.  later is the answer of the refresh,
     // and refreshes counts its calls.
@@ -113,6 +115,9 @@ struct RingOwner {
         return released.match([](std::uint64_t bytes) noexcept { return bytes; },
                               [](os::DecommitRefusal /*refusal*/) noexcept { return std::uint64_t{0}; });
     }
+    [[nodiscard]] static bool decommit_unit(Ring& ring, alloc::HugeUnit const& unit) noexcept {
+        return ring.decommit_unit(unit).is_ok();
+    }
     [[nodiscard]] static ::fixy::View<std::uint8_t> storage(Ring& ring) noexcept { return ring.storage(); }
 };
 
@@ -139,6 +144,13 @@ void test_run_and_wrap() {
     CRUCIBLE_TEST_ASSERT(kTest, front_count == 8 && back_count == 0);
     for (std::uint64_t index = 0; index < 8; ++index)
         CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::at(ring, 4 + index), index));
+    // A run that the Owner puts into the last slots ends at the last one, and the first slot keeps
+    // its record.
+    RingOwner::put(ring, 0, run.view().prefix<1>());
+    RingOwner::put_inside(ring, kCapacity - 8, RingOwner::Run::of(run.view()));
+    for (std::uint64_t index = 0; index < 8; ++index)
+        CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::at(ring, kCapacity - 8 + index), index));
+    CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::at(ring, 0), 0));
     // A run at the end of the slots wraps to the first slot: the position of a
     // later lap names the same slots.
     std::uint64_t const position = 3 * kCapacity + kCapacity - 3;
@@ -453,10 +465,66 @@ void test_copy_construct_of_a_record_that_is_not_trivially_copyable() {
     ::fixy::check::pass(kTest, "the ring copy-constructs each record that is not trivially copyable, in each part\n");
 }
 
+// A ring whose segments from 2 up to 20 can take huge pages.  The records take 24 MiB and a segment
+// 768 KiB, so the slots start 512 KiB after the first byte, and the first two segments end at the
+// first border of 2 MiB.  Segment 19 ends at 15.5 MiB, so the units go up to 14 MiB.  No populate
+// changes a record.
+void test_units_of_huge_pages() {
+    constexpr std::uint64_t kRecords = std::uint64_t{1} << 20;
+    constexpr std::uint64_t kLarge = std::uint64_t{1} << 15;
+    constexpr std::size_t kMiB = std::size_t{1} << 20;
+    const auto ring_of = [](::fixy::Option<alloc::HugeSegments> huge) noexcept {
+        return alloc::mint_reserved_ring<Record, RingOwner, kCapacity>(kAlloc, alloc::RingRecords{kRecords},
+                                                                       alloc::RingRecords{kLarge}, huge)
+            .expect("the host reserves 24 MiB");
+    };
+    Ring ring =
+        ring_of(::fixy::some(alloc::HugeSegments{.first = alloc::RingSegments{2}, .end = alloc::RingSegments{20}}));
+    CRUCIBLE_TEST_ASSERT(kTest, RingOwner::storage(ring).size() == kRecords * sizeof(Record) + kMiB / 2);
+    const ::fixy::FixedArray<Record, 1> written{record_of(3)};
+    const ::fixy::FixedArray<std::uint64_t, 4> positions{0, 2 * kLarge, 4 * kLarge - 1, kRecords - 1};
+    for (const std::uint64_t position : positions)
+        RingOwner::put(ring, position, written.view());
+
+    // Only the first segment of a unit that goes on in a later segment tells of its page.
+    const auto tells = [&ring](std::uint64_t segment) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, ring.populate_segment(segment).is_ok());
+        return ring.has_huge_page(segment).is_some();
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, !tells(0) && !tells(1) && "a small segment takes no huge page");
+    CRUCIBLE_TEST_ASSERT(kTest, tells(2) == ring.takes_huge_pages() && tells(4) == ring.takes_huge_pages());
+    CRUCIBLE_TEST_ASSERT(kTest, !tells(3) && "segment 3 is not the first one of its unit");
+    CRUCIBLE_TEST_ASSERT(kTest, !tells(9) && "segment 9 ends with its unit");
+    CRUCIBLE_TEST_ASSERT(kTest, !tells(19) && !tells(20) && !tells(kRecords / kLarge - 1));
+    for (const std::uint64_t position : positions)
+        CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::at(ring, position), 3));
+
+    // Segment 4 begins at 3.5 MiB and ends at 4.25 MiB.  Its unit starts at 4 MiB, and segment 7 is the
+    // last one that starts before 6 MiB.  The give-back of the unit ends the records in it, and the
+    // records of the segments in other units stay.
+    CRUCIBLE_TEST_ASSERT(kTest, ring.unit_of(1).is_none() && ring.unit_of(19).is_none());
+    for (const alloc::HugeUnit unit : ring.unit_of(4)) {
+        CRUCIBLE_TEST_ASSERT(kTest, unit.start.raw() == 4 * kMiB && unit.first == 4 && unit.end == 8);
+        RingOwner::put(ring, 5 * kLarge, written.view());
+        CRUCIBLE_TEST_ASSERT(kTest, RingOwner::decommit_unit(ring, unit));
+        CRUCIBLE_TEST_ASSERT(kTest, RingOwner::at(ring, 5 * kLarge).mark == 0 && "a page of the unit stayed");
+    }
+    for (const std::uint64_t position : positions)
+        CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::at(ring, position), 3));
+
+    // A ring with no such segments takes no huge page.
+    Ring plain = ring_of(::fixy::none);
+    CRUCIBLE_TEST_ASSERT(kTest, plain.populate_segment(5).is_ok() && plain.has_huge_page(5).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, !plain.takes_huge_pages() && plain.unit_of(5).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, RingOwner::storage(plain).size() == kRecords * sizeof(Record));
+    ::fixy::check::pass(kTest, "  the units of the huge pages: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
     test_run_and_wrap();
+    test_units_of_huge_pages();
     test_room_of_a_run();
     test_run_that_changes_in_its_refresh();
     test_bounds_of_a_run_and_of_a_ring();
