@@ -42,12 +42,14 @@ IDENTITY = {
     "GIT_COMMITTER_EMAIL": "a@example.com",
 }
 # A call in a process of its own, for the cases that stop it.  The words are the folder of a planted repository and the
-# script of the command.
+# script of the command.  A caller of the test can ignore SIGHUP, as nohup(1) does, and a call keeps an ignored signal
+# ignored.  So the process takes the preset action of the signal first.
 STOPPED_CALL = """import signal, sys
 from pathlib import Path
 from assay.loop import heavy
 from assay.tests.loop import test_away
 planted = test_away.Planted(Path(sys.argv[1]))
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
 with heavy.stop_signals_handled(signal.default_int_handler):
     print("exit", planted.run(sys.argv[2]), flush=True)
 """
@@ -305,7 +307,10 @@ def are_gone(pids: Sequence[int]) -> bool:
 
 
 def end_cases(expect: testing.Expect) -> None:
-    """Hold each end of a call in the middle of its run: no process of the run stays on the far host."""
+    """Hold each end of a call in the middle of its run: no process of the run stays on the far host.
+
+    Each call starts under a caller that ignores SIGHUP, as nohup(1) makes one.  Such a caller must not change a case.
+    """
     # The command starts a child in a session of its own, which SIGTERM of the command does not reach.
     script = (
         "trap 'echo stopped > \"{0}/stopped\"; exit 143' TERM; setsid sleep 1000 & "
@@ -319,12 +324,23 @@ def end_cases(expect: testing.Expect) -> None:
     ):
         with planted() as host:
             words = [sys.executable, "-c", STOPPED_CALL, str(host.work), script.format(host.work)]
-            call = subprocess.Popen(words, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=tool_environment())
+            held = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            try:
+                call = subprocess.Popen(
+                    words, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=tool_environment()
+                )
+            finally:
+                signal.signal(signal.SIGHUP, held)
             pids = host.work / "pids"
             is_started = testing.wait_until(pids.is_file, WAIT_S)
             started = [int(word) for word in pids.read_text(encoding="utf-8").split()] if is_started else []
             os.kill(call.pid, number)
-            out = call.communicate()[0]
+            try:
+                out = call.communicate(timeout=WAIT_S)[0]
+            except subprocess.TimeoutExpired:
+                os.kill(call.pid, signal.SIGTERM)
+                out = call.communicate()[0]
+                expect(f"{name} ends the call", False)
             expect(f"{name} of the call ends each process of its run", is_started and are_gone(started))
             is_stopped = testing.wait_until((host.work / "stopped").is_file, WAIT_S)
             expect(f"after {name}, the command gets SIGTERM and ends itself", is_stopped)
