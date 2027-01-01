@@ -1887,14 +1887,15 @@ struct ReachesPart {
     }
 
     // Lists each held part of the class of the node, and tests the referent of
-    // each reference member.
-    [[nodiscard]] consteval bool names_held_part_(TypeWalk& walk, WalkNode const& node) const {
+    // each reference member.  An own pointer of a class that states
+    // refers_static{} names static storage, and no door ends an object there.
+    [[nodiscard]] consteval bool names_held_part_(TypeWalk& walk, WalkNode const& node, bool refers_static) const {
         HeldRun const held = walk.held_parts(node);
         for (std::size_t index = 0; index < held.size(); ++index) {
             TypePart const part = held[index];
             if (part.has(PartFact::was_reference)) {
                 if (names_part_(part.type)) return true;
-            } else {
+            } else if (!refers_static || !std::meta::is_pointer_type(part.type)) {
                 walk.push_held(part, node.region);
             }
         }
@@ -1948,13 +1949,13 @@ struct ReachesPart {
         }
         if (!is_class_or_union_(type)) return false;
         if (HoldsBorrow::is_sum_(type)) return names_payload_part_(walk, node);
-        if (is_closure_class_(type)) return names_held_part_(walk, node);
+        if (is_closure_class_(type)) return names_held_part_(walk, node, false);
         TypeParts const parts = walk.open(node);
         if (parts.is_borrow && (parts.borrow_target == std::meta::info{} || names_part_(parts.borrow_target))) {
             return true;
         }
         if (parts.is_storage_owner) return names_owned_part_(walk, parts);
-        return names_held_part_(walk, node);
+        return names_held_part_(walk, node, parts.refers_static);
     }
 };
 

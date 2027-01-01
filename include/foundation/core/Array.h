@@ -1154,6 +1154,14 @@ template <class Element, class... Args>
 concept ArgumentsReadBeforeBuild =
     ((!ReadBeforeBuild<Element, Args> || std::is_trivially_copy_constructible_v<std::remove_cvref_t<Args>>) && ...);
 
+// The element of build_at borrows no part of a value that the door reads into its frame
+// (ReadBeforeBuild), because that value ends with the call.  The argument itself lives on in the
+// caller, and the function never saw it.  The test is by type, as the one of an rvalue argument
+// is (BorrowsNoRvalueArgument of foundation/core/Choice.h).
+template <class Element, class... Args>
+concept BorrowsNoReadArgument =
+    ((!ReadBeforeBuild<Element, Args> || BorrowsNoPart<Element, std::remove_cvref_t<Args>>) && ...);
+
 namespace detail {
 
 // The argument that build_at gives to its function: a copy in the frame of an
@@ -1741,7 +1749,8 @@ public:
     // type or of the type of a part of the element, such as array.at(index) or
     // array.at(index).value, into a value of its frame first, and fn reads that
     // value (ReadBeforeBuild).  An argument of such a type that does not copy as its
-    // bytes is refused.  A fn that reads the same element
+    // bytes is refused, and so is an element that can borrow the value
+    // (BorrowsNoReadArgument).  A fn that reads the same element
     // of a static array then reads a value with old parts and new parts.  The read
     // stays in the storage of the array, and no element ends there, so the harm is a
     // value and not memory.  Complexity: O(1), and the cost of fn.
@@ -1749,7 +1758,7 @@ public:
         requires MakesElementInPlace<Fn, T, Args...> && StatelessMake<Fn> && ArmsHoldNoLinearValue<Fn>
               && ArgumentsReachNoArrayPart<FixedArray, Args...> && ArgumentsHoldNoLinearValue<Args...>
               && ArgumentsReadBeforeBuild<T, Args...> && (LentArgument<Args> && ...)
-              && BorrowsNoRvalueArgument<T, Args...>
+              && BorrowsNoRvalueArgument<T, Args...> && BorrowsNoReadArgument<T, Args...>
     void build_at(Index<N> index, Fn&& fn, Args&&... args) & noexcept {
         // GCC reads an array of one element at the end of a class as an array
         // of one byte, and its check of a placement new then refuses the
@@ -1804,6 +1813,15 @@ public:
                   && ArgumentsReadBeforeBuild<T, Args...> && (LentArgument<Args> && ...)
                   && (!BorrowsNoRvalueArgument<T, Args...>)
     void build_at(Index<N> index, Fn&& fn, Args&&... args) & = delete(CRUCIBLE_RVALUE_ARGUMENT_RESULT_REFUSAL);
+    template <class Fn, class... Args>
+        requires MakesElementInPlace<Fn, T, Args...> && StatelessMake<Fn>
+                  && ArgumentsReachNoArrayPart<FixedArray, Args...> && ArgumentsHoldNoLinearValue<Args...>
+                  && ArgumentsReadBeforeBuild<T, Args...> && (LentArgument<Args> && ...)
+                  && BorrowsNoRvalueArgument<T, Args...> && (!BorrowsNoReadArgument<T, Args...>)
+    void build_at(Index<N> index, Fn&& fn, Args&&... args) & = delete(
+        "an argument of build_at is a const reference of the element type or of the type of a part of it, so the door "
+        "gives the function a copy in its frame, and the element can borrow that copy, which ends with the call: give "
+        "the function a Ref of the object that the element names");
     template <class Fn, class... Args>
         requires MakesElementInPlace<Fn, T, Args...>
     void build_at(Index<N> index, Fn&& fn,
@@ -2797,8 +2815,10 @@ public:
         T* const first = std::move(fresh).take_storage();
         T* const end = first + count;
         std::size_t position = 0;
+        // init takes the position as an rvalue, so the rule view-escape refuses an element that
+        // borrows it.
         for (T* slot = first; slot != end; ++slot) {
-            ::new(static_cast<void*>(slot)) T(::foundation::linear::call_lent(init, position));
+            ::new(static_cast<void*>(slot)) T(::foundation::linear::call_lent(init, std::size_t{position}));
             ++position;
         }
         this->state_ = State{first, count};

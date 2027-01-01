@@ -174,11 +174,14 @@ concept TreeValue = std::is_object_v<T> && !std::is_array_v<T> && !std::is_const
 // foundation/core/DoorGates.h).  It holds no linear value by value: a door calls the
 // combine many times and ends it, and a call is no consume.  It stores no borrow outside
 // the door, and it keeps none for its next call: an operand can be a partial value of the
-// tree, which ends in the door.
+// tree, which ends in the door.  So the value that it gives borrows no part of an operand
+// either.  That test is by type (BorrowsNoPart of foundation/core/Choice.h): it refuses a
+// value with a View of floats beside a float of its own, and it lets a value hold a Ref of a
+// type that the value has no part of.  A value of the first kind holds the index of its run.
 template <class Combine, class T>
 concept TreeCombine = ::foundation::linear::LentNothrowCall<Combine const&, T const&, T const&>
                    && std::same_as<::foundation::linear::lent_result_t<Combine const&, T const&, T const&>, T>
-                   && RepeatGates<Combine const>;
+                   && RepeatGates<Combine const> && BorrowsNoPart<T, T>;
 
 // A combine that holds a linear value by value: the deleted twin of each
 // door of a tree and of a scan binds to it.  The test reads no call, as the

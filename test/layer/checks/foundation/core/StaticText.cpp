@@ -4,6 +4,10 @@
 
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/CaptureStore.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Text.h>
+
+#include <cstdint>
 
 namespace foundation::core {
 
@@ -22,6 +26,18 @@ static_assert(ArenaKeeps<StaticText, TextFamily> && ArenaKeeps<Option<StaticText
 static_assert(BorrowsOnlyFromCalls<StaticText> && FrameResult<StaticText, TextFamily>);
 static_assert(::foundation::transfer::SendableBeside<StaticText> && ::foundation::transfer::SendableOwned<StaticText>);
 static_assert(LentElement<Option<StaticText>>);
+// No door ends the text, so it names no part of an object that a door ends.  The text of a site stands
+// in each session handle, and a Seat steps such a handle.
+struct HoldsSiteText {
+    StaticText text{""};
+    std::uint32_t line = 0;
+};
+static_assert(BorrowsNoPart<StaticText, StaticText> && BorrowsNoPart<HoldsSiteText, HoldsSiteText>);
+struct HoldsView {
+    TextView text{};
+    FixedText<8> kept{};
+};
+static_assert(!BorrowsNoPart<HoldsView, HoldsView>);
 // A TextView can name a text that ends, so no check takes it.
 static_assert(!ArenaKeeps<TextView, TextFamily> && !BorrowsOnlyFromCalls<TextView>);
 static_assert(!::foundation::transfer::SendableBeside<TextView> && !::foundation::transfer::SendableOwned<TextView>);

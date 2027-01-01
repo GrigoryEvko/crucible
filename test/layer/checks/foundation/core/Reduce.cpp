@@ -52,6 +52,29 @@ static_assert(TreeCombine<Mix, std::uint64_t>);
 static_assert(TreeCombine<TreeAdd, float>);
 static_assert(!TreeCombine<ThrowingCombine, int>);
 static_assert(!TreeCombine<WideningCombine, int>);
+
+// A value of a tree borrows no operand and no part of one.  It can name an object of another type.
+struct KeepsOperand {
+    Option<Ref<KeepsOperand const>> left{};
+    std::uint64_t sum = 0;
+};
+struct KeepsSumOfOperand {
+    Option<Ref<std::uint64_t const>> left{};
+    std::uint64_t sum = 0;
+};
+struct NamesLeaf {
+    Option<Ref<SmallLeaf const>> leaf{};
+    std::uint64_t score = 0;
+};
+struct FirstOperand {
+    template <class T>
+    [[nodiscard]] T operator()(T const& left, T const& /*right*/) const noexcept {
+        return left;
+    }
+};
+static_assert(TreeValue<KeepsOperand> && !TreeCombine<FirstOperand, KeepsOperand>);
+static_assert(TreeValue<KeepsSumOfOperand> && !TreeCombine<FirstOperand, KeepsSumOfOperand>);
+static_assert(TreeCombine<FirstOperand, NamesLeaf> && TreeCombine<FirstOperand, SmallLeaf>);
 static_assert(TreeSumElement<float> && TreeSumElement<double> && !TreeSumElement<int>);
 static_assert(TreeGrain<1> && TreeGrain<4096> && !TreeGrain<0> && !TreeGrain<48>);
 

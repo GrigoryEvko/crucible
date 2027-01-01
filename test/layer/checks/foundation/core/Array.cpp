@@ -612,6 +612,22 @@ static_assert(ReadBeforeBuild<WideRecord, Unrelated const&> && ReadBeforeBuild<C
 static_assert(!ReadBeforeBuild<ThreeWords, std::size_t> && !ReadBeforeBuild<ThreeWords, std::size_t&>);
 static_assert(!ReadBeforeBuild<ThreeWords, int const&> && !ReadBeforeBuild<Slot, int const&>);
 static_assert(ArgumentsReadBeforeBuild<WideRecord, int const&, long const&, Unrelated const&>);
+
+// An element borrows no value that the door reads into its frame.  It can borrow an argument that the door
+// does not read, and an element of two words is built before its slot changes, so the door reads none.
+struct NamesItsNumber {
+    std::size_t number = 0;
+    std::size_t count = 0;
+    Option<Ref<std::size_t const>> source{};
+};
+struct NamesItsNumberOnly {
+    Option<Ref<std::size_t const>> source{};
+};
+static_assert(!BorrowsNoReadArgument<NamesItsNumber, std::size_t const&>);
+static_assert(!BorrowsNoReadArgument<NamesItsNumber, int, std::size_t const&>);
+static_assert(BorrowsNoReadArgument<NamesItsNumber, std::size_t&> && BorrowsNoReadArgument<NamesItsNumber, int const&>);
+static_assert(BorrowsNoReadArgument<NamesItsNumberOnly, std::size_t const&>);
+static_assert(BorrowsNoReadArgument<ThreeWords, std::size_t const&, ThreeWords const&>);
 static_assert(!ArgumentsReadBeforeBuild<CopiedByCode, int, CopiesByCode const&>);
 static_assert(ArgumentsReadBeforeBuild<CopiedByCode, CopiesByCode&> && ArgumentsReadBeforeBuild<Slot, Slot const&>);
 // The element type itself is read before the build, and an element whose

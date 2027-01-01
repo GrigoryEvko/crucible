@@ -191,6 +191,27 @@ void a_payload_that_runs_no_code_has_no_turn(TestRunnerCtx const& test) {
     pass(test, "  a_payload_that_runs_no_code_has_no_turn: PASSED\n");
 }
 
+// A payload that names an object in the frame of the loop.  The object is no part of the payload, so
+// each step hands the borrow on.
+struct Counting final {
+    core::Ref<std::uint32_t const> limit;
+    std::uint64_t count = 0;
+};
+
+void payload_with_a_borrow_of_the_frame(TestRunnerCtx const& test) {
+    std::uint32_t const limit = 3;
+    auto seat = core::mint_seat(Counting{.limit = core::erase_brand(core::to(limit)), .count = 0});
+    for (int turn = 0; turn < 5; ++turn) {
+        seat.step([](Counting&& payload) noexcept {
+            return Counting{.limit = payload.limit,
+                            .count = payload.count < *payload.limit ? payload.count + 1 : payload.count};
+        });
+    }
+    Counting const last = std::move(seat).take();
+    CRUCIBLE_TEST_ASSERT(test, last.count == 3 && *last.limit == 3);
+    pass(test, "  payload_with_a_borrow_of_the_frame: PASSED\n");
+}
+
 void plain_payload(TestRunnerCtx const& test) {
     core::Seat<std::uint64_t> seat = core::mint_seat(std::uint64_t{3});
     seat.step([](std::uint64_t&& value) noexcept { return value * 2; });
@@ -208,6 +229,7 @@ int main() {
     each_payload_ends_one_time(test);
     a_step_in_a_step_ends_the_process(test);
     a_payload_that_runs_no_code_has_no_turn(test);
+    payload_with_a_borrow_of_the_frame(test);
     plain_payload(test);
     pass(test, "test_core_seat: PASSED\n");
     return 0;

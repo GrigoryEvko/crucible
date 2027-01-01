@@ -1556,6 +1556,20 @@ foundation_neg_compile_test(neg_core_result_of_fixed_rows_borrows_a_moved_argume
 foundation_neg_compile_test(neg_core_element_of_build_at_borrows_a_moved_argument
   "use of deleted function .void foundation::core::FixedArray<T, N>::build_at\\(foundation::core::Index<Count>, Fn&&, Args&& \\.\\.\\.\\) &"
   "the result of the body can borrow a part of an argument that the caller gives as an rvalue")
+# A door that builds an element from a function gives it values of its own frame, and the element
+# keeps no borrow of them: the copy of an argument, the position, the key and the old payload.
+foundation_neg_compile_test(neg_core_element_of_build_at_borrows_a_read_argument
+  "use of deleted function .void foundation::core::FixedArray<T, N>::build_at\\(foundation::core::Index<Count>, Fn&&, Args&& \\.\\.\\.\\) &"
+  "gives the function a copy in its frame, and the element can borrow that copy, which ends with the call")
+foundation_neg_compile_test(neg_core_heap_array_element_borrows_its_position
+  "foundation/Linear\\.h:[0-9]+:[0-9]+: error: this function gives back a borrow of the parameter arguments#0"
+  "that object ends with the frame of the function")
+foundation_neg_compile_test(neg_core_slot_map_value_borrows_its_key
+  "foundation/Linear\\.h:[0-9]+:[0-9]+: error: this function gives back a borrow of the parameter arguments#0"
+  "that object ends with the frame of the function")
+foundation_neg_compile_test(neg_core_seat_payload_borrows_the_old_payload
+  "use of deleted function .void foundation::core::Seat<T>::step\\(Fn&&\\) &"
+  "the next payload takes the storage of the old one, so such a borrow would read the next payload")
 foundation_neg_compile_test(neg_core_owner_of_mint_keyed_borrows_a_moved_argument
   "no matching function for call to .mint_keyed\\("
   "required for the satisfaction of .BorrowsNoRvalueArgument<")
@@ -9655,6 +9669,9 @@ foundation_neg_compile_test(neg_core_sort_stably_float_less
 foundation_neg_compile_test(neg_core_sort_search_float_less
   "use of deleted function .void foundation::core::find_lower_bound\\(View<T, Extent>, "
   "a less function of floats with < puts a NaN in no order")
+foundation_neg_compile_test(neg_core_reduce_value_borrows_an_operand
+  "no matching function for call to .reduce_by_tree\\("
+  "required for the satisfaction of .BorrowsNoPart<T, T>")
 foundation_neg_compile_test(neg_core_reduce_combine_keeps_an_operand
   "use of deleted function .void foundation::core::reduce_by_tree\\(View<T, Extent>, Combine\\)"
   "a body of a frame door stores no borrow outside the frame")

@@ -331,6 +331,35 @@ void test_fixed_array_value_door_reads_a_part_of_the_old_element_first() {
 }
 [[nodiscard]] Built count_built(Built const& old) noexcept { return Built{.value = old.calls, .calls = old.value}; }
 
+// An element of three words that names an object of a type that it holds no part of.
+struct Named {
+    long first = 0;
+    long second = 0;
+    ::foundation::core::Option<::foundation::core::Ref<Built const>> source{};
+};
+
+// The door copies only an argument of the type of the element or of a part of it.  So an element
+// keeps a borrow of each other argument, and that borrow names the object of the caller.
+void test_fixed_array_value_door_keeps_a_borrow_of_an_argument_of_the_caller() {
+    FixedArray<Named, 2> names{};
+    Built source{.value = 4, .calls = 1};
+    names.build_at(
+        index<0>(),
+        [](Built const& given, long first) noexcept {
+            return Named{.first = first,
+                         .second = 0,
+                         .source =
+                             ::foundation::core::some(::foundation::core::erase_brand(::foundation::core::to(given)))};
+        },
+        source, 9L);
+    source.value = 5;
+    CRUCIBLE_TEST_ASSERT(kTest, names.at(index<0>()).first == 9);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, names.at(index<0>()).source.is_some_and([](::foundation::core::Ref<Built const> held) noexcept {
+            return held->value == 5;
+        }));
+}
+
 // A const reference to an element, of the same slot or of another one, is an
 // argument of the value door.  The function reads the old element: an element
 // built in its slot reads a copy that the door made first, and an element built
@@ -861,6 +890,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_fixed_array_value_door_keeps_the_old_element_while_it_builds();
     test_fixed_array_value_door_takes_a_value_of_the_element();
     test_fixed_array_value_door_reads_a_part_of_the_old_element_first();
+    test_fixed_array_value_door_keeps_a_borrow_of_an_argument_of_the_caller();
     test_fixed_array_value_door_takes_a_const_element();
     test_fixed_array_value_doors_write_one_element();
     test_fixed_array_update_changes_one_element();

@@ -34,7 +34,9 @@
 //
 // Rules
 //   fn gives T itself, so a step cannot change the type of the payload, and fn
-//   does not throw, so the storage never stays without a payload.  A Seat has
+//   does not throw, so the storage never stays without a payload.  The next
+//   payload takes the storage of the old one, so it borrows no part of it
+//   (BorrowsNoPart of foundation/core/Choice.h).  A Seat has
 //   no default constructor, no copy and no assignment.  It moves, so a linear
 //   payload makes the Seat linear, and the rule must-consume holds a Seat to
 //   its take.  A step and a take of a temporary or of a const Seat are deleted
@@ -191,6 +193,7 @@ public:
     // storage.
     template <class Fn>
         requires StepOf<Fn, T> && ::foundation::linear::HoldsNoLinearValue<Fn> && LentArmStoresNoBorrow<Fn, T>
+              && BorrowsNoPart<T, T>
     [[= ::foundation::linear::moves_own_storage{}]] constexpr void step(Fn&& fn) & noexcept {
         // The storage of the payload, before fn moves the payload.  It is a
         // pointer to T and not to void, so it is no view of the bytes of the
@@ -219,6 +222,15 @@ public:
     template <class Fn>
         requires StepOf<Fn, T> && ::foundation::linear::HoldsNoLinearValue<Fn> && (!LentArmStoresNoBorrow<Fn, T>)
     void step(Fn&&) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+    // A payload that can borrow a part of the payload before it binds to this overload, so the
+    // refusal gives its reason.
+    template <class Fn>
+        requires StepOf<Fn, T> && ::foundation::linear::HoldsNoLinearValue<Fn> && LentArmStoresNoBorrow<Fn, T>
+                  && (!BorrowsNoPart<T, T>)
+    void step(Fn&&) & = delete("the payload holds a borrow of the type of a part of it, and the next payload takes the "
+                               "storage of the old one, so such a borrow would read the next payload: keep the part in "
+                               "the frame that holds the Seat, or hold a copy of it");
 
     // The deleted forms take the constraint of step too, so a function of
     // another type gets the refusal of the constraint and not the reason of

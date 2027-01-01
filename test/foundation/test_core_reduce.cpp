@@ -120,6 +120,42 @@ void for_each_count(std::size_t limit, Body body) noexcept {
     }
 }
 
+// A row of the caller, and the best row of a part of the run.
+struct ScoredRow final {
+    std::uint32_t score = 0;
+};
+struct BestRow final {
+    ::foundation::core::Option<::foundation::core::Ref<ScoredRow const>> row{};
+    std::uint64_t count = 0;
+};
+
+// The value of a combine can name an object of the caller, because it has no part of the type of
+// that object.  Here the tree finds the first row with the highest score.
+void test_value_names_an_object_of_the_caller() {
+    constexpr std::size_t kRows = 37;
+    ::foundation::core::FixedArray<ScoredRow, kRows> rows{};
+    ::foundation::core::FixedArray<BestRow, kRows> leaves{};
+    for (::foundation::core::Index<kRows> const index : ::foundation::core::IndexRange<kRows>{})
+        rows.set(index, ScoredRow{.score = static_cast<std::uint32_t>(index.raw() * 17 % 31)});
+    ::foundation::core::FixedArray<ScoredRow, kRows> const& kept = rows;
+    for (::foundation::core::Index<kRows> const index : ::foundation::core::IndexRange<kRows>{}) {
+        leaves.set(index, BestRow{.row = ::foundation::core::some(
+                                      ::foundation::core::erase_brand(::foundation::core::to(kept.at(index)))),
+                                  .count = 1});
+    }
+    auto const score_of = [](BestRow const& best) noexcept {
+        return best.row.match([](::foundation::core::Ref<ScoredRow const> row) noexcept { return row->score; },
+                              []() noexcept { return std::uint32_t{0}; });
+    };
+    BestRow const best = ::foundation::core::reduce_by_tree(leaves.view(), [score_of](BestRow const& left,
+                                                                                      BestRow const& right) noexcept {
+                             return BestRow{.row = score_of(left) < score_of(right) ? right.row : left.row,
+                                            .count = left.count + right.count};
+                         }).expect("the run has rows");
+    // 17 * 20 = 340 = 10 * 31 + 30, and 30 is the highest remainder.
+    CRUCIBLE_TEST_ASSERT(kTest, best.count == kRows && score_of(best) == 30);
+}
+
 // sum_by_tree, reduce_by_tree with an add, each count of lanes and the naive tree
 // give the same bits for each count.
 void test_sum_by_tree_agrees_with_the_naive_tree() {
@@ -932,6 +968,7 @@ void test_scan_range_refuses_a_partial_overlap() {
 int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, PropertyPlan const& plan) {
     test_sum_by_tree_agrees_with_the_naive_tree();
     test_sum_by_tree_of_doubles_agrees_with_the_naive_tree();
+    test_value_names_an_object_of_the_caller();
     test_left_fold_differs_from_the_tree();
     test_grains_split_the_tree_at_its_nodes();
     test_grains_in_drawn_orders_split_the_tree_at_its_nodes(plan);

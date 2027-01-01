@@ -680,12 +680,13 @@ concept SlotValueBody = requires(Body& body, Value& value) {
     { body(value) } noexcept -> std::same_as<void>;
 };
 
-// A build of insert_with_key: it takes the key of the slot of the value with
-// no throw, and it gives the value as a prvalue, which the door puts in the
-// slot with no move.
+// A build of insert_with_key: it takes the key of the slot of the value as an
+// rvalue with no throw, and it gives the value as a prvalue, which the door puts
+// in the slot with no move.  The rvalue ends with the call, so the rule
+// view-escape refuses a value that borrows its key, and a value holds a copy.
 template <class Build, class Key, class T>
 concept SlotKeyBuild = requires(Build&& build, Key key) {
-    { static_cast<Build&&>(build)(key) } noexcept -> std::same_as<T>;
+    { static_cast<Build&&>(build)(static_cast<Key&&>(key)) } noexcept -> std::same_as<T>;
 };
 
 // The error of insert_with_key: each slot holds a value.  The build did not
@@ -979,7 +980,7 @@ public:
         {
             [[maybe_unused]] auto const lend = state.lends.lend();
             ::new(static_cast<void*>(state.values + index))
-                T(::foundation::linear::call_lent(static_cast<Build&&>(build), key));
+                T(::foundation::linear::call_lent(static_cast<Build&&>(build), SlotKey<Tag, Brand>{key}));
         }
         state.generations[index] = generation.raw();
         ++state.live;
