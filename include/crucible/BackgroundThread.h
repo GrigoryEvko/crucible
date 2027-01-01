@@ -2345,12 +2345,16 @@ public:
         drain_rest_park_.notify();
         // The test captures the cells that it reads and not this object, as the test of a flush.
         const auto is_over = [&room = room_, &run = pipeline_run_, needed, produced]() noexcept {
-            room.ask(needed.count, needed.wanted, produced);
-            return room.told(needed.count) >= needed.wanted || room.told(RoomCount::processed_ops) >= produced
+            room.ask(needed.count, needed.next_position(room.told(needed.count)), produced);
+            const uint64_t told = room.told(needed.count);
+            return told >= needed.wanted || (told >= needed.floor && room.told(RoomCount::processed_ops) >= produced)
                 || run.load_acquire() != PipelineRun::running;
         };
         const ::fixy::concurrent::EventWaitEnd end = room_.wait<FlushPolicy>(waiter, is_over, deadline);
-        if (given_position_of_(needed.count, *ring, *log, reset_) >= needed.least) return RoomEnd::has_room;
+        const uint64_t given = given_position_of_(needed.count, *ring, *log, reset_);
+        const bool needs_only_the_floor =
+            needed.count == RoomCount::forward_marks && given >= needed.floor && count_processed_ring_ops() >= produced;
+        if (given >= needed.least || needs_only_the_floor) return RoomEnd::has_room;
         return end == ::fixy::concurrent::EventWaitEnd::deadline_passed ? RoomEnd::limit_passed : RoomEnd::no_pipeline;
     }
 
@@ -2422,6 +2426,7 @@ public:
     [[nodiscard]] bool has_mark_room() const noexcept {
         if (reset_.has_mark_room()) [[likely]]
             return true;
+        if (reset_.taken_marks() < reset_.last_needed_mark()) return false;
         const uint64_t produced =
             ring_->with_owner([](TraceRing const& ring) noexcept { return ring.total_produced(); });
         return count_processed_ring_ops() >= produced;
@@ -2748,7 +2753,9 @@ private:
             marks_.write(
                 {.point = (ops_before << 2) | kExitBit,
                  .end = uint64_t{end.length} | (model << 32) | (uint64_t{end.is_whole ? 1u : 0u} << 40) | (use << 48)});
-            if (can_give_region_(end)) forwards_ended_.store_release(forwards_ended_.load_acquire() + 1);
+            if (!can_give_region_(end)) return;
+            forwards_ended_.store_release(forwards_ended_.load_acquire() + 1);
+            last_needed_mark_.store_release(marks_.written());
         }
 
         [[nodiscard]] uint64_t lost_forwards() const noexcept { return lost_forwards_.get(); }
@@ -2759,9 +2766,12 @@ private:
         [[nodiscard]] NeededRoom needed_mark_room() const noexcept {
             // The program can write the oldest slot at any time, so one slot counts for nothing.
             return NeededRoom::of(RoomCount::forward_marks, marks_.written(), MARKS_QUEUED - 1, MARKS_ASKED,
-                                  RecordRoom::kMarks);
+                                  RecordRoom::kMarks)
+                .with_floor(last_needed_mark());
         }
         [[nodiscard]] uint64_t taken_marks() const noexcept { return marks_.taken(); }
+        // The count of the marks up to the last exit that can give a region.
+        [[nodiscard]] uint64_t last_needed_mark() const noexcept { return last_needed_mark_.load_acquire(); }
 
         // Gives the marks of the queue from the cursor whose point is at most
         // next_op to the detector, in the order of the marks, and moves the
@@ -2877,6 +2887,7 @@ private:
         // The producer writes the count beside the near slots of the marks, so an exit
         // touches neighbor lines.
         alignas(64) mutable ::fixy::Atomic<uint64_t> forwards_ended_{0};
+        mutable ::fixy::Atomic<uint64_t> last_needed_mark_{0};
         MarkQueue<NEAR_MARKS, MARKS_QUEUED> marks_{};
         struct AppliedWriter final {};
         ::fixy::AtomicMonotonic<StreamPoint, ::fixy::SoleWriterProof<DetectStage, AppliedWriter>> applied_ =

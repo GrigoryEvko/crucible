@@ -280,6 +280,46 @@ void test_a_full_log_takes_no_iteration() {
     });
 }
 
+// A forward ends after the pipeline is through with its op, and then come thousands of forwards with no
+// recorded op.  Their marks can go over older ones, but not over the exit that the stage did not
+// read.  No stage runs at first, so the exit stays unread for as long as the test needs.
+void test_an_unread_exit_keeps_its_place() {
+    constexpr uint32_t kForwards = 5000;
+    constexpr IterationDetector::ModelNumber kModel{4};
+    with_gated_pipeline([](TraceRig& rig, Gate& gate, BackgroundThread const& bt, auto stopped) noexcept {
+        gate.is_open.store_release(true);
+        auto running = std::move(stopped).start(startup());
+        bt.note_mark(IterationDetector::MarkKind::forward_entry, rig.ring_total_produced());
+        TraceRing::Entry entry{};
+        entry.schema_hash = crucible::SchemaHash{0x600};
+        entry.shape_hash = crucible::ShapeHash{0x470};
+        CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry));
+        CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+        auto stopped_again = std::move(running).stop();
+
+        const uint64_t end = rig.ring_total_produced();
+        bt.note_exit({.length = 1, .model = kModel, .is_whole = true, .use = {}}, end);
+        const auto run_forwards = [&bt, end]() noexcept {
+            uint32_t forwards = 0;
+            for (; forwards < kForwards && bt.has_mark_room(); ++forwards) {
+                bt.note_mark(IterationDetector::MarkKind::forward_entry, end);
+                bt.note_exit({.length = 0, .model = kModel, .is_whole = false, .use = {}}, end);
+            }
+            return forwards;
+        };
+        const uint32_t forwards = run_forwards();
+        CRUCIBLE_TEST_ASSERT(kTest, forwards < kForwards && "the marks go over an exit that no stage read");
+
+        // The stage reads the exit and no later mark.  Then each later mark finds a place.
+        auto running_again = std::move(stopped_again).start(startup());
+        CRUCIBLE_TEST_ASSERT(kTest, bt.wait_for_room(startup(), FullBuffer::forward_marks, 0, deadline_after(kLongTime))
+                                        == RoomEnd::has_room);
+        CRUCIBLE_TEST_ASSERT(kTest, run_forwards() == kForwards);
+        static_cast<void>(std::move(running_again).stop());
+        ::fixy::check::pass(kTest, "  test_an_unread_exit_keeps_its_place: PASSED ({} forwards)\n", forwards);
+    });
+}
+
 // Forwards with no recorded op, such as the ones that a compiled region replays, leave marks that the detect
 // stage takes only at a later op.  The pipeline is through with each op, so nobody waits for their room.
 void test_a_forward_with_no_op_waits_for_nothing() {
@@ -464,6 +504,7 @@ int main() {
     test_no_op_is_lost(kFillsTheTails, "a full ring of tails");
     test_no_forward_is_lost();
     test_a_full_log_takes_no_iteration();
+    test_an_unread_exit_keeps_its_place();
     test_a_forward_with_no_op_waits_for_nothing();
     test_a_wait_with_no_pipeline_ends();
     test_a_wait_ends_with_the_pipeline();

@@ -99,7 +99,9 @@ void Vigil::mark_forward_entry(VigilFgCtx const& fg, IterationDetector::ModelNum
 }
 
 void Vigil::mark_forward_exit(VigilFgCtx const& fg, IterationDetector::ModelNumber model, ForwardExit exit) noexcept {
-    // A forward with no op left its mark for the next op, which is no op of it.
+    // A forward with no op left its mark for the next op, which is no op of it.  So no entry asked for
+    // the place of this exit.
+    const bool has_place = !holds_marks(pending_entry_marks_, EntryMarks::forward);
     pending_entry_marks_ = removed_marks(pending_entry_marks_, EntryMarks::forward);
     exits_since_step_ = ::fixy::saturating_add(exits_since_step_, 1u);
     if (has_iteration_marks_ && exits_since_step_ <= exits_of_iteration_) return;
@@ -135,6 +137,8 @@ void Vigil::mark_forward_exit(VigilFgCtx const& fg, IterationDetector::ModelNumb
     // has no op in the ring.
     has_refused_ops_ = is_left_out_ || (is_forward_recorded_ && count_refusals_() != refusals_at_entry_);
     const bool is_whole = is_forward_recorded_ && !has_refused_ops_ && exit == ForwardExit::returned;
+    if (!has_place && !bg_.shared().has_mark_room()) [[unlikely]]
+        static_cast<void>(has_room_after_pause_(FullBuffer::forward_marks, 0));
     bg_.shared().note_exit({.length = ::fixy::saturating_narrow<uint32_t>(length),
                             .model = model,
                             .is_whole = is_whole,

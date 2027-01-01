@@ -90,6 +90,9 @@ struct NeededRoom {
     RoomCount count = RoomCount::ring_slots;
     uint64_t least = 0;
     uint64_t wanted = 0;
+    // The position that the count must reach also when the pipeline is through with each op.  Zero for
+    // each buffer that has room for one op then.
+    uint64_t floor = 0;
 
     // The buffer has the head and the capacity, and the op takes the places.  A count never passes the
     // head of its buffer, so the wanted position does not pass it either.
@@ -97,6 +100,17 @@ struct NeededRoom {
                                                  uint64_t many) noexcept {
         uint64_t const least = ::fixy::saturating_sub(head + places, capacity);
         return NeededRoom{.count = count, .least = least, .wanted = ::fixy::min(head, least + many)};
+    }
+
+    // The same room with a floor (floor).
+    [[nodiscard]] constexpr NeededRoom with_floor(uint64_t position) const noexcept {
+        return NeededRoom{.count = count, .least = least, .wanted = wanted, .floor = position};
+    }
+
+    // The position that the program asks for while the count stands at told.  The floor comes first, so
+    // the stage wakes the program there too.
+    [[nodiscard]] constexpr uint64_t next_position(uint64_t told) const noexcept {
+        return told < floor ? ::fixy::min(floor, wanted) : wanted;
     }
 };
 
