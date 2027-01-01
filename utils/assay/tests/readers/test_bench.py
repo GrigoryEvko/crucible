@@ -146,6 +146,13 @@ def read_cases(expect: testing.Expect) -> None:
         and (first.memory_ns, first.slowest_memory) == (110.5, 4.6)
         and (second.control_readings, second.slow_windows, second.core_ghz) == (0.0, 0.0, 0.0),
     )
+    bare = {name: value for name, value in REPORT.items() if name not in ("cpu", "cpu_count")}
+    placed = json.dumps([dict(bare, cpu=226, cpu_count=1), dict(bare, cpu=-1, cpu_count=8), bare])
+    places = [(item.cpu, item.cpu_count) for item in bench_reader.reports(f"{bench_reader.MARKER}\n{placed}\n") or ()]
+    expect(
+        f"a report gives its CPU and the count of its CPUs, and zeros when it has no such field: {places}",
+        places == [(226.0, 1.0), (-1.0, 8.0), (0.0, 0.0)],
+    )
 
 
 def refusal_cases(expect: testing.Expect) -> None:

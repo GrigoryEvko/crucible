@@ -108,6 +108,10 @@ Report
     slow_memory_samples their samples, and slowest_memory is the slowest window
     as a factor of the reference.
 
+    The fields cpu and cpu_count are optional for the same reason.  cpu is the
+    CPU of the measuring thread, or -1 for none, and cpu_count counts the CPUs
+    that the thread could use.  Only a count of 1 tells where the samples ran.
+
 Rows
     The text of a report is one line, and it gives the percentiles in the
     columns p50, p90 and p99 (print_text() of bench/bench_harness.h).
@@ -173,6 +177,8 @@ OPTIONAL_NUMBERS = (
     "slow_memory_samples",
     "memory_ns",
     "slowest_memory",
+    "cpu",
+    "cpu_count",
 )
 # The optional text field of the host profile of a run, and empty when the report does not give it (the report).
 HOST_PROFILE = "host_profile"
@@ -199,8 +205,8 @@ class BenchError(ValueError):
 class Report:
     """One report of a bench: its name, its samples, its percentiles, its variation, its wall time, its drift, its
     pause, the spread of its windows, the step of its clock, the steal of the cores of its claim, the kinds of its other threads, the
-    judgment of each of its windows, the control beside them, the host profile of its run, the end read of its samples
-    and the timer tick of its CPUs."""
+    judgment of each of its windows, the control beside them, its CPU, the host profile of its run, the end read of its
+    samples and the timer tick of its CPUs."""
 
     name: str
     n: float
@@ -253,6 +259,8 @@ class Report:
     slow_memory_samples: float = 0.0
     memory_ns: float = 0.0
     slowest_memory: float = 0.0
+    cpu: float = 0.0
+    cpu_count: float = 0.0
     # The fields after the marker take a keyword only, so no list of numbers fills the text of the profile.
     _: KW_ONLY
     host_profile: str = ""
