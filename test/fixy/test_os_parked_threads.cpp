@@ -1,8 +1,8 @@
 // Tests of the parked threads of fixy/os/ParkedThreads.h.  A call on an owner gives each body
 // a thread of its own, and the next call gets the same threads.  Each body finds the state of
 // a new thread, also behind a body that changed its thread or ended it.  A call with too few
-// free seats, a call in a body and a call in a child of a fork end.  A thread with no call ends
-// itself, and the end of the owner leaves no thread.  The tsan preset runs the same binary.
+// free seats and a call in a body end.  A thread with no call ends itself, and the end of the
+// owner leaves no thread.  The tsan preset runs the same binary.
 
 #include <fixy/os/ParkedThreads.h>
 
@@ -95,6 +95,9 @@ constexpr auto kSetAffinity = crucible::test::door_key_v<crucible::test::DoorCal
 
 // The longest wait for a child of this test.
 constexpr ::fixy::process::WaitLimit kChildLimit{30000};
+// A loaded host can stop a program for more than kKeptIdle.  So an owner whose threads a test
+// compares between two calls keeps them for ten minutes.
+constexpr os::SleepMilliseconds kLongKeep = os::SleepMilliseconds::constant<600000>();
 
 [[nodiscard]] ThreadId own_id() noexcept { return ::fixy::process::current_thread(kTestRunner); }
 
@@ -140,7 +143,7 @@ template <std::size_t Max>
 
 // Each call after the first one runs on the threads of the first one.
 void test_calls_keep_their_threads() {
-    auto threads = mint_parked_threads<2>(kCtx, ThreadOptions{});
+    auto threads = mint_parked_threads<2>(kCtx, ThreadOptions{}, kLongKeep);
     TwoThreads const first = run_two_that_wait(threads);
     for (std::uint32_t round = 0; round < 200; ++round)
         CRUCIBLE_FATAL_INVARIANT(run_two_that_wait(threads) == first);
@@ -170,7 +173,7 @@ void test_each_door_takes_an_owner() {
     using parked_threads_test::Left;
     using parked_threads_test::Right;
     using parked_threads_test::Whole;
-    auto threads = mint_parked_threads<2>(kCtx, ThreadOptions{});
+    auto threads = mint_parked_threads<2>(kCtx, ThreadOptions{}, kLongKeep);
     TwoThreads const kept = run_two_that_wait(threads);
 
     auto [beside, continued] = ::fixy::thread::run_beside(
@@ -206,7 +209,7 @@ void test_each_door_takes_an_owner() {
 // The continuation of a call makes a second call.  The first call holds both seats, so the
 // second one runs on new threads, and it ends.
 void test_a_call_with_no_free_seat_runs_on_new_threads() {
-    auto threads = mint_parked_threads<2>(kCtx, ThreadOptions{});
+    auto threads = mint_parked_threads<2>(kCtx, ThreadOptions{}, kLongKeep);
     TwoThreads const kept = run_two_that_wait(threads);
     Atomic<bool> has_inner_ended{false};
     auto [unit, inner] = ::fixy::thread::run_beside(
@@ -228,9 +231,9 @@ void test_a_call_with_no_free_seat_runs_on_new_threads() {
 
 // A body makes calls of its own: with an owner in its frame, and with options.
 void test_a_body_makes_calls_of_its_own() {
-    auto threads = mint_parked_threads<2>(kCtx, ThreadOptions{});
+    auto threads = mint_parked_threads<2>(kCtx, ThreadOptions{}, kLongKeep);
     auto const nested = [](auto const&) noexcept {
-        auto own = mint_parked_threads<2>(kCtx, ThreadOptions{});
+        auto own = mint_parked_threads<2>(kCtx, ThreadOptions{}, kLongKeep);
         TwoThreads const kept = run_two_that_wait(own);
         ThreadOptions const options{};
         static_cast<void>(run_two_that_wait(options));
@@ -291,7 +294,7 @@ void set_batch_policy() noexcept {
 
 // A cell that a body wrote is zero for the next body, on the same thread.
 void test_a_body_finds_empty_cells() {
-    auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{});
+    auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{}, kLongKeep);
     ThreadId const kept = id_of_one_body(threads);
     run_joined(kCtx, threads, []() noexcept {
         ::foundation::ThreadLocalRef<parked_threads_test::CellTag, std::uint32_t>{}.store(std::uint32_t{34});
@@ -303,7 +306,7 @@ void test_a_body_finds_empty_cells() {
 // A body that changed the policy or the CPUs of its thread ends it, so the next body runs on
 // a new thread with the state of the first one.
 void test_a_changed_thread_serves_no_second_body() {
-    auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{});
+    auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{}, kLongKeep);
     BodyState const fresh = state_of_one_body(threads);
     ThreadId const kept = id_of_one_body(threads);
     run_joined(kCtx, threads, []() noexcept { set_batch_policy(); }).expect("the owner gives the body a thread");
@@ -327,7 +330,7 @@ void test_a_changed_thread_serves_no_second_body() {
 // the parked ones end.
 void test_a_changed_caller_gets_new_threads() {
     run_joined(kCtx, ThreadOptions{}, []() noexcept {
-        auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{});
+        auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{}, kLongKeep);
         ThreadId const kept = id_of_one_body(threads);
         set_batch_policy();
         CRUCIBLE_FATAL_INVARIANT(state_of_one_body(threads).policy
@@ -347,7 +350,7 @@ void test_a_changed_caller_gets_new_threads() {
 // both gets a new one.
 void test_a_caller_that_changes_in_a_call_gets_new_threads() {
     run_joined(kCtx, ThreadOptions{}, []() noexcept {
-        auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{});
+        auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{}, kLongKeep);
         Atomic<bool> has_inner_ended{false};
         ::fixy::thread::run_beside(
             kCtx, threads,
@@ -370,7 +373,7 @@ constexpr ::foundation::core::FpMode kUpward{.rounding = ::foundation::core::Rou
 
 // A body computes in the mode of its caller, and the mode of one call does not stay.
 void test_a_body_has_the_mode_of_its_caller() {
-    auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{});
+    auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{}, kLongKeep);
     BodyState const before = state_of_one_body(threads);
     bool const has_mode = os::run_in_fp_mode<kUpward>(
         [](ParkedThreads<1>& own) noexcept {
@@ -383,7 +386,7 @@ void test_a_body_has_the_mode_of_its_caller() {
 
 // The slot of a body is free when the call returns, as after the join of a new thread.
 void test_a_join_returns_after_the_slot_of_the_body_is_free() {
-    auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{});
+    auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{}, kLongKeep);
     for (std::uint32_t round = 0; round < 8; ++round) {
         auto [position] = run_joined(kCtx, threads, []() noexcept {
                               return ::foundation::current_thread_slot().index().raw();
@@ -395,7 +398,7 @@ void test_a_join_returns_after_the_slot_of_the_body_is_free() {
 
 // A body takes a block, and its thread holds no heap when the call returns.
 void test_a_parked_thread_holds_no_heap() {
-    auto threads = mint_parked_threads<2>(kCtx, ThreadOptions{});
+    auto threads = mint_parked_threads<2>(kCtx, ThreadOptions{}, kLongKeep);
     ThreadId const kept = id_of_one_body(threads);
     std::uint32_t const before = ::foundation::alloc::alloc_root_.live_heaps();
     for (std::uint32_t round = 0; round < 8; ++round) {
@@ -411,7 +414,7 @@ void test_a_parked_thread_holds_no_heap() {
 
 // A body ends its thread itself.  The join returns, and the seat takes a new thread.
 void test_a_body_that_ends_its_thread_ends_the_call() {
-    auto threads = mint_parked_threads<2>(kCtx, ThreadOptions{});
+    auto threads = mint_parked_threads<2>(kCtx, ThreadOptions{}, kLongKeep);
     TwoThreads const kept = run_two_that_wait(threads);
     for (std::uint32_t round = 0; round < 4; ++round) {
         run_joined(
@@ -497,29 +500,6 @@ template <class Body>
         .expect("the child door starts and collects a child");
 }
 
-// ThreadSanitizer refuses the start of a thread in a child of a process with some threads.
-#if defined(__SANITIZE_THREAD__)
-constexpr bool kStartsThreadsInAChild = false;
-#else
-constexpr bool kStartsThreadsInAChild = true;
-#endif
-
-// A child of a fork has none of the threads.  Its calls run on new threads, and the end of its
-// copy of the owner waits for nobody.  The parent goes on with its threads.
-void test_a_child_of_a_fork_starts_new_threads() {
-    auto threads = mint_parked_threads<2>(kCtx, ThreadOptions{});
-    TwoThreads const kept = run_two_that_wait(threads);
-    ::fixy::process::ChildReport const report = run_child([&threads]() noexcept {
-        for (std::uint32_t round = 0; kStartsThreadsInAChild && round < 3; ++round)
-            static_cast<void>(run_two_that_wait(threads));
-        // The child ends right after it, so its copy of the owner ends one time.
-        threads.~ParkedThreads();
-        ::fixy::process::exit_now(kTestRunner, 0);
-    });
-    CRUCIBLE_FATAL_INVARIANT(!report.is_ended_at_limit() && report.is_exit_with(0));
-    CRUCIBLE_FATAL_INVARIANT(run_two_that_wait(threads) == kept);
-}
-
 // The runtime of a sanitizer takes the signal of an overflow for a report of its own.
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 constexpr bool kHasSanitizer = true;
@@ -549,7 +529,7 @@ void test_a_stack_overflow_reaches_the_handler() {
         ::fixy::signal::install_fatal_handlers(eff::Ctx<eff::Init, eff::Row<eff::Effect::Init>>{eff::testing::init()},
                                                &end_from_handler)
             .expect("the child installs its handlers");
-        auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{});
+        auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{}, kLongKeep);
         static_cast<void>(id_of_one_body(threads));
         static_cast<void>(run_joined(kCtx, threads, []() noexcept { return overflow_stack(0); }));
         ::fixy::process::exit_now(kTestRunner, 1);
@@ -577,7 +557,6 @@ int main() {
     test_calls_beside_ending_threads();
     test_the_end_of_an_owner_ends_its_threads();
     test_a_refused_start_runs_no_body();
-    test_a_child_of_a_fork_starts_new_threads();
     test_a_stack_overflow_reaches_the_handler();
     return 0;
 }

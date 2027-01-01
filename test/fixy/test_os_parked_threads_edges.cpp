@@ -3,6 +3,7 @@
 // answer.  The argument of the program names one case, and with no argument each case runs.
 //
 //   body-fork           a body forks, and the child returns from the body
+//   owner-fork          the caller forks, and the child calls on its copy of the owner and ends it
 //   policy-answer       a body reads the answer of a join of the memory policy that an earlier
 //                       body made
 //   late-refusal        the start of a later seat fails, and the next call runs
@@ -135,6 +136,9 @@ constexpr WorkerCtx kCtx{eff::testing::bg()};
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 constexpr ::fixy::InitLoadCtx kInit{eff::testing::init()};
 constexpr fp::WaitLimit kChildLimit{60000};
+// A loaded host can stop a program for more than kKeptIdle.  So an owner whose thread a case
+// compares between two calls keeps it for ten minutes.
+constexpr os::SleepMilliseconds kLongKeep = os::SleepMilliseconds::constant<600000>();
 
 constexpr auto kGetAttr = crucible::test::door_key_v<crucible::test::DoorCall::sched_getattr>;
 constexpr auto kSetAttr = crucible::test::door_key_v<crucible::test::DoorCall::sched_setattr>;
@@ -152,7 +156,7 @@ template <class Case>
 void run_with_both(Case const& one) noexcept {
     ThreadOptions const options{};
     one(options);
-    auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{});
+    auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{}, kLongKeep);
     one(threads);
 }
 
@@ -178,6 +182,36 @@ void test_body_fork() noexcept {
         // The thread of the parent goes on.
         run_joined(kCtx, source, []() noexcept {}).expect("the source gives the body a thread");
     });
+}
+
+// Forks beside an owner that keeps one thread, and gives the id of the child, or 0 in the child.
+// The child has no thread of the owner.  Its calls run on new threads, and the end of its copy of
+// the owner waits for nobody.  The parent goes on with its thread.  ThreadSanitizer refuses the
+// start of a thread in such a child.
+[[nodiscard]] std::int32_t fork_beside_an_owner() noexcept {
+    auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{}, kLongKeep);
+    auto const run_one = [&threads]() noexcept {
+        auto [thread] = run_joined(kCtx, threads, []() noexcept {
+                            return fp::current_thread(kTest);
+                        }).expect("the owner gives the body a thread");
+        return thread;
+    };
+    auto const kept = run_one();
+    std::int32_t const child = fork_process();
+    if (child != 0) {
+        CRUCIBLE_FATAL_INVARIANT(run_one() == kept);
+        return child;
+    }
+    for (std::uint32_t round = 0; kEndsWithZero && round < 3; ++round)
+        CRUCIBLE_FATAL_INVARIANT(run_one() != kept);
+    return child;
+}
+
+void test_owner_fork() noexcept {
+    std::int32_t const child = fork_beside_an_owner();
+    if (child == 0) fp::exit_now(kTest, 0);
+    int const end = end_of_child(child);
+    CRUCIBLE_FATAL_INVARIANT(kEndsWithZero ? end == 0 : end != -1);
 }
 
 // A join of the policy on a host with one node gives an answer, which the thread keeps.
@@ -488,6 +522,7 @@ void test_mix() noexcept {
 
 int main() {
     if (should_run("body-fork")) test_body_fork();
+    if (should_run("owner-fork")) test_owner_fork();
     if (should_run("policy-answer")) test_policy_answer();
     if (should_run("late-refusal")) test_late_refusal();
     if (should_run("foreign-tail")) test_foreign_tail();

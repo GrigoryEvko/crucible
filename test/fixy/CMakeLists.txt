@@ -12045,10 +12045,10 @@ fixy_test(test_thread_door_holders)
 fixy_test(test_dispatch_door)
 fixy_test(test_os_owned_thread)
 # test_os_parked_threads runs calls on the threads of an owner that stay between the calls,
-# with bodies that change their thread or end it, and in a child of a fork.
+# with bodies that change their thread or end it.
 fixy_test(test_os_parked_threads)
 # test_os_parked_threads_edges runs the same calls on new threads and on an owner, with the
-# acts of foreign code in a body, and a mix of random calls beside threads that end.
+# acts of foreign code in a body and a fork, and a mix of random calls beside threads that end.
 fixy_test(test_os_parked_threads_edges)
 # test_os_start_report lets a thread tell its start, a refusal and nothing, and the
 # starter waits for each one.  test_os_start_gate holds the thread door until a thread
