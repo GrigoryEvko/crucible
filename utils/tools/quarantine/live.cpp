@@ -2564,7 +2564,7 @@ bool has_type(const TypeSet& set, unsigned id) { return std::binary_search(set.b
 // The owners of a right to write that TYPE is or holds in its bytes.
 TypeSet right_owners_in(tree type) {
     TypeSet found;
-    if (type != NULL_TREE && CLASS_TYPE_P(type)) {
+    if (type != NULL_TREE && CLASS_TYPE_P(type) && COMPLETE_TYPE_P(type)) {
         const TypeSet& parts = ended_parts(type);
         for (const OwnerClass& owner : owner_classes(type)) {
             if (owner.is_right && has_type(parts, owner.id)) {
@@ -2577,11 +2577,15 @@ TypeSet right_owners_in(tree type) {
 
 bool holds_right_inside(tree type) { return !right_owners_in(type).empty(); }
 
-bool has_end(tree type) {
+// True for a class that has an end of its own: a destructor that runs code, or a right to write.
+bool has_own_end(tree type) {
     type = element_class(type);
     return type != NULL_TREE && CLASS_TYPE_P(type) && COMPLETE_TYPE_P(type)
-        && (TYPE_HAS_NONTRIVIAL_DESTRUCTOR(type) || holds_write_right(type) || holds_right_inside(type));
+        && (TYPE_HAS_NONTRIVIAL_DESTRUCTOR(type) || holds_write_right(type));
 }
+
+// The same, and true for a class that holds such a right in its bytes, which ends with no code.
+bool has_end(tree type) { return has_own_end(type) || holds_right_inside(element_class(type)); }
 
 bool holds_displaceable_elements(tree type, int depth = 0);
 
@@ -5888,8 +5892,7 @@ private:
                 // no path moved out of it (the right to write).
                 tree const type = TREE_TYPE(parameter);
                 int const whole = places_.root(parameter);
-                bool const ends_whole = TYPE_HAS_NONTRIVIAL_DESTRUCTOR(type) || holds_write_right(type);
-                note_ended(whole, ends_whole ? ended_parts(type) : left_parts(whole, type));
+                note_ended(whole, has_own_end(type) ? ended_parts(type) : left_parts(whole, type));
             }
         }
     }
@@ -6289,7 +6292,9 @@ private:
         std::size_t const count = loans_.size();
         std::vector<bool> const is_held = held_loans();
         std::set<int> fresh;
-        TypeSet const rights = to == kNoPlace && result == NULL_TREE ? right_owners_in(object) : TypeSet{};
+        bool const has_no_home = to == kNoPlace && result == NULL_TREE;
+        bool const stays_here = has_no_home && holds_write_right(object);
+        TypeSet const rights = has_no_home ? right_owners_in(object) : TypeSet{};
         // A door gives a part by its index, and a loan can stand at a field.  A door of a named object matches
         // each field, and a loan of the whole object stays there (fail closed).  The hidden object of a binding
         // has no other name: when it has one such owner, the part is that field, and else a name of the binding
@@ -6329,7 +6334,7 @@ private:
                 }
                 continue;
             }
-            if (!is_held[index] || have_common_type(loans_[index].route, rights)) {
+            if (!is_held[index] || stays_here || have_common_type(loans_[index].route, rights)) {
                 continue;
             }
             bool const is_on_path = is_exact || is_sole || is_open;
@@ -8836,9 +8841,10 @@ private:
                 && DECL_P(TARGET_EXPR_SLOT(value))) {
                 argument.places.push_back(places_.root(TARGET_EXPR_SLOT(value)));
             }
-        } else {
-            argument.is_borrow = !argument.is_closure && CLASS_TYPE_P(parameter) && holds_borrow(parameter);
         }
+        // A class that only holds a right in its bytes can hold a borrow beside it, so it counts as both.
+        argument.is_borrow =
+            !has_own_end(parameter) && !argument.is_closure && CLASS_TYPE_P(parameter) && holds_borrow(parameter);
         return argument;
     }
 
