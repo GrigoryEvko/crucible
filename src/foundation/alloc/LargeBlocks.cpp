@@ -312,6 +312,13 @@ std::uint32_t LargeBlocks::move_to_end_(LargeSpace& space, GranuleRun due) noexc
             end = middle;
         }
     }
+    // A move takes the pages of one mapping.  Some slots lie in two of them, such as over the end of a piece of the space or
+    // over the end of an earlier move.  A first part of their pages moves then.
+    auto const pages_of = [&range, due](std::uint32_t granules) noexcept {
+        return committed_part(range, std::uint64_t{due.first} * kGranuleBytes, std::uint64_t{granules} * kGranuleBytes);
+    };
+    while (count >= kFewestGranules && !range.lies_in_one_mapping(pages_of(count)))
+        count /= 2;
     TurnMark const own = own_mark_();
     if (count < kFewestGranules || !space.try_take_turn(own)) return 0;
     space.drain();
@@ -341,9 +348,15 @@ bool LargeBlocks::move_pages_(GranuleRun from, GranuleRun to) noexcept {
         return committed_part(range, std::uint64_t{run.first} * kGranuleBytes,
                               std::uint64_t{run.count} * kGranuleBytes);
     };
-    bool const is_moved = range.move_pages_from(range, part(from), part(to), look_at_host_()).is_ok();
-    static_cast<void>(moves_left_.fetch_sub_acq_rel(is_moved ? 1 : kMostPageMoves));
-    return is_moved;
+    core::Result<core::Unit, os::Errno> const moved =
+        range.move_pages_from(range, part(from), part(to), look_at_host_());
+    count_move_(moved);
+    return moved.is_ok();
+}
+
+void LargeBlocks::count_move_(core::Result<core::Unit, os::Errno> const& moved) noexcept {
+    if (moved.err() == core::some(os::Errno::efault)) return;
+    static_cast<void>(moves_left_.fetch_sub_acq_rel(moved.is_ok() ? 1 : kMostPageMoves));
 }
 
 os::HostCommit LargeBlocks::look_at_host_() const noexcept {
@@ -416,18 +429,23 @@ bool LargeBlocks::move_free_pages(os::Reservation& target, os::CommittedRange co
         // This thread owns the granules now, so the call needs no turn.
         os::Reservation& range = *reservation_.get();
         os::CommittedRange const from = committed_part(range, free.first() * kGranuleBytes, place.size().raw());
-        bool const is_moved = target.move_pages_from(range, from, place, look_at_host_()).is_ok();
+        core::Result<core::Unit, os::Errno> const moved = target.move_pages_from(range, from, place, look_at_host_());
+        count_move_(moved);
+        // Two mappings hold the granules, so no move takes them.  Their frames go back to the kernel.  So the process does not
+        // hold them beside the ones that the chunk gets by page faults, and the next chunk finds another place.
+        bool const is_gone =
+            moved.is_ok()
+            || (moved.err() == core::some(os::Errno::efault) && range.decommit(from, os::PurgeKind::dont_need).is_ok());
         bool const has_turn = wait_for_turn_(space, own);
         CRUCIBLE_FATAL_INVARIANT(has_turn);
-        if (is_moved) {
+        if (is_gone) {
             space.give_unframed(std::move(free));
         } else {
             space.put_back(std::move(free));
         }
         space.end_turn();
-        if (is_moved) process_held_memory.note_returned(place.size());
-        static_cast<void>(moves_left_.fetch_sub_acq_rel(is_moved ? 1 : kMostPageMoves));
-        return is_moved;
+        if (is_gone) process_held_memory.note_returned(place.size());
+        return moved.is_ok();
     }
     return false;
 }

@@ -12,6 +12,8 @@
 //     A refused move leaves the pages, and the process makes no more moves.  A process that sets a limit of its address
 //     space or of its data makes no move, because the kernel could then end the map of the chunk and give no new one.
 //     A zeroed take reads zero in the place of a refused move too.
+//   - Granules in two mappings of the kernel: a dying slot moves a first part of its pages.  A place for a chunk gives its
+//     frames back, and the next chunks get the pages of other places.
 //   - Each space of a node serves, and then a take gives no block.
 //   - Two live blocks share no granule, also when the last hole serves a block behind a shorter hole of its list.
 //   - A process whose limit refuses the reservation gets no large block, and the heap door gives a slot or a span.  So does
@@ -820,6 +822,16 @@ void zeroed_block_in_a_slot_has_no_old_page(TestRunnerCtx const& test) {
     pass(test, "  zeroed_block_in_a_slot_has_no_old_page: PASSED\n");
 }
 
+// Fills some blocks of the bytes, so that the habit of them turns full.
+void learn_full_blocks(TestRunnerCtx const& test, std::size_t bytes) noexcept {
+    // A question comes after fewer gives than this.
+    for (int step = 0; step < 300; ++step) {
+        alloc::AddressWord const block = take(bytes);
+        write_words(test, block, bytes, kGranule, 2);
+        give(test, block, bytes);
+    }
+}
+
 // A program with empty blocks begins to fill them.  A block of the time before stands in a slot.  Each page of it has a
 // word, and the block goes back when the program fills its blocks.
 [[nodiscard]] alloc::AddressWord give_a_full_slot(TestRunnerCtx const& test, std::size_t bytes,
@@ -833,12 +845,7 @@ void zeroed_block_in_a_slot_has_no_old_page(TestRunnerCtx const& test) {
     write_words(test, first, bytes, kPageBytes, 2);
     give(test, first, bytes);
     CRUCIBLE_TEST_ASSERT(test, census().slots != 0);
-    // A question comes after fewer gives than this.
-    for (int step = 0; step < 300; ++step) {
-        alloc::AddressWord const block = take(bytes);
-        write_words(test, block, bytes, kGranule, 2);
-        give(test, block, bytes);
-    }
+    learn_full_blocks(test, bytes);
     CRUCIBLE_TEST_ASSERT(test, census().blocks == standing + 1 && census().is_whole);
     // The account of the process follows the frames of the space.
     std::size_t const others = alloc::process_held_memory.held().raw() - census().framed_granules * kGranule;
@@ -894,6 +901,92 @@ void moved_pages_keep_their_offset(TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, census().blocks == 0 && census().is_whole);
     });
     pass(test, "  moved_pages_keep_their_offset: PASSED\n");
+}
+
+// A piece of the space ends inside of a room, so two mappings hold the slot there.  A first part of its pages moves when the
+// slot dies, and the other ones go back to the kernel.
+void slot_over_two_pieces_moves_a_part(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        constexpr std::size_t kBytes = 24 * kMiB;
+        constexpr std::uint64_t kWord = 0x5353;
+        constexpr std::size_t kSlots = 64;
+        learn_empty_blocks(test, kBytes);
+        core::FixedList<alloc::AddressWord, kSlots> others{};
+        alloc::AddressWord over{kNoBlock};
+        for (std::size_t slot = 0; slot < kSlots; ++slot) {
+            alloc::AddressWord const block = take(kBytes);
+            auto const record =
+                ::crucible::test::record_of_mapping(test, raw(block)).expect("a mapping holds the block");
+            if (over == kNoBlock && record.range.end < raw(block) + kBytes) {
+                over = block;
+            } else {
+                CRUCIBLE_TEST_ASSERT(test, others.append(block).is_ok());
+            }
+        }
+        CRUCIBLE_TEST_ASSERT(test, over != kNoBlock);
+        write_words(test, over, kBytes, kPageBytes, kWord);
+        learn_full_blocks(test, kBytes);
+        std::size_t const rest = alloc::process_held_memory.held().raw() - census().framed_granules * kGranule;
+        give(test, over, kBytes);
+        CRUCIBLE_TEST_ASSERT(test,
+                             alloc::process_held_memory.held().raw() == rest + census().framed_granules * kGranule);
+        std::size_t moved = 0;
+        for (int count = 0; count < 4; ++count) {
+            alloc::AddressWord const block = take(kBytes);
+            for (std::size_t offset = 0; offset < kBytes; offset += kPageBytes)
+                moved +=
+                    holds_words(test, alloc::AddressWord{raw(block) + offset}, kPageBytes, kPageBytes, kWord) ? 1U : 0U;
+        }
+        CRUCIBLE_TEST_ASSERT(test, moved >= kBytes / kPageBytes / 8 && moved < kBytes / kPageBytes);
+        CRUCIBLE_TEST_ASSERT(test, census().is_whole);
+    });
+    pass(test, "  slot_over_two_pieces_moves_a_part: PASSED\n");
+}
+
+// A move with an odd offset leaves a mapping that ends inside of a place for a chunk.  That place gives its frames back to
+// the kernel, and the next chunks get the pages of the places behind it.
+void moves_go_on_behind_two_mappings(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        constexpr std::size_t kBytes = 24 * kMiB + kGranule;
+        constexpr std::size_t kOdd = 2 * kMiB + kGranule;
+        alloc::AddressWord const wall = take(kOdd);
+        static_cast<void>(give_a_full_slot(test, kBytes, 0x7171));
+        give(test, wall, kOdd);
+        // The short blocks fill the holes around the place of the move.  The long ones stand behind them, so more than half of
+        // the space is free after their gives, and a chunk gets pages only then.
+        constexpr std::size_t kNear = 4;
+        constexpr std::size_t kFar = 3;
+        core::FixedList<alloc::AddressWord, kNear> near{};
+        core::FixedList<alloc::AddressWord, kFar> far{};
+        auto const take_full = [&test](std::size_t bytes) noexcept {
+            alloc::AddressWord const block = take(bytes);
+            write_words(test, block, bytes, kGranule, 2);
+            return block;
+        };
+        for (std::size_t count = 0; count < kNear; ++count)
+            CRUCIBLE_TEST_ASSERT(test, near.append(take_full(kBytes)).is_ok());
+        for (std::size_t count = 0; count < kFar; ++count)
+            CRUCIBLE_TEST_ASSERT(test, far.append(take_full(128 * kMiB)).is_ok());
+        for (alloc::AddressWord const block : near)
+            give(test, block, kBytes);
+        for (alloc::AddressWord const block : far)
+            give(test, block, 128 * kMiB);
+        std::size_t const others = alloc::process_held_memory.held().raw() - census().framed_granules * kGranule;
+        ChunkPlace place{};
+        std::uint32_t refused = 0;
+        std::uint32_t moved_later = 0;
+        for (std::uint32_t framed = census().framed_granules, before = 0; framed != before;) {
+            bool const is_moved = place.fill();
+            refused += is_moved ? 0U : 1U;
+            moved_later += is_moved && refused != 0 ? 1U : 0U;
+            before = core::exchange(framed, census().framed_granules);
+        }
+        // The last search finds no place.
+        CRUCIBLE_TEST_ASSERT(test, refused >= 2 && moved_later != 0 && census().is_whole);
+        CRUCIBLE_TEST_ASSERT(test,
+                             alloc::process_held_memory.held().raw() == others + census().framed_granules * kGranule);
+    });
+    pass(test, "  moves_go_on_behind_two_mappings: PASSED\n");
 }
 
 void refused_move_drops_the_pages_of_a_slot(TestRunnerCtx const& test) {
@@ -1371,6 +1464,8 @@ void run_each_case_of_one_thread() noexcept {
     half_empty_size_keeps_its_place(test);
     slot_gives_its_pages_to_the_exact_places(test);
     moved_pages_keep_their_offset(test);
+    slot_over_two_pieces_moves_a_part(test);
+    moves_go_on_behind_two_mappings(test);
     refused_move_drops_the_pages_of_a_slot(test);
     fork_in_a_turn(test);
     each_space_serves(test);

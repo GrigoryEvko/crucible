@@ -62,7 +62,8 @@
 //   tells which part of the blocks the program writes, and the places of the later blocks depend on it.  A give asks
 //   nothing.  It calls the kernel only for the pages that a slot does not keep.
 //   When such a program begins to fill its blocks, the pages of each dying slot move to the end of the space.  One call of
-//   the kernel does it with no copy, and it counts as a move (the frames for a chunk).
+//   the kernel does it with no copy, and it counts as a move (the frames for a chunk).  When two mappings hold the slot, a
+//   first part of the pages moves, and the others go back to the kernel.
 //   A zeroed block in a slot can have old bytes in each of its pages.  The kernel takes the pages behind the written part
 //   back, which is faster than a clear of them, and the program gets no frame that it does not use.
 //
@@ -99,6 +100,8 @@
 //   they stay a block that nobody gives.
 //   The next large block on these granules meets the page faults that the chunk did not have, so a move adds no page fault
 //   to a program but the one of its mark (foundation/os/PlaceMark.h).
+//   The kernel moves the pages of one mapping.  Granules in two of them keep no frame: the chunk gets its pages by page
+//   faults, and these frames go back to the kernel.
 //   Each move can add two mappings to the process, so a process makes at most kMostPageMoves of them.  A refusal ends them
 //   for the process, and the chunk then gets its pages by page faults.  The door of the move refuses each one under a limit
 //   of the address space or of the data and with vm.overcommit_memory=2, because the kernel could end the map of the chunk
@@ -129,6 +132,7 @@
 #include <foundation/core/Index.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/os/CpuNode.h>
+#include <foundation/os/Errno.h>
 #include <foundation/os/Fork.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/Poison.h>
@@ -425,6 +429,10 @@ private:
     [[nodiscard]] std::uint32_t move_to_end_(LargeSpace& space, GranuleRun due) noexcept;
     // Moves the pages of one run of the reservation to another one, whose owner is this thread too.
     [[nodiscard]] bool move_pages_(GranuleRun from, GranuleRun to) noexcept;
+    // Takes a move from the ones that are left, and all of them for a refusal, which a limit of the process gives.  A move of
+    // granules in two mappings tells only of these granules, so it takes none.
+    void
+    count_move_(::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const& moved) noexcept;
     // The mode of the host for the next move, which some moves read again.
     [[nodiscard]] ::foundation::os::HostCommit look_at_host_() const noexcept;
     // The same about the last block of the octave, for the next take of it.  That block can be free by now, and its pages
