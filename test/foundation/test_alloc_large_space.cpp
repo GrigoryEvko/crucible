@@ -10,6 +10,7 @@
 //     After each step, the runs cover each granule up to the end of the space one time, no live block ends behind that end,
 //     and the runs, the lists and the bits agree with each other and with the model.
 //   - A granule goes back at the earliest in the pass after the one of its give, and it has no frame after the second pass.
+//   - The pass ends also when a step stops at the end of the space and a take then covers that place.
 //   - A place that a take found and that no block used goes back with no note, so the next take asks for its frames.
 //   - A granule of a call goes to no block.  A refused call keeps the frames, and the next pass asks again.
 //   - A space of 1 TiB ends: the last block fits, and the next one gets no place.
@@ -190,6 +191,26 @@ void granule_waits_two_passes(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, run_pass(space) == 200 && space.census().framed_granules == 1);
     CRUCIBLE_TEST_ASSERT(test, run_pass(space) == 0 && space.census().is_whole);
     pass(test, "  granule_waits_two_passes: PASSED\n");
+}
+
+// The first step looks at 64 runs, and the last one of them ends at the end of the space.  So the pass stands there, and
+// the next block starts in the hole before it.
+void pass_ends_behind_a_longer_last_block(TestRunnerCtx const& test) {
+    constexpr std::uint32_t kRuns = 64;
+    Table const table{};
+    LargeSpace space{};
+    space.start(0, table.place());
+    for (std::uint32_t run = 0; run < kRuns; ++run)
+        static_cast<void>(take(space, 3));
+    for (std::uint32_t run = 1; run < kRuns; run += 2)
+        space.give(GranuleRun{1 + 3 * run, 3});
+    space.start_pass();
+    CRUCIBLE_TEST_ASSERT(test, space.step_pass(512) == PassEnd::goes_on && space.top() == 1 + 3 * kRuns);
+    CRUCIBLE_TEST_ASSERT(test, take(space, 9) == (GranuleRun{1 + 3 * (kRuns - 1), 9}) && space.census().is_whole);
+    CRUCIBLE_TEST_ASSERT(test, space.step_pass(512) == PassEnd::through);
+    // The other free granules waited for one pass, and the second one takes them.
+    CRUCIBLE_TEST_ASSERT(test, run_pass(space) == 3 * (kRuns / 2 - 1) && space.census().is_whole);
+    pass(test, "  pass_ends_behind_a_longer_last_block: PASSED\n");
 }
 
 void unused_place_gets_no_note(TestRunnerCtx const& test) {
@@ -669,6 +690,7 @@ int main() {
     last_hole_serves_behind_a_short_one(test);
     last_hole_serves_behind_one_in_a_call(test);
     granule_waits_two_passes(test);
+    pass_ends_behind_a_longer_last_block(test);
     unused_place_gets_no_note(test);
     granule_of_a_call_goes_to_no_block(test);
     short_take_tells_what_is_left(test);

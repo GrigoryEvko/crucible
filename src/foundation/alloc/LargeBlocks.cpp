@@ -483,7 +483,9 @@ LargeSpace::Census LargeSpace::census() const noexcept {
     // No block ever had the granule at the top, because the top only grows.
     sum.is_whole = record_(top()).state.load_acquire() == 0;
     std::uint32_t listed = 0;
+    bool is_pass_at_a_start = pass_start_ == top();
     for (std::uint32_t at = first_ + 1; at != top();) {
+        is_pass_at_a_start = is_pass_at_a_start || at == pass_start_;
         GranuleRecord const& own = record_(at);
         std::uint32_t const state = own.state.load_acquire();
         GranuleRun const run{at, own.count};
@@ -528,7 +530,7 @@ LargeSpace::Census LargeSpace::census() const noexcept {
         bool const is_filled = (filled_.at(ListWord::mask(list.raw() / 64)) >> list.raw() % 64 & 1U) != 0;
         sum.is_whole = sum.is_whole && is_filled == (heads_.at(list) != kNoGranule);
     }
-    sum.is_whole = sum.is_whole && listed == sum.holes && free_ == sum.free_granules;
+    sum.is_whole = sum.is_whole && is_pass_at_a_start && listed == sum.holes && free_ == sum.free_granules;
     return sum;
 }
 

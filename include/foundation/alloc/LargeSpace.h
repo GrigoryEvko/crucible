@@ -73,6 +73,9 @@
 //   it sets the second bit of the other ones.  So a granule goes back at the second pass after its give.  The periods last
 //   kHostChunkDecay each (fixy/os/ChunkPurger.h), so a granule waits for at most two of them and the time of the pass.
 //   A take clears the second bit, and a give changes no bit.
+//   Between two steps, the pass stands at the start of a run or at the end of the space.  Two functions make one run out of
+//   several ones: the join of a give, and the take past the last block.  Each of them moves the pass to the start of the
+//   longer run when that run covers its place (move_pass_).  So each step goes on over whole runs, and the pass ends.
 //   The turn covers the walk of some runs, and never the call of the kernel.  The space keeps the granules of the call in
 //   a list, and their hole keeps its place in the lists of the holes.  A take whose place has a granule of the call takes
 //   another place, so no take waits for the kernel.  This is the one place that depends on the time.
@@ -447,6 +450,7 @@ public:
             free_ -= top() - place.first();
             unlink_(place.first());
         }
+        move_pass_(place.run_);
         raise_top_(place.end());
         return FreePlace{place.run_};
     }
@@ -584,6 +588,8 @@ public:
         for (std::uint32_t runs = 0; runs < kRunsOfStep; ++runs) {
             if (pass_start_ == top()) return PassEnd::through;
             std::uint32_t const end = pass_start_ + record_(pass_start_).count;
+            // Inside of a run, the pass would stay at one place for ever.
+            CRUCIBLE_FATAL_INVARIANT(pass_start_ < end && end <= top());
             if (state_of_(pass_start_) == kHole) {
                 while (pass_at_ < end) {
                     if (most == 0 || words == 0 || in_call_.size() == kRunsOfCall) return PassEnd::goes_on;
@@ -830,9 +836,12 @@ private:
             leave_start_(behind, hole.first);
         }
         link_(hole);
-        // The pass goes on at a start of a run, and this join can have removed that one.  The first granule that the pass
-        // did not look at stays the same.
-        if (pass_start_ - hole.first < hole.count) pass_start_ = hole.first;
+        move_pass_(hole);
+    }
+    // Keeps the pass at a start of a run, when this run covers the start where the pass stands.  The first granule that the
+    // pass did not look at stays the same.
+    CRUCIBLE_INLINE void move_pass_(GranuleRun longer) noexcept {
+        if (pass_start_ - longer.first < longer.count) pass_start_ = longer.first;
     }
     // Leaves the way to an earlier start in the record of a start that a join removes.
     CRUCIBLE_INLINE void leave_start_(std::uint32_t removed, std::uint32_t start) noexcept {
@@ -960,7 +969,8 @@ private:
     // has these granules, so an address can wrap below zero.
     std::uint64_t records_ = 0;
     std::uint64_t bits_ = 0;
-    // The pass: the start of a run, and the first granule that it did not look at, which lies in that run or behind it.
+    // The pass: the start of a run or the end of the space, and the first granule that the pass did not look at, which lies
+    // in that run or behind it (move_pass_).
     std::uint32_t pass_start_ = 0;
     std::uint32_t pass_at_ = 0;
     // The count of the notes, and the count of them at the last step of the purge: the places of the earlier ones can have

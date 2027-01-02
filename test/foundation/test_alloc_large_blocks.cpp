@@ -6,7 +6,8 @@
 //   - A zeroed take reads zero in each byte of a block that an owner wrote, and it writes nothing in a fresh one.
 //   - A block that nobody takes for a whole period gives its pages back, at most 32 MiB in one step.  A block that a
 //     take needs in each period keeps them.  The count of the held memory follows the pages.
-//   - Pages that the kernel refuses to take stay, and the purge ends.
+//   - Pages that the kernel refuses to take stay, and the purge ends.  It also ends when a block covers the place where a
+//     step stopped.
 //   - A chunk of small blocks with no page gets the pages of a free large block, so the process takes no new page for it.
 //     A refused move leaves the pages, and the process makes no more moves.
 //   - Each space of a node serves, and then a take gives no block.
@@ -254,6 +255,32 @@ void idle_block_gives_its_pages_back(TestRunnerCtx const& test) {
 
 // The exit code of a child on a host that refuses a filter of the system calls.
 constexpr int kNoFilter = 77;
+
+// Each second one of 64 blocks is free, so the first step of the purge stops behind the last one, and the next block then
+// takes the last hole.  One block that is free for a pass more ends the walk of that step with a call of the kernel.
+void purge_ends_behind_a_longer_block(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        constexpr std::size_t kRuns = 64;
+        constexpr std::size_t kBytes = 3 * kGranule;
+        // The steps of a period that ends.  A period with no end takes more.
+        constexpr std::size_t kMostSteps = 100;
+        core::FixedArray<alloc::AddressWord, kRuns> blocks{};
+        for (core::Index<kRuns> const at : core::IndexRange<kRuns>{})
+            blocks.set(at, take(kBytes));
+        give(test, blocks.at(core::Index<kRuns>::mask(1)), kBytes);
+        static_cast<void>(TestPurger::run_period());
+        for (core::Index<kRuns> const at : core::IndexRange<kRuns>{})
+            if (at.raw() % 2 == 1 && at.raw() != 1) give(test, blocks.at(at), kBytes);
+        CRUCIBLE_TEST_ASSERT(test, TestPurger::step().census.purged_granules.raw() == 3);
+        alloc::AddressWord const longer = take(9 * kGranule);
+        CRUCIBLE_TEST_ASSERT(test, longer == blocks.at(core::Index<kRuns>::mask(kRuns - 1)));
+        std::size_t steps = 1;
+        while (steps < kMostSteps && TestPurger::step().progress == alloc::PurgeProgress::carried)
+            ++steps;
+        CRUCIBLE_TEST_ASSERT(test, steps < kMostSteps && census().is_whole);
+    });
+    pass(test, "  purge_ends_behind_a_longer_block: PASSED\n");
+}
 
 void refused_pages_stay(TestRunnerCtx const& test) {
     constexpr std::size_t kBytes = 6 * kMiB;
@@ -916,6 +943,7 @@ void run_each_case_of_one_thread() noexcept {
         refused_reservation_gives_no_block(test);
     }
     live_blocks_share_no_granule(test);
+    purge_ends_behind_a_longer_block(test);
     fork_beside_the_start_of_the_reservation(test);
     space_opens_in_pieces(test);
     refused_piece_gives_no_block(test);
