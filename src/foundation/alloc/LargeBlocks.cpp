@@ -182,18 +182,18 @@ GranuleRun LargeBlocks::take_warm_(std::uint32_t index, std::uint32_t count) noe
         return GranuleRun{};
     }
     // The hole at the end of the space can be too short alone, and a growth makes it long enough.
-    GranuleRun const longer = space.find_top(count);
+    TopPlace const longer = space.find_top(count);
     if (longer.is_empty()) return GranuleRun{};
-    GranuleRun const hole{longer.first, space.top() - longer.first};
+    GranuleRun const hole{longer.first(), space.top() - longer.first()};
     return 2 * space.count_frames(hole) >= count ? grow_(index, count) : GranuleRun{};
 }
 
 GranuleRun LargeBlocks::grow_(std::uint32_t index, std::uint32_t count) noexcept {
     LargeSpace& space = spaces_[index];
     if (!space.is_started() && !start_space_(index)) return GranuleRun{};
-    GranuleRun const run = space.find_top(count);
-    if (run.is_empty() || (run.end() >= space.open_end() && !open_more_(index, run.end()))) return GranuleRun{};
-    space.take_top(run);
+    TopPlace const place = space.find_top(count);
+    if (place.is_empty() || (place.end() >= space.open_end() && !open_more_(index, place.end()))) return GranuleRun{};
+    GranuleRun const run = space.take_top(place);
     fill_ahead_(index);
     return run;
 }
@@ -475,9 +475,14 @@ void detail::refuse_block_release_(AddressWord first, core::ByteCount bytes) noe
                 bytes.raw(), static_cast<std::uint64_t>(first));
 }
 
-// Walks the runs from the first one on, and then the lists.
+// Walks the runs from the first one on, and then the lists.  Each run starts where the one before it ends, and the last
+// one ends at the top.  So no two runs share a granule, and each granule has a run.
 LargeSpace::Census LargeSpace::census() const noexcept {
+    // The granules inside of a run whose records the census reads.
+    constexpr std::uint32_t kLooksInside = 256;
     Census sum{};
+    // No block ever had the granule at the top, because the top only grows.
+    sum.is_whole = record_(top()).state.load_acquire() == 0;
     std::uint32_t listed = 0;
     for (std::uint32_t at = first_ + 1; at != top();) {
         GranuleRecord const& own = record_(at);
@@ -499,6 +504,11 @@ LargeSpace::Census LargeSpace::census() const noexcept {
             sum.is_whole = sum.is_whole && state_of_(at - 1) != kHole;
         } else {
             ++(state == kKept ? sum.kept : sum.blocks);
+        }
+        // A record inside of a run is no start, so the way from a noted place ends at a run (find_start_).
+        for (std::uint32_t inside = at + 1; inside < core::min(run.end(), at + kLooksInside); ++inside) {
+            std::uint32_t const old = record_(inside).state.load_acquire();
+            sum.is_whole = sum.is_whole && (old == 0 || (old & (kTail | kInner)) != 0);
         }
         each_word_(run, [this, &sum, state](std::uint32_t word, std::uint64_t mask) noexcept {
             GranuleBits const& bits = bits_at_(word);

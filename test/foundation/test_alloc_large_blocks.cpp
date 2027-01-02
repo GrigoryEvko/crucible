@@ -10,6 +10,7 @@
 //   - A chunk of small blocks with no page gets the pages of a free large block, so the process takes no new page for it.
 //     A refused move leaves the pages, and the process makes no more moves.
 //   - Each space of a node serves, and then a take gives no block.
+//   - Two live blocks share no granule, also when the last hole serves a block behind a shorter hole of its list.
 //   - A process whose limit refuses the reservation gets no large block, and the heap door gives a slot or a span.
 //   - The process can write 32 MiB of a space first, and then the pieces that its blocks need, and no granule after them.
 //     Two pieces beside each other stay two mappings.  A take whose piece the kernel refuses to open gives no block and
@@ -434,6 +435,45 @@ void refused_reservation_gives_no_block(TestRunnerCtx const& test) {
 
 // The process can write the pieces of its blocks.  Each other granule of a space stays closed, so a program that locks
 // its memory gets no frame for it.
+// Writes a word into each page of the block, which no other block of the case has.
+struct NamedBlock final {
+    alloc::AddressWord first{};
+    std::size_t bytes = 0;
+    std::uint64_t word = 0;
+};
+[[nodiscard]] NamedBlock take_named(TestRunnerCtx const& test, std::size_t granules, std::uint64_t word) noexcept {
+    NamedBlock const block{take(granules * kGranule), granules * kGranule, word};
+    CRUCIBLE_TEST_ASSERT(test, block.first != kNoBlock);
+    write_words(test, block.first, block.bytes, kPageBytes, word);
+    return block;
+}
+void give_named(TestRunnerCtx const& test, NamedBlock const& block) noexcept {
+    CRUCIBLE_TEST_ASSERT(test, holds_words(test, block.first, block.bytes, kPageBytes, block.word));
+    give(test, block.first, block.bytes);
+}
+
+// The free blocks at the end of the space are one hole of 71 granules, and the list of its count begins with one of 64.
+// So the list does not show the hole that serves 66 granules.
+void live_blocks_share_no_granule(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        NamedBlock const short_one = take_named(test, 64, 1);
+        NamedBlock const wall = take_named(test, 5, 2);
+        NamedBlock const low = take_named(test, 67, 3);
+        NamedBlock const small = take_named(test, 4, 4);
+        give_named(test, low);
+        give_named(test, small);
+        give_named(test, short_one);
+        NamedBlock const first = take_named(test, 66, 5);
+        NamedBlock const second = take_named(test, 4, 6);
+        NamedBlock const third = take_named(test, 90, 7);
+        CRUCIBLE_TEST_ASSERT(test, first.first == low.first && census().is_whole && census().blocks == 4);
+        for (NamedBlock const& block : core::FixedArray<NamedBlock, 4>{second, third, first, wall})
+            give_named(test, block);
+        purge_each_free_granule(test);
+    });
+    pass(test, "  live_blocks_share_no_granule: PASSED\n");
+}
+
 void space_opens_in_pieces(TestRunnerCtx const& test) {
     run_child(test, [&test] noexcept {
         alloc::AddressWord const small = take(3 * kMiB);
@@ -842,6 +882,7 @@ void run_each_case_of_one_thread() noexcept {
     } else {
         refused_reservation_gives_no_block(test);
     }
+    live_blocks_share_no_granule(test);
     fork_beside_the_start_of_the_reservation(test);
     space_opens_in_pieces(test);
     refused_piece_gives_no_block(test);

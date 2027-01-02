@@ -15,8 +15,8 @@
 //     space.take_short(count, own)
 //                        the whole take of a block whose place has each frame, with its turn
 //     space.take(count)  a hole of the space for a block, or no granule (the places)
-//     space.find_top(count), space.take_top(run)
-//                        the place past the last block, for a block that no hole takes
+//     space.find_top(count), space.take_top(place)
+//                        the place past the last block, for a block that no hole takes (TopPlace)
 //     space.take_open(count)
 //                        the same two steps for a place that needs no call of the kernel, or no granule
 //     space.note_frames(run, old)
@@ -55,7 +55,10 @@
 //   Then the take looks at the list of its count.  The lists hold the holes by their counts, eight lists for each power
 //   of two, and the last hole comes first.  The first hole of the own list can be too short, and each hole of a later
 //   list is long enough.  The block stands at the start of the hole.
-//   With no such hole, the block stands past the last one, and it takes the hole that ends there.
+//   The lists can hide one hole that is long enough: the own list shows only its first hole, and that one can be too
+//   short, or have a granule of a call.  So the take also asks the hole that ends at the last block of the space.
+//   With no such hole, the block stands past the last one, and it takes the shorter hole that ends there.  Only this take
+//   changes the end of the space, and the end only grows (TopPlace).
 //   So the places of one thread alone depend only on the order of its takes and gives, with the exception of the call of
 //   the purge.
 //
@@ -297,6 +300,26 @@ struct ShortTake final {
     ShortEnd end = ShortEnd::busy;
 };
 
+// A place that ends past the last block of a space, for a block that no hole serves (LargeSpace::find_top).  Its take
+// raises the end of the space, and no other function takes such a place or changes that end.  A place inside of a hole has
+// a different type, so no take can lower the end and cut off a block or a hole behind it.
+class TopPlace final {
+public:
+    constexpr TopPlace() noexcept = default;
+
+    [[nodiscard]] constexpr bool is_empty() const noexcept { return run_.is_empty(); }
+    [[nodiscard]] constexpr std::uint32_t first() const noexcept { return run_.first; }
+    [[nodiscard]] constexpr std::uint32_t end() const noexcept { return run_.end(); }
+
+    friend constexpr bool operator==(TopPlace const& place, GranuleRun run) noexcept { return place.run_ == run; }
+
+private:
+    friend class LargeSpace;
+    constexpr explicit TopPlace(GranuleRun run) noexcept : run_{run} {}
+
+    GranuleRun run_{};
+};
+
 // Each function that names no exception is for the thread with the turn.
 class alignas(128) LargeSpace final {
 public:
@@ -324,7 +347,7 @@ public:
         record_(first).state.store_release(kLive);
         open_end_ = first;
         start_pass();
-        top_.store_release(first + 1);
+        raise_top_(first + 1);
     }
 
     // The end of the granules that the process can write, and the count of the growths (LargeBlocks::open_more_).
@@ -369,33 +392,30 @@ public:
         return noted.end == ShortEnd::missed ? take_hole_(count) : GranuleRun{noted.first, count};
     }
 
-    // The place past the last block, or no granule when the space ends.  A hole with a granule of a call stays as it is.
-    // Complexity: O(1).
-    [[nodiscard]] GranuleRun find_top(std::uint32_t count) const noexcept {
-        std::uint32_t start = top();
-        if (state_of_(start - 1) == kHole) {
-            GranuleRun const hole{start - record_(start - 1).count, record_(start - 1).count};
-            if (!is_in_a_call_(hole)) start = hole.first;
-        }
+    // The place past the last block, or no granule when the space ends.  It starts at the last hole when that one is too
+    // short alone and has no granule of a call.  So it ends past the top in each case.  Complexity: O(1).
+    [[nodiscard]] TopPlace find_top(std::uint32_t count) const noexcept {
+        GranuleRun const last = last_hole_();
+        std::uint32_t const start = last.count < count && !is_in_a_call_(last) ? last.first : top();
         // One granule stays free, because a join reads the record past each block.
-        if (count >= first_ + kSpaceGranules - start) return GranuleRun{};
-        return GranuleRun{start, count};
+        if (count >= first_ + kSpaceGranules - start) return TopPlace{};
+        return TopPlace{GranuleRun{start, count}};
     }
-    // The caller opened the run and one granule past it.
-    void take_top(GranuleRun run) noexcept {
-        if (run.first != top()) {
-            free_ -= top() - run.first;
-            unlink_(run.first);
+    // The caller opened the place and one granule past it.  Complexity: O(1).
+    CRUCIBLE_INLINE GranuleRun take_top(TopPlace place) noexcept {
+        if (place.first() != top()) {
+            free_ -= top() - place.first();
+            unlink_(place.first());
         }
-        top_.store_release(run.end());
+        raise_top_(place.end());
+        return place.run_;
     }
     // The place past the last block, when its granules are open and no page of the records is due, or the empty run.
     // Complexity: O(1).
     [[nodiscard]] CRUCIBLE_INLINE GranuleRun take_open(std::uint32_t count) noexcept {
-        GranuleRun const run = find_top(count);
-        if (run.is_empty() || run.end() >= ::foundation::core::min(open_end_, next_fill_)) return GranuleRun{};
-        take_top(run);
-        return run;
+        TopPlace const place = find_top(count);
+        if (place.is_empty() || place.end() >= ::foundation::core::min(open_end_, next_fill_)) return GranuleRun{};
+        return take_top(place);
     }
 
     // The granules of the run that have a frame.  Complexity: O(n) for n words of the bits.
@@ -700,7 +720,20 @@ private:
         filled_.set(word, filled_.at(word) & ~(std::uint64_t{1} << list % 64));
     }
 
-    // The first hole that is long enough, or kNoGranule (the places).
+    // The one writer of the top.  Each block and each hole ends at the top or before it, so a lower one would leave some of
+    // them behind it, where no function of the space finds them.
+    CRUCIBLE_INLINE void raise_top_(std::uint32_t end) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(end > top());
+        top_.store_release(end);
+    }
+    // The hole that ends at the top, or the run with no granule there.
+    [[nodiscard]] CRUCIBLE_INLINE GranuleRun last_hole_() const noexcept {
+        std::uint32_t const end = top();
+        std::uint32_t const count = state_of_(end - 1) == kHole ? record_(end - 1).count : 0;
+        return GranuleRun{end - count, count};
+    }
+
+    // The first hole of the lists that is long enough, or kNoGranule (the places).
     [[nodiscard]] CRUCIBLE_INLINE std::uint32_t find_hole_(std::uint32_t count) const noexcept {
         std::uint32_t const own = list_of_(count);
         std::uint32_t const head = heads_.at(ListIndex::mask(own));
@@ -717,12 +750,15 @@ private:
 
     // The start of the first hole that is long enough, or no granule.  Complexity: O(1), four words for the lists.
     [[nodiscard]] CRUCIBLE_INLINE GranuleRun take_hole_(std::uint32_t count) noexcept {
-        std::uint32_t const hole = find_hole_(count);
-        if (hole == kNoGranule) return GranuleRun{};
-        GranuleRun const run{hole, count};
-        if (is_in_a_call_(run)) [[unlikely]]
-            return GranuleRun{};
-        cut_(hole, run);
+        GranuleRun run{find_hole_(count), count};
+        if (run.first == kNoGranule || is_in_a_call_(run)) {
+            // A space with no start has no free granule, and no records.
+            if (free_ < count) return GranuleRun{};
+            GranuleRun const last = last_hole_();
+            run.first = last.first;
+            if (last.count < count || is_in_a_call_(run)) return GranuleRun{};
+        }
+        cut_(run.first, run);
         return run;
     }
     // Takes the run out of the hole that starts at start.  The parts of the hole beside it stay holes.

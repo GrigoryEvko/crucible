@@ -22,6 +22,11 @@ static_assert(std::is_same_v<decltype(GranuleRecord{}.count), std::uint32_t>);
 // The words of the turn and the stack have a line each, so a give with no turn leaves the line of the turn alone.
 static_assert(sizeof(SpaceTurn) == 128 && alignof(LargeSpace) == 128);
 
+// Only the search of a space makes a place at its end, and the take of that place refuses each other run.
+static_assert(!std::is_constructible_v<TopPlace, GranuleRun> && !std::is_convertible_v<GranuleRun, TopPlace>);
+static_assert(std::is_invocable_v<decltype(&LargeSpace::take_top), LargeSpace&, TopPlace>);
+static_assert(!std::is_invocable_v<decltype(&LargeSpace::take_top), LargeSpace&, GranuleRun>);
+
 // A run with no granule overlaps nothing, and two runs beside each other do not overlap.
 static_assert(!GranuleRun{5, 0}.overlaps(GranuleRun{6, 3}) && !GranuleRun{1, 4}.overlaps(GranuleRun{5, 2}));
 static_assert(GranuleRun{1, 5}.overlaps(GranuleRun{5, 2}) && GranuleRun{5, 2}.overlaps(GranuleRun{1, 5}));

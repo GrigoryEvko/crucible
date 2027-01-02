@@ -53,10 +53,7 @@ public:
     [[nodiscard]] GranuleRun pick(std::uint32_t count) noexcept {
         space_.drain();
         GranuleRun run = space_.take(count);
-        if (run.is_empty()) {
-            run = space_.find_top(count);
-            space_.take_top(run);
-        }
+        if (run.is_empty()) run = space_.take_top(space_.find_top(count));
         alloc::NoOldRuns old{};
         static_cast<void>(space_.note_frames(run, old));
         return run;
