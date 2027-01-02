@@ -2,15 +2,17 @@
 //
 // Each guard keeps a Ref of the state of its pool, and the release of the
 // guard writes the pool's count.  The rule view-escape refuses a guard used
-// after the scope of its pool.  A holder that keeps the guard through a member
-// door is a route that the rule does not follow, and the holder can outlive
-// the pool.  Without the check in the pool's destructor, the release of the
-// guard of the holder writes freed memory.  The attack runs in a child
-// process through expect_dies of the Check family, and the test passes only
-// when the child ends by SIGABRT with that diagnostic.
+// after the scope of its pool, and the end of a holder of the guard is such a
+// use (the fixture neg_share_holder_outlives_pool).  The holder here stands in
+// an opt-out region, so it can outlive the pool.  Without the check in the
+// pool's destructor, the release of the guard of the holder writes freed
+// memory.  The attack runs in a child process through expect_dies of the Check
+// family, and the test passes only when the child ends by SIGABRT with that
+// diagnostic.
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <foundation/Quarantine.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
@@ -42,8 +44,10 @@ void end_pool_while_shared() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     auto root = fp::mint_permission_root<Region>();
     using Brand = decltype(root)::brand_type;
-    using Pool = fp::SharedPermissionPool<Region, Brand>;
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[share-outlives-pool](stale-borrow): the holder gives its share back after the end of the pool, and the pool ends the process")
     ShareHolder<Brand> holder{};
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    using Pool = fp::SharedPermissionPool<Region, Brand>;
     // The pool ends at the end of this block, while the holder keeps a share.
     {
         Pool pool{std::move(root)};

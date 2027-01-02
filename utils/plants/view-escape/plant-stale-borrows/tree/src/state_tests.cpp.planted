@@ -1,0 +1,67 @@
+// The destructor of a local asks the state of an object behind a borrow, and that object ended before.  The state test
+// carries an annotation of the base, and here it reads an object and not a member of the local.  In the last function
+// an opt-out region takes the use by the name away, so the destructor outside of the region tells of the end.
+#include <foundation/PlantedBinding.h>
+#include <foundation/Quarantine.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+#include <foundation/effects/Effect.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+using Binding = fc::PlantedBinding<int>;
+
+void note(bool is_bound) noexcept;
+
+static fc::Box<Binding> bind(int& target) noexcept {
+    return fc::mint_box<Binding>(::foundation::effects::testing::test().alloc, target);
+}
+
+struct AskByAReference {
+    Binding const& watched;
+
+    ~AskByAReference() { note(watched.is_bound()); }
+};
+
+struct AskByARef {
+    fc::Ref<Binding const> watched;
+
+    ~AskByARef() { note(watched->is_bound()); }
+};
+
+struct LastRead {
+    View view;
+    unsigned long& size;
+
+    ~LastRead() { size = view.size(); }
+};
+
+void state_behind_a_reference(int& target) noexcept {
+    fc::Box<Binding> box = bind(target);
+    AskByAReference const late{*box};
+    box = bind(target);
+}
+
+void state_behind_a_ref(int& target) noexcept {
+    fc::Box<Binding> box = bind(target);
+    AskByARef const late{fc::erase_brand(fc::to(fc::as_const(*box)))};
+    box = bind(target);
+}
+
+unsigned long use_in_a_region(unsigned long& size) noexcept {
+    Items items{};
+    LastRead const last{items.view(), size};
+    items = Items{};
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reads-by-the-name](stale-borrow): the test reads the view by the name of its holder")
+    return last.view.size();
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+}
+
+}  // namespace planted

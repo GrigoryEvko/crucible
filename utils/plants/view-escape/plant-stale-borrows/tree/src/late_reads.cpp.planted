@@ -1,0 +1,129 @@
+// The destructor of a local reads a View, and the array of the View ended before: by an assignment, in a call,
+// or with a local that stands after the reader.  The reader can be a member, and it can stand in a callee that
+// gets the array and the View.  A Box, an Option and a list run the destructor of the reader that they hold.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+#include <foundation/effects/Effect.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+static void drop(Items items) noexcept { static_cast<void>(items); }
+
+struct LastRead {
+    View view;
+    unsigned long& size;
+
+    ~LastRead() { size = view.size(); }
+};
+
+struct Holder {
+    LastRead last;
+};
+
+unsigned long end_by_an_assignment() noexcept {
+    Items items{};
+    unsigned long size = 0;
+    {
+        LastRead const last{items.view(), size};
+        items = Items{};
+    }
+    return size;
+}
+
+unsigned long end_in_a_call() noexcept {
+    Items items{};
+    unsigned long size = 0;
+    {
+        LastRead const last{items.view(), size};
+        drop(std::move(items));
+    }
+    return size;
+}
+
+unsigned long reader_in_a_member() noexcept {
+    Items items{};
+    unsigned long size = 0;
+    {
+        Holder const holder{LastRead{items.view(), size}};
+        items = Items{};
+    }
+    return size;
+}
+
+void end_of_a_later_local(unsigned long& size) noexcept {
+    LastRead last{View{}, size};
+    Items items{};
+    last.view = items.view();
+}
+
+static void end_a_value(Items items, View view, unsigned long& size) noexcept {
+    LastRead const last{view, size};
+    drop(std::move(items));
+}
+
+static void end_a_value_beside_a_member(Items items, View view, unsigned long& size) noexcept {
+    Holder const holder{LastRead{view, size}};
+    drop(std::move(items));
+}
+
+unsigned long reader_in_a_callee() noexcept {
+    Items items{};
+    unsigned long size = 0;
+    View const view = items.view();
+    end_a_value(std::move(items), view, size);
+    return size;
+}
+
+unsigned long member_in_a_callee() noexcept {
+    Items items{};
+    unsigned long size = 0;
+    View const view = items.view();
+    end_a_value_beside_a_member(std::move(items), view, size);
+    return size;
+}
+
+void reader_in_a_box(unsigned long& size) noexcept {
+    Items items{};
+    fc::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    auto const held = fc::mint_box<LastRead>(alloc, LastRead{items.view(), size});
+    items = Items{};
+}
+
+void reader_in_an_option(unsigned long& size) noexcept {
+    Items items{};
+    auto const held = fc::some(LastRead{items.view(), size});
+    items = Items{};
+}
+
+void reader_in_a_list(unsigned long& size) noexcept {
+    Items items{};
+    fc::FixedList<LastRead, 2> list{};
+    static_cast<void>(list.append(LastRead{items.view(), size}));
+    items = Items{};
+}
+
+// The array ends before the reader and reads nothing.  The second name hides which member holds the View.
+struct Both {
+    LastRead last;
+    Items own;
+};
+
+void reader_beside_an_array(unsigned long& size) noexcept {
+    Items items{};
+    Both both{LastRead{items.view(), size}, Items{}};
+    Both& name = both;
+    name.own = Items{};
+    items = Items{};
+}
+
+}  // namespace planted

@@ -1026,6 +1026,7 @@ test/foundation/ | opted-out | 45 | PROBE[report-stream-reader] | -
 test/foundation/ | opted-out | 1 | PROBE[second-deposit-lease](moved-use) | the kind moved-use of the rule view-escape makes each use of an object after a move or a call that can move it a compile error, so a test of a moved-from object stands in a PROBE region
 test/foundation/ | opted-out | 1 | PROBE[second-spend-moved](moved-use) | the kind moved-use of the rule view-escape makes each use of an object after a move or a call that can move it a compile error, so a test of a moved-from object stands in a PROBE region
 test/foundation/ | opted-out | 1 | PROBE[self-move-keeps](moved-use) | the kind moved-use of the rule view-escape makes each use of an object after a move or a call that can move it a compile error, so a test of a moved-from object stands in a PROBE region
+test/foundation/ | opted-out | 1 | PROBE[share-outlives-pool](stale-borrow) | -
 test/foundation/ | opted-out | 1 | PROBE[signature-reflection-reads] | -
 test/foundation/ | opted-out | 1 | PROBE[slot-map-self-move](moved-use) | the kind moved-use of the rule view-escape makes each use of an object after a move or a call that can move it a compile error, so a test of a moved-from object stands in a PROBE region
 test/foundation/ | opted-out | 1 | PROBE[slots-in-a-c-array] | the arena walks a C array part of an object for the slots in it, and no array of the base takes an element that does not move
@@ -1159,6 +1160,7 @@ test/foundation/ | region | 1 | PROBE[report-stream-reader] | -
 test/foundation/ | region | 1 | PROBE[second-deposit-lease](moved-use) | the kind moved-use of the rule view-escape makes each use of an object after a move or a call that can move it a compile error, so a test of a moved-from object stands in a PROBE region
 test/foundation/ | region | 1 | PROBE[second-spend-moved](moved-use) | the kind moved-use of the rule view-escape makes each use of an object after a move or a call that can move it a compile error, so a test of a moved-from object stands in a PROBE region
 test/foundation/ | region | 1 | PROBE[self-move-keeps](moved-use) | the kind moved-use of the rule view-escape makes each use of an object after a move or a call that can move it a compile error, so a test of a moved-from object stands in a PROBE region
+test/foundation/ | region | 1 | PROBE[share-outlives-pool](stale-borrow) | -
 test/foundation/ | region | 1 | PROBE[signature-reflection-reads] | -
 test/foundation/ | region | 1 | PROBE[slot-map-self-move](moved-use) | the kind moved-use of the rule view-escape makes each use of an object after a move or a call that can move it a compile error, so a test of a moved-from object stands in a PROBE region
 test/foundation/ | region | 1 | PROBE[slots-in-a-c-array] | the arena walks a C array part of an object for the slots in it, and no array of the base takes an element that does not move

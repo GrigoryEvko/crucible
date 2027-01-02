@@ -2061,6 +2061,11 @@ target_link_libraries(test_lifetime_start PRIVATE fixy)
 # fixy, and the test passes only on that diagnostic.
 foundation_test(test_share_pool_outlived_aborts)
 target_link_libraries(test_share_pool_outlived_aborts PRIVATE fixy)
+# The plugin refuses the same program, because the destructor of the share
+# reads its borrow of the pool.
+foundation_neg_compile_test(neg_share_holder_outlives_pool
+  "neg_share_holder_outlives_pool\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of pool"
+  "in the destructor of holder after the end of the scope of pool")
 
 # A share guard that gave its share away cannot lend a read view: the door
 # checks holds_share() and aborts.  The attack runs in a child process

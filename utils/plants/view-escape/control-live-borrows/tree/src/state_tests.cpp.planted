@@ -1,0 +1,47 @@
+// The destructor of a local asks only the state of a member of its own.  So it reads no object behind the borrow, and
+// that object can end before the local.
+#include <foundation/PlantedBinding.h>
+#include <foundation/core/Ref.h>
+#include <foundation/effects/Effect.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Binding = fc::PlantedBinding<int>;
+
+void note(bool is_bound) noexcept;
+
+static fc::Box<int> make() noexcept { return fc::mint_box<int>(::foundation::effects::testing::test().alloc, 7); }
+
+struct AskAnOwnMember {
+    Binding own;
+
+    ~AskAnOwnMember() { note(own.is_bound()); }
+};
+
+struct Inner {
+    Binding own;
+};
+
+struct AskAMemberOfAMember {
+    Inner inner;
+
+    ~AskAMemberOfAMember() { note(inner.own.is_bound()); }
+};
+
+void state_of_an_own_member() noexcept {
+    fc::Box<int> box = make();
+    AskAnOwnMember const late{Binding{*box}};
+    box = make();
+}
+
+void state_of_a_member_of_a_member() noexcept {
+    fc::Box<int> box = make();
+    AskAMemberOfAMember const late{Inner{Binding{*box}}};
+    box = make();
+}
+
+}  // namespace planted

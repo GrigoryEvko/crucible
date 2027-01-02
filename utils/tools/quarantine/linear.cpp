@@ -8598,6 +8598,9 @@ bool is_two_names_door(tree function) { return is_annotated_base_door(function, 
 // A member of a binding class that empties the binding.
 bool is_unbind_door(tree function) { return is_annotated_base_door(function, linear_names.unbinds_holder); }
 
+// A member that gives the payload of its object out and leaves the object empty, as take() of an Option.
+bool is_empties_door(tree function) { return is_annotated_base_door(function, linear_names.empties); }
+
 // A member that ends each element of its object, as clear() of a FixedList.
 bool is_empties_holder_door(tree function) { return is_annotated_base_door(function, linear_names.empties_holder); }
 

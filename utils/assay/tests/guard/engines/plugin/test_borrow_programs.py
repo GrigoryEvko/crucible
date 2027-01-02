@@ -34,6 +34,10 @@ Root
     fails when the headers leave the root of the plugin (the root of programs/frame.py).  The program loop_witness is
     right too, and its answer depends on the annotation of the cursor of an Option.
 
+Ends
+    The program end_witness of each file is right.  Its objects end after an array and after an owner, and their ends
+    read neither: an iterator beside a View, and a class that counts its owners.
+
 Regions
     A second file of each seed holds REGION_PROGRAMS functions with two regions and two Views.  A region holds the right
     to write a run and no storage, so no run shows a defect, and the model alone tells the answer.  A read of a View
@@ -132,6 +136,8 @@ STEPS = (
     "swap",
     "end in a call",
     "end by a guard",
+    "read in a destructor",
+    "container of an owner and a View",
     "end in an aggregate",
     "end in a Record",
     "back from a call",
@@ -209,6 +215,14 @@ LOOP_WITNESS = (
     "auto const held = ::fixy::some(view_of(one));",
     "for (View const seen : held) { sink += sum_of(seen); one = make<O>(); }",
 )
+# The lines of the program end_witness (the ends).  An iterator ends no element of its list, and the last owner of a
+# counted number ends the number.  So neither end reads an object that ended before.
+END_WITNESS = (
+    "{ std::vector<Placed> kept{}; { O local = make<O>(); kept.push_back(Placed{{}, view_of(local)}); } }",
+    "{ Shared kept{}; { std::vector<Shared> const all{Shared{7U}}; kept = all[0]; } }",
+    "{ std::vector<Shared> kept{}; { std::vector<Shared> const all{Shared{7U}}; kept.push_back(all[0]); } }",
+    "sink += 1U;",
+)
 
 PRELUDE = """// Random programs with owners, homes and Views.
 #include <fixy/Core.h>
@@ -220,10 +234,12 @@ PRELUDE = """// Random programs with owners, homes and Views.
 
 #include <array>
 #include <cstdint>
+#include <list>
 #include <memory>
 #include <optional>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 namespace {
 namespace eff = ::foundation::effects;
@@ -295,6 +311,12 @@ template <class Owner>
 struct Guard {
     Owner& owner;
     ~Guard() { owner = Owner{}; }
+};
+// A container of such an object ends the owner, and it reads no View.
+template <class Owner>
+struct Seen final {
+    Owner own;
+    View view{};
 };
 template <class Owner>
 struct HasGuard final {
@@ -493,6 +515,51 @@ struct LastRead final {
     ~LastRead() noexcept { target = sum_of(view); }
     LastRead(LastRead const&) = delete("one object reads one time");
     LastRead& operator=(LastRead const&) = delete("one object reads one time");
+};
+struct HasLastRead final {
+    LastRead last;
+    std::uint32_t count = 1U;
+};
+// A move empties the object, so only the object that got the View reads it at its end.
+class MovedRead final {
+    View view_{};
+    std::uint32_t* target_ = nullptr;
+
+public:
+    MovedRead(View view, std::uint32_t& target) noexcept : view_{view}, target_{&target} {}
+    MovedRead(MovedRead&& other) noexcept : view_{other.view_}, target_{std::exchange(other.target_, nullptr)} {}
+    MovedRead& operator=(MovedRead&&) = delete("one object reads one time");
+    ~MovedRead() {
+        if (target_ != nullptr) *target_ = sum_of(view_);
+    }
+};
+// An iterator into a list of readers, beside a View.  The end of this object runs no destructor of a reader.
+struct Placed final {
+    std::list<LastRead>::iterator place{};
+    View view{};
+};
+// A number that counts its owners, as a handle of a library does.  A copy is one more owner.
+class Shared final {
+    struct Counted final {
+        std::uint32_t owners = 1U;
+        std::uint32_t number = 0U;
+    };
+    Counted* counted_ = nullptr;
+
+public:
+    Shared() noexcept = default;
+    explicit Shared(std::uint32_t number) : counted_{new Counted{1U, number}} {}
+    Shared(Shared const& other) noexcept : counted_{other.counted_} {
+        if (counted_ != nullptr) ++counted_->owners;
+    }
+    Shared& operator=(Shared const& other) noexcept {
+        Shared copy{other};
+        std::swap(counted_, copy.counted_);
+        return *this;
+    }
+    ~Shared() {
+        if (counted_ != nullptr && --counted_->owners == 0U) delete counted_;
+    }
 };
 template <class Owner>
 [[maybe_unused, nodiscard]] std::uint32_t late_destructor(View view, Owner& owner) noexcept {
@@ -797,6 +864,8 @@ class Writer:
             steps += [
                 ("end in a call", lambda: self.end(name, f"take(std::move({name}));")),
                 ("end by a guard", lambda: self.end_by_guard(name, other, view)),
+                ("read in a destructor", lambda: self.read_at_the_end(name, view)),
+                ("container of an owner and a View", lambda: self.end_in_a_container(name, view)),
                 (
                     "end in an aggregate",
                     lambda: self.end(name, f"{{ Wrap<O> wrap{{std::move({name}), 1U}}; static_cast<void>(wrap); }}"),
@@ -944,7 +1013,8 @@ class Writer:
     def end_by_guard(self, name: str, other: str, view: str) -> None:
         """End the owner by the destructor of a guard, which is a local, a member, a base or an element of a local.
 
-        A View can be read before the end of the scope.  The object with a guard in a member names the other owner too.
+        A View can be read before the end of the scope, and a call can take the owner before the guard ends.  The object
+        with a guard in a member names the other owner too.
         """
         declared = self.source.choice(
             (
@@ -958,7 +1028,52 @@ class Writer:
         if self.source.random() < 0.5:
             read = f" sink += sum_of({view});"
             self.model.read(view)
-        self.end(name, f"{{ {declared} static_cast<void>(guard);{read} }}")
+        event = f" take(std::move({name}));" if self.source.random() < 0.25 else ""
+        self.end(name, f"{{ {declared} static_cast<void>(guard);{read}{event} }}")
+
+    def read_at_the_end(self, name: str, view: str) -> None:
+        """Read a View in the destructor of a local or of a member of it, after a step that can end the owner `name`.
+
+        A move can empty the local before that step.  Then the object that got the View reads it, and the local does not.
+        """
+        declared = self.source.choice(
+            (
+                f"LastRead const last{{{view}, sum}};",
+                f"HasLastRead const last{{{{{view}, sum}}, 1U}};",
+                f"MovedRead last{{{view}, sum}};",
+                f"MovedRead last{{{view}, sum}}; {{ MovedRead const next{{std::move(last)}}; }}",
+            )
+        )
+        event = self.source.choice(("", f" {name} = make<O>();", f" take(std::move({name}));"))
+        self.lines.append(f"{{ std::uint32_t sum = 0; {{ {declared}{event} }} sink += sum; }}")
+        is_read_first = "std::move(last)" in declared
+        if is_read_first:
+            self.model.read(view)
+        if "make" in event:
+            self.model.make(name)
+        elif event:
+            self.model.end(name)
+        if not is_read_first:
+            self.model.read(view)
+
+    def end_in_a_container(self, name: str, view: str) -> None:
+        """End the owner `name` before a container of an owner with a View beside it, which reads no View at its end.
+
+        A copy of a stale View is a use for the walk of the plugin, so the container gets an empty View in place of it.
+        """
+        is_stale = self.model.views.get(view) in self.model.ended
+        value = f"Seen<O>{{make<O>(), {'View{}' if is_stale else view}}}"
+        declared = self.source.choice(
+            (
+                f"auto const kept = ::fixy::some({value});",
+                f"auto const kept = {MINT % ('Seen<O>', value)};",
+                f'::fixy::FixedList<Seen<O>, 2> kept{{}}; static_cast<void>(kept.append({value}).expect("room"));',
+                f"std::optional<Seen<O>> const kept{{{value}}};",
+                f"std::vector<Seen<O>> kept{{}}; kept.push_back({value});",
+                f"auto const kept = std::make_unique<Seen<O>>({value});",
+            )
+        )
+        self.end(name, f"{{ {declared} static_cast<void>(kept); take(std::move({name})); }}")
 
     def exchange(self, name: str, other: str) -> None:
         """Let two owners take turns."""
@@ -1414,7 +1529,7 @@ def file_with_regions(seed: int) -> frame.Batch:
 
 
 def file_with_owners(seed: int) -> frame.Batch:
-    """Return the file of the programs with owners of one seed, with the two witnesses at its end (the root).
+    """Return the file of the programs with owners of one seed, with the three witnesses at its end.
 
     The owner of an even seed is an array, and the one of an odd seed is a class with an array.
     """
@@ -1423,7 +1538,8 @@ def file_with_owners(seed: int) -> frame.Batch:
         write_program(draws.Draws(source), is_guessed=number >= PROGRAMS)
         for number in range(PROGRAMS + GUESSED_PROGRAMS)
     ]
-    programs += [frame.Program(code_with_owners(lines), is_stale=False) for lines in (ROOT_WITNESS, LOOP_WITNESS)]
+    witnesses = (ROOT_WITNESS, LOOP_WITNESS, END_WITNESS)
+    programs += [frame.Program(code_with_owners(lines), is_stale=False) for lines in witnesses]
     owner = "Held" if seed % 2 else "Items"
     return frame.Batch(f"seed {seed}", f"{PRELUDE}using O = {owner};\n\n", tuple(programs))
 

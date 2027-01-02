@@ -456,6 +456,20 @@ compile part_ends src/part_ends.cpp
 flag part_ends -freflection
 exit part_ends pass
 
+# In the unit late_reads a local with a destructor holds a View.  The array ends after the scope of the local, or
+# the destructor reads no View, or a different array ends.  A claim reads no View beside its place, and a list or an
+# Option only ends its elements.  A guard fills an array that a move left empty, and a lease that a move emptied
+# reads nothing.  A parameter by value ends after each local.
+compile late_reads src/late_reads.cpp
+flag late_reads -freflection
+exit late_reads pass
+
+# In the unit state_tests the destructor of a local asks only the state of a member of its own, so the object behind
+# the borrow can end first.
+compile state_tests src/state_tests.cpp must-consume=on
+flag state_tests -freflection
+exit state_tests pass
+
 # In the unit cursors a cursor replaces its array in each call and gives a View of the new
 # one.  A loop assigns each value to one name, so no read sees the value of a call before
 # the last one: with the call in the step, at the end of a while loop, and in the body

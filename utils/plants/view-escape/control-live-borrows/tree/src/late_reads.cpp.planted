@@ -1,0 +1,188 @@
+// A local with a destructor holds a View.  The array ends after the scope of the local, or the destructor reads no
+// View, or only a View of a different array.  A claim gives its place back and reads no View beside it, and a list or
+// an Option only ends its elements.  A guard fills an array that a move left empty, and a lease that a move emptied
+// reads nothing.  A parameter by value ends after each local of its function.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct LastRead {
+    View view;
+    unsigned long& size;
+
+    ~LastRead() { size = view.size(); }
+};
+
+struct Counted {
+    View view;
+    unsigned long& count;
+
+    ~Counted() { ++count; }
+};
+
+// A claim gives its place back at its end, and the View beside it is for its user.
+class Claim {
+    View seen_;
+    unsigned long& holders_;
+
+public:
+    Claim(View seen, unsigned long& holders) noexcept : seen_{seen}, holders_{holders} { ++holders_; }
+    Claim(Claim const&) = delete("one claim for each place");
+    Claim& operator=(Claim const&) = delete("one claim for each place");
+    ~Claim() { --holders_; }
+};
+
+// An owner with a View beside it.  A list or an Option ends the owner and reads no View.
+struct Named {
+    Items own{};
+    View view{};
+};
+
+// A guard puts a new array into the object that it names.  The object lives, also when a move left it empty.
+class Filler {
+    Items& items_;
+
+public:
+    explicit Filler(Items& items) noexcept : items_{items} {}
+    Filler(Filler const&) = delete("one guard for each array");
+    Filler& operator=(Filler const&) = delete("one guard for each array");
+    ~Filler() { items_ = Items{}; }
+};
+
+static void drop(Items items) noexcept { static_cast<void>(items); }
+
+void guard_fills_after_a_call() noexcept {
+    Items items{};
+    Filler const guard{items};
+    drop(std::move(items));
+}
+
+void guard_fills_after_a_local() noexcept {
+    Items items{};
+    Filler const guard{items};
+    Items const taken{std::move(items)};
+    static_cast<void>(taken);
+}
+
+unsigned long end_after_the_scope() noexcept {
+    Items items{};
+    unsigned long size = 0;
+    { LastRead const last{items.view(), size}; }
+    items = Items{};
+    return size;
+}
+
+unsigned long destructor_reads_no_view() noexcept {
+    Items items{};
+    unsigned long count = 0;
+    {
+        Counted const counted{items.view(), count};
+        items = Items{};
+    }
+    return count;
+}
+
+unsigned long view_of_a_different_array() noexcept {
+    Items items{};
+    Items other{};
+    unsigned long size = 0;
+    {
+        LastRead const last{items.view(), size};
+        other = Items{};
+    }
+    return size;
+}
+
+unsigned long claim_gives_its_gate_back() noexcept {
+    unsigned long holders = 0;
+    Items items{};
+    {
+        Claim const claim{items.view(), holders};
+        items = Items{};
+    }
+    return holders;
+}
+
+unsigned long list_ends_its_elements() noexcept {
+    fc::FixedList<Named, 4> list{};
+    {
+        Items items{};
+        static_cast<void>(list.append(Named{Items{}, items.view()}));
+    }
+    return 0;
+}
+
+unsigned long option_ends_its_element() noexcept {
+    fc::Option<Named> option{};
+    {
+        Items items{};
+        option = fc::some(Named{Items{}, items.view()});
+    }
+    return 0;
+}
+
+// A move empties a lease, so only the lease that got the View reads it at its end.
+class Lease {
+    View view_{};
+    unsigned long& size_;
+    bool is_full_ = false;
+
+public:
+    explicit Lease(unsigned long& size) noexcept : size_{size} {}
+    Lease(View view, unsigned long& size) noexcept : view_{view}, size_{size}, is_full_{true} {}
+    Lease(Lease&& other) noexcept
+        : view_{other.view_}, size_{other.size_}, is_full_{std::exchange(other.is_full_, false)} {}
+    Lease& operator=(Lease&& other) noexcept {
+        view_ = other.view_;
+        is_full_ = std::exchange(other.is_full_, false);
+        return *this;
+    }
+    ~Lease() {
+        if (is_full_) size_ = view_.size();
+    }
+};
+
+static void finish(Lease lease) noexcept { static_cast<void>(lease); }
+
+void lease_goes_into_a_call(unsigned long& size) noexcept {
+    Lease lease{size};
+    {
+        Items const items{};
+        lease = Lease{items.view(), size};
+        finish(std::move(lease));
+    }
+}
+
+void lease_gets_an_empty_value(unsigned long& size) noexcept {
+    Lease lease{size};
+    {
+        Items const items{};
+        lease = Lease{items.view(), size};
+        lease = Lease{size};
+    }
+}
+
+static void parameter_ends_last(Items items, View view, unsigned long& size) noexcept {
+    LastRead const last{view, size};
+    static_cast<void>(items);
+}
+
+unsigned long reader_in_a_callee() noexcept {
+    Items items{};
+    unsigned long size = 0;
+    View const view = items.view();
+    parameter_ends_last(std::move(items), view, size);
+    return size;
+}
+
+}  // namespace planted

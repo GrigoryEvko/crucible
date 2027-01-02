@@ -929,6 +929,50 @@ error part_ends src/part_ends.cpp:136 | this use reads a borrow of items in view
 error part_ends src/part_ends.cpp:145 | this use reads a borrow of items in view after the destructor of planted::Guard with items
 error part_ends src/part_ends.cpp:163 | this use reads a borrow of items in view after the destructor of planted::Resetter with items
 
+# In the unit late_reads the destructor of a local reads a View of an array that ended before.  The array ends by an
+# assignment (37), in a call (47), beside a member with such a destructor (57), and with a local that stands after
+# the reader (64).  The reader also stands in a callee that gets the array by a value (83), and there in a member (91).
+# A Box (98), an Option (104) and a list (110) run the destructor of the reader that they hold.  An array beside the
+# reader ends before it, and a second name hides which member holds the View (123).
+compile late_reads src/late_reads.cpp
+flag late_reads -freflection
+exit late_reads fail
+finding late_reads view-escape stale-borrow src/late_reads.cpp:37:24 | borrow of items in the destructor of last after an assignment of items
+finding late_reads view-escape stale-borrow src/late_reads.cpp:47:24 | borrow of items in the destructor of last after a call of planted::drop with a temporary
+finding late_reads view-escape stale-borrow src/late_reads.cpp:57:22 | borrow of items in the destructor of holder after an assignment of items
+finding late_reads view-escape stale-borrow src/late_reads.cpp:64:14 | borrow of items in the destructor of last after the end of the scope of items
+finding late_reads view-escape stale-borrow src/late_reads.cpp:83:16 | borrow of items in an argument of the call after a call of planted::end_a_value with a temporary
+finding late_reads view-escape stale-borrow src/late_reads.cpp:91:32 | borrow of items in an argument of the call after a call of planted::end_a_value_beside_a_member with a temporary
+finding late_reads view-escape stale-borrow src/late_reads.cpp:98:16 | borrow of items in the destructor of held after an assignment of items
+finding late_reads view-escape stale-borrow src/late_reads.cpp:104:16 | borrow of items in the destructor of held after an assignment of items
+finding late_reads view-escape stale-borrow src/late_reads.cpp:110:32 | borrow of items in the destructor of list after an assignment of items
+finding late_reads view-escape stale-borrow src/late_reads.cpp:123:10 | borrow of items in the destructor of both after an assignment of items
+error late_reads src/late_reads.cpp:37 | this use reads a borrow of items in the destructor of last after an assignment of items
+error late_reads src/late_reads.cpp:47 | this use reads a borrow of items in the destructor of last after a call of planted::drop with a temporary
+error late_reads src/late_reads.cpp:57 | this use reads a borrow of items in the destructor of holder after an assignment of items
+error late_reads src/late_reads.cpp:64 | this use reads a borrow of items in the destructor of last after the end of the scope of items
+error late_reads src/late_reads.cpp:83 | this use reads a borrow of items in an argument of the call after a call of planted::end_a_value with a temporary
+error late_reads src/late_reads.cpp:91 | this use reads a borrow of items in an argument of the call after a call of planted::end_a_value_beside_a_member with a temporary
+error late_reads src/late_reads.cpp:98 | this use reads a borrow of items in the destructor of held after an assignment of items
+error late_reads src/late_reads.cpp:104 | this use reads a borrow of items in the destructor of held after an assignment of items
+error late_reads src/late_reads.cpp:110 | this use reads a borrow of items in the destructor of list after an assignment of items
+error late_reads src/late_reads.cpp:123 | this use reads a borrow of items in the destructor of both after an assignment of items
+
+# In the unit state_tests the destructor of a local asks the state of an object that ended before, behind a reference
+# (48) and behind a Ref (54).  A region takes a use by the name away, and the local outside of the region still gives
+# the finding of its destructor (60).
+compile state_tests src/state_tests.cpp must-consume=on
+flag state_tests -freflection
+exit state_tests fail
+finding state_tests quarantine region src/state_tests.cpp:62:1 | PROBE[reads-by-the-name](stale-borrow)
+finding state_tests quarantine opted-out src/state_tests.cpp:63:12 | stale-borrow borrow of items in last after an assignment of items
+finding state_tests view-escape stale-borrow src/state_tests.cpp:48:27 | borrow of box in the destructor of late after an assignment of box
+finding state_tests view-escape stale-borrow src/state_tests.cpp:54:21 | borrow of box in the destructor of late after an assignment of box
+finding state_tests view-escape stale-borrow src/state_tests.cpp:60:20 | borrow of items in the destructor of last after an assignment of items
+error state_tests src/state_tests.cpp:48 | this use reads a borrow of box in the destructor of late after an assignment of box
+error state_tests src/state_tests.cpp:54 | this use reads a borrow of box in the destructor of late after an assignment of box
+error state_tests src/state_tests.cpp:60 | this use reads a borrow of items in the destructor of last after an assignment of items
+
 compile closure_results src/closure_results.cpp
 flag closure_results -freflection
 exit closure_results fail

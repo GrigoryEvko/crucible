@@ -812,6 +812,24 @@
 //     one of its object (add_ended_parts).  Limits: the destructor of a temporary, and a
 //     member function that is not const and that the destructor calls, give no use (fail
 //     open).
+//     The destructor can also read a borrow that the object holds, and its owner ended before
+//     (read_by_destructor).  The body tells which members it reads (note_destructor_reads), so a
+//     claim that only gives its gate back is no use of a View beside it.  A test of the own
+//     state of a member, as is_bound() of the binding of a channel end, reads no channel
+//     (tests_own_state).  The pointers of an owner of the base name its own storage and count as
+//     no borrow, and a Ref of the pool that gets a share back is one (add_read_types).  A member
+//     that names the owner itself reads the owner as it is then, so a guard can fill an array
+//     that a move left empty (keep_read_ends).  A destructor with no body in the unit reads each
+//     borrow (fail closed).  A container of the base or of the standard library runs the
+//     destructor of each element, which its type names (add_element_ends).  An iterator has no
+//     such work and ends nothing (reading_destructor).  A class outside the base that writes its
+//     copy counts its owners, so its pointers name objects that it keeps alive
+//     (copies_as_owner).  The program end_witness of test_borrow_programs.py pins the two.  A
+//     class with such a copy that only borrows gives no use (fail open).  A move, a consuming
+//     call and a door that states empties{} leave the object empty on that path, so it reads
+//     none of the borrows that it held (note_emptied).  A borrow that only the types of a call
+//     tell, through a pointer to bytes, gives no use (fail open).  The units late_reads pin
+//     these forms.
 //
 // Unbinds
 //     A consuming member that empties the binding of a handle, as close() && of the
@@ -1704,6 +1722,7 @@ struct JudgedEnd {
     TypeSet types;  // the owners of the route and the targets that the call must end
     bool is_body_only = false;  // only a body that the call reaches ends the borrow (a borrow by reference)
     TypeSet elements;  // the types of a borrow of elements, which a body that displaces them ends
+    TypeSet living{};  // the classes of the objects that live after the end (the uses of a destructor)
 };
 
 // The DECL_UID of each field from an object to a part of it.
@@ -1769,6 +1788,13 @@ struct StaleUse {
     OrderPair pair;
     OrderPair needs;
     bool needs_fact = false;
+    // The use is the run of this destructor, by its DECL_UID, and it counts only when the body reads a borrow
+    // that can name the types of the loan (the reads of a destructor).
+    unsigned destructor = 0;
+    TypeSet read_types;
+    // The local that holds the borrow, by its DECL_UID or 0, and the place of the owner.  A use by the name tells of
+    // the end, so the destructor of the same local gives no second finding.
+    std::pair<int, int> held{0, kNoPlace};
 };
 
 // A call whose two arguments name one object (the two names).
@@ -2025,6 +2051,51 @@ struct Reading {
 std::unordered_map<std::uint64_t, Effect> unit_effects;
 std::unordered_map<unsigned, ClosureRuns> unit_runs;  // by the DECL_UID of the function
 std::unordered_set<unsigned> read_functions;
+// What the end of an object reads: the types of each borrow that the body of its destructor reads out of the object,
+// and the destructors of the elements that the body ends, by their DECL_UID.
+struct EndReads {
+    std::set<TypeSet> borrows;
+    std::set<unsigned> elements;
+};
+
+// The reads of each destructor, by its DECL_UID (the reads of a destructor).  A destructor with no body in the unit
+// has each borrow of its class in declared_reads.
+std::unordered_map<unsigned, EndReads> destructor_reads;
+std::unordered_map<unsigned, EndReads> declared_reads;
+void note_declared_reads(tree destructor);
+
+// True for a class whose end reads only what its elements read, the objects of its type arguments: an owner of the
+// base that states its storage, and a class of the standard library, as the owners of route.cpp.
+bool ends_only_elements(tree type) {
+    bool const is_standard = TYPE_MAIN_DECL(type) != NULL_TREE && is_std_scope(TYPE_MAIN_DECL(type));
+    return is_standard || is_storage_owner(type);
+}
+
+// The destructor of the class TYPE when the end of an object can read a borrow there, or null: one with a written
+// body, and the one of a class that ends only its elements, which stands for each destructor inside of the class.  An
+// iterator of a container names an element and ends none, so a destructor with no work reads nothing.
+tree reading_destructor(tree type) {
+    tree const destructor = CLASSTYPE_DESTRUCTOR(type);
+    bool const can_read = destructor != NULL_TREE && TYPE_HAS_NONTRIVIAL_DESTRUCTOR(type)
+                       && (user_provided_p(destructor) || ends_only_elements(type));
+    return can_read && holds_borrow(type) ? destructor : NULL_TREE;
+}
+
+// True for a class outside the base that writes its destructor and its copy constructor, such as a handle of a library
+// that counts its owners.  A copy is one more owner then, so an object behind a pointer of the class lives until the
+// last one ends.  A class of the base states its borrows, so this guess is not for it.
+bool copies_as_owner(tree type) {
+    tree const destructor = CLASS_TYPE_P(type) ? CLASSTYPE_DESTRUCTOR(type) : NULL_TREE;
+    if (destructor == NULL_TREE || !user_provided_p(destructor) || is_of_base_namespace(type)) {
+        return false;
+    }
+    for (ovl_iterator one(CLASSTYPE_CONSTRUCTORS(type)); one; ++one) {
+        if (TREE_CODE(*one) == FUNCTION_DECL && copy_fn_p(*one) > 0 && user_provided_p(*one)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // The functions that the code takes as a value (the hidden moves).
 void note_function_value(tree function);
@@ -2248,6 +2319,8 @@ struct FlowState {
     std::set<int> taken_out;  // the places whose owner each path moved to a local
     std::map<int, int> moved_from;  // the head of the history of each place that a path can leave moved from
     std::set<int> built;  // the places that the path stores whole after their last event
+    // The loans that each local held when a path emptied it, by its DECL_UID (the uses of a destructor).
+    std::map<int, std::set<int>> emptied;
     std::set<int> replaced;  // the parameters that a path gave a different borrow (the loans of a parameter)
     std::set<int> replaced_parts;  // the places in a parameter that a path gave a different borrow
     std::map<int, int> counts;  // the count of the elements of each list that the path knows (the counted lists)
@@ -7019,6 +7092,27 @@ private:
             add_indices(kept, added);
             loans = std::move(kept);
         }
+        renumber_emptied([&](int loan) {
+            auto const found = moved.find(loan);
+            auto const beside = matched.find(loan);
+            std::vector<int> forms = found != moved.end() ? found->second : std::vector<int>{loan};
+            add_indices(forms, beside != matched.end() ? beside->second : std::vector<int>{});
+            return forms;
+        });
+    }
+
+    // A transfer of an owner gave the loans of each holder new numbers, and FORMS_OF gives the ones of a loan.  The
+    // emptied locals follow.  Complexity: the loans of the emptied locals.
+    template <class FormsOf>
+    void renumber_emptied(FormsOf forms_of) {
+        for (auto& [local, loans] : state_.emptied) {
+            std::set<int> renumbered;
+            for (int const loan : loans) {
+                std::vector<int> const forms = forms_of(loan);
+                renumbered.insert(forms.begin(), forms.end());
+            }
+            loans = std::move(renumbered);
+        }
     }
 
     // The temporary that initializes the object at TO is that object, so it does not
@@ -7114,6 +7208,37 @@ private:
         return JudgedEnd{end.kind, end.location, end_text(end), end.taking, end.types, end.is_body_only, end.elements};
     }
 
+    // The record of END, which ends the loan LOAN, with the objects that live after it.
+    JudgedEnd judged_end_of(const End& end, const Loan& loan) const {
+        JudgedEnd judged = judged_end(end);
+        judged.living = living_after(end, loan);
+        return judged;
+    }
+
+    // The classes of the objects that live after END of LOAN, and their bases: a move or a new value leaves the object
+    // itself and the object around it in place.  The end of a scope ends the object, and so does the end of an owner
+    // whose pointer leads to it.  Complexity: linear in the steps between the two places.
+    TypeSet living_after(const End& end, const Loan& loan) const {
+        TypeSet living;
+        if (end.kind == EndKind::scope || end.place == kNoPlace || loan.place == kNoPlace) {
+            return living;
+        }
+        bool const is_end_around = places_.holds(end.place, loan.place);
+        int const outer = is_end_around ? end.place : loan.place;
+        int const inner = is_end_around ? loan.place : end.place;
+        if (!places_.holds(outer, inner)) {
+            return living;
+        }
+        for (int step = inner; step != outer; step = places_.parent(step)) {
+            if (places_.kind(step) != StepKind::field) {
+                return living;
+            }
+        }
+        add_types(living, class_ids(places_.type(outer)));
+        add_types(living, class_ids(places_.type(inner)));
+        return living;
+    }
+
     // The other forms of the owner of the loan LOAN that a name holds, one time each (the homes of an owner).
     // Complexity: linear in the loans of the names.
     std::set<int> forms_of(int loan) const {
@@ -7143,7 +7268,7 @@ private:
             home.is_of_many = loans_[form].is_of_many;
             for (int const index : of_form) {
                 if (ends_[index].alias.function == 0) {
-                    home.ends.push_back(judged_end(ends_[index]));
+                    home.ends.push_back(judged_end_of(ends_[index], loans_[form]));
                 }
             }
             use.homes.push_back(std::move(home));
@@ -7155,9 +7280,14 @@ private:
         }
     }
 
-    // Records a use of NAME, whose loan LOAN has an end (the records).
-    void record_use(const std::string& name, int loan, const std::vector<int>& ends) {
-        std::string key = name + ":" + std::to_string(loan) + ":" + std::to_string(static_cast<unsigned>(location_));
+    // Records a use of NAME, whose loan LOAN has an end (the records).  HOLDER is the local of the name, by its
+    // DECL_UID, or 0.  With DESTRUCTOR, the use is the run of this destructor, and each destructor of one object has a
+    // record of its own (the uses of a destructor).
+    void record_use(const std::string& name, int loan, const std::vector<int>& ends, int holder = 0,
+                    tree destructor = NULL_TREE) {
+        unsigned const runner = destructor != NULL_TREE ? DECL_UID(destructor) : 0U;
+        std::string key = name + ":" + std::to_string(loan) + ":" + std::to_string(static_cast<unsigned>(location_))
+                        + ":" + std::to_string(runner);
         for (int end : ends) {
             key += "," + std::to_string(end);
         }
@@ -7182,9 +7312,12 @@ private:
         use.stored_at = loans_[loan].stored_at;
         add_homes(use, loan, ends);
         use.pair = loans_[loan].pair;
+        use.destructor = runner;
+        use.read_types = loans_[loan].types;
+        use.held = {holder, loans_[loan].named};
         for (int index : ends) {
             const End& end = ends_[index];
-            JudgedEnd judged = judged_end(end);
+            JudgedEnd judged = judged_end_of(end, loans_[loan]);
             if (end.alias.function == 0) {
                 use.ends.push_back(std::move(judged));
                 continue;
@@ -7195,6 +7328,8 @@ private:
             alias.carriers = loans_[loan].carriers;
             alias.is_bound = is_of_bound_call(loans_[loan]);
             alias.pair = loans_[loan].pair;
+            alias.destructor = runner;
+            alias.read_types = loans_[loan].types;
             alias.alias = end.alias;
             alias.ends.push_back(std::move(judged));
             reading_.uses.push_back(std::move(alias));
@@ -7238,7 +7373,7 @@ private:
             auto ended = state_.ended.find(loan);
             if (ended != state_.ended.end() && !ended->second.empty() && is_of_member(loan, field)
                 && (loans_[loan].split < 0 || splits.insert(loans_[loan].split).second)) {
-                record_use(name, loan, ended->second);
+                record_use(name, loan, ended->second, id);
             }
         }
     }
@@ -7397,6 +7532,7 @@ private:
         if (place == kNoPlace) {
             return;
         }
+        state_.emptied.erase(root_id(place));
         for (auto moved = state_.moved_from.begin(); moved != state_.moved_from.end();) {
             moved = places_.holds(place, moved->first) ? state_.moved_from.erase(moved) : std::next(moved);
         }
@@ -8391,6 +8527,7 @@ private:
             return;
         }
         join_ends(into, other);
+        join_emptied(into, other);
         for (const auto& [local, loans] : other.loans) {
             add_indices(into.loans[local], loans);
         }
@@ -8472,6 +8609,46 @@ private:
     static void keep_common(std::set<int>& into, const std::set<int>& other) {
         for (auto one = into.begin(); one != into.end();) {
             one = other.count(*one) != 0 ? std::next(one) : into.erase(one);
+        }
+    }
+
+    // True when the local LOCAL can still read LOAN at its end on the path of STATE: it holds the loan, and no event
+    // emptied the local after it got the loan.
+    static bool can_read_at_the_end(const FlowState& state, int local, int loan) {
+        auto const held = state.loans.find(local);
+        auto const emptied = state.emptied.find(local);
+        bool const is_held = held != state.loans.end()
+                          && std::find(held->second.begin(), held->second.end(), loan) != held->second.end();
+        return is_held && (emptied == state.emptied.end() || emptied->second.count(loan) == 0);
+    }
+
+    // Joins the emptied locals of two paths, before the join of their loans: a loan that one path can still read at
+    // the end of its local counts.  Complexity: the loans of the emptied locals.
+    static void join_emptied(FlowState& into, const FlowState& other) {
+        for (const auto& [local, loans] : other.emptied) {
+            for (int const loan : loans) {
+                if (!can_read_at_the_end(into, local, loan)) {
+                    into.emptied[local].insert(loan);
+                }
+            }
+        }
+        for (auto& [local, loans] : into.emptied) {
+            for (auto loan = loans.begin(); loan != loans.end();) {
+                loan = can_read_at_the_end(other, local, *loan) ? loans.erase(loan) : std::next(loan);
+            }
+        }
+    }
+
+    // An event of the path leaves the local at PLACE empty, as a move out of it does, so its destructor reads no
+    // borrow that the local holds now.  A class with a copy in place of a move keeps its members.
+    void note_emptied(int place, tree held) {
+        if (place == kNoPlace || places_.depth(place) != 0 || !has_complex_move(held)) {
+            return;
+        }
+        int const local = root_id(place);
+        auto const loans = state_.loans.find(local);
+        if (loans != state_.loans.end()) {
+            state_.emptied[local].insert(loans->second.begin(), loans->second.end());
         }
     }
 
@@ -8604,48 +8781,102 @@ private:
             if (!VAR_P(variable) || TREE_STATIC(variable) || DECL_EXTERNAL(variable)) {
                 continue;
             }
-            tree const type = TREE_TYPE(variable);
-            use_by_destructor(variable);
-            run_by_destructor(variable);
-            auto const held = state_.loans.find(static_cast<int>(DECL_UID(variable)));
-            if (held == state_.loans.end()) {
-                continue;
-            }
-            std::vector<std::pair<int, tree>> parts;
-            add_ended_parts(places_.root(variable), type, 0, parts);
-            bool const has_known_members = tells_members(variable);
-            for (const auto& [part, ended] : parts) {
-                if (CLASSTYPE_DESTRUCTOR(ended) == NULL_TREE) {
-                    continue;
-                }
-                bool const is_known = has_known_members && places_.depth(part) >= 1;
-                CallFacts facts;
-                facts.callee = CLASSTYPE_DESTRUCTOR(ended);
-                Argument guard;
-                guard.held = ended;
-                guard.loans =
-                    loans_of_member_of(held->second, is_known ? places_.decl(places_.ancestor(part, 1)) : NULL_TREE);
-                end_borrowed_objects(facts, guard, 0);
-            }
+            run_guard(variable);
+            end_variable(variable);
         }
     }
 
-    // Ends the scope of each variable of BLOCK.  A reference and a variable of the front
-    // end, as the hidden cursor of a range loop, have no object whose end counts, but
-    // their names end too, so they hold no loan after the scope.
+    // The destructors of the local VARIABLE and of its parts run (run_guards).
+    void run_guard(tree variable) {
+        use_by_destructor(variable);
+        run_by_destructor(variable);
+        auto const held = state_.loans.find(static_cast<int>(DECL_UID(variable)));
+        if (held == state_.loans.end()) {
+            return;
+        }
+        std::vector<std::pair<int, tree>> parts;
+        add_ended_parts(places_.root(variable), TREE_TYPE(variable), 0, parts);
+        bool const has_known_members = tells_members(variable);
+        for (const auto& [part, ended] : parts) {
+            tree const destructor = CLASSTYPE_DESTRUCTOR(ended);
+            // A destructor that the compiler writes ends nothing itself, and its members stand in the list too.
+            bool const is_plain_part = destructor != NULL_TREE && places_.depth(part) >= 1
+                                    && !user_provided_p(destructor) && !ends_only_elements(ended);
+            if (destructor == NULL_TREE || is_plain_part) {
+                continue;
+            }
+            bool const is_known = has_known_members && places_.depth(part) >= 1;
+            tree const member = is_known ? places_.decl(places_.ancestor(part, 1)) : NULL_TREE;
+            CallFacts facts;
+            facts.callee = destructor;
+            Argument guard;
+            guard.held = ended;
+            guard.loans = loans_of_member_of(held->second, member);
+            if (!is_inside_container(part)) {
+                // The end of a part before this one can give the loans new numbers.
+                std::vector<int> readable;
+                std::copy_if(held->second.begin(), held->second.end(), std::back_inserter(readable),
+                             [&](int loan) { return can_read_at_the_end(state_, held->first, loan); });
+                read_by_destructor(variable, reading_destructor(ended), loans_of_member_of(readable, member));
+            }
+            end_borrowed_objects(facts, guard, 0);
+        }
+    }
+
+    // True when the class of an object around PLACE ends only its elements.  Then the destructor of that object stands
+    // for each one inside of it, which reads the own storage.  Complexity: linear in the steps of the place.
+    bool is_inside_container(int place) const {
+        for (int around = places_.parent(place); around != kNoPlace; around = places_.parent(around)) {
+            tree const type = element_class(places_.type(around));
+            if (type != NULL_TREE && CLASS_TYPE_P(type) && ends_only_elements(type)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The destructor DESTRUCTOR of a part of VARIABLE can read each borrow of LOANS, as an object that writes its
+    // last record at its end does.  So the end of the scope is a use of a loan that ended before, at the place of
+    // the variable.  The end of the unit knows which borrows the body reads (keep_read_ends).
+    void read_by_destructor(tree variable, tree destructor, const std::vector<int>& loans) {
+        if (!reads_uses_ || !state_.is_reachable || DECL_NAME(variable) == NULL_TREE || destructor == NULL_TREE) {
+            return;
+        }
+        note_declared_reads(destructor);
+        location_t const outer = std::exchange(location_, DECL_SOURCE_LOCATION(variable));
+        std::string const name = "the destructor of " + identifier_text(DECL_NAME(variable));
+        for (int const loan : loans) {
+            // A pointer to bytes can name each object.  So when only the types tell that a call carried the borrow on,
+            // they tell nothing of the owner of a mapping.
+            bool const is_known = !loans_[loan].is_guess || !loans_[loan].is_erased;
+            auto const ended = state_.ended.find(loan);
+            if (!is_known || ended == state_.ended.end() || ended->second.empty()) {
+                continue;
+            }
+            record_use(name, loan, std::vector<int>{ended->second}, static_cast<int>(DECL_UID(variable)), destructor);
+        }
+        location_ = outer;
+    }
+
+    // Ends the object of the local VARIABLE.  A reference and a variable of the front end, as the hidden cursor
+    // of a range loop, have no object whose end counts.
+    void end_variable(tree variable) {
+        bool const is_hidden = DECL_DECOMPOSITION_P(variable) && DECL_DECOMP_IS_BASE(variable);
+        if ((is_hidden || (!DECL_ARTIFICIAL(variable) && DECL_NAME(variable) != NULL_TREE))
+            && TREE_CODE(TREE_TYPE(variable)) != REFERENCE_TYPE && !DECL_HAS_VALUE_EXPR_P(variable)) {
+            int const place = places_.root(variable);
+            end_loans(place, make_end(EndKind::scope, place), TREE_TYPE(variable), NULL_TREE);
+        }
+    }
+
+    // Ends the scope of each variable of BLOCK.  Each name ends, so it holds no loan after the scope.
     void end_scope(tree block) {
         run_guards(block);
         for (tree variable = BIND_EXPR_VARS(block); variable != NULL_TREE; variable = DECL_CHAIN(variable)) {
-            if (!VAR_P(variable) || TREE_STATIC(variable) || DECL_EXTERNAL(variable)) {
-                continue;
+            if (VAR_P(variable) && !TREE_STATIC(variable) && !DECL_EXTERNAL(variable)) {
+                state_.loans.erase(static_cast<int>(DECL_UID(variable)));
+                state_.emptied.erase(static_cast<int>(DECL_UID(variable)));
             }
-            bool const is_hidden = DECL_DECOMPOSITION_P(variable) && DECL_DECOMP_IS_BASE(variable);
-            if ((is_hidden || (!DECL_ARTIFICIAL(variable) && DECL_NAME(variable) != NULL_TREE))
-                && TREE_CODE(TREE_TYPE(variable)) != REFERENCE_TYPE && !DECL_HAS_VALUE_EXPR_P(variable)) {
-                int const place = places_.root(variable);
-                end_loans(place, make_end(EndKind::scope, place), TREE_TYPE(variable), NULL_TREE);
-            }
-            state_.loans.erase(static_cast<int>(DECL_UID(variable)));
         }
     }
 
@@ -9665,6 +9896,11 @@ private:
         }
         if (!arguments.empty() && is_empties_holder_door(callee)) {
             drop_held_loans(arguments[0]);
+        }
+        if (!arguments.empty() && is_empties_door(callee)) {
+            for (int const place : arguments[0].places) {
+                note_emptied(place, arguments[0].held);
+            }
         }
         if (!arguments.empty() && is_displacing_door(callee)) {
             note_displaced(callee, arguments[0]);
@@ -10916,6 +11152,10 @@ private:
             }
             loans = std::move(kept);
         }
+        renumber_emptied([&](int loan) {
+            auto const found = forms.find(loan);
+            return found != forms.end() ? found->second : std::vector<int>{loan};
+        });
     }
 
     // The number of the parts of TYPE that are an owner which a value of RESULT can hold, and 2 for
@@ -11072,6 +11312,15 @@ private:
             }
             loans = std::move(forms);
         }
+        renumber_emptied([&](int loan) {
+            auto const at_result = given.find(loan);
+            auto const own = kept.find(loan);
+            std::vector<int> forms{at_result != given.end() ? at_result->second : loan};
+            if (at_result != given.end() && own != kept.end()) {
+                add_index(forms, own->second);
+            }
+            return forms;
+        });
     }
 
     // True for an argument by a pointer or a reference, of a class that holds a
@@ -11419,6 +11668,9 @@ private:
         bool const is_whole_move = is_whole_build || (facts.is_assignment && index == 1);
         if (is_self_move) {
             return;
+        }
+        if (is_whole_move || (is_indirect_type(argument.parameter) && !is_try_door(facts.callee))) {
+            note_emptied(place, argument.held);
         }
         if (!is_whole_move) {
             if (is_indirect_type(argument.parameter)) {
@@ -12596,9 +12848,245 @@ tree note_value_of_initializer(tree* node, int*, void*) {
     return NULL_TREE;
 }
 
+// What the destructor of the class OWNER reads, while a walk finds it.
+struct DestructorReads {
+    tree owner = NULL_TREE;
+    // The parameter this of the body, or null with no body.
+    tree object = NULL_TREE;
+    // The type arguments of OWNER, by their TYPE_UID (add_arguments).
+    std::unordered_set<unsigned> arguments;
+    // True when OWNER keeps the object behind each of its pointers alive (copies_as_owner).
+    bool is_counted = false;
+    EndReads reads;
+};
+
+// Adds each type argument of the class TYPE and of the classes around it, also each one inside of an argument, as
+// the element in the state of an owner.  Complexity: linear in the classes that it reaches.
+void add_arguments(std::unordered_set<unsigned>& found, tree type) {
+    for (tree around = type; around != NULL_TREE && CLASS_TYPE_P(around); around = TYPE_CONTEXT(around)) {
+        visit_type_arguments(around, [&](tree argument) {
+            if (found.insert(TYPE_UID(TYPE_MAIN_VARIANT(argument))).second) {
+                add_arguments(found, argument);
+            }
+        });
+    }
+}
+
+// True when NODE names a member of *OBJECT, through fields only.
+bool is_member_of_object(tree node, tree object) {
+    bool has_field = false;
+    for (int depth = 0; node != NULL_TREE && TREE_CODE(node) == COMPONENT_REF && depth < kTypeDepth; ++depth) {
+        has_field = true;
+        node = strip_value(TREE_OPERAND(node, 0));
+    }
+    return has_field && node != NULL_TREE && TREE_CODE(node) == INDIRECT_REF
+        && strip_value(TREE_OPERAND(node, 0)) == object;
+}
+
+// True when a member of the type READ is an element for the destructor of WALK, a class of the base: a type argument
+// of the class.  A class outside the base is one too, because the base names no such class itself.  The state of an
+// owner is no element, because it holds the fields of the owner, and a closure is none, because the base can run it.
+bool is_element_of(tree read, const DestructorReads& walk) {
+    if (!is_of_base_namespace(walk.owner) || !CLASS_TYPE_P(read) || read == walk.owner || is_closure_type(read)) {
+        return false;
+    }
+    bool const is_state = states_its_storage(read) && !is_storage_owner(read);
+    return !is_state && (!is_of_base_namespace(read) || walk.arguments.count(TYPE_UID(read)) != 0);
+}
+
+// Adds the destructors that run at the end of an element of the type ELEMENT: its own one, or the ones of its members
+// when the compiler writes its own one.  Complexity: linear in the members to the depth kTypeDepth.
+void add_element_ends(EndReads& reads, tree element, int depth) {
+    element = TYPE_MAIN_VARIANT(strip_array_types(element));
+    if (!CLASS_TYPE_P(element) || !COMPLETE_TYPE_P(element) || depth >= kTypeDepth) {
+        return;
+    }
+    tree const destructor = reading_destructor(element);
+    if (destructor != NULL_TREE) {
+        reads.elements.insert(DECL_UID(destructor));
+        note_declared_reads(destructor);
+    }
+    for (tree field = TYPE_FIELDS(element); field != NULL_TREE && !ends_only_elements(element);
+         field = DECL_CHAIN(field)) {
+        if (TREE_CODE(field) == FIELD_DECL) {
+            add_element_ends(reads, TREE_TYPE(field), depth + 1);
+        }
+    }
+}
+
+// Adds the types of the borrows that the destructor of WALK reads out of a member of the type READ.  A destructor of
+// the base is generic code: it ends an element and reads no borrow out of it.  A pointer in the state of an owner
+// names the storage of the owner, also in a class inside of the state (IS_OWN).  So a destructor of the base reads
+// only a borrow that the base names itself, such as a Ref of the pool that gets a share back, and a closure, which it
+// can run.  The destructor of each element runs too.  A different destructor reads each borrow of the member, apart
+// from a pointer of a class that counts its owners.  Complexity: linear in the members to the depth kTypeDepth.
+void add_read_types(DestructorReads& walk, tree read, bool is_own, int depth) {
+    read = TYPE_MAIN_VARIANT(strip_array_types(read));
+    if (walk.is_counted && TREE_CODE(read) == POINTER_TYPE) {
+        return;
+    }
+    bool const is_own_storage = is_own && is_indirect_type(read);
+    if (is_own_storage || is_element_of(read, walk)) {
+        add_element_ends(walk.reads, is_own_storage ? TREE_TYPE(read) : read, depth);
+        return;
+    }
+    bool const is_whole = read == walk.owner || walk.is_counted || is_of_base_namespace(walk.owner);
+    bool const has_parts = is_whole && CLASS_TYPE_P(read) && COMPLETE_TYPE_P(read) && depth < kTypeDepth
+                        && !is_borrow_class(read) && !is_closure_type(read);
+    if (!has_parts) {
+        if (holds_borrow(read)) {
+            walk.reads.borrows.insert(types_named_by(read));
+        }
+        return;
+    }
+    is_own = is_own || states_its_storage(read);
+    for (tree field = TYPE_FIELDS(read); field != NULL_TREE; field = DECL_CHAIN(field)) {
+        if (TREE_CODE(field) == FIELD_DECL) {
+            add_read_types(walk, TREE_TYPE(field), is_own, depth + 1);
+        }
+    }
+}
+
+// Adds what the destructor of WALK reads when it can read each member.
+void add_whole_reads(DestructorReads& walk) {
+    if (ends_only_elements(walk.owner)) {
+        visit_type_arguments(walk.owner, [&](tree argument) { add_element_ends(walk.reads, argument, 0); });
+        return;
+    }
+    add_read_types(walk, walk.owner, false, 0);
+}
+
+// True when NODE asks only the own state of a member of *OBJECT: a state test of the base, such as is_bound() of a
+// ChannelBinding, or a compare of a pointer with null.  It reads no object behind the member.  A state test of an
+// object behind a pointer, a reference or a Ref reads that object, so it is none.
+bool tests_own_state(tree node, tree object) {
+    if (TREE_CODE(node) == CALL_EXPR) {
+        tree const asked = call_expr_nargs(node) != 0 ? strip_value(CALL_EXPR_ARG(node, 0)) : NULL_TREE;
+        return is_state_test(cp_get_callee_fndecl_nofold(node)) && asked != NULL_TREE && TREE_CODE(asked) == ADDR_EXPR
+            && is_member_of_object(strip_value(TREE_OPERAND(asked, 0)), object);
+    }
+    if (TREE_CODE(node) != EQ_EXPR && TREE_CODE(node) != NE_EXPR) {
+        return false;
+    }
+    tree const left = strip_value(TREE_OPERAND(node, 0));
+    tree const right = strip_value(TREE_OPERAND(node, 1));
+    return (integer_zerop(right) && is_member_of_object(left, object))
+        || (integer_zerop(left) && is_member_of_object(right, object));
+}
+
+// The callback of cp_walk_tree that adds the borrows which the body of a destructor reads.  A member counts with
+// its own type, and a use of the whole object counts with each member of the class.  A store of a member reads no
+// borrow, a test of its own state reads none, and the end of a part is a call of its own destructor.
+tree note_destructor_read(tree* slot, int* walk_subtrees, void* data) {
+    DestructorReads& walk = *static_cast<DestructorReads*>(data);
+    tree const object = walk.object;
+    tree const node = *slot;
+    if (TYPE_P(node) || tests_own_state(node, object)) {
+        *walk_subtrees = 0;
+    } else if (TREE_CODE(node) == MODIFY_EXPR || TREE_CODE(node) == INIT_EXPR) {
+        tree const target = strip_value(TREE_OPERAND(node, 0));
+        bool const is_clobber = TREE_OPERAND(node, 1) != NULL_TREE && TREE_CLOBBER_P(TREE_OPERAND(node, 1));
+        if (is_clobber || is_member_of_object(target, object)) {
+            *walk_subtrees = 0;
+            cp_walk_tree(&TREE_OPERAND(node, 1), note_destructor_read, data, NULL);
+        }
+    } else if (TREE_CODE(node) == CALL_EXPR && cp_get_callee_fndecl_nofold(node) != NULL_TREE
+               && DECL_DESTRUCTOR_P(cp_get_callee_fndecl_nofold(node))) {
+        *walk_subtrees = 0;
+    } else if (TREE_CODE(node) == COMPONENT_REF && is_member_of_object(node, object)) {
+        *walk_subtrees = 0;
+        bool is_own = false;
+        for (tree step = node; TREE_CODE(step) == COMPONENT_REF; step = strip_value(TREE_OPERAND(step, 0))) {
+            is_own = is_own || states_its_storage(TYPE_MAIN_VARIANT(TREE_TYPE(TREE_OPERAND(step, 0))));
+        }
+        add_read_types(walk, TREE_TYPE(node), is_own, 0);
+    } else if (node == object) {
+        add_whole_reads(walk);
+    }
+    return NULL_TREE;
+}
+
+// The walk for the destructor FUNCTION.
+DestructorReads walk_of(tree function) {
+    DestructorReads walk;
+    walk.owner = TYPE_MAIN_VARIANT(DECL_CONTEXT(function));
+    add_arguments(walk.arguments, walk.owner);
+    walk.is_counted = copies_as_owner(walk.owner);
+    return walk;
+}
+
+// Keeps the borrows that the body of the destructor FUNCTION reads.  The body of a class that ends only its elements
+// tells nothing more than the type (add_whole_reads).  Complexity: linear in the nodes of the body.
+void note_destructor_reads(tree function) {
+    if (!DECL_DESTRUCTOR_P(function) || ends_only_elements(DECL_CONTEXT(function))
+        || !holds_borrow(DECL_CONTEXT(function))) {
+        return;
+    }
+    DestructorReads walk = walk_of(function);
+    walk.object = DECL_ARGUMENTS(function);
+    cp_walk_tree(&DECL_SAVED_TREE(function), note_destructor_read, &walk, NULL);
+    destructor_reads[DECL_UID(function)] = std::move(walk.reads);
+}
+
+// Keeps each borrow of the class of DESTRUCTOR, whose body the unit can lack (fail closed).
+void note_declared_reads(tree destructor) {
+    auto const [found, is_new] = declared_reads.try_emplace(DECL_UID(destructor));
+    if (is_new) {
+        // The elements can add rows to the table, and a row keeps its address then.
+        EndReads& reads = found->second;
+        DestructorReads walk = walk_of(destructor);
+        add_whole_reads(walk);
+        reads = std::move(walk.reads);
+    }
+}
+
+// The types of each borrow that the run of DESTRUCTOR reads, also in the destructors of its elements.  Complexity:
+// linear in the destructors that it reaches.
+std::set<TypeSet> borrows_at_the_end(unsigned destructor) {
+    std::set<TypeSet> borrows;
+    std::set<unsigned> reached{destructor};
+    std::vector<unsigned> open{destructor};
+    while (!open.empty()) {
+        unsigned const next = open.back();
+        open.pop_back();
+        auto found = destructor_reads.find(next);
+        if (found == destructor_reads.end()) {
+            found = declared_reads.find(next);
+        }
+        borrows.insert(found->second.borrows.begin(), found->second.borrows.end());
+        for (unsigned const element : found->second.elements) {
+            if (reached.insert(element).second) {
+                open.push_back(element);
+            }
+        }
+    }
+    return borrows;
+}
+
+// Keeps the ends of USE, the run of a destructor, that a borrow which the destructor reads can meet.  A borrow that
+// names an object which lives after the end reads the object as it is then, also after a move out of it or a new
+// value in it.  Complexity: the ends of the use, times the borrows that the destructor reads.
+void keep_read_ends(StaleUse& use) {
+    std::set<TypeSet> const borrows = borrows_at_the_end(use.destructor);
+    auto const keep_of = [&](std::vector<JudgedEnd>& ends) {
+        auto const is_unread = [&](const JudgedEnd& end) {
+            return std::none_of(borrows.begin(), borrows.end(), [&](const TypeSet& borrow) {
+                bool const can_meet = use.read_types.empty() || can_name_one_object(use.read_types, borrow);
+                return can_meet && !have_common_type(borrow, end.living);
+            });
+        };
+        ends.erase(std::remove_if(ends.begin(), ends.end(), is_unread), ends.end());
+    };
+    keep_of(use.ends);
+    for (HomeOfLoan& home : use.homes) {
+        keep_of(home.ends);
+    }
+}
+
 // Adds the records of the body of FUNCTION to the records of the unit.
 void commit(tree function, Reading&& reading) {
     read_functions.insert(DECL_UID(function));
+    note_destructor_reads(function);
     for (std::size_t index = 0; index < reading.turn.size(); ++index) {
         turned_homes[parameter_key(function, static_cast<int>(index))] = reading.turn[index];
     }
@@ -14072,7 +14560,26 @@ void adopt_bound_calls() {
     bound_functions.clear();
 }
 
+// True when an opt-out region takes a finding of the kind stale-borrow at PLACE away.  Each region is complete at the
+// end of the unit.  Complexity: linear in the regions.
+bool is_covered_by_region(const Place& place) {
+    Finding finding;
+    finding.kind = Kind::stale_borrow;
+    finding.file = place.file;
+    finding.line = place.line;
+    return is_opted_out(finding);
+}
+
 void finish_live_borrows() {
+    for (StaleUse& use : stale_uses) {
+        if (use.destructor != 0) {
+            keep_read_ends(use);
+        }
+    }
+    auto const is_unread = [](const StaleUse& use) { return use.destructor != 0 && use.ends.empty(); };
+    stale_uses.erase(std::remove_if(stale_uses.begin(), stale_uses.end(), is_unread), stale_uses.end());
+    destructor_reads.clear();
+    declared_reads.clear();
     adopt_bound_calls();
     close_homes();
     auto const is_of_call = [](const auto& record) { return record.store.source >= 0; };
@@ -14089,6 +14596,10 @@ void finish_live_borrows() {
     judge_static_calls();
     store_definitions.clear();
     store_definition_ids.clear();
+    // The runs of destructors come after the uses by a name, which tell of the same end.
+    std::stable_partition(stale_uses.begin(), stale_uses.end(),
+                          [](const StaleUse& use) { return use.destructor == 0; });
+    std::set<std::pair<int, int>> told;
     // A use through a capture comes after each other use, so a finding of a
     // different form at the same place keeps its text.  A plain borrow beside a
     // writer keeps its place in the first pass.
@@ -14116,9 +14627,16 @@ void finish_live_borrows() {
                 }
                 continue;
             }
+            if (use.destructor != 0 && told.count(use.held) != 0) {
+                continue;
+            }
             const JudgedEnd* end = nullptr;
             std::string const text = stale_text(use, end);
             if (!text.empty()) {
+                // A region can opt the use by the name out.  Then the destructor outside of the region tells of the end.
+                if (use.destructor == 0 && use.held.first != 0 && !is_covered_by_region(place)) {
+                    told.insert(use.held);
+                }
                 add_finding(Kind::stale_borrow, nullptr, place, use.borrow + " after " + text);
                 end_locations.emplace(place.spelling, end->location);
                 if (is_displacement(*end)) {
