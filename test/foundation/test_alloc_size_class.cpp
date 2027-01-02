@@ -14,7 +14,7 @@
 // alone, so a release needs no alignment.
 //
 // The slot of an offset of foundation/alloc/Metadata.h is right at each offset of
-// one slab of each class.  It names no slot for a word outside the slab: an
+// one slab of each class (at each 16th one past 64 KiB under a sanitizer).  It names no slot for a word outside the slab: an
 // address before the slab, a first byte of a slot with one other bit, and each
 // word of a Philox sequence that a division refuses.
 //
@@ -70,13 +70,19 @@ using ::foundation::core::ByteCount;
     return 0;
 }
 
-// Each size to 2 MiB at the alignment of malloc.  Complexity: O(2^21 * 64).
+// Each size to 2 MiB at the alignment of malloc.  Each slot is a whole count of that alignment, so a class
+// has the sizes from the slot of the class before it to its own slot.  Complexity: O(2^21).
 void test_each_size_has_its_class(TestRunnerCtx const& test) {
     std::size_t mismatches = 0;
-    for (std::size_t bytes = 1; bytes <= alloc::kLargestSlotBytes; ++bytes) {
-        if (run_time_class(bytes, 16) != reference_class(bytes, 16)) ++mismatches;
+    std::size_t bytes = 1;
+    for (std::uint8_t value = 1; value <= alloc::kSizeClassCount; ++value) {
+        std::size_t const slot = alloc::slot_bytes(class_of(value)).raw();
+        CRUCIBLE_TEST_ASSERT(test, slot >= bytes && slot % 16 == 0);
+        for (; bytes <= slot; ++bytes) {
+            if (run_time_class(bytes, 16) != value) ++mismatches;
+        }
     }
-    CRUCIBLE_TEST_ASSERT(test, mismatches == 0);
+    CRUCIBLE_TEST_ASSERT(test, mismatches == 0 && bytes == alloc::kLargestSlotBytes + 1);
     CRUCIBLE_TEST_ASSERT(test, run_time_class(alloc::kLargestSlotBytes + 1, 16) == 0);
 }
 
@@ -173,6 +179,14 @@ constexpr std::size_t kNoSlot = ~std::size_t{0};
     return offset / slot;
 }
 
+// The walk of a slab takes each offset up to this one, and then each whole count of 16 bytes, the alignment of each
+// slot.  Each offset of 32 chunks takes seconds under a sanitizer.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+constexpr std::size_t kEachOffset = alloc::kSlabUnitBytes;
+#else
+constexpr std::size_t kEachOffset = alloc::kSlabChunkBytes;
+#endif
+
 // The offsets of one slab of the class with a wrong slot.  The first byte of a slot
 // has the index of the slot, and each other offset has none.  The walk knows the
 // first bytes from their order, so it needs no division.  Complexity: O(slab).
@@ -185,9 +199,10 @@ constexpr std::size_t kNoSlot = ~std::size_t{0};
     for (std::size_t index = 0; index < slots; ++index) {
         std::size_t const end = index + 1 == slots ? slab : offset + slot;
         if (run_time_slot(value, offset) != index) ++wrong;
-        for (++offset; offset < end; ++offset) {
+        for (++offset; offset < end; offset += offset < kEachOffset ? 1 : 16 - offset % 16) {
             if (alloc::slot_at(size_class, ByteCount{offset}).is_some()) ++wrong;
         }
+        offset = end;
     }
     return wrong;
 }
