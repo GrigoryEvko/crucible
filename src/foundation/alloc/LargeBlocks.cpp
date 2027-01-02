@@ -38,6 +38,10 @@ namespace {
 // The turns of one step of the purge.  Each one covers a bounded walk of a space (LargeSpace::step_pass).
 constexpr std::uint32_t kTurnsOfPurge = 64;
 
+// The looks of a take at the start of another thread.  The looks of a back-off come about 4 us apart, so all of them take
+// about 4 ms, which is ten times as long as a start.
+constexpr std::uint32_t kLooksOfStart = 1000;
+
 // The looks of a step at a turn that another thread has: some tens of microseconds, and a turn with no call of the kernel
 // lasts less than one.
 constexpr std::uint32_t kLooksOfPurge = 2000;
@@ -59,10 +63,10 @@ constexpr std::uint32_t kLooksOfPurge = 2000;
 
 // The clear goes past the caches from the start of a clear of the host on (foundation/os/StreamStart.h), by the bytes of
 // all its runs.
-AddressWord LargeBlocks::take_zeroed(core::ByteCount bytes) noexcept {
+AddressWord LargeBlocks::take_zeroed(core::ByteCount bytes, TakeBesideStart beside_start) noexcept {
     OldRuns old{};
-    AddressWord const block = take_<OldRuns&>(bytes, old);
-    if (block == AddressWord{0}) return block;
+    AddressWord const block = take_<OldRuns&>(bytes, old, beside_start);
+    if (!holds(block)) return block;
     auto const first =
         core::wrapping_narrow<std::uint32_t>((static_cast<std::uint64_t>(block) - first_address_()) / kGranuleBytes);
     std::uint32_t const written = spaces_[first / kSpaceGranules].written_in_slot(first);
@@ -227,22 +231,27 @@ FreePlace LargeBlocks::grow_(std::uint32_t index, std::uint32_t count) noexcept 
     return space.take_top(shorter);
 }
 
-bool LargeBlocks::open_range_() noexcept {
+LargeBlocks::RangeAnswer LargeBlocks::open_range_() noexcept {
     std::uint64_t seen = state_.load_acquire();
-    if (seen == kOpen) return true;
-    if (seen == kRefused) return false;
+    if (seen == kOpen) return RangeAnswer::open;
+    if (seen == kRefused) return RangeAnswer::refused;
     // The root comes first, because it arms the start of the memory helper (foundation/alloc/HeldMemory.h).
-    if (try_ensure_root().is_err() || os::arm_fork_epoch().is_err()) return false;
+    if (try_ensure_root().is_err() || os::arm_fork_epoch().is_err()) return RangeAnswer::refused;
     std::uint64_t const mark = mark_of_(os::current_fork_epoch());
-    // With the mark of its own process, a thread is in the middle of the start, and this take asks the span source.  That
-    // thread can be the one that this call interrupted in a signal handler, so a wait could have no end.  The mark of
-    // another process is the one of a parent, whose thread does not run here, so this thread makes the reservation.
-    if (seen == mark || state_.cas_acq_rel(seen, mark).is_err()) return is_open();
+    // With the mark of its own process, a thread is in the middle of the start.  That thread can be the one that this call
+    // interrupted in a signal handler, so the wait has an end.  The mark of another process is the one of a parent, whose
+    // thread does not run here, so this thread makes the reservation.
+    while (seen == mark || state_.cas_acq_rel(seen, mark).is_err()) {
+        seen = wait_for_start_(mark);
+        if (seen == kOpen) return RangeAnswer::open;
+        if (seen == kRefused) return RangeAnswer::refused;
+        if (seen == mark) return RangeAnswer::beside_start;
+    }
     // A limit of the data or of all commits counts each open granule, also a free one that lost its frame.  Free blocks would
     // then take the bytes of a longer block, and a span gives its bytes back with its map.  So such a process gets spans.
     if (os::read_process_commit() != os::HostCommit::has_no_limit) {
         close_();
-        return false;
+        return RangeAnswer::refused;
     }
     // A fork after the fill left a filled holder.
     if (!reservation_.is_filled()) {
@@ -250,7 +259,7 @@ bool LargeBlocks::open_range_() noexcept {
             os::reserve_closed(core::ByteCount{kReservedBytes}, os::ReserveAlignment::huge_page);
         if (reserved.is_err()) {
             close_();
-            return false;
+            return RangeAnswer::refused;
         }
         os::Reservation range = std::move(reserved).expect("the test above found a reservation");
         // No fault of a client compacts, and khugepaged collapses no block, as for a span.
@@ -268,7 +277,19 @@ bool LargeBlocks::open_range_() noexcept {
     // The caller takes from the first space next.
     spaces_[0].touch();
     state_.store_release(kOpen);
-    return true;
+    return RangeAnswer::open;
+}
+
+std::uint64_t LargeBlocks::wait_for_start_(std::uint64_t mark) const noexcept {
+    std::uint64_t seen = mark;
+    std::uint32_t looks = 0;
+    auto const has_ended = [&state = state_, &seen, &looks, mark]() noexcept {
+        seen = state.load_acquire();
+        return seen != mark || ++looks == kLooksOfStart;
+    };
+    os::BackOffTurns backoff = os::BackOffTurns::first();
+    os::WaitEngine::back_off_until(os::SpinSite::root_start, backoff, has_ended);
+    return seen;
 }
 
 void LargeBlocks::let_next_take_look() noexcept {

@@ -17,6 +17,9 @@
 //   - A block that one thread takes ends on another thread, a slot and a large one.
 //   - A child of a fork ends the blocks that its parent took.
 //   - After each test, the process holds no live span and no live large block.
+//   - A large block of a take that the start of the spaces interrupts is a span, and it leaves no held byte and no
+//     span on a stack.  In a process with closed spaces, each such span waits on its stack for the next take.  Threads
+//     that take their first large block together leave none on a stack either.
 //   - A release that names a wrong count or a wrong address ends the process.
 //   - A Box and a Hole of 64 bytes take from the bin of their thread and give
 //     back into it, also past the blocks of a bin.  A Box that ends on another
@@ -58,6 +61,7 @@
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/heap/HeapScope.h>
+#include <foundation/heap/LargeTesting.h>
 #include <foundation/heap/RawHeap.h>
 
 #include "limited_child.h"
@@ -700,6 +704,137 @@ void block_past_the_host_is_refused(TestRunnerCtx const& test) {
         });
 }
 
+// Runs the body in a child, whose spaces no take opened.
+template <class Body>
+void run_in_child(TestRunnerCtx const& test, Body const& body) {
+    fp::ChildReport const report =
+        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
+    ::crucible::test::require_clean_exit(test, report);
+}
+
+// A take that meets the start of another thread waits for its end.  Here that start goes back in place of an end, so the
+// waiting take makes the reservation and gets a large block.  On a busy host, the other thread can lose its CPU for longer
+// than the wait.  So the case asks some processes, one after the other, until one has the block.
+void take_waits_for_the_start_of_another_thread(TestRunnerCtx const& test) {
+    constexpr int kProcesses = 5;
+    constexpr int kPausesOfStart = 3000;
+    constexpr std::uint8_t kGotBlock = 3;
+    constexpr std::uint8_t kGotSpan = 4;
+    bool has_block = false;
+    for (int process = 0; process < kProcesses && !has_block; ++process) {
+        auto const body = [&test] noexcept {
+            CRUCIBLE_TEST_ASSERT(test, ::foundation::heap::LargeTesting::leave_range_start(test.cap()));
+            core::Atomic<std::uint32_t> is_asked{0};
+            core::Atomic<std::uint64_t> taken{0};
+            auto taker = [&is_asked, &taken]() noexcept {
+                TestRunnerCtx const own{::foundation::effects::testing::test()};
+                // The start of the allocator itself takes longer than the pauses, so a small block comes first.
+                static_cast<void>(zeroed_bytes(1));
+                is_asked.store_release(1);
+                alloc::AddressWord const block =
+                    ::foundation::heap::RawHeap::take_of_address(own.cap(), core::ByteCount{kSpanBytes});
+                taken.store_release(static_cast<std::uint64_t>(block));
+            };
+            auto starter = [&is_asked]() noexcept {
+                while (is_asked.load_acquire() == 0)
+                    CRUCIBLE_SPIN_PAUSE;
+                for (int pause = 0; pause < kPausesOfStart; ++pause)
+                    CRUCIBLE_SPIN_PAUSE;
+                TestRunnerCtx const own{::foundation::effects::testing::test()};
+                CRUCIBLE_TEST_ASSERT(own, ::foundation::heap::LargeTesting::take_back_range_start(own.cap()));
+            };
+            ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+            ::fixy::thread::run_joined_raw_probe(bg, test, "one thread ends the start that the other one waits for",
+                                                 ::fixy::thread::ThreadOptions{}, std::move(taker), std::move(starter))
+                .expect("the host starts the threads of the case");
+            fp::exit_now(test, taken.load_acquire() % alloc::kGranuleBytes == 0 ? kGotBlock : kGotSpan);
+        };
+        fp::ChildReport const report = fp::wait(fp::spawn_child(test, body).expect("the test starts a child"))
+                                           .expect("the test waits for its child");
+        CRUCIBLE_TEST_ASSERT(test, report.is_exit_with(kGotBlock) || report.is_exit_with(kGotSpan));
+        has_block = report.is_exit_with(kGotBlock);
+    }
+    CRUCIBLE_TEST_ASSERT(test, has_block);
+    pass(test, "  take_waits_for_the_start_of_another_thread: PASSED\n");
+}
+
+// Four threads that take their first large block together, in some processes.  One of them makes the reservation.  Each other
+// thread waits for it, or it gets a span after a long wait.  In both cases, no stack keeps the pages of a block.
+void threads_start_with_large_blocks(TestRunnerCtx const& test) {
+    using ::foundation::heap::RawHeap;
+    constexpr int kProcesses = 12;
+    constexpr std::uint32_t kThreads = 4;
+    for (int process = 0; process < kProcesses; ++process) {
+        run_in_child(test, [&test] noexcept {
+            core::Atomic<std::uint32_t> arrived{0};
+            auto const body_of_thread = [&arrived]() noexcept {
+                return [&arrived]() noexcept {
+                    TestRunnerCtx const own{::foundation::effects::testing::test()};
+                    static_cast<void>(arrived.fetch_add_acq_rel(1));
+                    while (arrived.load_acquire() != kThreads)
+                        CRUCIBLE_SPIN_PAUSE;
+                    alloc::AddressWord const block = RawHeap::take_of_address(own.cap(), core::ByteCount{kSpanBytes});
+                    RawHeap::write_first_word(own.cap(), block, static_cast<std::uint64_t>(block));
+                    CRUCIBLE_TEST_ASSERT(own, RawHeap::read_first_word(own.cap(), block)
+                                                  == static_cast<std::uint64_t>(block));
+                    RawHeap::release_address(own.cap(), block);
+                };
+            };
+            ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+            ::fixy::thread::run_joined_raw_probe(bg, test, "four threads count their arrival in one cell on purpose",
+                                                 ::fixy::thread::ThreadOptions{}, body_of_thread(), body_of_thread(),
+                                                 body_of_thread(), body_of_thread())
+                .expect("the host starts the threads of the case");
+            alloc::SpanCounts const counts = alloc::process_span_counts();
+            CRUCIBLE_TEST_ASSERT(test, counts.stack_gives == 0 && counts.fresh_maps == counts.unmaps);
+            CRUCIBLE_TEST_ASSERT(test, alloc::process_large_blocks.is_open() && live_spans() == 0);
+        });
+    }
+    pass(test, "  threads_start_with_large_blocks: PASSED\n");
+}
+
+// Takes a block of 6 MiB from each of the three heap doors, writes it and gives it back.  The last door writes its mark in
+// front of a span, so the address of the block tells if the block is a span.
+void use_each_large_door(TestRunnerCtx const& test, std::size_t rest_of_address) noexcept {
+    using ::foundation::heap::RawHeap;
+    static_cast<void>(written_block<kSpanBytes>());
+    {
+        AlignedBytes<64> const zeroed =
+            ::foundation::mint_aligned_bytes_zeroed(alloc_of_test(), alloc::BlockBytes<64>::constant<kSpanBytes>());
+        CRUCIBLE_TEST_ASSERT(test, bytes_not_zero(zeroed) == 0);
+    }
+    alloc::AddressWord const block = RawHeap::take_of_address(test.cap(), core::ByteCount{kSpanBytes});
+    CRUCIBLE_TEST_ASSERT(test, static_cast<std::uint64_t>(block) % alloc::kGranuleBytes == rest_of_address);
+    RawHeap::write_first_word(test.cap(), block, 7);
+    CRUCIBLE_TEST_ASSERT(test, RawHeap::read_first_word(test.cap(), block) == 7);
+    RawHeap::release_address(test.cap(), block);
+}
+
+// The takes after the start come from the spaces, so no take would use the pages of a span on a stack again.
+void spans_beside_the_start_go_back(TestRunnerCtx const& test) {
+    using ::foundation::heap::LargeTesting;
+    run_in_child(test, [&test] noexcept {
+        CRUCIBLE_TEST_ASSERT(test, LargeTesting::leave_range_start(test.cap()));
+        std::size_t const held = held_bytes();
+        alloc::SpanCounts const before = alloc::process_span_counts();
+        use_each_large_door(test, 64);
+        alloc::SpanCounts const after = alloc::process_span_counts();
+        CRUCIBLE_TEST_ASSERT(test, after.fresh_maps == before.fresh_maps + 3 && after.unmaps == before.unmaps + 3);
+        CRUCIBLE_TEST_ASSERT(test, after.stack_gives == before.stack_gives && held_bytes() == held);
+        CRUCIBLE_TEST_ASSERT(test, LargeTesting::take_back_range_start(test.cap()));
+        use_each_large_door(test, 0);
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_span_counts().fresh_maps == after.fresh_maps);
+    });
+    run_in_child(test, [&test] noexcept {
+        LargeTesting::close_large_range(test.cap());
+        alloc::SpanCounts const before = alloc::process_span_counts();
+        use_each_large_door(test, 64);
+        alloc::SpanCounts const after = alloc::process_span_counts();
+        CRUCIBLE_TEST_ASSERT(test, after.stack_gives == before.stack_gives + 3 && after.unmaps == before.unmaps);
+    });
+    pass(test, "  spans_beside_the_start_go_back: PASSED\n");
+}
+
 }  // namespace
 
 // True when the test runs under qemu-user (test/foundation/CMakeLists.txt sets
@@ -709,6 +844,10 @@ constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
 
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
+    // ThreadSanitizer starts no thread in the child of a process that had threads, so these cases come first.
+    spans_beside_the_start_go_back(test);
+    take_waits_for_the_start_of_another_thread(test);
+    threads_start_with_large_blocks(test);
     if (kIsUnderEmulator) {
         core::report(core::Sink::Err, "refused_table_reaches_each_door: SKIPPED (qemu-user ignores a limit of the "
                                       "address space, so the host refuses no table)\n");

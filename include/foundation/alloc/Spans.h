@@ -72,9 +72,10 @@
 //   request of b bytes takes the class of ceil(b / 2 MiB) units, rounded up
 //   to a power of two.  A span of a class is one mapping of the bytes of the
 //   class, and the request sees only its own bytes.  A span past 1 GiB, a
-//   span of an interleaved placement, and a span of a node past the
-//   kNodeStackCount nodes with stacks are one mapping of their own bytes,
-//   which the give unmaps (the kept spans tell of a refused unmap).  A fresh
+//   span of an interleaved placement, a span of a node past the
+//   kNodeStackCount nodes with stacks, and a span of take_without_stack() are
+//   one mapping of their own bytes, which the give unmaps (the kept spans tell
+//   of a refused unmap).  A fresh
 //   span is a reservation at the next place of a span, so the starts of the
 //   spans that follow each other share no way tag of a first cache of AMD (the
 //   places of spans of foundation/os/PageSource.h).  It is bound to its node, committed, and
@@ -1012,6 +1013,11 @@ public:
     [[nodiscard, gnu::flatten]] ::foundation::core::Result<UnwrittenSpan, AllocError>
     take_unwritten(SpanRequest const& request) noexcept;
 
+    // A fresh span on the node of take_unwritten(), which its give unmaps (the spans).  It is for a caller whose later
+    // requests go to another source, because no one would take its pages from a stack.  Complexity: one mapping.
+    [[nodiscard]] ::foundation::core::Result<UnwrittenSpan, AllocError>
+    take_without_stack(SpanRequest const& request) noexcept;
+
     // The span of take_unwritten() for a thread that writes its first written_now bytes right
     // after the take and that can wait (the huge pages of a take).  Complexity: the take, and
     // take_huge_units of foundation/os/PageSource.h for the units of these bytes with no page.
@@ -1404,6 +1410,8 @@ namespace detail {
 // refused take (the turn).  Their span can hold old bytes, and the two zeroed
 // forms give one whose bytes read zero (zero and poison).  The huge form is for a
 // thread that writes the first bytes now and can wait (the huge pages of a take).
+// The two stackless forms give a span that its give unmaps (the spans), and the
+// second one gives one whose bytes read zero.
 // src/foundation/alloc/Spans.cpp holds the bodies.
 [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<AddressWord, TakeRefusal>
 take_block_span_(::foundation::core::ByteCount bytes) noexcept;
@@ -1415,6 +1423,10 @@ take_block_span_(::foundation::core::ByteCount bytes) noexcept;
 take_zeroed_block_span_(::foundation::core::ByteCount bytes) noexcept;
 [[nodiscard, gnu::cold, gnu::noinline]] AddressWord
 try_take_zeroed_block_span_(::foundation::core::ByteCount bytes) noexcept;
+[[nodiscard, gnu::cold, gnu::noinline]] AddressWord
+try_take_stackless_block_span_(::foundation::core::ByteCount bytes) noexcept;
+[[nodiscard, gnu::cold, gnu::noinline]] AddressWord
+try_take_zeroed_stackless_block_span_(::foundation::core::ByteCount bytes) noexcept;
 [[gnu::cold, gnu::noinline]] void give_block_span_(AddressWord first, ::foundation::core::ByteCount bytes) noexcept;
 
 }  // namespace detail

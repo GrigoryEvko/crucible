@@ -114,6 +114,14 @@ struct NodeSpanDoor {
         return AddressWord{__builtin_bit_cast(std::uint64_t, span.take_state_().span.first)};
     }
 
+    // The same address of a span with no stack.
+    [[nodiscard]] static core::Result<AddressWord, AllocError>
+    take_stackless_address(SpanSource& source, SpanRequest const& request, AskedBytes asked) noexcept {
+        CRUCIBLE_TRY(span, source.take_without_stack(request));
+        if (asked == AskedBytes::zeroed) clear_old_bytes(span.state_);
+        return AddressWord{__builtin_bit_cast(std::uint64_t, span.take_state_().span.first)};
+    }
+
     // The same address for the second request of a caller that one of the two takes
     // refused just before.
     [[nodiscard]] static core::Result<AddressWord, AllocError>
@@ -641,6 +649,14 @@ core::Result<UnwrittenSpan, AllocError> SpanSource::take_unwritten(SpanRequest c
         return take_aged_or_fresh_(request, units, node);
     }
     return take_fresh_(request, units, node);
+}
+
+core::Result<UnwrittenSpan, AllocError> SpanSource::take_without_stack(SpanRequest const& request) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(request.bytes.raw() != 0);
+    if (request.bytes.raw() > kMaxBlockBytes) return core::err(AllocError::layout_too_large);
+    // With no node for its stack, the span has none, and the placement still names the node of its pages.
+    os::Placement const placement = fresh_placement_of(request.placement, node_of(request.placement));
+    return take_fresh_(SpanRequest{request.bytes, placement}, units_of(request.bytes), core::none);
 }
 
 core::Result<UnwrittenSpan, AllocError>
@@ -1381,6 +1397,14 @@ namespace {
         .map_err([](AllocError error) noexcept { return refusal_of_source(error); });
 }
 
+// A block whose give unmaps it, or the address 0 for a refusal.
+[[nodiscard]] AddressWord take_stackless_block(core::ByteCount bytes, detail::AskedBytes asked) noexcept {
+    if (try_ensure_root().is_err()) return AddressWord{0};
+    return detail::NodeSpanDoor::take_stackless_address(detail::process_span_source_(),
+                                                        SpanRequest{bytes, os::Placement{}}, asked)
+        .value_or(AddressWord{0});
+}
+
 }  // namespace
 
 core::Result<AddressWord, TakeRefusal> detail::take_block_span_(core::ByteCount bytes) noexcept {
@@ -1409,6 +1433,14 @@ AddressWord detail::try_take_zeroed_block_span_(core::ByteCount bytes) noexcept 
     if (try_ensure_root().is_err()) return AddressWord{0};
     return NodeSpanDoor::take_zeroed_address(process_span_source_(), SpanRequest{bytes, os::Placement{}})
         .value_or(AddressWord{0});
+}
+
+AddressWord detail::try_take_stackless_block_span_(core::ByteCount bytes) noexcept {
+    return take_stackless_block(bytes, AskedBytes::unwritten);
+}
+
+AddressWord detail::try_take_zeroed_stackless_block_span_(core::ByteCount bytes) noexcept {
+    return take_stackless_block(bytes, AskedBytes::zeroed);
 }
 
 void detail::give_block_span_(AddressWord first, core::ByteCount bytes) noexcept {

@@ -175,7 +175,7 @@ public:
     [[nodiscard, gnu::always_inline]] static AddressWord take_large(::foundation::core::ByteCount bytes,
                                                                     std::size_t alignment) noexcept {
         if (alignment <= kGranuleBytes) [[likely]] {
-            AddressWord const block = process_large_blocks.take(bytes);
+            AddressWord const block = process_large_blocks.take(bytes, &try_take_stackless_block_span_);
             if (block != AddressWord{0}) [[likely]]
                 return block;
         }
@@ -185,7 +185,8 @@ public:
     // zeroed span.  Complexity: the same take, and one write over the old bytes.
     [[nodiscard]] static AddressWord take_zeroed_large(::foundation::core::ByteCount bytes,
                                                        std::size_t alignment) noexcept {
-        return alignment > kGranuleBytes ? AddressWord{0} : process_large_blocks.take_zeroed(bytes);
+        if (alignment > kGranuleBytes) return AddressWord{0};
+        return process_large_blocks.take_zeroed(bytes, &try_take_zeroed_stackless_block_span_);
     }
 
     // The same block as from take, or the refusal of the take, for the cold path of a

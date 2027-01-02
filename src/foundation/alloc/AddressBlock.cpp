@@ -72,11 +72,12 @@ void write_front(std::uint64_t span, SpanFront front) noexcept { *__builtin_bit_
         .match([](SizeClass found) noexcept { return found; }, [word] noexcept -> SizeClass { refuse_address(word); });
 }
 
-// A block of more than 2 MiB, or the address 0 for a refusal.
+// A block of more than 2 MiB in a span of the take, or the address 0 for a refusal.
+template <auto TakeSpan = &try_take_block_span_>
 [[nodiscard]] AddressWord take_span_of_address(core::ByteCount bytes) noexcept {
     if (bytes.raw() > kMaxBlockBytes - kSpanFrontBytes) return AddressWord{0};
     core::ByteCount const with_front{bytes.raw() + kSpanFrontBytes};
-    auto const span = static_cast<std::uint64_t>(try_take_block_span_(with_front));
+    auto const span = static_cast<std::uint64_t>(TakeSpan(with_front));
     if (span == 0) return AddressWord{0};
     write_front(span, SpanFront{.bytes = with_front.raw(), .mark = mark_of_span(span)});
     return AddressWord{span + kSpanFrontBytes};
@@ -92,7 +93,7 @@ AddressWord take_of_address_cold_(core::ByteCount bytes) noexcept {
 }
 
 AddressWord take_large_of_address_(core::ByteCount bytes) noexcept {
-    AddressWord const block = process_large_blocks.take(bytes);
+    AddressWord const block = process_large_blocks.take(bytes, &take_span_of_address<&try_take_stackless_block_span_>);
     return block == AddressWord{0} ? take_span_of_address(bytes) : block;
 }
 

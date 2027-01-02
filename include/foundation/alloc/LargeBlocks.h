@@ -117,8 +117,11 @@
 //   A child has the spaces and their blocks.  A space whose turn a thread of the parent had at the fork serves no take of
 //   the child (the fork of foundation/alloc/LargeSpace.h).  When each space of a node is so, the caller asks the span
 //   source.  A child of a fork in the middle of the reservation makes one of its own.
-//   A signal handler can take a block while its own thread makes the reservation.  A wait for the end of that start would
-//   have no end, so each take that meets a start of its own process asks the span source.
+//   A take that meets the start of another thread waits for its end, and then it comes from the spaces.  The start takes
+//   some hundred microseconds, and a span would take as long.  A signal handler can take a block while its own thread makes
+//   the reservation, and a wait for the end of that start would have no end.  So each wait ends after kLooksOfStart looks,
+//   and the take then asks the span source.  The later takes come from the spaces.  So no stack keeps such a span, and its
+//   give unmaps it.
 //   A signal handler can also fork between two turns of its thread, and the child goes on there.  Each wait for a turn asks
 //   for the mark of its process again in each round, so the child sees that the space is lost.
 //   A child can live from the free granules of its parent, and a take of them maps nothing, so it does not look at the
@@ -185,14 +188,22 @@ public:
     LargeBlocks(LargeBlocks const&) = delete("the blocks of a process have one set of spaces");
     LargeBlocks& operator=(LargeBlocks const&) = delete("the blocks of a process have one set of spaces");
 
-    // Complexity: O(1) for a block at the place of the last one with its count, and else O(n) for n words of the bits.
-    // This part stands in place in the functions of the heap door that call it, and the space does the rest.
-    [[nodiscard]] CRUCIBLE_INLINE AddressWord take(::foundation::core::ByteCount bytes) noexcept {
-        return take_<NoOldRuns>(bytes, NoOldRuns{});
+    // The block of a take that meets the start of the reservation (the fork), or the address 0 for none.
+    using TakeBesideStart = AddressWord (*)(::foundation::core::ByteCount) noexcept;
+    [[nodiscard]] static constexpr AddressWord take_none(::foundation::core::ByteCount /*bytes*/) noexcept {
+        return AddressWord{0};
     }
 
-    // Complexity: the same take, and one write over the old bytes of the block.
-    [[nodiscard, gnu::cold, gnu::noinline]] AddressWord take_zeroed(::foundation::core::ByteCount bytes) noexcept;
+    // Complexity: O(1) for a block at the place of the last one with its count, and else O(n) for n words of the bits.
+    // This part stands in place in the functions of the heap door that call it, and the space does the rest.
+    [[nodiscard]] CRUCIBLE_INLINE AddressWord take(::foundation::core::ByteCount bytes,
+                                                   TakeBesideStart beside_start = &LargeBlocks::take_none) noexcept {
+        return take_<NoOldRuns>(bytes, NoOldRuns{}, beside_start);
+    }
+
+    // Complexity: the same take, and one write over the old bytes of the block.  The block beside a start reads zero too.
+    [[nodiscard, gnu::cold, gnu::noinline]] AddressWord
+    take_zeroed(::foundation::core::ByteCount bytes, TakeBesideStart beside_start = &LargeBlocks::take_none) noexcept;
 
     // The bytes are the ones of the take.  An address in the spaces that begins no block, and a count of another block,
     // end the process.  Complexity: O(1), and one more join for each block that came back during the turn of a different
@@ -320,11 +331,14 @@ private:
 
     // The old runs come as NoOldRuns or as OldRuns&, so a plain take has no object in memory.
     template <class Old>
-    [[nodiscard]] CRUCIBLE_INLINE AddressWord take_(::foundation::core::ByteCount bytes, Old old) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE AddressWord take_(::foundation::core::ByteCount bytes, Old old,
+                                                    TakeBesideStart beside_start) noexcept {
         if (bytes.raw() - kFewestLargeBytes > kMostLargeBytes - kFewestLargeBytes) [[unlikely]]
             return AddressWord{0};
         if (!is_open()) [[unlikely]] {
-            if (!open_range_()) return AddressWord{0};
+            RangeAnswer const answer = open_range_();
+            if (answer != RangeAnswer::open)
+                return answer == RangeAnswer::beside_start ? beside_start(bytes) : AddressWord{0};
         }
         std::uint32_t const node =
             ::foundation::os::read_cpu_node(::foundation::os::CpuNodeWay{node_way_.load_acquire()});
@@ -423,7 +437,15 @@ private:
     // off.
     [[nodiscard]] static bool take_turn_soon_(LargeSpace& space) noexcept;
 
-    [[nodiscard, gnu::cold, gnu::noinline]] bool open_range_() noexcept;
+    // What a take finds that wants the range open: an open one, a refused one, or the start of it in the middle.
+    enum class RangeAnswer : std::uint8_t {
+        open,
+        refused,
+        beside_start,
+    };
+    [[nodiscard, gnu::cold, gnu::noinline]] RangeAnswer open_range_() noexcept;
+    // The state after the start of another thread with the mark, or the mark after the last look (the fork).
+    [[nodiscard]] std::uint64_t wait_for_start_(std::uint64_t mark) const noexcept;
     // Asks the kernel which part of an earlier block its program wrote, for a thread that takes a block (the slots).
     [[gnu::cold, gnu::noinline]] void ask_habit_(LargeSpace& space, GranuleRun run) noexcept;
     // The look at a block before its give.  It keeps the block for a due question of the next take, and it returns the frames
