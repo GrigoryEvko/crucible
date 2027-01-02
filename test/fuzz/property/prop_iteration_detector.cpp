@@ -36,6 +36,7 @@
 // from non-repeating input.
 // ═══════════════════════════════════════════════════════════════════
 
+#include "detector_rig.h"
 #include "property_main.h"
 #include "random_input.h"
 
@@ -87,9 +88,7 @@ struct StreamSpec {
 void feed(const StreamSpec& spec, Stream<bool>& out) noexcept {
     crucible::IterationDetector det{};
     for (uint32_t i = 0; i < spec.len; ++i) {
-        write_at_position(
-            out, i,
-            det.check(::foundation::effects::testing::test().alloc, crucible::SchemaHash{at_position(spec.hashes, i)}));
+        write_at_position(out, i, crucible::test::check_op(det, crucible::SchemaHash{at_position(spec.hashes, i)}));
     }
 }
 
@@ -158,12 +157,10 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
                 crucible::IterationDetector det{};
                 // Dirty the detector with a prefix, then reset.
                 for (uint32_t i = 0; i < spec.len; ++i)
-                    (void)det.check(::foundation::effects::testing::test().alloc,
-                                    crucible::SchemaHash{at_position(spec.hashes, i)});
+                    (void)crucible::test::check_op(det, crucible::SchemaHash{at_position(spec.hashes, i)});
                 det.reset();
                 for (uint32_t i = 0; i < spec.len; ++i) {
-                    const bool got = det.check(::foundation::effects::testing::test().alloc,
-                                               crucible::SchemaHash{at_position(spec.hashes, i)});
+                    const bool got = crucible::test::check_op(det, crucible::SchemaHash{at_position(spec.hashes, i)});
                     if (got != at_position(r1, i)) return false;
                 }
             }

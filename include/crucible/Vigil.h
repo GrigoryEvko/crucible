@@ -932,7 +932,8 @@ public:
     // the background thread stops before it reaches the count, the result is
     // FlushRefusal::pipeline_stopped, and the call does not hang.  In a child of
     // a fork it is FlushRefusal::forked_child, because the background thread runs
-    // only in the parent.
+    // only in the parent.  When the host refuses the background thread the memory for
+    // the next op, it is FlushRefusal::no_memory, and a later flush can complete.
     template <class Ctx>
         requires ::fixy::concurrent::CtxFitsWaitPolicy<Ctx, BackgroundThread::FlushPolicy>
     [[nodiscard]] FlushResult flush(Ctx const& ctx) noexcept {
@@ -1563,7 +1564,7 @@ private:
 
     // One pause of the program, until the stages gave room for an op with that many records.  True
     // when the buffer has room.  False with no pause when the setting permits none, when no
-    // pipeline of this process runs, and after a pause that ended at its limit while no stage
+    // pipeline of this process runs, and after a pause that gave no room while no stage
     // moved since (crucible/RecordPauses.h).
     [[nodiscard]] bool has_room_after_pause_(FullBuffer full, uint32_t records) noexcept {
         BackgroundThread const& bg = bg_.shared();
@@ -3452,10 +3453,14 @@ template <::foundation::effects::IsCtx Ctx>
 //   - each thread of the background pipeline, with its frame and its stack
 // A refusal of one of these takes ends the process:
 //   - the small table of the turns of each buffer of the metadata log
-//   - the takes of the drain stage and of the detect stage after their start
-// A refused take of the build stage or of the publish stage after the start costs the region
-// of one iteration at most, and a later iteration can give that region
-// (BackgroundThread::BuildRefusal::NoMemory, BackgroundThread::packings_refused).
+// A refused take of a stage thread after the start ends no process:
+//   - the build stage and the publish stage lose the region of one iteration at most
+//     (BackgroundThread::BuildRefusal::NoMemory, BackgroundThread::packings_refused)
+//   - the detect stage loses the ops that it holds, and the stream has a gap there
+//     (IterationDetector::note_gap)
+//   - the drain stage leaves each op in the ring and tries again, and a flush tells that
+//     the host has no memory (FlushRefusal::no_memory)
+// A later iteration can give the region.
 //
 // The box of the ring is the first take of the mint.  The first take of a process
 // starts the allocator of the base, which reserves its window (foundation/alloc/Root.h).

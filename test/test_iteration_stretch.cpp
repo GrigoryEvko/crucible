@@ -6,6 +6,8 @@
 // whether two windows are equal, whether a square ends at an op, and which root a
 // body has.  So the oracle has no fingerprint, no link and no memory of a root.
 
+#include "detector_rig.h"
+
 #include <crucible/IterationDetector.h>
 
 #include <fixy/Core.h>
@@ -23,11 +25,11 @@ using crucible::IterationDetector;
 using crucible::IterationHistory;
 using crucible::SchemaHash;
 using crucible::ShapeHash;
+using crucible::test::check_op;
 using BoundarySource = IterationDetector::BoundarySource;
 using MarkKind = IterationDetector::MarkKind;
 
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-constexpr ::foundation::effects::Alloc kAlloc = ::foundation::effects::testing::test().alloc;
 
 constexpr uint64_t K = IterationDetector::K;
 constexpr ShapeHash kShape{7};
@@ -78,7 +80,7 @@ public:
                               && detector_.signature_len.get() + 1 >= K;
         const uint32_t expected = runs_search ? expected_period() : 0;
         const uint64_t keys_before = detector_.compared_keys();
-        static_cast<void>(detector_.check(kAlloc, schema_of(letter), kShape));
+        static_cast<void>(check_op(detector_, schema_of(letter), kShape));
         is_in_stretch_ = false;
         if (!runs_search || detector_.source_ != BoundarySource::periodicity) return;
         CRUCIBLE_TEST_ASSERT(kTest, detector_.period_ == expected && "the search accepts the period of the oracle");
@@ -458,7 +460,7 @@ void test_an_op_tests_a_fixed_count_of_candidates() {
         IterationDetector detector{};
         for (uint64_t op = 0; op <= accept; ++op) {
             CRUCIBLE_TEST_ASSERT(kTest, detector.period_ == 0);
-            static_cast<void>(detector.check(kAlloc, schema_of(letter_of_copies(count, op % body)), kShape));
+            static_cast<void>(check_op(detector, schema_of(letter_of_copies(count, op % body)), kShape));
         }
         CRUCIBLE_TEST_ASSERT(kTest, detector.period_ == body);
     }
@@ -496,7 +498,7 @@ void test_equal_groups_cost_few_keys() {
         for (uint32_t turn = 0; turn < 6; ++turn) {
             const uint64_t before = detector.compared_keys();
             for (uint64_t op = 0; op < shape.length(); ++op)
-                static_cast<void>(detector.check(kAlloc, schema_of(shape.letter_at(op)), kShape));
+                static_cast<void>(check_op(detector, schema_of(shape.letter_at(op)), kShape));
             CRUCIBLE_TEST_ASSERT(kTest, detector.compared_keys() - before <= 4 * shape.length());
         }
         CRUCIBLE_TEST_ASSERT(kTest, detector.period_ == shape.length());
@@ -510,11 +512,11 @@ void test_a_search_that_starts_inside_a_run_costs_few_keys() {
     constexpr uint64_t kRun = 600 * 17;
     IterationDetector detector{};
     for (uint64_t op = 0; op < 6 * kShort.length(); ++op)
-        static_cast<void>(detector.check(kAlloc, schema_of(kShort.letter_at(op % kShort.length())), kShape));
+        static_cast<void>(check_op(detector, schema_of(kShort.letter_at(op % kShort.length())), kShape));
     CRUCIBLE_TEST_ASSERT(kTest, detector.period_ == kShort.length());
     const uint64_t before = detector.compared_keys();
     for (uint64_t op = 0; op < kRun; ++op)
-        static_cast<void>(detector.check(kAlloc, schema_of(op % 17), kShape));
+        static_cast<void>(check_op(detector, schema_of(op % 17), kShape));
     CRUCIBLE_TEST_ASSERT(kTest, detector.period_ == 0);
     CRUCIBLE_TEST_ASSERT(kTest, detector.compared_keys() - before <= 2 * kRun);
 }
@@ -527,9 +529,7 @@ void test_a_stretch_longer_than_the_history() {
     constexpr uint64_t kNextBody = 140;
     constexpr Shape kFiveRoots{.group = kRoot, .copies = 5, .others = 0, .outer_copies = 1};
     IterationDetector detector{};
-    const auto add = [&detector](uint64_t letter) {
-        static_cast<void>(detector.check(kAlloc, schema_of(letter), kShape));
-    };
+    const auto add = [&detector](uint64_t letter) { static_cast<void>(check_op(detector, schema_of(letter), kShape)); };
     for (uint64_t op = 0; op < 4 * kFiveRoots.length(); ++op)
         add(kFiveRoots.letter_at(op % kFiveRoots.length()));
     detector.restart_after_divergence(IterationDetector::OpKey::of(schema_of(0), kShape));

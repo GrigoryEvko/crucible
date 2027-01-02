@@ -1,20 +1,18 @@
 // A host that refuses memory to the build stage or to the publish stage.
 //
-// The program links with a wrapper of each door through which the two stages ask for memory: the two takes of the heap that
-// can refuse, the plain one and the one with huge pages, their second request, and the commit of reserved pages.  The
-// wrappers refuse the requests of one stage that a case names.  A refusal costs a region and never the process, and a later
-// iteration gives the region of a run with no refusal.
+// A refusal costs a region and never the process, and a later iteration gives the region of a run with no refusal
+// (test/refused_stages.h).
 //
 //   - A build on the thread of the test: each refused request gives NoMemory, and the same state then builds the region.
 //   - A packing on the thread of the test: each refused request gives the parts of the region back, and a second packing of
 //     these parts gives each slot the offset of a packing with no refusal.
-//   - The ops of a work end with their chunks when a column of them is refused.
 //   - A pipeline: one refused request at each place of each stage.  Each flush returns, so no count of a marker gets lost.
 //   - A pipeline whose stage gets no memory for some hundred iterations, and then has it again.
 //   - A publish stage whose purger the host refuses: some hundred messages ask for it some times at most, and the stage
 //     asks again when its rest ends.
 
 #include "../src/PlanPacking.h"
+#include "refused_stages.h"
 #include "test_harness.h"
 #include "trace_rig.h"
 
@@ -22,24 +20,13 @@
 #include <crucible/IterationDetector.h>
 #include <crucible/MerkleDag.h>
 #include <crucible/MetaLog.h>
-#include <crucible/ScalarTail.h>
-#include <crucible/TensorMeta.h>
 #include <crucible/TraceGraph.h>
-#include <crucible/TraceRing.h>
 #include <crucible/Types.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
-#include <fixy/os/ChunkPurger.h>
 #include <fixy/os/SpinBudget.h>
-#include <fixy/os/Time.h>
-#include <foundation/Quarantine.h>
-#include <foundation/alloc/Layout.h>
-#include <foundation/core/Atomic.h>
 #include <foundation/effects/Effect.h>
-#include <foundation/os/Errno.h>
-#include <foundation/os/File.h>
-#include <foundation/os/PageSource.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -54,236 +41,25 @@ using crucible::MetaIndex;
 using crucible::PlannedRegion;
 using crucible::PlanPacking;
 using crucible::RegionPacker;
-using crucible::TensorMeta;
-using crucible::TraceRing;
+using crucible::test::Asker;
+using crucible::test::kLarge;
+using crucible::test::kSmall;
+using crucible::test::lift;
+using crucible::test::mix_offsets;
+using crucible::test::OpRow;
+using crucible::test::Pace;
+using crucible::test::pause_a_moment;
+using crucible::test::plan;
+using crucible::test::plant;
+using crucible::test::record_ops;
+using crucible::test::Region;
+using crucible::test::row_of;
 using crucible::test::TraceRig;
+using crucible::test::Watch;
 using Bytes = ::fixy::Quantity<::fixy::unit::Byte, std::size_t>;
 
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 constexpr eff::Alloc kAlloc = eff::testing::test().alloc;
-
-// The thread whose requests a case counts.  The publish stage makes its purger of the host at its first park.  That time is
-// no fixed place between its other requests, so the purger counts for itself.
-enum class Asker : std::uint8_t {
-    nobody,
-    the_test,
-    the_build_stage,
-    the_publish_stage,
-    the_purger,
-};
-
-// The requests of the planted thread since the plant, and the run of them that the host refuses.  The requests start at 1.
-// The test writes the plan while the stages have no work, and the planted thread counts.
-struct Plan final {
-    ::foundation::core::Atomic<Asker> asker{Asker::nobody};
-    ::foundation::core::Atomic<std::uint64_t> first_refused{0};
-    ::foundation::core::Atomic<std::uint64_t> count{0};
-    ::foundation::core::Atomic<std::uint64_t> requests{0};
-    // The refused blocks of a region since the start of the program.  Only the build asks at the door with huge pages.
-    ::foundation::core::Atomic<std::uint64_t> refused_region_blocks{0};
-    // True while the planted thread waits in its first request.
-    ::foundation::core::Atomic<bool> holds_the_first{false};
-};
-constinit Plan plan{};
-
-void plant(Asker asker, std::uint64_t first, std::uint64_t count) noexcept {
-    plan.requests.store_release(0);
-    plan.first_refused.store_release(first);
-    plan.count.store_release(count);
-    plan.asker.store_release(asker);
-}
-
-void pause_a_moment() noexcept { static_cast<void>(::fixy::time::mint_bounded_sleep<100000>(kTest).sleep_for(100000)); }
-
-// Ends the refusals, and gives the count of the requests since the plant.
-std::uint64_t lift() noexcept {
-    plan.asker.store_release(Asker::nobody);
-    return plan.requests.load_acquire();
-}
-
-// True when the text of a file comm starts with the name.
-[[nodiscard]] bool has_name(::fixy::TextView comm, ::fixy::thread::ThreadName const& name) noexcept {
-    ::fixy::FixedText<::fixy::thread::ThreadName::capacity> wanted{};
-    for (char const character : name.text) {
-        if (character == '\0') break;
-        CRUCIBLE_FATAL_INVARIANT(wanted.append(character).is_ok());
-    }
-    return ::fixy::starts_with(comm, wanted.view());
-}
-
-// The stage of the calling thread, by the name that the pipeline gave it.
-[[nodiscard]] Asker find_asker() noexcept {
-    ::fixy::FixedText<32> comm{};
-    if (::foundation::os::read_file(kTest.cap().io, kTest.cap().block, "/proc/thread-self/comm", comm).is_err())
-        return Asker::the_test;
-    if (has_name(comm.view(), BackgroundThread::build_thread_name)) return Asker::the_build_stage;
-    if (has_name(comm.view(), BackgroundThread::publish_thread_name)) return Asker::the_publish_stage;
-    return Asker::the_test;
-}
-
-// The stage of this thread after its first request under a plant, and the answer of its last first request.
-constinit thread_local Asker this_asker = Asker::nobody;
-constinit thread_local bool refuses_the_second_request = false;
-
-[[nodiscard]] bool refuses_this_request(std::uint64_t bytes) noexcept {
-    Asker const asker = plan.asker.load_acquire();
-    if (asker == Asker::nobody) return false;
-    if (this_asker == Asker::nobody) this_asker = find_asker();
-    bool const is_purger = this_asker == Asker::the_publish_stage && bytes == sizeof(::fixy::pages::HostChunkPurger);
-    if ((is_purger ? Asker::the_purger : this_asker) != asker) return false;
-    std::uint64_t const request = plan.requests.fetch_add_acq_rel(1) + 1;
-    while (request == 1 && plan.holds_the_first.load_acquire())
-        pause_a_moment();
-    return request - plan.first_refused.load_acquire() < plan.count.load_acquire();
-}
-
-// The first request of a take.  The answer holds for its second request too.
-[[nodiscard]] bool refuses_this_take(std::uint64_t bytes) noexcept {
-    refuses_the_second_request = refuses_this_request(bytes);
-    return refuses_the_second_request;
-}
-
-// The same for the block of a region.
-[[nodiscard]] bool refuses_this_region_block(std::uint64_t bytes) noexcept {
-    bool const is_refused = refuses_this_take(bytes);
-    if (is_refused) static_cast<void>(plan.refused_region_blocks.fetch_add_acq_rel(1));
-    return is_refused;
-}
-
-// The answer of a wrapper: the refusal, or what the door gives.
-template <class Refusal, class Ask>
-[[nodiscard]] auto answer(bool is_refused, Refusal refusal, Ask ask) noexcept -> decltype(ask()) {
-    if (is_refused) return refusal;
-    return ask();
-}
-
-}  // namespace
-
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[linker-wrap-stage-memory]: the linker wrap of the doors to the heap and to the pages refuses the requests of a stage")
-extern "C" {
-using HeapTake = ::foundation::core::Result<void*, ::foundation::alloc::AllocError>;
-using Committed = ::foundation::core::Result<::foundation::os::CommittedRange, ::foundation::os::Errno>;
-
-void* __real__ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
-    std::size_t bytes, std::size_t alignment) noexcept;
-void* __real__ZN10foundation4core6detail25heap_try_take_huge_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentENS2_10WrittenNowENS0_5BlockE(
-    std::size_t bytes, std::size_t alignment, std::size_t written_now, ::foundation::core::Block block) noexcept;
-HeapTake __real__ZN10foundation4core6detail15heap_ask_again_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
-    std::size_t bytes, std::size_t alignment) noexcept;
-Committed __real__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(
-    ::foundation::os::Reservation& self, ::foundation::os::ReservedRange const& range) noexcept;
-
-void* __wrap__ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
-    std::size_t bytes, std::size_t alignment) noexcept;
-void* __wrap__ZN10foundation4core6detail25heap_try_take_huge_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentENS2_10WrittenNowENS0_5BlockE(
-    std::size_t bytes, std::size_t alignment, std::size_t written_now, ::foundation::core::Block block) noexcept;
-HeapTake __wrap__ZN10foundation4core6detail15heap_ask_again_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
-    std::size_t bytes, std::size_t alignment) noexcept;
-Committed __wrap__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(
-    ::foundation::os::Reservation& self, ::foundation::os::ReservedRange const& range) noexcept;
-
-void* __wrap__ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
-    std::size_t bytes, std::size_t alignment) noexcept {
-    return answer(refuses_this_take(bytes), nullptr, [bytes, alignment] noexcept {
-        return __real__ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
-            bytes, alignment);
-    });
-}
-void* __wrap__ZN10foundation4core6detail25heap_try_take_huge_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentENS2_10WrittenNowENS0_5BlockE(
-    std::size_t bytes, std::size_t alignment, std::size_t written_now, ::foundation::core::Block block) noexcept {
-    return answer(refuses_this_region_block(bytes), nullptr, [bytes, alignment, written_now, block] noexcept {
-        return __real__ZN10foundation4core6detail25heap_try_take_huge_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentENS2_10WrittenNowENS0_5BlockE(
-            bytes, alignment, written_now, block);
-    });
-}
-HeapTake __wrap__ZN10foundation4core6detail15heap_ask_again_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
-    std::size_t bytes, std::size_t alignment) noexcept {
-    return answer(
-        refuses_the_second_request, ::fixy::err(::foundation::alloc::AllocError::out_of_memory),
-        [bytes, alignment] noexcept {
-            return __real__ZN10foundation4core6detail15heap_ask_again_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
-                bytes, alignment);
-        });
-}
-Committed __wrap__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(
-    ::foundation::os::Reservation& self, ::foundation::os::ReservedRange const& range) noexcept {
-    return answer(refuses_this_request(1), ::fixy::err(::foundation::os::Errno::enomem), [&self, &range] noexcept {
-        return __real__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(self, range);
-    });
-}
-}
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-
-namespace {
-
-// The program of each case: a chain of ops.  Op i reads the output of op i - 1, and each fifth op also the output of op
-// i / 2, so some slots live long.  Each output has a storage of its own.
-//
-// The large program has more storages than half of the first slots of the pointer map, so its build grows the map.  The
-// small one has more internal slots than a packing with no tables takes (src/PlanFewSlots.h).
-constexpr std::uint32_t kLarge = 600;
-constexpr std::uint32_t kSmall = 60;
-constexpr std::uint32_t kMostRecords = 3;
-
-struct OpRow {
-    TraceRing::Entry entry{};
-    ::fixy::FixedArray<TensorMeta, kMostRecords> records{};
-
-    [[nodiscard]] std::uint32_t record_count() const noexcept {
-        return std::uint32_t{entry.num_inputs} + std::uint32_t{entry.num_outputs};
-    }
-};
-
-// The output of an op of the program.
-[[nodiscard]] TensorMeta output_of(std::uint32_t op) noexcept {
-    TensorMeta meta{};
-    ::fixy::FixedArray<crucible::TensorDim, 2> const dims{crucible::tensor_dim(4),
-                                                          crucible::tensor_dim(64 * (1 + std::int64_t{op * 7 % 13}))};
-    meta.set_shape(crucible::contiguous_tensor_shape(crucible::TensorSizes{dims.view()}).expect("a shape of rank 2"));
-    meta.dtype = crucible::ScalarType::Float;
-    meta.device_type = crucible::DeviceType::CPU;
-    meta.storage_generation = crucible::StorageGeneration::known(crucible::AllocationCount{op + 1});
-    meta.data_ptr = crucible::mint_synthetic_data_ptr(crucible::SyntheticAddress{(std::uint64_t{op} + 1) << 20});
-    return meta;
-}
-
-[[nodiscard]] OpRow row_of(std::uint32_t op) noexcept {
-    OpRow row{};
-    row.entry.schema_hash = crucible::SchemaHash{0x6000 + op};
-    row.entry.shape_hash = crucible::ShapeHash{0x7000 + op};
-    row.entry.num_outputs = 1;
-    if (op == 0) {
-        row.records.set(::fixy::index<0>(), output_of(0));
-        return row;
-    }
-    row.records.set(::fixy::index<0>(), output_of(op - 1));
-    if (op % 5 != 0) {
-        row.entry.num_inputs = 1;
-        row.records.set(::fixy::index<1>(), output_of(op));
-        return row;
-    }
-    row.entry.num_inputs = 2;
-    row.records.set(::fixy::index<1>(), output_of(op / 2));
-    row.records.set(::fixy::index<2>(), output_of(op));
-    return row;
-}
-
-// What a region keeps of its program: its name, the size of its pool and a mix of the offsets of its slots.
-struct Region final {
-    crucible::ContentHash content_hash{};
-    std::uint64_t pool_bytes = 0;
-    std::uint64_t offsets = 0;
-    bool has_plan = false;
-
-    [[nodiscard]] bool operator==(Region const&) const noexcept = default;
-};
-
-[[nodiscard]] std::uint64_t mix_offsets(::fixy::View<crucible::TensorSlot const> slots) noexcept {
-    std::uint64_t mixed = slots.size();
-    for (crucible::TensorSlot const& slot : slots)
-        mixed = (mixed ^ slot.offset_bytes) * 0x9E3779B97F4A7C15ULL;
-    return mixed;
-}
 
 // The rows of one iteration in the log of a rig and in columns, as the build stage gathers them.
 [[nodiscard]] crucible::TraceOpColumns append_iteration(crucible::test::RigLog& log, std::uint32_t ops) {
@@ -447,74 +223,11 @@ void test_each_refused_request_of_a_packing() {
     ::fixy::check::pass(kTest, "  test_each_refused_request_of_a_packing: PASSED\n");
 }
 
-// The gather has a column for each fact of an op and one for the tails.
-void test_a_refused_gather_ends_the_ops() {
-    constexpr std::uint64_t kOps = 700;
-    constexpr std::uint64_t kColumns = 7;
-    for (std::uint64_t refused = 1; refused <= kColumns + 1; ++refused) {
-        crucible::PendingOps ops{};
-        crucible::ScalarTail tail{};
-        CRUCIBLE_FATAL_INVARIANT(tail.try_append(33, 5, crucible::ScalarType2::INT));
-        for (std::uint64_t op = 0; op < kOps; ++op)
-            ops.push_tailed(kAlloc, {}, crucible::HeldRecords{}, {}, {}, {}, tail);
-        plant(Asker::the_test, refused, 1);
-        auto const gathered = ops.try_gather(kAlloc);
-        CRUCIBLE_TEST_ASSERT(kTest, lift() == ::fixy::min(refused, kColumns));
-        CRUCIBLE_TEST_ASSERT(kTest, gathered.is_err() == (refused <= kColumns));
-        CRUCIBLE_TEST_ASSERT(kTest, ops.size() == 0 && ops.chunk_count() == 0);
-    }
-    ::fixy::check::pass(kTest, "  test_a_refused_gather_ends_the_ops: PASSED\n");
-}
-
-// What the publish stage gave.  That stage is the one writer, and the test reads it after a flush.
-class Watch final {
-public:
-    Watch() noexcept = default;
-    Watch(Watch const&) = delete("the callback of one thread names one watch");
-    Watch& operator=(Watch const&) = delete("the callback of one thread names one watch");
-
-    void on_region_ready(crucible::MakeRegionCtx const& /*ctx*/, BackgroundThread::PublishStage const& /*stage*/,
-                         BackgroundThread::PublishedRegion const& ready) noexcept {
-        crucible::DagRef<crucible::RegionNode const> const region = ready.region;
-        last = ::fixy::some(region->plan.option().match(
-            [region](crucible::DagRef<crucible::MemoryPlan const> made) noexcept {
-                return Region{.content_hash = region->content_hash,
-                              .pool_bytes = made->pool_bytes,
-                              .offsets = mix_offsets(made->slots.view()),
-                              .has_plan = true};
-            },
-            [region] noexcept { return Region{.content_hash = region->content_hash}; }));
-        ++publications;
-    }
-
-    std::uint64_t publications = 0;
-    ::fixy::Option<Region> last{};
-};
-
-// Records the ops of an iteration from the op first to the one before end, and waits for room in the ring.
-void record_ops(TraceRig& rig, std::uint32_t first, std::uint32_t end) {
-    for (std::uint32_t op = first; op < end; ++op) {
-        OpRow const row = row_of(op);
-        while (!rig.has_room())
-            pause_a_moment();
-        CRUCIBLE_FATAL_INVARIANT(crucible::test::with_synthetic_op(
-            row.entry, row.records, row.record_count(),
-            [&rig](crucible::ValidatedOp const& valid) noexcept { return rig.record(valid); }));
-    }
-}
-
 // What a pipeline did while its stage got refusals, and after them.
 struct Outcome {
     std::uint64_t requests = 0;
     std::uint64_t refused_works = 0;
     std::uint64_t refused_packings = 0;
-};
-
-// How a case records the iterations of its refusals: one after the other, or each one behind the cut of the one before, while
-// the planted stage waits in its first request.  Then the works and the markers of some batches wait for the stage.
-enum class Pace : std::uint8_t {
-    free,
-    behind_a_held_stage,
 };
 
 // Records some iterations while the host refuses requests of one stage, and then some with no refusal.  The head of the next
@@ -660,7 +373,6 @@ void test_a_refused_purger_rests_between_its_requests() {
 }  // namespace
 
 int main() {
-    test_a_refused_gather_ends_the_ops();
     test_each_refused_request_of_a_build();
     test_each_refused_request_of_a_packing();
     test_one_refusal_costs_one_region_at_most();

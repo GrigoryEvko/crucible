@@ -155,9 +155,9 @@ enum {
     // or of the probe of the host in the first create, such as at a limit of the address
     // space or with no mapping left, so crucible_create makes no Vigil.  A later create
     // can work.  The pages of the refused ring, 5 MiB, stay in a cache of the process for
-    // the next create.  Other refused memory ends the process: a small table of the
-    // metadata log, and each take of the drain stage and of the detect stage after the
-    // start (mint_boxed_vigil of crucible/Vigil.h).
+    // the next create.  A refusal of one small table of the metadata log ends the process
+    // (mint_boxed_vigil of crucible/Vigil.h).  A refusal after the start costs a part of
+    // the recording and ends no process.
     // For crucible_op_addresses, the host refused the pool of the active region.  The
     // Vigil then goes on with its replay, and a later call asks the host again.
     CRUCIBLE_HANDLE_NO_MEMORY = 9
@@ -695,7 +695,10 @@ CRUCIBLE_VESSEL_API int crucible_is_structural_scalar(uint64_t schema_hash, uint
 // the work is complete, and 0 when the background thread stopped before it
 // completed the work.  The call does not wait for a stopped background.  In a
 // child of a fork the background thread runs only in the parent, so an op that
-// the child recorded gives 0, also with no wait.
+// the child recorded gives 0, also with no wait.  When the host refuses the
+// background the memory for the next op, the call gives 0 too, and the first such
+// refusal of a Vigil writes one line on the error output.  A later call asks for the
+// memory again.
 CRUCIBLE_VESSEL_API uint32_t crucible_flush(CrucibleHandle h, uint32_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
 
 // The memory policy that the create of a Vigil gave its thread (crucible_read_memory_policy).  The policy MPOL_LOCAL keeps
@@ -935,11 +938,11 @@ CRUCIBLE_VESSEL_API uint32_t crucible_op_addresses(CrucibleHandle h, CrucibleOpA
 // ── Trace export ────────────────────────────────────────────────────
 
 // The result of crucible_export_crtrace in one block.  is_flushed: 1 when the
-// flush of the export completed, and 0 when the background thread stopped
-// first.  num_ops and bg_iterations: the ops of the active region, 0 for no
-// active region, and the iterations that the background completed, each read
-// after the flush.  is_written: 1 when the export wrote the file, and 0 when
-// it wrote nothing.
+// flush of the export completed, and 0 when it did not (crucible_flush).
+// num_ops and bg_iterations: the ops of the active region, 0 for no active
+// region, and the iterations that the background completed, each read after the
+// flush.  is_written: 1 when the export wrote the file, and 0 when it wrote
+// nothing.
 typedef struct {
     uint32_t is_written;
     uint32_t is_flushed;

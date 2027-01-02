@@ -57,11 +57,14 @@ HOT = {
         "crucible::BackgroundThread::Pipeline::MakeRegionFn",
     ),
     "src/BackgroundThreadEqualIteration.cpp": ("crucible::BackgroundThread::equals_base_",),
-    "src/BackgroundThreadTraceBuild.cpp": (
-        "crucible::BackgroundThread::build_trace_",
+    "src/BackgroundThreadTraceBuild.cpp": ("crucible::BackgroundThread::build_trace_",),
+    "src/BackgroundThreadMemoryPlan.cpp": ("crucible::RegionPacker::step",),
+    "src/IterationHistory.cpp": ("crucible::IterationWindowTable::try_rebuild",),
+    "src/PendingOps.cpp": (
+        "crucible::PendingOps::try_append_tail_",
         "crucible::PendingOps::try_gather",
     ),
-    "src/BackgroundThreadMemoryPlan.cpp": ("crucible::RegionPacker::step",),
+    "src/TraceRing.cpp": ("crucible::TraceRing::try_pop_columns",),
     # The callers of the try forms of the base on their usual path.  A cold mark on a form moves its caller.
     "test/shape/try_form_callers.cpp": (
         "sum_behind_a_first_block",

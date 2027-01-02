@@ -63,12 +63,17 @@ public:
     static constexpr uint64_t POLY_BASE = 0x9E3779B97F4A7C15ULL;
     static constexpr uint64_t SUM_SALT = 0xD6E8FEB86659FD93ULL;
 
-    // Adds the op after the newest one, with no link of its window.
+    // Adds the op after the newest one, with no link of its window.  When the heap
+    // refuses a chunk, the history stays as it was.
     // Complexity: O(1), and one chunk for each CHUNK_OPS ops.
-    CRUCIBLE_INLINE void append(::foundation::effects::Alloc alloc, uint64_t key) noexcept {
-        newest_poly_ = newest_poly_ * POLY_BASE + key;
-        newest_sum_ += ::foundation::reflect::fmix64(key ^ SUM_SALT);
-        ops_.append(alloc, newest_poly_, newest_sum_, uint32_t{0});
+    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+    try_append(::foundation::effects::Alloc alloc, uint64_t key) noexcept {
+        const uint64_t poly = newest_poly_ * POLY_BASE + key;
+        const uint64_t sum = newest_sum_ + ::foundation::reflect::fmix64(key ^ SUM_SALT);
+        CRUCIBLE_TRY(appended, ops_.try_append(alloc, poly, sum, uint32_t{0}));
+        newest_poly_ = poly;
+        newest_sum_ = sum;
+        return appended;
     }
 
     // Drops each op before position.  Complexity: one free for each chunk that
@@ -308,7 +313,7 @@ private:
 // probe inside it.  With B buckets and the largest power of two L that is at
 // most B, a hash takes the bucket of its bits modulo 2L, or modulo L when that
 // bucket does not exist.  So a new bucket B takes slots of bucket B - L alone,
-// and the table grows by one bucket at a time (split_).
+// and the table grows by one bucket at a time (try_split_).
 //
 // At most 3 of 8 slots are full.  A bucket that did not split yet holds up to
 // two times the average, 6 of 8, so a probe meets an empty slot.  Each probe
@@ -342,19 +347,24 @@ public:
     // Records start as the newest window of its fingerprint, and returns the
     // link to the window that it replaces: the earlier start plus one, or zero.
     // A slot with the tag of the hash can hold a different fingerprint, so the
-    // history proves each match.  Complexity: O(1), and the split of one bucket.
-    [[nodiscard]] CRUCIBLE_INLINE uint64_t exchange(::foundation::effects::Alloc alloc, IterationHistory const& history,
-                                                    uint64_t base, uint64_t start) noexcept {
-        if (used_ * 8 >= slots_.size() * 3) [[unlikely]]
-            split_(alloc, history, base);
+    // history proves each match.  When the heap refuses a bucket, the table stays as it
+    // was.  Complexity: O(1), and the split of one bucket.
+    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Result<uint64_t, ::fixy::AllocError>
+    try_exchange(::foundation::effects::Alloc alloc, IterationHistory const& history, uint64_t base,
+                 uint64_t start) noexcept {
+        if (used_ * 8 >= slots_.size() * 3) [[unlikely]] {
+            CRUCIBLE_TRY(split, try_split_(alloc, history, base));
+            static_cast<void>(split);
+        }
         const uint64_t fingerprint = history.window_fingerprint(start);
         return exchange_hashed_(history, base, start, fingerprint, ::foundation::reflect::fmix64(fingerprint));
     }
 
     // Empties the table, and records each complete window of the ops from base up to
-    // end, in order.  Each window gets its link in the history, as exchange() gives
+    // end, in order.  Each window gets its link in the history, as try_exchange() gives
     // it.  The table starts with the buckets for a new fingerprint of each window, so
-    // no bucket splits.
+    // no bucket splits.  When the heap refuses one of these buckets, the table holds no
+    // window, and the history keeps its links.
     //
     // The slots of windows that follow each other lie all over the table.  So the walk
     // takes a group of windows.  It hashes each one and asks the cache for its first
@@ -362,37 +372,11 @@ public:
     // group overlap.  Only the second step reads a slot, so two equal windows of one
     // group link to each other too.  Complexity: O(end - base).
     //
-    // The body is out of line, so the path of each op holds no loop of it.  It has no
-    // mark of a cold function, because such a mark makes the compiler save code and
+    // The body is in src/IterationHistory.cpp, so the path of each op holds no loop of it.  It
+    // has no mark of a cold function, because such a mark makes the compiler save code and
     // not time, and one run walks the whole history.
-    CRUCIBLE_NOINLINE void rebuild(::foundation::effects::Alloc alloc, IterationHistory& history, uint64_t base,
-                                   uint64_t end) noexcept {
-        CRUCIBLE_PRE(base <= end);
-        clear();
-        while (slots_.size() * 3 < (end - base) * 8)
-            slots_.append_chunk(alloc);
-        // Two arrays, and not one of pairs: a store of two words and then a load of the
-        // pair would wait for the stores.
-        ::fixy::FixedArray<uint64_t, GROUP_WINDOWS> fingerprints{};
-        ::fixy::FixedArray<uint64_t, GROUP_WINDOWS> hashes{};
-        for (uint64_t first = base; first + IterationHistory::K <= end; first += GROUP_WINDOWS) {
-            const uint64_t count = ::fixy::min(uint64_t{GROUP_WINDOWS}, end + 1 - IterationHistory::K - first);
-            for (const ::fixy::Index<GROUP_WINDOWS> place : hashes.indices()) {
-                if (place.raw() >= count) break;
-                const uint64_t fingerprint = history.window_fingerprint(first + place.raw());
-                const uint64_t hash = ::foundation::reflect::fmix64(fingerprint);
-                fingerprints.set(place, fingerprint);
-                hashes.set(place, hash);
-                slots_.prefetch_row<0, ::fixy::PrefetchAccess::write>(position_of_(hash, 0));
-            }
-            for (const ::fixy::Index<GROUP_WINDOWS> place : hashes.indices()) {
-                if (place.raw() >= count) break;
-                const uint64_t start = first + place.raw();
-                history.set_earlier_link(
-                    start, exchange_hashed_(history, base, start, fingerprints.at(place), hashes.at(place)));
-            }
-        }
-    }
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+    try_rebuild(::foundation::effects::Alloc alloc, IterationHistory& history, uint64_t base, uint64_t end) noexcept;
 
     // Removes the slot of the window at start when it is the newest window of its
     // fingerprint.  The history still holds the window.
@@ -423,7 +407,7 @@ private:
     static constexpr size_t GROUP_WINDOWS = 32;
 
     // Records start as the newest window of its fingerprint, in a table with room for
-    // one more, and returns the link to the window that it replaces (exchange).  The
+    // one more, and returns the link to the window that it replaces (try_exchange).  The
     // hash is the one of the fingerprint.
     [[nodiscard]] CRUCIBLE_INLINE uint64_t exchange_hashed_(IterationHistory const& history, uint64_t base,
                                                             uint64_t start, uint64_t fingerprint,
@@ -458,25 +442,10 @@ private:
     }
 
     // Adds one bucket.  The bucket that it splits gives each of its windows its
-    // place in the table of the new count.  Complexity: O(BUCKET_SLOTS).
-    CRUCIBLE_NOINLINE void split_(::foundation::effects::Alloc alloc, IterationHistory const& history,
-                                  uint64_t base) noexcept {
-        const uint64_t buckets = bucket_count();
-        slots_.append_chunk(alloc);
-        if (buckets == 0) return;
-        // The new bucket has the number of the split bucket plus the level, so the
-        // bit of the level in a hash names the one of the two.
-        const uint64_t level = ::fixy::bit_floor(buckets);
-        Bucket staying{};
-        Bucket leaving{};
-        for (const IterationWindowSlot slot : slots_.read_chunk<0>((buckets - level) * BUCKET_SLOTS)) {
-            if (slot.is_empty()) continue;
-            const uint64_t hash = hash_of_(history, slot.start_from(base));
-            put_(((hash & level) == 0 ? staying : leaving), hash, slot);
-        }
-        slots_.write_chunk<0>((buckets - level) * BUCKET_SLOTS, staying);
-        slots_.write_chunk<0>(buckets * BUCKET_SLOTS, leaving);
-    }
+    // place in the table of the new count.  When the heap refuses the bucket, no window
+    // moves.  The body is in src/IterationHistory.cpp.  Complexity: O(BUCKET_SLOTS).
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+    try_split_(::foundation::effects::Alloc alloc, IterationHistory const& history, uint64_t base) noexcept;
 
     // Puts a slot in the first empty place of the probe run of its hash, in a
     // bucket that holds fewer slots than it has places.

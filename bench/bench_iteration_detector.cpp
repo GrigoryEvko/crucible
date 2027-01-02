@@ -44,6 +44,11 @@ constexpr uint32_t NUM_HASHES = 1u << 16;  // 65536
 constexpr ::foundation::effects::Alloc kAlloc = ::foundation::effects::testing::test().alloc;
 ::fixy::FixedArray<SchemaHash, NUM_HASHES> random_hashes{};
 
+// The check of one op on a host with memory for the detector.
+[[nodiscard]] CRUCIBLE_INLINE bool check_op(IterationDetector& detector, SchemaHash hash) noexcept {
+    return detector.check(kAlloc, hash).expect("the host has memory for the history of the detector");
+}
+
 void init_random_hashes() noexcept {
     for (auto const index : random_hashes.indices())
         random_hashes.set(index, SchemaHash{splitmix64()});
@@ -79,7 +84,7 @@ void warmup_detector(IterationDetector& d) {
     }
     for (uint32_t turn = 0; turn < WARMUP_MAX_TURNS; turn++) {
         for (SchemaHash const hash : iteration) {
-            if (d.check(kAlloc, hash)) return;
+            if (check_op(d, hash)) return;
         }
     }
     ::fixy::fatal("the warmup of the detector gave no boundary in {} turns", WARMUP_MAX_TURNS);
@@ -153,7 +158,7 @@ struct ForwardRow {
     }
 
     void give(SchemaHash hash) noexcept {
-        (void)detector.check(kAlloc, hash);
+        (void)check_op(detector, hash);
         ++next_op;
     }
 
@@ -173,12 +178,12 @@ struct ForwardRow {
 [[nodiscard]] double break_ns(uint32_t period) noexcept {
     IterationDetector detector{};
     for (uint64_t op = 0; op < 4ULL * period + period / 2; ++op)
-        (void)detector.check(kAlloc, SchemaHash{op % period + 1});
+        (void)check_op(detector, SchemaHash{op % period + 1});
     if (!detector.confirmed) ::fixy::fatal("the detector confirmed no period of {} ops", period);
     uint64_t largest = 0;
     for (uint64_t other = uint64_t{1} << 40; detector.confirmed; ++other) {
         const uint64_t start = bench::rdtsc_start();
-        bench::do_not_optimize(detector.check(kAlloc, SchemaHash{other}));
+        bench::do_not_optimize(check_op(detector, SchemaHash{other}));
         largest = ::fixy::max(largest, bench::rdtsc_end() - start);
     }
     return static_cast<double>(largest) * bench::Timer::ns_per_cycle();
@@ -219,9 +224,9 @@ int main() {
         bench::run_in_home(
             "check() steady state (no match)", []() noexcept { return SteadyRow{}; },
             [](SteadyRow& row) noexcept {
-                bool b = row.warm.detector.check(
-                    kAlloc, row.hashes.at(::fixy::Index<NUM_HASHES>::check(row.hash_idx & (NUM_HASHES - 1))
-                                              .expect("a mask of the low bits stays below NUM_HASHES")));
+                bool b = check_op(row.warm.detector,
+                                  row.hashes.at(::fixy::Index<NUM_HASHES>::check(row.hash_idx & (NUM_HASHES - 1))
+                                                    .expect("a mask of the low bits stays below NUM_HASHES")));
                 bench::do_not_optimize(b);
                 row.hash_idx++;
             }),
@@ -233,7 +238,7 @@ int main() {
         bench::run_in_home(
             "check() boundaries / 100 ops", []() noexcept { return BoundaryRow{}; },
             [](BoundaryRow& row) noexcept {
-                bool b = row.warm.detector.check(kAlloc, row.pattern.at(row.pat_idx));
+                bool b = check_op(row.warm.detector, row.pattern.at(row.pat_idx));
                 bench::do_not_optimize(b);
                 std::size_t const next = row.pat_idx.raw() + 1;
                 row.pat_idx = ::fixy::Index<ITER_LEN>::check(next >= ITER_LEN ? 0 : next)
@@ -247,7 +252,7 @@ int main() {
             [](FreshRow& row) noexcept {
                 row.detector.reset();
                 for (SchemaHash const hash : SIG) {
-                    bool b = row.detector.check(kAlloc, hash);
+                    bool b = check_op(row.detector, hash);
                     bench::do_not_optimize(b);
                 }
             }),
@@ -259,11 +264,11 @@ int main() {
             "check() match advance (K=5 + 10 rand)", []() noexcept { return WarmDetector{}; },
             [](WarmDetector& row) noexcept {
                 for (SchemaHash const hash : SIG) {
-                    bool b = row.detector.check(kAlloc, hash);
+                    bool b = check_op(row.detector, hash);
                     bench::do_not_optimize(b);
                 }
                 for (uint32_t i = 0; i < 10; i++) {
-                    (void)row.detector.check(kAlloc, SchemaHash{splitmix64()});
+                    (void)check_op(row.detector, SchemaHash{splitmix64()});
                 }
             }),
 
@@ -285,9 +290,9 @@ int main() {
             [](SteadyRow& row) noexcept {
                 constexpr uint32_t BATCH = 1000;
                 for (uint32_t i = 0; i < BATCH; i++) {
-                    bool b = row.warm.detector.check(
-                        kAlloc, row.hashes.at(::fixy::Index<NUM_HASHES>::check(row.hash_idx & (NUM_HASHES - 1))
-                                                  .expect("a mask of the low bits stays below NUM_HASHES")));
+                    bool b = check_op(row.warm.detector,
+                                      row.hashes.at(::fixy::Index<NUM_HASHES>::check(row.hash_idx & (NUM_HASHES - 1))
+                                                        .expect("a mask of the low bits stays below NUM_HASHES")));
                     bench::do_not_optimize(b);
                     row.hash_idx++;
                 }

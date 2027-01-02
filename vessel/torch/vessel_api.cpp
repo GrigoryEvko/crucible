@@ -920,8 +920,8 @@ struct ActiveRegionFigures {
 
 // The result of an export before its write: the flush through the init
 // context of the caller, then the counts of the getters of
-// crucible_read_status.  A background that stopped before the flush leaves
-// the region unsure, and is_flushed then tells the export to write nothing.
+// crucible_read_status.  A flush that did not complete leaves the region
+// unsure, and is_flushed then tells the export to write nothing.
 [[nodiscard]] CrucibleExportResult flushed_export_of(crucible::Vigil& vigil, ::fixy::InitLoadCtx const& io) noexcept {
     CrucibleExportResult result{.is_written = 0, .is_flushed = 0, .num_ops = 0, .bg_iterations = 0};
     result.is_flushed = vigil.flush(io).is_ok() ? 1U : 0U;
@@ -1062,7 +1062,7 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[crucible-flush]: a C entry takes and gives th
 // The flush waits on a thread of the caller, outside the hot path, and it
 // parks in the kernel after its spin.  The door of the init context gives the
 // Block and the Nondet of the wait.  1 when the background processed each op
-// that the ring held, and 0 when the background stopped first.
+// that the ring held, and 0 for each refusal of the flush (FlushRefusal).
 uint32_t crucible_flush(CrucibleHandle h, uint32_t* out) noexcept {
     return answer(h, out, [](crucible::Vigil& vigil) noexcept -> uint32_t {
         const ::fixy::InitLoadCtx waiter{::foundation::effects::host::InitOwner::mint_init_context()};

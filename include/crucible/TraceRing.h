@@ -775,28 +775,13 @@ public:
     // from the copy of its slot.  So no element exists without a value, no
     // storage gets a fill before its copy, and the columns take the bytes of
     // the popped ops alone.  The door reads the head one time, before the
-    // storage, so an op that comes later waits for the next pop.  Complexity:
-    // one allocation for each column, and one copy of each slot.
-    [[nodiscard]] static OpColumns pop_columns(Consumer& consumer, ::foundation::effects::Alloc allocation,
-                                               ParkEntries most) noexcept CRUCIBLE_NO_THREAD_SAFETY {
-        TraceRing& ring = *consumer.owner_;
-        uint64_t const tail = consumer.state_.own_tail.get();
-        uint64_t const count = ::fixy::min(ring.head_.get() - tail, uint64_t{most.raw()});
-        if (count == 0) return OpColumns{};
-        Slots const& slots = *ring.slots_;
-        OpColumns ops = ::fixy::mint_heap_columns(
-            allocation, ::fixy::ElementCount{count},
-            [&slots, tail](std::size_t row) noexcept { return slots.entries.copy_at(mask_slot_(tail + row)); },
-            [&slots, tail](std::size_t row) noexcept { return slots.meta_starts.at(mask_slot_(tail + row)); },
-            [&slots, tail](std::size_t row) noexcept { return slots.scope_hashes.at(mask_slot_(tail + row)); },
-            [&slots, tail](std::size_t row) noexcept { return slots.callsite_hashes.at(mask_slot_(tail + row)); },
-            [&slots, tail](std::size_t row) noexcept { return slots.depths.at(mask_slot_(tail + row)); });
-        // The release of the tail follows the last copy, so the producer
-        // writes no slot that a column still reads.
-        ring.tail_.advance_sole_writer_by_wide_step(prove_tail_writer_(), consumer.state_.own_tail,
-                                                    ::fixy::WideStep<CAPACITY>::check_within_bound(count));
-        return ops;
-    }
+    // storage, so an op that comes later waits for the next pop.  When the heap
+    // refuses a column, the door gives its error, and the ring keeps each op.
+    // Its body is in src/TraceRing.cpp, because one call serves a whole batch.
+    // Complexity: one allocation for each column, and one copy of each slot.
+    [[nodiscard]] static ::fixy::Result<OpColumns, ::fixy::AllocError>
+    try_pop_columns(Consumer& consumer, ::foundation::effects::Alloc allocation, ParkEntries most) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY;
 
     // drain with each of the four parallel outputs, and the five outputs of
     // one size.  A batch consumer can rely on each popped entry having all

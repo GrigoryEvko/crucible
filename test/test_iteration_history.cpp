@@ -73,7 +73,7 @@ public:
     // Gives the next op to both, and compares the link of the window that it ends.
     void add(uint64_t letter) {
         if (pos_ + 1 - held_from() > kMostOps) forget_before(pos_ + 2 - kMostOps);
-        history_.append(kAlloc, key_of(letter));
+        CRUCIBLE_TEST_ASSERT(kTest, history_.try_append(kAlloc, key_of(letter)).is_ok());
         letters_.set(pos_, ::fixy::narrow<uint8_t>(letter).expect("a letter is below 16"));
         ++pos_;
         if (pos_ - base_ >= K) link(pos_ - K);
@@ -97,7 +97,7 @@ public:
     // the link of each held window.  A later add compares the slots that the rebuild
     // left.
     void rebuild() {
-        table_.rebuild(kAlloc, history_, base_, pos_);
+        CRUCIBLE_TEST_ASSERT(kTest, table_.try_rebuild(kAlloc, history_, base_, pos_).is_ok());
         for (uint64_t start = base_; start + K <= pos_; ++start)
             newest_.set(window_of(start), 0);
         for (uint64_t start = base_; start + K <= pos_; ++start) {
@@ -157,7 +157,8 @@ private:
         const uint64_t newest = read(newest_, window);
         const uint64_t expected = newest > base_ ? newest : 0;
         const uint64_t buckets_before = table_.bucket_count();
-        const uint64_t given = table_.exchange(kAlloc, history_, base_, start);
+        const uint64_t given =
+            table_.try_exchange(kAlloc, history_, base_, start).expect("the host has memory for the table");
         CRUCIBLE_TEST_ASSERT(kTest, given == expected && table_.bucket_count() <= buckets_before + 1);
         history_.set_earlier_link(start, given);
         CRUCIBLE_TEST_ASSERT(kTest, history_.earlier_link(start) == expected);
@@ -277,7 +278,7 @@ void test_two_windows_with_one_fingerprint_are_not_equal() {
     constexpr uint64_t kFar = 7 + (uint64_t{1} << 62);
     IterationHistory history{};
     for (const uint64_t key : ::fixy::FixedArray<uint64_t, 6>{7, kFar, 5, kFar, 7, 5})
-        history.append(kAlloc, key);
+        CRUCIBLE_TEST_ASSERT(kTest, history.try_append(kAlloc, key).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, history.fingerprint_of(0, 3) == history.fingerprint_of(3, 3));
     CRUCIBLE_TEST_ASSERT(kTest, history.window_sum(0, 3) == history.window_sum(3, 6));
     CRUCIBLE_TEST_ASSERT(kTest, !history.windows_equal(0, 3, 3) && !history.is_square(6, 3));

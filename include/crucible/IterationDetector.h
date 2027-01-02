@@ -481,7 +481,9 @@ struct IterationDetector {
     // An accepted period costs O(P) one time.
     // An op makes at most one chunk of the history and one bucket of the table
     // through the allocation capability, apart from a break, which makes the
-    // buckets of a table.
+    // buckets of a table.  When the heap refuses one of them, the history starts
+    // again at the next op, as at a gap (note_gap), and the call gives the error.  The
+    // caller then drops each op that it holds, this one included.
     //
     // The door is in line in its caller, and it holds the path of each op
     // while a period holds and the history has room: no call of the search, so
@@ -489,13 +491,14 @@ struct IterationDetector {
     // after the window holds K keys, and each rewind of the window drops the
     // period, so the path reads no length of the window.  Each other op goes
     // to check_searching_, out of line.
-    [[nodiscard]] CRUCIBLE_INLINE bool check(::foundation::effects::Alloc alloc, SchemaHash schema_hash,
-                                             ShapeHash shape_hash = ShapeHash{}) {
+    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Result<bool, ::fixy::AllocError>
+    check(::foundation::effects::Alloc alloc, SchemaHash schema_hash, ShapeHash shape_hash = ShapeHash{}) {
         ops_since_boundary.bump();
         const uint64_t key = key_of_(schema_hash, shape_hash);
         if (schema_hash != kOpaqueOpSchema) last_real_op_end_ = pos_ + 1;
-        if (period_ != 0 && has_room_()) [[likely]] {
-            history_.append(alloc, key);
+        if (period_ != 0 && has_room_on_the_path_()) [[likely]] {
+            for (const ::fixy::AllocError refused : history_.try_append(alloc, key).err())
+                return lose_op_(refused);
             const uint64_t op_index = pos_;
             ++pos_;
             if (op_index + 1 == next_boundary_ + K) return verify_boundary_(alloc);
@@ -850,14 +853,23 @@ private:
         return pos_ + 1 - held_from_() <= HISTORY_MAX_CAPACITY;
     }
 
+    // The same test for the path of each op, in fewer instructions.  It says no for one op
+    // more, the last one that fits a history with no op before base_, and check_searching_
+    // then takes that op.
+    [[nodiscard]] CRUCIBLE_INLINE bool has_room_on_the_path_() const noexcept {
+        return pos_ - base_ <= HISTORY_MAX_CAPACITY - 2;
+    }
+
     // The path of each op that check() does not take: an eviction, a window
     // that is not full yet, and the search.  Out of line, so its registers stay
     // out of the path of check().
-    [[nodiscard]] CRUCIBLE_NOINLINE bool check_searching_(::foundation::effects::Alloc alloc, uint64_t key) {
+    [[nodiscard]] CRUCIBLE_NOINLINE ::fixy::Result<bool, ::fixy::AllocError>
+    check_searching_(::foundation::effects::Alloc alloc, uint64_t key) {
         // The history also holds the op before base_, so the first eviction
         // moves base_ from zero to two.
         if (!has_room_()) forget_before_(pos_ + 2 - HISTORY_MAX_CAPACITY);
-        history_.append(alloc, key);
+        for (const ::fixy::AllocError refused : history_.try_append(alloc, key).err())
+            return lose_op_(refused);
         const uint64_t op_index = pos_;
         ++pos_;
 
@@ -872,7 +884,8 @@ private:
         // The build takes the window of this op, so the op tests nothing more.
         const BoundarySource source = strongest_live_source_();
         if (source != source_) {
-            switch_source_(alloc, source);
+            for (const ::fixy::AllocError refused : try_switch_source_(alloc, source).err())
+                return lose_op_(refused);
             if (source_ == BoundarySource::periodicity) return false;
         }
         if (source_ != BoundarySource::periodicity) {
@@ -884,8 +897,27 @@ private:
             if (op_index + 1 == next_boundary_ + K) return verify_boundary_(alloc);
             return false;
         }
+        // Records the window of the op as the newest window with its fingerprint.  The link
+        // is the one to the newest earlier window with the same fingerprint: its start plus
+        // one, or zero when the history holds none.
         const uint64_t start = op_index + 1 - K;
-        return search_(start, link_window_(alloc, start));
+        return table_.try_exchange(alloc, history_, base_, start)
+            .match(
+                [this, start](uint64_t earlier_link) noexcept -> ::fixy::Result<bool, ::fixy::AllocError> {
+                    history_.set_earlier_link(start, earlier_link);
+                    return search_(start, earlier_link);
+                },
+                [this](::fixy::AllocError refused) noexcept { return lose_op_(refused); });
+    }
+
+    // The end of a check whose storage the heap refused: a gap before the next op (note_gap),
+    // so no later iteration holds the op of the check.  The history can lack that op, and the
+    // next op then gets its position.  So the newest op that is not opaque ends at that
+    // position at the latest.
+    [[nodiscard]] CRUCIBLE_COLD ::fixy::Result<bool, ::fixy::AllocError> lose_op_(::fixy::AllocError refused) {
+        last_real_op_end_ = ::fixy::min(last_real_op_end_, pos_);
+        note_gap();
+        return ::fixy::err(refused);
     }
 
     // Drops the history before new_base.  While the detector searches, it
@@ -901,16 +933,6 @@ private:
         }
         base_ = new_base;
         history_.drop_before(held_from_());
-    }
-
-    // Records the window that starts at start as the newest window with its
-    // fingerprint.  Returns the link to the newest earlier window with the
-    // same fingerprint: its start plus one, or zero when the history holds
-    // none.
-    [[nodiscard]] CRUCIBLE_INLINE uint64_t link_window_(::foundation::effects::Alloc alloc, uint64_t start) {
-        const uint64_t earlier_link = table_.exchange(alloc, history_, base_, start);
-        history_.set_earlier_link(start, earlier_link);
-        return earlier_link;
     }
 
     void restart_() {
@@ -1228,7 +1250,7 @@ private:
 
     // Runs when the op at next_boundary_ + K - 1 arrives.  A boundary of a
     // source of marks is a test at the mark there (try_marked_boundary_).
-    [[nodiscard]] bool verify_boundary_(::foundation::effects::Alloc alloc) {
+    [[nodiscard]] ::fixy::Result<bool, ::fixy::AllocError> verify_boundary_(::foundation::effects::Alloc alloc) {
         if (source_ != BoundarySource::periodicity) return try_marked_boundary_(alloc);
         const uint64_t boundary = next_boundary_;
         const bool holds =
@@ -1240,7 +1262,8 @@ private:
         phase_is_unique = false;
         // The search starts again, and the table is empty since the accept.
         // Each complete window of the history goes into it.
-        table_.rebuild(alloc, history_, base_, pos_);
+        for (const ::fixy::AllocError refused : table_.try_rebuild(alloc, history_, base_, pos_).err())
+            return lose_op_(refused);
         return false;
     }
 
@@ -1356,16 +1379,16 @@ private:
     // carries over.  The periodicity search builds its table from the
     // history, the window of the newest op included.  A source of marks
     // tests its oldest held mark whose window is not complete next.
-    // O(history) for a switch to the search, O(MARKS_HELD) else.
-    CRUCIBLE_COLD void switch_source_(::foundation::effects::Alloc alloc, BoundarySource to) {
+    // When the heap refuses the table, the switch stands, and the caller gives up the
+    // history (lose_op_).  O(history) for a switch to the search, O(MARKS_HELD) else.
+    [[nodiscard]] CRUCIBLE_COLD ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+    try_switch_source_(::foundation::effects::Alloc alloc, BoundarySource to) {
         source_ = to;
         drop_period_();
         next_boundary_ = kNoBoundary;
-        if (to == BoundarySource::periodicity) {
-            table_.rebuild(alloc, history_, base_, pos_);
-            return;
-        }
+        if (to == BoundarySource::periodicity) return table_.try_rebuild(alloc, history_, base_, pos_);
         next_boundary_ = next_mark_from_(track_of_(to), 0);
+        return ::fixy::Unit{};
     }
 
     // The oldest held mark of the track at or after the index from, whose
@@ -1390,7 +1413,8 @@ private:
     // period, and the oldest later mark of the kind whose window is not
     // complete is the next test.  O(MARKS_HELD) fingerprint compares, and
     // O(P) for a new period.
-    [[nodiscard]] CRUCIBLE_COLD bool try_marked_boundary_(::foundation::effects::Alloc alloc) {
+    [[nodiscard]] CRUCIBLE_COLD ::fixy::Result<bool, ::fixy::AllocError>
+    try_marked_boundary_(::foundation::effects::Alloc alloc) {
         MarkTrack& track = track_of_(source_);
         const uint64_t mark = next_boundary_;
         if (track.holds(mark)) {
@@ -1402,7 +1426,8 @@ private:
                 if (period < K || !has_real_op_since_(mark - period) || !history_.is_square(mark, period)) continue;
                 if (period != period_ && !history_.is_window_unique_in_body(mark, period)) {
                     track.refuse_phase();
-                    switch_source_(alloc, strongest_live_source_());
+                    for (const ::fixy::AllocError refused : try_switch_source_(alloc, strongest_live_source_()).err())
+                        return lose_op_(refused);
                     return false;
                 }
                 if (period != period_) {

@@ -677,8 +677,9 @@ class CrucibleMode(TorchDispatchMode):
     def flush(self):
         """Wait until the background thread processed each recorded op.
 
-        Raises RuntimeError when the background thread stopped first, because
-        the ops after that point stay unprocessed.
+        Raises RuntimeError when the background thread stopped first, or when the
+        host refused it memory for the next op, because the ops after that point
+        stay unprocessed.
         """
         self._vessel.flush(self._handle)
 

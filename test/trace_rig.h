@@ -416,10 +416,14 @@ public:
         return pop_batch_erased_(erased_run_(std::move(runs))...);
     }
 
-    [[nodiscard]] TraceRing::OpColumns pop_columns(TraceRing::ParkEntries most) noexcept {
+    [[nodiscard]] ::fixy::Result<TraceRing::OpColumns, ::fixy::AllocError>
+    try_pop_columns(TraceRing::ParkEntries most) noexcept {
         return local_.with_consumer([most](TraceRing::Consumer& end) noexcept {
-            return TraceRing::pop_columns(end, ::foundation::effects::testing::test().alloc, most);
+            return TraceRing::try_pop_columns(end, ::foundation::effects::testing::test().alloc, most);
         });
+    }
+    [[nodiscard]] TraceRing::OpColumns pop_columns(TraceRing::ParkEntries most) noexcept {
+        return try_pop_columns(most).expect("the host has memory for the columns of a pop");
     }
 
     // Empties the ring, with the pair of its two ends.

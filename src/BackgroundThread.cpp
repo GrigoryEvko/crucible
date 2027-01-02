@@ -3,7 +3,8 @@
 // channels and the four pipeline stages.  The trace graph build is in
 // src/BackgroundThreadTraceBuild.cpp, the memory plan and the publish of a region
 // are in src/BackgroundThreadMemoryPlan.cpp, and the turns of the purge of the
-// host are in src/BackgroundThreadPurge.cpp.
+// host are in src/BackgroundThreadPurge.cpp.  The cut of the held ops and the
+// messages of the detect stage are in src/PendingOps.cpp.
 //
 // Only this translation unit instantiates the pipeline: run_pipeline_ holds
 // the body of run_in_row, over fixy::BgLoadCtx, the one context that admits
@@ -102,6 +103,9 @@ struct GraphPublishTag {};
 //   - After a pop of few ops, a drain stage with a CPU of its own rests on
 //     drain_rest_park_ of BackgroundThread for kDrainRest, with no spin.  A flush
 //     and a stop end the rest at once.
+//   - After a refusal of memory for one op, the drain stage rests on the same word for
+//     kRefusalRest, and a detect stage whose marker got no memory rests on detect_park_
+//     (rest_after_refusal).
 //   - The exit of a forward and a flush ask the drain stage for the ops of the
 //     ring, and they wake a stage that parks on the ring at once
 //     (BackgroundThread::ask_drain_).  An exit wakes no stage that rests, so it
@@ -261,6 +265,12 @@ static_assert(uint64_t{kWaitOps} * kMostLiveRecords <= MetaLog::MIN_CAPACITY / 2
 inline constexpr size_t kFewOps = 64;
 inline constexpr ::fixy::Quantity<::fixy::unit::Nanosecond, uint64_t> kDrainRest{uint64_t{30000}};
 
+// The rest of a stage after the host refused it memory (rest_after_refusal).  A refused take makes
+// some calls of the kernel, and a stage with no rest would use a whole CPU for them.  With this rest,
+// it uses less than one percent of one.  A program that records an op each microsecond fills a sixth of the
+// trace ring in this time, so a host that has memory again soon costs the program no op.
+inline constexpr ::fixy::Quantity<::fixy::unit::Nanosecond, uint64_t> kRefusalRest{uint64_t{10000000}};
+
 // The records and the ops of a region, added, that make its build a large one (has_large_build_ of
 // BackgroundThread): half of the records that the metadata log holds ready.  A build takes about
 // 0.25 us for each record and for each op.  The fastest programs of PyTorch give a record in about
@@ -354,6 +364,17 @@ using DroppedRegion = ::fixy::OneOf<BuiltRegion::Parts, PlanPacking, PlannedRegi
 // of foundation/alloc/Demand.h).
 struct DrainHand {
     ::fixy::Option<::fixy::Box<BgTraceBatch, ::fixy::HandedOn>> made{};
+
+    // The count of the ops of the message, or zero with none.
+    [[nodiscard]] size_t count_ops() const noexcept {
+        return made.match([](::fixy::Box<BgTraceBatch> const& batch) noexcept { return batch->ops.size(); },
+                          []() noexcept { return size_t{0}; });
+    }
+    // The position in the metadata log of the last op with records, or none (last_records_of).
+    [[nodiscard]] ::fixy::Option<MetaIndex> last_records() const noexcept {
+        return made.match([](::fixy::Box<BgTraceBatch> const& batch) noexcept { return last_records_of(batch->ops); },
+                          []() noexcept { return ::fixy::Option<MetaIndex>{::fixy::none}; });
+    }
 };
 struct DetectHand {
     ::fixy::Box<BgTraceBatch, ::fixy::WithHolder> batch;
@@ -549,6 +570,26 @@ void wait_on_word(auto const& ctx, ::fixy::concurrent::ParkWord const& word, boo
     }
 }
 
+// The rest of a stage after the host refused it the memory to go on.  It ends when is_due(parts...)
+// holds, whose causes notify the word as those of wait_on_word do, or after kRefusalRest, and the
+// stage then asks the host again.  The stage does not spin, because the memory of the host comes
+// from no stage.  A clock that does not read gives a rest up to the next cause.
+template <class IsDue, class... Parts>
+void rest_after_refusal(auto const& ctx, ::fixy::concurrent::ParkWord const& word, IsDue const& is_due,
+                        Parts&... parts) noexcept {
+    const ::fixy::Option<::fixy::futex::Deadline> end =
+        ::fixy::futex::Deadline::after(
+            ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx),
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
+            kRefusalRest.raw())
+            .ok();
+    for (::fixy::futex::Deadline const deadline : end) {
+        static_cast<void>(word.park_unless_until(ctx, deadline, is_due, parts...));
+        return;
+    }
+    static_cast<void>(word.park_unless(ctx, is_due, parts...));
+}
+
 // The messages that the build stage can have in front of a marker that goes.  A stage that waits
 // for the last of them sleeps one time more for each short work, when the stages share their CPUs.
 // The markers take at most so many places of the channel, and the works have the others.
@@ -566,20 +607,27 @@ inline constexpr size_t kMostMessagesAhead = 3;
 // marker stays for the batch to join.  With no kept marker the call waits for nothing, so
 // an idle stage waits on its channel alone.
 //
+// send_marker tells whether the marker went.  When the host refuses its message, the marker
+// stays, and the stage rests up to the next batch or up to the next try (rest_after_refusal).
+//
 // Batches is the consumer end that the input of the stage holds.  The check of a park gets
 // that end and not the input, which also names the owner (ParkPart of
 // fixy/concurrent/ParkWord.h).
 template <class Batches, class Output, class SendMarker>
 void settle_marker(auto const& ctx, ::fixy::concurrent::ParkWord const& word, Batches const& batches, Output& output,
                    KeptMarker& kept, SendMarker const& send_marker, bool can_spin) noexcept {
-    if (kept.is_none()) return;
     const ::foundation::effects::cap::Nondet nondet =
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
+    const auto has_batch = [nondet](Batches const& end) noexcept { return end.has_item_or_end(nondet); };
     const auto is_due = [nondet](Batches const& end, Output const& works) noexcept {
         return can_marker_go(works, nondet) || end.has_item_or_end(nondet);
     };
-    wait_on_word(ctx, word, can_spin, is_due, batches, std::as_const(output));
-    if (can_marker_go(output, nondet)) send_marker(output, kept);
+    while (!kept.is_none()) {
+        wait_on_word(ctx, word, can_spin, is_due, batches, std::as_const(output));
+        if (!can_marker_go(output, nondet) || send_marker(output, kept)) return;
+        rest_after_refusal(ctx, word, has_batch, batches);
+        if (has_batch(batches)) return;
+    }
 }
 
 // Waits until the messages in flight leave room for one of rows rows (RowsInFlight).  The
@@ -817,8 +865,9 @@ BackgroundThread::list_bounded_parts(::fixy::ByteCount log_budget, PipelineLimit
     using detail::bg_pipeline::PublishHand;
     static constexpr PartBound ring = bound_part<TraceRing>();
     static constexpr PartBound batches = bound_part<Pipeline::TraceBatchChannel, DrainHand, DetectHand>();
-    // The detect stage counts the rows of a work before its cut, and the build stage gives them
-    // back after its chunks ended.  So the count holds the rows of each work, also of one in hand.
+    // The detect stage waits for the room of the rows of a work before its cut, and only that stage
+    // takes room.  The build stage gives the rows back after the chunks of the work ended.  So the
+    // limit holds for the rows of all works together, also with one in hand.
     static constexpr PartBound works =
         bound_part<Pipeline::BuildWorkChannel, DetectHand, BuildHand,
                    ::foundation::alloc::SharedLimit<decltype(BackgroundThread::rows_in_flight_)>>();
@@ -937,41 +986,21 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
     build_state_(BuildStage{}).scratch.arena.set_retained_limit(scratch_retained_limit_);
 }
 
-::fixy::Box<BgBuildWork> BackgroundThread::DetectState::make_commit_work(DetectStage const& stage,
-                                                                         ::foundation::effects::Alloc alloc,
-                                                                         BgGraphCommit commit) const {
-    MetaIndex const meta_floor = this->meta_floor(stage);
-    return ::fixy::mint_box_built<BgBuildWork>(alloc, [commit, meta_floor, tail_floor = tail_cursor]() noexcept {
-        return BgBuildWork{.commit_only = true,
-                           .commit_count = commit.commit_count,
-                           .looked_marks = commit.looked_marks,
-                           .meta_floor = meta_floor,
-                           .tail_floor = tail_floor};
-    });
-}
-
-::fixy::Option<TailRecord> BackgroundThread::DetectState::take_tail(DetectStage const& /*stage*/,
-                                                                    MetaLogConsumerView log) noexcept {
-    const uint64_t position = ::fixy::bit_cast<uint64_t>(trace_cursor);
-    trace_cursor = TracePosition{position + 1};
-    const TailRecord next = tail_cursor;
-    if (next == log->tails_produced()) [[likely]]
-        return ::fixy::none;
-    const uint64_t paired = ::fixy::bit_cast<uint64_t>(log->copy_tail(next).trace_position());
+::fixy::Option<ScalarTail> BackgroundThread::DetectState::take_tail_at(DetectStage const& /*stage*/,
+                                                                       MetaLogConsumerView log,
+                                                                       uint64_t position) noexcept {
+    const ScalarTail tail = log->copy_tail(tail_cursor);
+    const uint64_t paired = ::fixy::bit_cast<uint64_t>(tail.trace_position());
     CRUCIBLE_FATAL_INVARIANT(paired >= position);
     if (paired != position) return ::fixy::none;
-    tail_cursor = TailRecord{::fixy::bit_cast<uint64_t>(next) + 1};
-    return ::fixy::some(next);
+    tail_cursor = TailRecord{::fixy::bit_cast<uint64_t>(tail_cursor) + 1};
+    return ::fixy::some(tail);
 }
 
-// The record path reserves the slot of the ring before the log takes the
-// records of an op (try_record of crucible/ValidatedOp.h), so a full ring refuses the op
-// before the log takes its records.  Only an append to the log alone, such
-// as in a test, leaves records that no op names.  A later valid index is
-// then past the cursor, and the records between the two are dead.  The
-// floor passes them with the next op.
-HeldRecords BackgroundThread::DetectState::take_records(DetectStage const& /*stage*/, TraceRing::Entry const& entry,
-                                                        MetaIndex meta_start) noexcept {
+// The loop of the detect stage runs the next three for each op, and it holds their bodies in line.
+CRUCIBLE_INLINE HeldRecords BackgroundThread::DetectState::take_records(DetectStage const& /*stage*/,
+                                                                        TraceRing::Entry const& entry,
+                                                                        MetaIndex meta_start) noexcept {
     if (!meta_start.is_valid()) return HeldRecords::unnamed_at(meta_cursor);
     CRUCIBLE_FATAL_INVARIANT(is_at_or_after(meta_start, meta_cursor));
     // Two counts of 16 bits sum to less than the capacity of the log, so the
@@ -982,20 +1011,35 @@ HeldRecords BackgroundThread::DetectState::take_records(DetectStage const& /*sta
     return HeldRecords::named_at(meta_start);
 }
 
-void BackgroundThread::DetectState::hold_op(DetectStage const& stage, ::foundation::effects::Alloc alloc,
-                                            MetaLogConsumerView log, TraceRing::Entry const& entry,
-                                            MetaIndex meta_start, ScopeHash scope_hash, CallsiteHash callsite_hash,
-                                            OpDepth depth) noexcept {
+CRUCIBLE_INLINE ::fixy::Option<ScalarTail> BackgroundThread::DetectState::take_tail(DetectStage const& stage,
+                                                                                    MetaLogConsumerView log) noexcept {
+    const uint64_t position = ::fixy::bit_cast<uint64_t>(trace_cursor);
+    trace_cursor = TracePosition{position + 1};
+    if (tail_cursor == log->tails_produced()) [[likely]]
+        return ::fixy::none;
+    return take_tail_at(stage, log, position);
+}
+
+CRUCIBLE_INLINE ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+BackgroundThread::DetectState::try_hold_op(DetectStage const& stage, ::foundation::effects::Alloc alloc,
+                                           MetaLogConsumerView log, TraceRing::Entry const& entry, MetaIndex meta_start,
+                                           ScopeHash scope_hash, CallsiteHash callsite_hash, OpDepth depth) noexcept {
     const HeldRecords records = take_records(stage, entry, meta_start);
-    take_tail(stage, log)
-        .match(
-            [&ops = pending_ops, alloc, log, &entry, records, scope_hash, callsite_hash,
-             depth](TailRecord tail) noexcept {
-                ops.push_tailed(alloc, entry, records, scope_hash, callsite_hash, depth, log->copy_tail(tail));
-            },
-            [&ops = pending_ops, alloc, &entry, records, scope_hash, callsite_hash, depth]() noexcept {
-                ops.push(alloc, entry, records, scope_hash, callsite_hash, depth);
-            });
+    const ::fixy::Option<ScalarTail> taken = take_tail(stage, log);
+    return taken.match(
+        [&ops = pending_ops, alloc, &entry, records, scope_hash, callsite_hash,
+         depth](ScalarTail const& tail) noexcept {
+            return ops.try_push_tailed(alloc, entry, records, scope_hash, callsite_hash, depth, tail);
+        },
+        [&ops = pending_ops, alloc, &entry, records, scope_hash, callsite_hash, depth]() noexcept {
+            return ops.try_push(alloc, entry, records, scope_hash, callsite_hash, depth);
+        });
+}
+
+CRUCIBLE_COLD void BackgroundThread::DetectState::lose_held_ops(DetectStage const& /*stage*/) noexcept {
+    detector.note_gap();
+    pending_ops.clear();
+    ++refused_blocks;
 }
 
 void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& stage, MetaLogConsumerView log) noexcept {
@@ -1032,48 +1076,6 @@ uint32_t BackgroundThread::DetectState::count_rows_of_cut(DetectStage const& /*s
                                                           uint32_t ops_past) const noexcept {
     const uint32_t before_the_cut = ::fixy::saturating_sub(static_cast<uint32_t>(pending_ops.size()), ops_past);
     return ::fixy::min(before_the_cut, uint32_t{detector.last_completed_len});
-}
-
-::fixy::Option<::fixy::Box<BgBuildWork>>
-BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& stage,
-                                                            ::foundation::effects::Alloc alloc, StreamPoint reset_point,
-                                                            uint32_t ops_past, BgGraphCommit in_front) {
-    const uint32_t completed_len = count_rows_of_cut(stage, ops_past);
-    // The bound of a work (BgBuildWork::most_rows), one test for each iteration.
-    CRUCIBLE_FATAL_INVARIANT(completed_len <= BgBuildWork::most_rows.raw());
-    pending_ops.drop_oldest(::fixy::saturating_sub(::fixy::saturating_sub(pending_ops.size(), uint64_t{ops_past}),
-                                                   uint64_t{completed_len}));
-
-    ::fixy::Option<::fixy::Box<BgBuildWork>> built{::fixy::none};
-    if (completed_len > 0) {
-        // The chunks of the oldest completed_len held ops and of their tails move
-        // into the work.  The ops past the iteration begin the next one, and the
-        // stage keeps them, in at most one new chunk of each queue.  The object
-        // starts in the storage of the Box.
-        FoldableNumericsHash const numerics = stream_numerics;
-        // The exit of a forward leaves no op past the iteration.
-        const IterationDetector::ForwardOwner forward =
-            ops_past == 0 ? detector.last_forward() : IterationDetector::ForwardOwner{};
-        // The floor of the marker in front: the oldest held op is the first op of the work.
-        MetaIndex const floor = this->meta_floor(stage);
-        // The floor behind the work: the first op after it, or the cursor when no op is left.
-        MetaIndex const floor_behind =
-            pending_ops.size() == completed_len ? meta_cursor : pending_ops.record_start(completed_len);
-        built = ::fixy::some(::fixy::mint_box_built<BgBuildWork>(
-            alloc, [&stage_ops = pending_ops, alloc, completed_len, reset_point, numerics, forward, in_front, floor,
-                    floor_behind, tail_floor = tail_cursor]() noexcept {
-                return BgBuildWork{.commit_count = in_front.commit_count,
-                                   .looked_marks = in_front.looked_marks,
-                                   .reset_point = reset_point,
-                                   .numerics = numerics,
-                                   .meta_floor = floor,
-                                   .tail_floor = tail_floor,
-                                   .floor_behind = floor_behind,
-                                   .ops = stage_ops.take_oldest(alloc, completed_len),
-                                   .forward = forward};
-            }));
-    }
-    return built;
 }
 
 void BackgroundThread::DetectState::skip_op(DetectStage const& stage, MetaLogConsumerView log,
@@ -1403,24 +1405,54 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
     // with its proof, which lives for the loop on the thread of the stage.
     TraceRingSide& ring_side = *owner.ring_;
     DrainStage const stage{};
-    // One pop: the ops that the ring holds, at most BATCH_SIZE, in columns of
-    // their count.  The program can wait for the slots that the pop gives back.
-    auto const pop = [&ring_side, &stage, &ctx, &room = std::as_const(owner.room_), alloc]() noexcept {
-        TraceRing::OpColumns popped = ring_side.with_end(stage, [alloc](TraceRing::Consumer& ring) noexcept {
-            return TraceRing::pop_columns(ring, alloc, TraceRing::ParkEntries::constant<BATCH_SIZE>());
+    // The ops that the ring holds.
+    auto const count_waiting = [&ring_side]() noexcept {
+        return uint64_t{ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.size().peek(); })};
+    };
+    // One pop of so many ops, which the ring holds, in columns of their count.
+    auto const pop = [&ring_side, &stage, alloc](uint64_t ops) noexcept {
+        return ring_side.with_end(stage, [alloc, ops](TraceRing::Consumer& ring) noexcept {
+            return TraceRing::try_pop_columns(
+                ring, alloc, TraceRing::ParkEntries::check(ops).expect("a pop takes one op to BATCH_SIZE ops"));
         });
-        if (popped.size() != 0)
+    };
+    // The most ops of the next pop.  A host that refuses the columns of a large batch can have
+    // memory for a smaller one, so the stage asks for half as many at each refusal.  A batch
+    // with no refusal doubles the count again, up to BATCH_SIZE.
+    uint64_t most_ops = BATCH_SIZE;
+    // Takes the ops of a ring that holds waiting ops into a message, or an empty message for an
+    // ask, or none.  The error says that the host has no memory for one op, or for the message.
+    // The block of the message comes first, and the slots of the ring go back last.  So a
+    // refusal leaves each op in the ring, where the next try finds it.  The program can wait
+    // for the slots.
+    auto const take =
+        [&ring_side, &ctx, &room = std::as_const(owner.room_), &pop, &most_ops,
+         alloc](uint64_t waiting,
+                bool answers_ask) noexcept -> ::fixy::Result<detail::bg_pipeline::DrainHand, ::fixy::AllocError> {
+        if (waiting == 0 && !answers_ask) return detail::bg_pipeline::DrainHand{};
+        CRUCIBLE_TRY(batch, ::fixy::try_mint_box_built<BgTraceBatch>(alloc, []() noexcept { return BgTraceBatch{}; }));
+        if (waiting != 0) {
+            uint64_t asked = ::fixy::min(most_ops, waiting);
+            ::fixy::Result<TraceRing::OpColumns, ::fixy::AllocError> popped = pop(asked);
+            most_ops = ::fixy::min(2 * most_ops, uint64_t{BATCH_SIZE});
+            while (popped.is_err() && asked > 1) [[unlikely]] {
+                asked /= 2;
+                most_ops = asked;
+                popped = pop(asked);
+            }
+            CRUCIBLE_TRY(ops, std::move(popped));
+            batch->ops = std::move(ops);
             room.tell(ctx, RoomCount::ring_slots,
                       ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.total_consumed(); }));
-        return popped;
+        }
+        return detail::bg_pipeline::DrainHand{.made = ::fixy::some(std::move(batch))};
     };
     // The end of the channel is a parameter, so the body captures no linear end.  The
     // detect stage can wait on its word and not on the channel (detect_park_), so each
     // push notifies that word too.
     ::fixy::concurrent::ParkWord const& detect_park = owner.detect_park_;
-    auto const push = [&ctx, &detect_park, alloc, can_spin](auto& output, TraceRing::OpColumns&& ops) noexcept {
-        detail::bg_pipeline::DrainHand hand{
-            .made = ::fixy::some(::fixy::mint_box<BgTraceBatch>(alloc, BgTraceBatch{.ops = std::move(ops)}))};
+    auto const push = [&ctx, &detect_park, can_spin](auto& output, detail::bg_pipeline::DrainHand&& hand) noexcept {
+        if (hand.made.is_none()) return;
         detail::bg_pipeline::push_some(ctx, output, hand.made.take(), can_spin);
         detect_park.notify();
     };
@@ -1489,25 +1521,39 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
     while (true) {
         if (owner.stop_requested.peek()) break;
 
-        // The stage reads the asks before the pop, so a pop that empties the
-        // ring takes each op that the caller of an ask published before it.  A
-        // pop of BATCH_SIZE ops can leave such ops in the ring, so the ask
-        // stays open, and the stage pops again with no wait.
+        // The stage reads the asks before the count of the ring, so the count holds
+        // each op that the caller of an ask published before it.  A pop can take
+        // fewer ops, and then the ask stays open, and the stage pops again with no
+        // wait.
         uint64_t const asks_now = asks.load_acquire();
         bool const was_asked = asks_now != asks_taken;
+        uint64_t const waiting = count_waiting();
 
-        TraceRing::OpColumns ops = pop();
-        if (ops.size() < BATCH_SIZE) asks_taken = asks_now;
+        ::fixy::Result<detail::bg_pipeline::DrainHand, ::fixy::AllocError> taken = take(waiting, was_asked);
+        if (taken.is_err()) [[unlikely]] {
+            // The ops and the ask stay for the next try.  A later ask of a flush and a stop
+            // end the rest at once.
+            owner.end_waits_at_refusal_(ctx);
+            auto const is_called_again = [&stop, &asks, asks_now]() noexcept {
+                return stop.peek() || asks.load_acquire() != asks_now;
+            };
+            detail::bg_pipeline::rest_after_refusal(ctx, std::as_const(owner.drain_rest_park_), is_called_again);
+            continue;
+        }
+        detail::bg_pipeline::DrainHand hand = std::move(taken).expect("the test above found no refusal");
+        size_t const ops = hand.count_ops();
+        bool const took_all = ops >= waiting;
+        if (took_all) asks_taken = asks_now;
         bool const was_idle = is_idle;
-        is_idle = ops.size() == 0 && !was_asked;
-        bool const took_few = !is_idle && ops.size() < detail::bg_pipeline::kFewOps;
+        is_idle = ops == 0 && !was_asked;
+        bool const took_few = !is_idle && took_all && ops < detail::bg_pipeline::kFewOps;
 
         // A producer that took a quarter of the ready segments of the metadata log soon needs the
         // next ones, so the publish stage gives them pages (log_tells_).  A log whose segments come
         // back in time has enough of them, and then the stage tells nothing.  A publish stage that can
         // share its CPU makes no page beside a large build, so it hears nothing up to the end of the
         // build.  A log at rest has few ready segments, and its producer needs them at its first ops.
-        uint64_t const quarter = detail::bg_pipeline::last_records_of(ops).match(
+        uint64_t const quarter = hand.last_records().match(
             [](MetaIndex start) noexcept { return start.raw() / detail::bg_pipeline::kToldRecords; },
             [asked_quarter]() noexcept { return asked_quarter; });
         bool const goes_on =
@@ -1516,8 +1562,8 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
         asked_quarter = quarter;
 
         // An ask gets a batch, also one with no op: the detect stage takes the
-        // exit of a forward at the end of a batch.
-        if (!is_idle) push(out, std::move(ops));
+        // exit of a forward at the end of a batch.  An idle drain has none.
+        push(out, std::move(hand));
 
         // The tell comes before the rest, so a producer whose batches are small tells too.
         if (goes_on || ends_rest) {
@@ -1534,10 +1580,16 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
 
     // The last batch of a run: the ops of the ring, and an ask that came before
     // the stop and has no answer.  So the exit of a forward before a stop gives
-    // the same regions, whether or not the stage read its ask before the stop.
+    // the same regions, whether or not the stage read its ask before the stop.  With
+    // no memory for the batch, the ops stay in the ring, as the ones past the batch do,
+    // and a later start of the pipeline reads them.
     bool const has_open_ask = asks.load_acquire() != asks_taken;
-    TraceRing::OpColumns ops = pop();
-    if (ops.size() > 0 || has_open_ask) push(out, std::move(ops));
+    ::fixy::Result<detail::bg_pipeline::DrainHand, ::fixy::AllocError> last = take(count_waiting(), has_open_ask);
+    if (last.is_err()) [[unlikely]] {
+        owner.end_waits_at_refusal_(ctx);
+    } else {
+        push(out, std::move(last).expect("the test above found no refusal"));
+    }
 
     std::move(out).close(ctx);
     detect_park.notify();
@@ -1574,10 +1626,20 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
     ::fixy::concurrent::ParkWord const& detect_park = owner.detect_park_;
     // Sends the kept marker.  It runs only between two batches, where no DetectHand lives.
     // So the marker is the one message of the stage outside of the channels, and the slots
-    // of DetectHand count it too.
-    const auto send_marker = [&stage, &detect, &ctx, alloc, can_spin](Output& output,
-                                                                      detail::KeptMarker& kept) noexcept {
-        detail::bg_pipeline::push_item(ctx, output, detect.make_commit_work(stage, alloc, kept.take()), can_spin);
+    // of DetectHand count it too.  False when the host refused the message, and the marker
+    // then stays, so no count gets lost.
+    const auto send_marker = [&owner, &stage, &detect, &ctx, alloc, can_spin](Output& output,
+                                                                              detail::KeptMarker& kept) noexcept {
+        ::fixy::Result<::fixy::Box<BgBuildWork>, ::fixy::AllocError> made =
+            detect.try_make_commit_work(stage, alloc, kept.sum());
+        if (made.is_err()) [[unlikely]] {
+            owner.end_waits_at_refusal_(ctx);
+            return false;
+        }
+        static_cast<void>(kept.take());
+        detail::bg_pipeline::push_item(ctx, output, std::move(made).expect("the test above found no refusal"),
+                                       can_spin);
+        return true;
     };
     const auto detect_next = [&owner, &stage, &detect, &detect_park, &send_marker, &ctx, alloc, log, ring,
                               can_spin](Input& input, Output& sink, detail::KeptMarker& kept_marker) noexcept {
@@ -1592,6 +1654,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         // gives no work, and the marker stays.  An iteration whose first ops the stage let go
         // gives no work either, because the log cannot hold its records
         // (DetectState::drop_unclaimable_ops), and a region of its other ops is no iteration.
+        // The same holds for an iteration whose work gets no memory.
         const auto push_iteration = [&stage, &detect_park, &ctx, alloc,
                                      can_spin](ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
                                                BoundarySources& sources, DetectState& state, MadeWork& made,
@@ -1600,24 +1663,34 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
             (void)iterations.bump();
             sources.bump(state.detector.boundary_source());
             const uint32_t work_rows = state.count_rows_of_cut(stage, ops_past);
-            if (work_rows != state.detector.last_completed_len) [[unlikely]] {
+            if (work_rows == 0 || work_rows != state.detector.last_completed_len) [[unlikely]] {
                 if (state.is_iteration_past_the_log(stage, ops_past)) sources.bump_past_the_log();
                 state.give_up_cut(stage, ops_past);
                 return;
             }
-            if (work_rows != 0) {
-                detail::bg_pipeline::wait_for_room(ctx, detect_park, std::as_const(in_flight), stage, work_rows,
-                                                   can_spin);
-                in_flight.take(stage, work_rows);
+            detail::bg_pipeline::wait_for_room(ctx, detect_park, std::as_const(in_flight), stage, work_rows, can_spin);
+            made = state
+                       .try_prepare_iteration_build_work(stage, alloc, reset.applied_by_detect_stage(stage), ops_past,
+                                                         kept.sum())
+                       .ok();
+            if (made.is_none()) [[unlikely]] {
+                ++state.refused_blocks;
+                state.give_up_cut(stage, ops_past);
+                return;
             }
-            made = state.prepare_iteration_build_work(stage, alloc, reset.applied_by_detect_stage(stage), ops_past,
-                                                      work_rows == 0 ? BgGraphCommit{} : kept.take());
+            // The work carries the marker, and its rows count from here on.
+            static_cast<void>(kept.take());
+            in_flight.take(stage, work_rows);
             detail::bg_pipeline::push_some(ctx, output, made.take(), can_spin);
         };
+        // A host that refuses the stage a chunk for an op costs the held ops and the rest of the
+        // batch (DetectState::lose_held_ops).  So a host with no memory gets one refused request
+        // for each batch and not some for each op, and the stage keeps pace with the program.
         const auto detect_rows = [&stage, &push_iteration, alloc, log,
                                   ring](auto rows, ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
                                         BoundarySources& sources, DetectState& state, MadeWork& made,
                                         WorkRows& in_flight, detail::KeptMarker& kept, Output& output) noexcept {
+            bool has_memory = true;
             for (const auto row : rows.rows()) {
                 TraceRing::Entry const& entry = rows.at(::fixy::index<0>(), row);
                 MetaIndex const meta_start = rows.at(::fixy::index<1>(), row);
@@ -1628,15 +1701,27 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
                 if (ring->has_gap_from(state.trace_cursor)) [[unlikely]]
                     state.detector.note_gap();
                 ++state.stream_ops;
-                if (state.detector.is_between_forwards()) {
+                if (state.detector.is_between_forwards() || !has_memory) {
                     state.skip_op(stage, log, entry, meta_start);
                     continue;
                 }
 
-                state.hold_op(stage, alloc, log, entry, meta_start, rows.at(::fixy::index<2>(), row),
-                              rows.at(::fixy::index<3>(), row), rows.at(::fixy::index<4>(), row));
-
-                if (state.detector.check(alloc, entry.schema_hash, entry.shape_hash))
+                if (state
+                        .try_hold_op(stage, alloc, log, entry, meta_start, rows.at(::fixy::index<2>(), row),
+                                     rows.at(::fixy::index<3>(), row), rows.at(::fixy::index<4>(), row))
+                        .is_err()) [[unlikely]] {
+                    state.lose_held_ops(stage);
+                    has_memory = false;
+                    continue;
+                }
+                const ::fixy::Result<bool, ::fixy::AllocError> ends_iteration =
+                    state.detector.check(alloc, entry.schema_hash, entry.shape_hash);
+                if (ends_iteration.is_err()) [[unlikely]] {
+                    state.lose_held_ops(stage);
+                    has_memory = false;
+                    continue;
+                }
+                if (ends_iteration.is_ok_and([](bool ends) noexcept { return ends; }))
                     push_iteration(reset, iterations, sources, state, made, in_flight, kept, output,
                                    IterationDetector::K);
                 state.drop_unclaimable_ops(stage, log);
@@ -1645,6 +1730,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
             // bits.
             return static_cast<uint32_t>(rows.size());
         };
+        const uint64_t refused_before = detect.refused_blocks;
         const uint32_t op_count = ::foundation::core::with_view(
             hand.batch,
             [&detect_rows](BgTraceBatch const& ops, ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
@@ -1677,6 +1763,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         // this batch releases their records.  A full log refuses the records of the next
         // op, and that op can come late.
         detect.drop_unclaimable_ops(stage, log);
+        if (detect.refused_blocks != refused_before) [[unlikely]]
+            owner.tell_refused_memory_();
         // The program can wait for the places of the marks that this batch took.
         owner.room_.tell(ctx, RoomCount::forward_marks, owner.reset_.taken_marks());
 
@@ -1693,9 +1781,12 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         return StageStep::Next;
     };
     detail::KeptMarker kept{};
+    for (BgGraphCommit const& left : detect.left_marker.take())
+        kept.join(left);
     while (detect_next(in, out, kept) == StageStep::Next) {}
-    // The stream of the batches has its end.  No later work carries the marker.
-    if (!kept.is_none()) send_marker(out, kept);
+    // The stream of the batches has its end.  No later work carries the marker, and with no
+    // memory for its message it waits for the next run.
+    if (!kept.is_none() && !send_marker(out, kept)) detect.left_marker = ::fixy::some(kept.take());
     std::move(out).close(ctx);
     std::move(in).close(ctx);
 }
@@ -2231,6 +2322,16 @@ CRUCIBLE_COLD void BackgroundThread::tell_refused_memory_() noexcept {
     ::fixy::report(::fixy::Sink::Err,
                    "[crucible] the host refused memory to the background pipeline, so an iteration gives no region.  A "
                    "later iteration can give it\n");
+}
+
+// The store comes before the two notifies, so a wait that reads the old count sleeps on a count
+// of its events that the notify then moves (the protocol of fixy/concurrent/EventCount.h).
+template <class Ctx>
+CRUCIBLE_COLD void BackgroundThread::end_waits_at_refusal_(Ctx const& ctx) noexcept {
+    static_cast<void>(intake_refusals_.fetch_add_acq_rel(1));
+    processed_events_.notify_all(ctx);
+    room_.tell_end(ctx);
+    tell_refused_memory_();
 }
 
 // Only a Stopped handle calls this, and no pipeline runs while it lives, so

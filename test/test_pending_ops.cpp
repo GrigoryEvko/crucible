@@ -97,11 +97,16 @@ void push_op(PendingOps& ops, Stream stream, std::uint64_t label) {
     crucible::ScopeHash const scope{label + 2};
     crucible::CallsiteHash const callsite{label + 3};
     crucible::OpDepth const depth{::fixy::wrapping_narrow<std::uint16_t>(label % 7)};
-    if (stream.has_tail_at(label)) {
-        ops.push_tailed(kAlloc, entry, records_at(label), scope, callsite, depth, tail_at(label));
-    } else {
-        ops.push(kAlloc, entry, records_at(label), scope, callsite, depth);
-    }
+    bool const is_pushed =
+        stream.has_tail_at(label)
+            ? ops.try_push_tailed(kAlloc, entry, records_at(label), scope, callsite, depth, tail_at(label)).is_ok()
+            : ops.try_push(kAlloc, entry, records_at(label), scope, callsite, depth).is_ok();
+    CRUCIBLE_TEST_ASSERT(kTest, is_pushed && "the host has memory for the held ops");
+}
+
+// The count oldest ops with their tails, which leave the held ones.
+[[nodiscard]] PendingOps cut_oldest(PendingOps& ops, std::uint64_t count) {
+    return PendingOps::try_take_front_blocks(ops, kAlloc, count).expect("the host has memory for a cut").cut();
 }
 
 [[nodiscard]] crucible::GatheredOps gather(PendingOps& ops) {
@@ -151,7 +156,7 @@ void check_a_cut(Stream stream, std::uint64_t dropped, std::uint64_t taken, std:
 
     std::uint64_t const chunks = ops.chunk_count();
     std::uint64_t const edge = dropped + taken;
-    crucible::BgBuildWork work{.floor_behind = records_at(edge).record_start(), .ops = ops.take_oldest(kAlloc, taken)};
+    crucible::BgBuildWork work{.floor_behind = records_at(edge).record_start(), .ops = cut_oldest(ops, taken)};
     PendingOps& cut = work.ops;
     CRUCIBLE_TEST_ASSERT(kTest, cut.size() == taken && ops.size() == kept);
     CRUCIBLE_TEST_ASSERT(kTest, counts_of(cut) == count_tails(stream, dropped, edge));
@@ -244,11 +249,12 @@ void test_a_cut_can_hold_only_empty_tails() {
                 push_op(ops, kEach, label);
             ops.drop_oldest(kEarlier);
             for (std::uint64_t op = 0; op < empties; ++op)
-                ops.push_tailed(kAlloc, {}, crucible::HeldRecords{}, {}, {}, {}, ScalarTail{});
+                CRUCIBLE_TEST_ASSERT(
+                    kTest, ops.try_push_tailed(kAlloc, {}, crucible::HeldRecords{}, {}, {}, {}, ScalarTail{}).is_ok());
             for (std::uint64_t label = kEarlier; label < 2 * kEarlier; ++label)
                 push_op(ops, kEach, label);
 
-            PendingOps cut = ops.take_oldest(kAlloc, empties);
+            PendingOps cut = cut_oldest(ops, empties);
             cut.drop_oldest(dropped);
             std::uint64_t const left = empties - dropped;
             CRUCIBLE_TEST_ASSERT(kTest, counts_of(cut) == (TailCounts{.tails = left, .scalars = 0}));

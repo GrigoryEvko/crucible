@@ -5,6 +5,8 @@
 // iteration, a period that stops holding, and the refuted period that must
 // survive a restart.
 
+#include "detector_rig.h"
+
 #include <crucible/IterationDetector.h>
 #include <crucible/IterationDetectorState.h>
 #include <fixy/ScopedView.h>
@@ -27,13 +29,11 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 using crucible::IterationDetector;
 using crucible::SchemaHash;
 using crucible::ShapeHash;
+using crucible::test::check_op;
 
 namespace {
 
 constexpr uint32_t K = IterationDetector::K;
-
-// The allocation capability of each detector of the test.
-constexpr ::foundation::effects::Alloc kAlloc = ::foundation::effects::testing::test().alloc;
 
 SchemaHash H(uint64_t v) { return SchemaHash{v}; }
 
@@ -103,7 +103,7 @@ enum class TailCount : std::size_t {
     for (uint64_t n = 0; n < total; ++n, ++op_index) {
         const Op op = *body.get((std::to_underlying(first_offset) + n) % body.size())
                            .expect("a position modulo the size is in the body");
-        if (detector.check(kAlloc, SchemaHash{op.schema}, ShapeHash{op.shape}))
+        if (check_op(detector, SchemaHash{op.schema}, ShapeHash{op.shape}))
             static_cast<void>(
                 boundaries.append(Boundary{op_index, detector.last_completed_len, detector.boundary_source()})
                     .expect("the boundaries of one feed fit kBoundaryCapacity"));
@@ -352,7 +352,7 @@ struct ForegroundRun {
         }
         if (run.mode == ForegroundMode::Records) {
             static_cast<void>(recorded.append(op).expect("the ops since a restart fit kRecordedCapacity"));
-            if (!detector.check(kAlloc, SchemaHash{op.schema}, ShapeHash{op.shape})) continue;
+            if (!check_op(detector, SchemaHash{op.schema}, ShapeHash{op.shape})) continue;
             const std::size_t length = detector.last_completed_len;
             const std::size_t first = recorded.size() - K - length;
             pending.clear();
@@ -391,12 +391,12 @@ struct ForegroundRun {
 
 void test_signature_build_requires_K_ops() {
     IterationDetector d;
-    CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, H(1)));
-    CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, H(2)));
-    CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, H(3)));
-    CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, H(4)));
+    CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, H(1)));
+    CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, H(2)));
+    CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, H(3)));
+    CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, H(4)));
     CRUCIBLE_TEST_ASSERT(kTest, d.signature_len.get() == 4);
-    CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, H(5)));
+    CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, H(5)));
     CRUCIBLE_TEST_ASSERT(kTest, d.signature_len.get() == 5);
     ::fixy::check::pass(kTest, "  test_signature_build:            PASSED\n");
 }
@@ -405,18 +405,18 @@ void test_boundary_needs_two_equal_iterations() {
     IterationDetector d;
     const ::fixy::FixedArray<SchemaHash, 5> sig{H(100), H(200), H(300), H(400), H(500)};
     for (auto h : sig)
-        CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, h));
+        CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, h));
     // One repeat is one iteration and nothing to compare it with.
     for (auto h : sig)
-        CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, h));
+        CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, h));
     CRUCIBLE_TEST_ASSERT(kTest, !d.confirmed);
     CRUCIBLE_TEST_ASSERT(kTest, d.boundaries_detected.get() == 0);
     // The third copy completes the square. The boundary fires on its last op.
-    CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, sig.at(::fixy::index<0>())));
-    CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, sig.at(::fixy::index<1>())));
-    CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, sig.at(::fixy::index<2>())));
-    CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, sig.at(::fixy::index<3>())));
-    CRUCIBLE_TEST_ASSERT(kTest, d.check(kAlloc, sig.at(::fixy::index<4>())));
+    CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, sig.at(::fixy::index<0>())));
+    CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, sig.at(::fixy::index<1>())));
+    CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, sig.at(::fixy::index<2>())));
+    CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, sig.at(::fixy::index<3>())));
+    CRUCIBLE_TEST_ASSERT(kTest, check_op(d, sig.at(::fixy::index<4>())));
     CRUCIBLE_TEST_ASSERT(kTest, d.confirmed);
     CRUCIBLE_TEST_ASSERT(kTest, d.last_completed_len == 5);
     CRUCIBLE_TEST_ASSERT(kTest, d.boundaries_detected.get() == 1);
@@ -430,13 +430,13 @@ void test_unequal_iterations_do_not_fire() {
     IterationDetector d;
     const ::fixy::FixedArray<SchemaHash, 5> sig{H(1), H(2), H(3), H(4), H(5)};
     for (auto h : sig)
-        CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, h));
+        CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, h));
     for (auto h : sig)
-        CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, h));
+        CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, h));
     for (uint64_t i = 0; i < 10; i++)
-        CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, H(1000 + i)));
+        CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, H(1000 + i)));
     for (auto h : sig)
-        CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, h));
+        CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, h));
     CRUCIBLE_TEST_ASSERT(kTest, d.boundaries_detected.get() == 0);
     CRUCIBLE_TEST_ASSERT(kTest, !d.confirmed);
     ::fixy::check::pass(kTest, "  test_unequal_iterations:         PASSED\n");
@@ -450,11 +450,11 @@ void test_broken_period_is_refuted() {
     CRUCIBLE_TEST_ASSERT(kTest, d.confirmed);
 
     // The next iteration breaks after three ops.
-    CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, H(1)));
-    CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, H(2)));
-    CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, H(3)));
-    CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, H(999)));
-    CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, H(1)));
+    CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, H(1)));
+    CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, H(2)));
+    CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, H(3)));
+    CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, H(999)));
+    CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, H(1)));
     CRUCIBLE_TEST_ASSERT(kTest, !d.confirmed);
     CRUCIBLE_TEST_ASSERT(kTest, d.refuted_count_ == 1);
     ::fixy::check::pass(kTest, "  test_broken_period:              PASSED\n");
@@ -540,7 +540,7 @@ enum class MarkTiming : std::uint8_t {
         const uint32_t position =
             ::fixy::narrow<uint32_t>(op_index % length).expect("a position in a body of 46 ops fits 32 bits");
         const Op op = op_at(body, BodyOffset{position});
-        if (detector.check(kAlloc, SchemaHash{op.schema}, ShapeHash{op.shape}))
+        if (check_op(detector, SchemaHash{op.schema}, ShapeHash{op.shape}))
             static_cast<void>(
                 boundaries.append(Boundary{op_index, detector.last_completed_len, detector.boundary_source()})
                     .expect("the boundaries of one feed fit kBoundaryCapacity"));
@@ -639,7 +639,7 @@ enum class Marking : std::uint8_t {
         }
         const Op op =
             op_at(body, BodyOffset{::fixy::narrow<uint32_t>(position).expect("a position in a body fits 32 bits")});
-        if (detector.check(kAlloc, SchemaHash{op.schema}, ShapeHash{op.shape}))
+        if (check_op(detector, SchemaHash{op.schema}, ShapeHash{op.shape}))
             static_cast<void>(
                 boundaries.append(Boundary{op_index, detector.last_completed_len, detector.boundary_source()})
                     .expect("the boundaries of one feed fit kBoundaryCapacity"));
@@ -781,7 +781,7 @@ void test_marked_iterations_of_other_lengths() {
     for (uint64_t iteration = 0; iteration < 10; ++iteration) {
         for (uint64_t op = 0; op < 30; ++op, ++op_index) {
             if (op == 0) never.note_mark(MarkKind::iteration_entry, op_index, op_index);
-            reported += never.check(kAlloc, SchemaHash{0xE000 + iteration * 64 + op}, ShapeHash{0xE0}) ? 1u : 0u;
+            reported += check_op(never, SchemaHash{0xE000 + iteration * 64 + op}, ShapeHash{0xE0}) ? 1u : 0u;
         }
     }
     CRUCIBLE_TEST_ASSERT(kTest, reported == 0);
@@ -813,7 +813,7 @@ void test_the_search_after_the_marks_knows_the_history() {
     uint64_t first_of_search = 0;
     for (uint64_t op_index = 0; op_index < 9 * kOps && first_of_search == 0; ++op_index) {
         if (op_index % kOps == 0 && op_index <= kLastMark) d.note_mark(MarkKind::iteration_entry, op_index, op_index);
-        const bool is_boundary = d.check(kAlloc, SchemaHash{0xF000 + op_index % kOps}, ShapeHash{0xF0});
+        const bool is_boundary = check_op(d, SchemaHash{0xF000 + op_index % kOps}, ShapeHash{0xF0});
         if (is_boundary && d.boundary_source() == BoundarySource::periodicity) first_of_search = op_index;
     }
     // The marks live for two gaps after the last one.  The next op gives the
@@ -832,7 +832,7 @@ void test_a_mark_at_a_later_copy_names_no_phase() {
     bool is_boundary = false;
     for (; op_index < 40 && !is_boundary; ++op_index) {
         if (op_index == 0 || op_index == 5) d.note_mark(MarkKind::forward_entry, op_index, op_index);
-        is_boundary = d.check(kAlloc, SchemaHash{0xF100 + op_index % 2}, ShapeHash{0xF1});
+        is_boundary = check_op(d, SchemaHash{0xF100 + op_index % 2}, ShapeHash{0xF1});
     }
     CRUCIBLE_TEST_ASSERT(kTest, is_boundary && d.boundary_source() == BoundarySource::periodicity);
     CRUCIBLE_TEST_ASSERT(kTest, d.last_completed_len == 6 && d.period_root_ == 2 && d.phase_is_unique);
@@ -913,7 +913,7 @@ public:
     void give_op(Op op) {
         const uint64_t op_index = next_op_++;
         if (detector.is_between_forwards()) return;
-        if (detector.check(kAlloc, SchemaHash{op.schema}, ShapeHash{op.shape}))
+        if (check_op(detector, SchemaHash{op.schema}, ShapeHash{op.shape}))
             static_cast<void>(
                 boundaries.append(Boundary{op_index, detector.last_completed_len, detector.boundary_source()})
                     .expect("the boundaries of one feed fit kBoundaryCapacity"));
@@ -1166,7 +1166,7 @@ void test_refuted_period_survives_divergence_restart() {
     bool accepted_layer = false;
     for (; op_index < 46 * 4; ++op_index) {
         const Op op = op_at(body.view(), BodyOffset{static_cast<uint32_t>(op_index % 46)});
-        if (d.check(kAlloc, SchemaHash{op.schema}, ShapeHash{op.shape}) && d.last_completed_len == 12) {
+        if (check_op(d, SchemaHash{op.schema}, ShapeHash{op.shape}) && d.last_completed_len == 12) {
             accepted_layer = true;
             break;
         }
@@ -1199,7 +1199,7 @@ void test_divergence_after_a_second_period_refutes_nothing() {
         uint64_t op_index = 0;
         for (; op_index < 46 * 6; ++op_index) {
             const Op op = op_at(body.view(), BodyOffset{static_cast<uint32_t>(op_index % 46)});
-            const bool fired = d.check(kAlloc, SchemaHash{op.schema}, ShapeHash{op.shape});
+            const bool fired = check_op(d, SchemaHash{op.schema}, ShapeHash{op.shape});
             if (d.period_ == 46 && (!true_period_reported || fired)) break;
         }
         CRUCIBLE_TEST_ASSERT(kTest, d.period_ == 46);
@@ -1439,7 +1439,7 @@ void test_power_of_a_short_root_has_a_unique_phase() {
     bool accepted_pairs = false;
     for (uint64_t op_index = 0; op_index < kAdamOps * 4 && !accepted_pairs; ++op_index) {
         const Op op = op_at(body.view(), BodyOffset{static_cast<uint32_t>(op_index % kAdamOps)});
-        accepted_pairs = d.check(kAlloc, SchemaHash{op.schema}, ShapeHash{op.shape}) && d.last_completed_len == 6;
+        accepted_pairs = check_op(d, SchemaHash{op.schema}, ShapeHash{op.shape}) && d.last_completed_len == 6;
     }
     CRUCIBLE_TEST_ASSERT(kTest, accepted_pairs);
     CRUCIBLE_TEST_ASSERT(kTest, d.phase_is_unique);
@@ -1523,10 +1523,10 @@ void test_a_period_holds_only_with_a_full_window() {
         const uint64_t ops = (3 + next_random(state) % 5) * length;
         for (uint64_t n = 0; n < ops; ++n) {
             const Op op = op_at(body.view(), BodyOffset{static_cast<uint32_t>(n % length)});
-            static_cast<void>(d.check(kAlloc, SchemaHash{op.schema}, ShapeHash{op.shape}));
+            static_cast<void>(check_op(d, SchemaHash{op.schema}, ShapeHash{op.shape}));
             check_the_window();
         }
-        static_cast<void>(d.check(kAlloc, SchemaHash{0x9000 + round}, ShapeHash{}));
+        static_cast<void>(check_op(d, SchemaHash{0x9000 + round}, ShapeHash{}));
         check_the_window();
         const uint64_t next_step = next_random(state) % 3;
         if (next_step == 0) d.restart_after_divergence(kDivergentOp);
@@ -1550,7 +1550,7 @@ void test_a_run_of_opaque_ops_gives_no_period() {
     {
         IterationDetector d;
         for (uint32_t op = 0; op < kRun; ++op)
-            CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, crucible::kOpaqueOpSchema, opaque_shape));
+            CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, crucible::kOpaqueOpSchema, opaque_shape));
         CRUCIBLE_TEST_ASSERT(kTest,
                              !d.confirmed && d.boundaries_detected.get() == 0 && "a run of opaque ops gives no period");
 
@@ -1559,7 +1559,7 @@ void test_a_run_of_opaque_ops_gives_no_period() {
         uint32_t fired = 0;
         for (uint32_t iteration = 0; iteration < 4; ++iteration) {
             for (const SchemaHash schema : body)
-                fired += d.check(kAlloc, schema) ? 1u : 0u;
+                fired += check_op(d, schema) ? 1u : 0u;
         }
         CRUCIBLE_TEST_ASSERT(kTest,
                              fired != 0 && d.last_completed_len == 5 && "the real loop after the run finds its period");
@@ -1570,9 +1570,9 @@ void test_a_run_of_opaque_ops_gives_no_period() {
         IterationDetector d;
         uint32_t fired = 0;
         for (uint32_t group = 0; group < 4; ++group) {
-            fired += d.check(kAlloc, H(77)) ? 1u : 0u;
+            fired += check_op(d, H(77)) ? 1u : 0u;
             for (uint32_t op = 0; op < K; ++op)
-                fired += d.check(kAlloc, crucible::kOpaqueOpSchema, opaque_shape) ? 1u : 0u;
+                fired += check_op(d, crucible::kOpaqueOpSchema, opaque_shape) ? 1u : 0u;
         }
         CRUCIBLE_TEST_ASSERT(kTest, fired != 0 && d.last_completed_len == K + 1
                                         && "a group with a real op repeats as a period");
@@ -1595,7 +1595,7 @@ void test_reset_clears_everything() {
     CRUCIBLE_TEST_ASSERT(kTest, d.last_completed_len == 0);
     CRUCIBLE_TEST_ASSERT(kTest, d.refuted_count_ == 0);
     for (uint32_t i = 0; i < 4; i++)
-        CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, H(100 + i)));
+        CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, H(100 + i)));
     CRUCIBLE_TEST_ASSERT(kTest, d.signature_len.get() == 4);
     ::fixy::check::pass(kTest, "  test_reset:                      PASSED\n");
 }
@@ -1610,12 +1610,12 @@ void test_each_op_makes_at_most_one_chunk_and_one_bucket() {
     for (uint64_t i = 0; i < kOps; i++) {
         const uint64_t chunks = d.history_chunks();
         const uint64_t buckets = d.table_buckets();
-        CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, H(i)));
+        CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, H(i)));
         CRUCIBLE_TEST_ASSERT(kTest, d.history_chunks() <= chunks + 1 && d.table_buckets() <= buckets + 1);
     }
     CRUCIBLE_TEST_ASSERT(kTest, d.history_chunks() == kOps / 1024 + 1 && d.table_buckets() > 1);
     for (uint64_t i = 0; i < 40; i++)
-        static_cast<void>(d.check(kAlloc, H(kOps + i % 8)));
+        static_cast<void>(check_op(d, H(kOps + i % 8)));
     CRUCIBLE_TEST_ASSERT(kTest, d.confirmed && d.history_chunks() == 1);
     ::fixy::check::pass(kTest, "  test_one_chunk_and_one_bucket:   PASSED\n");
 }
@@ -1631,7 +1631,7 @@ void test_a_full_history_stays_inside_its_bounds() {
     uint64_t most_chunks = 0;
     uint64_t most_slots = 0;
     for (uint64_t i = 0; i < kMostOps + 4 * kChunk; i++) {
-        static_cast<void>(d.check(kAlloc, H(i)));
+        static_cast<void>(check_op(d, H(i)));
         most_chunks = ::fixy::max(most_chunks, d.history_chunks());
         most_slots = ::fixy::max(most_slots, d.table_buckets() * kChunk);
     }
@@ -1647,12 +1647,12 @@ void test_a_reset_after_marks_starts_the_search() {
     IterationDetector d;
     d.note_mark(IterationDetector::MarkKind::forward_entry, d.pos_, d.pos_);
     for (uint64_t i = 0; i < 40; i++)
-        static_cast<void>(d.check(kAlloc, H(i)));
+        static_cast<void>(check_op(d, H(i)));
     CRUCIBLE_TEST_ASSERT(kTest, d.source() == IterationDetector::BoundarySource::forward_mark);
     CRUCIBLE_TEST_ASSERT(kTest, d.table_buckets() == 0);
     d.reset();
     for (uint64_t i = 0; i < 40; i++)
-        static_cast<void>(d.check(kAlloc, H(i % 8)));
+        static_cast<void>(check_op(d, H(i % 8)));
     CRUCIBLE_TEST_ASSERT(kTest, d.confirmed && d.last_completed_len == 8);
     ::fixy::check::pass(kTest, "  test_reset_after_marks:          PASSED\n");
 }
@@ -1662,7 +1662,7 @@ void test_a_reset_after_marks_starts_the_search() {
 void search_through_new_ops(IterationDetector& detector) {
     constexpr uint64_t kOps = 2000;
     for (uint64_t i = 0; i < kOps; i++)
-        CRUCIBLE_TEST_ASSERT(kTest, !detector.check(kAlloc, H(0x10000 + i)));
+        CRUCIBLE_TEST_ASSERT(kTest, !check_op(detector, H(0x10000 + i)));
     CRUCIBLE_TEST_ASSERT(kTest, !detector.confirmed && detector.table_buckets() > 1);
 }
 
@@ -1675,12 +1675,12 @@ void test_the_table_holds_no_bucket_outside_the_search() {
     search_through_new_ops(accepted);
     for (uint64_t i = 0; !accepted.confirmed; i++) {
         CRUCIBLE_TEST_ASSERT(kTest, i < 40);
-        static_cast<void>(accepted.check(kAlloc, H(i % 8)));
+        static_cast<void>(check_op(accepted, H(i % 8)));
     }
     CRUCIBLE_TEST_ASSERT(kTest, accepted.table_buckets() == 0);
     for (uint64_t i = 0; accepted.confirmed; i++) {
         CRUCIBLE_TEST_ASSERT(kTest, i < 40 && accepted.table_buckets() == 0);
-        static_cast<void>(accepted.check(kAlloc, H(100 + i)));
+        static_cast<void>(check_op(accepted, H(100 + i)));
     }
     CRUCIBLE_TEST_ASSERT(kTest, accepted.table_buckets() == 1);
 
@@ -1715,7 +1715,7 @@ void test_typestate_witness_minting() {
 
     const ::fixy::FixedArray<SchemaHash, 5> sig{H(11), H(22), H(33), H(44), H(55)};
     for (auto h : sig)
-        (void)d.check(kAlloc, h);
+        (void)check_op(d, h);
     CRUCIBLE_TEST_ASSERT(kTest, d.signature_len.get() == K);
     {
         CRUCIBLE_TEST_ASSERT(kTest, mint_view<Building>(d).is_none());

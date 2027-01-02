@@ -35,7 +35,9 @@
 //      (DetectState::most_held_records).  Each mark that is left then belongs to a forward with no
 //      recorded op, which gives no region.  So the end needs no clock.
 //   3. The pipeline ends, or no pipeline runs.
-//   4. The deadline of the caller passes.  Only a stage that does not run, such as one that a debugger
+//   4. The host refuses the drain stage the memory for one op, or the detect stage the message of a
+//      marker.  The program then goes on without the op, and it does not wait for the memory of the host.
+//   5. The deadline of the caller passes.  Only a stage that does not run, such as one that a debugger
 //      holds, brings a wait to it.
 //   A child of a fork has no stage, so it does not wait.
 //   No stage takes a lock or a value of the program, so the program can hold each of its own locks
@@ -83,6 +85,8 @@ enum class RoomEnd : uint8_t {
     limit_passed,
     // No stage of this process gives room back.
     no_pipeline,
+    // The host refused a stage the memory for the next op, and the buffer has no room.
+    no_memory,
 };
 
 // The room that the buffers have for a whole iteration, for a program that does not wait
@@ -184,7 +188,8 @@ public:
         events_.notify_all(ctx);
     }
 
-    // The pipeline ended, and the caller stored that before.
+    // A cause ends each wait, and the caller stored it before: the end of the pipeline, or a refusal
+    // of memory.
     template <class Ctx>
         requires ::fixy::futex::CtxMayUseFutex<Ctx>
     void tell_end(Ctx const& ctx) const noexcept {

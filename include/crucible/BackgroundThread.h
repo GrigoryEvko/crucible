@@ -122,6 +122,10 @@ enum class FlushRefusal : uint8_t {
     // The child has a copy of the ring, and no thread of the child reads the ops
     // of that copy.
     forked_child,
+    // The host refused the pipeline the memory for one op of the ring, or for the marker
+    // that counts some ops.  The ops stay where they are, and the pipeline tries again,
+    // so a later flush completes when the host has memory.
+    no_memory,
 };
 
 // The result of a flush: Unit when the pipeline processed each op that the
@@ -345,33 +349,63 @@ struct GatheredOps {
 // IterationDetector::MAX_HELD_OPS ops.
 //
 // The cut of an iteration moves the chunks of its ops to the build stage
-// (take_oldest), and the build stage makes the columns of the trace build from
+// (FrontBlocks::cut), and the build stage makes the columns of the trace build from
 // them (try_gather).  Each of the two objects has one stage as its one user.  No door
 // runs on the record path or on the replay path.
 class PendingOps {
+    // The rows of one chunk: 23.5 KiB of ops, 2 KiB of tails or 2.5 KiB of scalars.
+    static constexpr size_t CHUNK_ROWS = 256;
+    using Ops =
+        ::fixy::ChunkQueue<CHUNK_ROWS, TraceRing::Entry, HeldRecords, HeldTail, ScopeHash, CallsiteHash, OpDepth>;
+    using Tails = ::fixy::ChunkQueue<CHUNK_ROWS, uint64_t>;
+    using Scalars = ::fixy::ChunkQueue<CHUNK_ROWS, int64_t, TailMark>;
+
 public:
+    // The blocks of a cut of the oldest ops (try_take_front_blocks), which borrow the held ops.
+    class [[nodiscard]] FrontBlocks final {
+    public:
+        // The ops before the cut with their tails, which leave the held ops.  Their chunks
+        // move, and the rows after them in the last chunk of a queue go to one new chunk.
+        // Complexity: O(the chunks of the ops and of their tails).
+        [[nodiscard]] PendingOps cut() && noexcept;
+
+    private:
+        friend class PendingOps;
+
+        explicit FrontBlocks(Ops::FrontBlocks&& ops, Tails::FrontBlocks&& tails,
+                             Scalars::FrontBlocks&& scalars) noexcept
+            : ops_{std::move(ops)}, tails_{std::move(tails)}, scalars_{std::move(scalars)} {}
+
+        Ops::FrontBlocks ops_;
+        Tails::FrontBlocks tails_;
+        Scalars::FrontBlocks scalars_;
+    };
+
     // The empty ops.  They hold no storage before the first push.
     PendingOps() noexcept = default;
 
-    // Adds the newest op, which has no tail.  Complexity: O(1), and one chunk for
-    // each CHUNK_ROWS ops.
-    CRUCIBLE_INLINE void push(::foundation::effects::Alloc alloc, TraceRing::Entry const& entry, HeldRecords records,
-                              ScopeHash scope_hash, CallsiteHash callsite_hash, OpDepth depth) noexcept {
-        ops_.append(alloc, entry, records, HeldTail::before(tails_.end()), scope_hash, callsite_hash, depth);
+    // Adds the newest op, which has no tail.  When the heap refuses a chunk, the held ops
+    // stay as they were.  Complexity: O(1), and one chunk for each CHUNK_ROWS ops.
+    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+    try_push(::foundation::effects::Alloc alloc, TraceRing::Entry const& entry, HeldRecords records,
+             ScopeHash scope_hash, CallsiteHash callsite_hash, OpDepth depth) noexcept {
+        return ops_.try_append(alloc, entry, records, HeldTail::before(tails_.end()), scope_hash, callsite_hash, depth);
     }
 
     // Adds the newest op with its tail.  It keeps the scalars of the tail and not
-    // its position in the trace ring.  Complexity: O(the scalars of the tail), and
-    // one chunk for each CHUNK_ROWS rows of a queue.
-    CRUCIBLE_INLINE void push_tailed(::foundation::effects::Alloc alloc, TraceRing::Entry const& entry,
-                                     HeldRecords records, ScopeHash scope_hash, CallsiteHash callsite_hash,
-                                     OpDepth depth, ScalarTail const& tail) noexcept {
-        ops_.append(alloc, entry, records, HeldTail::at(tails_.end()), scope_hash, callsite_hash, depth);
-        tails_.append(alloc, scalars_.end());
-        for (const TailIndex index : ::fixy::IndexRange<kScalarTailCapacity>{}) {
-            if (index.raw() == tail.size()) break;
-            scalars_.append(alloc, tail.value(index), tail.mark(index));
-        }
+    // its position in the trace ring.  The op has its row only with its whole tail, so
+    // when the heap refuses a chunk, each held op ends with its tail.  Complexity: O(the
+    // scalars of the tail), and one chunk for each CHUNK_ROWS rows of a queue.
+    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+    try_push_tailed(::foundation::effects::Alloc alloc, TraceRing::Entry const& entry, HeldRecords records,
+                    ScopeHash scope_hash, CallsiteHash callsite_hash, OpDepth depth, ScalarTail const& tail) noexcept {
+        const HeldTail place = HeldTail::at(tails_.end());
+        ::fixy::Result<::fixy::Unit, ::fixy::AllocError> pushed = try_append_tail_(alloc, tail);
+        if (pushed.is_ok()) [[likely]]
+            pushed = ops_.try_append(alloc, entry, records, place, scope_hash, callsite_hash, depth);
+        if (pushed.is_err()) [[unlikely]]
+            clear();
+        return pushed;
     }
 
     // Drops the count oldest ops with their tails.  A count past size() drops each
@@ -464,15 +498,16 @@ public:
         return ops_.chunk_count() + tails_.chunk_count() + scalars_.chunk_count();
     }
 
-    // The count oldest ops with their tails, which leave this object.  The count is
-    // at most size().  Their chunks move, and the rows after them in the last chunk
-    // of a queue go to one new chunk.  Complexity: O(the chunks of the ops and of
-    // their tails), and at most one chunk and one directory for each queue.
-    [[nodiscard]] PendingOps take_oldest(::foundation::effects::Alloc alloc, uint64_t count) noexcept {
-        const uint64_t op = ops_.first() + count;
-        const uint64_t tail = tail_position_(op);
-        return PendingOps{alloc, *this, Edge{.op = op, .tail = tail, .scalar = scalar_position_(tail)}};
-    }
+    // The blocks that the cut of the count oldest ops with their tails needs, as the blocks
+    // of a ChunkQueue: a directory for each of the three queues, and one chunk for the rows
+    // after the cut in the last chunk of a queue.  The count is at most size().  No op moves
+    // before the cut, so when the heap refuses one of the blocks, each op stays here.
+    // Complexity: at most one chunk and one directory for each queue.
+    [[nodiscard]] static ::fixy::Result<FrontBlocks, ::fixy::AllocError>
+    try_take_front_blocks(PendingOps& self CRUCIBLE_LIFETIMEBOUND, ::foundation::effects::Alloc alloc,
+                          uint64_t count) noexcept;
+    static void try_take_front_blocks(PendingOps&&, ::foundation::effects::Alloc, uint64_t) =
+        delete("the blocks of a cut borrow the held ops, and temporary ones end with the statement");
 
     // The columns and the tails of the ops for the trace build.  It leaves no op
     // here: each chunk ends when its rows stand in the result.  So only the rows of
@@ -486,9 +521,6 @@ public:
     try_gather(::foundation::effects::Alloc alloc) noexcept;
 
 private:
-    // The rows of one chunk: 23.5 KiB of ops, 2 KiB of tails or 2.5 KiB of scalars.
-    static constexpr size_t CHUNK_ROWS = 256;
-
     // The columns of an op, and of a scalar.
     static constexpr size_t ENTRY = 0;
     static constexpr size_t RECORDS = 1;
@@ -498,23 +530,17 @@ private:
     static constexpr size_t DEPTH = 5;
     static constexpr size_t VALUE = 0;
     static constexpr size_t MARK = 1;
-    using Ops =
-        ::fixy::ChunkQueue<CHUNK_ROWS, TraceRing::Entry, HeldRecords, HeldTail, ScopeHash, CallsiteHash, OpDepth>;
-    using Tails = ::fixy::ChunkQueue<CHUNK_ROWS, uint64_t>;
-    using Scalars = ::fixy::ChunkQueue<CHUNK_ROWS, int64_t, TailMark>;
 
-    // The first row of each queue after a cut.
-    struct Edge {
-        uint64_t op = 0;
-        uint64_t tail = 0;
-        uint64_t scalar = 0;
-    };
+    // The rows of the three cuts of the blocks.
+    explicit PendingOps(FrontBlocks&& blocks) noexcept
+        : ops_{std::move(blocks.ops_).cut()},
+          tails_{std::move(blocks.tails_).cut()},
+          scalars_{std::move(blocks.scalars_).cut()} {}
 
-    // The rows of the queues of from before the edge.
-    explicit PendingOps(::foundation::effects::Alloc alloc, PendingOps& from, Edge edge) noexcept
-        : ops_{from.ops_.take_front(alloc, edge.op)},
-          tails_{from.tails_.take_front(alloc, edge.tail)},
-          scalars_{from.scalars_.take_front(alloc, edge.scalar)} {}
+    // Adds the rows of the newest tail.  After a refusal the queues can hold a part of it, and the
+    // caller clears them (try_push_tailed).  The body is in src/PendingOps.cpp.
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::AllocError> try_append_tail_(::foundation::effects::Alloc alloc,
+                                                                                    ScalarTail const& tail) noexcept;
 
     // The body of try_gather, which leaves the rows that it did not reach.
     [[nodiscard]] ::fixy::Result<GatheredOps, ::fixy::AllocError>
@@ -989,7 +1015,7 @@ private:
 };
 
 // The ops of one pop of the drain stage, one row for each op
-// (TraceRing::pop_columns).  The columns hold exactly the popped rows, so a
+// (TraceRing::try_pop_columns).  The columns hold exactly the popped rows, so a
 // batch takes the memory of its ops, and no row of it is without a value.  The
 // detect stage holds the Box of a batch as a const object, which lends no
 // writer, and reads the rows.
@@ -1003,7 +1029,7 @@ struct BgTraceBatch {
 // The work of one iteration, from the detect stage to the build stage.
 struct BgBuildWork {
     // The most ops of one iteration.  The cut of the detect stage proves it
-    // (prepare_iteration_build_work).
+    // (try_prepare_iteration_build_work).
     static constexpr ::fixy::ElementCount most_rows{std::size_t{IterationDetector::MAX_PERIOD}};
 
     // The works in flight share one limit on their ops, and the bytes of some works follow from
@@ -1102,6 +1128,11 @@ struct BgBuildWork {
 //   - A flush ends.  While the detect stage keeps a count, it parks on a word that
 //     the drain stage and the build stage notify (detect_park_), and it sends the
 //     marker when the build stage has few messages left, or at the end of its input.
+//
+// The host can refuse the message of a marker.  The detect stage then keeps the count,
+// tells each flush that waits (FlushRefusal::no_memory), and tries again after a rest or
+// with the next batch.  At the end of a run the count waits for the next run
+// (DetectState::left_marker).
 struct BgGraphCommit {
     // The marks of the front end that the detect stage looked at behind the ops, as the count of all marks
     // up to there.  The region of the last forward follows from the mark of its exit and not from an op.  So a
@@ -1825,6 +1856,13 @@ private:
         // valid index moves the cursor past the records of the op.  A valid
         // index before the cursor ends the process, because a later release
         // would then pass the records of that op before its build copies them.
+        //
+        // The record path reserves the slot of the ring before the log takes the
+        // records of an op (try_record of crucible/ValidatedOp.h), so a full ring
+        // refuses the op before the log takes its records.  Only an append to the log
+        // alone, such as in a test, leaves records that no op names.  A later valid
+        // index is then past the cursor, and the records between the two are dead.  The
+        // floor passes them with the next op.
         [[nodiscard]] HeldRecords take_records(DetectStage const& stage, TraceRing::Entry const& entry,
                                                MetaIndex meta_start) noexcept;
 
@@ -1851,24 +1889,46 @@ private:
         // it.  A tail of an earlier position names an op that the stage read
         // with no tail, so the pairing of each later op slips: the process ends
         // in each build.  Complexity: O(1), one load of the head of the tails.
-        [[nodiscard]] ::fixy::Option<TailRecord> take_tail(DetectStage const& stage, MetaLogConsumerView log) noexcept;
+        [[nodiscard]] ::fixy::Option<ScalarTail> take_tail(DetectStage const& stage, MetaLogConsumerView log) noexcept;
+
+        // The tail of the op at position, when the next tail of the log belongs to it (take_tail).
+        [[nodiscard]] ::fixy::Option<ScalarTail> take_tail_at(DetectStage const& stage, MetaLogConsumerView log,
+                                                              uint64_t position) noexcept;
 
         // Reads an op that an iteration can hold: moves the cursors past its
-        // records and its tail, and holds the op with a copy of its tail.
-        // Complexity: O(the scalars of the tail), and at most one chunk for each
-        // queue of the held ops.
-        void hold_op(DetectStage const& stage, ::foundation::effects::Alloc alloc, MetaLogConsumerView log,
-                     TraceRing::Entry const& entry, MetaIndex meta_start, ScopeHash scope_hash,
-                     CallsiteHash callsite_hash, OpDepth depth) noexcept;
+        // records and its tail, and holds the op with a copy of its tail.  When the heap
+        // refuses a chunk, the cursors are past the op, and the stage lost it
+        // (lose_held_ops).  The body is in line in the unit of the stage
+        // (src/BackgroundThread.cpp), so the loop of the stage makes no call for an op with no
+        // tail, and its test of the result folds away.  Complexity: O(the scalars of the tail),
+        // and at most one chunk for each queue of the held ops.
+        [[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
+        try_hold_op(DetectStage const& stage, ::foundation::effects::Alloc alloc, MetaLogConsumerView log,
+                    TraceRing::Entry const& entry, MetaIndex meta_start, ScopeHash scope_hash,
+                    CallsiteHash callsite_hash, OpDepth depth) noexcept;
+
+        // The heap refused a chunk for the op that the stage read, in the held ops or in the
+        // detector.  So the stream has a gap there, as at an op that the recording refused
+        // (IterationDetector::note_gap): no iteration reaches over the lost op, and each held
+        // op ends with its memory.  A later iteration gives the region.
+        void lose_held_ops(DetectStage const& stage) noexcept;
+
+        // The count of the blocks that the heap refused the stage: one for each call of
+        // lose_held_ops, and one for each work of an iteration that the stage gave up.
+        uint64_t refused_blocks = 0;
+
+        // The marker that the heap refused at the end of the last run of the pipeline, or
+        // none.  The next run begins with it, so each op that the stage read still counts.
+        ::fixy::Option<BgGraphCommit> left_marker{};
 
         // Makes a commit marker: a work item that carries only the counts of
         // some batches (BgGraphCommit) and the release floor after them.
         // The Box takes the allocation capability of the detect stage.
-        [[nodiscard]] ::fixy::Box<BgBuildWork>
-        make_commit_work(DetectStage const& stage, ::foundation::effects::Alloc alloc, BgGraphCommit commit) const;
+        [[nodiscard]] ::fixy::Result<::fixy::Box<BgBuildWork>, ::fixy::AllocError>
+        try_make_commit_work(DetectStage const& stage, ::foundation::effects::Alloc alloc, BgGraphCommit commit) const;
 
         // The ops of the work that a cut with ops_past ops after it gives.  The detect
-        // stage counts them in the rows in flight before the cut (RowsInFlight).
+        // stage waits for the room of these rows before the cut (RowsInFlight).
         // Complexity: O(1).
         [[nodiscard]] uint32_t count_rows_of_cut(DetectStage const& stage, uint32_t ops_past) const noexcept;
 
@@ -1877,18 +1937,19 @@ private:
         // moves the chunks of the completed iteration into a work item with the
         // point of the last applied reset, and keeps the last ops_past ops,
         // which begin the next iteration: K for a boundary that check()
-        // reports, and 0 for the exit of a forward.  The work item and its
-        // buffers take the allocation capability of the detect stage.  It gives
-        // no work item when the iteration is empty.  The work carries in_front, the
-        // marker that the stage keeps.  The op of a boundary makes at
+        // reports, and 0 for the exit of a forward.  The iteration has one op or more.  The
+        // work item and its buffers take the allocation capability of the detect stage.
+        // The work carries in_front, the marker that the stage keeps.  When the heap refuses
+        // a block, the ops of the iteration stay held, and the stage gives them up
+        // (give_up_cut).  The op of a boundary makes at
         // most two chunks in each of the three queues of the held ops: the chunk
         // that its push opens, and the chunk of the rows that stay
-        // (PendingOps::take_oldest).  It reads no row of the iteration.  Its cost
+        // (PendingOps::try_take_front_blocks).  It reads no row of the iteration.  Its cost
         // grows by the move of one pointer for each chunk: 256 ops, 256 tails or 256
         // scalars of the tails.
-        [[nodiscard]] ::fixy::Option<::fixy::Box<BgBuildWork>>
-        prepare_iteration_build_work(DetectStage const& stage, ::foundation::effects::Alloc alloc,
-                                     StreamPoint reset_point, uint32_t ops_past, BgGraphCommit in_front);
+        [[nodiscard]] ::fixy::Result<::fixy::Box<BgBuildWork>, ::fixy::AllocError>
+        try_prepare_iteration_build_work(DetectStage const& stage, ::foundation::effects::Alloc alloc,
+                                         StreamPoint reset_point, uint32_t ops_past, BgGraphCommit in_front);
 
         // Reads an op between two forwards, which is part of no iteration
         // (IterationDetector::is_between_forwards): moves the cursors past its
@@ -2105,10 +2166,22 @@ private:
     // True after the line of tell_refused_memory_.  Each stage can write it.
     ::fixy::Atomic<bool> has_told_refused_memory_{false};
 
-    // Writes one line on the error output at the first refused block that costs a region, and
-    // nothing at each later one.  Without the line, a program that stays on eager would not show
-    // why.  A refused purger and a refused compare cost no region, so they write no line.
+    // Writes one line on the error output at the first refused block that costs a region or some
+    // ops, or that stops the drain stage, and nothing at each later one.  Without the line, a
+    // program that stays on eager would not show why.  A refused purger and a refused compare
+    // cost no region, so they write no line.
     void tell_refused_memory_() noexcept;
+
+    // The count of the refusals after which some ops do not go on: the host refused the drain
+    // stage the memory for one op, or the detect stage the message of a marker.  Each of the two
+    // stages adds to it, and a wait of the program reads it (flush, wait_for_room).
+    ::fixy::Atomic<uint64_t> intake_refusals_{0};
+
+    // Ends each wait of the program for the ops in front of the publish stage, because the host
+    // refused the memory for the next one.  A later wait asks the stages again.  The stage of the
+    // context calls it after each such refusal.
+    template <class Ctx>
+    void end_waits_at_refusal_(Ctx const& ctx) noexcept;
 
     // The retained limit of the scratch arena of the build stage.  Only the
     // constructor writes it, so each thread reads it.
@@ -2243,7 +2316,8 @@ private:
     }
 
     // The word on which the drain stage rests after a pop of few ops, with a short deadline
-    // (kDrainRest of src/BackgroundThread.cpp).  Only a flush and a stop notify it, because their
+    // (kDrainRest of src/BackgroundThread.cpp), and after a refusal of memory, with a longer one
+    // (kRefusalRest).  Only a flush, a wait for room and a stop notify it, because their
     // callers wait for the stage.  The exit of a forward does not, so it makes no call of the kernel
     // for a stage that rests.  Each rest ends at its deadline, and the stage then reads the asks.
     // The word takes a fence on both sides, as publish_park_ does.
@@ -2269,7 +2343,8 @@ private:
     // than its input.  The drain stage notifies the word after each push and after its
     // close, and the build stage after each receive and after it gives rows back.  A
     // detect stage that keeps nothing parks on the channel of its input, so an idle
-    // pipeline has no more wakes for this word.  The build stage ends only after the
+    // pipeline has no more wakes for this word.  A stage whose marker got no memory parks
+    // here with a deadline (kRefusalRest of src/BackgroundThread.cpp).  The build stage ends only after the
     // detect stage closed the channel between them, so its own end wakes nobody here.
     // The word takes a fence on both sides, as publish_park_ does.
     alignas(64)::fixy::concurrent::ParkWord detect_park_;
@@ -2367,6 +2442,11 @@ public:
     // that never started gives Unit when its ring took no op after the
     // construction, and pipeline_stopped when the ring took one.
     //
+    // The host can refuse the pipeline the memory for the next op, or for the marker that
+    // counts the ops (intake_refusals_).  The flush then gives no_memory after the first such
+    // refusal behind the call, and it does not wait for the memory.  Each flush asks the
+    // stages for a new try, so no refusal stays from one flush to the next.
+    //
     // A child of a fork has a copy of the counts and of the run state, and the
     // threads that write them run only in the parent.  So the flush of a child
     // gives forked_child with no wait when its copy of the ring holds an op that
@@ -2411,9 +2491,10 @@ public:
         // holds borrows (StoresNoBorrowOutside of
         // foundation/core/CaptureStore.h).
         const uint64_t target_marks = reset_.last_needed_mark();
+        const uint64_t refusals_before = intake_refusals_.load_acquire();
         const auto is_settled = [&asked = flush_target_, &processed = total_processed, &settled = settled_marks_,
-                                 &run = pipeline_run_, &has_fill = has_first_fill_, base = ring_base_, target_produced,
-                                 target_marks]() noexcept {
+                                 &run = pipeline_run_, &has_fill = has_first_fill_, &refusals = intake_refusals_,
+                                 base = ring_base_, target_produced, target_marks, refusals_before]() noexcept {
             if (asked.load_acquire() > target_produced) {
                 static_cast<void>(asked.fetch_min_acq_rel(target_produced));
             }
@@ -2421,7 +2502,8 @@ public:
             const bool is_filled = target_produced == base || has_fill.load_acquire();
             const bool is_processed =
                 base + processed.load_acquire() >= target_produced && settled.load_acquire() >= target_marks;
-            return (is_filled && is_processed) || run.load_acquire() != PipelineRun::running;
+            return (is_filled && is_processed) || run.load_acquire() != PipelineRun::running
+                || refusals.load_acquire() != refusals_before;
         };
         const auto is_processed = [this, target_produced, target_marks]() noexcept {
             return count_processed_ring_ops() >= target_produced && settled_marks_.load_acquire() >= target_marks;
@@ -2434,7 +2516,8 @@ public:
         }
         ::fixy::concurrent::wait_for<FlushPolicy>(ctx, processed_events_, is_settled);
         if (is_processed()) return ::fixy::Unit{};
-        return ::fixy::err(FlushRefusal::pipeline_stopped);
+        return ::fixy::err(pipeline_run_.load_acquire() == PipelineRun::running ? FlushRefusal::no_memory
+                                                                                : FlushRefusal::pipeline_stopped);
     }
 
     // Waits until the full buffer has room for an op with that many records, or until the
@@ -2445,6 +2528,8 @@ public:
     //
     // A wait for records also ends when the pipeline is through with each op, and then the log
     // has room for one op.  So the caller records the op again after has_room.
+    //
+    // A refusal of memory ends the wait as it ends a flush (intake_refusals_).
     //
     // The body stands here, as the one of flush.  A caller on the record path keeps borrows of
     // its Vigil over the wait, and a function with no body in its unit could end them.
@@ -2460,22 +2545,25 @@ public:
         // whole wait.
         const NeededRoom needed = needed_room_of_(full, records, *ring, *log, reset_);
         const uint64_t produced = ring->total_produced();
+        const uint64_t refusals_before = intake_refusals_.load_acquire();
         // The drain stage can wait for more ops or rest, as at a flush.
         ask_drain_();
         drain_rest_park_.notify();
         // The test captures the cells that it reads and not this object, as the test of a flush.
-        const auto is_over = [&room = room_, &run = pipeline_run_, needed, produced]() noexcept {
+        const auto is_over = [&room = room_, &run = pipeline_run_, &refusals = intake_refusals_, needed, produced,
+                              refusals_before]() noexcept {
             room.ask(needed.count, needed.next_position(room.told(needed.count)), produced);
             const uint64_t told = room.told(needed.count);
             return told >= needed.wanted || (told >= needed.floor && room.told(RoomCount::processed_ops) >= produced)
-                || run.load_acquire() != PipelineRun::running;
+                || run.load_acquire() != PipelineRun::running || refusals.load_acquire() != refusals_before;
         };
         const ::fixy::concurrent::EventWaitEnd end = room_.wait<FlushPolicy>(waiter, is_over, deadline);
         const uint64_t given = given_position_of_(needed.count, *ring, *log, reset_);
         const bool needs_only_the_floor =
             needed.count == RoomCount::forward_marks && given >= needed.floor && count_processed_ring_ops() >= produced;
         if (given >= needed.least || needs_only_the_floor) return RoomEnd::has_room;
-        return end == ::fixy::concurrent::EventWaitEnd::deadline_passed ? RoomEnd::limit_passed : RoomEnd::no_pipeline;
+        if (end == ::fixy::concurrent::EventWaitEnd::deadline_passed) return RoomEnd::limit_passed;
+        return pipeline_run_.load_acquire() == PipelineRun::running ? RoomEnd::no_memory : RoomEnd::no_pipeline;
     }
 
     // The most records of an iteration that gives a region, for a log of this capacity

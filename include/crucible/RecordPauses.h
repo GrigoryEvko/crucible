@@ -7,8 +7,9 @@
 // and it leaves whole iterations out while it has no room for one (Vigil::can_hold_ops).
 //
 // After a pause that ended at its limit, no stage gives room back, such as in a process that a debugger
-// holds in part.  The next op then does not wait for the same limit again.  It waits again only after a
-// stage moved a count (BackgroundThread::count_given_room).
+// holds in part.  The same holds after a pause that a refusal of memory ended.  The next op then does not
+// wait for the same cause again.  It waits again only after a stage moved a count
+// (BackgroundThread::count_given_room).
 //
 // The producer thread is the one writer.  Any thread reads the figures, and each figure is right alone.
 
@@ -68,8 +69,8 @@ public:
         step_(count_, 1);
         step_(total_, pause.took.raw());
         if (pause.took.raw() > longest_.load_acquire()) longest_.store_release(pause.took.raw());
-        if (pause.end != RoomEnd::limit_passed) return;
-        step_(limited_, 1);
+        if (pause.end == RoomEnd::has_room) return;
+        if (pause.end == RoomEnd::limit_passed) step_(limited_, 1);
         stalled_at_ = ::fixy::some(given_room);
     }
 
@@ -94,7 +95,7 @@ private:
     }
 
     Time const longest_allowed_;
-    // The room at the end of the last pause that reached its limit.  Only the producer reads it.
+    // The room at the end of the last pause that gave no room.  Only the producer reads it.
     ::fixy::Option<uint64_t> stalled_at_{};
     ::fixy::Atomic<uint64_t> count_{0};
     ::fixy::Atomic<uint64_t> total_{0};

@@ -922,8 +922,8 @@ CALLS_TO_REASON = 16
 CALLS_TO_NO_REGION = 1024
 
 # The error of a flush whose ops no background thread processes.
-FLUSH_NOT_COMPLETE = ("the background thread of the Vigil did not complete the flush: it stopped, or this process is a "
-                      "child of a fork, where it does not run")
+FLUSH_NOT_COMPLETE = ("the background thread of the Vigil did not complete the flush: it stopped, the host refused it "
+                      "memory, or this process is a child of a fork, where it does not run")
 
 # The end of the reason of a model past the most models or plans.
 MODELS_ARE_FULL = "which is the most, so end the wrap of one (disable_region_replay) and wrap this model again"
@@ -2228,9 +2228,9 @@ class CrucibleNoMemoryError(MemoryError):
     then gives none, the session replays on, and a later read asks the host again.
 
     The error covers the ring, the metadata log, the Vigil with its tables, the scratch of its build stage, the probe of
-    the host in the first open, the store of a configured root, and the pool of a region.  Other refused memory still
-    ends the process: a small table of the metadata log, and each take of the drain stage and of the detect stage after
-    the start.  So a process near its limit can end in an open.
+    the host in the first open, the store of a configured root, and the pool of a region.  A refusal of one small table of
+    the metadata log still ends the process, so a process near its limit can end in an open.  After the open, a refusal
+    costs a part of the recording and gives no error.
     """
 
 
@@ -3475,9 +3475,12 @@ class _VesselLib:
         background thread stopped first.  The ops after the stop stay
         unprocessed, so a stop is an error, as in crucible_mode.  In a child of
         a fork no background thread runs, so an op of the child gives that error.
+        A host that refuses the background thread memory for the next op gives it
+        too, and a later flush can complete.
 
         Raises:
-            RuntimeError: If the background thread stopped before the flush completed, or runs only in the parent
+            RuntimeError: If the background thread stopped before the flush completed, got no memory for an op, or runs
+                only in the parent
             CrucibleHandleError: If the library refuses the handle
         """
         if self._read("crucible_flush", h, ctypes.c_uint32) == 0:
@@ -5849,7 +5852,7 @@ class CrucibleNative:
         So the region of a forward that ended before the call is there after it, and the next call can replay it.
 
         Raises:
-            RuntimeError: If the background thread stopped before the flush completed
+            RuntimeError: If the background thread stopped before the flush completed, or got no memory for an op
             CrucibleHandleError: If the controller has no live Vigil that this thread holds
         """
         self._live_vessel().flush(self._handle)

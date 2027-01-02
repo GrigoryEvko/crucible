@@ -515,17 +515,24 @@ foreach(_door
     _ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE)
   target_link_options(test_vigil_refused_memory PRIVATE "-Wl,--wrap=${_door}")
 endforeach()
-# A host that refuses memory to the build stage or to the publish stage.  The wrappers
-# of the test stand before the two takes of the heap that can refuse, the plain one and
-# the one with huge pages, before their second request, and before the commit of reserved
-# pages.  The test also packs a region with the private headers of the planner.
+# A host that refuses memory to a stage of the pipeline: the build stage and the publish
+# stage in the first test, and the drain stage and the detect stage in the second one.
+# The third one runs the parts that hold the recorded ops, with no pipeline.
+# The wrappers of test/refused_stages.h stand before the two takes of the heap that can
+# refuse, the plain one and the one with huge pages, before their second request, and
+# before the commit of reserved pages.  The first test also packs a region with the
+# private headers of the planner.
 crucible_test(test_stage_refused_memory)
+crucible_test(test_intake_refused_memory)
+crucible_test(test_refused_held_ops)
 foreach(_door
     _ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
     _ZN10foundation4core6detail25heap_try_take_huge_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentENS2_10WrittenNowENS0_5BlockE
     _ZN10foundation4core6detail15heap_ask_again_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
     _ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE)
   target_link_options(test_stage_refused_memory PRIVATE "-Wl,--wrap=${_door}")
+  target_link_options(test_intake_refused_memory PRIVATE "-Wl,--wrap=${_door}")
+  target_link_options(test_refused_held_ops PRIVATE "-Wl,--wrap=${_door}")
 endforeach()
 crucible_test(test_region_hash_wiring)
 crucible_test(test_build_address_reuse)

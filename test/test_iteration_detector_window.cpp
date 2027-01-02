@@ -1,6 +1,8 @@
 // The detector finds a period that starts at any op of the stream, keeps a
 // bounded history, and states the oldest op that a future iteration can hold.
 
+#include "detector_rig.h"
+
 #include <crucible/IterationDetector.h>
 
 #include <fixy/Core.h>
@@ -19,13 +21,11 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 using crucible::IterationDetector;
 using crucible::SchemaHash;
 using crucible::ShapeHash;
+using crucible::test::check_op;
 
 namespace {
 
 constexpr uint64_t K = IterationDetector::K;
-
-// The allocation capability of each detector of the test.
-constexpr ::foundation::effects::Alloc kAlloc = ::foundation::effects::testing::test().alloc;
 
 // The schema of op k of the periodic body that the tests record.  The body
 // has eight ops, and each op occurs once in it.
@@ -37,11 +37,11 @@ SchemaHash periodic_op(uint64_t k) { return SchemaHash{0x100 + k % 8}; }
 // eight ops after the boundary before it.
 uint32_t feed_prefix_then_body(IterationDetector& detector, uint64_t prefix_ops, uint32_t iterations) {
     for (uint64_t i = 0; i < prefix_ops; ++i)
-        (void)detector.check(kAlloc, SchemaHash{0x1000000 + i}, ShapeHash{0x2000000 + i});
+        (void)check_op(detector, SchemaHash{0x1000000 + i}, ShapeHash{0x2000000 + i});
     uint32_t boundaries = 0;
     uint64_t last_boundary = 0;
     for (uint64_t n = 0; n < uint64_t{iterations} * 8; ++n) {
-        if (!detector.check(kAlloc, periodic_op(n))) continue;
+        if (!check_op(detector, periodic_op(n))) continue;
         ++boundaries;
         if (boundaries > 3) {
             CRUCIBLE_TEST_ASSERT(kTest, detector.last_completed_len == 8);
@@ -77,7 +77,7 @@ void test_history_is_bounded() {
     constexpr uint64_t kBucketBound = kHistoryBound / 3 * 8 / 1024 + 1;
     IterationDetector d;
     for (uint64_t i = 0; i < 3 * kHistoryBound; ++i) {
-        CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, SchemaHash{0x7000000 + i}));
+        CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, SchemaHash{0x7000000 + i}));
         CRUCIBLE_TEST_ASSERT(kTest, d.pos_ - d.base_ <= kHistoryBound);
         CRUCIBLE_TEST_ASSERT(kTest, d.history_chunks() <= kHistoryBound / 1024 + 1);
         CRUCIBLE_TEST_ASSERT(kTest, d.table_buckets() <= kBucketBound);
@@ -92,7 +92,7 @@ uint32_t boundaries_of_long_body(uint32_t length) {
     IterationDetector d;
     uint32_t boundaries = 0;
     for (uint64_t n = 0; n < uint64_t{length} * 3; ++n)
-        boundaries += d.check(kAlloc, SchemaHash{0x9000000 + n % length}) ? 1u : 0u;
+        boundaries += check_op(d, SchemaHash{0x9000000 + n % length}) ? 1u : 0u;
     CRUCIBLE_TEST_ASSERT(kTest, d.pos_ - d.base_ <= IterationDetector::HISTORY_MAX_CAPACITY);
     return boundaries;
 }
@@ -114,7 +114,7 @@ uint32_t iterations_of_forwards(IterationDetector& detector, uint32_t length, ui
     for (uint32_t forward = 0; forward < forwards; ++forward) {
         detector.note_mark(IterationDetector::MarkKind::forward_entry, detector.pos_, detector.pos_);
         for (uint64_t op = 0; op < length; ++op)
-            (void)detector.check(kAlloc, SchemaHash{0x9000000 + op});
+            (void)check_op(detector, SchemaHash{0x9000000 + op});
         iterations += detector.end_forward(end) ? 1u : 0u;
     }
     return iterations;
@@ -144,7 +144,7 @@ void test_oldest_claimable_holds_each_iteration() {
         const uint64_t floor_now = d.oldest_claimable();
         CRUCIBLE_TEST_ASSERT(kTest, floor_now >= floor_before);
         floor_before = floor_now;
-        if (!d.check(kAlloc, schema)) return;
+        if (!check_op(d, schema)) return;
         ++boundaries;
         const uint64_t iteration_start = d.pos_ - K - d.last_completed_len;
         CRUCIBLE_TEST_ASSERT(kTest, iteration_start >= floor_now);
@@ -186,8 +186,8 @@ uint32_t expect_a_fresh_history(IterationDetector& detector, uint64_t seed) {
         for (uint64_t n = 0; n < length * 12; ++n) {
             uint64_t state = letters + n % length;
             const SchemaHash schema{1 + next_random(state) % 3};
-            const bool is_boundary = fresh.check(kAlloc, schema);
-            CRUCIBLE_TEST_ASSERT(kTest, detector.check(kAlloc, schema) == is_boundary);
+            const bool is_boundary = check_op(fresh, schema);
+            CRUCIBLE_TEST_ASSERT(kTest, check_op(detector, schema) == is_boundary);
             CRUCIBLE_TEST_ASSERT(kTest,
                                  detector.pos_ - detector.oldest_claimable() == fresh.pos_ - fresh.oldest_claimable());
             if (!is_boundary) continue;
@@ -217,7 +217,7 @@ void test_a_gap_starts_the_history_again() {
     IterationDetector torn;
     for (uint64_t n = 0; n < 10000; ++n) {
         torn.note_gap();
-        CRUCIBLE_TEST_ASSERT(kTest, !torn.check(kAlloc, SchemaHash{0xA000000 + n}));
+        CRUCIBLE_TEST_ASSERT(kTest, !check_op(torn, SchemaHash{0xA000000 + n}));
         CRUCIBLE_TEST_ASSERT(kTest, torn.pos_ - torn.base_ == 1 && torn.signature_len.get() == 1);
     }
     boundaries += expect_a_fresh_history(torn, 78);
@@ -227,7 +227,7 @@ void test_a_gap_starts_the_history_again() {
     for (uint64_t n = 0; n < uint64_t{12} * 20; ++n) {
         const uint64_t place = n % 12;
         if (place == 0) marked.note_mark(IterationDetector::MarkKind::forward_entry, marked.pos_, marked.pos_);
-        static_cast<void>(marked.check(kAlloc, SchemaHash{place % 6 == 5 ? 0x600 + place : 0x500 + place % 6}));
+        static_cast<void>(check_op(marked, SchemaHash{place % 6 == 5 ? 0x600 + place : 0x500 + place % 6}));
     }
     CRUCIBLE_TEST_ASSERT(kTest, marked.forward_marks_.names_no_phase() && marked.refuted_count_ == 0);
     boundaries += expect_a_fresh_history(marked, 79);
@@ -254,13 +254,13 @@ void test_a_gap_after_a_growth_fits_the_table() {
     for (uint64_t n = 0; n < 3 * kBody && d.history_chunks() <= 8; ++n) {
         const uint64_t place = n % kBody;
         const uint64_t key = place < kBody - 10 ? 1 + square_free_letter(place) : 0x700 + place;
-        static_cast<void>(d.check(kAlloc, SchemaHash{key}));
+        static_cast<void>(check_op(d, SchemaHash{key}));
         if (d.confirmed && chunks_at_period == 0) chunks_at_period = d.history_chunks();
     }
     CRUCIBLE_TEST_ASSERT(kTest, d.confirmed && chunks_at_period < 8 && d.history_chunks() > 8);
     d.note_gap();
     for (uint64_t n = 0; n < 16384; ++n)
-        CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, SchemaHash{0xB000000 + n}));
+        CRUCIBLE_TEST_ASSERT(kTest, !check_op(d, SchemaHash{0xB000000 + n}));
     CRUCIBLE_TEST_ASSERT(kTest, feed_prefix_then_body(d, 0, 40) > 30);
 }
 
@@ -272,10 +272,10 @@ void test_a_gap_in_a_forward_gives_its_ops_back() {
     d.note_mark(IterationDetector::MarkKind::forward_entry, d.pos_, d.pos_);
     const uint64_t entry = d.pos_;
     for (uint64_t op = 0; op < 4; ++op)
-        static_cast<void>(d.check(kAlloc, SchemaHash{0x9000000 + op}));
+        static_cast<void>(check_op(d, SchemaHash{0x9000000 + op}));
     CRUCIBLE_TEST_ASSERT(kTest, d.oldest_claimable() == entry);
     d.note_gap();
-    static_cast<void>(d.check(kAlloc, SchemaHash{0x9000000 + 5}));
+    static_cast<void>(check_op(d, SchemaHash{0x9000000 + 5}));
     CRUCIBLE_TEST_ASSERT(kTest, d.oldest_claimable() == d.pos_);
     IterationDetector::ForwardEnd end{};
     end.length = 5;
@@ -310,7 +310,7 @@ uint32_t boundaries_of_steps(IterationDetector& detector, RefusedOp refused, boo
                 if (gives_gap) detector.note_gap();
                 continue;
             }
-            if (!detector.check(kAlloc, SchemaHash{0x300 + op})) continue;
+            if (!check_op(detector, SchemaHash{0x300 + op})) continue;
             ++boundaries;
             CRUCIBLE_TEST_ASSERT(kTest,
                                  detector.last_completed_len == (refused == RefusedOp::none ? kStepOps : kStepOps - 1));

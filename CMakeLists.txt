@@ -1049,9 +1049,12 @@ add_library(crucible_vigil STATIC
   src/CrucibleContext.cpp
   src/ExternalStorages.cpp
   src/HeldRegions.cpp
+  src/IterationHistory.cpp
   src/MetaLog.cpp
+  src/PendingOps.cpp
   src/PlanCells.cpp
   src/TraceGraph.cpp
+  src/TraceRing.cpp
   src/Vigil.cpp
   src/VigilDataSlots.cpp
   src/VigilForwards.cpp

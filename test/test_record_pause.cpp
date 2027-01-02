@@ -549,6 +549,10 @@ void test_the_figures_of_the_pauses() {
     CRUCIBLE_TEST_ASSERT(kTest, figures.count == 3 && figures.total == Time{140} && figures.longest == Time{70}
                                     && figures.limited == 1);
     CRUCIBLE_TEST_ASSERT(kTest, !pauses.can_wait(6) && pauses.can_wait(7));
+    // A refusal of memory gives no room either, and it reached no limit.
+    pauses.note({.end = RoomEnd::no_memory, .took = Time{10}}, 8);
+    CRUCIBLE_TEST_ASSERT(kTest, !pauses.can_wait(8) && pauses.can_wait(9));
+    CRUCIBLE_TEST_ASSERT(kTest, pauses.figures().count == 4 && pauses.figures().limited == 1);
 
     RecordPauses const none{Time{0}};
     CRUCIBLE_TEST_ASSERT(kTest, !none.can_wait(0));

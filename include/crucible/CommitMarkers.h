@@ -21,6 +21,7 @@
 //
 //   KeptMarker kept{}      no marker
 //   kept.join(marker)      a marker joins the kept one
+//   kept.sum()             a copy of the marker, for a message that the host can refuse
 //   kept.take()            the marker that goes
 //
 // The stage handles no region and no end of the stream before the packing in hand ends.  The one that
@@ -51,6 +52,10 @@ public:
         sum_ = sum_.joined_with(later);
         has_marker_ = true;
     }
+
+    // A copy of the marker, or one that counts nothing.  The stage keeps the marker until its
+    // message is there (take).
+    [[nodiscard]] BgGraphCommit sum() const noexcept { return sum_; }
 
     // The marker, or one that counts nothing.  The stage keeps no marker after the call.
     [[nodiscard]] BgGraphCommit take() noexcept {

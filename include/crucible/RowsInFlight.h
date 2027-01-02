@@ -32,10 +32,11 @@
 //   131,072 rows is such a case: a program with iterations of 60,000 ops then loses records behind a
 //   build stage that stops for a third of a second, and with this limit it loses none.
 //
-//   The detect stage counts the rows before it cuts the work.  While the work has no room, its ops
-//   stay in the held ops of the stage, the batches stay in their channel, and the ring takes the
-//   ops.  So each work that exists has its rows in the count.  The build stage gives the rows back
-//   after the chunks of the work ended.
+//   The detect stage waits for the room before it cuts the work, and it counts the rows when it has
+//   the work, because a cut that the host refuses memory gives none.  While the work has no room,
+//   its ops stay in the held ops of the stage, the batches stay in their channel, and the ring takes
+//   the ops.  So each work in the channel has its rows in the count.  The build stage gives the rows
+//   back after the chunks of the work ended.
 //
 // Regions
 //   A region holds no record of the log (crucible/CopiedFloors.h), so the log does not bound the
