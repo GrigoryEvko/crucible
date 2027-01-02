@@ -210,7 +210,9 @@
 //     leaves no map.  A thread that the base does not start gets no alternate stack
 //     from the door.  The stack costs six system calls for each thread: mmap and
 //     mprotect of the starter, three calls of sigaltstack of the thread, and munmap
-//     of the joiner.
+//     of the joiner.  A start that gives the thread such a stack itself
+//     (gives_signal_stack() of fixy/os/RawThread.h) has none of these maps, and the
+//     thread keeps that stack until its end.
 //
 // Timer slack
 //     The kernel can end a sleep later than its deadline by the timer slack of

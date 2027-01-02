@@ -135,24 +135,15 @@ struct OwnMaskDoor final {
     }
 };
 
-// The task of a new thread.  The thread sets its alternate signal stack in the
-// memory that the starter mapped (the alternate stack of fixy/os/ThreadTasks.h), and it
+// The task of a new thread, which has its alternate signal stack.  The thread
 // takes its timer slack and its own mask before it waits at its start gate, so the
 // calls add nothing to the time from the open gate to the task.  It ends with no task when
 // the door closes the gate.  When the door opens it, the thread takes its name,
 // so its task reads the name of the call, and it runs the task.  The thread
 // holds the duty to end its heap for the time of its task (the life of a heap of
 // foundation/alloc/Root.h), and the end of the duty detaches the heap, as the
-// last act of the task.  The stack object ends after the task, and it puts back
-// the alternate stack that the thread had before.
-void run_task_on_thread(thread_task& task) noexcept {
-    [[maybe_unused]] ::fixy::signal::ThreadSignalStack const signal_stack = task.signal_stack.match(
-        [](::foundation::os::GuardedRegion const& memory) noexcept {
-            return ::fixy::signal::ThreadSignalStack::install_on_calling_thread(memory);
-        },
-        []() noexcept -> ::fixy::signal::ThreadSignalStack {
-            ::foundation::core::fatal("a thread of the thread door runs with no memory for its alternate stack");
-        });
+// last act of the task.
+void run_task_with_signal_stack(thread_task& task) noexcept {
     take_least_timer_slack();
     if (!task.own_cpus.is_empty()) {
         OwnMaskDoor own_mask{};
@@ -167,6 +158,22 @@ void run_task_on_thread(thread_task& task) noexcept {
     task.work();
     static_cast<::foundation::alloc::ThreadHeapDuty&&>(heap_duty).end();
     own_place = nullptr;
+}
+
+// The task of a new thread.  The thread sets its alternate signal stack in the
+// memory that the starter mapped (the alternate stack of fixy/os/ThreadTasks.h), unless
+// its start gave it one.  The stack object ends after the task, and it puts back
+// the alternate stack that the thread had before.
+void run_task_on_thread(thread_task& task) noexcept {
+    if (gives_signal_stack()) return run_task_with_signal_stack(task);
+    [[maybe_unused]] ::fixy::signal::ThreadSignalStack const signal_stack = task.signal_stack.match(
+        [](::foundation::os::GuardedRegion const& memory) noexcept {
+            return ::fixy::signal::ThreadSignalStack::install_on_calling_thread(memory);
+        },
+        []() noexcept -> ::fixy::signal::ThreadSignalStack {
+            ::foundation::core::fatal("a thread of the thread door runs with no memory for its alternate stack");
+        });
+    run_task_with_signal_stack(task);
 }
 
 // The function of each new thread.  The task runs, and two last acts follow (the
@@ -211,7 +218,7 @@ void unmap_signal_stack_of(thread_task& task) noexcept { static_cast<void>(task.
 [[nodiscard]] int start_thread_of(StartAttributes& attributes, ThreadOptions const& options, thread_task& task,
                                   TaskPosition position) noexcept {
     std::uint64_t handle = 0;
-    int code = map_signal_stack_of(task);
+    int code = gives_signal_stack() ? 0 : map_signal_stack_of(task);
     if (code == 0) code = place_task(attributes, options, position);
     if (code == 0) {
         ::fixy::pages::detail::prepare_first_thread_();
@@ -293,10 +300,41 @@ start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions co
     return ::foundation::core::Unit{};
 }
 
+namespace {
+
+// The join (the end of a thread of fixy/os/ThreadTasks.h).  The joiner posts the
+// open envelopes of its heap, so no remote free waits in its outbox while it
+// sleeps (foundation/alloc/Outbox.h).  Then it sleeps in the join of the C library
+// until the kernel clears the thread id of the thread.  The sleep has no limit,
+// because a body and a destructor of a thread key can take any time.  The join of
+// the C library orders each write of the thread before its return.  An error of
+// the join ends the process with the name of the thread.
+void join_one_thread(thread_task& task, ::foundation::core::Alloc alloc) noexcept {
+    ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(alloc);
+    static_cast<void>(flushed);
+    int const code = join_thread(ThreadDoorKey::make(), task.handle);
+    if (code == 0) {
+        // The thread ended, so no signal runs on its alternate stack.
+        unmap_signal_stack_of(task);
+        return;
+    }
+    ::foundation::core::TextView const name =
+        task.name == nullptr || !task.name->is_named()
+            ? ::foundation::core::TextView{"(no name)"}
+            : ::foundation::core::mint_foreign_text(task.name->c_str(),
+                                                    ::foundation::core::ElementCount{task.name->visible_length()})
+                  .characters();
+    ::foundation::core::fatal("the join of the thread {} of the thread door failed with the error {} of pthread_join",
+                              name, code);
+}
+
+}  // namespace
+
 void join_thread_tasks(::foundation::core::View<thread_task> tasks, ::foundation::core::Alloc alloc) noexcept {
     for (thread_task& task : tasks) {
-        join_thread_task(task, alloc);
+        join_one_thread(task, alloc);
     }
+    end_joins();
 }
 
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
@@ -328,30 +366,9 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept {
     return ::foundation::core::Unit{};
 }
 
-// The join (the end of a thread of fixy/os/ThreadTasks.h).  The joiner posts the
-// open envelopes of its heap, so no remote free waits in its outbox while it
-// sleeps (foundation/alloc/Outbox.h).  Then it sleeps in the join of the C library
-// until the kernel clears the thread id of the thread.  The sleep has no limit,
-// because a body and a destructor of a thread key can take any time.  The join of
-// the C library orders each write of the thread before its return.  An error of
-// the join ends the process with the name of the thread.
 void join_thread_task(thread_task& task, ::foundation::core::Alloc alloc) noexcept {
-    ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(alloc);
-    static_cast<void>(flushed);
-    int const code = join_thread(ThreadDoorKey::make(), task.handle);
-    if (code == 0) {
-        // The thread ended, so no signal runs on its alternate stack.
-        unmap_signal_stack_of(task);
-        return;
-    }
-    ::foundation::core::TextView const name =
-        task.name == nullptr || !task.name->is_named()
-            ? ::foundation::core::TextView{"(no name)"}
-            : ::foundation::core::mint_foreign_text(task.name->c_str(),
-                                                    ::foundation::core::ElementCount{task.name->visible_length()})
-                  .characters();
-    ::foundation::core::fatal("the join of the thread {} of the thread door failed with the error {} of pthread_join",
-                              name, code);
+    join_one_thread(task, alloc);
+    end_joins();
 }
 
 CallProcess::CallProcess() noexcept : epoch_{::foundation::os::current_fork_epoch()} {}

@@ -15,8 +15,12 @@
 //                    one try of the join, which never blocks
 //   join_thread(key, handle)
 //                    the join, which sleeps until the thread ended
+//   end_joins()      tells that a call joined its last thread
 //   turn_cancellation_off()
 //                    refuses each cancel of the calling thread from now on
+//   gives_signal_stack()
+//                    false: the C library gives a thread no alternate signal
+//                    stack, so the thread door maps one
 //   has_started_thread()
 //                    true after the first start of a thread.  It takes no
 //                    key, because it starts nothing
@@ -135,6 +139,17 @@ using AttributesCall = ::foundation::core::CallRef<int(StartAttributes&) noexcep
 // then.  The sleep has no limit, and it is no cancellation point.  The code is 0,
 // or the error of a handle that names no thread to join.
 [[nodiscard]] int join_thread(RawThreadKey key, std::uint64_t handle) noexcept;
+
+// Tells that the calling thread joined the last thread of a call.  The C library gives the memory
+// of a thread back in its join, so this door does nothing.  A start that keeps the stacks of
+// ended threads gives back what it does not keep here, for all threads of the call at one time.
+// The memory helper joins with no such call: its one thread leaves at most one stack, and the
+// next call takes it.
+void end_joins() noexcept;
+
+// True when start_thread gives each thread an alternate signal stack of its own.  With an answer
+// of false, the thread door maps one for each thread (the alternate stack of fixy/os/ThreadTasks.h).
+[[nodiscard]] bool gives_signal_stack() noexcept;
 
 // Turns the cancellation of the calling thread off, as the last act of a thread of
 // the thread door.  A cancel that waits, or that comes later, then does not act in

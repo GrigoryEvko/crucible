@@ -140,6 +140,10 @@ int start_thread(StartAttributes const& attributes, std::uint64_t& handle, void*
 
 int try_join_thread(RawThreadKey, std::uint64_t handle) noexcept { return ::pthread_tryjoin_np(handle, nullptr); }
 
+void end_joins() noexcept {}
+
+bool gives_signal_stack() noexcept { return false; }
+
 void turn_cancellation_off() noexcept { static_cast<void>(::pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, nullptr)); }
 
 // pthread_join is a cancellation point, and a host can cancel a thread of its
