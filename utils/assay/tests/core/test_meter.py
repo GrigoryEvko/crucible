@@ -19,10 +19,12 @@ from assay.core import meter, testing
 # the land run-005084, 0.38 G under its work.
 WORK = 4_462_350_476
 LOST = WORK - 380_000_000
-# A run of some hundred million instructions.
-LOOP = [sys.executable, "-I", "-S", "-c", "for _ in range(1_000_000): pass"]
-# The least part of the work that a count with no loss holds.  Two runs of LOOP differ by up to 4 %, because the
-# interpreter takes different addresses in each run.  A counter that finds no place counts almost nothing.
+# A run of some hundred million instructions.  The seed of the hashes is fixed, because a random one changes the objects
+# of the interpreter, and with them the work of each step of the loop by up to 25 %.  With a fixed seed, 60 runs differ
+# by less than 0.1 %.  The option -I ignores the environment, so LOOP takes the other options that it holds.
+LOOP = [sys.executable, "-s", "-P", "-S", "-c", "for _ in range(1_000_000): pass"]
+LOOP_ENVIRONMENT = {"PYTHONHASHSEED": "0"}
+# The least part of the work that a count with no loss holds.  A counter that finds no place counts almost nothing.
 LEAST_PART = 0.8
 # The counters of the different program.  With the one of the meter they fill the six counters of an EPYC guest, whose
 # host keeps one of them.
@@ -125,7 +127,7 @@ def count_beside(others: int) -> int | None:
     finally:
         meter.PERF_ATTR_FLAGS = own_flags
     counter = meter.open_instruction_counter()
-    child = os.posix_spawn(LOOP[0], LOOP, {})
+    child = os.posix_spawn(LOOP[0], LOOP, LOOP_ENVIRONMENT)
     _, status = os.waitpid(child, 0)
     count = None if counter is None else meter.read_instruction_counter(counter)
     for other in held:
