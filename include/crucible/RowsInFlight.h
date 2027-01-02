@@ -13,6 +13,9 @@
 //   RowsInFlight<Taker, Giver, Limit>
 //                               the count of the rows in flight, up to the limit
 //     has_room_for(taker, rows) true when a message of rows rows can go now
+//     wait_for_room(ctx, taker, rows, wait)
+//                               waits until a message of rows rows can go, for a stage whose tag names
+//                               the limit among its cells (fixy/concurrent/StageShape.h)
 //     take(taker, rows)         counts the rows of a message
 //     give_back(giver, rows)    the next stage is through with the rows of a message
 //
@@ -79,6 +82,7 @@
 #include <crucible/TraceRing.h>
 #include <fixy/Core.h>
 #include <fixy/Mutation.h>
+#include <fixy/concurrent/StageShape.h>
 #include <foundation/Platform.h>
 
 #include <concepts>
@@ -143,6 +147,18 @@ public:
     [[nodiscard]] bool has_room_for(Taker const& /*taker*/, uint64_t rows) const noexcept {
         uint64_t const in_flight = taken_ - given_back_.get();
         return in_flight == 0 || in_flight + rows <= Limit::kSharedRows;
+    }
+
+    // Waits until a message of rows rows can go.  wait(test, count) is the wait of the stage: it
+    // returns when test(count) is true.  The next stage needs nothing of this one for the messages
+    // that it has, so it gives their rows back, and the wait ends.  Only the taker takes rows, so the
+    // room stays.  The limit is the name of this cell in the loop of the pipeline, and only the
+    // context of a stage that names it can wait here.  Complexity: the wait, and one load for each
+    // test.
+    template <class Ctx, class Wait>
+        requires ::fixy::concurrent::CtxWaitsOn<Ctx, Limit>
+    void wait_for_room(Ctx const& /*ctx*/, Taker const& taker, uint64_t rows, Wait const& wait) const noexcept {
+        wait([&taker, rows](RowsInFlight const& counted) noexcept { return counted.has_room_for(taker, rows); }, *this);
     }
 
     // Complexity: O(1).  A message with no room, or one with more rows than one can have, is a

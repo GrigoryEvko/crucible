@@ -109,6 +109,17 @@ static_assert(StageBodyTakesCtx<&f_plain_with_stage_ctx, WideCtx>);
 static_assert(StageBodyTakesCtx<&f_one_to_one, NarrowCtx> && StageBodyTakesCtx<&f_one_to_one, WideCtx>,
               "a body that names no context runs in each context");
 
+// Only the context of a stage whose tag names a cell waits on it.
+struct RoomName final {};
+struct OtherName final {};
+struct WaitingTag final {
+    using waits_on = CellNames<RoomName>;
+};
+static_assert(CtxWaitsOn<stage_context_t<WideCtx, WaitingTag>, RoomName>);
+static_assert(!CtxWaitsOn<stage_context_t<WideCtx, WaitingTag>, OtherName>
+              && !CtxWaitsOn<stage_context_t<WideCtx, PlainStage>, RoomName>);
+static_assert(!CtxWaitsOn<WideCtx, RoomName> && !CtxWaitsOn<WaitingTag, RoomName> && !CtxWaitsOn<int, RoomName>);
+
 // A body of a handle of the context form names its context.
 inline void f_ctx_handles(ctx_consumer<int>&&, ctx_producer<float>&&, WideCtx const&) noexcept {}
 inline void f_ctx_input(ctx_consumer<int>&&, fake_producer<int>&&, WideCtx const&) noexcept {}

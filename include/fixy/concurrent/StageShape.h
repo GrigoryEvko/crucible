@@ -23,6 +23,16 @@
 //   (fixy/concurrent/HandleTraits.h), such as a parked handle, names the
 //   context, because each door of such a handle takes it.
 //
+// Cells of a stage
+//   A stage can wait for more than its channels, such as for the room of a count that
+//   the next stage gives back.  Its tag names each such cell:
+//       struct Tag { using waits_on = CellNames<RoomName>; };
+//   The door of such a wait asks its context for the name (CtxWaitsOn).  The door of a
+//   loop asks the process of the stage for a receive from each cell that the tag names
+//   (the loop of fixy/concurrent/StageNet.h).  So no stage waits on a cell that the proof
+//   of its loop does not see.  The list tells no point of the body: the author puts the
+//   receive where the body waits.
+//
 // Place of a stage
 //   The context of a stage gives its place (stage_place_t of
 //   fixy/concurrent/Pipeline.h).  A context that can set the mask of its thread puts
@@ -231,6 +241,36 @@ template <auto FnPtr>
     }
     return ^^void;
 }
+
+// The names of the cells that a stage waits on beside its channels (the cells of a stage).
+template <class... Names>
+struct CellNames final {};
+
+namespace detail {
+
+// The cells that the tag of a stage brand names, and no cell for each other type.
+template <class Brand>
+struct cells_of_brand {
+    using type = CellNames<>;
+};
+template <class Tag>
+    requires requires { typename Tag::waits_on; }
+struct cells_of_brand<stage_thread<Tag>> {
+    using type = typename Tag::waits_on;
+};
+
+template <class Name, class Cells>
+inline constexpr bool names_cell_v = false;
+template <class Name, class... Names>
+inline constexpr bool names_cell_v<Name, CellNames<Names...>> = (std::is_same_v<Name, Names> || ...);
+
+}  // namespace detail
+
+// The context of a stage whose tag names the cell among those that the stage waits on.
+template <class Ctx, class Name>
+concept CtxWaitsOn =
+    ::foundation::effects::IsCtx<Ctx>
+    && detail::names_cell_v<Name, typename detail::cells_of_brand<::foundation::effects::brand_of_t<Ctx>>::type>;
 
 namespace detail {
 

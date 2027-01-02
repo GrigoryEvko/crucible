@@ -499,13 +499,12 @@ struct PublishName {
 };
 
 // The names of the cells of the loop around the stages.  run_pipeline_ binds each name to the type of
-// the object that holds the contents of the cell (LoopCell of fixy/concurrent/StageNet.h).
+// the object that holds the contents of the cell (LoopCell of fixy/concurrent/StageNet.h).  The limits
+// of the rows in flight name the two cells on which a stage waits for room (crucible/RowsInFlight.h).
 struct RingCell {};
 struct ProcessedCountCell {};
 struct OwnerMailboxCell {};
 struct JobDoneCell {};
-struct WorkRoomCell {};
-struct RegionRoomCell {};
 
 namespace {
 
@@ -630,14 +629,14 @@ void settle_marker(auto const& ctx, ::fixy::concurrent::ParkWord const& word, Ba
     }
 }
 
-// Waits until the messages in flight leave room for one of rows rows (RowsInFlight).  The
-// next stage needs nothing of this one for the messages that it has, so it gives their
-// rows back, and the wait ends.  Only this stage takes rows, so the room stays.
+// Waits on the word of the stage until the messages in flight leave room for one of rows rows
+// (RowsInFlight::wait_for_room).
 template <class Rows, class Stage>
 void wait_for_room(auto const& ctx, ::fixy::concurrent::ParkWord const& word, Rows const& in_flight, Stage const& stage,
                    uint64_t rows, bool can_spin) noexcept {
-    const auto has_room = [&stage, rows](Rows const& counted) noexcept { return counted.has_room_for(stage, rows); };
-    wait_on_word(ctx, word, can_spin, has_room, in_flight);
+    in_flight.wait_for_room(ctx, stage, rows, [&](auto const& has_room, Rows const& counted) noexcept {
+        wait_on_word(ctx, word, can_spin, has_room, counted);
+    });
 }
 
 // The marker that a message to the build stage carries, for the publish stage: its count.
@@ -813,7 +812,7 @@ private:
     // Each later stage ends at the end of its input stream, and it closes
     // its own channel then.
     template <class Input, class Output>
-    static void DrainTraceRingFn(Input&& in, Output&& out, PipelineStageCtx<DrainStage> const& ctx);
+    static void DrainTraceRingFn(Input&& in, Output&& out, PipelineStageCtx<::crucible::DrainStage> const& ctx);
 
     // The detect stage feeds each entry to the iteration detector, cuts a
     // work item at each boundary, and pushes a commit marker after its
@@ -821,14 +820,14 @@ private:
     // left (BgGraphCommit).  It applies each divergence reset at the point of the
     // divergence in the op stream.
     template <class Input, class Output>
-    static void DetectIterationFn(Input&& in, Output&& out, PipelineStageCtx<DetectStage> const& ctx);
+    static void DetectIterationFn(Input&& in, Output&& out, PipelineStageCtx<::crucible::DetectStage> const& ctx);
 
     // The build stage builds a trace graph from each work item and
     // forwards commit markers unchanged.  It sends the marker that a work item
     // carries before it builds that item.  A work item that met the overflow
     // of the metadata log sends no region.
     template <class Input, class Output>
-    static void BuildTraceFn(Input&& in, Output&& out, PipelineStageCtx<BuildStage> const& ctx);
+    static void BuildTraceFn(Input&& in, Output&& out, PipelineStageCtx<::crucible::BuildStage> const& ctx);
 
     // The publish stage packs and publishes each region whose reset point is
     // the requested point, and discards each stale one.  At each turn of its loop
@@ -1383,7 +1382,8 @@ BackgroundThread::PublishStageView::region_bytes(PublishStage const& stage) cons
 }
 
 template <class Input, class Output>
-void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, PipelineStageCtx<DrainStage> const& ctx) {
+void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out,
+                                                  PipelineStageCtx<::crucible::DrainStage> const& ctx) {
     BackgroundThread& owner = in.owner();
     while (in.try_pop(ctx).is_none()) {
         CRUCIBLE_SPIN_PAUSE;
@@ -1597,7 +1597,8 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
 }
 
 template <class Input, class Output>
-void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, PipelineStageCtx<DetectStage> const& ctx) {
+void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out,
+                                                   PipelineStageCtx<::crucible::DetectStage> const& ctx) {
     using detail::bg_pipeline::StageStep;
     BackgroundThread& owner = in.owner();
     ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
@@ -1792,7 +1793,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
 }
 
 template <class Input, class Output>
-void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, PipelineStageCtx<BuildStage> const& ctx) {
+void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out,
+                                              PipelineStageCtx<::crucible::BuildStage> const& ctx) {
     using detail::bg_pipeline::StageStep;
     BackgroundThread& owner = in.owner();
     // The proof of the build stage lives for the loop on the thread of the
@@ -2502,8 +2504,8 @@ void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
         using processed_count = cc::LoopCell<loop::ProcessedCountCell, TotalProcessedCell>;
         using owner_mailbox = cc::LoopCell<loop::OwnerMailboxCell, JobLink>;
         using job_done = cc::LoopCell<loop::JobDoneCell, decltype(OwnerJob::done)>;
-        using work_room = cc::LoopCell<loop::WorkRoomCell, decltype(rows_in_flight_)>;
-        using region_room = cc::LoopCell<loop::RegionRoomCell, decltype(region_rows_)>;
+        using work_room = cc::LoopCell<WorkRowLimit, decltype(rows_in_flight_)>;
+        using region_room = cc::LoopCell<RegionRowLimit, decltype(region_rows_)>;
         using drain_process = cc::LoopProcess<loop::DrainName, cc::ReceivesOn<ring>, cc::StageEdges<graph, 0>>;
         using detect_process = cc::LoopProcess<loop::DetectName, cc::StageEdges<graph, 1>, cc::ReceivesOn<work_room>>;
         using build_process = cc::LoopProcess<loop::BuildName, cc::StageEdges<graph, 2>, cc::SendsOn<work_room>,

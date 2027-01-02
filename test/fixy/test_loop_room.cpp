@@ -6,6 +6,7 @@
 // the real channel.  One thread makes the steps of the two processes, and a round with no step ends
 // the run.  So the run ends by its steps and reads no clock.
 
+#include "memory_loop.h"
 #include "period_loop.h"
 
 #include <fixy/Core.h>
@@ -46,6 +47,25 @@ static_assert(admits_period<period_loop::Ring<1, 8>, 1, 7> && !admits_period<per
 static_assert(admits_period<period_loop::Ring<2, 4>, 1, 4> && !admits_period<period_loop::Ring<2, 4>, 1, 5>);
 // The correct twin of the fixture neg_stage_loop_states_no_room: the channel states its sure room.
 static_assert(admits_period<period_loop::EightSurePlaces, 1, 1> && !admits_period<period_loop::EightPlaces, 1, 1>);
+
+// ── Loops that share the places of a memory part ──────────────────────────
+
+// With too few places the loop stops, or two contents stand in one place.  With one more place it is the
+// correct twin.
+template <template <std::size_t> class Loop, std::size_t Places>
+inline constexpr bool admits_memory = cc::check_loop<Loop<Places>>().is_admitted();
+static_assert(!admits_memory<memory_loop::SwitchOfPools, 1> && admits_memory<memory_loop::SwitchOfPools, 2>);
+static_assert(!admits_memory<memory_loop::LeaseUntilFlush, 1> && admits_memory<memory_loop::LeaseUntilFlush, 2>);
+static_assert(!admits_memory<memory_loop::IterationInLog, 2> && admits_memory<memory_loop::IterationInLog, 3>);
+static_assert(!admits_memory<memory_loop::KeptBuffer, 1> && admits_memory<memory_loop::KeptBuffer, 2>);
+
+// A loop holds each wait of its stages on a cell, over the handles of a stage and over the edges of a
+// graph.
+using memory_loop::OtherRoom;
+static_assert(cc::check_loop<memory_loop::SeenWait>().is_admitted()
+              && !cc::check_loop<memory_loop::UnseenWait>().is_admitted());
+static_assert(cc::check_loop<memory_loop::EdgesOfWaitingStage<memory_loop::Room>>().is_admitted()
+              && !cc::check_loop<memory_loop::EdgesOfWaitingStage<memory_loop::Memory<OtherRoom, 1>>>().is_admitted());
 
 // The items of the longest period that the proof admits, when the receiver takes First items first.
 template <class Channel, std::size_t First, std::size_t Rest = 0>

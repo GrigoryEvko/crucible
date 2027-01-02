@@ -1187,10 +1187,15 @@ struct PipelineThread final {};
 using PipelineCtx = ::foundation::effects::child_context_t<::fixy::BgLoadCtx, PipelineThread>;
 
 // The brands of the four stage threads of the pipeline, one for each stage
-// (the context of a stage in fixy/concurrent/StageShape.h).
+// (the context of a stage in fixy/concurrent/StageShape.h).  The detect stage waits for the
+// room of its works, and the build stage for the room of its regions (RowsInFlight).
 struct DrainStage final {};
-struct DetectStage final {};
-struct BuildStage final {};
+struct DetectStage final {
+    using waits_on = ::fixy::concurrent::CellNames<WorkRowLimit>;
+};
+struct BuildStage final {
+    using waits_on = ::fixy::concurrent::CellNames<RegionRowLimit>;
+};
 struct MakeRegionStage final {};
 
 // The context of the thread of the stage of the tag Tag.

@@ -8853,6 +8853,24 @@ fixy_neg_compile_test(neg_stage_loop_states_no_room
   "loop: 'sender' sends into 'channel 0', which states a capacity and no sure room\\."
   "neg_stage_loop_states_no_room\\.cpp:[0-9]+:[0-9]+: +required from here")
 
+# Loops that share the places of a memory part: a second content in one place, and a region
+# that ends only after the next one started.  Then a stage whose loop does not hold its wait
+# on a cell.
+fixy_neg_compile_test(neg_stage_loop_second_content
+  "static assertion failed"
+  "liveness: a cycle of waits holds no token: foreground sends 'channel 0' step 1 <- foreground receives 'channel 0' step 0\\."
+  "neg_stage_loop_second_content\\.cpp:[0-9]+:[0-9]+: +required from here")
+
+fixy_neg_compile_test(neg_stage_loop_lease_until_flush
+  "static assertion failed"
+  "liveness: a cycle of waits holds no token: foreground sends 'channel 0' step 1 <- publish receives 'channel 0' step 0"
+  "neg_stage_loop_lease_until_flush\\.cpp:[0-9]+:[0-9]+: +required from here")
+
+fixy_neg_compile_test(neg_stage_loop_unseen_wait
+  "static assertion failed"
+  "loop: the stage of 'build' waits on a cell, and the process has no receive from it\\."
+  "neg_stage_loop_unseen_wait\\.cpp:[0-9]+:[0-9]+: +required from here")
+
 # A cell whose send waits for nothing: the order from each receive to the next send,
 # and one sender for the cell.
 fixy_neg_compile_test(neg_stage_loop_replaces_a_signal

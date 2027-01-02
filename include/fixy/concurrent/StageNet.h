@@ -88,6 +88,11 @@
 //   A receive takes the content.  A reader that waits for a flag and leaves it set is no
 //   receive, because its next wait ends at the old signal.  The proof does not see that.
 //
+//   A memory part is a channel of the system too, such as a pool, an arena or a log: a start
+//   of a content is a send, its end is a receive, and the places are the capacity (LoopCell).
+//   The tag of a stage names the cells that the stage waits on, and the loop holds a receive
+//   from each of them (the cells of a stage in fixy/concurrent/StageShape.h).
+//
 //   The edges of a well-formed graph run forward.  With a capacity of one
 //   message or more on each channel, each wait of a period then goes forward
 //   in the order of the stages, so the marked system is live.  A rendezvous
@@ -825,6 +830,62 @@ template <class Process>
 inline constexpr std::size_t loop_process_end_count_v = 0;
 template <class Name, class... Ends>
 inline constexpr std::size_t loop_process_end_count_v<LoopProcess<Name, Ends...>> = (loop_end_count_v<Ends> + ... + 0);
+
+// The cells that the stage of an end waits on beside its channels (the cells of a stage in
+// fixy/concurrent/StageShape.h), and no cell for an end of no stage.
+template <class Stage>
+using cells_of_stage_t = typename cells_of_brand<typename[:stage_brand_of<Stage::fn_ptr()>():]>::type;
+template <class End>
+struct cells_of_end {
+    using type = CellNames<>;
+};
+template <class Stage>
+struct cells_of_end<InputsOf<Stage>> {
+    using type = cells_of_stage_t<Stage>;
+};
+template <class Stage>
+struct cells_of_end<OutputsOf<Stage>> {
+    using type = cells_of_stage_t<Stage>;
+};
+template <class... Stages, class... Edges, std::size_t Stage>
+struct cells_of_end<StageEdges<StageGraph<StagePack<Stages...>, EdgePack<Edges...>>, Stage>> {
+    using type = cells_of_stage_t<Stages...[Stage]>;
+};
+
+// True when one of the ends is a receive from the cell of the name.  An end inside a bracket
+// waits on nothing, so only the ends of the process itself count.
+template <class Name, class End>
+inline constexpr bool receives_cell_v = false;
+template <class Name, class Cell>
+inline constexpr bool receives_cell_v<Name, ReceivesOn<LoopCell<Name, Cell>>> = true;
+template <class Name, class... Ends>
+inline constexpr bool is_cell_received_v = (receives_cell_v<Name, Ends> || ...);
+
+template <class... Ends, class... Names>
+[[nodiscard]] consteval bool receive_each_cell_(CellNames<Names...>) noexcept {
+    return (is_cell_received_v<Names, Ends...> && ...);
+}
+
+// True when the process receives from each cell that a stage of its ends waits on.
+template <class Name, class... Ends>
+[[nodiscard]] consteval bool receives_its_cells_(LoopProcess<Name, Ends...>) noexcept {
+    return (receive_each_cell_<Ends...>(typename cells_of_end<Ends>::type{}) && ...);
+}
+
+// The place of the first process with a stage that waits on a cell outside of the loop, or the
+// count of the processes.  Complexity: linear in the ends for each cell.
+template <class... Processes>
+[[nodiscard]] consteval std::uint32_t first_unseen_wait_(StageLoop<Processes...>) noexcept {
+    bool const receives[] = {receives_its_cells_(Processes{})...};
+    std::uint32_t place = 0;
+    while (place < sizeof...(Processes) && receives[place])
+        ++place;
+    return place;
+}
+template <class... Processes>
+[[nodiscard]] consteval std::uint32_t process_count_(StageLoop<Processes...>) noexcept {
+    return sizeof...(Processes);
+}
 
 // The key of a type that names a channel or a lock: its reflection, read
 // through its aliases.  Two ends name one channel exactly when they name one
@@ -1686,8 +1747,9 @@ template <class Loop>
 // first wait inside a bracket, or of its first bracket of a writer inside a
 // read (the locks).  Then the refusal of the first end of a channel that
 // states no capacity, no sure room, or another capacity than an earlier end of that channel
-// (the loop), the refusal of a channel whose period does not give back its
-// marking (the arms), the
+// (the loop), the refusal of a process with no receive from a cell that its stage waits on
+// (the cells of a stage in fixy/concurrent/StageShape.h), the refusal of a channel whose
+// period does not give back its marking (the arms), the
 // verdict of check_liveness on its marked system, or the admitted verdict for
 // a loop with no end of a channel.  The marked graph finds each channel whose
 // sends and receives differ in count before it looks for a cycle, so the
@@ -1754,6 +1816,11 @@ template <class Loop>
             .put(" and ")
             .put_number(fault.end_capacity)
             .put(".  Each end that states the capacity of a channel states the same capacity.");
+    } else if constexpr (detail::first_unseen_wait_(Loop{}) != detail::process_count_(Loop{})) {
+        return net::NetVerdict::refuse("loop: the stage of '")
+            .put_name(detail::name_of_process_at_(Loop{}, net::ProcessId{detail::first_unseen_wait_(Loop{})}))
+            .put("' waits on a cell, and the process has no receive from it.  Put ReceivesOn of each cell that the "
+                 "tag of the stage names in waits_on into the process, where the body waits.");
     } else if constexpr (shape.channel_count == 0) {
         return net::NetVerdict{};
     } else {
@@ -1780,8 +1847,9 @@ template <class Loop>
 
 // The door: a loop whose locks are not wired, whose process waits inside a
 // bracket, whose end of a channel states no capacity, no sure room or another capacity,
-// whose period changes the count of the messages in a channel, or whose
-// marked system holds a cycle of waits with no token, does not compile.
+// whose stage waits on a cell that its process does not receive from, whose period
+// changes the count of the messages in a channel, or whose marked system holds a
+// cycle of waits with no token, does not compile.
 // One static_assert fires, with the text of the verdict.
 template <class Loop>
     requires IsStageLoop<Loop>

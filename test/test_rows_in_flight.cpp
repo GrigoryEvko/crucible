@@ -93,12 +93,38 @@ void test_a_take_with_no_room_ends_the_process() {
     ::fixy::check::pass(kTest, "  test_a_take_with_no_room_ends_the_process: PASSED\n");
 }
 
+// The door of the wait gives the stage a test that is true when the rows fit, and it asks for the context
+// of a stage that names the limit among its cells.
+struct WaitingStage final {
+    using waits_on = ::fixy::concurrent::CellNames<crucible::WorkRowLimit>;
+};
+void test_a_wait_ends_when_the_rows_fit() {
+    namespace eff = ::foundation::effects;
+    auto const ctx =
+        eff::testing::on_thread<::fixy::concurrent::stage_thread<WaitingStage>>(::fixy::BgLoadCtx{eff::testing::bg()});
+    Rows rows{};
+    rows.take(Taker{}, kLongest);
+    std::uint32_t refused = 0;
+    auto const wait = [&rows, &refused](auto const& has_room, Rows const& counted) noexcept {
+        while (!has_room(counted)) {
+            ++refused;
+            rows.give_back(Giver{}, kLongest);
+        }
+    };
+    rows.wait_for_room(ctx, Taker{}, 1, wait);
+    CRUCIBLE_TEST_ASSERT(kTest, refused == 1);
+    rows.wait_for_room(ctx, Taker{}, kLongest, wait);
+    CRUCIBLE_TEST_ASSERT(kTest, refused == 1);
+    ::fixy::check::pass(kTest, "  test_a_wait_ends_when_the_rows_fit: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
     test_a_work_alone_goes_at_each_size();
     test_a_sequence_of_works_agrees_with_the_model();
     test_a_take_with_no_room_ends_the_process();
-    ::fixy::check::pass(kTest, "test_rows_in_flight: 3 groups, all passed\n");
+    test_a_wait_ends_when_the_rows_fit();
+    ::fixy::check::pass(kTest, "test_rows_in_flight: 4 groups, all passed\n");
     return 0;
 }

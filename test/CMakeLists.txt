@@ -2761,6 +2761,10 @@ crucible_neg_compile_test(neg_transaction_log_copyable_owner
 crucible_neg_compile_test(neg_publish_stage_built_outside
   "is private within this context"
   ".crucible::BackgroundThread::StageProof<Tag>::StageProof\\(\\) \\[with Tag = crucible::BackgroundThread::PublishTag\\]. is private within this context")
+# A stage waits for the room of the rows in flight only when its tag names that room.
+crucible_neg_compile_test(neg_rows_wait_of_another_stage
+  "no matching function for call to .crucible::RowsInFlight<neg_rows_wait_of_another_stage_types::Taker, neg_rows_wait_of_another_stage_types::Giver, crucible::RegionRowLimit>::wait_for_room\\("
+  "required for the satisfaction of .CtxWaitsOn<Ctx, Limit>.")
 # The consumer side of the trace ring opens only with the proof of the drain
 # stage, and the consumer side of the metadata log only with the proof of the
 # publish stage.  No code outside the background thread builds the proof of

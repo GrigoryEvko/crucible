@@ -2568,6 +2568,9 @@ inline constexpr StatedZero kZeros[] = {
      "never a value in a signature"},
     {^^::fixy::concurrent::stage_thread,
      "the brand of the thread of a stage: a thread source names it, it holds no value, and it is never a value"},
+    {^^::fixy::concurrent::CellNames,
+     "the names of the cells that a stage waits on: the door of a loop reads them at compile time, and the list is "
+     "never a value"},
     {^^::fixy::concurrent::NodeCpus,
      "the CPUs of the nodes of some threads: a plain value that the placement of the stages reads, and it makes no "
      "claim"},
