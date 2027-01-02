@@ -274,7 +274,10 @@ void LargeBlocks::ask_habit_(LargeSpace& space, GranuleRun run) noexcept {
         written == LargeSpace::kEmptiest || answers != 0 || (written != 0 && (habit & LargeSpace::kAskedBelow) == 0);
     std::uint32_t const marks = LargeSpace::kIsKnown | (asks_below ? LargeSpace::kAskedBelow : 0U);
     if (!asks_below) {
-        if (is_written(written)) return keep(search(), 0, marks, 7);
+        if (is_written(written)) {
+            space.ask_each_octave();
+            return keep(search(), 0, marks, 7);
+        }
         return keep(empty, 0, marks, longer);
     }
     if (is_written(written - 1)) return keep(empty, 0, marks, longer);

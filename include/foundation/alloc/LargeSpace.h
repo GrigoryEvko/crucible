@@ -846,6 +846,11 @@ public:
     void set_habit(std::uint32_t count, std::uint32_t habit, std::uint32_t wait) noexcept {
         habits_[octave_of(count)].store_release(habit | wait * kOneLeft | wait * kOneWait);
     }
+    // Lets the next give of each octave ask, because a program changes as a whole.
+    void ask_each_octave() noexcept {
+        for (::foundation::core::Atomic<std::uint32_t>& habit : habits_)
+            habit.store_release(habit.load_acquire() & ~kLeftBits);
+    }
     // The bits of a habit: how empty the blocks stay, from 0 for more than three quarters written up to kEmptiest for one
     // granule, the side of the last question, and the mark of an answer.
     static constexpr std::uint32_t kEmptyBits = 7;
@@ -858,7 +863,8 @@ public:
     static constexpr std::uint32_t kOneLeft = 256;
     static constexpr std::uint32_t kLeftBits = 255 * kOneLeft;
     static constexpr std::uint32_t kOneWait = 65536;
-    static constexpr std::uint32_t kMostWait = 255;
+    // Fewer than one give in a hundred asks, so the questions do not reach the p99 of a give.
+    static constexpr std::uint32_t kMostWait = 127;
 
 private:
     static constexpr std::uint32_t kListCount = 256;
