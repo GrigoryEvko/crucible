@@ -518,105 +518,238 @@ private:
     return kind == 2 ? 1 + draws.next_word() % 90 : 64 + draws.next_word() % 8;
 }
 
-void space_agrees_with_the_model(TestRunnerCtx const& test, std::uint64_t seed) {
-    Table const table{};
-    LargeSpace space{};
-    space.start(0, table.place());
-    Model model{};
-    PhiloxStream draws{seed};
-    LiveBlocks live{};
-    std::uint32_t name = 0;
+// A space beside its model, with the live blocks of the two.
+class CheckedSpace final {
+public:
+    CheckedSpace() noexcept { space_.start(0, table_.place()); }
+    CheckedSpace(CheckedSpace const&) = delete("the space holds the address of the table");
+    CheckedSpace& operator=(CheckedSpace const&) = delete("the space holds the address of the table");
+
+    [[nodiscard]] bool has_room() const noexcept { return live_.size() < kMostDrawn; }
+    [[nodiscard]] bool has_block() const noexcept { return live_.size() != 0; }
+
+    enum class Take : std::uint8_t {
+        short_first,
+        whole,
+    };
+    // The space holds at most the sum of the live blocks and the holes between them, which stays in the model.
+    GranuleRun take_block(TestRunnerCtx const& test, std::uint32_t count, Take way) noexcept {
+        alloc::ShortTake const same =
+            way == Take::short_first ? space_.take_short(count, kOwnMark) : alloc::ShortTake{};
+        GranuleRun run{same.first, count};
+        if (same.end == alloc::ShortEnd::owned) {
+            ++short_takes_;
+        } else {
+            if (same.end == alloc::ShortEnd::placed) {
+                alloc::NoOldRuns old{};
+                static_cast<void>(space_.note_frames(LargeSpace::place_of(same, count), old));
+            } else {
+                drain();
+                run = take(space_, count);
+            }
+            if (same.end != alloc::ShortEnd::busy) space_.end_turn();
+        }
+        CRUCIBLE_TEST_ASSERT(test, run.count == count && space_.has_free_turn());
+        model_.take(test, run, ++name_);
+        live_.add(Live{run, name_});
+        return run;
+    }
+
+    enum class Give : std::uint8_t {
+        whole,
+        with_the_turn,
+        onto_the_stack,
+    };
+    void give_block(TestRunnerCtx const& test, std::size_t draw, Give way) noexcept {
+        Live const block = live_.remove(draw);
+        CRUCIBLE_TEST_ASSERT(test, space_.is_block(block.run));
+        model_.give(test, block.run, block.name, pass_number_);
+        switch (way) {
+            case Give::whole:
+                CRUCIBLE_TEST_ASSERT(test, give_checked(space_, block.run) && space_.has_free_turn());
+                pushed_ = 0;
+                return;
+            case Give::with_the_turn:
+                space_.give(block.run);
+                return;
+            case Give::onto_the_stack:
+                space_.push(block.run);
+                CRUCIBLE_TEST_ASSERT(test, !space_.is_block(block.run));
+                ++pushed_;
+                return;
+            default:
+                core::unreachable();
+        }
+    }
+
+    enum class Move : std::uint8_t {
+        done,
+        refused,
+    };
+    void move_frames(TestRunnerCtx const& test, std::uint32_t count, Move move) noexcept {
+        drain();
+        alloc::FreePlace place = space_.take_framed(count);
+        if (place.is_empty()) return;
+        GranuleRun const run{place.first(), count};
+        CRUCIBLE_TEST_ASSERT(test, run.first % run.count == 0 && space_.holds_block(run));
+        if (move == Move::refused) {
+            model_.refuse_move(test, run, pass_number_);
+            space_.put_back(std::move(place));
+        } else {
+            model_.move_frames(test, run);
+            space_.give_unframed(std::move(place));
+            ++moves_;
+        }
+    }
+    // A thread of another node looks at a place and does not use it.
+    void refuse_place(std::uint32_t count) noexcept {
+        drain();
+        alloc::FreePlace place = space_.take(count);
+        if (place.is_empty()) return;
+        space_.put_back(std::move(place));
+        ++refusals_;
+    }
+    void step_pass(TestRunnerCtx const& test, std::uint32_t most) noexcept {
+        drain();
+        PassEnd const end = space_.step_pass(most);
+        for (GranuleRun const& run : space_.runs_in_call())
+            model_.end_frames(test, run, pass_number_);
+        space_.end_call([](std::size_t) noexcept { return false; });
+        if (end != PassEnd::through) return;
+        model_.check_end_of_pass(test, pass_number_);
+        space_.start_pass();
+        ++pass_number_;
+    }
+
+    // Two holes of one list with a wall between them, and no other hole.  The longer one ends at the end of the space, and
+    // the shorter one is too short for the next block.
+    void take_behind_a_short_hole(TestRunnerCtx const& test, PhiloxStream& draws) noexcept {
+        std::uint32_t const bits = 2 + draws.next_word() % 3;
+        std::uint32_t const width = std::uint32_t{1} << bits;
+        std::uint32_t const low = (8 + draws.next_word() % 8) << bits;
+        std::uint32_t const less = low + draws.next_word() % (width - 2);
+        std::uint32_t const count = less + 1 + draws.next_word() % (low + width - 2 - less);
+        std::uint32_t const more = count + 1 + draws.next_word() % (low + width - 1 - count);
+        std::uint32_t const between = 1 + draws.next_word() % 7;
+        take_all_but(test, less + between + more);
+        std::size_t const at_short = live_.size();
+        GranuleRun const short_one = take_block(test, less, Take::whole);
+        GranuleRun const wall = take_block(test, between, Take::whole);
+        GranuleRun const long_one = take_block(test, more, Take::whole);
+        std::uint32_t const top = space_.top();
+        CRUCIBLE_TEST_ASSERT(test, short_one.end() == wall.first && wall.end() == long_one.first);
+        CRUCIBLE_TEST_ASSERT(test, long_one.end() == top);
+        give_block(test, at_short + 2, Give::with_the_turn);
+        give_block(test, at_short, Give::with_the_turn);
+        Take const way = draws.next_word() % 2 == 0 ? Take::short_first : Take::whole;
+        CRUCIBLE_TEST_ASSERT(test, take_block(test, count, way).first == long_one.first && space_.top() == top);
+        give_block(test, 0, Give::whole);
+    }
+
+    // One step of a pass looks at 64 runs, and the last one of them is a hole at the end of the space.  Then the next block
+    // takes that hole and the granules behind it, and the pass must go on at its start.
+    void take_behind_a_stopped_pass(TestRunnerCtx const& test, PhiloxStream& draws) noexcept {
+        constexpr std::uint32_t kRunsOfStep = 64;
+        constexpr std::uint32_t kCount = 3;
+        take_all_but(test, (kRunsOfStep - 1) * kCount);
+        while (live_.size() != kRunsOfStep)
+            static_cast<void>(take_block(test, kCount, Take::whole));
+        std::uint32_t const top = space_.top();
+        for (std::uint32_t const pass = pass_number_; pass_number_ == pass;)
+            step_pass(test, kRunsOfStep);
+        // The place of a block that leaves the list goes to the last one, so the gives begin with the last odd place.
+        for (std::uint32_t run = kRunsOfStep; run != 0; run -= 2)
+            give_block(test, run - 1, Give::with_the_turn);
+        std::uint32_t const pass = pass_number_;
+        step_pass(test, kRunsOfStep);
+        CRUCIBLE_TEST_ASSERT(test, pass_number_ == pass);
+        GranuleRun const block = take_block(test, kCount + 1 + draws.next_word() % 90, Take::whole);
+        CRUCIBLE_TEST_ASSERT(test, block.first == top - kCount && block.end() == space_.top());
+        give_block(test, 0, Give::whole);
+    }
+
+    // The runs cover each granule up to the end of the space one time, and no live block ends behind it.
+    void check(TestRunnerCtx const& test) const noexcept {
+        LargeSpace::Census const census = space_.census();
+        CRUCIBLE_TEST_ASSERT(test, census.is_whole && census.blocks == live_.size() + pushed_);
+        CRUCIBLE_TEST_ASSERT(test, live_.last_end() <= space_.top());
+        CRUCIBLE_TEST_ASSERT(test, census.framed_granules == model_.count_frames());
+    }
+    void end_each_block(TestRunnerCtx const& test) noexcept {
+        while (live_.size() != 0)
+            give_block(test, 0, Give::with_the_turn);
+        drain();
+        CRUCIBLE_TEST_ASSERT(test, space_.census().blocks == 0 && space_.census().holes <= 1);
+    }
+    void check_counts(TestRunnerCtx const& test) const noexcept {
+        CRUCIBLE_TEST_ASSERT(test, pass_number_ > 20 && short_takes_ > 100 && moves_ > 100 && refusals_ > 100);
+    }
+
+private:
+    void drain() noexcept {
+        space_.drain();
+        pushed_ = 0;
+    }
+    // Ends each block, and takes one block up to the last granules of the space, which is the first live one.  So the next
+    // blocks with this sum of granules stand beside each other, and the last one ends at the end of the space.
+    void take_all_but(TestRunnerCtx const& test, std::uint32_t granules) noexcept {
+        end_each_block(test);
+        // The counts of these blocks replace each note, and no later block stands at the place of an earlier one.  The space
+        // has more granules than each layout after them.
+        for (std::uint32_t note = 0; note < alloc::kKeptNotes; ++note) {
+            static_cast<void>(take_block(test, 600 + note, Take::whole));
+            end_each_block(test);
+        }
+        static_cast<void>(take_block(test, space_.top() - 1 - granules, Take::whole));
+    }
+
+    // The most blocks of the drawn takes.  The layout of the holes adds some more.
+    static constexpr std::size_t kMostDrawn = kMostLive - 8;
+
+    Table const table_{};
+    LargeSpace space_{};
+    Model model_{};
+    LiveBlocks live_{};
+    std::uint32_t name_ = 0;
     // The number of the pass that runs.  Pass 1 starts with the space.
-    std::uint32_t pass_number = 1;
-    std::uint32_t pushed = 0;
-    std::uint32_t short_takes = 0;
-    std::uint32_t moves = 0;
-    std::uint32_t refusals = 0;
+    std::uint32_t pass_number_ = 1;
+    std::uint32_t pushed_ = 0;
+    std::uint32_t short_takes_ = 0;
+    std::uint32_t moves_ = 0;
+    std::uint32_t refusals_ = 0;
+};
+
+void space_agrees_with_the_model(TestRunnerCtx const& test, std::uint64_t seed) {
+    CheckedSpace checked{};
+    PhiloxStream draws{seed};
     for (std::uint32_t step = 0; step < 20000; ++step) {
         std::uint32_t const kind = draws.next_word() % 16;
-        if (kind < 6 && live.size() < kMostLive) {
-            // The space holds at most the sum of the live ones and the holes between them, which stays in the model.
-            std::uint32_t const count = draw_count(draws);
-            alloc::ShortTake const same =
-                draws.next_word() % 2 == 0 ? space.take_short(count, kOwnMark) : alloc::ShortTake{};
-            GranuleRun run{same.first, count};
-            if (same.end == alloc::ShortEnd::owned) {
-                ++short_takes;
-            } else {
-                if (same.end == alloc::ShortEnd::placed) {
-                    alloc::NoOldRuns old{};
-                    static_cast<void>(space.note_frames(LargeSpace::place_of(same, count), old));
-                } else {
-                    space.drain();
-                    pushed = 0;
-                    run = take(space, count);
-                }
-                if (same.end != alloc::ShortEnd::busy) space.end_turn();
-            }
-            CRUCIBLE_TEST_ASSERT(test, run.count == count && space.has_free_turn());
-            model.take(test, run, ++name);
-            live.add(Live{run, name});
-        } else if (kind < 12 && live.size() != 0) {
-            Live const block = live.remove(draws.next_word());
-            CRUCIBLE_TEST_ASSERT(test, space.is_block(block.run));
-            model.give(test, block.run, block.name, pass_number);
-            if (kind < 8) {
-                CRUCIBLE_TEST_ASSERT(test, give_checked(space, block.run) && space.has_free_turn());
-                pushed = 0;
-            } else if (kind < 10) {
-                space.give(block.run);
-            } else {
-                space.push(block.run);
-                CRUCIBLE_TEST_ASSERT(test, !space.is_block(block.run));
-                ++pushed;
-            }
+        std::uint32_t const draw = draws.next_word();
+        if (step % 256 == 127) {
+            checked.take_behind_a_short_hole(test, draws);
+        } else if (step % 256 == 255) {
+            checked.take_behind_a_stopped_pass(test, draws);
+        } else if (kind < 6 && checked.has_room()) {
+            static_cast<void>(checked.take_block(
+                test, draw_count(draws), draw % 2 == 0 ? CheckedSpace::Take::short_first : CheckedSpace::Take::whole));
+        } else if (kind < 12 && checked.has_block()) {
+            checked.give_block(test, draw,
+                               kind < 8    ? CheckedSpace::Give::whole
+                               : kind < 10 ? CheckedSpace::Give::with_the_turn
+                                           : CheckedSpace::Give::onto_the_stack);
         } else if (kind == 12) {
-            space.drain();
-            pushed = 0;
-            std::uint32_t const count = std::uint32_t{8} << draws.next_word() % 4;
-            alloc::FreePlace place = space.take_framed(count);
-            GranuleRun const run{place.first(), count};
-            if (!place.is_empty() && draws.next_word() % 4 == 0) {
-                model.refuse_move(test, run, pass_number);
-                space.put_back(std::move(place));
-            } else if (!place.is_empty()) {
-                CRUCIBLE_TEST_ASSERT(test, run.first % run.count == 0 && space.holds_block(run));
-                model.move_frames(test, run);
-                space.give_unframed(std::move(place));
-                ++moves;
-            }
+            checked.move_frames(test, std::uint32_t{8} << draw % 4,
+                                draw / 4 % 4 == 0 ? CheckedSpace::Move::refused : CheckedSpace::Move::done);
         } else if (kind == 13) {
-            // A thread of another node looks at a place and does not use it.
-            space.drain();
-            pushed = 0;
-            alloc::FreePlace place = space.take(draw_count(draws));
-            if (!place.is_empty()) {
-                space.put_back(std::move(place));
-                ++refusals;
-            }
+            checked.refuse_place(draw_count(draws));
         } else {
-            space.drain();
-            pushed = 0;
-            PassEnd const end = space.step_pass(1 + draws.next_word() % 64);
-            for (GranuleRun const& run : space.runs_in_call())
-                model.end_frames(test, run, pass_number);
-            space.end_call([](std::size_t) noexcept { return false; });
-            if (end == PassEnd::through) {
-                model.check_end_of_pass(test, pass_number);
-                space.start_pass();
-                ++pass_number;
-            }
+            checked.step_pass(test, 1 + draw % 64);
         }
-        LargeSpace::Census const census = space.census();
-        CRUCIBLE_TEST_ASSERT(test, census.is_whole && census.blocks == live.size() + pushed);
-        CRUCIBLE_TEST_ASSERT(test, live.last_end() <= space.top());
-        CRUCIBLE_TEST_ASSERT(test, census.framed_granules == model.count_frames());
+        checked.check(test);
     }
-    CRUCIBLE_TEST_ASSERT(test, pass_number > 20 && short_takes > 100 && moves > 100 && refusals > 100);
-    while (live.size() != 0)
-        space.give(live.remove(0).run);
-    space.drain();
-    CRUCIBLE_TEST_ASSERT(test, space.census().blocks == 0 && space.census().holes == 1 && space.census().is_whole);
+    checked.check_counts(test);
+    checked.end_each_block(test);
+    checked.check(test);
     pass(test, "  space_agrees_with_the_model: PASSED\n");
 }
 

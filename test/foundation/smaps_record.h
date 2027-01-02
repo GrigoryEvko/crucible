@@ -11,6 +11,8 @@
 //                                      no_record
 //   bytes_with_advice(test, advice)    the bytes of each record with the advice,
 //                                      mapped and held
+//   resident_bytes_in(test, range)     the resident bytes of each record that
+//                                      starts in the range
 //   anonymous_bytes_held(test)         the anonymous bytes of the process,
 //                                      resident and in the swap
 //   for_each_mapping(test, body)       calls body with each record
@@ -179,6 +181,17 @@ struct AdvisedBytes {
         if (record.advice != advice) return;
         bytes.mapped += record.range.end - record.range.first;
         bytes.held += record.resident_bytes + record.swapped_bytes;
+    });
+    return bytes;
+}
+
+// The resident bytes of each record that starts in the range.  Complexity: O(n) in the
+// bytes of the file.
+[[nodiscard]] inline std::uint64_t resident_bytes_in(::fixy::TestRunnerCtx const& test,
+                                                     MappingRange const& wanted) noexcept {
+    std::uint64_t bytes = 0;
+    for_each_mapping(test, [&bytes, &wanted](MappingRecord const& record) noexcept {
+        if (wanted.first <= record.range.first && record.range.first < wanted.end) bytes += record.resident_bytes;
     });
     return bytes;
 }

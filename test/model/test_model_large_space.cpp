@@ -13,6 +13,10 @@
 //   A thread that moves the pages of free granules away beside a take and a give.  No owner has such a granule then.
 //   A step of the purge beside a take and a give of the free block that is due.  The word of a granule becomes zero in
 //   the call of the kernel, and no owner has the granule then.
+//   Two steps of the purge beside a take of a longer block.  It stands in the last hole and behind it, or behind the call,
+//   and the pass goes on at the start of a run.
+//   A thread that looks at a free place with no frame and does not use it, beside a take of the same count.  The new block
+//   has a frame bit for each granule.
 //
 // One program fails on purpose: a call of the kernel for a free block that no list of the space names, beside a take.
 
@@ -102,6 +106,15 @@ public:
         while (!space_.try_take_turn(kOwnMark))
             CRUCIBLE_SPIN_PAUSE;
         space_.end_call([](std::size_t) noexcept { return false; });
+        space_.end_turn();
+    }
+
+    // A thread of a different node looks at the place of a block and does not use it.
+    void refuse_place(std::uint32_t count) noexcept {
+        if (!space_.try_take_turn(kOwnMark)) return;
+        space_.drain();
+        alloc::FreePlace place = space_.take(count);
+        if (!place.is_empty()) space_.put_back(static_cast<alloc::FreePlace&&>(place));
         space_.end_turn();
     }
 
@@ -238,6 +251,46 @@ void run_purge_beside_a_take(model::Run run) noexcept {
     program.check_end(run, 0);
 }
 
+void run_purge_beside_a_longer_take(model::Run run) noexcept {
+    Program program{};
+    GranuleRun const wall = program.take(1);
+    GranuleRun const block = program.take(kBlock);
+    program.give(block);
+    program.purge();
+    program.space().start_pass();
+    run.threads(
+        [&]() noexcept {
+            program.purge();
+            program.purge();
+        },
+        [&]() noexcept {
+            GranuleRun const own = program.take(kBlock + 2);
+            program.write(own, 7);
+            run.require(program.holds(own, 7), "the kernel took the frame of a live block");
+        });
+    program.give(wall);
+    program.check_end(run, 1);
+}
+
+void run_refused_place_beside_a_take(model::Run run) noexcept {
+    Program program{};
+    GranuleRun const block = program.take(kBlock);
+    GranuleRun const wall = program.take(1);
+    program.give(block);
+    for (int pass = 0; pass < 2; ++pass) {
+        program.purge();
+        program.space().start_pass();
+    }
+    run.threads([&]() noexcept { program.refuse_place(kBlock); },
+                [&]() noexcept {
+                    GranuleRun const own = program.take(kBlock);
+                    program.write(own, 8);
+                    run.require(program.holds(own, 8), "two blocks share a granule");
+                });
+    program.give(wall);
+    program.check_end(run, 1);
+}
+
 void run_moved_pages_beside_a_take(model::Run run) noexcept {
     Program program{};
     GranuleRun const block = program.take(kBlock);
@@ -276,6 +329,8 @@ int main() {
     expect_success("a give beside a busy turn", run_give_beside_a_busy_turn);
     expect_success("a kept block beside gives", run_kept_block_beside_gives);
     expect_success("a purge beside a take", run_purge_beside_a_take);
+    expect_success("a purge beside a longer take", run_purge_beside_a_longer_take);
+    expect_success("a refused place beside a take", run_refused_place_beside_a_take);
     expect_success("moved pages beside a take", run_moved_pages_beside_a_take);
     expect_failure("a call with no list", "a data race", run_call_with_no_list);
     return 0;
