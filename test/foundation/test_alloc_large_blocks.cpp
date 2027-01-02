@@ -303,9 +303,11 @@ void refused_pages_stay(TestRunnerCtx const& test) {
         give(test, block, kBytes);
         CRUCIBLE_TEST_ASSERT(test, TestPurger::run_period().purged_granules.raw() == 0);
         if (!::crucible::test::refuse_ranges_of(kBytes)) fp::exit_now(test, kNoFilter);
+        core::ByteCount const held = alloc::process_held_memory.held();
         alloc::PurgeCensus const refused = TestPurger::run_period();
         CRUCIBLE_TEST_ASSERT(test, refused.refused_granules.raw() == kBytes / kGranule);
-        CRUCIBLE_TEST_ASSERT(test, refused.purged_granules.raw() == 0);
+        CRUCIBLE_TEST_ASSERT(test, refused.purged_granules.raw() == 0 && refused.returned_bytes.raw() == 0);
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_held_memory.held() == held);
         CRUCIBLE_TEST_ASSERT(test, census().framed_granules == kBytes / kGranule);
         CRUCIBLE_TEST_ASSERT(test, take(kBytes) == block && holds_words(test, block, kBytes, kPageBytes, 3));
         give(test, block, kBytes);

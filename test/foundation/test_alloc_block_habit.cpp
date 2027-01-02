@@ -9,7 +9,8 @@
 //   - An answer that agrees takes one question, as the first answer about a full block.  No answer takes more than five.
 //   - Only a known habit of emptier blocks that turned full has the mark of that, and it keeps the mark while blocks agree.
 //   - The wait between two questions doubles up to its end.  A row of emptier blocks asks soon and keeps the wait.
-//   - A give that keeps its block for the next take ends the questions of the gives until the answer.
+//   - A give that keeps its block for the next take ends the questions of the gives until the answer.  A mark with no block
+//     sends the next take to the questions too.
 //   - After a fuller block, the close gives ask only for habits of emptier blocks, and they end.
 
 #include <foundation/alloc/BlockHabit.h>
@@ -318,6 +319,9 @@ void kept_block_holds_the_question(TestRunnerCtx const& test) {
     // A kept block whose pages went back gives no answer.  The next give keeps another one, and the wait goes on behind it.
     QuestionWait const lost = kept.after_loss();
     CRUCIBLE_TEST_ASSERT(test, !lost.has_sample() && !lost.is_running() && lost.is_due(empty));
+    // A mark sends the next take to the questions as a kept block does, and that take finds no block.
+    QuestionWait const marked = agreed.after_mark();
+    CRUCIBLE_TEST_ASSERT(test, marked.has_sample() && marked.after_loss() == lost && kept.after_mark() == kept);
     CRUCIBLE_TEST_ASSERT(test, count_gives(lost.after_answer(empty, HabitChange::agrees, kMost), empty) == 573);
     // With no take for a long time, the next give keeps a block again.
     CRUCIBLE_TEST_ASSERT(test, count_gives(kept, empty) == QuestionWait::kMostWaitOfFull);
