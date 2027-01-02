@@ -127,6 +127,12 @@ endfunction()
 set(failures "")
 find_program(path_ccache ccache)
 if(CASE STREQUAL "launcher")
+  # The compiler check of CMake runs the launcher of the environment.  On a host without ccache, a
+  # program of that name that runs the compile that it gets stands in its place.
+  if(NOT path_ccache)
+    file(COPY_FILE "${WORK}/bin/sccache" "${WORK}/bin/ccache")
+    set(ENV{PATH} "${WORK}/bin:$ENV{PATH}")
+  endif()
   configured_launcher("${WORK}/off_environment" ccache launcher -DCRUCIBLE_USE_CCACHE=OFF)
   if(NOT launcher STREQUAL "")
     string(APPEND failures "\n  With CRUCIBLE_USE_CCACHE=OFF and ccache in the environment, the launcher is "
