@@ -370,7 +370,7 @@ def write_cases(expect: testing.Expect) -> None:
         is_told = reply is None and "Permission denied" in lines[-1]
         expect(f"a far tree that takes no file leaves each compile here: {lines[-1]}", is_told or os.geteuid() == 0)
         kept = Path(f"{tree}{farm_near.OWN_SUFFIX}", farm.TOKEN_FILE).exists()
-        expect("such a session keeps no token", not kept)
+        expect("such a session keeps no token", not kept or os.geteuid() == 0)
 
 
 def silent_cases(expect: testing.Expect) -> None:
