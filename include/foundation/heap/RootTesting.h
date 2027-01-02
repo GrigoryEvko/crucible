@@ -235,8 +235,7 @@ class RootTestingDoor final : ::foundation::NoObject<RootTestingDoor> {
     // process has a large block already.
     [[nodiscard]] static AddressWord take_large_on_(std::uint32_t node, ::foundation::core::ByteCount bytes) noexcept {
         CRUCIBLE_PRE(process_large_blocks.is_open() && node < kNodesWithSpaces);
-        NoOldRuns old{};
-        return process_large_blocks.take_on_(node, LargeBlocks::granules_of_(bytes), old);
+        return process_large_blocks.take_on_<NoOldRuns>(node, LargeBlocks::granules_of_(bytes), NoOldRuns{});
     }
 
     // Takes the turn of a space of the node of a large block and keeps it, as a thread that lost its CPU or a fork in

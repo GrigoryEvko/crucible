@@ -163,6 +163,66 @@ void granule_of_a_call_goes_to_no_block(TestRunnerCtx const& test) {
     pass(test, "  granule_of_a_call_goes_to_no_block: PASSED\n");
 }
 
+void short_take_tells_what_is_left(TestRunnerCtx const& test) {
+    using alloc::ShortEnd;
+    Table const table{};
+    LargeSpace space{};
+    space.start(0, table.place());
+    GranuleRun const block = take(space, 9);
+    GranuleRun const wall = take(space, 2);
+    // Each end but owned and busy leaves the turn to the caller.
+    CRUCIBLE_TEST_ASSERT(test, space.take_short(9, kOwnMark).end == ShortEnd::missed);
+    CRUCIBLE_TEST_ASSERT(test, space.take_short(9, kOwnMark).end == ShortEnd::busy);
+    // A give in the turn of a different thread puts the block onto the stack.
+    CRUCIBLE_TEST_ASSERT(test, space.try_give(block, kOwnMark) && !space.try_give(block, kOwnMark));
+    space.end_turn();
+    CRUCIBLE_TEST_ASSERT(test, space.take_short(9, kOwnMark).end == ShortEnd::returned);
+    space.drain();
+    space.end_turn();
+    // The place of the block kept its frames, and the turn ends with the take.
+    alloc::ShortTake const same = space.take_short(9, kOwnMark);
+    CRUCIBLE_TEST_ASSERT(test, same.end == ShortEnd::owned && same.first == block.first && space.has_free_turn());
+    CRUCIBLE_TEST_ASSERT(test, space.is_block(block));
+    // A run with another count, and one past the last block, is no block, and the space stays as it is.
+    CRUCIBLE_TEST_ASSERT(test, !space.try_give(GranuleRun{block.first, 8}, kOwnMark));
+    CRUCIBLE_TEST_ASSERT(test, !space.try_give(GranuleRun{wall.end(), 1}, kOwnMark));
+    CRUCIBLE_TEST_ASSERT(test, space.try_give(block, kOwnMark) && space.has_free_turn());
+    // A step of the purge ages the place, so the caller must ask its bits.
+    CRUCIBLE_TEST_ASSERT(test, run_pass(space) == 0);
+    alloc::ShortTake const aged = space.take_short(9, kOwnMark);
+    CRUCIBLE_TEST_ASSERT(test, aged.end == ShortEnd::placed && aged.first == block.first && !space.has_free_turn());
+    alloc::NoOldRuns old{};
+    CRUCIBLE_TEST_ASSERT(test, space.note_frames(block, old) == 0);
+    space.end_turn();
+    CRUCIBLE_TEST_ASSERT(test, space.census().is_whole && space.census().blocks == 2);
+    // The marks of 5 and of 133 are the same, and the counts decide.
+    GranuleRun const small = take(space, 5);
+    GranuleRun const large = take(space, 133);
+    CRUCIBLE_TEST_ASSERT(test, space.try_give(small, kOwnMark) && space.try_give(large, kOwnMark));
+    alloc::ShortTake const older = space.take_short(5, kOwnMark);
+    CRUCIBLE_TEST_ASSERT(test, older.end == ShortEnd::owned && older.first == small.first);
+    CRUCIBLE_TEST_ASSERT(test, space.take_short(133, kOwnMark).first == large.first && space.census().is_whole);
+    pass(test, "  short_take_tells_what_is_left: PASSED\n");
+}
+
+void open_place_needs_no_call(TestRunnerCtx const& test) {
+    Table const table{};
+    LargeSpace space{};
+    space.start(0, table.place());
+    CRUCIBLE_TEST_ASSERT(test, space.take_open(1).is_empty());
+    space.raise_open_end(100);
+    // The first growth looks at the pages of the records, and it tells when the next look is due.
+    CRUCIBLE_TEST_ASSERT(test, space.take_open(1).is_empty());
+    space.note_next_fill(60);
+    CRUCIBLE_TEST_ASSERT(test, space.take_open(50) == (GranuleRun{1, 50}));
+    CRUCIBLE_TEST_ASSERT(test, space.take_open(9).is_empty() && space.top() == 51);
+    CRUCIBLE_TEST_ASSERT(test, space.take_open(8) == (GranuleRun{51, 8}));
+    space.note_next_fill(200);
+    // The last open granule stays free, because a join reads its record.
+    CRUCIBLE_TEST_ASSERT(test, space.take_open(41).is_empty() && space.take_open(40) == (GranuleRun{59, 40}));
+    pass(test, "  open_place_needs_no_call: PASSED\n");
+}
+
 constexpr std::uint32_t kModelGranules = 6000;
 using ModelIndex = core::Index<kModelGranules>;
 
@@ -256,6 +316,7 @@ void space_agrees_with_the_model(TestRunnerCtx const& test, std::uint64_t seed) 
     // The number of the pass that runs.  Pass 1 starts with the space.
     std::uint32_t pass_number = 1;
     std::uint32_t pushed = 0;
+    std::uint32_t short_takes = 0;
     for (std::uint32_t step = 0; step < 60000; ++step) {
         std::uint32_t const kind = draws.next_word() % 16;
         if (kind < 6 && live.size() < kMostLive) {
@@ -263,17 +324,33 @@ void space_agrees_with_the_model(TestRunnerCtx const& test, std::uint64_t seed) 
             // and the holes between them, which stays in the model.
             std::uint32_t const count =
                 draws.next_word() % 2 == 0 ? 3 + draws.next_word() % 5 : 1 + draws.next_word() % 90;
-            space.drain();
-            pushed = 0;
-            GranuleRun const run = take(space, count);
-            CRUCIBLE_TEST_ASSERT(test, run.count == count);
+            alloc::ShortTake const same =
+                draws.next_word() % 2 == 0 ? space.take_short(count, kOwnMark) : alloc::ShortTake{};
+            GranuleRun run{same.first, count};
+            if (same.end == alloc::ShortEnd::owned) {
+                ++short_takes;
+            } else {
+                if (same.end == alloc::ShortEnd::placed) {
+                    alloc::NoOldRuns old{};
+                    static_cast<void>(space.note_frames(run, old));
+                } else {
+                    space.drain();
+                    pushed = 0;
+                    run = take(space, count);
+                }
+                if (same.end != alloc::ShortEnd::busy) space.end_turn();
+            }
+            CRUCIBLE_TEST_ASSERT(test, run.count == count && space.has_free_turn());
             model.take(test, run, ++name);
             live.add(Live{run, name});
         } else if (kind < 12 && live.size() != 0) {
             Live const block = live.remove(draws.next_word());
             CRUCIBLE_TEST_ASSERT(test, space.is_block(block.run));
             model.give(test, block.run, block.name, pass_number);
-            if (kind < 10) {
+            if (kind < 8) {
+                CRUCIBLE_TEST_ASSERT(test, space.try_give(block.run, kOwnMark) && space.has_free_turn());
+                pushed = 0;
+            } else if (kind < 10) {
                 space.give(block.run);
             } else {
                 space.push(block.run);
@@ -298,7 +375,7 @@ void space_agrees_with_the_model(TestRunnerCtx const& test, std::uint64_t seed) 
         CRUCIBLE_TEST_ASSERT(test, census.is_whole && census.blocks == live.size() + pushed);
         CRUCIBLE_TEST_ASSERT(test, census.framed_granules == model.count_frames());
     }
-    CRUCIBLE_TEST_ASSERT(test, pass_number > 20);
+    CRUCIBLE_TEST_ASSERT(test, pass_number > 20 && short_takes > 100);
     while (live.size() != 0)
         space.give(live.remove(0).run);
     space.drain();
@@ -374,6 +451,8 @@ int main() {
     block_comes_back_at_its_place(test);
     granule_waits_two_passes(test);
     granule_of_a_call_goes_to_no_block(test);
+    short_take_tells_what_is_left(test);
+    open_place_needs_no_call(test);
     for (std::uint64_t seed = 1; seed <= 4; ++seed)
         space_agrees_with_the_model(test, seed);
     space_ends(test);

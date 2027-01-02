@@ -208,13 +208,13 @@ template <ColdTake TakeSlot, ColdTake TakeLarge>
 // The two cold paths of a release.  Each one starts the release again from its two
 // words.  The first one has a full bin, a block of another heap whose envelope is
 // full or not open, and an address that the allocator refuses.  The second one has a
-// large block and a span.  Its give needs more registers, so a flush of a bin does
-// not share a function with it.
+// large block and a span.  A program calls it for each large block, so it has no mark for
+// cold code.
 [[gnu::cold, gnu::noinline]] void give_slot_cold_(void* storage, ByteCount bytes) noexcept {
     ::foundation::alloc::detail::AmbientBlockDoor::release(
         __builtin_bit_cast(::foundation::alloc::AddressWord, storage), bytes);
 }
-[[gnu::cold, gnu::noinline]] void give_large_cold_(void* storage, ByteCount bytes) noexcept {
+[[gnu::noinline]] void give_large_apart_(void* storage, ByteCount bytes) noexcept {
     ::foundation::alloc::detail::AmbientBlockDoor::release_large(
         __builtin_bit_cast(::foundation::alloc::AddressWord, storage), bytes);
 }
@@ -228,7 +228,7 @@ template <ColdTake TakeSlot, ColdTake TakeLarge>
     if (need == ReleaseNeed::none) [[likely]]
         return;
     if (need == ReleaseNeed::release_slot) return give_slot_cold_(storage, bytes);
-    give_large_cold_(storage, bytes);
+    give_large_apart_(storage, bytes);
 }
 
 #else
@@ -387,6 +387,9 @@ namespace {
 }
 [[nodiscard, gnu::noinline, gnu::returns_nonnull]] void* take_large_apart_(std::size_t bytes,
                                                                            std::size_t alignment) noexcept {
+    // A larger alignment asks the bins and the spans, and this test comes before each register that the large blocks need.
+    if (alignment > ::foundation::alloc::kGranuleBytes) [[unlikely]]
+        return take_slot_cold_(bytes, alignment);
     void* const storage = take_large_or_null_(bytes, alignment);
     if (storage == nullptr) [[unlikely]] {
         return storage_or_end_(ask_storage_(bytes, alignment), bytes, alignment);
@@ -399,6 +402,8 @@ namespace {
     return take_or_null_(bytes, alignment);
 }
 [[nodiscard, gnu::noinline]] void* try_take_large_apart_(std::size_t bytes, std::size_t alignment) noexcept {
+    if (alignment > ::foundation::alloc::kGranuleBytes) [[unlikely]]
+        return try_take_slot_cold_(bytes, alignment);
     return take_large_or_null_(bytes, alignment);
 }
 

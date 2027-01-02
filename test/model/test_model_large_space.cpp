@@ -41,11 +41,7 @@ using Granule = ::fixy::Index<kGranules>;
 // A space with its table, and a word for each granule.
 class Program final {
 public:
-    Program() noexcept {
-        table_.records.with_element(::fixy::index<0>(), [this](alloc::GranuleRecord const& first) noexcept {
-            space_.start(0, alloc::SpaceTable::around(first));
-        });
-    }
+    Program() noexcept { space_.start(0, table_.place()); }
     Program(Program const&) = delete("the space holds the address of the table");
     Program& operator=(Program const&) = delete("the space holds the address of the table");
 
@@ -63,22 +59,25 @@ public:
         static_cast<void>(space_.note_frames(run, old));
         return run;
     }
-    // A take of a thread that waits for the turn.
+    // A take of a thread that waits for the turn.  The short take comes first, as in LargeBlocks.
     [[nodiscard]] GranuleRun take(std::uint32_t count) noexcept {
-        while (!space_.try_take_turn(kOwnMark))
-            CRUCIBLE_SPIN_PAUSE;
-        GranuleRun const run = pick(count);
+        alloc::ShortTake const begun = space_.take_short(count, kOwnMark);
+        GranuleRun run{begun.first, count};
+        if (begun.end == alloc::ShortEnd::owned) return run;
+        if (begun.end == alloc::ShortEnd::busy)
+            while (!space_.try_take_turn(kOwnMark))
+                CRUCIBLE_SPIN_PAUSE;
+        if (begun.end == alloc::ShortEnd::placed) {
+            alloc::NoOldRuns old{};
+            static_cast<void>(space_.note_frames(run, old));
+        } else {
+            run = pick(count);
+        }
         space_.end_turn();
         return run;
     }
     void give(GranuleRun run) noexcept {
-        if (!space_.try_take_turn(kOwnMark)) {
-            space_.push(run);
-            return;
-        }
-        space_.drain();
-        space_.give(run);
-        space_.end_turn();
+        if (!space_.try_give(run, kOwnMark)) ::fixy::fatal("the space refused a live block");
     }
 
     void write(GranuleRun run, std::uint32_t word) noexcept {
@@ -124,6 +123,12 @@ private:
     struct Table final {
         alloc::GranuleBits bits{};
         ::fixy::FixedArray<alloc::GranuleRecord, kGranules> records{};
+
+        [[nodiscard]] alloc::SpaceTable place() const noexcept {
+            return records.with_element(::fixy::index<0>(), [](alloc::GranuleRecord const& first) noexcept {
+                return alloc::SpaceTable::around(first);
+            });
+        }
     };
     Table table_{};
     ::fixy::FixedArray<std::uint32_t, kGranules> words_{};

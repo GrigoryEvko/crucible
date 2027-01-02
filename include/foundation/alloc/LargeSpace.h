@@ -12,11 +12,17 @@
 //                        the begin and the end of the turn
 //     turn.is_lost(own)  true when a thread of a parent process had the turn at the fork
 //   LargeSpace           one space
+//     space.take_short(count, own)
+//                        the whole take of a block whose place has each frame, with its turn
 //     space.take(count)  a hole of the space for a block, or no granule (the places)
 //     space.find_top(count), space.take_top(run)
 //                        the place past the last block, for a block that no hole takes
+//     space.take_open(count)
+//                        the same two steps for a place that needs no call of the kernel, or no granule
 //     space.note_frames(run, old)
 //                        tells that the owner of the run can write it, and counts the granules with no frame before
+//     space.try_give(run, own)
+//                        the whole give of a block, with its turn, or false for a run that is no block
 //     space.give(run)    the block back into the holes
 //     space.push(run)    the block onto the stack of the turn, for a thread that has no turn
 //     space.drain()      gives each block of that stack
@@ -35,7 +41,10 @@
 // Places
 //   A take looks at the notes first: the places of the last kKeptNotes free blocks.  A block of the same count stands at
 //   the same place again, and its bytes can still be in a cache.  A note goes at its first use, also when a different
-//   block has a part of the place now.
+//   block has a part of the place now.  One word holds a mark of seven bits of the count of each note, so one compare
+//   asks all the notes.
+//   Each granule of a block has a frame and is not aged, and only a step of the purge changes that.  So with no step
+//   since the note, the place needs no look at its bits, and a take of 1 GiB costs as much as a take of 1 MiB.
 //   Then the take looks at the list of its count.  The lists hold the holes by their counts, eight lists for each power
 //   of two, and the last hole comes first.  The first hole of the own list can be too short, and each hole of a later
 //   list is long enough.  The block stands at the start of the hole.
@@ -237,13 +246,10 @@ public:
             if (is_pushed) return;
         }
     }
-    // The first block of the stack, which is empty after this, or kNoGranule.  The caller has the turn.  Complexity: one
-    // load for an empty stack.
-    [[nodiscard]] CRUCIBLE_INLINE std::uint32_t take_returned() noexcept {
-        if (returned_.load_acquire() == kNoGranule) [[likely]]
-            return kNoGranule;
-        return returned_.exchange_acq_rel(kNoGranule);
-    }
+    // True when the stack holds a block.
+    [[nodiscard]] CRUCIBLE_INLINE bool has_returned() const noexcept { return returned_.load_acquire() != kNoGranule; }
+    // The first block of the stack, which is empty after this, or kNoGranule.  The caller has the turn.
+    [[nodiscard]] std::uint32_t take_returned() noexcept { return returned_.exchange_acq_rel(kNoGranule); }
 
 private:
     ::foundation::core::Atomic<TurnMark> holder_{TurnMark::free};
@@ -255,6 +261,25 @@ private:
 enum class PassEnd : std::uint8_t {
     goes_on,
     through,
+};
+
+// What a short take found (LargeSpace::take_short).
+enum class ShortEnd : std::uint32_t {
+    // The block belongs to the caller, and the turn ended.
+    owned,
+    // A different thread has the turn.
+    busy,
+    // The caller has the turn, and the stack holds blocks.  So the take did not look for a place.
+    returned,
+    // The caller has the turn, and no hole serves the block.
+    missed,
+    // The caller has the turn and the place, and the granules of the place can have no frame.
+    placed,
+};
+// Its place, which is kNoGranule with no place, and its end.  The two fit into one register.
+struct ShortTake final {
+    std::uint32_t first = kNoGranule;
+    ShortEnd end = ShortEnd::busy;
 };
 
 // Each function that names no exception is for the thread with the turn.
@@ -300,18 +325,33 @@ public:
     // The first pages of the records that have a frame (LargeBlocks::fill_ahead_).
     [[nodiscard]] std::uint32_t filled_pages() const noexcept { return filled_pages_; }
     void raise_filled_pages(std::uint32_t pages) noexcept { filled_pages_ = pages; }
+    // The first end of a block whose growth looks at these pages again.
+    void note_next_fill(std::uint32_t end) noexcept { next_fill_ = end; }
 
+    // The whole take of a block whose place has each frame.  Any thread calls it, and each other end leaves the rest to the
+    // caller (ShortEnd).  It is one function with no copy in its callers, so the address of the space stays in one
+    // register.  Complexity: O(1) for a noted place, and else O(n) for n words of the bits.
+    [[nodiscard, gnu::noinline]] ShortTake take_short(std::uint32_t count, TurnMark own) noexcept {
+        if (!turn_.try_take(own)) [[unlikely]]
+            return ShortTake{};
+        if (turn_.has_returned()) [[unlikely]]
+            return ShortTake{kNoGranule, ShortEnd::returned};
+        ShortTake place = take_noted_(count);
+        if (place.end == ShortEnd::missed) {
+            GranuleRun const run = take_hole_(count);
+            if (run.is_empty()) return place;
+            place = ShortTake{run.first, is_warm_(run) ? ShortEnd::owned : ShortEnd::placed};
+        }
+        if (place.end != ShortEnd::owned) [[unlikely]]
+            return place;
+        write_run_(GranuleRun{place.first, count}, kLive);
+        turn_.end();
+        return place;
+    }
     // Complexity: O(1), at most kStepsToStart records of each direction for a note, and four words for the lists.
-    [[nodiscard]] CRUCIBLE_INLINE GranuleRun take(std::uint32_t count) noexcept {
-        GranuleRun const noted = take_noted_(count);
-        if (!noted.is_empty()) return noted;
-        std::uint32_t const hole = find_hole_(count);
-        if (hole == kNoGranule) return GranuleRun{};
-        GranuleRun const run{hole, count};
-        if (is_in_a_call_(run)) [[unlikely]]
-            return GranuleRun{};
-        cut_(hole, run);
-        return run;
+    [[nodiscard]] GranuleRun take(std::uint32_t count) noexcept {
+        ShortTake const noted = take_noted_(count);
+        return noted.end == ShortEnd::missed ? take_hole_(count) : GranuleRun{noted.first, count};
     }
 
     // The place past the last block, or no granule when the space ends.  A hole with a granule of a call stays as it is.
@@ -330,6 +370,14 @@ public:
     void take_top(GranuleRun run) noexcept {
         if (run.first != top()) unlink_(run.first);
         top_.store_release(run.end());
+    }
+    // The place past the last block, when its granules are open and no page of the records is due, or the empty run.
+    // Complexity: O(1).
+    [[nodiscard]] CRUCIBLE_INLINE GranuleRun take_open(std::uint32_t count) noexcept {
+        GranuleRun const run = find_top(count);
+        if (run.is_empty() || run.end() >= ::foundation::core::min(open_end_, next_fill_)) return GranuleRun{};
+        take_top(run);
+        return run;
     }
 
     // The granules of the run that have a frame.  Complexity: O(n) for n words of the bits.
@@ -364,6 +412,21 @@ public:
         return is_live ? GranuleRun{granule, own.count} : GranuleRun{};
     }
 
+    // The whole give of a block.  The owner of the block calls it with no turn.  It gives false for a run that is no block
+    // and changes nothing then.  It is one function, as take_short.  Complexity: O(1), and one more join for each block of
+    // the stack.
+    [[nodiscard, gnu::noinline]] bool try_give(GranuleRun run, TurnMark own) noexcept {
+        if (run.first >= top() || !is_block(run)) [[unlikely]]
+            return false;
+        if (!turn_.try_take(own)) [[unlikely]] {
+            push(run);
+            return true;
+        }
+        drain();
+        give(run);
+        turn_.end();
+        return true;
+    }
     // Complexity: O(1).
     CRUCIBLE_INLINE void give(GranuleRun run) noexcept {
         join_(run);
@@ -375,13 +438,10 @@ public:
         own.state.store_release(kReturned);
         turn_.push(own.next, run.first);
     }
-    // Complexity: O(n) for n blocks of the stack.
+    // Complexity: one load for an empty stack, and O(n) for n blocks of the stack.
     CRUCIBLE_INLINE void drain() noexcept {
-        for (std::uint32_t at = turn_.take_returned(); at != kNoGranule;) {
-            std::uint32_t const below = record_(at).next.load_acquire();
-            give(GranuleRun{at, record_(at).count});
-            at = below;
-        }
+        if (turn_.has_returned()) [[unlikely]]
+            drain_stack_();
     }
 
     // Starts the pass of a period.
@@ -392,6 +452,9 @@ public:
     // Walks over some runs, and puts at most the given count of granules into the call.  Complexity: O(n) for n runs and
     // words, with the bounds kRunsOfStep and kWordsOfStep.
     [[nodiscard]] PassEnd step_pass(std::uint32_t most) noexcept {
+        // The step can age a granule of each noted place.  The end of its call needs no such line, because a place of a
+        // later note belonged to a block during the step, so it has no granule of the call.
+        first_warm_ = noted_;
         std::uint32_t words = kWordsOfStep;
         for (std::uint32_t runs = 0; runs < kRunsOfStep; ++runs) {
             if (pass_start_ == top()) return PassEnd::through;
@@ -457,6 +520,15 @@ private:
     static constexpr std::uint32_t kWordsOfStep = 512;
     using ListIndex = ::foundation::core::Index<kListCount>;
     using NoteIndex = ::foundation::core::Index<kKeptNotes>;
+
+    // The bits of the mark of a note, and a word with a one in each mark.
+    static constexpr std::uint32_t kMarkBits = 64 / kKeptNotes;
+    static constexpr std::uint64_t kEachMark = ~std::uint64_t{0} / ((std::uint64_t{1} << kMarkBits) - 1);
+    // The mark of a count.  The mark of no note is 0, so the highest bit is always set.
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr std::uint64_t mark_of_count_(std::uint32_t count) noexcept {
+        constexpr std::uint32_t kHighest = std::uint32_t{1} << (kMarkBits - 1);
+        return (count & (kHighest - 1)) | kHighest;
+    }
 
     // The list of a count: one for each count up to seven, and then eight for each power of two.
     [[nodiscard]] CRUCIBLE_INLINE static constexpr std::uint32_t list_of_(std::uint32_t count) noexcept {
@@ -578,6 +650,16 @@ private:
             word * 64 + ::foundation::core::wrapping_narrow<std::uint32_t>(::foundation::core::countr_zero(rest))));
     }
 
+    // The start of the first hole that is long enough, or no granule.  Complexity: O(1), four words for the lists.
+    [[nodiscard]] CRUCIBLE_INLINE GranuleRun take_hole_(std::uint32_t count) noexcept {
+        std::uint32_t const hole = find_hole_(count);
+        if (hole == kNoGranule) return GranuleRun{};
+        GranuleRun const run{hole, count};
+        if (is_in_a_call_(run)) [[unlikely]]
+            return GranuleRun{};
+        cut_(hole, run);
+        return run;
+    }
     // Takes the run out of the hole that starts at start.  The parts of the hole beside it stay holes.
     CRUCIBLE_INLINE void cut_(std::uint32_t start, GranuleRun run) noexcept {
         GranuleRun const hole{start, record_(start).count};
@@ -612,31 +694,45 @@ private:
     }
 
     CRUCIBLE_INLINE void note_(GranuleRun run) noexcept {
-        NoteIndex const at = NoteIndex::mask(noted_++);
-        note_counts_.set(at, run.count);
-        note_places_.set(at, run.first);
+        notes_.set(NoteIndex::mask(noted_), run);
+        ++noted_;
+        marks_ = marks_ << kMarkBits | mark_of_count_(run.count);
     }
-    // The place of the last noted block with the count, out of the hole that holds it now, or no granule.
-    [[nodiscard]] CRUCIBLE_INLINE GranuleRun take_noted_(std::uint32_t count) noexcept {
-        std::uint8_t equal = 0;
-        for (NoteIndex const at : ::foundation::core::IndexRange<kKeptNotes>{})
-            equal = ::foundation::core::wrapping_narrow<std::uint8_t>(
-                equal | (note_counts_.at(at) == count ? 1U : 0U) << at.raw());
-        if (equal == 0) return GranuleRun{};
-        // The bit of the last note becomes the highest one.
-        std::uint8_t const by_age = ::foundation::core::rotr(equal, static_cast<int>(noted_ % kKeptNotes));
-        NoteIndex const at = NoteIndex::mask(
-            noted_ - 1 - ::foundation::core::wrapping_narrow<std::uint32_t>(::foundation::core::countl_zero(by_age)));
-        GranuleRun const place{note_places_.at(at), count};
-        note_counts_.set(at, 0);
-        std::uint32_t const start = find_start_(place.first);
-        if (start == kNoGranule || state_of_(start) != kHole) return GranuleRun{};
-        if (start + record_(start).count < place.end() || is_in_a_call_(place)) return GranuleRun{};
-        cut_(start, place);
-        return place;
+    // The place of the last noted block with the count, out of the hole that holds it now.  Its end is owned for a place
+    // whose granules all have a frame and are not aged, and else placed or missed.
+    [[nodiscard]] CRUCIBLE_INLINE ShortTake take_noted_(std::uint32_t count) noexcept {
+        // The lowest mark belongs to the last note.  A mark that is equal gives its highest bit here.  Two counts can have
+        // one mark, and a mark above an equal one can give its bit too, so the count of the note decides.
+        std::uint64_t const differences = marks_ ^ mark_of_count_(count) * kEachMark;
+        std::uint64_t equal = (differences - kEachMark) & ~differences & kEachMark << (kMarkBits - 1);
+        for (; equal != 0; equal &= equal - 1) {
+            auto const bit = ::foundation::core::wrapping_narrow<std::uint32_t>(::foundation::core::countr_zero(equal));
+            std::uint32_t const age = bit / kMarkBits;
+            GranuleRun const place = notes_.at(NoteIndex::mask(noted_ - 1 - age));
+            if (place.count != count) [[unlikely]]
+                continue;
+            marks_ &= ~(((std::uint64_t{1} << kMarkBits) - 1) << age * kMarkBits);
+            std::uint32_t start = place.first;
+            if (record_(start).state.load_acquire() != kHole) {
+                start = find_start_(start);
+                if (start == kNoGranule || state_of_(start) != kHole) break;
+            }
+            if (start + record_(start).count < place.end() || is_in_a_call_(place)) break;
+            cut_(start, place);
+            return ShortTake{place.first, age < noted_ - first_warm_ ? ShortEnd::owned : ShortEnd::placed};
+        }
+        return ShortTake{kNoGranule, ShortEnd::missed};
+    }
+    // Gives each block of the stack.
+    [[gnu::noinline]] void drain_stack_() noexcept {
+        for (std::uint32_t at = turn_.take_returned(); at != kNoGranule;) {
+            std::uint32_t const below = record_(at).next.load_acquire();
+            give(GranuleRun{at, record_(at).count});
+            at = below;
+        }
     }
     // The start of the run that holds a granule, which was the start of a run before, or kNoGranule when the way is long.
-    [[nodiscard]] CRUCIBLE_INLINE std::uint32_t find_start_(std::uint32_t granule) const noexcept {
+    [[nodiscard, gnu::noinline]] std::uint32_t find_start_(std::uint32_t granule) const noexcept {
         std::uint32_t start = granule;
         std::uint32_t steps = 0;
         for (;;) {
@@ -710,6 +806,7 @@ private:
     std::uint32_t growths_ = 0;
     std::uint32_t table_end_ = 0;
     std::uint32_t filled_pages_ = 0;
+    std::uint32_t next_fill_ = 0;
     // The addresses that the record of the granule 0 and the bits of the word 0 would have in this table.  Another space
     // has these granules, so an address can wrap below zero.
     std::uint64_t records_ = 0;
@@ -717,10 +814,14 @@ private:
     // The pass: the start of a run, and the first granule that it did not look at, which lies in that run or behind it.
     std::uint32_t pass_start_ = 0;
     std::uint32_t pass_at_ = 0;
-    // The count of the notes, and the last kKeptNotes of them.
+    // The count of the notes, and the count of them at the last step of the purge: the places of the earlier ones can have
+    // aged granules.  When the count of the notes wraps, a warm place can pass for another one, and no other place for a
+    // warm one.
     std::uint32_t noted_ = 0;
-    ::foundation::core::FixedArray<std::uint32_t, kKeptNotes> note_counts_{};
-    ::foundation::core::FixedArray<std::uint32_t, kKeptNotes> note_places_{};
+    std::uint32_t first_warm_ = 0;
+    // The marks of the last kKeptNotes notes, the last one in the lowest bits, and the notes themselves.
+    std::uint64_t marks_ = 0;
+    ::foundation::core::FixedArray<GranuleRun, kKeptNotes> notes_{};
     ::foundation::core::FixedArray<std::uint64_t, kListWords> filled_{};
     ::foundation::core::FixedArray<std::uint32_t, kListCount> heads_{};
     ::foundation::core::FixedList<GranuleRun, kRunsOfCall> in_call_{};

@@ -116,11 +116,10 @@ public:
     LargeBlocks(LargeBlocks const&) = delete("the blocks of a process have one set of spaces");
     LargeBlocks& operator=(LargeBlocks const&) = delete("the blocks of a process have one set of spaces");
 
-    // Complexity: O(1), the search of a space, and O(n) for n words of its bits.  The body stands in place in the cold
-    // functions of the heap door that call it.
+    // Complexity: O(1) for a block at the place of the last one with its count, and else O(n) for n words of the bits.
+    // This part stands in place in the functions of the heap door that call it, and the space does the rest.
     [[nodiscard]] CRUCIBLE_INLINE AddressWord take(::foundation::core::ByteCount bytes) noexcept {
-        NoOldRuns old{};
-        return take_(bytes, old);
+        return take_<NoOldRuns>(bytes, NoOldRuns{});
     }
 
     // Complexity: the same take, and one write over the old bytes of the block.
@@ -134,19 +133,10 @@ public:
         if (offset >= open_bytes_.load_acquire()) return false;
         GranuleRun const run{::foundation::core::wrapping_narrow<std::uint32_t>(offset / kGranuleBytes),
                              granules_of_(bytes)};
-        LargeSpace& space = spaces_[run.first / kSpaceGranules];
-        if (offset % kGranuleBytes != 0 || run.first >= space.top() || !space.is_block(run)) [[unlikely]] {
-            refuse_give_(first, bytes);
-        }
         // The next owner can have the bytes right after the give, so the poison comes before it.
         ::foundation::os::poison_bytes(bytes_at_(static_cast<std::uint64_t>(first)), run.count * kGranuleBytes);
-        if (!space.try_take_turn(own_mark_())) [[unlikely]] {
-            space.push(run);
-            return true;
-        }
-        space.drain();
-        space.give(run);
-        space.end_turn();
+        if (offset % kGranuleBytes != 0 || !spaces_[run.first / kSpaceGranules].try_give(run, own_mark_())) [[unlikely]]
+            refuse_give_(first, bytes);
         return true;
     }
 
@@ -225,8 +215,9 @@ private:
         return mark_of_process(::foundation::os::current_fork_epoch().raw());
     }
 
+    // The old runs come as NoOldRuns or as OldRuns&, so a plain take has no object in memory.
     template <class Old>
-    [[nodiscard]] CRUCIBLE_INLINE AddressWord take_(::foundation::core::ByteCount bytes, Old& old) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE AddressWord take_(::foundation::core::ByteCount bytes, Old old) noexcept {
         if (bytes.raw() - 1 >= kMostLargeBytes) [[unlikely]]
             return AddressWord{0};
         if (!is_open()) [[unlikely]] {
@@ -236,39 +227,55 @@ private:
             ::foundation::os::read_cpu_node(::foundation::os::CpuNodeWay{node_way_.load_acquire()});
         if (node >= kNodesWithSpaces) [[unlikely]]
             return AddressWord{0};
-        return take_on_(node, granules_of_(bytes), old);
+        return take_on_<Old>(node, granules_of_(bytes), old);
     }
     // A block for a thread on the node.
     template <class Old>
-    [[nodiscard]] CRUCIBLE_INLINE AddressWord take_on_(std::uint32_t node, std::uint32_t count, Old& old) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE AddressWord take_on_(std::uint32_t node, std::uint32_t count, Old old) noexcept {
+        ShortTake const taken = spaces_[node * kSpacesOfNode].take_short(count, own_mark_());
+        if (taken.end != ShortEnd::owned) [[unlikely]]
+            return take_other_<Old>(node, count, taken, old);
+        old.add_run(GranuleRun{taken.first, count});
+        return address_of_(GranuleRun{taken.first, count});
+    }
+    // The address of a run, whose bytes the owner can write from here on.
+    [[nodiscard]] CRUCIBLE_INLINE AddressWord address_of_(GranuleRun run) const noexcept {
+        std::uint64_t const address = first_address_.load_acquire() + run.first * kGranuleBytes;
+        ::foundation::os::unpoison_bytes(bytes_at_(address), run.count * kGranuleBytes);
+        return AddressWord{address};
+    }
+    // Goes on with a short take of the first space of the node that did not end.  It is one function for each of the two
+    // forms, with no copy in the callers.
+    template <class Old>
+    [[nodiscard, gnu::noinline]] AddressWord take_other_(std::uint32_t node, std::uint32_t count, ShortTake begun,
+                                                         Old old) noexcept {
         TurnMark const own = own_mark_();
-        Place place{node * kSpacesOfNode, GranuleRun{}};
-        if (!spaces_[place.space].try_take_turn(own)) [[unlikely]] {
+        Place place{node * kSpacesOfNode,
+                    begun.end == ShortEnd::placed ? GranuleRun{begun.first, count} : GranuleRun{}};
+        if (begun.end == ShortEnd::busy) {
             place.space = wait_for_space_(node, own);
             if (place.space == kSpaceCount) return AddressWord{0};
         }
-        LargeSpace& space = spaces_[place.space];
-        if (space.is_started()) [[likely]] {
-            space.drain();
-            place.run = space.take(count);
+        if (place.run.is_empty()) {
+            LargeSpace& space = spaces_[place.space];
+            if (begun.end != ShortEnd::missed) {
+                space.drain();
+                place.run = space.take(count);
+            }
+            // With no other space, no other hole can serve the block.
+            if (place.run.is_empty() && started_.load_acquire() == 1U << place.space)
+                place.run = space.take_open(count);
+            if (place.run.is_empty()) {
+                place = take_elsewhere_(place.space, count, own);
+                if (place.run.is_empty()) return AddressWord{0};
+            }
         }
-        if (place.run.is_empty()) [[unlikely]] {
-            place = take_elsewhere_(place.space, count, own);
-            if (place.run.is_empty()) return AddressWord{0};
-        }
-        return hand_out_(place, old);
-    }
-    // Ends the turn of the space, and gives the address of the block.
-    template <class Old>
-    [[nodiscard]] CRUCIBLE_INLINE AddressWord hand_out_(Place const& place, Old& old) noexcept {
         LargeSpace& space = spaces_[place.space];
         std::uint32_t const fresh = space.note_frames(place.run, old);
         space.end_turn();
         // The note can start the memory helper, so it comes after the turn.
         if (fresh != 0) process_held_memory.note_mapped(::foundation::core::ByteCount{fresh * kGranuleBytes});
-        std::uint64_t const address = first_address_.load_acquire() + place.run.first * kGranuleBytes;
-        ::foundation::os::unpoison_bytes(bytes_at_(address), place.run.count * kGranuleBytes);
-        return AddressWord{address};
+        return address_of_(place.run);
     }
 
     // The turn of a space of the node, whose first space was busy, or kSpaceCount when a fork cut off each turn.
@@ -276,8 +283,7 @@ private:
     [[nodiscard, gnu::cold, gnu::noinline]] std::uint32_t wait_for_space_(std::uint32_t node, TurnMark own) noexcept;
     // A place for a block that the first space has no hole for.  The caller has the turn of that space, and it has the
     // one of the place after this.  For the empty run it has no turn.
-    [[nodiscard, gnu::cold, gnu::noinline]] Place take_elsewhere_(std::uint32_t first, std::uint32_t count,
-                                                                  TurnMark own) noexcept;
+    [[nodiscard]] Place take_elsewhere_(std::uint32_t first, std::uint32_t count, TurnMark own) noexcept;
     // A place in the space of another node whose frames cover at least half of the block, or the empty run (the spaces).
     // The caller has the turn of the space.
     [[nodiscard]] GranuleRun take_warm_(std::uint32_t index, std::uint32_t count) noexcept;

@@ -66,7 +66,7 @@ constexpr std::uint32_t kTurnsOfPurge = 64;
 // all its runs.
 AddressWord LargeBlocks::take_zeroed(core::ByteCount bytes) noexcept {
     OldRuns old{};
-    AddressWord const block = take_(bytes, old);
+    AddressWord const block = take_<OldRuns&>(bytes, old);
     if (block == AddressWord{0}) return block;
     std::uint64_t const end = static_cast<std::uint64_t>(block) + bytes.raw();
     std::uint64_t const base = first_address_.load_acquire();
@@ -124,9 +124,12 @@ bool LargeBlocks::wait_for_turn_(LargeSpace& space, TurnMark own) noexcept {
 
 LargeBlocks::Place LargeBlocks::take_elsewhere_(std::uint32_t first, std::uint32_t count, TurnMark own) noexcept {
     std::uint32_t const group = first / kSpacesOfNode * kSpacesOfNode;
-    for (std::uint32_t index = group; index != group + kSpacesOfNode; ++index) {
+    std::uint32_t const others = started_.load_acquire() & ~(1U << first);
+    std::uint32_t const near = ((1U << kSpacesOfNode) - 1) << group;
+    for (std::uint32_t rest = others & near; rest != 0; rest &= rest - 1) {
+        auto const index = core::wrapping_narrow<std::uint32_t>(core::countr_zero(rest));
         LargeSpace& other = spaces_[index];
-        if (index == first || !other.is_started() || !other.try_take_turn(own)) continue;
+        if (!other.try_take_turn(own)) continue;
         other.drain();
         GranuleRun const run = other.take(count);
         if (!run.is_empty()) {
@@ -135,8 +138,7 @@ LargeBlocks::Place LargeBlocks::take_elsewhere_(std::uint32_t first, std::uint32
         }
         other.end_turn();
     }
-    for (std::uint32_t far = started_.load_acquire() & ~(((1U << kSpacesOfNode) - 1) << group); far != 0;
-         far &= far - 1) {
+    for (std::uint32_t far = others & ~near; far != 0; far &= far - 1) {
         auto const index = core::wrapping_narrow<std::uint32_t>(core::countr_zero(far));
         if (!spaces_[index].try_take_turn(own)) continue;
         GranuleRun const run = take_warm_(index, count);
@@ -288,15 +290,24 @@ bool LargeBlocks::open_more_(std::uint32_t index, std::uint32_t end) noexcept {
 // The frames come in the takes that grow the space, some pages for each growth, so each growth pays about the same.  The
 // pages ahead are at most as many as the full ones.  So a space of less than 12 MiB, whose records fill no page, gets no
 // page ahead.  A refused call leaves the records to their first write.
+// A look with nothing to fill notes where the next full page ends, and the growths before that place need no look.
 void LargeBlocks::fill_ahead_(std::uint32_t index) noexcept {
     LargeSpace& space = spaces_[index];
     std::uint32_t const used = space.top() - space.first();
-    if (used >= kLastFilled || os::host_page_bytes().raw() != kFillPageBytes) return;
+    if (used >= kLastFilled || os::host_page_bytes().raw() != kFillPageBytes) {
+        space.note_next_fill(~std::uint32_t{0});
+        return;
+    }
     std::uint32_t const full = (used * std::uint32_t{sizeof(GranuleRecord)} + kFirstBitBytes) / kFillPageBytes;
     std::uint32_t const filled = space.filled_pages();
     std::uint32_t const to = core::min(full + core::min(full, kPagesAhead), filled + kPagesOfFill);
     bool const has_page_ahead = filled > full;
-    if (to <= filled || (has_page_ahead && to - filled < kFewestPagesOfFill)) return;
+    if (to <= filled || (has_page_ahead && to - filled < kFewestPagesOfFill)) {
+        std::uint32_t const next_used =
+            ((full + 1) * kFillPageBytes - kFirstBitBytes) / std::uint32_t{sizeof(GranuleRecord)};
+        space.note_next_fill(space.first() + next_used);
+        return;
+    }
     os::Reservation& range = *reservation_.get();
     static_cast<void>(range.populate(committed_part(range, table_page_(index) + std::uint64_t{filled} * kFillPageBytes,
                                                     std::uint64_t{to - filled} * kFillPageBytes)));
