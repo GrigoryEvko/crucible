@@ -1002,8 +1002,8 @@ public:
     // Keeps the habit of an answer about a block of the count, and sets the wait for the next question.
     void note_answer(std::uint32_t count, HabitAnswer answer) noexcept {
         ::foundation::core::Atomic<BlockHabit>& own = habits_[octave_of(count)];
-        bool const was_full = own.exchange_acq_rel(answer.habit).fills_blocks();
-        if (answer.habit.fills_blocks() && !was_full) has_full_slots_.store_release(true);
+        BlockHabit const before = own.exchange_acq_rel(answer.habit);
+        if (answer.habit.fills_blocks() && !before.fills_blocks()) has_full_slots_.store_release(true);
         // The exchange reads the habit of end_rooms on another thread, so this load sees the end of the rooms too.
         if (are_rooms_ended_.load_acquire()) [[unlikely]]
             own.store_release(BlockHabit::of_full_blocks());
@@ -1011,7 +1011,7 @@ public:
         for (::foundation::core::Atomic<BlockHabit> const& habit : habits_)
             is_full = is_full && habit.load_acquire().fills_blocks();
         std::uint32_t const most = is_full ? QuestionWait::kMostWaitOfFull : QuestionWait::kMostWait;
-        question_.store_release(question_.load_acquire().after_answer(answer.change, most));
+        question_.store_release(question_.load_acquire().after_answer(before, answer.change, most));
     }
 
 private:

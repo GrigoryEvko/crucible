@@ -257,7 +257,7 @@ void LargeBlocks::ask_before_take_(LargeSpace& space, std::uint32_t count) noexc
     if (GranuleRun const kept = space.take_sample(); !kept.is_empty()) ask_habit_(space, kept);
     if (space.habit(count).is_known()) return;
     GranuleRun const last = space.swap_sample(GranuleRun{kNoGranule, count});
-    if (last.first != kNoGranule) ask_habit_(space, last);
+    if (last.first != kNoGranule && space.is_question_due(count)) ask_habit_(space, last);
 }
 
 void LargeBlocks::ask_habit_(LargeSpace& space, GranuleRun run) noexcept {
