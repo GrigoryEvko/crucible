@@ -44,6 +44,11 @@ constexpr std::size_t kReadChunk = 4096;
 // The time between two looks at a child in a wait with a limit.
 constexpr std::uint64_t kTickNanos = 100000;
 
+// The first part of such a wait, which looks with no sleep.  A traced child comes to its next system call in some
+// microseconds, and a sleep of one tick for each call took half of the time of a trace.  No descriptor tells a stop, and
+// a wait that blocks has no limit.  Two ticks are enough: a trace that never sleeps is not faster.
+constexpr std::uint64_t kLookNanos = 2 * kTickNanos;
+
 constexpr std::uint64_t kNanosPerMilli = 1000000;
 constexpr std::uint64_t kNanosPerSecond = 1000000000;
 
@@ -138,6 +143,7 @@ struct OutputRing {
 [[nodiscard]] core::Result<os::detail::ChildEvent, os::Errno> wait_until(ClockWaitKeys clocks, std::int32_t child,
                                                                          std::uint64_t deadline) noexcept {
     using Waited = core::Result<os::detail::ChildEvent, os::Errno>;
+    core::Option<std::uint64_t> first_look = core::none;
     for (;;) {
         Waited event = os::detail::wait_child_event_(child, os::detail::ChildWait::poll);
         if (event.is_err()) {
@@ -154,6 +160,11 @@ struct OutputRing {
         std::uint64_t const time = std::move(now).value_or(deadline);
         if (time >= deadline) {
             return os::detail::ChildEvent{};
+        }
+        if (first_look.is_none()) first_look = core::some(std::uint64_t{time});
+        if (first_look.is_some_and([time](std::uint64_t first) noexcept { return time - first < kLookNanos; })) {
+            CRUCIBLE_SPIN_PAUSE;
+            continue;
         }
         std::uint64_t const left = deadline - time;
         core::Result<core::Unit, os::Errno> slept =
