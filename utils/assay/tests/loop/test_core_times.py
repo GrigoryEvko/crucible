@@ -16,6 +16,7 @@ import sqlite3
 import tempfile
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 from assay.core import testing
 from assay.loop import bench, bench_nodes, bench_record, core_times, database, machine, metrics
@@ -171,7 +172,10 @@ def count_cases(expect: testing.Expect) -> None:
 
 
 def run_cases(expect: testing.Expect) -> None:
-    """Hold the notes in the record of a run of `loop bench`, with a planted program on a core of this process."""
+    """Hold the notes in the record of a run of `loop bench`, with a planted program on a core of this process.
+
+    The steal ticks of the core are planted too, because a run that lost time to the host writes no speed.
+    """
     core = min(os.sched_getaffinity(0))
     fields = {**dataclasses.asdict(QUIET), "cpu": core}
     with tempfile.TemporaryDirectory(prefix="core-times-") as text:
@@ -181,13 +185,19 @@ def run_cases(expect: testing.Expect) -> None:
         reserved = bench.Reserved((core,), "isolated")
         where = bench.Placement((core,), reserved, (), order=(core,), share=Share.TURN)
 
-        def run(memory_ns: float, gate_work: Path | None = gate, place: bench.Placement = where) -> tuple[str, ...]:
-            """Run a program that prints one report, and return the notes of its record on the speed of the core."""
+        def run(
+            memory_ns: float, gate_work: Path | None = gate, place: bench.Placement = where, steal_ticks: int = 0
+        ) -> tuple[str, ...]:
+            """Run a program that prints one report, and return the notes of its record on the speed of the core.
+
+            The core loses `steal_ticks` ticks to the host in the run.
+            """
             tail = work / "tail"
             report = json.dumps([{**fields, "memory_ns": memory_ns}])
             tail.write_text(f"{bench_reader.MARKER}\n{report}\n", encoding="utf-8")
             said = io.StringIO()
-            with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            ticks = mock.patch.object(bench, "read_steals", side_effect=[{core: 0}, {core: steal_ticks}])
+            with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said), ticks:
                 record = bench.run_placed(
                     ("/bin/cat", str(tail)),
                     place,
@@ -215,8 +225,12 @@ def run_cases(expect: testing.Expect) -> None:
         near = replace(where, near=bench_nodes.NearMemory(0, "/usr/bin/numactl"))
         notes = run(210.0, place=near)
         expect(f"a run with a different memory policy has no reference: {notes}", "0 of the 5" in notes[0])
+        expect("a run that lost time to the host has its note too", len(run(210.0, steal_ticks=3)) == 1)
         found = database.last_core_times(gate, bench_record.host_name(), core, kind, 100)
-        expect(f"the two judged runs wrote their speeds: {len(found)}", len(found) == core_times.LEAST_RUNS + 2)
+        expect(
+            f"the two judged runs wrote their speeds, and the one that lost time wrote none: {len(found)}",
+            len(found) == core_times.LEAST_RUNS + 2,
+        )
         (gate / database.FILE_NAME).write_bytes(b"no database, but a file with some text in it")
         expect("a damaged database stops no run, and its record has no note", run(210.0) == ())
 
