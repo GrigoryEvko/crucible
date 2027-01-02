@@ -69,6 +69,7 @@ using BoundScalarView = ::fixy::View<const crucible::Vigil::BoundScalar>;
 // the lengths.  Such an op has no tensor and no scalar here.  hides_tensor is 1
 // for a refused op with a tensor that no record names (TailRole::LEFT_OUT).
 // index is the index of the op among the ops of the region (RefusedOp).
+// is_grad_enabled is 1 for an op that ran with grad mode on.
 struct OpHead {
     crucible::SchemaHash schema_hash{};
     ::fixy::FixedArray<uint8_t, crucible::kMaxTailLists> lengths{};
@@ -81,9 +82,9 @@ struct OpHead {
     uint8_t num_lengths = 0;
     uint8_t is_refused = 0;
     uint8_t hides_tensor = 0;
+    uint8_t is_grad_enabled = 0;
     uint8_t pad0 = 0;
-    uint8_t pad1 = 0;
-    uint32_t pad2 = 0;
+    uint32_t pad1 = 0;
 
     // The inputs and the outputs.
     [[nodiscard]] uint32_t num_tensors() const noexcept { return uint32_t{num_inputs} + num_outputs; }
@@ -209,7 +210,8 @@ template <class Put>
 // Linear in the scalars of the op.
 [[nodiscard]] inline OpHead head_of(crucible::TraceEntry const& op, std::size_t index) noexcept {
     OpHead head{.schema_hash = op.schema_hash,
-                .index = ::fixy::narrow<uint32_t>(index).expect("a region holds fewer ops")};
+                .index = ::fixy::narrow<uint32_t>(index).expect("a region holds fewer ops"),
+                .is_grad_enabled = op.grad_enabled ? uint8_t{1} : uint8_t{0}};
     const bool has_room = uint32_t{op.num_inputs()} + uint32_t{op.num_outputs()} <= kReplayMaxTensors;
     if (!has_room || !take_scalars(op, head, [](uint32_t, int64_t, uint8_t) noexcept {})) {
         return OpHead{
@@ -263,18 +265,22 @@ public:
     }
     void op_of(OpHead const&) const&& = delete("the views of an op end with the copy");
 
-    // Gives each tensor the request for a gradient of another iteration than the one of the
-    // recording.  requests_of(op) gives the requests of an op.  An op whose requests are not known
-    // keeps the ones of the recording, and the result is then false.  A refused op has no tensor
-    // here.  Linear in the tensors.
+    // Gives each tensor the request for a gradient, and each op the grad mode, of another iteration
+    // than the one of the recording.  requests_of(op) gives both for an op.  An op whose requests
+    // are not known keeps the ones of the recording, and the result is then false.  A refused op
+    // has no tensor here.  Linear in the tensors.
     template <class RequestsOf>
     [[nodiscard]] bool take_requests(RequestsOf&& requests_of) noexcept {
         bool is_each_known = true;
-        for (OpHead const& head : heads_) {
+        for (std::size_t index = 0; index < heads_.size(); ++index) {
+            OpHead head = *heads_.get(index).expect("a head below the count of the heads");
             if (head.is_refused != 0) continue;
             const crucible::Vigil::WatchedRequests requests = requests_of(crucible::OpIndex{head.index});
             is_each_known = is_each_known && requests.is_known;
-            for (uint32_t position = 0; requests.is_known && position < head.num_tensors(); ++position) {
+            if (!requests.is_known) continue;
+            head.is_grad_enabled = requests.is_grad_enabled ? uint8_t{1} : uint8_t{0};
+            heads_.set(index, head);
+            for (uint32_t position = 0; position < head.num_tensors(); ++position) {
                 const std::size_t place = std::size_t{head.first_tensor} + position;
                 crucible::TensorMeta meta = *metas_.get(place).expect("a head names elements of its own copy");
                 meta.requires_grad = requests.asks_at(position);
@@ -413,7 +419,8 @@ private:
 // the count of the slots of its plan.  has_plan is false for a region with no
 // plan.  The prepare reads the nested ops only for the scan of the ops that a
 // replay refuses (scan_refused_ops).  has_followed_requests is true after ops took
-// the requests for a gradient of the followed forward (CopiedOps::take_requests).
+// the requests for a gradient and the grad modes of the followed forward
+// (CopiedOps::take_requests).
 struct CopiedRegion {
     CopiedOps ops;
     CopiedOps nested;

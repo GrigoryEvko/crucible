@@ -102,9 +102,10 @@ void test_output_watch_names_the_slot_of_each_output() {
     ::fixy::check::pass(kTest, "  output_watch_names_the_slot_of_each_output: PASSED\n");
 }
 
-// The name of a region leaves the requests for a gradient out.  So one region serves an
-// iteration whose tensors ask, although no tensor of the recording asked.  The watch gives
-// the requests of its own iteration, and other requests are no divergence.
+// The name of a region leaves the requests for a gradient and the grad modes out.  So one region
+// serves an iteration whose tensors ask, or whose ops run with grad mode on, although no tensor of
+// the recording asked and no op had the mode on.  The watch gives the requests and the modes of its
+// own iteration, and other ones are no divergence.
 void test_output_watch_keeps_the_requests_of_its_iteration() {
     Vigil vigil = mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
     const VigilFgCtx fg = vigil.mint_producer_context();
@@ -118,6 +119,7 @@ void test_output_watch_keeps_the_requests_of_its_iteration() {
     const auto asks_at = [](uint32_t op_index, uint32_t position) noexcept {
         return position == 0 ? op_index % 2 == 0 : op_index % 3 == 0;
     };
+    const auto has_grad_mode = [](uint32_t op_index) noexcept { return op_index % 4 == 1; };
     vigil.start_output_watch(fg);
     for (uint32_t op_index = 0; op_index < NUM_OPS; ++op_index) {
         CRUCIBLE_TEST_ASSERT(kTest, !vigil.find_watched_requests(fg, OpIndex{op_index}).is_known);
@@ -128,6 +130,7 @@ void test_output_watch_keeps_the_requests_of_its_iteration() {
             meta.requires_grad = asks_at(op_index, position);
             made.metas.set(place, meta);
         }
+        if (has_grad_mode(op_index)) made.entry.op_flags = made.entry.op_flags.with_grad_enabled();
         CRUCIBLE_TEST_ASSERT(
             kTest, crucible::test::dispatch_synthetic(vigil, made.entry, made.metas, made.n_metas).is_compiled());
     }
@@ -135,6 +138,7 @@ void test_output_watch_keeps_the_requests_of_its_iteration() {
     for (uint32_t op_index = 0; op_index < NUM_OPS; ++op_index) {
         const Vigil::WatchedRequests requests = vigil.find_watched_requests(fg, OpIndex{op_index});
         CRUCIBLE_TEST_ASSERT(kTest, requests.is_known && "the watch met each op of its iteration");
+        CRUCIBLE_TEST_ASSERT(kTest, requests.is_grad_enabled == has_grad_mode(op_index));
         // The positions past the last one of a word ask for nothing.
         for (uint32_t position = 0; position < 2 * Vigil::WatchedRequests::kPositions; ++position) {
             const bool is_asking = position < make_op(4, op_index).n_metas && asks_at(op_index, position);
@@ -152,7 +156,7 @@ void test_output_watch_keeps_the_requests_of_its_iteration() {
         kTest, crucible::test::dispatch_synthetic(vigil, first.entry, first.metas, first.n_metas).is_compiled());
     vigil.end_output_watch(fg);
     const Vigil::WatchedRequests last = vigil.find_watched_requests(fg, OpIndex{0});
-    CRUCIBLE_TEST_ASSERT(kTest, last.is_known && last.asking == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, last.is_known && last.asking == 0 && !last.is_grad_enabled);
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.find_watched_requests(fg, OpIndex{1}).is_known);
     ::fixy::check::pass(kTest, "  output_watch_keeps_the_requests_of_its_iteration: PASSED\n");
 }

@@ -1694,9 +1694,9 @@ static void append_below_cap(::fixy::FixedList<Element, Cap>& list, Element valu
 }
 
 // Gives each tensor of the ops of depth zero the request for a gradient that it had in the
-// followed forward (Vigil::find_watched_requests).  A region can serve a forward with other
-// requests than its recording, as after model.requires_grad_(False), because its name leaves them
-// out.  Linear in the tensors.
+// followed forward, and each op its grad mode there (Vigil::find_watched_requests).  A region can
+// serve a forward with other requests or modes than its recording, as after
+// model.requires_grad_(False), because its name leaves them out.  Linear in the tensors.
 static void take_followed_requests(CopiedRegion& region, crucible::Vigil const& vigil,
                                    crucible::VigilFgCtx const& fg) noexcept {
     region.has_followed_requests = region.ops.take_requests(
@@ -3457,11 +3457,15 @@ bind_sources_with(CopiedRegion const& region, CallCounts counts, ::fixy::View<Re
 
 // The kernels that an operator has in the dispatcher: a composite one, one of the
 // CPU, and the one that links a view to its base (the key ADInplaceOrView).
-// is_inference_mode tells the mode of the caller.
+// writes_argument is true for an op that writes into one of its arguments.
+// is_grad_enabled tells the grad mode of the op in the followed forward, and
+// is_inference_mode the mode of the caller.
 struct KernelFacts {
     bool is_composite = false;
     bool has_cpu = false;
     bool makes_view = false;
+    bool writes_argument = false;
+    bool is_grad_enabled = false;
     bool is_inference_mode = false;
 };
 
@@ -3476,15 +3480,23 @@ struct KernelFacts {
 // So a later write into the result with grad mode on raises the error of eager.
 // It costs one more kernel, so only a view of the storage of a returned tensor has it
 // (OpValues::views_result).  In inference mode PyTorch makes no such link.
+//
+// The caller of a replay has grad mode off.  Some kernels read that mode and then compute by
+// another path, with other bits, such as the one of an LSTM layer.  So an op that the forward ran
+// with grad mode on has the mode on here too.  A composite one then makes its graph, as in eager.
+// Only a composite op that writes into an argument keeps the mode of the caller.  A value that
+// asks for a gradient is a leaf here (settle_request), and autograd refuses a write into a leaf.
 struct KernelState {
     bool is_below_autograd = true;
     bool can_link_base = false;
+    bool is_grad_enabled = false;
 };
 
 [[nodiscard]] constexpr KernelState kernel_state_of(KernelFacts const& facts) noexcept {
     const bool is_below_autograd = !facts.is_composite || facts.has_cpu;
     return KernelState{.is_below_autograd = is_below_autograd,
-                       .can_link_base = is_below_autograd && facts.makes_view && !facts.is_inference_mode};
+                       .can_link_base = is_below_autograd && facts.makes_view && !facts.is_inference_mode,
+                       .is_grad_enabled = facts.is_grad_enabled && (is_below_autograd || !facts.writes_argument)};
 }
 
 // True for an op whose view of a returned tensor takes the kernel that links it to its base.
@@ -3524,6 +3536,13 @@ struct OpBindings {
 
 // One op: the count of its arguments and of its uses of each kind, and its facts.  has_checked
 // is true when an output has a request to check.
+//
+// The ops with grad mode on stand in runs, and only the first op of a run and the first op after it
+// switch the mode (switches_mode).  So a block of a forward pays for the mode one time.  An op that
+// keeps the mode of the caller (kernel_state_of) has the mode off, so it ends the run before it.
+//
+// has_list_or_switch is true for an op that puts a tensor into a list, that gives a list, or that
+// switches the mode.  So a call asks each other op one question for all of them.
 struct PackedOp {
     uint16_t argument_count = 0;
     uint8_t put_count = 0;
@@ -3534,7 +3553,10 @@ struct PackedOp {
     bool has_checked = false;
     bool is_below_autograd = true;
     bool links_base = false;
-    ::fixy::FixedArray<uint8_t, 6> pad{};
+    bool is_grad_enabled = false;
+    bool switches_mode = false;
+    bool has_list_or_switch = false;
+    ::fixy::FixedArray<uint8_t, 3> pad{};
 };
 
 // The request for a gradient that an output must have.  none stands for an output that gets the
@@ -3595,12 +3617,13 @@ static void for_each_use(OpBindings const& bindings, OpValues const& values, Tak
     return count;
 }
 
-// The uses of the ops of a region, which a prepare packs one op after the other.
-class UseRun {
+// What a prepare keeps while it packs the ops of a region one after the other: the uses of the ops
+// so far, and the grad mode of the last one.
+class PackedRun {
 public:
     // Room for the most uses of the ops.  values holds the values of each op.  Linear in the ops.
-    UseRun(CopiedOps const& ops, ::fixy::HeapArray<OpValues, ::fixy::WithHolder> const& values,
-           ::foundation::effects::Alloc alloc) noexcept
+    PackedRun(CopiedOps const& ops, ::fixy::HeapArray<OpValues, ::fixy::WithHolder> const& values,
+              ::foundation::effects::Alloc alloc) noexcept
         : uses_{::fixy::mint_heap_array(
               alloc,
               ::fixy::HeapCount<ValueUse>::expect_fits(count_most_(ops, values), "the uses of a plan fit a layout"),
@@ -3610,6 +3633,14 @@ public:
     void append(ValueUse const& use) noexcept {
         uses_.set(count_, use);
         ++count_;
+    }
+
+    // Takes the grad mode of the next op.  True when the op before it has the other one.  The first op
+    // comes after the caller, whose mode is off.  O(1).
+    [[nodiscard]] bool take_mode(bool is_on) noexcept {
+        const bool is_switch = is_on != is_mode_on_;
+        is_mode_on_ = is_on;
+        return is_switch;
     }
 
     // A copy of the uses with no more room than they need.  Linear in them.
@@ -3631,16 +3662,18 @@ private:
 
     ::fixy::HeapArray<ValueUse, ::fixy::WithHolder> uses_;
     std::size_t count_ = 0;
+    bool is_mode_on_ = false;
 };
 
 // Packs an op with its bindings, its values and the count of its arguments: its uses go behind
-// the ones in uses, and the rest is the result.  Linear in the uses.
+// the ones in run, and the rest is the result.  Linear in the uses.
 [[nodiscard]] static PackedOp pack_op(OpBindings const& bindings, OpValues const& values, std::size_t argument_count,
-                                      UseRun& uses) noexcept {
+                                      PackedRun& run) noexcept {
     const auto narrow_count = [](std::size_t count) noexcept {
         return ::fixy::narrow<uint8_t>(count).expect("an op has at most kReplayMaxTensors items of a kind");
     };
-    for_each_use(bindings, values, [&uses](ValueUse const& use) noexcept { uses.append(use); });
+    for_each_use(bindings, values, [&run](ValueUse const& use) noexcept { run.append(use); });
+    const bool switches_mode = run.take_mode(bindings.state.is_grad_enabled);
     return PackedOp{.argument_count = ::fixy::narrow<uint16_t>(argument_count).expect("the arguments of one schema"),
                     .put_count = narrow_count(bindings.tensors.size()),
                     .list_put_count = narrow_count(bindings.elements.size()),
@@ -3649,7 +3682,10 @@ private:
                     .gives_list = bindings.gives_list,
                     .has_checked = !values.checked.is_empty(),
                     .is_below_autograd = bindings.state.is_below_autograd,
-                    .links_base = links_base(bindings.state, values)};
+                    .links_base = links_base(bindings.state, values),
+                    .is_grad_enabled = bindings.state.is_grad_enabled,
+                    .switches_mode = switches_mode,
+                    .has_list_or_switch = bindings.elements.size() != 0 || bindings.gives_list || switches_mode};
 }
 
 // The walk of a call over the runs of its plan, from the first op to the last one.  For each op,
@@ -3679,22 +3715,16 @@ public:
             push(take_(arguments_));
     }
 
-    // fill(list, element, value) for each tensor of the call in a list of tensors: the argument with
-    // the list, the place there, and the value.  The walk stays for empty_lists.  Linear in them.
-    template <class Fill>
-    CRUCIBLE_INLINE void fill_lists(PackedOp const& op, Fill&& fill) const {
-        if (op.list_put_count != 0) [[unlikely]]
-            look_at_elements_(op, fill);
-    }
-
-    // empty(list, element, value) for each tensor of fill_lists.  Linear in them.
-    template <class Empty>
-    CRUCIBLE_INLINE void empty_lists(PackedOp const& op, Empty&& empty) {
-        if (op.list_put_count != 0) [[unlikely]] {
-            look_at_elements_(op, empty);
-            for (uint32_t count = op.list_put_count; count != 0; --count)
-                static_cast<void>(take_(uses_));
-        }
+    // run(), between fill(list, element, value) and empty(list, element, value) for each tensor of the
+    // call in a list of tensors: the argument with the list, the place there, and the value.  An op
+    // with no such tensor (PackedOp::has_list_or_switch) needs no call of it.  Linear in the tensors.
+    template <class Fill, class Empty, class Run>
+    void with_filled_lists(PackedOp const& op, Fill&& fill, Empty&& empty, Run&& run) {
+        look_at_elements_(op, fill);
+        run();
+        look_at_elements_(op, empty);
+        for (uint32_t count = op.list_put_count; count != 0; --count)
+            static_cast<void>(take_(uses_));
     }
 
     // move(position, value) for each output, and then settle(value, asks) for each one whose
@@ -3726,9 +3756,8 @@ private:
     }
 
     // body(list, element, value) for the tensors in lists of an op whose arguments the walk took.
-    // Cold: few ops have one.
     template <class Body>
-    CRUCIBLE_COLD void look_at_elements_(PackedOp const& op, Body&& body) const {
+    CRUCIBLE_INLINE void look_at_elements_(PackedOp const& op, Body&& body) const {
         ::foundation::core::ViewCursor<ValueUse const> uses = uses_;
         const std::size_t first = run_.size() - arguments_.remaining() - op.argument_count;
         for (uint32_t count = op.list_put_count; count != 0; --count) {
@@ -3750,6 +3779,34 @@ private:
     ::fixy::View<Argument const> run_;
     ::foundation::core::ViewCursor<Argument const> arguments_;
     ::foundation::core::ViewCursor<ValueUse const> uses_;
+};
+
+// A mode of the thread that some steps switch.  Turn(is_on) sets the mode, and the mode is off before
+// the first step.  The end of the object turns a mode off that is still on.  So the mode is off again
+// after each exit of the steps, also after an error of PyTorch.
+template <auto Turn>
+class ModeOfSteps {
+public:
+    ModeOfSteps() noexcept = default;
+    ~ModeOfSteps() {
+        if (is_on_) Turn(false);
+    }
+    ModeOfSteps(ModeOfSteps const&) = delete("one object ends the mode of its steps");
+    ModeOfSteps& operator=(ModeOfSteps const&) = delete("one object ends the mode of its steps");
+
+    // body() as the next step.  A step that switches the mode has the mode is_on, and each other step
+    // has the one of the step before it.
+    template <class Body>
+    CRUCIBLE_INLINE void run_step(bool is_switch, bool is_on, Body&& body) {
+        if (is_switch) {
+            is_on_ = is_on;
+            Turn(is_on);
+        }
+        body();
+    }
+
+private:
+    bool is_on_ = false;
 };
 
 // True when is_same holds for two of count things: the thing at a position and
@@ -4610,16 +4667,18 @@ static void pack_ops(CopiedOps const& ops, ::fixy::HeapArray<InputPositions, ::f
                      ::foundation::effects::Alloc alloc, ReplayKernels& kernels) {
     BoxedArguments boxed{};
     boxed.values.reserve(count_record_slots(ops));
-    UseRun uses{ops, values, alloc};
+    PackedRun run{ops, values, alloc};
     kernels.steps = ::fixy::mint_heap_array_with<KernelStep>(
         alloc, ::fixy::HeapCount<KernelStep>::expect_fits(ops.size(), "the steps of a plan fit a layout"),
-        [&ops, &inputs, &values, &boxed, &uses, bound](std::size_t index) noexcept {
+        [&ops, &inputs, &values, &boxed, &run, bound](std::size_t index) noexcept {
             const RecordedOp op = ops.op_of(*ops.heads().get(index).expect("an op of the region"));
             const std::optional<c10::OperatorHandle> handle = operator_of_hash(op.schema_hash);
             CRUCIBLE_FATAL_INVARIANT(handle.has_value());
+            c10::OperatorHandle const& known = *handle;
+            c10::FunctionSchema const& schema = known.schema();
             ArgumentShapes shapes{};
             DecodedArguments decoded{};
-            const bool is_built = read_shapes(handle->schema(), shapes) && decode_arguments(op, shapes.view(), decoded);
+            const bool is_built = read_shapes(schema, shapes) && decode_arguments(op, shapes.view(), decoded);
             CRUCIBLE_FATAL_INVARIANT(is_built);
             // A tensor takes an empty value in the stack, and a list of tensors
             // a list of empty ones.  Then each bound tensor goes to its place, and
@@ -4637,17 +4696,19 @@ static void pack_ops(CopiedOps const& ops, ::fixy::HeapArray<InputPositions, ::f
                         boxed.values[first + binding.position].toList().set(binding.element, bound[position]);
                     }),
                 .num_outputs = op.num_outputs,
-                .gives_list = returns_tensor_list(handle->schema()),
+                .gives_list = returns_tensor_list(schema),
                 .state = kernel_state_of(KernelFacts{
-                    .is_composite = handle->hasKernelForDispatchKey(c10::DispatchKey::CompositeImplicitAutograd),
-                    .has_cpu = handle->hasKernelForDispatchKey(c10::DispatchKey::CPU),
-                    .makes_view = handle->hasKernelForDispatchKey(c10::DispatchKey::ADInplaceOrView),
+                    .is_composite = known.hasKernelForDispatchKey(c10::DispatchKey::CompositeImplicitAutograd),
+                    .has_cpu = known.hasKernelForDispatchKey(c10::DispatchKey::CPU),
+                    .makes_view = known.hasKernelForDispatchKey(c10::DispatchKey::ADInplaceOrView),
+                    .writes_argument = schema.is_mutable(),
+                    .is_grad_enabled = op.is_grad_enabled != 0,
                     .is_inference_mode = c10::InferenceMode::is_enabled()})};
-            return KernelStep{.handle = *handle,
+            return KernelStep{.handle = known,
                               .op = pack_op(bindings, *values.get(index).expect("the values of an op"),
-                                            boxed.values.size() - first, uses)};
+                                            boxed.values.size() - first, run)};
         });
-    kernels.uses = uses.copy_uses(alloc);
+    kernels.uses = run.copy_uses(alloc);
     kernels.arguments = ::fixy::mint_heap_array_with<PlanArgument>(
         alloc,
         ::fixy::HeapCount<PlanArgument>::expect_fits(boxed.values.size(), "the arguments of a plan fit a layout"),
@@ -4701,14 +4762,15 @@ static void pack_ops(CopiedOps const& ops, ::fixy::HeapArray<InputPositions, ::f
 // the list has count tensors.  The record holds no undefined tensor of a list,
 // so a kernel that gives one has another count.  Linear in the list.
 [[nodiscard]] static bool spread_list(torch::jit::Stack& stack, std::size_t count) {
-    const std::vector<at::Tensor> tensors = stack.front().toTensorVector();
-    stack.assign(tensors.begin(), tensors.end());
-    return tensors.size() == count;
+    const c10::IValue list = std::move(stack.front());
+    stack.assign_range(list.toListRef());
+    return stack.size() == count;
 }
 
 // Gives the entry of the table for a tensor that an op of a replay gave its request for a
 // gradient.  A kernel below the autograd layer gives a view with no link to its base and a new
-// tensor with no graph, and neither asks.
+// tensor with no graph, and neither asks.  A composite kernel with grad mode on gives a tensor
+// with a graph, which asks as the one of its record does.
 //
 // An op that gives its argument back gives a tensor that somebody else can name: the entry of the
 // argument, which is another value, or the program, for a weight.  Each of them keeps its
@@ -4718,6 +4780,40 @@ static void settle_request(at::Tensor& made, bool asks) {
     if (made.requires_grad() == asks) return;
     if (made.use_count() > 1) made = made.variable_data();
     static_cast<void>(made.set_requires_grad(asks));
+}
+
+// Calls the kernel of an op on its boxed arguments.  The results take their place in the stack.
+// True, because only an op that gives a list can give other results than its record
+// (call_kernel_with_lists).
+[[nodiscard]] CRUCIBLE_INLINE static bool call_kernel(KernelStep const& step, torch::jit::Stack& stack) {
+    const c10::DispatchKeySet cpu{c10::DispatchKey::CPU};
+    // The keys of autograd and the key ADInplaceOrView.
+    const c10::impl::ExcludeDispatchKeyGuard below{step.op.is_below_autograd ? kInferenceAbsentKeys
+                                                                             : c10::DispatchKeySet{}};
+    step.handle.redispatchBoxed(step.op.links_base ? cpu.add(c10::DispatchKey::ADInplaceOrView) : cpu, &stack);
+    return true;
+}
+
+// The same for an op with a list, or for one that switches the grad mode
+// (PackedOp::has_list_or_switch): with the tensors of the call in its lists, and after its switch.
+// False when the op gives a list of another length than its record.  The function is out of the loop
+// of the ops, so each other op pays one test.  It is not cold, because models join and divide
+// tensors with each call.  Linear in the tensors of the lists.
+template <class GradMode>
+[[nodiscard]] CRUCIBLE_NOINLINE static bool
+call_kernel_with_lists(KernelStep const& step, PlanWalk<PlanArgument>& walk, torch::jit::Stack& stack,
+                       std::vector<at::Tensor> const& table, GradMode& grad_mode) {
+    walk.with_filled_lists(
+        step.op,
+        [&table](PlanArgument const& list, uint16_t element, uint32_t value) {
+            list.set_element(element, table[value]);
+        },
+        [](PlanArgument const& list, uint16_t element, uint32_t /*value*/) { list.set_element(element, at::Tensor{}); },
+        [&step, &stack, &grad_mode] {
+            grad_mode.run_step(step.op.switches_mode, step.op.is_grad_enabled,
+                               [&step, &stack] { static_cast<void>(call_kernel(step, stack)); });
+        });
+    return !step.op.gives_list || spread_list(stack, step.op.output_count);
 }
 
 // The ops of a plan, each one in the state of eager (KernelState), with the
@@ -4747,28 +4843,20 @@ static void settle_request(at::Tensor& made, bool asks) {
 run_kernels(ReplayKernels const& kernels, ::fixy::HeapArray<BoundResult, ::fixy::HandedOn> const& returned,
             std::vector<at::Tensor>& table, ReplayResults& results) {
     const c10::impl::ExcludeDispatchKeyGuard no_crucible{c10::DispatchKey::Crucible};
-    const c10::DispatchKeySet cpu{c10::DispatchKey::CPU};
-    const c10::DispatchKeySet no_key{};
     torch::jit::Stack stack{};
     stack.reserve(kReplayMaxTensors);
     PlanWalk<PlanArgument> walk{kernels.arguments.view(), kernels.uses.view()};
+    // The caller has grad mode off (enter_replay).  Between two ops of a run the mode stays on, and
+    // nothing of this loop outside of a kernel reads it: not the arguments, not the move of the
+    // outputs, not settle_request and not the release.
+    ModeOfSteps<c10::GradMode::set_enabled> grad_mode{};
     for (KernelStep const& step : kernels.steps) {
         stack.clear();
         walk.take_arguments(
             step.op, [&stack](auto&& argument) { stack.push_back(std::forward<decltype(argument)>(argument).value); },
             [&table](uint32_t value) { return PlanArgument{.value = table[value]}; });
-        walk.fill_lists(step.op, [&table](PlanArgument const& list, uint16_t element, uint32_t value) {
-            list.set_element(element, table[value]);
-        });
-        {
-            // The keys of autograd and the key ADInplaceOrView.
-            const c10::impl::ExcludeDispatchKeyGuard below{step.op.is_below_autograd ? kInferenceAbsentKeys : no_key};
-            step.handle.redispatchBoxed(step.op.links_base ? cpu.add(c10::DispatchKey::ADInplaceOrView) : cpu, &stack);
-        }
-        walk.empty_lists(step.op, [](PlanArgument const& list, uint16_t element, uint32_t /*value*/) {
-            list.set_element(element, at::Tensor{});
-        });
-        if (step.op.gives_list && !spread_list(stack, step.op.output_count)) [[unlikely]]
+        if (!(step.op.has_list_or_switch ? call_kernel_with_lists(step, walk, stack, table, grad_mode)
+                                         : call_kernel(step, stack))) [[unlikely]]
             return CRUCIBLE_REPLAY_OUTPUT;
         // Each output moves out of the stack, so only the table holds it.
         walk.take_outputs(

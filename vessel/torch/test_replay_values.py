@@ -104,6 +104,16 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         table alone.  The storage of a weight ends as soon as the
                         weight gets other data, also when the forward reads
                         weight.data
+    grad mode of an op  the kernel of an LSTM layer reads the grad mode itself
+                        and takes another path, with other bits, when the mode is
+                        on.  One forward turns the mode on around such a layer, and
+                        another one around one of its three calls.  A replay gives
+                        each op the mode of eager, also after the forward changed
+                        the mode, and the thread has its own mode after the call.
+                        multiply_ with grad mode on, which writes into a table that
+                        already requires a gradient, replays too.  A forward that
+                        returns a product of grad mode replays as soon as it turns
+                        the mode off, with a result that requires no gradient
     identity            a forward that branches on x is y, called with one
                         tensor for two arguments, gives BINDING
     object              a forward that branches on an attribute that Python
@@ -890,6 +900,28 @@ def make_net_with_table(compute: Compute) -> Net:
     return net
 
 
+def make_net_with_recurrent(compute: Compute) -> Net:
+    """Make the module with an LSTM layer, whose kernel reads the grad mode itself (judge_paths_of_recurrent)."""
+    net = Net(compute)
+    net.lin.recurrent = nn.LSTM(WIDTH, WIDTH)
+    net.lin.has_grad_mode = True
+    return net
+
+
+def make_net_with_quiet_recurrent(compute: Compute) -> Net:
+    """Make the same module with the knob of run_recurrent_with_knob turned to no gradient."""
+    net = make_net_with_recurrent(compute)
+    net.lin.has_grad_mode = False
+    return net
+
+
+def make_net_with_frozen_recurrent(compute: Compute) -> Net:
+    """Make the same module with an LSTM layer whose weights require no gradient."""
+    net = make_net_with_recurrent(compute)
+    net.lin.recurrent.requires_grad_(False)
+    return net
+
+
 def make_net_with_rows_as_table(compute: Compute) -> Net:
     """Make the module with a buffer that is a view of a longer tensor."""
     net = Net(compute)
@@ -1101,6 +1133,98 @@ def multiply_by_written(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     with torch.enable_grad():
         table.add_(lin.weight)
     return first + multiply_turned(source * 3.0, table)
+
+
+def multiply_by_composed_write(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Multiply by a table that gets a write with grad mode on after it requires a gradient.
+
+    multiply_ has no kernel of its own, so it runs above autograd.  Autograd refuses a write into a leaf that requires a
+    gradient, and the table is no leaf in eager.
+    """
+    table = lin.weight.detach() * 2.0
+    with torch.enable_grad():
+        table.add_(lin.weight)
+        table.multiply_(lin.weight)
+    return multiply_turned(source, table)
+
+
+def run_recurrent_with_grad_mode(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Run the LSTM layer with grad mode on, and return a tensor that requires no gradient."""
+    with torch.enable_grad():
+        hidden = lin.recurrent(source)[0]
+    return hidden.detach() * 2.0
+
+
+def run_layer_kernel(lin: nn.Module, source: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
+    """Run the oneDNN kernel of the LSTM layer itself.
+
+    This op reads the grad mode and takes no list of tensors, while the op of the whole layer takes its states in one.
+    """
+    layer = lin.recurrent
+    weights = layer.weight_ih_l0, layer.weight_hh_l0, layer.bias_ih_l0, layer.bias_hh_l0
+    return torch.mkldnn_rnn_layer(source, *weights, state, state, False, [], 2, WIDTH, 1, True, False, False, False)[0]
+
+
+def run_layer_kernel_with_grad_mode(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Run the kernel of the LSTM layer as the one op with grad mode on."""
+    state = torch.zeros(source.size(1), WIDTH)
+    with torch.enable_grad():
+        hidden = run_layer_kernel(lin, source, state)
+    return hidden.detach() * 2.0
+
+
+def run_layer_kernel_inside_a_block(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Run the kernel between two other ops with grad mode on, and then the whole layer with the mode of the caller."""
+    state = torch.zeros(source.size(1), WIDTH)
+    with torch.enable_grad():
+        hidden = run_layer_kernel(lin, source * 2.0, state) * 3.0
+    return lin.recurrent(source)[0] + hidden.detach()
+
+
+def run_layer_kernel_after_composed_write(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Run the kernel with grad mode on after a write that a replay makes with the mode of the caller.
+
+    The write divides the block in two (multiply_by_composed_write), and the mode is on again for the ops after it.
+    """
+    state, table = torch.zeros(source.size(1), WIDTH), lin.weight.detach() * 2.0
+    with torch.enable_grad():
+        table.add_(lin.weight)
+        table.multiply_(lin.weight)
+        hidden = run_layer_kernel(lin, source, state) * 3.0
+    return hidden.detach() + (source @ table).detach()
+
+
+def look_up_inside_a_block(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read rows of a table between two other ops with grad mode on, so an index past the end raises between them."""
+    with torch.enable_grad():
+        rows = nn.functional.embedding(source, lin.weight * 2.0) * 3.0
+    return rows.detach() + 1.0
+
+
+def run_recurrent_in_two_modes(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Run the LSTM layer with the mode of the caller, with grad mode on, and with the mode of the caller again."""
+    first = lin.recurrent(source)[0]
+    with torch.enable_grad():
+        second = lin.recurrent(source)[0]
+    return first + second.detach() * 3.0 + lin.recurrent(source * 5.0)[0]
+
+
+def run_recurrent_with_knob(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Run the LSTM layer in the grad mode of a knob.  Each mode has the same ops, and each op has the same sizes."""
+    with torch.set_grad_enabled(lin.has_grad_mode):
+        hidden = lin.recurrent(source)[0]
+    return hidden.detach() * 2.0
+
+
+def multiply_with_knob(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a product with the weight in the grad mode of the knob, so the result requires a gradient in one mode."""
+    with torch.set_grad_enabled(lin.has_grad_mode):
+        return source @ lin.weight
+
+
+def turn_grad_mode(model: Net) -> None:
+    """Turn the knob of run_recurrent_with_knob and of multiply_with_knob."""
+    model.lin.has_grad_mode = not model.lin.has_grad_mode
 
 
 def write_with_graph(lin: nn.Module) -> tuple[torch.Tensor, torch.Tensor]:
@@ -1844,6 +1968,16 @@ CASES = {
     "products with a weight and the alias of weight.data": Case(multiply_by_unseen_alias, PRODUCT),
     "products with a table of grad mode": Case(multiply_by_graph, PRODUCT),
     "products with a table before and after a write of grad mode": Case(multiply_by_written, PRODUCT),
+    "product with a table after a composed write of grad mode": Case(multiply_by_composed_write, PRODUCT),
+    "recurrent layer of grad mode": Case(run_recurrent_with_grad_mode, make_model=make_net_with_recurrent),
+    "frozen recurrent layer of grad mode": Case(run_recurrent_with_grad_mode, make_model=make_net_with_frozen_recurrent),
+    "kernel of a recurrent layer of grad mode": Case(run_layer_kernel_with_grad_mode, PRODUCT,
+                                                     make_model=make_net_with_recurrent),
+    "kernel of a recurrent layer inside a block of grad mode": Case(run_layer_kernel_inside_a_block, PRODUCT,
+                                                                    make_model=make_net_with_recurrent),
+    "kernel of a recurrent layer after a composed write of grad mode": Case(
+        run_layer_kernel_after_composed_write, PRODUCT, make_model=make_net_with_recurrent),
+    "recurrent layer in two modes": Case(run_recurrent_in_two_modes, make_model=make_net_with_recurrent),
     **{f"change of a request: {title}": Case(compute, PRODUCT) for title, compute in CHANGES_OF_REQUEST.items()},
     "product with a view from before a write of grad mode": Case(multiply_by_early_view, PRODUCT,
                                                                  prepare=ReplayOutcome.BINDING),
@@ -1867,6 +2001,8 @@ CASES = {
     "attribute of an argument": Case(branch_on_attribute, make_inputs=make_attribute, outcome=ReplayOutcome.BINDING),
     "class of an argument": Case(branch_on_class, make_inputs=make_parameter, outcome=ReplayOutcome.BINDING),
     "error of a kernel": Case(look_up, (4,), make_index_past_end, outcome=ReplayOutcome.KERNEL_ERROR),
+    "error of a kernel inside a block of grad mode": Case(look_up_inside_a_block, (4,), make_index_past_end,
+                                                          outcome=ReplayOutcome.KERNEL_ERROR),
     "both results of an op": Case(use_both_results),
     "one result of an op": Case(use_one_result),
     "text none": Case(smooth_exactly, make_inputs=make_zero_warm),
@@ -2008,6 +2144,7 @@ def judge_case(case: Case) -> list[str]:
         before = dict(ctx.replay_outcomes)
         with case.around():
             result = result_of(case, model, live)
+        has_mode_after = torch.is_grad_enabled()
         outcomes = {outcome for outcome, count in ctx.replay_outcomes.items() if count != before[outcome]}
         before = dict(ctx.replay_outcomes)
         if case.around is not contextlib.nullcontext:
@@ -2026,6 +2163,8 @@ def judge_case(case: Case) -> list[str]:
                         f"{sorted(outcome.name for outcome in expected)}")
     if case.around is not contextlib.nullcontext and replays_after != 1:
         problems.append("the call after the mode does not replay, so the mode dropped the plan")
+    if has_mode_after:
+        problems.append("the thread has grad mode on after the call, and its caller turned the mode off")
     if divergences != 0:
         problems.append(f"{divergences} follows diverged")
     if not has_same_bits(result, eager):
@@ -2080,18 +2219,32 @@ def judge_paths_of_product() -> list[str]:
     return ["the product has the same bits for a weight and for its detached alias"] if is_equal else []
 
 
+def judge_paths_of_recurrent() -> list[str]:
+    """Look that the two paths of an LSTM layer give other bits, so a case of the grad mode can see a wrong path."""
+    torch.manual_seed(SEED)
+    layer, source = nn.LSTM(WIDTH, WIDTH), torch.randn(PRODUCT)
+    with torch.no_grad():
+        quiet = layer(source)[0]
+    with torch.enable_grad():
+        loud = layer(source)[0]
+    return ["the LSTM layer has the same bits in both grad modes"] if torch.equal(quiet, loud) else []
+
+
 def judge_products_of_modes() -> list[str]:
     """Replay TABLES_OF_WEIGHT and CHANGES_OF_REQUEST before and after a change of the model, in each mode without a graph.
 
     Each result must have the bits and the request of eager, and calls of each half must replay.  The weight freezes or
     thaws, or the forward reads it and its alias in the other order.  The name of a region holds neither, so one region
-    serves the two halves.  A view of a weight also asks for a gradient in inference mode, because the weight is no
+    serves the two halves.  An LSTM layer also runs in the other grad mode, where it runs other inner ops, so each half
+    has a region of its own.  A view of a weight also asks for a gradient in inference mode, because the weight is no
     tensor of the mode.
     """
     products = [(title, multiply_by(make_table), make_model, change)
                 for title, make_table in TABLES_OF_WEIGHT.items()
                 for make_model, change in ((Net, freeze_weight), (make_frozen, thaw_weight))]
     products.append(("a weight and its alias in two orders", multiply_by_both, Net, read_alias_first))
+    products += [(f"a recurrent layer with grad mode {half}", run_recurrent_with_knob, make_model, turn_grad_mode)
+                 for half, make_model in (("first", make_net_with_recurrent), ("last", make_net_with_quiet_recurrent))]
     products += [(title, compute, Net, freeze_weight) for title, compute in CHANGES_OF_REQUEST.items()]
     problems = []
     for mode in (torch.no_grad, torch.inference_mode):
@@ -2117,6 +2270,30 @@ def judge_products_of_modes() -> list[str]:
                 problems.append(f"{title}, {change.__name__} in {mode.__name__}: {replays} calls of the halves replay, "
                                 f"and the calls {wrong} have other bits than eager")
     return problems
+
+
+def judge_result_after_grad_mode() -> list[str]:
+    """Turn the grad mode off in a forward that returns the result of its one op, and look that its calls then replay.
+
+    With the mode on, the result requires a gradient, so the prepare refuses the forward with OUTPUT.  The two modes have
+    the same ops, so they have one region, and it keeps the mode of its recording.  A plan with that mode would give a
+    result that requires a gradient, and each follow of it would diverge.
+    """
+    torch.manual_seed(SEED)
+    model = make_net_with_recurrent(multiply_with_knob).eval()
+    wrong = []
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for call in range(MAX_ITERATIONS):
+            if call == MAX_ITERATIONS // 16:
+                turn_grad_mode(model)
+            result = model(torch.randn(4, WIDTH))
+            ctx.flush()
+            wrong += [] if result.requires_grad == model.lin.has_grad_mode else [call]
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+        divergences = ctx.follow_counts["follow_divergences"]
+    return ([] if replays and not divergences else [f"{replays} calls replay, and {divergences} follows diverged"]) + (
+        [f"the results of the calls {wrong} have another request for a gradient than eager"] if wrong else [])
 
 
 def judge_request_of_returned_table() -> list[str]:
@@ -2251,7 +2428,9 @@ def main() -> int:
             problems.append(f"{name}: a call of the forward raises {error}")
     problems += [f"loop in inference mode: {line}" for line in judge_inference_loop()]
     problems += [f"paths of a product: {line}" for line in judge_paths_of_product()]
+    problems += [f"paths of a recurrent layer: {line}" for line in judge_paths_of_recurrent()]
     problems += [f"product with {line}" for line in judge_products_of_modes()]
+    problems += [f"result after grad mode: {line}" for line in judge_result_after_grad_mode()]
     problems += [f"table that an op gives back: {line}" for line in judge_request_of_returned_table()]
     problems += [f"alias of a weight: {line}" for line in judge_storage_of_alias()]
     problems += [f"argument in a list: {line}" for line in judge_storage_of_listed_argument()]

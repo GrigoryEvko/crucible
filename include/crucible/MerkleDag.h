@@ -1116,8 +1116,8 @@ struct TraceEntry::HashRule {
     using left_out = ::foundation::core::LeftOut<
         // The module and the line of the call.  They change no result.
         ^^TraceEntry::scope_hash, ^^TraceEntry::callsite_hash,
-        // The gradient mode of the recording.  PyTorch computes each op in the mode of the
-        // live thread, and no kernel reads it.
+        // The gradient mode of the recording.  PyTorch computes each live op in the mode of its
+        // thread, and a replay takes the mode of the forward that it follows (Vigil::WatchedRequests).
         ^^TraceEntry::grad_enabled,
         // The mutability, which the schema gives, and the inference mode, the phase and the
         // torch function mode of the recording.  PyTorch takes those of the live thread, and

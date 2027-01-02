@@ -1240,13 +1240,15 @@ public:
         return watched_slots_.find(slot);
     }
 
-    // The requests for a gradient of the tensors of one op, as the last watch met it.  The bit
-    // of a tensor that asks is 1.  The positions count the inputs and then the outputs.
+    // The requests for a gradient of the tensors of one op, and the grad mode of the op, as the
+    // last watch met it.  The bit of a tensor that asks is 1.  The positions count the inputs and
+    // then the outputs.
     struct WatchedRequests final {
         static constexpr uint32_t kPositions = 64;
         uint64_t asking = 0;
         bool is_known = false;
-        ::fixy::FixedArray<uint8_t, 7> pad{};
+        bool is_grad_enabled = false;
+        ::fixy::FixedArray<uint8_t, 6> pad{};
 
         // True when the tensor at a position below kPositions asks.
         [[nodiscard]] constexpr bool asks_at(uint32_t position) const noexcept {
@@ -2161,8 +2163,8 @@ private:
         }
     };
 
-    // The requests for a gradient of each op of the region in the last iteration of a
-    // watch (start_output_watch).  Only the producer thread reads or writes them.
+    // The requests for a gradient and the grad mode of each op of the region in the last
+    // iteration of a watch (start_output_watch).  Only the producer thread reads or writes them.
     struct WatchedOps {
         ::fixy::HeapArray<WatchedRequests, ::fixy::UntilReplaced> ops{};
 
@@ -2176,7 +2178,8 @@ private:
             for (std::size_t index = 0; matched == OpIndex{0} && index < ops.size(); ++index)
                 ops.set(index, WatchedRequests{});
             if (matched.raw() >= ops.size()) return;
-            WatchedRequests requests{.asking = 0, .is_known = true, .pad = {}};
+            WatchedRequests requests{
+                .asking = 0, .is_known = true, .is_grad_enabled = op.entry().op_flags.is_grad_enabled(), .pad = {}};
             uint32_t position = 0;
             for (TensorMeta const& meta : op.metas()) {
                 if (position == WatchedRequests::kPositions) return;

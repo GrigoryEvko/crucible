@@ -7,7 +7,8 @@
 # NAME | INSTRUCTIONS | NANOSECONDS | TEXT
 asked weight | 204 | 21 | a weight whose sizes the forward asks and that no op reads
 read weight | 185 | 20 | a weight of its own for an op, less an op that reads the one weight of the model
-op | 1593 | 153 | an op that makes a view, with its kernel
+op | 1580 | 150 | an op that makes a view, with its kernel
+list ops | 16884 | 2606 | an op that takes eight tensors in a list and one that gives a list of two, with their kernels
 call | 24290 | 4295 | the whole call of a model with one view and one other op
 
 # The parts of one replayed call of three models, in instructions and in nanoseconds, each the median of ten runs on

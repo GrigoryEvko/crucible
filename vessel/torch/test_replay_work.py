@@ -9,10 +9,12 @@ of this tree gives nearly all of it.
     read weight    a weight of its own for an op, less an op that reads the one weight of the model: the row, the
                    pins and the place in the arguments of the op
     op             an op that makes a view, the cheapest kernel of PyTorch: its arguments, its kernel and its results
+    list ops       an op that takes eight tensors in a list and one that gives a list of two, with their kernels
     call           the whole call of a model with one op, with the call of nn.Module and the Python code of the session
 
 The counter counts user instructions, so another program on the host changes no count.  A count more than TOLERANCE over
-its row is red.  A count under it prints the row to write, and the change that gained it writes it.
+its row is red, and some rows have a smaller limit (TIGHT_TOLERANCES).  A count under it prints the row to write, and the
+change that gained it writes it.
 
 Python keeps the methods of the classes in a cache, and the addresses of the process give each method its place.  In about
 one process of eleven, two methods of a call have one place, and each call pays about 750 instructions more.  The other
@@ -55,6 +57,9 @@ RECORD = VESSEL / "replay_work.txt"
 # The part of a row by which a count can pass it.  The counts of one process differ by at most 1.1 % for the row call,
 # and by less than 0.2 % for a large model.
 TOLERANCE = 0.02
+# The rows whose counts differ by less than 0.2 % between two processes.  The kernels of PyTorch give most of the list
+# ops, so a slower walk over a list is a small part of their row.  A cold mark on that walk costs 2.6 % of it.
+TIGHT_TOLERANCES = {"op": 0.01, "list ops": 0.01}
 # The parts of the small and of the large model, the calls of one count, and the counts of one model.
 FEW, MANY = 16, 144
 CALLS, COUNTS = 100, 3
@@ -127,6 +132,25 @@ class Views(nn.Module):
         for _ in range(self.ops):
             source = source.view(4)
         return source.neg()
+
+
+class Lists(nn.Module):
+    """A forward that joins eight tensors and divides the result in two, some times.
+
+    A slower walk over a list is a larger part of a join of eight tensors than of a join of two.
+    """
+
+    def __init__(self, count: int) -> None:
+        """Keep the count of the pairs of ops."""
+        super().__init__()
+        self.count = count
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Join the eight parts and divide the result again in each turn."""
+        parts = source.split(1) * 2
+        for _ in range(self.count):
+            halves = torch.cat(parts).split(4)
+        return halves[0].neg()
 
 
 def cost_of_call(model: nn.Module, times: bool) -> float | None:
@@ -209,6 +233,7 @@ def measure_rows(times: bool = False) -> dict[str, float | None]:
         "asked weight": cost_of_more(Asked, times),
         "read weight": None if own is None or shared is None else own - shared,
         "op": cost_of_more(Views, times),
+        "list ops": cost_of_more(Lists, times),
         "call": cost_of_call(Views(1), times),
     }
 
@@ -237,23 +262,27 @@ def compare(rows: dict[str, Row], counts: dict[str, float | None]) -> tuple[list
     for name, count in counts.items():
         if count is None:
             continue
-        kept = rows[name].instructions
-        if count > kept * (1 + TOLERANCE):
+        kept, tolerance = rows[name].instructions, TIGHT_TOLERANCES.get(name, TOLERANCE)
+        if count > kept * (1 + tolerance):
             problems.append(f"{name}: {count:,.0f} instructions, and the record keeps {kept:,.0f}")
-        elif count < kept * (1 - TOLERANCE):
+        elif count < kept * (1 - tolerance):
             notes.append(f"{name}: {count:,.0f} instructions, less than the {kept:,.0f} of the record.  Write the new row")
     return problems, notes
 
 
 def judge_compare() -> list[str]:
     """Compare made counts with a made record: a count over the row is red, one under it is a note."""
-    rows = {"op": Row("op", 100.0, 1.0, "")}
-    given = {count: compare(rows, {"op": count}) for count in (100.0, 101.9, 103.0, 97.0, None)}
-    found = {count: (len(problems), len(notes)) for count, (problems, notes) in given.items()}
-    wanted = {100.0: (0, 0), 101.9: (0, 0), 103.0: (1, 0), 97.0: (0, 1), None: (0, 0)}
-    missing = compare(rows, {"call": 1.0})[0]
-    return ([] if found == wanted else [f"the compare gives {found}, not {wanted}"]) + (
-        [] if missing else ["a record with other rows is no problem"])
+    problems = []
+    for name, wanted in (("call", {100.0: (0, 0), 101.9: (0, 0), 103.0: (1, 0), 97.0: (0, 1), None: (0, 0)}),
+                         ("op", {100.0: (0, 0), 100.9: (0, 0), 101.9: (1, 0), 98.5: (0, 1)})):
+        rows = {name: Row(name, 100.0, 1.0, "")}
+        given = {count: compare(rows, {name: count}) for count in wanted}
+        found = {count: (len(reds), len(notes)) for count, (reds, notes) in given.items()}
+        if found != wanted:
+            problems.append(f"the compare of the row {name} gives {found}, not {wanted}")
+        if not compare(rows, {"another row": 1.0})[0]:
+            problems.append("a record with other rows is no problem")
+    return problems
 
 
 def judge_least_count() -> list[str]:

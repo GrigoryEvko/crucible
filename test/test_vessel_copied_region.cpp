@@ -196,6 +196,9 @@ template <class Fresh>
     return plan;
 }
 
+// True for an op that the recording ran with grad mode on.
+[[nodiscard]] constexpr bool has_recorded_grad_mode(uint32_t op) noexcept { return op % 2 == 0; }
+
 // The region of kCases.
 [[nodiscard]] crucible::DagRef<crucible::RegionNode> build_region(::fixy::BumpArena<crucible::DagArena>& arena,
                                                                   bool has_plan) noexcept {
@@ -207,6 +210,7 @@ template <class Fresh>
             const auto op = crucible::hold_op(ops_run, index);
             op->schema_hash = crucible::SchemaHash{0x100 + index};
             op->depth = own.is_nested ? OpDepth{1} : OpDepth{};
+            op->grad_enabled = has_recorded_grad_mode(index);
             uint32_t tags = 0;
             for (uint32_t position = 0; position < own.inline_scalars; ++position)
                 tags |= tag_of(index, position) << (crucible::kScalarTypeBits * position);
@@ -267,6 +271,7 @@ void require_same_op(RecordedOp const& copied, bool has_plan, bool has_bound) no
     CRUCIBLE_TEST_ASSERT(kTest, copied.num_lengths == (own.is_refused() ? 0 : own.lists));
     if (own.is_refused()) return;
     CRUCIBLE_TEST_ASSERT(kTest, copied.num_inputs == own.inputs && copied.num_outputs == own.outputs);
+    CRUCIBLE_TEST_ASSERT(kTest, (copied.is_grad_enabled != 0) == has_recorded_grad_mode(op));
     for (uint32_t input = 0; input < own.inputs; ++input) {
         const uint32_t slot = slot_of(op, input);
         CRUCIBLE_TEST_ASSERT(kTest, input_meta_of(copied, input) == meta_of(op, input));
@@ -337,16 +342,18 @@ void test_copy_holds_the_region() {
     ::fixy::check::pass(kTest, "  test_copy_holds_the_region: PASSED\n");
 }
 
-// The copy takes the requests for a gradient of another iteration, tensor by tensor.  An op with
-// no answer keeps the requests of the recording, and the copy then says that not each one is known.
-// A refused op asks nothing.
+// The copy takes the requests for a gradient of another iteration, tensor by tensor, and the grad
+// mode of each op.  An op with no answer keeps the ones of the recording, and the copy then says
+// that not each one is known.  A refused op asks nothing.
 void test_copy_takes_the_requests_of_an_iteration() {
     ::fixy::BumpArena<crucible::DagArena> arena =
         ::fixy::mint_bump_arena<crucible::DagArena>(Bytes{std::size_t{1} << 16});
     const crucible::DagRef<crucible::RegionNode> region = build_region(arena, true);
     const auto asks_at = [](uint32_t op, uint32_t position) noexcept { return (op + position) % 2 == 1; };
-    const auto requests_of = [&asks_at](OpIndex op) noexcept {
-        crucible::Vigil::WatchedRequests requests{.asking = 0, .is_known = true, .pad = {}};
+    const auto has_grad_mode = [](uint32_t op) noexcept { return op % 3 == 1; };
+    const auto requests_of = [&asks_at, &has_grad_mode](OpIndex op) noexcept {
+        crucible::Vigil::WatchedRequests requests{
+            .asking = 0, .is_known = true, .is_grad_enabled = has_grad_mode(op.raw()), .pad = {}};
         for (uint32_t position = 0; position < kReplayMaxTensors; ++position)
             requests.asking |= uint64_t{asks_at(op.raw(), position) ? 1U : 0U} << position;
         return requests;
@@ -365,8 +372,13 @@ void test_copy_takes_the_requests_of_an_iteration() {
         if (is_each_known) CRUCIBLE_TEST_ASSERT(kTest, copied.ops.take_requests(requests_of));
         for (OpHead const& head : copied.ops.heads()) {
             const RecordedOp op = copied.ops.op_of(head);
+            const bool is_known = is_each_known || head.index != unknown;
+            if (head.is_refused == 0)
+                CRUCIBLE_TEST_ASSERT(
+                    kTest, (head.is_grad_enabled != 0)
+                               == (is_known ? has_grad_mode(head.index) : has_recorded_grad_mode(head.index)));
             for (uint32_t position = 0; position < op.num_tensors(); ++position) {
-                const bool is_asking = (is_each_known || head.index != unknown) && asks_at(head.index, position);
+                const bool is_asking = is_known && asks_at(head.index, position);
                 CRUCIBLE_TEST_ASSERT(kTest, tensor_meta_of(op, position).requires_grad == is_asking);
             }
         }
