@@ -43,6 +43,7 @@ using crucible::plan_blocks::BlockPoint;
 using crucible::plan_blocks::count_most_blocks;
 using crucible::plan_blocks::count_pieces;
 using crucible::plan_blocks::kBlockPacks;
+using crucible::plan_blocks::kBlockRows;
 using crucible::plan_blocks::kPieceBlocks;
 using crucible::plan_blocks::PlacedBlocks;
 using crucible::plan_cells::PlanShape;
@@ -338,6 +339,41 @@ void test_a_round_goes_on_with_one_list() {
     ::fixy::check::pass(kTest, "  test_a_round_goes_on_with_one_list: PASSED\n");
 }
 
+// Runs body on an empty list for count slots, and gives the pieces that the list took.
+template <class Body>
+[[nodiscard]] ::fixy::HeapArray<BlockPiece> run_on_a_list(uint32_t count, Body const& body) {
+    const uint32_t blocks = count_most_blocks(count);
+    auto pieces =
+        ::fixy::mint_heap_array_with<BlockPiece>(kAlloc, ::fixy::HeapCount<BlockPiece>::of_width(count_pieces(blocks)),
+                                                 [](auto /*position*/) noexcept { return BlockPiece{}; });
+    auto heads = ::fixy::mint_heap_array(kAlloc, ::fixy::HeapCount<BlockHead>::of_width(blocks), BlockHead{});
+    return ::fixy::with_mut(std::move(pieces), [&](auto piece_run) noexcept {
+        heads = ::fixy::with_mut(std::move(heads), [&](auto head_run) noexcept {
+            PlacedBlocks list{std::move(piece_run), std::move(head_run), 0};
+            body(list);
+        });
+    });
+}
+
+// A block opens behind a full one whose last slot ends far behind it.  The head of the block that opens states the
+// reach of that slot too.  Else a search from the middle of the long slot passes both blocks.
+void test_a_block_opens_behind_a_long_slot() {
+    constexpr OpLife kFirstLife{.birth = 0, .death = 1};
+    constexpr OpLife kSecondLife{.birth = 2, .death = 3};
+    constexpr uint32_t kLongEnd = 10000;
+    const auto pieces = run_on_a_list(kBlockRows + 1, [](auto& list) noexcept {
+        for (uint32_t start = 0; start + 1 < kBlockRows; ++start)
+            list.insert(kAlloc, PlacedSlot{.start = start, .end = start + 1, .life = kFirstLife});
+        list.insert(kAlloc, PlacedSlot{.start = kBlockRows - 1, .end = kLongEnd, .life = kFirstLife});
+        list.insert(kAlloc, PlacedSlot{.start = kBlockRows, .end = kBlockRows + 1, .life = kSecondLife});
+        CRUCIBLE_TEST_ASSERT(kTest, list.block_count() == 2);
+        BlockPoint point{};
+        CRUCIBLE_TEST_ASSERT(kTest, list.find_room(point, kLongEnd / 2, 1, kFirstLife) == kLongEnd);
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, pieces.size() != 0);
+    ::fixy::check::pass(kTest, "  test_a_block_opens_behind_a_long_slot: PASSED\n");
+}
+
 // The list alone, with sizes and starts in any order.  The packing gives the slots in the order of
 // falling sizes, but the list promises its offsets for each order.
 void test_one_list_beside_a_plain_walk() {
@@ -347,43 +383,35 @@ void test_one_list_beside_a_plain_walk() {
         const uint32_t largest = set % 3 == 0 ? 3 : set % 3 == 1 ? 40 : 2000;
         const uint32_t ops = set % 2 == 0 ? 20 : 400;
         const uint32_t blocks = count_most_blocks(count);
-        auto pieces = ::fixy::mint_heap_array_with<BlockPiece>(
-            kAlloc, ::fixy::HeapCount<BlockPiece>::of_width(count_pieces(blocks)),
-            [](auto /*position*/) noexcept { return BlockPiece{}; });
-        auto heads = ::fixy::mint_heap_array(kAlloc, ::fixy::HeapCount<BlockHead>::of_width(blocks), BlockHead{});
         auto placed = ::fixy::mint_heap_array(kAlloc, ::fixy::HeapCount<PlacedSlot>::of_width(count), PlacedSlot{});
         std::size_t used = 0;
-        pieces = ::fixy::with_mut(std::move(pieces), [&](auto piece_run) noexcept {
-            heads = ::fixy::with_mut(std::move(heads), [&](auto head_run) noexcept {
-                PlacedBlocks list{std::move(piece_run), std::move(head_run), 0};
-                uint32_t highest = 0;
-                for (uint32_t slot = 0; slot < count; ++slot) {
-                    const Life drawn = clamp_life(stream.next_word() % ops, stream.next_word() % 30, ops);
-                    const OpLife life{.birth = drawn.birth, .death = drawn.death};
-                    // A huge slot among small ones ends behind many blocks that start behind it.
-                    const bool is_huge = stream.next_word() % 150 == 0;
-                    const uint32_t span = (is_huge ? 20 * largest : 1) + stream.next_word() % largest;
-                    const ::fixy::View<PlacedSlot const> before =
-                        placed.view().window(0, slot).expect("the slots before");
-                    // The search goes on from its point with a higher offset, as a search over two lists does.
-                    // The offsets lie at each height of the list, also in the middle of a huge slot.
-                    BlockPoint point{};
-                    uint32_t start = 0;
-                    for (uint32_t turn = 0; turn < 3; ++turn) {
-                        const uint32_t low = ::fixy::max(start, stream.next_word() % (highest + 1) / (3 - turn));
-                        start = list.find_room(point, low, span, life);
-                        CRUCIBLE_TEST_ASSERT(kTest, start == find_room_plainly(before, low, span, life));
-                    }
-                    // Half of the sets put a slot at any start.  Only then can a huge slot end behind a block
-                    // that starts behind it.
-                    if (set % 4 >= 2) start = stream.next_word() % (highest + 1);
-                    const PlacedSlot next{.start = start, .end = start + span, .life = life};
-                    list.insert(kAlloc, next);
-                    placed.set(slot, next);
-                    highest = ::fixy::max(highest, next.end);
+        const auto pieces = run_on_a_list(count, [&](auto& list) noexcept {
+            uint32_t highest = 0;
+            for (uint32_t slot = 0; slot < count; ++slot) {
+                const Life drawn = clamp_life(stream.next_word() % ops, stream.next_word() % 30, ops);
+                const OpLife life{.birth = drawn.birth, .death = drawn.death};
+                // A huge slot among small ones ends behind many blocks that start behind it.
+                const bool is_huge = stream.next_word() % 150 == 0;
+                const uint32_t span = (is_huge ? 20 * largest : 1) + stream.next_word() % largest;
+                const ::fixy::View<PlacedSlot const> before = placed.view().window(0, slot).expect("the slots before");
+                // The search goes on from its point with a higher offset, as a search over two lists does.
+                // The offsets lie at each height of the list, also in the middle of a huge slot.
+                BlockPoint point{};
+                uint32_t start = 0;
+                for (uint32_t turn = 0; turn < 3; ++turn) {
+                    const uint32_t low = ::fixy::max(start, stream.next_word() % (highest + 1) / (3 - turn));
+                    start = list.find_room(point, low, span, life);
+                    CRUCIBLE_TEST_ASSERT(kTest, start == find_room_plainly(before, low, span, life));
                 }
-                used = list.block_count();
-            });
+                // Half of the sets put a slot at any start.  Only then can a huge slot end behind a block
+                // that starts behind it.
+                if (set % 4 >= 2) start = stream.next_word() % (highest + 1);
+                const PlacedSlot next{.start = start, .end = start + span, .life = life};
+                list.insert(kAlloc, next);
+                placed.set(slot, next);
+                highest = ::fixy::max(highest, next.end);
+            }
+            used = list.block_count();
         });
         CRUCIBLE_TEST_ASSERT(kTest, used <= blocks);
         // The list holds the pieces of its blocks and no more.
@@ -445,6 +473,7 @@ int main() {
     test_a_round_goes_on_with_one_list();
     test_far_slots_stand_among_the_cells();
     test_sparse_rounds_stay_in_cells();
+    test_a_block_opens_behind_a_long_slot();
     test_one_list_beside_a_plain_walk();
     ::fixy::check::pass(kTest, "test_plan_layouts: all tests passed\n");
     return 0;
