@@ -41,6 +41,9 @@ constexpr std::uint64_t kPollNanos = 100000;
 constexpr std::uint32_t kShortOps = 8;
 constexpr std::uint32_t kLongestOps = IterationDetector::MAX_PERIOD;
 constexpr std::uint32_t kPastTheHistory = IterationDetector::HISTORY_MAX_CAPACITY + 5000;
+// More ops than the detect stage holds, and fewer than the history.
+constexpr std::uint32_t kPastTheHeld = IterationDetector::MAX_HELD_OPS + 5000;
+static_assert(kPastTheHeld < IterationDetector::HISTORY_MAX_CAPACITY);
 
 void pause_once() noexcept {
     const auto pause = ::fixy::time::mint_bounded_sleep<kPollNanos>(kTest);
@@ -100,6 +103,12 @@ public:
             pause_once();
     }
 
+    // The forwards that became an iteration at their exit, after the pipeline is through with each op.
+    [[nodiscard]] std::uint64_t forward_iterations() const noexcept {
+        wait_for_pipeline();
+        return bt_->boundary_sources.of(IterationDetector::BoundarySource::forward_mark);
+    }
+
 private:
     ::fixy::Ref<TraceRig> rig_;
     ::fixy::Ref<BackgroundThread const> bt_;
@@ -133,23 +142,19 @@ constexpr auto kForwardIterations = [](BackgroundThread const& bt, auto const& /
 // process goes on, the long forward is no iteration, and the short forwards
 // after it are iterations again.
 void test_a_forward_past_the_history_is_no_iteration() {
-    const std::uint64_t before = run_pipeline(
-        [](ForwardProducer& producer) noexcept {
+    std::uint64_t before = 0;
+    const std::uint64_t all = run_pipeline(
+        [&before](ForwardProducer& producer) noexcept {
             producer.run_forward(kShortOps);
             producer.run_forward(kShortOps);
             producer.run_forward(kPastTheHistory);
-        },
-        kForwardIterations);
-    CRUCIBLE_TEST_ASSERT(kTest, before == 1);
-    const std::uint64_t after = run_pipeline(
-        [](ForwardProducer& producer) noexcept {
-            producer.run_forward(kShortOps);
-            producer.run_forward(kPastTheHistory);
+            before = producer.forward_iterations();
             producer.run_forward(kShortOps);
             producer.run_forward(kShortOps);
         },
         kForwardIterations);
-    CRUCIBLE_TEST_ASSERT(kTest, after >= 1 && after <= 2);
+    CRUCIBLE_TEST_ASSERT(kTest, before == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, all >= before + 1 && all <= before + 2);
     ::fixy::check::pass(kTest, "  test_a_forward_past_the_history_is_no_iteration: PASSED\n");
 }
 
@@ -162,25 +167,26 @@ template <class Body>
     });
 }
 
-// Of a stretch with more ops than the history, the detect stage holds the
-// newest MAX_HELD_OPS ops, for each way that such a stretch starts: a forward
-// after another one, a forward whose replay left its region at once, so its
-// entry is the first op of an empty history, the first forward of a session,
-// and the first iteration of a training loop.
+// Of a long stretch, the detect stage holds the newest MAX_HELD_OPS ops, for each
+// way that such a stretch starts: a forward after another one, a forward whose
+// replay left its region at once, so its entry is the first op of an empty
+// history, the first forward of a session, and the first iteration of a training
+// loop.  The iteration also goes on past the history, where the detector forgets
+// the mark at its start.
 void test_the_held_ops_of_a_long_stretch_are_bounded() {
     constexpr std::uint64_t kHeld = IterationDetector::MAX_HELD_OPS;
     CRUCIBLE_TEST_ASSERT(kTest, held_ops_after([](ForwardProducer& producer) noexcept {
                                     producer.run_forward(kShortOps);
-                                    producer.begin_forward(kPastTheHistory);
+                                    producer.begin_forward(kPastTheHeld);
                                 }) == kHeld);
     CRUCIBLE_TEST_ASSERT(kTest, held_ops_after([](ForwardProducer& producer) noexcept {
                                     producer.run_forward(kShortOps);
                                     producer.run_forward(kShortOps);
                                     producer.leave_region();
-                                    producer.begin_forward(kPastTheHistory);
+                                    producer.begin_forward(kPastTheHeld);
                                 }) == kHeld);
     CRUCIBLE_TEST_ASSERT(kTest, held_ops_after([](ForwardProducer& producer) noexcept {
-                                    producer.begin_forward(kPastTheHistory);
+                                    producer.begin_forward(kPastTheHeld);
                                 }) == kHeld);
     CRUCIBLE_TEST_ASSERT(kTest, held_ops_after([](ForwardProducer& producer) noexcept {
                                     producer.mark_iteration();

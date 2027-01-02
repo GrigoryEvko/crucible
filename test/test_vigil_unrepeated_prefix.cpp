@@ -79,20 +79,21 @@ bool record(Vigil& vigil, uint64_t schema, uint64_t shape, uint64_t input_addres
 // input and five outputs.
 constexpr uint16_t kWideRecords = 6;
 
-// Records one op of the prefix with kWideRecords records.  Returns true when
+// Records one op of the prefix with Records records.  Returns true when
 // the metadata log refused the records.  The foreground is the one writer
 // of the head of the log, so the head moves only in this call.
+template <uint16_t Records = kWideRecords>
 bool record_wide(Vigil& vigil, uint64_t schema, uint64_t shape, uint64_t address) {
     TraceRing::Entry entry{};
     entry.schema_hash = crucible::SchemaHash{schema};
     entry.shape_hash = crucible::ShapeHash{shape};
     entry.num_inputs = 1;
-    entry.num_outputs = kWideRecords - 1;
-    ::fixy::FixedArray<crucible::TensorMeta, kWideRecords> metas{};
+    entry.num_outputs = Records - 1;
+    ::fixy::FixedArray<crucible::TensorMeta, Records> metas{};
     for (auto const index : metas.indices())
         metas.set(index, make_meta(address + uint64_t{index.raw()} * 0x40));
     const uint64_t head_before = vigil.meta_log_total_produced().raw();
-    (void)crucible::test::record_synthetic(vigil, entry, metas, kWideRecords);
+    (void)crucible::test::record_synthetic(vigil, entry, metas, Records);
     return vigil.meta_log_total_produced().raw() == head_before;
 }
 
@@ -113,36 +114,42 @@ uint32_t iterations_of_loop_to_region(Vigil& vigil) {
     return 0;
 }
 
-// Records ops that never occur again, then the eight-op loop until it
-// publishes a region or until 400 iterations.  Returns the iterations of the
-// loop that the region took, or zero when no region came.
-uint32_t iterations_to_region(Vigil& vigil, uint64_t prefix_ops) {
+// Records prefix_ops ops that never occur again, each with Records records.  The
+// foreground waits for the pipeline after each run of 2^14 ops.
+template <uint16_t Records>
+void record_prefix(Vigil& vigil, uint64_t prefix_ops) {
     for (uint64_t i = 0; i < prefix_ops; ++i) {
-        (void)record(vigil, 0x1000000 + i, 0x2000000 + i, 0x100000 + i * 0x100, 0x100080 + i * 0x100);
+        (void)record_wide<Records>(vigil, 0x1000000 + i, 0x2000000 + i, 0x100000 + i * 0x100);
         if ((i & 0x3fff) == 0) wait_for_pipeline(vigil);
     }
-    return iterations_of_loop_to_region(vigil);
 }
 
 void test_prefix_that_never_recurs_publishes_a_region() {
     // Five ops before the loop, as an initialization records them.  The
     // region comes a few iterations after the loop starts.
     Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
-    const uint32_t iterations = iterations_to_region(vigil, 5);
+    record_prefix<2>(vigil, 5);
+    const uint32_t iterations = iterations_of_loop_to_region(vigil);
     CRUCIBLE_TEST_ASSERT(kTest, iterations != 0 && "the loop after the prefix published no region");
     CRUCIBLE_TEST_ASSERT(kTest, iterations <= 8);
     CRUCIBLE_TEST_ASSERT(kTest, vigil.bg_detector_boundaries() > 0);
+    ::fixy::check::pass(kTest, "  test_prefix_that_never_recurs_publishes_a_region: PASSED\n");
 }
 
 void test_prefix_of_more_records_than_the_log_publishes_a_region() {
-    // A prefix of 600,000 ops with two records each puts 1.2 M records in
-    // the log, which holds 2^20.  The commit markers of the pipeline release
-    // each record that no later iteration can claim, so the log has room
-    // when the loop starts, and the loop publishes its region.
+    // The prefix has more ops than the history of the detector and more records
+    // than the log.  The commit markers of the pipeline release each record that
+    // no later iteration can claim, so the log has room when the loop starts, and
+    // the loop publishes its region.
+    constexpr uint16_t kRecords = 2;
+    constexpr uint64_t kPrefixOps = uint64_t{IterationDetector::HISTORY_MAX_CAPACITY} + 5000;
+    static_assert(kPrefixOps * kRecords > MetaLog::DEFAULT_CAPACITY);
     Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
-    const uint32_t iterations = iterations_to_region(vigil, 600000);
-    CRUCIBLE_TEST_ASSERT(kTest, iterations != 0 && "the loop after 1.2 M records of a prefix published no region");
+    record_prefix<kRecords>(vigil, kPrefixOps);
+    const uint32_t iterations = iterations_of_loop_to_region(vigil);
+    CRUCIBLE_TEST_ASSERT(kTest, iterations != 0 && "the loop after a prefix past the log published no region");
     CRUCIBLE_TEST_ASSERT(kTest, iterations <= 8);
+    ::fixy::check::pass(kTest, "  test_prefix_of_more_records_than_the_log_publishes_a_region: PASSED\n");
 }
 
 void test_prefix_that_fills_the_log_loses_no_op() {
@@ -150,28 +157,34 @@ void test_prefix_that_fills_the_log_loses_no_op() {
     // At six records for each op, those ops hold more records than the log.  So
     // the stage lets go of the older half of them, and the program waits while
     // the log has no room.  No op is lost, and the loop after the prefix
-    // publishes its region.
-    Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
-    for (uint64_t i = 0; i < 600000; ++i)
+    // publishes its region.  The prefix goes through the log more than three times.
+    constexpr uint64_t kLogRecords = uint64_t{1} << 18;
+    constexpr uint64_t kPrefixOps = 150000;
+    static_assert(kPrefixOps * kWideRecords > 3 * kLogRecords);
+    Vigil::Config config{};
+    config.meta_log_budget = ::fixy::ByteCount{kLogRecords * sizeof(crucible::TensorMeta)};
+    Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, std::move(config));
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.meta_log_figures().capacity == kLogRecords);
+    for (uint64_t i = 0; i < kPrefixOps; ++i)
         CRUCIBLE_TEST_ASSERT(kTest, !record_wide(vigil, 0x5000000 + i, 0x6000000 + i, 0x10000000 + i * 0x200)
                                         && "the log refused an op");
     CRUCIBLE_TEST_ASSERT(kTest, vigil.ring_drops() == 0 && vigil.meta_log_figures().refused_ops == 0);
     const uint32_t iterations = iterations_of_loop_to_region(vigil);
     CRUCIBLE_TEST_ASSERT(kTest, iterations != 0 && "the loop after a full metadata log published no region");
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.meta_log_size().peek() < MetaLog::DEFAULT_CAPACITY / 2
-                                    && "the log stayed full after the loop");
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.meta_log_size().peek() < kLogRecords / 2 && "the log stayed full after the loop");
+    ::fixy::check::pass(kTest, "  test_prefix_that_fills_the_log_loses_no_op: PASSED\n");
 }
 
 // Ops that never occur again give no period.  The detect stage holds only the
 // ops that a future iteration can claim: at most half of the history of the
-// detector and K ops more.  The stream fills the largest history, and then it
-// moves through a second full history.
+// detector and K ops more.  The stream has more ops than the largest history, so
+// the detector also forgets its first ones.
 template <class Stopped>
 void check_bounded_trace(crucible::test::TraceRig& rig, BackgroundThread const& bt, Stopped stopped) noexcept {
     auto running = std::move(stopped).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
     const fixy::TestRunnerCtx runner{foundation::effects::testing::test()};
     const auto pause = fixy::time::mint_bounded_sleep<kPollNanos>(runner);
-    constexpr uint64_t kOps = uint64_t{2} * IterationDetector::HISTORY_MAX_CAPACITY;
+    constexpr uint64_t kOps = uint64_t{IterationDetector::HISTORY_MAX_CAPACITY} + 5000;
     for (uint64_t i = 0; i < kOps; ++i) {
         TraceRing::Entry entry{};
         entry.schema_hash = crucible::SchemaHash{0x3000000 + i};
@@ -197,6 +210,7 @@ void test_detect_stage_holds_a_bounded_trace() {
                                      [&rig](BackgroundThread const& bt, auto stopped) noexcept {
                                          check_bounded_trace(rig, bt, std::move(stopped));
                                      });
+    ::fixy::check::pass(kTest, "  test_detect_stage_holds_a_bounded_trace: PASSED\n");
 }
 
 }  // namespace
@@ -237,6 +251,7 @@ void test_budget_gives_the_capacity_of_the_log() {
     CRUCIBLE_TEST_ASSERT(kTest, refused_ops_of(4 * kOpsOfLog) == 0 && "a prefix lost an op");
     CRUCIBLE_TEST_ASSERT(kTest, iterations_of_loop_to_region(vigil) != 0
                                     && "the loop after a prefix past the log published no region");
+    ::fixy::check::pass(kTest, "  test_budget_gives_the_capacity_of_the_log: PASSED\n");
 }
 
 }  // namespace

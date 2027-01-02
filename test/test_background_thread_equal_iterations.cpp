@@ -804,9 +804,10 @@ public:
     std::uint64_t sum_of_schemas = 0;
 };
 
-// The parts of a case that most cases share: a gate that is open, and the limits of the pipeline.
+// The parts of a case that most cases share: a gate that is open, the budget of the log, and the limits of the pipeline.
 struct CaseDefaults {
     static constexpr bool kStartsOpen = true;
+    static constexpr ::fixy::ByteCount kLogBudget = crucible::MetaLog::DEFAULT_BUDGET;
     [[nodiscard]] static crucible::PipelineLimits limits() noexcept { return {}; }
 };
 
@@ -817,16 +818,18 @@ void run_cases() {
     for (std::uint32_t number = 0; number < sizeof...(Cases); ++number) {
         Gate gate{};
         crucible::PipelineLimits limits{};
+        ::fixy::ByteCount log_budget = crucible::MetaLog::DEFAULT_BUDGET;
         ::fixy::TextView name{};
         std::uint32_t place = 0;
         const auto prepare = [&]<class Case>() noexcept {
             if (place++ != number) return;
             gate.is_open.store_release(Case::kStartsOpen);
             limits = Case::limits();
+            log_budget = Case::kLogBudget;
             name = Case::kName;
         };
         (prepare.template operator()<Cases>(), ...);
-        TraceRig rig{};
+        TraceRig rig{MetaIndex{0}, log_budget};
         BackgroundThread::RegionReadyCall const on_ready =
             BackgroundThread::RegionReadyCall::bind<&Gate::on_region_ready>(gate);
         crucible::with_background_thread(
@@ -1036,9 +1039,10 @@ struct IterationsWithNoTensor : CaseDefaults {
 };
 
 // The records of the iterations go around the end of the log, so the compare reads some runs in two
-// parts.
+// parts.  The smallest log has the nearest end.
 struct RecordsAroundTheEnd : CaseDefaults {
     static constexpr ::fixy::TextView kName{"the records wrap in the log"};
+    static constexpr ::fixy::ByteCount kLogBudget{crucible::MetaLog::MIN_CAPACITY * sizeof(TensorMeta)};
     template <class Stopped>
     static void run(Gate& gate, TraceRig& rig, BackgroundThread const& bt, Stopped stopped) noexcept {
         PhiloxStream draws{11};
