@@ -11,9 +11,9 @@
 //     A note of the time before the slot tells of no warm place then.
 //   - Granules with no frame that join a long warm hole stay granules with no frame.
 //   - Under a limit of the commits, the room of a slot is as long as its first block.
-//   - A random program with habits that change, refused calls, a pass and the end of the rooms: no two blocks share a granule,
-//     the old runs of a block cover each granule with a frame, and the count of the held granules agrees after each step.
-//     With no block left, three passes take each frame.
+//   - A random program with habits that change, moves of the pages of dying slots, refused calls, a pass and the end of the
+//     rooms: no two blocks share a granule, the old runs of a block cover each granule with a frame, and the count of the held
+//     granules agrees after each step.  With no block left, three passes take each frame.
 
 #include <foundation/alloc/LargeSpace.h>
 
@@ -477,11 +477,15 @@ public:
     RandomProgram(std::uint64_t seed, alloc::RoomLength rooms) noexcept : draws_{seed}, held_space_{rooms} {
         for (core::Index<kOctaves> const octave : core::IndexRange<kOctaves>{})
             emptiness_.set(octave, draws_.next_word() % (alloc::kEmptiest + 2));
+        steps_of_habit_ = std::uint32_t{64} << draws_.next_word() % 5;
+        for (LengthIndex const at : core::IndexRange<kFewLengths>{})
+            lengths_.set(at, draw_length());
+        has_few_lengths_ = draws_.next_word() % 2 == 0;
     }
 
     void step(TestRunnerCtx const& test) noexcept {
         std::uint32_t const kind = draws_.next_word() % 64;
-        if (draws_.next_word() % 768 == 0) change_program();
+        if (draws_.next_word() % steps_of_habit_ == 0) change_program();
         // Near the end of the model, the program only gives blocks back, and its slots serve later.
         bool const has_room = space().top() + 2 * kRoom <= kGranules;
         if (kind < 28 && live_count_ < kMostLive && has_room) {
@@ -513,13 +517,21 @@ public:
     }
     [[nodiscard]] std::uint32_t slot_takes() const noexcept { return slot_takes_; }
     [[nodiscard]] std::uint32_t drops() const noexcept { return drops_; }
+    [[nodiscard]] std::uint32_t moves() const noexcept { return moves_; }
 
 private:
     static constexpr std::uint32_t kGranules = 1U << 18;
     static constexpr std::uint32_t kMostLive = 16;
     static constexpr std::uint32_t kOctaves = 8;
     using Granule = core::Index<kGranules>;
+    static constexpr std::uint32_t kFewLengths = 8;
     using LiveIndex = core::Index<kMostLive>;
+    using LengthIndex = core::Index<kFewLengths>;
+
+    [[nodiscard]] std::uint32_t draw_length() noexcept {
+        std::uint32_t const power = alloc::kFewestGranules << draws_.next_word() % 6;
+        return power + draws_.next_word() % power;
+    }
 
     [[nodiscard]] LargeSpace& space() noexcept { return held_space_.space; }
     void check(TestRunnerCtx const& test) noexcept {
@@ -555,8 +567,9 @@ private:
         }));
     }
     void take(TestRunnerCtx const& test) noexcept {
-        std::uint32_t const power = alloc::kFewestGranules << draws_.next_word() % 6;
-        std::uint32_t const count = power + draws_.next_word() % power;
+        // A program with few lengths takes a length again that it gave back a short time ago.
+        std::uint32_t const count =
+            has_few_lengths_ ? lengths_.at(LengthIndex::mask(draws_.next_word())) : draw_length();
         if (space().has_question(count)) {
             if (GranuleRun const kept = space().take_sample(); !kept.is_empty()) ask(kept);
         }
@@ -612,11 +625,12 @@ private:
             GranuleRun const due = space().frames_to_drop(run);
             // The kernel refuses one call of eight.
             bool const is_dropped = !due.is_empty() && draws_.next_word() % 8 != 0;
+            std::uint32_t const moved = is_dropped && due.first == run.first ? move_to_end(due) : 0;
             space().start_slot(run, is_dropped ? due : GranuleRun{run.first, 0});
             if (is_dropped) {
                 CRUCIBLE_TEST_ASSERT(test, due.first >= run.first && due.end() >= run.end());
                 set_frames(due, 0);
-                held_ -= due.count;
+                held_ -= due.count - moved;
                 ++drops_;
             }
         } else {
@@ -629,6 +643,27 @@ private:
         }
         CRUCIBLE_TEST_ASSERT(test, space().try_give(run, kOwnMark) && !space().holds_block(run));
         pushed_ = 0;
+    }
+    // The pages of the first granules of a dying slot go to a place behind the last block, as LargeBlocks::move_to_end_ does
+    // it.  One move of eight does not run, and the place goes back with no frame.
+    [[nodiscard]] std::uint32_t move_to_end(GranuleRun due) noexcept {
+        std::uint32_t const count = 1 + draws_.next_word() % due.count;
+        if (count < alloc::kFewestGranules) return 0;
+        drain();
+        alloc::TopPlace const found = space().find_end(GranuleRun{due.first, count});
+        if (found.is_empty() || found.end() > kGranules) return 0;
+        alloc::FreePlace place = space().take_end(found);
+        if (draws_.next_word() % 8 == 0) {
+            space().put_back(static_cast<alloc::FreePlace&&>(place));
+            return 0;
+        }
+        alloc::NoOldRuns old{};
+        GranuleRun const to = space().note_frames(static_cast<alloc::FreePlace&&>(place), old).run;
+        for (std::uint32_t at = 0; at != count; ++at)
+            has_frame_.set(Granule::mask(to.first + at), has_frame_.at(Granule::mask(due.first + at)));
+        space().give(to);
+        ++moves_;
+        return count;
     }
     // A thread of another node looks at a place and does not use it.
     void refuse_place() noexcept {
@@ -655,31 +690,49 @@ private:
     core::FixedArray<std::uint8_t, kGranules> has_frame_{};
     core::FixedArray<GranuleRun, kMostLive> live_{};
     core::FixedArray<std::uint32_t, kOctaves> emptiness_{};
+    core::FixedArray<std::uint32_t, kFewLengths> lengths_{};
+    bool has_few_lengths_ = false;
+    // One step of this many changes the habits.
+    std::uint32_t steps_of_habit_ = 1;
     std::uint32_t live_count_ = 0;
     std::uint32_t pushed_ = 0;
     std::uint32_t held_ = 0;
     std::uint32_t slot_takes_ = 0;
     std::uint32_t drops_ = 0;
+    std::uint32_t moves_ = 0;
 };
 
+// One long program of four ends its rooms in the middle.  The rooms of a program end one time, so there are many short
+// programs.  Each of them ends its rooms at the first drop after a step of its own, while the notes of the blocks before the
+// drop still serve.
 void random_programs_keep_their_frames(TestRunnerCtx const& test) {
     constexpr std::uint32_t kPrograms = 128;
     constexpr std::uint32_t kSteps = 6000;
+    constexpr std::uint32_t kShortPrograms = 1024;
+    constexpr std::uint32_t kStepsBehindTheRooms = 120;
     std::uint32_t slot_takes = 0;
     std::uint32_t drops = 0;
-    for (std::uint32_t seed = 1; seed <= kPrograms; ++seed) {
+    std::uint32_t moves = 0;
+    for (std::uint32_t seed = 1; seed <= kPrograms + kShortPrograms; ++seed) {
+        bool const is_short = seed > kPrograms;
+        std::uint32_t const end_of_rooms = is_short ? 60 + seed % 300 : kSteps / 2;
+        std::uint32_t const steps = is_short ? end_of_rooms + kStepsBehindTheRooms : kSteps;
+        bool const has_short_rooms = !is_short && seed % 4 == 3;
         RandomProgram program{seed,
-                              seed % 4 == 3 ? alloc::RoomLength::of_first_block : alloc::RoomLength::of_each_block};
-        for (std::uint32_t step = 0; step < kSteps; ++step) {
-            if (seed % 4 == 2 && step == kSteps / 2) program.end_rooms(test);
+                              has_short_rooms ? alloc::RoomLength::of_first_block : alloc::RoomLength::of_each_block};
+        for (std::uint32_t step = 0; step < steps; ++step) {
+            if (!is_short && seed % 4 == 2 && step == end_of_rooms) program.end_rooms(test);
+            std::uint32_t const drops_before = program.drops();
             program.step(test);
+            if (is_short && step >= end_of_rooms && program.drops() != drops_before) program.end_rooms(test);
         }
         slot_takes += program.slot_takes();
         drops += program.drops();
+        moves += program.moves();
         program.end_each_block(test);
     }
-    // The programs reach the slots and the drops of their frames, so the asserts are about them too.
-    CRUCIBLE_TEST_ASSERT(test, slot_takes > kPrograms * kSteps / 16 && drops > kPrograms);
+    // The programs reach the slots, the drops of their frames and the moves, so the asserts are about them too.
+    CRUCIBLE_TEST_ASSERT(test, slot_takes > kPrograms * kSteps / 16 && drops > kPrograms && moves > kPrograms);
     pass(test, "  random_programs_keep_their_frames: PASSED\n");
 }
 
