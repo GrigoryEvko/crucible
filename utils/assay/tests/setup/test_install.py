@@ -668,9 +668,13 @@ def cmake_cases(expect: Expect, work: Path) -> None:
                and [child.name for child in root.iterdir()] == [directory.name])
 
 
-# Each master with words that print PATH of its process: a command of `loop heavy`, and a module of the tests.
+# Runs the file of a master with its words, and prints PATH of the process at its end.
+PATH_AT_END = ("import atexit, os, runpy, sys; atexit.register(lambda: print('PATH', os.environ['PATH'])); "
+               "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')")
+# Each master with words that print PATH of its process: the help of a subcommand of the loop, and a module of the
+# tests.  The help writes no file.  `loop heavy` takes a lock file of the host, and the farm refuses a write there.
 PATH_COMMANDS = {
-    "loop": (str(LOOP), "heavy", "-j", "1", "--", sys.executable, "-c", "import os; print('PATH', os.environ['PATH'])"),
+    "loop": ("-c", PATH_AT_END, str(LOOP), "gaps", "--help"),
     "guard": (str(GUARD), "selftest", "tests.setup.test_install", "--print-path"),
 }
 
