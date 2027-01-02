@@ -203,10 +203,17 @@ struct Ordinals {
     }
 };
 
+// The steps of a sequence after which the census runs.  It walks each slab of the heap, so it costs much more than a
+// step.
+enum class CensusAfter : std::uint8_t {
+    each_step,
+    last_step,
+};
+
 // A Philox order of allocations and releases over the classes 1 to 52 on a
-// heap, with the census after each step, and the release of each block at
-// the end.
-[[nodiscard]] Trace run_sequence(alloc::HeapState& heap, Held& held) noexcept {
+// heap, with the census after the steps of census, and the release of each
+// block at the end.
+[[nodiscard]] Trace run_sequence(alloc::HeapState& heap, Held& held, CensusAfter census) noexcept {
     Trace trace{};
     Ordinals ordinals{};
     auto const base = static_cast<std::uint64_t>(alloc::alloc_root_.window(alloc::kHostWindow).base());
@@ -238,7 +245,8 @@ struct Ordinals {
             held.classes.set(held_at(position), last_class);
             --held.count;
         }
-        trace.is_sound = trace.is_sound && is_census_sound(heap, core::ElementCount{held.count});
+        if (census == CensusAfter::each_step || step + 1 == kSteps)
+            trace.is_sound = trace.is_sound && is_census_sound(heap, core::ElementCount{held.count});
     }
     while (held.count != 0) {
         HeldIndex const last = held_at(held.count - 1);
@@ -275,19 +283,22 @@ void each_class_in_both_orders(TestRunnerCtx const& test) {
     pass(test, "  each_class_in_both_orders: PASSED\n");
 }
 
+// The second heap does the same steps, and its hash has each block.  So one census at its end is enough.
 void sequence_is_the_same_on_two_heaps(TestRunnerCtx const& test) {
-    auto const run_on_fresh_heap = [] noexcept {
-        core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
-        [[maybe_unused]] auto [trace, scratch] = core::with_mut(std::move(held), [](Held& blocks) noexcept {
-            bool const was_sentinel = alloc::is_sentinel(alloc::current_heap());
-            Trace run = run_sequence(alloc::claim_thread_heap(grant_alloc()), blocks);
-            run.is_sound = run.is_sound && was_sentinel;
-            return run;
+    auto const run_on_fresh_heap = [](CensusAfter census) noexcept {
+        return on_other_thread([census] noexcept {
+            core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
+            [[maybe_unused]] auto [trace, scratch] = core::with_mut(std::move(held), [census](Held& blocks) noexcept {
+                bool const was_sentinel = alloc::is_sentinel(alloc::current_heap());
+                Trace run = run_sequence(alloc::claim_thread_heap(grant_alloc()), blocks, census);
+                run.is_sound = run.is_sound && was_sentinel;
+                return run;
+            });
+            return trace;
         });
-        return trace;
     };
-    Trace const first = on_other_thread(run_on_fresh_heap);
-    Trace const second = on_other_thread(run_on_fresh_heap);
+    Trace const first = run_on_fresh_heap(CensusAfter::each_step);
+    Trace const second = run_on_fresh_heap(CensusAfter::last_step);
     CRUCIBLE_TEST_ASSERT(test, first.is_sound && second.is_sound);
     CRUCIBLE_TEST_ASSERT(test, first.allocations > kSteps / 2 && first.allocations == second.allocations);
     CRUCIBLE_TEST_ASSERT(test, first.hash.value == second.hash.value);
