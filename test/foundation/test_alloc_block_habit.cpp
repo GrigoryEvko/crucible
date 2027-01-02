@@ -17,6 +17,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Compare.h>
 
 #include <cstdint>
@@ -236,7 +237,8 @@ void waits_double_up_to_their_end(TestRunnerCtx const& test) {
     BlockHabit const full = learn(test, 0, kCount);
     CRUCIBLE_TEST_ASSERT(test, QuestionWait{}.is_due(empty) && QuestionWait{}.is_due(full));
     CRUCIBLE_TEST_ASSERT(test, QuestionWait{}.after_give() == QuestionWait{} && !QuestionWait{}.is_close());
-    for (std::uint32_t const most : {QuestionWait::kMostWait, QuestionWait::kMostWaitOfFull}) {
+    for (std::uint32_t const most :
+         core::FixedArray<std::uint32_t, 2>{QuestionWait::kMostWait, QuestionWait::kMostWaitOfFull}) {
         QuestionWait wait{};
         std::uint32_t before = 0;
         for (std::uint32_t answer = 0; answer < 16; ++answer) {
@@ -277,7 +279,7 @@ void kept_block_holds_the_question(TestRunnerCtx const& test) {
     // With no take for a long time, the next give keeps a block again.
     CRUCIBLE_TEST_ASSERT(test, count_gives(kept, empty) == QuestionWait::kMostWaitOfFull);
     CRUCIBLE_TEST_ASSERT(test, after_gives(kept, QuestionWait::kMostWaitOfFull + 5).after_sample() == kept);
-    for (std::uint32_t const gives : {std::uint32_t{0}, std::uint32_t{1}, QuestionWait::kMostWaitOfFull}) {
+    for (std::uint32_t const gives : core::FixedArray<std::uint32_t, 3>{0, 1, QuestionWait::kMostWaitOfFull}) {
         QuestionWait const later = after_gives(kept, gives);
         QuestionWait const next = later.after_answer(HabitChange::agrees, QuestionWait::kMostWait);
         CRUCIBLE_TEST_ASSERT(test, !next.has_sample() && count_gives(next, empty) == 105);

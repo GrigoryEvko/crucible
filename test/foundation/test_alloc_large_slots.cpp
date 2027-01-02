@@ -273,7 +273,8 @@ void wrong_count_finds_no_block(TestRunnerCtx const& test) {
     LargeSpace& space = held.space;
     teach(test, space, 64, alloc::kEmptiest);
     GranuleRun const block = take_granules(space, 64);
-    for (std::uint32_t const count : {0U, 1U, 31U, 32U, 65U, 16384U, 16385U, 1U << 23, ~0U}) {
+    for (std::uint32_t const count : core::FixedArray<std::uint32_t, 9>{0, 1, 31, 32, 65, 16384, 16385,
+                                                                        std::uint32_t{1} << 23, ~std::uint32_t{0}}) {
         GranuleRun const wrong{block.first, count};
         CRUCIBLE_TEST_ASSERT(test, space.find_live(wrong).is_none() && !space.try_give(wrong, kOwnMark));
     }
