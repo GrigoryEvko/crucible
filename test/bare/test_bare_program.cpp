@@ -163,7 +163,7 @@ void test_no_library_is_there() noexcept {
 
 std::uint8_t crucible::test::bare::run_bare_program() noexcept {
     core::TextView const wanted = argument_at(1).value_or(core::TextView{"facts"});
-    if (wanted == core::TextView{"fatal"}) core::fatal("the program stops here on purpose, with the number {}", 1712);
+    if (wanted == core::TextView{"fatal"}) core::fatal("the program stops here on purpose, with the number {}", 42);
     if (wanted == core::TextView{"smash"}) {
         write_bytes_in_a_frame(64);
         return 0;

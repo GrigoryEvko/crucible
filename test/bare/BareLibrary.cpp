@@ -20,6 +20,7 @@
 #include <foundation/core/Report.h>
 #include <foundation/os/Elf.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/ThreadExit.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -42,6 +43,7 @@ constinit ThreadBlock thread_block{};
 constinit std::uint64_t first_argument = 0;
 constinit std::uint64_t count_of_arguments = 0;
 constinit RandomWords random_of_kernel{};
+constinit ThreadStorage storage_of_start{};
 #if defined(__aarch64__)
 constinit std::uint64_t pointer_guard_word = 0;
 #endif
@@ -487,6 +489,10 @@ void set_thread_pointer(ProgramHeader const& storage, RandomWords const& words) 
         refuse_start("bare: the thread storage of the program does not fit into its block\n");
     if (storage.address % alignment != 0)
         refuse_start("bare: the image of the thread storage has not its own alignment\n");
+    storage_of_start = ThreadStorage{.image = storage.address,
+                                     .file_bytes = storage.file_size,
+                                     .bytes = storage.memory_size,
+                                     .alignment = alignment};
     BlockPlaces const places = places_of(storage.memory_size, alignment);
     for (std::uint64_t byte = 0; byte < storage.file_size; ++byte)
         store_byte(places.storage + byte, byte_at(storage.address + byte));
@@ -556,6 +562,17 @@ RandomWords read_guard_words() noexcept {
 }
 
 RandomWords read_random_words() noexcept { return random_of_kernel; }
+
+ThreadStorage storage_of_program() noexcept { return storage_of_start; }
+
+// A destructor can give the key a value again, and a C library goes through the keys four times for that.
+void end_thread_of_library() noexcept {
+    for (std::uint32_t round = 0; round < ::foundation::os::kThreadExitRounds && value_of_key != 0; ++round) {
+        std::uint64_t const value = value_of_key;
+        value_of_key = 0;
+        static_cast<void>(call_function(destructor_of_key, value, 0, 0));
+    }
+}
 
 }  // namespace crucible::test::bare
 

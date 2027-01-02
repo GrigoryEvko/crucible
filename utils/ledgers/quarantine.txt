@@ -383,9 +383,16 @@ test/ | replace-pending:std::bit_cast | 24 | - | -
 test/ | std-entity | 281 | - | -
 test/ | std-object | 98 | - | -
 test/bare/ | opted-out | 51 | ABI[program-entry] | a program with no C library: the kernel gives the start as raw words, the symbols of a C library have C types, and the test writes past a frame on purpose
+test/bare/ | opted-out | 20 | PROBE[kernel-faults] | a test gives a thread a kernel that refuses a call, through a filter of system calls and a raw signal handler
 test/bare/ | opted-out | 3 | PROBE[raw-frame-and-address] | a program with no C library: the kernel gives the start as raw words, the symbols of a C library have C types, and the test writes past a frame on purpose
+test/bare/ | opted-out | 47 | PROBE[raw-thread-blocks] | a program with no C library starts its threads with the calls of the kernel: the raw door of a thread has the records, the numbers and the pointers of a C library
+test/bare/ | opted-out | 2 | PROBE[raw-thread-door] | a program with no C library starts its threads with the calls of the kernel: the raw door of a thread has the records, the numbers and the pointers of a C library
+test/bare/ | opted-out | 10 | PROBE[raw-thread-door](declaration) | a program with no C library starts its threads with the calls of the kernel: the raw door of a thread has the records, the numbers and the pointers of a C library
 test/bare/ | region | 1 | ABI[program-entry] | a program with no C library: the kernel gives the start as raw words, the symbols of a C library have C types, and the test writes past a frame on purpose
+test/bare/ | region | 1 | PROBE[kernel-faults] | a test gives a thread a kernel that refuses a call, through a filter of system calls and a raw signal handler
 test/bare/ | region | 1 | PROBE[raw-frame-and-address] | a program with no C library: the kernel gives the start as raw words, the symbols of a C library have C types, and the test writes past a frame on purpose
+test/bare/ | region | 1 | PROBE[raw-thread-blocks] | a program with no C library starts its threads with the calls of the kernel: the raw door of a thread has the records, the numbers and the pointers of a C library
+test/bare/ | region | 1 | PROBE[raw-thread-door](declaration) | a program with no C library starts its threads with the calls of the kernel: the raw door of a thread has the records, the numbers and the pointers of a C library
 test/bench_windows/ | opted-out | 4 | PROBE[undrained-end-read] | The probe of the scan of the timed windows times a loop of stores between raw reads of the TSC with no store drain, the control that the check of the drain must refuse.
 test/bench_windows/ | region | 1 | PROBE[undrained-end-read] | The probe of the scan of the timed windows times a loop of stores between raw reads of the TSC with no store drain, the control that the check of the drain must refuse.
 test/cipher_neg/ | opted-out | 1 | PROBE[int] | -

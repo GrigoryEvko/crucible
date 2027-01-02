@@ -13,21 +13,44 @@ endif()
 # a loop over a text into a call of strlen, which no library here gives.
 add_library(bare_library STATIC BareLibrary.cpp)
 target_link_libraries(bare_library PUBLIC foundation)
-target_compile_options(bare_library PRIVATE -UNDEBUG -fno-stack-protector -fno-tree-loop-distribute-patterns)
 
-# A program with no C library, no start file and no loader.  The link fails when the base needs a symbol that
-# bare_library does not give.  The program is position independent, and its library applies the relocations.  CMake
+# BareThreads.cpp defines each function of the raw door of a thread.  The library stands before fixy in the link, so
+# the link takes the door from here, and it takes no member of fixy that needs the threads of a C library.  A program
+# with no thread links bare_library alone, and its link shows what foundation needs of a C library.
+add_library(bare_threads STATIC BareThreads.cpp)
+target_link_libraries(bare_threads PUBLIC bare_library fixy foundation)
+foreach(library IN ITEMS bare_library bare_threads)
+  target_compile_options(${library} PRIVATE -UNDEBUG -fno-stack-protector -fno-tree-loop-distribute-patterns)
+endforeach()
+
+# A program with no C library, no start file and no loader, on one of the two libraries.  The link fails when the
+# base needs a symbol that bare_library does not give.  The program is position independent, and its library applies the relocations.  CMake
 # gives each executable of the tree the option -pie, which wins over an earlier -static-pie, and the program then asks
 # for a loader.  So the linker gets the parts of -static-pie.
-function(bare_program name)
-  add_executable(${name} ${name}.cpp)
-  target_link_libraries(${name} PRIVATE bare_library)
+function(bare_program name library)
+  add_executable(${name} ${ARGN})
+  target_link_libraries(${name} PRIVATE ${library})
   target_compile_options(${name} PRIVATE -UNDEBUG)
   target_link_options(${name} PRIVATE -nostdlib -nostartfiles "LINKER:-static,--no-dynamic-linker,-z,text")
 endfunction()
 
-bare_program(test_bare_program)
-crucible_script_test(NAME bare_program_runs
-  COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:test_bare_program>
-          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_bare_program.cmake)
+bare_program(test_bare_program bare_library test_bare_program.cpp)
+bare_program(test_bare_threads bare_threads test_bare_threads.cpp KernelFaults.cpp)
+foreach(program IN ITEMS program threads)
+  crucible_script_test(NAME bare_${program}_runs
+    COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:test_bare_${program}>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/check_bare_program.cmake)
+endforeach()
+crucible_part_test(bare_threads_memory test_bare_threads memory)
+crucible_part_test(bare_threads_faults test_bare_threads faults)
+crucible_test_reads_emulator(test_bare_threads)
 set_tests_properties(bare_program_runs PROPERTIES LABELS "foundation")
+set_tests_properties(bare_threads_runs bare_threads_memory bare_threads_faults PROPERTIES LABELS "fixy")
+
+# The times of the threads of this folder and of the ones of the C library, from one source.  No test runs them.
+# Like each bench, they have no memory helper, whose thread and memory would stand in the numbers.
+bare_program(bare_thread_times bare_threads thread_times.cpp)
+add_executable(hosted_thread_times thread_times.cpp HostedMain.cpp)
+target_link_libraries(hosted_thread_times PRIVATE fixy foundation)
+target_compile_options(hosted_thread_times PRIVATE -UNDEBUG)
+set_target_properties(bare_thread_times hosted_thread_times PROPERTIES CRUCIBLE_HAS_NO_MEMORY_HELPER TRUE)

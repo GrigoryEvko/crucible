@@ -6,9 +6,12 @@
 //   argument_at(position)    an argument of the process, or no value past the last one
 //   read_guard_words()       the two random words that stand behind the thread pointer
 //   read_random_words()      the same words as the kernel gave them (AT_RANDOM)
+//   storage_of_program()     the image of the thread storage, from which a start of a thread fills a block
+//   end_thread_of_library()  runs the destructor of the key of the calling thread, as its last act
 //
 // The program links test/bare/BareLibrary.cpp and foundation, and nothing else: no C library, no start file and
-// no loader (test/bare/CMakeLists.txt).  The library gives the program what the kernel does not:
+// no loader (test/bare/CMakeLists.txt).  A program with threads also links fixy and test/bare/BareThreads.cpp.
+// The library gives the program what the kernel does not:
 //
 // Start
 //   The kernel enters at _start, with the arguments, the environment and the auxiliary vector on the stack.  The
@@ -39,8 +42,8 @@
 //
 // Symbols
 //   The base asks for seven symbols of a C library: __stack_chk_fail, __errno_location, pthread_key_create,
-//   pthread_setspecific, __cxa_thread_atexit_impl, pthread_atfork and fork.  The library gives each of them for a
-//   program of one thread.  A link with an eighth one fails, so a new need of the base shows itself here.
+//   pthread_setspecific, __cxa_thread_atexit_impl, pthread_atfork and fork.  A link with an eighth one fails, so a
+//   new need shows itself: of foundation in test_bare_program, and of the threads of fixy in test_bare_threads.
 //   fork gives the error enosys.
 
 #include <foundation/core/Choice.h>
@@ -64,5 +67,17 @@ struct RandomWords final {
 
 [[nodiscard]] RandomWords read_guard_words() noexcept;
 [[nodiscard]] RandomWords read_random_words() noexcept;
+
+// The image of the thread storage in the program: an address whose first file_bytes have values.  The rest of a
+// storage is zero.
+struct ThreadStorage final {
+    std::uint64_t image = 0;
+    std::uint64_t file_bytes = 0;
+    std::uint64_t bytes = 0;
+    std::uint64_t alignment = 1;
+};
+[[nodiscard]] ThreadStorage storage_of_program() noexcept;
+
+void end_thread_of_library() noexcept;
 
 }  // namespace crucible::test::bare
