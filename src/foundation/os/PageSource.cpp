@@ -488,6 +488,21 @@ bool Reservation::holds_frame(CommittedRange const& page) const noexcept {
     return is_told && (state & 1U) != 0;
 }
 
+// The kernel gives efault for a growth of a range in more than one mapping, and it looks for that first.  The page behind a
+// range inside of the reservation has a map, so no growth of it comes true.  Behind the last page, the kernel can have room,
+// and then the page that came goes back.
+bool Reservation::lies_in_one_mapping(CommittedRange const& range) const noexcept {
+    std::uint8_t* const first = first_of_(range);
+    std::size_t const bytes = range.size().raw();
+    return result_of(raw_syscall(key_of<Syscall::mremap>(), first, bytes, bytes + page_bytes_, 0))
+        .match(
+            [this, first, bytes](std::uint64_t) noexcept {
+                static_cast<void>(unmap_edge(first + bytes, page_bytes_, page_bytes_));
+                return true;
+            },
+            [](Errno refused) noexcept { return refused != Errno::efault; });
+}
+
 core::Result<core::Unit, Errno> Reservation::open_part(ReservedRange const& range) noexcept {
     std::uint8_t* const first = first_of_(range);
     CRUCIBLE_FATAL_INVARIANT(access_ == ReserveAccess::read_write);
@@ -963,12 +978,14 @@ core::Result<core::Unit, Errno> Reservation::move_pages_from(Reservation const& 
     std::uint8_t* const place = first_of_(to);
     std::size_t const bytes = to.size().raw();
     CRUCIBLE_FATAL_INVARIANT(from.size() == to.size());
-    // A limit of the address space can refuse to map a place again whose map the kernel just ended.
-    if (host != HostCommit::has_no_limit || !has_no_process_limit(kLimitOfAddressSpace))
+    // Each of the three limits can refuse to map a place again whose map the kernel just ended.
+    if (host != HostCommit::has_no_limit || !has_no_process_limit(kLimitOfAddressSpace)
+        || !has_no_process_limit(kLimitOfData))
         return core::err(Errno::enomem);
     // This advice only makes one page the first one that the kernel would swap, and the kernel refuses it for a locked map.
     CRUCIBLE_TRY(is_unlocked, unit_of(raw_syscall(key_of<Syscall::madvise>(), taken, page_bytes_, kAdviseCold)));
     static_cast<void>(is_unlocked);
+    if (!source.lies_in_one_mapping(from)) return core::err(Errno::efault);
     PlaceMark const mark{*this, word_of(place)};
     mark.write();
     core::Result<core::Unit, Errno> const moved = unit_of(raw_syscall(
@@ -976,7 +993,11 @@ core::Result<core::Unit, Errno> Reservation::move_pages_from(Reservation const& 
     if (moved.is_ok()) [[likely]]
         return core::Unit{};
     Errno const refused = moved.err().value_or(Errno::enomem);
-    if (!mark.is_there()) map_lost_place(place, bytes, refused);
+    if (mark.is_there()) {
+        mark.erase();
+    } else {
+        map_lost_place(place, bytes, refused);
+    }
     return core::err(refused);
 }
 

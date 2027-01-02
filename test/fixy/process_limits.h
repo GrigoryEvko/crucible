@@ -1,6 +1,6 @@
 #pragma once
 
-// Two limits of a process, for a test of what the kernel does at them.  The test sets a limit in a child
+// Three limits of a process, for a test of what the kernel does at them.  The test sets a limit in a child
 // process, so the limit ends with the child.
 //
 // Size of a file
@@ -9,6 +9,10 @@
 //
 // Open files
 //   Each new descriptor has a number below the limit.  An open with no such number gives EMFILE.
+//
+// Data
+//   The kernel counts the bytes of each private map that the process can write.  Past the limit, it refuses each new such
+//   map and each grant of the right to write.  The limit can lie below the bytes of the process.
 
 #include <fixy/Core.h>
 #include <foundation/Quarantine.h>
@@ -45,6 +49,14 @@ namespace crucible::test {
     if (::getrlimit(RLIMIT_NOFILE, &limit) != 0) return false;
     limit.rlim_cur = count;
     return ::setrlimit(RLIMIT_NOFILE, &limit) == 0;
+}
+
+// Limits the bytes that the process can write in its private maps.
+[[nodiscard]] inline bool limit_data_of_process(std::uint64_t bytes) noexcept {
+    ::rlimit limit{};
+    if (::getrlimit(RLIMIT_DATA, &limit) != 0) return false;
+    limit.rlim_cur = bytes;
+    return ::setrlimit(RLIMIT_DATA, &limit) == 0;
 }
 
 }  // namespace crucible::test

@@ -40,6 +40,8 @@ PlaceMark::PlaceMark(Reservation const& owner, std::uintptr_t first) noexcept
 
 void PlaceMark::write() const noexcept { *__builtin_bit_cast(std::uint32_t volatile*, first_) = word_; }
 
+void PlaceMark::erase() const noexcept { *__builtin_bit_cast(std::uint32_t volatile*, first_) = 0; }
+
 bool PlaceMark::is_there() const noexcept {
     KernelTimespec const past{};
     Errno answer = Errno::eintr;

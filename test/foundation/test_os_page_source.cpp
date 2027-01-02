@@ -84,6 +84,7 @@
 
 #include "../door_keys.h"
 #include "../filtered_call.h"
+#include "../fixy/process_limits.h"
 #include "limited_child.h"
 #include "offered_pages.h"
 #include "smaps_record.h"
@@ -1014,6 +1015,58 @@ void test_move_under_a_limit(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a move under a limit of the address space leaves the bytes of both ranges\n");
 }
 
+// The process sets a limit of its data below the bytes that it can write.  The kernel would end the map of the target and
+// refuse each new one, so the door refuses the move before that.
+void test_move_under_a_data_limit(::fixy::TestRunnerCtx const& test) {
+    ::crucible::test::require_clean_exit(
+        test,
+        fp::wait(fp::spawn_child(
+                     test,
+                     [&test] noexcept {
+                         PagesToMove pages{};
+                         CRUCIBLE_TEST_ASSERT(test, ::crucible::test::limit_data_of_process(kMebibyte));
+                         CRUCIBLE_TEST_ASSERT(
+                             test, pages.target.move_pages_from(pages.source, pages.from, pages.to, kNoLimit).err()
+                                       == ::fixy::some(os::Errno::enomem));
+                         CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.source.bytes_of(pages.whole_source), 0x51));
+                         CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.target.bytes_of(pages.whole_target), 0x13));
+                     })
+                     .expect("the test starts a child"))
+            .expect("the test waits for its child"));
+    ::fixy::check::pass(test, "a move under a limit of the data leaves the bytes of both ranges\n");
+}
+
+// Two policies cut the range of the source into two mappings.  Up to Linux 6.16, the kernel ends the map of the target
+// before it refuses a move of both, so the door asks first.  Each half alone moves.
+void test_move_from_two_mappings(::fixy::TestRunnerCtx const& test) {
+    PagesToMove pages{};
+    auto const half_of = [](os::Reservation& owner, os::CommittedRange const& whole, std::size_t start) noexcept {
+        return owner.part_of(whole, start_at(start), ByteCount{kMebibyte}).expect("a half is a part");
+    };
+    os::CommittedRange const low = half_of(pages.source, pages.from, 2 * kMebibyte);
+    os::CommittedRange const high = half_of(pages.source, pages.from, 3 * kMebibyte);
+    CRUCIBLE_TEST_ASSERT(test, pages.source.lies_in_one_mapping(pages.from));
+    bool const is_bound = pages.source.bind_to_node(
+        pages.source.range(start_at(3 * kMebibyte), ByteCount{kMebibyte}).expect("the last part is a range"),
+        os::NumaNodeId::constant<0>(), os::NodePolicyForm::static_nodes);
+    if (!is_bound) {
+        ::fixy::check::pass(test, "  [skipped] the kernel refuses a bind\n");
+        return;
+    }
+    CRUCIBLE_TEST_ASSERT(test, !pages.source.lies_in_one_mapping(pages.from));
+    CRUCIBLE_TEST_ASSERT(test, pages.source.lies_in_one_mapping(low) && pages.source.lies_in_one_mapping(high));
+    CRUCIBLE_TEST_ASSERT(test, pages.target.move_pages_from(pages.source, pages.from, pages.to, kNoLimit).err()
+                                   == ::fixy::some(os::Errno::efault));
+    CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.source.bytes_of(pages.whole_source), 0x51));
+    CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.target.bytes_of(pages.whole_target), 0x13));
+    os::HostCommit const host = os::read_host_commit();
+    CRUCIBLE_TEST_ASSERT(
+        test, pages.target.move_pages_from(pages.source, high, half_of(pages.target, pages.to, 0), host).is_ok());
+    CRUCIBLE_TEST_ASSERT(test, reads_zero(pages.source.bytes_of(high)));
+    CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.target.bytes_of(half_of(pages.target, pages.to, 0)), 0x51));
+    ::fixy::check::pass(test, "a move from two mappings is refused, and a move of each one runs\n");
+}
+
 void test_move_of_pages(::fixy::TestRunnerCtx const& test) {
     PagesToMove pages{};
     CRUCIBLE_TEST_ASSERT(test,
@@ -1044,6 +1097,8 @@ void test_refused_move_of_pages(::fixy::TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, pages.target.move_pages_from(pages.source, pages.from, pages.to, kNoLimit).err()
                                        == ::fixy::some(os::Errno::enomem));
         CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.source.bytes_of(pages.whole_source), 0x51));
+        // The door wrote a mark there.
+        CRUCIBLE_TEST_ASSERT(test, *pages.target.bytes_of(pages.to).get(0).expect("a byte") == 0);
         write_each_page(pages.target.bytes_of(pages.whole_target), 0x54);
         CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.target.bytes_of(pages.whole_target), 0x54));
     };
@@ -2328,6 +2383,8 @@ int main() {
     test_move_of_pages(test);
     // qemu-user ignores a limit of the address space.
     if constexpr (CRUCIBLE_TEST_UNDER_EMULATOR == 0) test_move_under_a_limit(test);
+    if constexpr (CRUCIBLE_TEST_UNDER_EMULATOR == 0) test_move_under_a_data_limit(test);
+    test_move_from_two_mappings(test);
     test_move_of_locked_pages(test);
     test_refused_move_of_pages(test);
     test_try_unmap_ends_the_range(test);

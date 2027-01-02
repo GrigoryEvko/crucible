@@ -10,7 +10,8 @@
 //     step stopped.
 //   - A chunk of small blocks with no page gets the pages of a free large block, so the process takes no new page for it.
 //     A refused move leaves the pages, and the process makes no more moves.  A process that sets a limit of its address
-//     space makes no move, because the kernel could then end the map of the chunk and give no new one.
+//     space or of its data makes no move, because the kernel could then end the map of the chunk and give no new one.
+//     A zeroed take reads zero in the place of a refused move too.
 //   - Each space of a node serves, and then a take gives no block.
 //   - Two live blocks share no granule, also when the last hole serves a block behind a shorter hole of its list.
 //   - A process whose limit refuses the reservation gets no large block, and the heap door gives a slot or a span.  So does
@@ -69,6 +70,7 @@
 #include <foundation/os/Poison.h>
 
 #include "../filtered_call.h"
+#include "../fixy/process_limits.h"
 #include "limited_child.h"
 #include "philox_stream.h"
 #include "smaps_record.h"
@@ -447,6 +449,25 @@ void limit_of_the_address_space_ends_the_moves(TestRunnerCtx const& test) {
         fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
     require_clean_exit(test, report);
     pass(test, "  limit_of_the_address_space_ends_the_moves: PASSED\n");
+}
+
+// The process sets a limit below the bytes that it can write, which the free granules and the rooms count too.  The chunk
+// then gets no page of the spaces, and it keeps its own bytes.
+void limit_of_the_data_ends_the_moves(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        constexpr std::size_t kBytes = 8 * kMiB;
+        ChunkPlace place{};
+        alloc::AddressWord const block = take(kBytes);
+        write_words(test, block, kBytes, kPageBytes, 7);
+        give(test, block, kBytes);
+        std::uint32_t const framed = census().framed_granules;
+        CRUCIBLE_TEST_ASSERT(test, ::crucible::test::limit_data_of_process(kMiB));
+        CRUCIBLE_TEST_ASSERT(test, !place.fill() && census().is_whole && census().framed_granules == framed);
+        write_words(test, place.first(), kChunk, kPageBytes, 9);
+        CRUCIBLE_TEST_ASSERT(test, holds_words(test, place.first(), kChunk, kPageBytes, 9));
+        CRUCIBLE_TEST_ASSERT(test, take(kBytes) == block && holds_words(test, block, kBytes, kPageBytes, 7));
+    });
+    pass(test, "  limit_of_the_data_ends_the_moves: PASSED\n");
 }
 
 void each_space_serves(TestRunnerCtx const& test) {
@@ -881,12 +902,23 @@ void refused_move_drops_the_pages_of_a_slot(TestRunnerCtx const& test) {
         if (!::crucible::test::refuse_moves(::crucible::test::RefusedPlace::kept)) fp::exit_now(test, kNoFilter);
         alloc::AddressWord const in_slot = give_a_full_slot(test, kBytes, 0x5151);
         // The slot has no page, and no exact place has one of them.
-        CRUCIBLE_TEST_ASSERT(test, ::crucible::test::last_refused_move().first != 0);
+        std::uint64_t const refused = ::crucible::test::last_refused_move().first;
+        CRUCIBLE_TEST_ASSERT(test, refused != 0);
         CRUCIBLE_TEST_ASSERT(test, os::kPoisonEndsAccess || holds_words(test, in_slot, kBytes, kPageBytes, 0));
-        alloc::AddressWord const one = take(kBytes);
-        CRUCIBLE_TEST_ASSERT(test, one != in_slot);
-        write_words(test, one, kBytes, kPageBytes, 4);
-        give(test, one, kBytes);
+        // The space counts no granule of the refused place as one with a frame, so a zeroed take writes no zero there.
+        core::FixedList<alloc::AddressWord, 4> zeroed{};
+        bool has_refused_place = false;
+        for (int count = 0; count < 4; ++count) {
+            alloc::AddressWord const block = alloc::process_large_blocks.take_zeroed(core::ByteCount{kBytes});
+            CRUCIBLE_TEST_ASSERT(test, block != in_slot && holds_words(test, block, kBytes, kPageBytes, 0));
+            has_refused_place = has_refused_place || (raw(block) <= refused && refused < raw(block) + kBytes);
+            CRUCIBLE_TEST_ASSERT(test, zeroed.append(block).is_ok());
+        }
+        CRUCIBLE_TEST_ASSERT(test, has_refused_place);
+        for (alloc::AddressWord const block : zeroed) {
+            write_words(test, block, kBytes, kPageBytes, 4);
+            give(test, block, kBytes);
+        }
         purge_each_free_granule(test);
     };
     fp::ChildReport const report =
@@ -1316,12 +1348,13 @@ void run_each_case_of_one_thread() noexcept {
     // The cases of the start of the reservation come first, because each one needs closed spaces.
     if (kIsUnderEmulator) {
         core::report(core::Sink::Err,
-                     "refused_reservation_gives_no_block and limit_of_the_address_space_ends_the_moves: SKIPPED "
-                     "(qemu-user ignores a limit of the address space)\n");
+                     "refused_reservation_gives_no_block, limit_of_the_address_space_ends_the_moves and "
+                     "limit_of_the_data_ends_the_moves: SKIPPED (qemu-user ignores the two limits)\n");
     } else {
         refused_reservation_gives_no_block(test);
         small_address_space_gives_no_block(test);
         limit_of_the_address_space_ends_the_moves(test);
+        limit_of_the_data_ends_the_moves(test);
     }
     live_blocks_share_no_granule(test);
     purge_ends_behind_a_longer_block(test);

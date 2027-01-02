@@ -101,8 +101,8 @@
 //   to a program but the one of its mark (foundation/os/PlaceMark.h).
 //   Each move can add two mappings to the process, so a process makes at most kMostPageMoves of them.  A refusal ends them
 //   for the process, and the chunk then gets its pages by page faults.  The door of the move refuses each one under a limit
-//   of the address space and with vm.overcommit_memory=2, because the kernel could end the map of the chunk there and give
-//   no new one (Reservation::move_pages_from).  The first move and each kMovesOfLook-th one read that mode of the host.
+//   of the address space or of the data and with vm.overcommit_memory=2, because the kernel could end the map of the chunk
+//   there and give no new one (Reservation::move_pages_from).  The first move and each kMovesOfLook-th one read that mode of the host.
 //
 // Fork
 //   A child has the spaces and their blocks.  A space whose turn a thread of the parent had at the fork serves no take of

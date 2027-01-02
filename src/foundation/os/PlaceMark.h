@@ -5,6 +5,7 @@
 //
 //   PlaceMark{owner, first}   the mark of the place at the address first
 //     mark.write()            writes the word of the mark into the place
+//     mark.erase()            writes zero over the word
 //     mark.is_there()         whether the map at the place holds the word
 //
 // Why
@@ -49,6 +50,8 @@ public:
 
     // Writes the word into the first bytes of the place, which the caller mapped for writes.
     void write() const noexcept;
+    // The same bytes read zero after it.  The place still has the map of its owner.
+    void erase() const noexcept;
 
     // True when the word is at the place.  Complexity: one system call.
     [[nodiscard]] bool is_there() const noexcept;

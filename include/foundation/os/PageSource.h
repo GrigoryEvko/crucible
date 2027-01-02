@@ -1044,22 +1044,30 @@ public:
     // move to an aligned place also takes one page fault.
     [[nodiscard]] core::Result<core::Unit, Errno> grow(ByteCount bytes) noexcept;
 
+    // True when one mapping of the kernel holds the whole range.  Two ranges with different policies, a move of pages, and
+    // an advice or a lock of the program on a part of its block each cut a mapping.  Complexity: one call.
+    [[nodiscard]] bool lies_in_one_mapping(CommittedRange const& range) const noexcept;
+
     // Moves each page of a range of the source into a range of this reservation with the same count of bytes, and copies
-    // no byte.  Then the range of the source has no page and reads zero, and both ranges stay mapped.  The target loses
-    // its bytes in each case, and its pages get the memory policy and the advice of the source.
-    // A refusal leaves the source as it was, and the target can hold any bytes.  The kernel can have ended the map of
-    // the target before the refusal, so the door then maps the target again.  When the kernel refuses that too, a map of
-    // another thread could come into the reservation, so the process ends.
+    // no byte.  Then the range of the source has no page and reads zero, and both ranges stay mapped.  The pages of the
+    // target get the memory policy and the advice of the source.
+    // A refusal leaves the source as it was.  The target then reads zero, or it holds its bytes of before, but its first
+    // word reads zero in each case.  The kernel can have ended the map of the target before the refusal, so the door then
+    // maps the target again.  When the kernel refuses that too, a map of another thread could come into the reservation, so
+    // the process ends.
     // The answer is einval on a kernel below 5.7, and for a source that the process locked in memory: up to some kernels,
     // the move ends the lock of the whole map of the source.
-    // The answer is enomem in the two states where the kernel can end the map of the target and then refuse each new map.
-    // One is a limit of the address space, which the process can set below its size.  The other one is a host with a
-    // limit of all commits, where a different process can take the committed bytes of the target in between.  The door
-    // asks for the first state itself, and the caller gives the second one (read_host_commit), which is one for the
-    // whole host and seldom changes.  The door looks at both before it does anything, so both ranges keep their bytes.
+    // The answer is efault for a source in more than one mapping (lies_in_one_mapping).  Up to Linux 6.16, the kernel ends
+    // the map of the target before it refuses such a move, and a later one can stop after a part of the pages.
+    // The answer is enomem in the three states where the kernel can end the map of the target and then refuse each new map.
+    // Two are a limit of the address space and a limit of the data, which the process can set below its size.  The third one
+    // is a host with a limit of all commits, where a different process can take the committed bytes of the target in
+    // between.  The door asks for the first two itself, and the caller gives the third one (read_host_commit), which is one
+    // for the whole host and seldom changes.
+    // The door looks for each of these answers before it writes anything, so both ranges keep their bytes then.
     // The target becomes a map of its own, so the process has at most two more maps for each move.  Two moves whose
     // sources and targets lie beside each other in the same order share one map.
-    // Complexity: three calls and one page fault.  Two ranges at whole counts of 2 MiB move one entry of the page tables for
+    // Complexity: five calls and one page fault.  Two ranges at whole counts of 2 MiB move one entry of the page tables for
     // each 2 MiB, also when they hold pages of 4 KiB.
     [[nodiscard]] core::Result<core::Unit, Errno> move_pages_from(Reservation const& source, CommittedRange const& from,
                                                                   CommittedRange const& to, HostCommit host) noexcept;
