@@ -33,6 +33,7 @@
 #include <fixy/concurrent/StageNet.h>
 #include <fixy/concurrent/ThreadPlaces.h>
 #include <fixy/os/Futex.h>
+#include <fixy/os/Membarrier.h>
 #include <fixy/os/OwnedThread.h>
 #include <fixy/os/SpinBudget.h>
 #include <fixy/os/Time.h>
@@ -95,7 +96,8 @@ struct GraphPublishTag {};
 //     foundation/os/WaitEngine.h, and then it parks on the word of the trace
 //     ring (TraceRing::park_consumer, fixy/concurrent/ParkWord.h).  While ops
 //     come, it parks for kWaitOps ops with a deadline, and an idle drain parks
-//     for one op with none (DrainWait).  The record of each op reads the word
+//     for one op with none (DrainWait).  Each park has a deadline before the
+//     registration of the process.  The record of each op reads the word
 //     with one load after its publish.  One record at or past the position of
 //     the park makes a system call, which wakes the stage: the record that
 //     reaches the position, or a later one when that record misses the park.
@@ -314,6 +316,11 @@ inline constexpr ::fixy::Quantity<::fixy::unit::Nanosecond, uint64_t> kFullChann
 //               than the age limit pays one wake at its next op, and a program
 //               that records nothing costs no processor time.  No record can
 //               miss this park, so it interrupts each running thread one time
+//   idle, and the process is not registered yet for the barrier of the ring
+//               one op, or kOpAgeLimitNanos.  The pipeline thread registers the
+//               process in the first 10 to 50 ms of its first run.  Up to then a
+//               record can miss the park, and the deadline bounds its delay.  A
+//               drain with no op then wakes one time in each such time
 class DrainWait {
 public:
     // A test that fixes the budget of the drain gets waits with no deadline, so
@@ -326,18 +333,28 @@ public:
     }
 
     // The bound of one park.  A clock that does not read gives a park for one
-    // op, so no op waits with no bound.  Complexity: one read of the clock.
-    [[nodiscard]] TraceRing::ParkBound bound(auto const& ctx, bool is_idle) const noexcept {
-        if (is_idle || !has_deadline_) return {.entries = entries(is_idle), .deadline = ::fixy::none};
+    // op, so no op waits with no bound.  can_park_for_ever is false up to the
+    // registration of the process for the barrier of the ring
+    // (TraceRing::can_park_with_no_deadline), and each park then has a deadline.
+    // With no clock there is no deadline, so the stage registers the process
+    // itself and waits for it.  When the kernel refuses that registration too,
+    // the park ends the process with its message.  Complexity: one read of the
+    // clock.
+    [[nodiscard]] TraceRing::ParkBound bound(auto const& ctx, bool is_idle, bool can_park_for_ever) const noexcept {
+        if (can_park_for_ever && (is_idle || !has_deadline_))
+            return {.entries = entries(is_idle), .deadline = ::fixy::none};
         return ::fixy::concurrent::BriefDeadline::after(
                    ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx),
                    ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
                    ::fixy::concurrent::BriefDeadline::Bound::constant<kOpAgeLimitNanos>())
             .match(
-                [](::fixy::concurrent::BriefDeadline deadline) noexcept {
-                    return TraceRing::ParkBound{.entries = entries(false), .deadline = ::fixy::some(deadline)};
+                [is_idle](::fixy::concurrent::BriefDeadline deadline) noexcept {
+                    return TraceRing::ParkBound{.entries = entries(is_idle), .deadline = ::fixy::some(deadline)};
                 },
-                [](::foundation::os::Errno) noexcept { return TraceRing::ParkBound{}; });
+                [&ctx](::foundation::os::Errno) noexcept {
+                    static_cast<void>(::fixy::membarrier::mint_expedited_barrier(ctx).is_ok());
+                    return TraceRing::ParkBound{};
+                });
     }
 
 private:
@@ -1562,9 +1579,9 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out,
     // the ops that the ring holds.
     auto const park = [&ring_side, &stage, &ctx, &is_called, &wait, &is_idle,
                        &record_wakes = owner.drain_record_wakes_]() noexcept {
-        TraceRing::ParkBound const bound = wait.bound(ctx, is_idle);
         ::fixy::concurrent::ParkEnd const end =
-            ring_side.with_end(stage, [&ctx, &bound, &is_called](TraceRing::Consumer& ring) noexcept {
+            ring_side.with_end(stage, [&ctx, &wait, &is_idle, &is_called](TraceRing::Consumer& ring) noexcept {
+                TraceRing::ParkBound const bound = wait.bound(ctx, is_idle, TraceRing::can_park_with_no_deadline(ring));
                 return TraceRing::park_consumer(ring, ctx, bound, is_called);
             });
         if (end == ::fixy::concurrent::ParkEnd::deadline_passed) return ::foundation::os::ParkOutcome::gave_up;
@@ -2620,9 +2637,19 @@ void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
         // stage thread takes its name at its start.
         typename decltype(pipeline)::thread_names_type const stage_names{drain_thread_name, detect_thread_name,
                                                                          build_thread_name, publish_thread_name};
+        // Behind the tell, this thread only waits for the end of the stages.  So it
+        // registers the process for the barrier of the ring, which can wait for each
+        // CPU of the host, and the start of the owner does not wait for it
+        // (TraceRing::make_late_park_seed).  The stages run in that time, and the
+        // drain stage parks with a deadline.  A kernel that refuses the registration
+        // leaves the drain stage with such parks.  A stop joins this thread, so it
+        // waits for the end of a registration that runs.
         std::move(pipeline)
             .run_avoiding(ctx, producer_cpus_, stage_names,
-                          [&report = start_report_, &ctx]() noexcept { report.tell_started(ctx); })
+                          [&report = start_report_, &ctx]() noexcept {
+                              report.tell_started(ctx);
+                              static_cast<void>(::fixy::membarrier::mint_expedited_barrier(ctx).is_ok());
+                          })
             .match([](::fixy::Unit /*ran*/) noexcept {},
                    [&report = start_report_, &ctx](::foundation::os::Errno error) noexcept {
                        report.tell_refused(ctx, error);

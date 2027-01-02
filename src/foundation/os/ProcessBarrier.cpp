@@ -54,11 +54,12 @@ CRUCIBLE_PROCESS_WIDE inline constinit core::Atomic<std::uint32_t> process_barri
 
 namespace {
 
-// Issues the call with the command word, and gives unit or the Errno of the kernel.  The
-// kernel takes no flag for the two commands of this file.
-[[nodiscard]] core::Result<core::Unit, Errno> issue_membarrier(std::uint32_t command) noexcept {
+// Issues the call with the command word, and gives the word or the Errno of the kernel.  The
+// word of the query has one bit for each command that the kernel has, and it is zero for the
+// two other commands of this file.  The kernel takes no flag for any of the three.
+[[nodiscard]] core::Result<std::uint64_t, Errno> issue_membarrier(std::uint32_t command) noexcept {
     constexpr std::uint32_t kNoFlags = 0;
-    return unit_of(raw_syscall(detail::ProcessBarrierKey::make_(), Word{command}, Word{kNoFlags}));
+    return result_of(raw_syscall(detail::ProcessBarrierKey::make_(), Word{command}, Word{kNoFlags}));
 }
 
 // True when the kernel tells that the process has one thread (the process with one thread).
@@ -97,13 +98,26 @@ core::Result<ProcessBarrier, Errno> register_process_barrier() noexcept {
 
 bool has_process_barrier() noexcept { return process_barrier_registered_.load_acquire() != 0; }
 
+core::Option<ProcessBarrier> find_process_barrier() noexcept {
+    if (!has_process_barrier()) return core::none;
+    return core::some(detail::ProcessBarrierDoor::make_());
+}
+
+bool can_register_process_barrier() noexcept {
+    if (has_process_barrier()) return true;
+    constexpr std::uint64_t kBothCommands = kMembarrierPrivateExpedited | kMembarrierRegisterPrivateExpedited;
+    return issue_membarrier(kMembarrierQuery)
+        .match([](std::uint64_t commands) noexcept { return (commands & kBothCommands) == kBothCommands; },
+               [](Errno) noexcept { return false; });
+}
+
 void register_process_barrier_of_one_thread() noexcept {
     if (has_process_barrier() || !has_one_thread()) return;
     static_cast<void>(register_process_barrier().is_ok());
 }
 
 core::Result<core::Unit, Errno> ProcessBarrier::try_run() const noexcept {
-    return issue_membarrier(kMembarrierPrivateExpedited);
+    return issue_membarrier(kMembarrierPrivateExpedited).map([](std::uint64_t) noexcept { return core::Unit{}; });
 }
 
 void ProcessBarrier::run() const noexcept {

@@ -38,8 +38,9 @@ constexpr auto refuse_pages = [](::foundation::os::Errno /*refused*/) noexcept {
     ::foundation::alloc::BoxPages const ring_pages =
         pages == LogPages::huge ? ::foundation::alloc::BoxPages::huge_units : ::foundation::alloc::BoxPages::base;
     CRUCIBLE_TRY(slots, TraceRing::try_map_slots(alloc, startup.cap().block, ring_pages).map_err(refuse_pages));
+    // The pipeline thread of the Vigil registers the process for the barrier of the seed.
     auto build_ring = [&startup, mapped = std::move(slots)]() mutable noexcept {
-        return TraceRing{std::move(mapped), TraceRing::make_park_seed(startup)};
+        return TraceRing{std::move(mapped), TraceRing::make_late_park_seed(startup)};
     };
     CRUCIBLE_TRY(ring, ::fixy::try_mint_box_built<TraceRing>(alloc, std::move(build_ring)).map_err(refuse_memory));
     CRUCIBLE_TRY(scratch, BackgroundThread::try_back_scratch().map_err(refuse_pages));

@@ -9,6 +9,9 @@
 //                               the registration of a process that has one thread, and nothing
 //                               for each other process
 //   has_process_barrier()       true after a registration that the kernel took
+//   find_process_barrier()      a ProcessBarrier after such a registration, or none before it
+//   can_register_process_barrier()
+//                               true when the kernel names the commands of the barrier
 //   barrier.run()               the barrier
 //   barrier.try_run()           the barrier, or the Errno of a filter that came later
 //   barrier.settle(std::move(closed)), barrier.try_settle(std::move(closed))
@@ -42,6 +45,14 @@
 //   the kernel waits until each CPU passed through its scheduler, which took 16 to 310 ms.  No
 //   signal ends that wait, and the end of the process waits for it too.  So a caller that starts
 //   the first thread of a process registers before it.
+//
+// Registration on another thread
+//   A thread that cannot wait so long asks can_register_process_barrier(), which takes one short
+//   call, and another thread registers.  The registration publishes its state with a release
+//   store, and has_process_barrier() and find_process_barrier() read it with an acquire load.
+//   So a thread that finds the barrier can run it.  The answer can still be wrong: a filter of
+//   the system calls can permit the question and refuse the registration.  Then no thread ever
+//   finds the barrier, and the caller goes on without it.
 //
 // Process with one thread
 //   The call unshare with the flag CLONE_THREAD alone tells it, and it changes nothing.  The one
@@ -136,5 +147,14 @@ void register_process_barrier_of_one_thread() noexcept;
 
 // True when the process registered, also before its fork.  Complexity: one load.
 [[nodiscard]] bool has_process_barrier() noexcept;
+
+// The proof of the barrier when the process registered, or none.  It registers nothing.
+// Complexity: one load.
+[[nodiscard]] ::foundation::core::Option<ProcessBarrier> find_process_barrier() noexcept;
+
+// True when the process registered, or when the kernel names the barrier and its registration
+// among its commands (the registration on another thread).  It registers nothing and waits for
+// nothing.  Complexity: one load, and before a registration one system call.
+[[nodiscard]] bool can_register_process_barrier() noexcept;
 
 }  // namespace foundation::os

@@ -105,6 +105,16 @@
 //   with no deadline, or with one further away, can sleep on beside an item, so it
 //   takes the heavy side.  The type of the deadline holds the two apart.
 //
+// Word with a late fence
+//   The fence of a seed can wait for the registration of the process on another
+//   thread (the late registration of fixy/concurrent/AsymmetricFence.h).  Up to
+//   its end no park can take the heavy side, and can_take_heavy_side() is false.
+//   The consumer then takes brief parks one after another, and asks again before
+//   each one.  A notify that misses such a park costs at most the time up to its
+//   deadline, so no item is lost.  The answer never goes back to false, so a
+//   consumer that read true can park with no deadline from then on.  A park that
+//   takes the heavy side too early ends the process, and it loses no wake.
+//
 // Seed
 //   A parked consumer waits on the address of the word, so the word does not
 //   copy or move, and its owner builds it in place.  mint_park_seed takes the
@@ -450,6 +460,10 @@ public:
     // The kind of the fence of the parker.
     [[nodiscard]] FenceKind fence_kind() const noexcept { return fence_.kind(); }
 
+    // True when a park other than a brief one can run (the word with a late
+    // fence).  Complexity: at most one load.
+    [[nodiscard]] bool can_take_heavy_side() const noexcept { return fence_.is_ready(); }
+
     // The seed of the parker: its fence and its key, for a second word of the
     // same owner, such as a second consumer that parks.
     [[nodiscard]] ParkSeed seed() const noexcept { return ParkSeed{fence_, key_}; }
@@ -610,6 +624,10 @@ public:
 
     // The kind of the fence of the word.
     [[nodiscard]] FenceKind fence_kind() const noexcept { return parker_.fence_kind(); }
+
+    // True when a park other than a brief one can run
+    // (WordParker::can_take_heavy_side).
+    [[nodiscard]] bool can_take_heavy_side() const noexcept { return parker_.can_take_heavy_side(); }
 
     // The seed of the word: its fence and its key, for a second word of the
     // same owner, such as a second consumer that parks.

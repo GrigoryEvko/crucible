@@ -98,6 +98,31 @@ struct Race {
     return race.lost.load_acquire();
 }
 
+// A late fence mints with no registration, so its expedited kind is not ready and
+// its heavy side ends the process.  A registration makes each copy of it ready,
+// and the heavy side then runs.  The fenced kind is ready at once.  This is the
+// first test of the process, because a registration holds for its whole life.
+void test_a_late_fence_waits_for_the_registration() {
+    const RaceCtx ctx{eff::testing::bg()};
+    CRUCIBLE_FATAL_INVARIANT(::fixy::concurrent::mint_fenced_fence(ctx).is_ready());
+    ::fixy::concurrent::AsymmetricFence const late = ::fixy::concurrent::mint_late_asymmetric_fence(ctx);
+    if (late.kind() == ::fixy::concurrent::FenceKind::fenced) {
+        CRUCIBLE_FATAL_INVARIANT(late.is_ready());
+        ::fixy::check::pass(kTestRunner, "the host has no expedited barrier, so a late fence is fenced and ready\n");
+        return;
+    }
+    CRUCIBLE_FATAL_INVARIANT(!late.is_ready());
+    late.light();
+    ::fixy::check::expect_dies(
+        kTestRunner, [&late]() noexcept { late.heavy(); }, "runs after the registration of the process");
+    CRUCIBLE_FATAL_INVARIANT(::fixy::membarrier::mint_expedited_barrier(ctx).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(late.is_ready());
+    late.heavy();
+    CRUCIBLE_FATAL_INVARIANT(::fixy::concurrent::mint_late_asymmetric_fence(ctx).is_ready());
+    CRUCIBLE_FATAL_INVARIANT(lost_orders(late) == 0);
+    ::fixy::check::pass(kTestRunner, "a late fence is ready after the registration, and its race keeps the order\n");
+}
+
 // The mint gives the expedited kind on a kernel that registers the process,
 // and the barrier runs.  A second mint registers no more and gives the same
 // kind.
@@ -135,6 +160,7 @@ void test_the_fenced_kind_keeps_the_order() {
 }  // namespace
 
 int main() {
+    test_a_late_fence_waits_for_the_registration();
     test_the_host_gives_a_kind();
     test_the_kind_of_the_host_keeps_the_order();
     test_the_fenced_kind_keeps_the_order();

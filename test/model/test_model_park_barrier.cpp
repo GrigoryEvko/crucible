@@ -13,8 +13,15 @@
 // The barrier is in conflict with each step, and the reduction of the search knows that
 // (test/model/Operation.h).
 //
-// Only the preset tsan builds this test, and it runs two parts: the parks with no argument, and
-// the loop of the drain as the part drain.  No preset runs the large sizes.
+// The process can register for the barrier on another thread, while the drain already parks (the
+// late registration of fixy/concurrent/AsymmetricFence.h).  Up to the publish of the registration
+// each park of the drain is brief, and behind it an idle drain parks with no deadline.  The part
+// late has the two orders of the publish and of each park, and a registration that never comes.  In
+// the wrong form, the drain parks with no deadline before the publish, and a wake is lost.
+//
+// Only the preset tsan builds this test, and it runs three parts: the parks with no argument, the
+// loop of the drain as the part drain, and the late registration as the part late.  No preset runs
+// the large sizes.
 //
 // test_model_park_word.cpp has the parks of one kind, and the wrong orders of their code.
 
@@ -221,6 +228,74 @@ void run_foreign_stop(model::Run run, Tools const& tools, std::uint32_t count) n
     run.require(stream.word.count_wakes() == drained.paid, "a park paid a wake that did not end it");
 }
 
+// When an idle drain parks with no deadline: behind the publish of the registration, or at once.
+enum class LatePark : std::uint8_t {
+    behind_the_publish,
+    at_once,
+};
+
+// Whether the third thread registers the process.  The kernel can refuse it after a good answer to
+// the question of the create.
+enum class Registration : std::uint8_t {
+    comes,
+    never_comes,
+};
+
+// The brief parks that can end at their deadline while the drain still reads old values.  The
+// checker lets a load read an old value for ever, and a processor makes each store visible in
+// finite time.  So behind these parks the program runs the barrier of the checker, which makes each
+// earlier store visible.  It stands for that time alone: the drain of the product has no such step,
+// and the wrong form never comes to it, because its park has no deadline.
+constexpr std::uint32_t kPassesOfOldValues = 2;
+
+// A drain that takes one item or more at a time, whose process registers on a third thread.  before
+// holds the parker of a drain that does not wait for the publish: no barrier can run there, so it
+// has only a fence of its own processor.
+void run_late_registration(model::Run run, Tools const& tools, Tools const& before, std::uint32_t count, LatePark form,
+                           Registration registration) noexcept {
+    Stream stream{tools};
+    cc::WordParker const early{cc::mint_park_seed(context(), before.parker)};
+    core::Atomic<std::uint32_t> registered{0};
+    std::uint32_t taken = 0;
+    std::uint32_t paid = 0;
+    run.threads(
+        [&]() noexcept { stream.publish_each(count); },
+        [&]() noexcept {
+            if (registration == Registration::comes) registered.store_release(1);
+        },
+        [&]() noexcept {
+            std::uint32_t passes = 0;
+            while (taken != count) {
+                taken = stream.head.load_acquire();
+                stream.require_items(run, taken);
+                auto const has_work = [&stream, next = taken + 1]() noexcept {
+                    return stream.head.load_acquire() >= next;
+                };
+                while (taken != count && !has_work()) {
+                    WakePosition const position{taken + 1};
+                    bool const is_registered = registered.load_acquire() != 0;
+                    ParkEnd const end =
+                        is_registered ? stream.parker.park_at(context(), stream.word, position, core::none, has_work)
+                        : form == LatePark::at_once
+                            ? early.park_at(context(), stream.word, position, core::none, has_work)
+                            : stream.parker.park_at_briefly(context(), stream.word, position, stream.brief, has_work);
+                    paid += wakes_of(end);
+                    passes += end == ParkEnd::deadline_passed ? 1 : 0;
+                    if (passes == kPassesOfOldValues) {
+                        passes = 0;
+                        tools.parker.heavy();
+                    }
+                }
+            }
+        });
+    run.require(taken == count, "the drain left an item");
+    run.require(stream.word.count_wakes() == paid, "a park paid a wake that did not end it");
+}
+
+// The deadline of a brief park passes only when no thread can take a step, so a drain that parks
+// briefly for ever ends each search.
+constexpr model::Limits kLateSearch{.has_far_deadlines = true};
+
 // A search with no bound of the preemptions.  Only the drain with a call and a stop needs a bound:
 // its whole search does not end in 10,000,000 executions.
 constexpr model::Limits kEach{};
@@ -271,6 +346,22 @@ int main() {
         expect_success("a drain of two items", items(right, 2), kEach);
         expect_success("a drain and a stop of a third thread", foreign_stop, kEach);
         expect_success("a drain, a call and a stop", call_and_stop, model::Limits{.preemptions = 1});
+        return 0;
+    }
+    if (model::is_part_run("late")) {
+        auto const late = [&right, &wrong](std::uint32_t count, LatePark form, Registration registration) noexcept {
+            return [&right, &wrong, count, form, registration](model::Run run) noexcept {
+                run_late_registration(run, right, wrong, count, form, registration);
+            };
+        };
+        expect_failure("a park with no deadline before the registration", "no thread can take a step",
+                       late(1, LatePark::at_once, Registration::comes), kLateSearch);
+        expect_success("a late registration beside one item",
+                       late(1, LatePark::behind_the_publish, Registration::comes), kLateSearch);
+        expect_success("a late registration beside two items",
+                       late(2, LatePark::behind_the_publish, Registration::comes), kLateSearch);
+        expect_success("a registration that never comes",
+                       late(2, LatePark::behind_the_publish, Registration::never_comes), kLateSearch);
         return 0;
     }
     expect_failure("a brief park at 1 and one at 2 with no barrier", "no thread can take a step",

@@ -504,6 +504,8 @@ crucible_test(test_vigil_record_count)
 crucible_test(test_vigil_entry_marks)
 # The start of a Vigil loads the host facts that its pipeline reads.
 crucible_test(test_vigil_loads_host_facts)
+# A program ends its Vigil while the pipeline thread registers the process for the barrier.
+crucible_test(test_vigil_stop_in_registration)
 # A host that refuses the memory of a Vigil.  The wrappers of the test stand before
 # the take of the heap that can refuse, its second request, and the two reserves of
 # pages.

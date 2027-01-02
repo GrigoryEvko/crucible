@@ -34,6 +34,23 @@
 //   reads one field of the object of its caller and no global.  The branch
 //   of light() on the kind takes the same arm at each call.
 //
+// Late registration
+//   The registration of a process with some threads waits for each CPU, which
+//   takes 10 to 50 ms (the registration of foundation/os/ProcessBarrier.h).
+//   mint_late_asymmetric_fence does not wait: it asks the kernel for the
+//   commands and gives the expedited kind, and another thread of the owner
+//   registers later.  The light side is the same from the start, so the light
+//   thread never reads whether the registration ended.
+//     is_ready()  true when the heavy side can run: the registration ended, or
+//                 the kind is fenced.  It stays true after that.
+//   heavy() of a fence that is not ready has no barrier to run, and a fence of
+//   its own processor does not order a light thread.  So it ends the process.
+//   A heavy thread asks is_ready() first, and until then it takes a form that a
+//   missed light side cannot block, such as the brief park of
+//   fixy/concurrent/ParkWord.h.  A registration that the kernel refuses after a
+//   good answer leaves the fence not ready for ever, so that form must be right
+//   for the whole life of the owner.
+//
 // Choice of a kind
 //   The expedited kind is for a light thread on a hot path, such as the record
 //   of an op.  Where each light side is rare too, the fenced kind costs less:
@@ -66,6 +83,10 @@ template <class Ctx>
 [[nodiscard]] AsymmetricFence mint_asymmetric_fence(Ctx const& ctx) noexcept;
 
 template <class Ctx>
+    requires ::fixy::membarrier::CtxAdmitsMembarrier<Ctx>
+[[nodiscard]] AsymmetricFence mint_late_asymmetric_fence(Ctx const& ctx) noexcept;
+
+template <class Ctx>
     requires ::foundation::effects::IsCtx<Ctx>
 [[nodiscard]] AsymmetricFence mint_fenced_fence(Ctx const& ctx) noexcept;
 
@@ -85,12 +106,28 @@ public:
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
     }
 
-    // The heavy side: between the store and the load of the heavy thread.
+    // True when the heavy side can run (the late registration).  The answer
+    // never goes back to false.  Complexity: at most one load.
+    [[nodiscard]] bool is_ready() const noexcept {
+        return kind_ == FenceKind::fenced || barrier_.is_some() || ::foundation::os::has_process_barrier();
+    }
+
+    // The heavy side: between the store and the load of the heavy thread.  A
+    // fence that is not ready ends the process (the late registration).
     // Complexity: for the kind expedited, one system call and one interrupt of
     // each CPU that runs a thread of the process.
     void heavy() const noexcept {
+        if (kind_ == FenceKind::fenced) {
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            return;
+        }
         barrier_.match([](::fixy::membarrier::ExpeditedBarrier const& barrier) noexcept { barrier.run(); },
-                       []() noexcept { __atomic_thread_fence(__ATOMIC_SEQ_CST); });
+                       []() noexcept {
+                           ::foundation::os::find_process_barrier()
+                               .expect("the heavy side of a late fence runs after the registration of the process: "
+                                       "ask is_ready() first")
+                               .run();
+                       });
     }
 
     // The fenced kind, whatever the kind of this fence is, for a protocol whose
@@ -105,6 +142,10 @@ private:
     template <class Ctx>
         requires ::fixy::membarrier::CtxAdmitsMembarrier<Ctx>
     friend AsymmetricFence mint_asymmetric_fence(Ctx const& ctx) noexcept;
+
+    template <class Ctx>
+        requires ::fixy::membarrier::CtxAdmitsMembarrier<Ctx>
+    friend AsymmetricFence mint_late_asymmetric_fence(Ctx const& ctx) noexcept;
 
     template <class Ctx>
         requires ::foundation::effects::IsCtx<Ctx>
@@ -125,6 +166,17 @@ template <class Ctx>
                                    ::foundation::core::Option<::fixy::membarrier::ExpeditedBarrier>::some(barrier)};
         },
         [](::foundation::os::Errno /*refusal*/) noexcept { return AsymmetricFence{FenceKind::fenced, {}}; });
+}
+
+// Gives the expedited kind when the kernel names the expedited barrier, with no
+// wait for a registration, and the fenced kind when it does not (the late
+// registration).  The owner registers the process on another thread, with
+// mint_expedited_barrier of fixy/os/Membarrier.h.
+template <class Ctx>
+    requires ::fixy::membarrier::CtxAdmitsMembarrier<Ctx>
+[[nodiscard]] AsymmetricFence mint_late_asymmetric_fence(Ctx const& /*ctx*/) noexcept {
+    bool const has_command = ::foundation::os::can_register_process_barrier();
+    return AsymmetricFence{has_command ? FenceKind::expedited : FenceKind::fenced, {}};
 }
 
 // Gives the fenced kind, with no call of the kernel.  A test of a protocol

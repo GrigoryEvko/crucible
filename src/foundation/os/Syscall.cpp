@@ -222,6 +222,8 @@ static_assert(offsetof(KernelRange, bytes) == offsetof(::iovec, iov_len),
 
 // The argument words of foundation/os/MembarrierWords.h are the words of the
 // kernel header.
+static_assert(kMembarrierQuery == MEMBARRIER_CMD_QUERY,
+              "kMembarrierQuery is not MEMBARRIER_CMD_QUERY of <linux/membarrier.h>");
 static_assert(kMembarrierPrivateExpedited == MEMBARRIER_CMD_PRIVATE_EXPEDITED,
               "kMembarrierPrivateExpedited is not MEMBARRIER_CMD_PRIVATE_EXPEDITED of <linux/membarrier.h>");
 static_assert(kMembarrierRegisterPrivateExpedited == MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED,

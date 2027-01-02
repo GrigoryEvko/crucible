@@ -7312,6 +7312,12 @@ fixy_neg_compile_test(neg_concurrent_asymmetric_fence_mint_foreground_ctx
 fixy_neg_compile_test(neg_concurrent_asymmetric_fence_mint_test_ctx
   "no matching function for call to .mint_asymmetric_fence"
   "CtxAdmitsMembarrier")
+fixy_neg_compile_test(neg_concurrent_late_asymmetric_fence_mint_foreground_ctx
+  "no matching function for call to .mint_late_asymmetric_fence"
+  "CtxAdmitsMembarrier")
+fixy_neg_compile_test(neg_concurrent_late_asymmetric_fence_mint_test_ctx
+  "no matching function for call to .mint_late_asymmetric_fence"
+  "CtxAdmitsMembarrier")
 fixy_neg_compile_test(neg_concurrent_mint_fenced_fence_not_a_ctx
   "no matching function for call to .mint_fenced_fence"
   "IsCtx")

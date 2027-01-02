@@ -463,6 +463,17 @@ public:
         return ::fixy::concurrent::mint_park_seed(ctx, ::fixy::concurrent::mint_asymmetric_fence(ctx));
     }
 
+    // The same seed with no wait for the registration of the process, for the
+    // owner of a pipeline whose thread registers it later
+    // (BackgroundThread::run_pipeline_).  The registration takes 10 to 50 ms in a
+    // process with some threads, such as one that runs PyTorch.  Up to its end
+    // the consumer parks only with a deadline (can_park_with_no_deadline).
+    template <class Ctx>
+        requires ::fixy::futex::CtxMayUseFutex<Ctx> && ::fixy::membarrier::CtxAdmitsMembarrier<Ctx>
+    [[nodiscard]] static ::fixy::concurrent::ParkSeed make_late_park_seed(Ctx const& ctx) noexcept {
+        return ::fixy::concurrent::mint_park_seed(ctx, ::fixy::concurrent::mint_late_asymmetric_fence(ctx));
+    }
+
     // The allocation capability proves that the context can take the pages of
     // the slots.  The seed gives the word of the parked consumer its fence and
     // its futex key (make_park_seed, and fixy/concurrent/ParkWord.h for the
@@ -674,7 +685,8 @@ public:
     // deadline, or each cause that cannot wait calls wake_consumer.  A park with
     // a deadline interrupts no thread, and one with none interrupts each
     // running thread of the process one time (the brief park of
-    // fixy/concurrent/ParkWord.h).
+    // fixy/concurrent/ParkWord.h).  A bound with no deadline needs
+    // can_park_with_no_deadline, and a park ends the process without it.
     struct ParkBound {
         ParkEntries entries = ParkEntries::constant<1>();
         ::fixy::Option<::fixy::concurrent::BriefDeadline> deadline = ::fixy::none;
@@ -715,6 +727,13 @@ public:
     static void park_consumer(Consumer&, Ctx const&, ParkBound const&, Stop&&) =
         delete("give the stop a name and pass it as std::as_const(stop), or write it as a lambda that captures its "
                "View by value: the stop is a part of the park.  In the words of the park: " CRUCIBLE_PARK_PART_REFUSAL);
+
+    // True when the consumer can park with no deadline: each ring but one with a
+    // late seed (make_late_park_seed) whose process is not registered yet.  The
+    // answer never goes back to false.  Complexity: at most one load.
+    [[nodiscard]] static bool can_park_with_no_deadline(Consumer const& consumer) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        return consumer.owner_->park_.can_take_heavy_side();
+    }
 
     // True when the ring holds at least so many published entries that the
     // consumer did not take: the test of a consumer before its park.  The read

@@ -125,10 +125,15 @@ void run_registered_barrier() noexcept {
 }
 
 // The process has one thread here, so the registration of one thread is the first one.
+// The question of the kernel registers nothing, and no proof exists before the registration.
 void each_registration_gives_the_barrier(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, !os::has_process_barrier());
+    CRUCIBLE_TEST_ASSERT(test, os::can_register_process_barrier());
+    CRUCIBLE_TEST_ASSERT(test, !os::has_process_barrier() && os::find_process_barrier().is_none());
     os::register_process_barrier_of_one_thread();
     CRUCIBLE_TEST_ASSERT(test, os::has_process_barrier());
+    CRUCIBLE_TEST_ASSERT(test, os::can_register_process_barrier());
+    os::find_process_barrier().expect("a registered process has the barrier").run();
     run_registered_barrier();
     run_registered_barrier();
     pass(test, "  each_registration_gives_the_barrier: PASSED\n");
