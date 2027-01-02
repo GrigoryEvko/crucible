@@ -386,8 +386,8 @@ struct GenerationCountField final {};
 struct GenerationUnknownField final {};
 
 // The three fields of the word of StorageSource.
-struct SourceIndexField final {};
-struct SourcePortField final {};
+struct SourceLowField final {};
+struct SourceHighField final {};
 struct SourceKindField final {};
 
 }  // namespace side
@@ -642,8 +642,8 @@ using ExternalStorage = ::fixy::Id<ExternalStorageTag, uint32_t>;
 // among the outputs of the op.
 struct OpOutput {
     OpIndex op{};
-    uint8_t port = 0;
-    ::fixy::FixedArray<uint8_t, 3> pad{};  // zero
+    uint16_t port = 0;
+    ::fixy::FixedArray<uint8_t, 2> pad{};  // zero
 
     [[nodiscard]] friend constexpr bool operator==(OpOutput const&, OpOutput const&) noexcept = default;
 };
@@ -671,12 +671,19 @@ struct OpOutput {
 // with a known generation, that is a fact of the program and not of the
 // allocator.
 //
-// The word is a PackedWord of 32 bits with three fields: the op or the number
-// in bits 0 to 23, the port in bits 24 to 29, and the case in bits 30 and 31.
-// An iteration holds less than 2^18 ops (IterationDetector::MAX_PERIOD) of at
-// most 64 inputs and 64 outputs each (crucible/ValidatedOp.h).  Its tensors are
-// at most the records of the largest log, 2^24 (MetaLog::MAX_CAPACITY).  So each
-// op, each number and each port of a build fits its field.
+// The word is a PackedWord of 32 bits with three fields: the low one in bits 0
+// to 17, the high one in bits 18 to 29, and the case in bits 30 and 31.
+//
+//   output   the low field is the op, and the high one is the port
+//   external the two fields together are the number, which has at most 24 bits
+//
+// MOST_OPS, MOST_PORTS and MOST_EXTERNALS count what a word can name.  The
+// build refuses a trace with more ops or with an op of more ports before it
+// makes a word (BuildRefusal of crucible/BackgroundThread.h), and the load of an
+// image reads each word through from_bits.  The tensors of an iteration are at
+// most the records of the largest log, 2^24 (MetaLog::MAX_CAPACITY), so each
+// number of a build fits its field.  The check file of this header compares the
+// three counts with the limits of an iteration, of an op and of the log.
 class StorageSource {
     enum class Kind : uint8_t {
         none = 0,
@@ -684,41 +691,45 @@ class StorageSource {
         external = 2,
     };
 
-    using Word =
-        ::fixy::PackedWord<uint32_t, ::fixy::BitField<side::SourceIndexField, 24>,
-                           ::fixy::BitField<side::SourcePortField, 6>, ::fixy::BitField<side::SourceKindField, 2>>;
+    static constexpr uint32_t OP_BITS = 18;
+    static constexpr uint32_t PORT_BITS = 12;
+    static constexpr uint32_t NUMBER_BITS = 24;
+
+    using Word = ::fixy::PackedWord<uint32_t, ::fixy::BitField<side::SourceLowField, OP_BITS>,
+                                    ::fixy::BitField<side::SourceHighField, PORT_BITS>,
+                                    ::fixy::BitField<side::SourceKindField, 2>>;
 
 public:
+    static constexpr uint32_t MOST_OPS = uint32_t{1} << OP_BITS;
+    static constexpr uint32_t MOST_PORTS = uint32_t{1} << PORT_BITS;
+    static constexpr uint32_t MOST_EXTERNALS = uint32_t{1} << NUMBER_BITS;
+
     // The source of a tensor with no storage before the op.
     constexpr StorageSource() noexcept = default;
 
     // The process ends when the op or the port does not fit its field.
-    [[nodiscard]] static constexpr StorageSource of_output(OpIndex op, uint8_t port) noexcept {
-        const Word indexed =
-            Word{}.with<side::SourceIndexField>(op.raw()).expect("an op of a region has an index below 2^24");
-        return StorageSource{
-            of_kind_(indexed.with<side::SourcePortField>(port).expect("an op has at most 64 outputs"), Kind::output)};
+    [[nodiscard]] static constexpr StorageSource of_output(OpIndex op, uint16_t port) noexcept {
+        return of_parts_(op.raw(), port, Kind::output);
     }
 
-    // The process ends when the number does not fit its field.
+    // The process ends when the number has more than NUMBER_BITS bits.
     [[nodiscard]] static constexpr StorageSource of_external(ExternalStorage storage) noexcept {
-        return StorageSource{of_kind_(Word{}
-                                          .with<side::SourceIndexField>(storage.raw())
-                                          .expect("a region reads less than 2^24 external storages"),
-                                      Kind::external)};
+        if (storage.raw() >= MOST_EXTERNALS) ::fixy::fatal("a region reads less than 2^24 external storages");
+        return of_parts_(storage.raw() & (MOST_OPS - 1), static_cast<uint16_t>(storage.raw() >> OP_BITS),
+                         Kind::external);
     }
 
     // The door from the word of an image, or no value when no source has the
-    // word: a case that no enumerator names, an index or a port with no
-    // memory, or a port of an external storage.  The result is an
+    // word: a case that no enumerator names, an op, a port or a number with no
+    // case, or a bit past the number of an external storage.  The result is an
     // Option<StorageSource>.  The return type is deduced, so the Option is named
     // only where this class is complete.
     [[nodiscard]] static constexpr auto from_bits(uint32_t bits) noexcept {
         using Result = ::fixy::Option<StorageSource>;
         for (const Word word : Word::from_bits(bits)) {
             const StorageSource read{word};
-            if (bits == 0 || read.output().is_some()) return Result::some(read);
-            if (read.external().is_some() && word.get<side::SourcePortField>() == 0) return Result::some(read);
+            if (bits == 0 || read.is_(Kind::output)) return Result::some(read);
+            if (read.is_(Kind::external) && read.external_number_() < MOST_EXTERNALS) return Result::some(read);
         }
         return Result{::fixy::none};
     }
@@ -727,13 +738,13 @@ public:
     [[nodiscard]] constexpr ::fixy::Option<OpOutput> output() const noexcept {
         if (!is_(Kind::output)) return ::fixy::none;
         return ::fixy::some(OpOutput{
-            .op = OpIndex{word_.get<side::SourceIndexField>()}, .port = word_.get<side::SourcePortField>(), .pad = {}});
+            .op = OpIndex{word_.get<side::SourceLowField>()}, .port = word_.get<side::SourceHighField>(), .pad = {}});
     }
 
     // The external storage that the input reads, or no value for another case.
     [[nodiscard]] constexpr ::fixy::Option<ExternalStorage> external() const noexcept {
         if (!is_(Kind::external)) return ::fixy::none;
-        return ::fixy::some(ExternalStorage{word_.get<side::SourceIndexField>()});
+        return ::fixy::some(ExternalStorage{external_number_()});
     }
 
     [[nodiscard]] constexpr uint32_t bits() const noexcept { return word_.bits(); }
@@ -743,8 +754,19 @@ public:
 private:
     constexpr explicit StorageSource(Word word) noexcept : word_{word} {}
 
-    [[nodiscard]] static constexpr Word of_kind_(Word word, Kind kind) noexcept {
-        return word.with<side::SourceKindField>(static_cast<uint8_t>(kind)).expect("a case fits two bits");
+    [[nodiscard]] static constexpr StorageSource of_parts_(uint32_t low, uint16_t high, Kind kind) noexcept {
+        return StorageSource{Word{}
+                                 .with<side::SourceLowField>(low)
+                                 .expect("the build refuses a trace with more ops than a source names")
+                                 .with<side::SourceHighField>(high)
+                                 .expect("the build refuses an op with more outputs than a source names")
+                                 .with<side::SourceKindField>(static_cast<uint8_t>(kind))
+                                 .expect("a case fits two bits")};
+    }
+
+    // The bits 0 to 29 as one number.
+    [[nodiscard]] constexpr uint32_t external_number_() const noexcept {
+        return word_.get<side::SourceLowField>() | uint32_t{word_.get<side::SourceHighField>()} << OP_BITS;
     }
 
     [[nodiscard]] constexpr bool is_(Kind kind) const noexcept {

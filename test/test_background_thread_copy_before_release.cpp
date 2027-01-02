@@ -65,11 +65,11 @@ using crucible::MetaLog;
 using crucible::TensorMeta;
 using crucible::TraceRing;
 
-// Each op holds the most inputs and outputs that an op can hold, so the run
+// Each op holds the most records of a live op, half of them inputs, so the run
 // passes the capacity of the log with few ops.
-constexpr uint16_t kInputsPerOp = crucible::kMaxOpInputs;
-constexpr uint16_t kOutputsPerOp = crucible::kMaxOpOutputs;
-constexpr uint32_t kRecordsPerOp = crucible::kMaxOpRecords;
+constexpr uint32_t kRecordsPerOp = crucible::kMostLiveRecords;
+constexpr uint16_t kInputsPerOp = kRecordsPerOp / 2;
+constexpr uint16_t kOutputsPerOp = kRecordsPerOp / 2;
 
 // A program of the test: the ops of one iteration, and the outputs of an op that
 // have a data address.  Each of these outputs gets a slot of the memory plan.

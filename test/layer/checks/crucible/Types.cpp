@@ -142,11 +142,25 @@ static_assert(StorageSource::from_bits(StorageSource::of_output(OpIndex{7}, 63).
 static_assert(StorageSource::from_bits(StorageSource::of_external(ExternalStorage{7}).bits())
               == ::fixy::some(StorageSource::of_external(ExternalStorage{7})));
 static_assert(StorageSource::from_bits(0) == ::fixy::some(StorageSource{}));
+// The last op with its last port, and the last external storage.  Each one fills its
+// fields, and the word of each one reads back.
+inline constexpr OpOutput kLastOutput{
+    .op = OpIndex{StorageSource::MOST_OPS - 1}, .port = StorageSource::MOST_PORTS - 1, .pad = {}};
+inline constexpr ExternalStorage kLastExternal{StorageSource::MOST_EXTERNALS - 1};
+static_assert(StorageSource::of_output(kLastOutput.op, kLastOutput.port).output() == ::fixy::some(kLastOutput));
+static_assert(StorageSource::of_output(kLastOutput.op, kLastOutput.port).bits() == 0x7FFFFFFF);
+static_assert(StorageSource::from_bits(0x7FFFFFFF)
+              == ::fixy::some(StorageSource::of_output(kLastOutput.op, kLastOutput.port)));
+static_assert(StorageSource::of_external(kLastExternal).external() == ::fixy::some(kLastExternal));
+static_assert(StorageSource::of_external(kLastExternal).bits() == 0x80FFFFFF);
+static_assert(StorageSource::from_bits(0x80FFFFFF) == ::fixy::some(StorageSource::of_external(kLastExternal)));
+static_assert(StorageSource::MOST_OPS == 262144 && StorageSource::MOST_PORTS == 4096);
 // No source has an index with no case, the case 3, or an external storage with
-// a port.
+// a bit past its number.
 static_assert(StorageSource::from_bits(7).is_none());
 static_assert(StorageSource::from_bits(uint32_t{3} << 30).is_none());
 static_assert(StorageSource::from_bits((uint32_t{2} << 30) | (uint32_t{1} << 24)).is_none());
+static_assert(StorageSource::from_bits((uint32_t{2} << 30) | (uint32_t{1} << 29)).is_none());
 
 // A new hash type with no family specialisation fails to instantiate these,
 // and a hash that changes family fails the one that names it.

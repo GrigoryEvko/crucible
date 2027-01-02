@@ -52,9 +52,8 @@ inline constexpr uint32_t kMaxEdges = 256;
 struct EdgeSpec {
     uint32_t src = 0;  // in [0, num_ops)
     uint32_t dst = 0;  // in [0, num_ops)
-    uint8_t src_port = 0;  // in [0, 63]
-    uint8_t dst_port = 0;  // in [0, 63]
-    ::fixy::FixedArray<uint8_t, 2> pad{};
+    uint16_t src_port = 0;  // below EdgeLink::MOST_PORTS
+    uint16_t dst_port = 0;  // below EdgeLink::MOST_PORTS
 };
 
 struct GraphSpec {
@@ -127,16 +126,14 @@ template <class Brand, std::size_t Extent>
         edge = Edge{};
         edge.src = OpIndex{edge_spec.src};
         edge.dst = OpIndex{edge_spec.dst};
-        edge.src_port = edge_spec.src_port;
-        edge.dst_port = edge_spec.dst_port;
+        edge.link = crucible::EdgeLink::of(edge_spec.src_port, edge_spec.dst_port, crucible::EdgeKind::DATA_FLOW);
         ++e;
     }
     return run.view();
 }
 
 [[nodiscard]] bool edge_eq(const crucible::Edge& a, const crucible::Edge& b) noexcept {
-    return a.src.raw() == b.src.raw() && a.dst.raw() == b.dst.raw() && a.src_port == b.src_port
-        && a.dst_port == b.dst_port && a.kind == b.kind;
+    return a.src.raw() == b.src.raw() && a.dst.raw() == b.dst.raw() && a.link == b.link;
 }
 
 // The offset at index of a CSR offset array, which holds num_ops + 1 entries.
@@ -179,8 +176,8 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
             for (uint32_t e = 0; e < spec.num_edges; ++e) {
                 const uint32_t src = draw.integer<std::uint32_t>(0, spec.num_ops - 1);
                 const uint32_t dst = draw.integer<std::uint32_t>(0, spec.num_ops - 1);
-                const uint8_t src_port = draw.integer<std::uint8_t>(0, 63);
-                const uint8_t dst_port = draw.integer<std::uint8_t>(0, 63);
+                const uint16_t src_port = draw.integer<std::uint16_t>(0, crucible::EdgeLink::MOST_PORTS - 1);
+                const uint16_t dst_port = draw.integer<std::uint16_t>(0, crucible::EdgeLink::MOST_PORTS - 1);
                 spec.edges.update(::fixy::Index<kMaxEdges>::check(e).expect("a position of a spec is below kMaxEdges"),
                                   [src, dst, src_port, dst_port](EdgeSpec& edge_spec) noexcept {
                                       edge_spec.src = src;

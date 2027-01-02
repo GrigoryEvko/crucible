@@ -184,41 +184,47 @@ template <class MakePlan>
     return written;
 }
 
-// The load of the image of the region that reader names.  The writer writes
+// The image of the region that reader names.  The writer writes
 // each hash, each count and each source as the ops hold them, and the
 // content hash of a region folds its ops.  So the image holds the hash and the
-// checksum of its ops, as the image of a hostile writer does.  The load gives
-// the region, or the reason of its refusal.
-[[nodiscard]] static ::fixy::Result<::fixy::Unit, crucible::LoadError>
-reload_region(::foundation::effects::Alloc alloc, crucible::DagRef<crucible::RegionNode const> const& reader) {
+// checksum of its ops, as the image of a hostile writer does.
+[[nodiscard]] static ::fixy::HeapArray<std::byte>
+image_of_region(::foundation::effects::Alloc alloc, crucible::DagRef<crucible::RegionNode const> const& reader) {
     auto [n, buf] = ::fixy::with_mut(
-        ::fixy::mint_heap_array(
-            alloc, ::fixy::HeapCount<std::byte>::expect_fits(size_t{1} << 20, "the count of the test fits a layout"),
-            std::byte{0}),
+        ::fixy::mint_heap_array(alloc,
+                                ::fixy::HeapCount<std::byte>::expect_fits(crucible::region_image_size(*reader).raw(),
+                                                                          "the image of the test fits a layout"),
+                                std::byte{0}),
         [&reader](auto run) noexcept { return crucible::serialize_region(::fixy::to(*reader), std::move(run)); });
     CRUCIBLE_TEST_ASSERT(kTest, n > 0 && "the writer writes the image of the region");
     CRUCIBLE_TEST_ASSERT(kTest, n == crucible::region_image_size(*reader).raw());
-    ::fixy::BumpArena<DagArena> load_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 20});
+    return std::move(buf);
+}
+
+// The load of an image: the region, or the reason of its refusal.
+[[nodiscard]] static ::fixy::Result<::fixy::Unit, crucible::LoadError>
+load_image(::foundation::effects::Alloc alloc, ::fixy::View<const std::byte> image,
+           ::fixy::BumpArena<DagArena>& load_arena) {
     using Loaded = ::fixy::Result<::fixy::Unit, crucible::LoadError>;
-    return crucible::deserialize_region(alloc, buf.view().window(0, n).expect("the writer writes inside its image"),
-                                        load_arena)
+    return crucible::deserialize_region(alloc, image, load_arena)
         .match([](auto /*region*/) noexcept { return Loaded{::fixy::Unit{}}; },
                [](crucible::LoadError reason) noexcept { return Loaded{::fixy::err(reason)}; });
 }
 
-// An op of an image of load_ops: its schema, the count of its inputs, the source of
-// each of them, and the source of its one output.
+// An op of an image of load_ops: its schema, the counts of its inputs and of its outputs,
+// the source of each input, and the source of each output.
 struct ImageOp {
     crucible::SchemaHash schema{};
     ::fixy::ElementCount inputs{size_t{1}};
+    ::fixy::ElementCount outputs{size_t{1}};
     crucible::StorageSource input_source{};
     crucible::StorageSource output_source{};
 };
 
-// The load of the image of a region of the ops.  The image can hold an op that no
+// The image of a region of the ops.  The image can hold an op that no
 // entry of the ring gives, and a source that no build gives.
-[[nodiscard]] static ::fixy::Result<::fixy::Unit, crucible::LoadError> load_ops(::foundation::effects::Alloc alloc,
-                                                                                ::fixy::View<ImageOp const> image_ops) {
+[[nodiscard]] static ::fixy::HeapArray<std::byte> image_of_ops(::foundation::effects::Alloc alloc,
+                                                               ::fixy::View<ImageOp const> image_ops) {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 20});
     const crucible::DagRef<crucible::RegionNode const> reader =
         ::foundation::core::with_arena_frame(arena, [alloc, image_ops](auto& frame) noexcept {
@@ -232,14 +238,23 @@ struct ImageOp {
                     frame, op, frame.template array<crucible::TensorMeta>(alloc, inputs, make_meta(4, 8)),
                     frame.template array<crucible::StorageSource>(alloc, inputs, image_op.input_source),
                     frame.template array<crucible::SlotId>(alloc, inputs, crucible::SlotId{}));
+                const size_t outputs = image_op.outputs.raw();
                 crucible::TraceEntry::set_outputs(
-                    frame, op, frame.template array<crucible::TensorMeta>(alloc, 1, make_meta(4, 8)),
-                    frame.template array<crucible::StorageSource>(alloc, 1, image_op.output_source),
-                    frame.template array<crucible::SlotId>(alloc, 1, crucible::SlotId{}));
+                    frame, op, frame.template array<crucible::TensorMeta>(alloc, outputs, make_meta(4, 8)),
+                    frame.template array<crucible::StorageSource>(alloc, outputs, image_op.output_source),
+                    frame.template array<crucible::SlotId>(alloc, outputs, crucible::SlotId{}));
             }
             return crucible::make_region(alloc, frame, ops_run).weaken();
         });
-    return reload_region(alloc, reader);
+    return image_of_region(alloc, reader);
+}
+
+// The load of the image of a region of the ops.
+[[nodiscard]] static ::fixy::Result<::fixy::Unit, crucible::LoadError> load_ops(::foundation::effects::Alloc alloc,
+                                                                                ::fixy::View<ImageOp const> image_ops) {
+    ::fixy::BumpArena<DagArena> load_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 20});
+    const ::fixy::HeapArray<std::byte> image = image_of_ops(alloc, image_ops);
+    return load_image(alloc, image.view(), load_arena);
 }
 
 // The load of the image of a region of one op with schema on its inputs
@@ -270,10 +285,8 @@ load_two_ops(::foundation::effects::Alloc alloc, TwoSources const& sources, TwoS
 
 // A region holds only ops that the ring recorded, so the load of a region
 // refuses an op that the one validator of an entry refuses: a schema hash of
-// zero, and more inputs than kMaxOpInputs.  The old load took each of the two
-// images, with a schema hash of zero and with 65 inputs, because its limits
-// were 1024 inputs and no test of the hash.  An op of kMaxOpInputs inputs and
-// a schema hash other than zero loads.
+// zero, and more inputs than kMaxOpInputs.  An op of kMaxOpInputs inputs and a
+// schema hash other than zero loads.
 static void check_op_past_the_ring_is_refused() {
     const ::foundation::effects::Alloc alloc = ::foundation::effects::testing::test().alloc;
     constexpr crucible::SchemaHash kSchema{0x5C4E3A};
@@ -282,6 +295,47 @@ static void check_op_past_the_ring_is_refused() {
                                     == ::fixy::some(crucible::LoadError::field_out_of_range));
     CRUCIBLE_TEST_ASSERT(kTest, load_one_op(alloc, kSchema, ::fixy::ElementCount{crucible::kMaxOpInputs + 1u}).err()
                                     == ::fixy::some(crucible::LoadError::count_above_limit));
+}
+
+// An op with the most inputs and the most outputs loads, and the next op can read its last
+// output.  The load refuses one output more, and a source that names the output past the
+// last one of its op.
+static void check_widest_op_loads() {
+    using crucible::StorageSource;
+    const ::foundation::effects::Alloc alloc = ::foundation::effects::testing::test().alloc;
+    constexpr uint16_t kLastPort = crucible::kMaxOpOutputs - 1;
+    constexpr ::fixy::ElementCount kMostOutputs{size_t{crucible::kMaxOpOutputs}};
+    constexpr ImageOp kReader{.schema = crucible::SchemaHash{0x5C4E3B},
+                              .input_source = StorageSource::of_output(crucible::OpIndex{0}, kLastPort)};
+    const auto load_after = [alloc, &kReader](::fixy::ElementCount outputs) noexcept {
+        const ::fixy::FixedArray<ImageOp, 2> image_ops{
+            ImageOp{.schema = crucible::SchemaHash{0x5C4E3A},
+                    .inputs = ::fixy::ElementCount{size_t{crucible::kMaxOpInputs}},
+                    .outputs = outputs},
+            kReader};
+        return load_ops(alloc, image_ops.view());
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, load_after(kMostOutputs).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, load_after(::fixy::ElementCount{kMostOutputs.raw() - 1}).err()
+                                    == ::fixy::some(crucible::LoadError::source_out_of_order));
+    CRUCIBLE_TEST_ASSERT(kTest, load_after(::fixy::ElementCount{kMostOutputs.raw() + 1}).err()
+                                    == ::fixy::some(crucible::LoadError::count_above_limit));
+}
+
+// An image that ends inside the tensors of its widest op refuses as truncated, and its
+// counts take no block of the arena past the first one.
+static void check_cut_wide_op_takes_no_memory() {
+    const ::foundation::effects::Alloc alloc = ::foundation::effects::testing::test().alloc;
+    const ::fixy::FixedArray<ImageOp, 1> image_ops{
+        ImageOp{.schema = crucible::SchemaHash{0x5C4E3A},
+                .inputs = ::fixy::ElementCount{size_t{crucible::kMaxOpInputs}},
+                .outputs = ::fixy::ElementCount{size_t{crucible::kMaxOpOutputs}}}};
+    const ::fixy::HeapArray<std::byte> image = image_of_ops(alloc, image_ops.view());
+    ::fixy::BumpArena<DagArena> load_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 14});
+    const auto cut = image.view().window(0, size_t{1} << 12).expect("the image holds more than 4 KiB");
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         load_image(alloc, cut, load_arena).err() == ::fixy::some(crucible::LoadError::truncated));
+    CRUCIBLE_TEST_ASSERT(kTest, load_arena.retained_bytes() <= size_t{1} << 15);
 }
 
 // An image of load_two_ops, and the name of its case for the text of a failed check.
@@ -524,6 +578,8 @@ static void check_descriptor_images_agree() {
     ::fixy::BumpArena<DagArena> dag_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
     check_descriptor_images_agree();
     check_op_past_the_ring_is_refused();
+    check_widest_op_loads();
+    check_cut_wide_op_takes_no_memory();
     check_source_out_of_order_is_refused();
 
     // One frame on the arena builds the ops, their arrays and the region.
@@ -714,8 +770,11 @@ static void check_descriptor_images_agree() {
         // version word, the content hash of the header and the checksum move the
         // bytes, and the length stays.  CDAG_VERSION 28 folds a tensor and its
         // source in one step, and the same three parts move the bytes.
+        // CDAG_VERSION 29 gives the word of a source other fields.  The sources
+        // of this region name the port zero, and an op stays in the low bits of
+        // its word.  So only the version word and the checksum move the bytes.
         constexpr size_t EXPECTED_WIRE_BYTES = 1781;
-        constexpr uint64_t EXPECTED_WIRE_HASH = 0xe3895d071076ae78ULL;
+        constexpr uint64_t EXPECTED_WIRE_HASH = 0x7d3b2803c1e2683dULL;
 
         if (n != EXPECTED_WIRE_BYTES || wire_hash != EXPECTED_WIRE_HASH) {
             ::fixy::report(::fixy::Sink::Err,

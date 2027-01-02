@@ -20,34 +20,55 @@ enum class EdgeKind : uint8_t {
     SCALAR_FLOW,  // a scalar read out of a tensor and consumed as a scalar
 };
 
-// An edge is port-level: src_port selects an output of the source and
-// dst_port selects an input of the destination.
-struct Edge {
-    // A port index is bounded by the operation arity accepted at the frontend
-    // boundary, which is 64 inputs and 64 outputs.
-    static constexpr uint8_t kMaxPort = 63;
+// The ports and the kind of an edge in one word of 32 bits: the output of the
+// source in bits 0 to 11, the input of the destination in bits 12 to 23, and
+// the kind in bits 24 to 31.  A port has as many values as the port of a
+// StorageSource (crucible/Types.h), because the build writes one from the other.
+class EdgeLink {
+    struct SrcPort final {};
+    struct DstPort final {};
+    struct Kind final {};
 
+    using Word = ::fixy::PackedWord<uint32_t, ::fixy::BitField<SrcPort, 12>, ::fixy::BitField<DstPort, 12>,
+                                    ::fixy::BitField<Kind, 8>>;
+
+public:
+    static constexpr uint32_t MOST_PORTS = uint32_t{1} << 12;
+
+    // Port zero at both ends, with data flow.
+    constexpr EdgeLink() noexcept = default;
+
+    // The process ends when a port does not fit its field.  The scan of the
+    // build refuses an op with more ports first (BuildRefusal).
+    [[nodiscard]] static constexpr EdgeLink of(uint16_t src_port, uint16_t dst_port, EdgeKind kind) noexcept {
+        return EdgeLink{Word{}
+                            .with<SrcPort>(src_port)
+                            .expect("the build refuses an op with more outputs than an edge names")
+                            .with<DstPort>(dst_port)
+                            .expect("the build refuses an op with more inputs than an edge names")
+                            .with<Kind>(static_cast<uint8_t>(kind))
+                            .expect("a kind fits eight bits")};
+    }
+
+    [[nodiscard]] constexpr uint16_t src_port() const noexcept { return word_.get<SrcPort>(); }
+    [[nodiscard]] constexpr uint16_t dst_port() const noexcept { return word_.get<DstPort>(); }
+    [[nodiscard]] constexpr EdgeKind kind() const noexcept {
+        return ::fixy::enum_from<EdgeKind>(word_.get<Kind>()).expect("the one door of a link takes a named kind");
+    }
+
+    [[nodiscard]] friend constexpr bool operator==(EdgeLink, EdgeLink) noexcept = default;
+
+private:
+    constexpr explicit EdgeLink(Word word) noexcept : word_{word} {}
+
+    Word word_{};
+};
+
+// An edge is port-level: its link selects an output of src and an input of dst.
+struct Edge {
     OpIndex src;
     OpIndex dst;
-    uint8_t src_port = 0;
-    uint8_t dst_port = 0;
-    EdgeKind kind = EdgeKind::DATA_FLOW;
-    uint8_t pad = 0;
-
-    // The port fields stay plain bytes so the struct keeps its layout lock.
-    // These setters carry the bound instead, so an assembly path that writes
-    // a port through them cannot store an out-of-range index.  The store
-    // states the port, so the check of it is an oracle of the test builds.
-    void set_src_port(uint8_t p) noexcept {
-        CRUCIBLE_PRE(::foundation::decide::in_range<uint8_t>(p, 0, kMaxPort));
-        src_port = p;
-        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, src_port == p);
-    }
-    void set_dst_port(uint8_t p) noexcept {
-        CRUCIBLE_PRE(::foundation::decide::in_range<uint8_t>(p, 0, kMaxPort));
-        dst_port = p;
-        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, dst_port == p);
-    }
+    EdgeLink link{};
 };
 
 // The owner of the epoch arena of the build of a trace.  The background

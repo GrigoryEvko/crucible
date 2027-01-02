@@ -147,7 +147,8 @@ void check_a_cut(Stream stream, std::uint64_t dropped, std::uint64_t taken, std:
 
     std::uint64_t const chunks = ops.chunk_count();
     std::uint64_t const edge = dropped + taken;
-    PendingOps cut = ops.take_oldest(kAlloc, taken);
+    crucible::BgBuildWork work{.floor_behind = records_at(edge).record_start(), .ops = ops.take_oldest(kAlloc, taken)};
+    PendingOps& cut = work.ops;
     CRUCIBLE_TEST_ASSERT(kTest, cut.size() == taken && ops.size() == kept);
     CRUCIBLE_TEST_ASSERT(kTest, counts_of(cut) == count_tails(stream, dropped, edge));
     CRUCIBLE_TEST_ASSERT(kTest, counts_of(ops) == count_tails(stream, edge, count));
@@ -156,8 +157,12 @@ void check_a_cut(Stream stream, std::uint64_t dropped, std::uint64_t taken, std:
     if (kept != 0) CRUCIBLE_TEST_ASSERT(kTest, ops.record_start(0) == records_at(edge).record_start());
     if (taken != 0) CRUCIBLE_TEST_ASSERT(kTest, cut.record_start(taken - 1) == records_at(edge - 1).record_start());
 
-    crucible::GatheredOps const gathered = cut.gather(kAlloc);
-    CRUCIBLE_TEST_ASSERT(kTest, cut.size() == 0 && cut.chunk_count() == 0);
+    // The records of a work go up to the floor behind it, so they hold those of its newest op.
+    CRUCIBLE_TEST_ASSERT(
+        kTest, work.record_count() == records_at(edge).record_start().raw() - records_at(dropped).record_start().raw());
+
+    crucible::GatheredOps const gathered = work.ops.gather(kAlloc);
+    CRUCIBLE_TEST_ASSERT(kTest, work.ops.size() == 0 && work.ops.chunk_count() == 0 && work.record_count() == 0);
     CRUCIBLE_TEST_ASSERT(kTest, gathered.ops.size() == taken && holds_labels_from(gathered, stream, dropped));
 
     // The kept ops go on with the next pushes, as the next iteration does.

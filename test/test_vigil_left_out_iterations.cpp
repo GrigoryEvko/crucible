@@ -84,15 +84,15 @@ void record_ops(Vigil& vigil, uint32_t ops, uint64_t family) {
 
 // Gives the ops of a family from the place first up to end, each with the most records of an op.
 void record_full_ops(Vigil& vigil, uint32_t first, uint32_t end, uint64_t family) {
-    ::fixy::FixedArray<crucible::TensorMeta, crucible::kMaxOpRecords> const records{};
+    ::fixy::FixedArray<crucible::TensorMeta, crucible::kMostLiveRecords> const records{};
     for (uint32_t place = first; place < end; ++place) {
         (void)vigil.take_entry_marks(vigil.mint_producer_context());
         TraceRing::Entry entry{};
         entry.schema_hash = crucible::SchemaHash{(family << 32) + 0x1000 + place};
         entry.shape_hash = crucible::ShapeHash{(family << 32) + 0x9000 + place};
-        entry.num_inputs = crucible::kMaxOpInputs;
-        entry.num_outputs = crucible::kMaxOpOutputs;
-        (void)crucible::test::record_synthetic(vigil, entry, records, crucible::kMaxOpRecords);
+        entry.num_inputs = crucible::kMostLiveRecords / 2;
+        entry.num_outputs = crucible::kMostLiveRecords / 2;
+        (void)crucible::test::record_synthetic(vigil, entry, records, crucible::kMostLiveRecords);
     }
 }
 
@@ -186,8 +186,8 @@ void test_an_idle_pipeline_takes_a_large_iteration() {
 // the recording must take the iteration, or no later one ever comes in.
 void test_an_idle_pipeline_with_a_full_log_takes_the_iteration() {
     // Two iterations leave less than one iteration of room in the smallest log.
-    constexpr uint32_t kOps = MetaLog::MIN_CAPACITY / crucible::kMaxOpRecords * 35 / 100;
-    constexpr uint64_t kRecords = uint64_t{kOps} * crucible::kMaxOpRecords;
+    constexpr uint32_t kOps = MetaLog::MIN_CAPACITY / crucible::kMostLiveRecords * 35 / 100;
+    constexpr uint64_t kRecords = uint64_t{kOps} * crucible::kMostLiveRecords;
     static_assert(2 * kRecords <= MetaLog::MIN_CAPACITY && 3 * kRecords > MetaLog::MIN_CAPACITY);
     // The first ops of an iteration bring the cut, and a flush waits for the room that it gives.
     constexpr uint32_t kOpsOfTheCut = 2 * IterationDetector::K + 1;
@@ -271,7 +271,7 @@ void test_no_region_holds_a_part_of_a_step(PartInRing part) {
 // last op before the mark comes.  A host that takes the CPU from the program there gives them that time, and then
 // the test starts again.
 void test_an_evaluation_after_a_step_that_stays_out_comes_in() {
-    constexpr uint32_t kOpsOfTheLog = MetaLog::MIN_CAPACITY / crucible::kMaxOpRecords;
+    constexpr uint32_t kOpsOfTheLog = MetaLog::MIN_CAPACITY / crucible::kMostLiveRecords;
     constexpr uint32_t kOpsOfTheFirst = kOpsOfTheLog * 60 / 100;
     constexpr uint32_t kOpsOfTheSecond = kOpsOfTheLog * 33 / 100;
     static_assert(kOpsOfTheFirst + 2 * kOpsOfTheSecond > kOpsOfTheLog);

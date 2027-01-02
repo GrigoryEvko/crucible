@@ -144,12 +144,18 @@ using LoadedRegionNode = ::fixy::Tagged<DagRef<RegionNode>, ::fixy::tags::source
 // 28 (2026-12-24): the content hash folds the metadata and the source of a tensor
 // in one step, and not in two.  The guard words and the bytes of an image keep
 // their places and their values, apart from the hash.
+// 29 (2027-01-02): the word of a source gives 18 bits to the op and 12 bits to the
+// port (StorageSource of crucible/Types.h), so an op holds at most 4,096 inputs and
+// 4,096 outputs, and a region at most 2^18 ops.  Version 28 gave them 24 bits and 6
+// bits.  One word then names another output, and the content hash folds the word.  So
+// a region of version 28 holds sources and a content hash that the current code reads
+// wrong, and the version refuses it.
 //
 // A later change of the guard word raises GUARD_WORD_VERSION of
 // crucible/GuardWordVersion.h and has its line there.  Each other change of the image,
 // and each other change of the content hash, raises CDAG_LAYOUT_VERSION, and the list
 // above names it.
-static constexpr FileLayoutVersion CDAG_LAYOUT_VERSION{27};
+static constexpr FileLayoutVersion CDAG_LAYOUT_VERSION{28};
 static constexpr CdagFormatVersion CDAG_VERSION =
     ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(file_version_of(CDAG_LAYOUT_VERSION));
 
@@ -166,11 +172,12 @@ struct CdagVersionCheck {
     return ::fixy::validate<CdagVersionCheck>(std::move(disk_version)).is_ok();
 }
 
-// Ceilings on the counts a header may declare, an order of magnitude above
-// anything a real trace reaches. A header is rejected against them before a
-// single byte of the body is trusted, so a fabricated count cannot provoke a
-// terabyte-scale allocation that only fails once the body turns out truncated.
-static constexpr uint32_t CDAG_MAX_OPS = 1u << 22;
+// Ceilings on the counts a header may declare. A header is rejected against
+// them before a single byte of the body is trusted, so a fabricated count
+// cannot provoke a terabyte-scale allocation that only fails once the body
+// turns out truncated.  The ops of a region are the ops that a source names.
+// The build refuses a longer trace (BuildRefusal::OpsPastTheSources).
+static constexpr uint32_t CDAG_MAX_OPS = StorageSource::MOST_OPS;
 // The slot ceiling is the allocator's own, not a slack figure: a loaded plan
 // goes straight into the allocator, whose matching precondition is only an
 // assumption in a release build. Deriving the two from one constant makes
@@ -596,6 +603,8 @@ inline constexpr size_t kTensorSlotWireBytes = ::fixy::encoded_size_v<TensorSlot
 // The bytes of one scalar of the tail of an op on the wire: the value, the
 // position and the kind byte (tail_kind_byte of crucible/ScalarTail.h).
 inline constexpr size_t kScalarTailSlotWireBytes = sizeof(int64_t) + 2;
+// The bytes of one tensor of an op on the wire: its descriptor, its source and its slot id.
+inline constexpr size_t kTensorWireBytes = ::fixy::encoded_size_v<TensorMeta> + sizeof(StorageSource) + sizeof(SlotId);
 
 // The zero bytes between the node kind and the merkle hash of a header.
 inline constexpr size_t kHeaderPadBytes = 7;
@@ -1129,6 +1138,12 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
             if (!entry_is_well_formed(probe)) [[unlikely]] {
                 return ::fixy::err(r.reason_or(LoadError::field_out_of_range));
             }
+        }
+
+        // The bytes that are left hold each tensor of the two counts, so a
+        // count that the image does not hold takes no arena memory.
+        if (!r.has_remaining(size_t{num_inputs} + num_outputs, kTensorWireBytes)) {
+            return ::fixy::err(r.reason_or(LoadError::truncated));
         }
 
         DagFrameRun<TensorMeta, Fresh> input_metas_run = frame.template array<TensorMeta>(a, num_inputs, TensorMeta{});

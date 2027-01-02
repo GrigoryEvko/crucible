@@ -20,7 +20,7 @@ using Bytes = ::fixy::Quantity<::fixy::unit::Byte, size_t>;
 using namespace crucible;
 
 static Edge E(uint32_t src, uint32_t dst, EdgeKind k = EdgeKind::DATA_FLOW) {
-    return Edge{.src = OpIndex{src}, .dst = OpIndex{dst}, .src_port = 0, .dst_port = 0, .kind = k, .pad = 0};
+    return Edge{.src = OpIndex{src}, .dst = OpIndex{dst}, .link = EdgeLink::of(0, 0, k)};
 }
 
 // The first edge of a run that holds one.
@@ -113,9 +113,9 @@ static void test_edge_kind_preserved() {
         bool saw_df = false, saw_alias = false, saw_cf = false;
         const OpIndex oi0{0};
         for (const Edge& e : g.fwd_of(oi0)) {
-            if (e.kind == EdgeKind::DATA_FLOW) saw_df = true;
-            if (e.kind == EdgeKind::ALIAS) saw_alias = true;
-            if (e.kind == EdgeKind::CONTROL_FLOW) saw_cf = true;
+            if (e.link.kind() == EdgeKind::DATA_FLOW) saw_df = true;
+            if (e.link.kind() == EdgeKind::ALIAS) saw_alias = true;
+            if (e.link.kind() == EdgeKind::CONTROL_FLOW) saw_cf = true;
         }
         CRUCIBLE_TEST_ASSERT(kTest, saw_df && saw_alias && saw_cf);
     });

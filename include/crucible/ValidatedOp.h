@@ -36,12 +36,19 @@
 
 namespace crucible {
 
-// The most inputs and the most outputs of one op.  The trust ladder refuses
-// an entry with more of either (entry_is_well_formed), so the records of each
-// op that the ladder admits fit kMaxOpRecords slots.
-inline constexpr uint16_t kMaxOpInputs = 64;
-inline constexpr uint16_t kMaxOpOutputs = 64;
+// The most inputs and the most outputs of one op: each port that a source and an
+// edge can name (StorageSource::MOST_PORTS of crucible/Types.h).  The trust ladder
+// refuses an entry with more of either (entry_is_well_formed), and so do the build of
+// a region and the load of an image.
+inline constexpr uint16_t kMaxOpInputs = StorageSource::MOST_PORTS;
+inline constexpr uint16_t kMaxOpOutputs = StorageSource::MOST_PORTS;
 inline constexpr uint32_t kMaxOpRecords = uint32_t{kMaxOpInputs} + uint32_t{kMaxOpOutputs};
+
+// The most records of an op that the record path of a Vigil takes: the slots of its
+// record stack (OpRecordStack).  A frame for more records does not open, and a sealed
+// list holds no more (OpRecordExtent), so no live op has more.  Only an op of a trace
+// file or of an image can.
+inline constexpr uint32_t kMostLiveRecords = 128;
 
 // The one validator of an entry from outside the process.  Each door that
 // makes an entry from outside values calls it: the C entries and the boxed
@@ -52,8 +59,8 @@ inline constexpr uint32_t kMaxOpRecords = uint32_t{kMaxOpInputs} + uint32_t{kMax
 //   - schema_hash != 0, because 0 is the invalid sentinel and the
 //     content hash and the region cache both key on this field
 //   - num_inputs at most kMaxOpInputs and num_outputs at most
-//     kMaxOpOutputs, so the records of the op fit the slots of an
-//     OpRecordStack
+//     kMaxOpOutputs, so the position of each record fits the port of a
+//     StorageSource and of an Edge
 //   - num_scalar_args at most 5, the width of Entry::scalar_values.  The
 //     trace build refuses a raw entry with a larger count
 //     (RunCountMismatch), and the validator refuses the entry first.
@@ -149,7 +156,7 @@ validate_entry_within_ceiling(TraceRing::FromPytorchEntry raw) noexcept {
 }
 
 // The slots of an OpRecordStack.
-using OpRecordSlots = ::foundation::core::WindowStack<TensorMeta, kMaxOpRecords>;
+using OpRecordSlots = ::foundation::core::WindowStack<TensorMeta, kMostLiveRecords>;
 
 // The slots into which an adapter writes the records of the ops that run on
 // the producer thread.  An op can run other ops before its records are
@@ -467,9 +474,9 @@ template <std::size_t N>
 using SealedRecords = ::fixy::Sealed<::fixy::FixedList<TensorMeta, N>>;
 
 // The extent of a sealed list that the mint takes: at least one slot, and no
-// more slots than the records that the ladder admits for one op.
+// more slots than the records of one live op.
 template <std::size_t N>
-concept OpRecordExtent = N > 0 && N <= kMaxOpRecords;
+concept OpRecordExtent = N > 0 && N <= kMostLiveRecords;
 
 // The three doors to a ValidatedOp.  Each one gives no op when the count of
 // the records is not the input count plus the output count of the entry.

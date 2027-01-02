@@ -191,11 +191,42 @@ inline constexpr ::fixy::Quantity<::fixy::unit::Byte, std::size_t> kRegionArenaB
     });
 }
 
+// A region of two ops with no plan: an op with the counts of tensors, and an op
+// that reads its last output.
+[[nodiscard]] inline DagRef<RegionNode> build_wide_region(::fixy::BumpArena<DagArena>& dag_arena, std::uint16_t inputs,
+                                                          std::uint16_t outputs) noexcept {
+    return ::foundation::core::with_arena_frame(dag_arena, [inputs, outputs](auto& frame) noexcept {
+        const auto alloc = test_alloc();
+        TensorMeta meta{};
+        meta.set_shape(vector_tensor_shape(tensor_dim(16)));
+        meta.dtype = ScalarType::Float;
+        auto ops_run = make_op_run(alloc, frame, 2);
+        const auto put_op = [&frame, &ops_run, &meta, alloc](std::size_t position, std::uint16_t input_count,
+                                                             StorageSource source,
+                                                             std::uint16_t output_count) noexcept {
+            const auto holder = hold_op(ops_run, position);
+            holder->schema_hash = SchemaHash{0xCAFE0000u + position};
+            TraceEntry::set_inputs(frame, holder, frame.array(alloc, input_count, meta),
+                                   frame.array(alloc, input_count, source), frame.array(alloc, input_count, SlotId{}));
+            TraceEntry::set_outputs(frame, holder, frame.array(alloc, output_count, meta),
+                                    frame.array(alloc, output_count, StorageSource{}),
+                                    frame.array(alloc, output_count, SlotId{}));
+        };
+        put_op(0, inputs, StorageSource{}, outputs);
+        // A source names no port past the last one of an op, so the reader of an
+        // op with more outputs names the last port that a source can name.
+        const std::uint16_t last_port = ::fixy::narrow<std::uint16_t>(::fixy::min(outputs, kMaxOpOutputs) - 1)
+                                            .expect("an op with an output has a last port");
+        put_op(1, 1, StorageSource::of_output(OpIndex{0}, last_port), 1);
+        return make_region(alloc, frame, ops_run).weaken();
+    });
+}
+
 // The image of a region, as the writer writes it.
 [[nodiscard]] inline SeedBytes region_image(const RegionNode& region) noexcept {
     ::fixy::HeapArray<std::byte> blank = ::fixy::mint_heap_array(
         test_alloc(),
-        ::fixy::HeapCount<std::byte>::expect_fits(std::size_t{1} << 16, "the count of the test fits a layout"),
+        ::fixy::HeapCount<std::byte>::expect_fits(region_image_size(region).raw(), "the image of a seed fits a layout"),
         std::byte{0});
     const auto [written, image] = ::fixy::with_mut(std::move(blank), [&region](auto run) noexcept {
         return serialize_region(::fixy::to(region), std::move(run));
@@ -236,6 +267,10 @@ inline void add_region_regressions(SeedList& seeds) noexcept {
              SeedSlotFault::dies_before_its_birth, SeedSlotFault::dies_past_the_region,
              SeedSlotFault::dies_before_its_use, SeedSlotFault::counted_as_external})
         add_seed(seeds, region_image(*build_seed_region(dag_arena, SeedPlan::two_slots, fault)));
+
+    // One input and one output past the ports that a source names.
+    add_seed(seeds, region_image(*build_wide_region(dag_arena, kMaxOpInputs + 1, 1)));
+    add_seed(seeds, region_image(*build_wide_region(dag_arena, 1, kMaxOpOutputs + 1)));
 }
 
 [[nodiscard]] inline SeedList seeds_region() noexcept {
@@ -243,6 +278,11 @@ inline void add_region_regressions(SeedList& seeds) noexcept {
     SeedList seeds = empty_seed_list();
     add_seed(seeds, region_image(*build_seed_region(dag_arena, SeedPlan::none)));
     add_seed(seeds, region_image(*build_seed_region(dag_arena, SeedPlan::two_slots)));
+    // Ops past 32 tensors, past 64, and with the most of them.
+    for (const std::uint16_t count : ::fixy::FixedArray<std::uint16_t, 3>{33, 65, kMaxOpInputs}) {
+        add_seed(seeds, region_image(*build_wide_region(dag_arena, count, 1)));
+        add_seed(seeds, region_image(*build_wide_region(dag_arena, 1, count)));
+    }
     add_region_regressions(seeds);
     return seeds;
 }

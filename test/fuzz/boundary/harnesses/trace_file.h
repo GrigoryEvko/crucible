@@ -51,6 +51,31 @@ namespace crucible::fuzz::boundary {
     return seed.finish();
 }
 
+// The bytes of one operation with the counts of tensors, its metadata records, no
+// tail and no name.
+[[nodiscard]] inline SeedBytes write_wide_trace_seed(std::uint16_t inputs, std::uint16_t outputs) noexcept {
+    SeedWriter seed{};
+    const std::uint32_t tensors = std::uint32_t{inputs} + outputs;
+    const auto header = encode_trace_header(1, tensors);
+    seed.append_bytes(header.view());
+    TraceOpRecord record{};
+    record.schema_hash = SchemaHash{0xABCD};
+    record.num_inputs = inputs;
+    record.num_outputs = outputs;
+    const auto op = encode_trace_op(record);
+    seed.append_bytes(op.view());
+    TensorMeta meta{};
+    meta.set_shape(vector_tensor_shape(tensor_dim(4)));
+    meta.dtype = ScalarType::Float;
+    const auto meta_bytes = encode_trace_meta(meta);
+    for (std::uint32_t tensor = 0; tensor < tensors; ++tensor)
+        seed.append_bytes(meta_bytes.view());
+    // No tail and no name.
+    seed.append_raw(std::uint32_t{0});
+    seed.append_raw(std::uint32_t{0});
+    return seed.finish();
+}
+
 // The hash that the reserve of the harness holds for the name aten::x.  The
 // second hash of the first seed is 0xABCE, so one flip of its lowest bit
 // gives the reserved hash.
@@ -68,16 +93,22 @@ inline constexpr SchemaHash kHarnessReservedHash{0xABCF};
 // aten::x loads.
 inline constexpr SchemaNameReserve kHarnessReserve{SchemaNameSearchOf<&find_harness_reserved_name>{}};
 
-// Three seeds of the version that the loader reads.  The first trace loads,
+// Seeds of the version that the loader reads.  The first trace loads,
 // with each of its two names, so the fuzzer starts from a trace that loads.
 // The second trace gives one hash the name aten::x and then aten::y, and the
 // load refuses the repeated hash whole.  The third trace gives the reserved
 // hash the name aten::y, and the load refuses it before it registers a name.
+// The others hold an op past 32 tensors, past 64, with the most inputs or
+// outputs, and with one more, which the load refuses.
 [[nodiscard]] inline SeedList seeds_trace_file() noexcept {
     SeedList seeds = empty_seed_list();
     add_seed(seeds, write_trace_seed(SchemaHash{0xABCE}));
     add_seed(seeds, write_trace_seed(SchemaHash{0xABCD}));
     add_seed(seeds, write_trace_seed(kHarnessReservedHash));
+    for (const std::uint16_t count : ::fixy::FixedArray<std::uint16_t, 4>{33, 65, kMaxOpInputs, kMaxOpInputs + 1}) {
+        add_seed(seeds, write_wide_trace_seed(count, 0));
+        add_seed(seeds, write_wide_trace_seed(0, count));
+    }
     return seeds;
 }
 

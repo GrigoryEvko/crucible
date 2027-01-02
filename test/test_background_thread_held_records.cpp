@@ -46,15 +46,15 @@ struct Program final {
 };
 
 // The largest op, so a small count of ops fills the log.
-constexpr Program kLargeOps{.inputs = crucible::kMaxOpInputs, .outputs = crucible::kMaxOpOutputs};
+constexpr Program kLargeOps{.inputs = crucible::kMostLiveRecords / 2, .outputs = crucible::kMostLiveRecords / 2};
 // An op of a usual size, for a log of the default size.
 constexpr Program kUsualOps{.inputs = 3, .outputs = 1};
 
 // The smallest log.
 constexpr ::fixy::ByteCount kSmallBudget{MetaLog::MIN_CAPACITY * sizeof(TensorMeta)};
-constexpr uint32_t kOpsOfSmallLog = MetaLog::MIN_CAPACITY / crucible::kMaxOpRecords;
+constexpr uint32_t kOpsOfSmallLog = MetaLog::MIN_CAPACITY / crucible::kMostLiveRecords;
 
-using MostRecords = ::fixy::FixedArray<TensorMeta, crucible::kMaxOpRecords>;
+using MostRecords = ::fixy::FixedArray<TensorMeta, crucible::kMostLiveRecords>;
 
 // Records of one shape with no data address, so an op gets no slot of a plan.
 [[nodiscard]] MostRecords make_records() noexcept {
@@ -86,7 +86,7 @@ public:
         const ::fixy::View<const TensorMeta> records =
             records_.view()
                 .window(0, uint32_t{program_.inputs} + uint32_t{program_.outputs})
-                .expect("an op holds at most kMaxOpRecords");
+                .expect("an op holds at most kMostLiveRecords");
         for (uint32_t op = 0; op < ops; ++op) {
             MetaIndex start = rig_->append_metas(records);
             if (!start.is_valid() || !rig_->has_room()) flush();

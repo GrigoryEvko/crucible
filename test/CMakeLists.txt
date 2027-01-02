@@ -462,6 +462,8 @@ crucible_test(test_background_thread_fork)
 # preset, a release before the copy races the write of the producer into a
 # copied slot and stops the test.
 crucible_test(test_background_thread_copy_before_release)
+# The ops with the most ports, and the trace with the most ops, that a source names.
+crucible_test(test_background_thread_widest_ops)
 # The detect stage lets go of ops before their records fill the metadata log.
 crucible_test(test_background_thread_held_records)
 # The program waits at a full buffer of the recording.  A wait that misses its wake
@@ -5370,8 +5372,8 @@ crucible_neg_compile_test(neg_validated_entry_door_member
   "crucible::detail::EntryLadderDoor::retag_\\(crucible::TraceRing::FromPytorchEntry\\). is private within this context"
   "ValidatedOp.h:[0-9]+:[0-9]+: note: declared private here")
 crucible_neg_compile_test(neg_validated_entry_ceiling_past_ladder
-  "no matching function for call to .validate_entry_within_ceiling<65>\\(crucible::TraceRing::FromPytorchEntry\\)."
-  "satisfaction of .LadderCeiling<Capacity>. \\[with Capacity = 65\\]")
+  "no matching function for call to .validate_entry_within_ceiling<[^>]+>\\(crucible::TraceRing::FromPytorchEntry\\)."
+  "satisfaction of .LadderCeiling<Capacity>. \\[with Capacity = 4097\\]")
 # The records of an op have no writer while the op lives.  The three
 # fixtures give the mint a View, a named ViewMut and a temporary Sealed list,
 # and each deleted twin gives its reason.

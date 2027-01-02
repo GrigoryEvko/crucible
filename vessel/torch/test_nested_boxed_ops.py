@@ -73,9 +73,8 @@ MAX_ITERATIONS = 60
 # unwind does not close fills the stack after four calls.
 FAILURES = 8
 
-# The most inputs and the most outputs of one operation (kMaxOpInputs and
-# kMaxOpOutputs of crucible/ValidatedOp.h).  An operation with each of them
-# needs each slot of the record stack.
+# The inputs and the outputs of an operation that needs each slot of the record
+# stack (kMostLiveRecords of crucible/ValidatedOp.h).
 MAX_OP_INPUTS = 64
 MAX_OP_OUTPUTS = 64
 

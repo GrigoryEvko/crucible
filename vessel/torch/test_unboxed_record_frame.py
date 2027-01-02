@@ -54,9 +54,8 @@ from test_record_coverage import MAX_ITERATIONS, TraceOp, read_trace, schema_has
 
 Meta = CrucibleMeta
 
-# The most inputs and the most outputs of one operation (kMaxOpInputs and
-# kMaxOpOutputs of crucible/ValidatedOp.h).  An operation with each of them
-# needs each slot of the record stack.
+# The inputs and the outputs of an operation that needs each slot of the record
+# stack (kMostLiveRecords of crucible/ValidatedOp.h).
 MAX_OP_INPUTS = 64
 MAX_OP_OUTPUTS = 64
 

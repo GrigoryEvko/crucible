@@ -360,12 +360,7 @@ int run_bench(::fixy::os::Args const& arguments) {
             for (Edge& edge : edges) {
                 const uint32_t src = static_cast<uint32_t>(bench_rand() % NUM_OPS);
                 const uint32_t dst = ::fixy::min(src + 1 + static_cast<uint32_t>(bench_rand() % 5), NUM_OPS - 1);
-                edge = Edge{.src = OpIndex{src},
-                            .dst = OpIndex{dst},
-                            .src_port = 0,
-                            .dst_port = 0,
-                            .kind = EdgeKind::DATA_FLOW,
-                            .pad = 0};
+                edge = Edge{.src = OpIndex{src}, .dst = OpIndex{dst}, .link = EdgeLink::of(0, 0, EdgeKind::DATA_FLOW)};
             }
             // One scratch serves each sample.  Its mint reserves the budget and
             // its unmap gives it back, so a scratch in the sample would time

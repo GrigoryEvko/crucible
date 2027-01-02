@@ -64,10 +64,17 @@ namespace vessel_entries {
 
 inline constexpr ::fixy::TextView kName{"vessel_entries"};
 
-// The most commands of one input, and the most records of one op.  An op of
-// more records takes the same path of the ladder.
+// The most commands of one input, and the most records of one op that the input holds.
 inline constexpr std::size_t kMaxCommands = 64;
 inline constexpr std::size_t kMaxRecordsOfAnOp = 8;
+
+// The counts of the records of a wide op: past the records of a frame of the
+// vessel, past 64, at the slots of a record stack and at the ports of a source,
+// with one past each of the last two.  A count byte from kFirstWideCount on names one of
+// them, and the op takes the records of the input again and again.
+inline constexpr ::fixy::FixedArray<std::uint16_t, 8> kWideCounts{
+    33, 65, kMostLiveRecords, kMostLiveRecords + 1, kMaxOpInputs, kMaxOpInputs + 1, kMaxOpRecords, kMaxOpRecords + 1};
+inline constexpr std::uint8_t kFirstWideCount = 0xF0;
 
 // The longest name of a command, past the bound of the door, so the fuzzer
 // reaches the refusal of a long name.
@@ -274,14 +281,22 @@ inline void check_validate(InputCursor& cursor) noexcept {
         entry.set_data_slots(data);
         is_slot_word = true;
     }
-    const std::size_t count = cursor.take<std::uint8_t>() % (kMaxRecordsOfAnOp + 1);
-    ::fixy::FixedList<TensorMeta, kMaxRecordsOfAnOp> records{};
-    for (std::size_t position = 0; position < count; ++position) {
+    const std::uint8_t count_byte = cursor.take<std::uint8_t>();
+    const std::size_t count = count_byte < kFirstWideCount
+                                ? count_byte % (kMaxRecordsOfAnOp + 1)
+                                : kWideCounts.at(::fixy::Index<kWideCounts.size()>::mask(count_byte));
+    ::fixy::FixedList<TensorMeta, kMaxRecordsOfAnOp> read{};
+    for (std::size_t position = 0; position < ::fixy::min(count, kMaxRecordsOfAnOp); ++position) {
         ::fixy::Option<TensorMeta> decoded = vessel::decode_ffi_meta(take_record(cursor));
         if (decoded.is_none()) return;
-        if (records.append(std::move(decoded).expect("the test above found the meta")).is_err()) return;
+        if (read.append(std::move(decoded).expect("the test above found the meta")).is_err()) return;
     }
     if (!is_slot_word) return;
+    ::fixy::HeapArray<TensorMeta> records = ::fixy::mint_heap_array_with<TensorMeta>(
+        test_alloc(), ::fixy::HeapCount<TensorMeta>::expect_fits(count, "the records of an op fit a layout"),
+        [&read](std::size_t position) noexcept {
+            return *read.view().get(position % read.size()).expect("an op with a record read one");
+        });
 
     const bool is_entry_held = entry.schema_hash.raw() != 0 && entry.num_inputs <= kMaxOpInputs
                             && entry.num_outputs <= kMaxOpOutputs && entry.num_scalar_args <= 5
@@ -493,37 +508,59 @@ inline void check_release() noexcept {
     CRUCIBLE_FUZZ_CLAIM(kName, lends_vigil(live));
 }
 
-// Writes one command of each kind into seed.
+// A record of a C caller with two lanes and the rank.  The decode takes the rank 2,
+// and it refuses a rank past kMaxTensorNDim.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[append-commands]: the harness reads and writes the fields of a CrucibleMeta of a C caller")
-inline void append_commands(SeedWriter& seed) noexcept {
-    CrucibleMeta held{};
-    held.sizes[0] = 3;
-    held.sizes[1] = 5;
-    held.strides[0] = 5;
-    held.strides[1] = 1;
-    held.data_ptr = std::bit_cast<void*>(std::uintptr_t{0x2000});
-    held.ndim = 2;
-    held.dtype = static_cast<std::int8_t>(ScalarType::Float);
-    held.device_idx = -1;
-    held.flags = meta_flags::IS_CONTIGUOUS;
-    held.storage_nbytes = 60;
-    CrucibleMeta wide = held;
-    wide.ndim = kMaxTensorNDim + 1;
+[[nodiscard]] inline CrucibleMeta seed_record(std::uint8_t rank) noexcept {
+    CrucibleMeta record{};
+    record.sizes[0] = 3;
+    record.sizes[1] = 5;
+    record.strides[0] = 5;
+    record.strides[1] = 1;
+    record.data_ptr = std::bit_cast<void*>(std::uintptr_t{0x2000});
+    record.ndim = rank;
+    record.dtype = static_cast<std::int8_t>(ScalarType::Float);
+    record.device_idx = -1;
+    record.flags = meta_flags::IS_CONTIGUOUS;
+    record.storage_nbytes = 60;
+    return record;
+}
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-    seed.append_raw(Command::Decode);
-    append_record(seed, held);
-    seed.append_raw(Command::Decode);
-    append_record(seed, wide);
-
+// Writes an op with one data scalar into seed.  The count byte tells the records
+// of the op (check_validate).  O(min(inputs + outputs, kMaxRecordsOfAnOp)).
+inline void append_op(SeedWriter& seed, std::uint16_t inputs, std::uint16_t outputs, std::uint8_t count_byte) noexcept {
     seed.append_raw(Command::Validate);
     seed.append_raw(std::uint64_t{0xABCD});
-    seed.append_raw(std::uint16_t{1});
-    seed.append_raw(std::uint16_t{1});
+    seed.append_raw(inputs);
+    seed.append_raw(outputs);
     seed.append_raw(std::uint8_t{1});
     seed.append_raw(std::uint8_t{1});
-    seed.append_raw(std::uint8_t{2});
-    append_record(seed, held);
-    append_record(seed, held);
+    seed.append_raw(count_byte);
+    for (std::size_t record = 0; record < ::fixy::min(std::size_t{inputs} + outputs, kMaxRecordsOfAnOp); ++record)
+        append_record(seed, seed_record(2));
+}
+
+// Writes an op of each wide count into seed, with its inputs first, and an op
+// with one input too many.
+inline void append_wide_ops(SeedWriter& seed) noexcept {
+    std::uint8_t count_byte = kFirstWideCount;
+    for (const std::uint16_t count : kWideCounts) {
+        const std::uint16_t inputs = ::fixy::min(count, kMaxOpInputs);
+        append_op(seed, inputs, ::fixy::narrow<std::uint16_t>(count - inputs).expect("the outputs fit 16 bits"),
+                  count_byte);
+        if (count == kMaxOpInputs + 1) append_op(seed, count, 0, count_byte);
+        ++count_byte;
+    }
+}
+
+// Writes one command of each kind into seed.
+inline void append_commands(SeedWriter& seed) noexcept {
+    seed.append_raw(Command::Decode);
+    append_record(seed, seed_record(2));
+    seed.append_raw(Command::Decode);
+    append_record(seed, seed_record(kMaxTensorNDim + 1));
+    append_op(seed, 1, 1, 2);
 
     seed.append_raw(Command::Array);
     seed.append_raw(std::uint64_t{0x1000});
@@ -541,7 +578,7 @@ inline void append_commands(SeedWriter& seed) noexcept {
     const auto append_name = [&seed](Command command, std::uint64_t hash, ::fixy::TextView name) noexcept {
         seed.append_raw(command);
         seed.append_raw(hash);
-        seed.append_raw(static_cast<std::uint16_t>(name.size()));
+        seed.append_raw(::fixy::narrow<std::uint16_t>(name.size()).expect("the length of a name fits 16 bits"));
         seed.append_text(name);
     };
     append_name(Command::Name, 0xC1, "aten::first");
@@ -572,23 +609,25 @@ inline void append_commands(SeedWriter& seed) noexcept {
     append_word(WordForm::Live, 0);
     append_word(WordForm::OtherGeneration, std::uint64_t{1} << vessel::kGenerationShift);
 }
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 }  // namespace vessel_entries
 
-// Two seeds: one command of each kind with the global schema table open, and
+// Three seeds: one command of each kind with the global schema table open,
 // the same commands with the global table sealed, so the names go to the late
-// table, as for the C entry of a live Vigil.
+// table, as for the C entry of a live Vigil, and the wide ops.
 [[nodiscard]] inline SeedList seeds_vessel_entries() noexcept {
+    using vessel_entries::TableState;
     SeedList seeds = empty_seed_list();
-    const ::fixy::FixedArray<vessel_entries::TableState, 2> states{vessel_entries::TableState::GlobalOpen,
-                                                                   vessel_entries::TableState::GlobalSealed};
-    for (const vessel_entries::TableState state : states) {
+    for (const TableState state : ::fixy::FixedArray<TableState, 2>{TableState::GlobalOpen, TableState::GlobalSealed}) {
         SeedWriter seed{};
         seed.append_raw(state);
         vessel_entries::append_commands(seed);
         add_seed(seeds, seed.finish());
     }
+    SeedWriter wide{};
+    wide.append_raw(TableState::GlobalOpen);
+    vessel_entries::append_wide_ops(wide);
+    add_seed(seeds, wide.finish());
     return seeds;
 }
 

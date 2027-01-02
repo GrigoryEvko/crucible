@@ -269,7 +269,7 @@ void test_an_ask_gets_more_than_one_batch() {
 // log, also when each op holds the most tensors that an op can hold.  So no wait
 // fills a log.
 void test_a_full_batch_of_large_ops_fits_the_log() {
-    constexpr uint32_t kRecords = crucible::kMaxOpRecords;
+    constexpr uint32_t kRecords = crucible::kMostLiveRecords;
     TraceRig rig{};
     ::fixy::FixedList<crucible::TensorMeta, kRecords> records{};
     for (uint32_t record = 0; record < kRecords; ++record)
@@ -279,8 +279,8 @@ void test_a_full_batch_of_large_ops_fits_the_log() {
         CRUCIBLE_TEST_ASSERT(kTest, start != MetaIndex::none());
         TraceRing::Entry entry{};
         entry.schema_hash = crucible::SchemaHash{0x900 + position};
-        entry.num_inputs = crucible::kMaxOpInputs;
-        entry.num_outputs = crucible::kMaxOpOutputs;
+        entry.num_inputs = kRecords / 2;
+        entry.num_outputs = kRecords / 2;
         CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry, start));
     };
     with_parked_drain(rig, [&rig, &record_large_op](BackgroundThread const&) noexcept {

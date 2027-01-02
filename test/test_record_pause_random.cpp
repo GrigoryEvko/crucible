@@ -99,7 +99,7 @@ struct Model final {
     }
 };
 
-using MostRecords = ::fixy::FixedArray<TensorMeta, crucible::kMaxOpRecords>;
+using MostRecords = ::fixy::FixedArray<TensorMeta, crucible::kMostLiveRecords>;
 
 [[nodiscard]] TensorMeta meta_of(uint64_t size) noexcept {
     const ::fixy::FixedArray<crucible::TensorDim, 1> sizes{
@@ -128,12 +128,12 @@ void give_op(Vigil& vigil, Model const& model, uint32_t place, MostRecords& reco
         meta.data_ptr = crucible::mint_synthetic_data_ptr(
             crucible::SyntheticAddress{0x10000000 + uint64_t{place % 4096} * 0x1000000});
     for (uint32_t at = 0; at < count; ++at)
-        records.set(::fixy::Index<crucible::kMaxOpRecords>::check(at).expect("a place of a record"), meta);
+        records.set(::fixy::Index<crucible::kMostLiveRecords>::check(at).expect("a place of a record"), meta);
     TraceRing::Entry entry{};
     entry.schema_hash = model.schema_at(place);
     entry.shape_hash = crucible::ShapeHash{mix(model.hash_at(place) + 1) | 1};
     entry.num_inputs =
-        ::fixy::narrow<uint16_t>(::fixy::min(count, uint32_t{crucible::kMaxOpInputs})).expect("a count of inputs");
+        ::fixy::narrow<uint16_t>(::fixy::min(count, crucible::kMostLiveRecords / 2)).expect("a count of inputs");
     entry.num_outputs = ::fixy::narrow<uint16_t>(count - entry.num_inputs).expect("a count of outputs");
     if (model.has_tail_at(place)) {
         ScalarTail tail{};
@@ -166,7 +166,7 @@ struct Plan final {
             at, Model{.key = random.below(kNever),
                       .ops = least_ops + word_of(random.below(most)),
                       .records_one_in = word_of(1 + random.below(6)),
-                      .most_records = word_of(random.happens(3) ? crucible::kMaxOpRecords : 1 + random.below(6)),
+                      .most_records = word_of(random.happens(3) ? crucible::kMostLiveRecords : 1 + random.below(6)),
                       .tail_one_in = word_of(random.happens(2) ? 0 : 1 + random.below(4))});
     }
     return plan;

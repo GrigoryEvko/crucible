@@ -71,17 +71,14 @@ struct NestMark {
 
 // The bytes of one build epoch: the sum of each spend of a build of a work of
 // the record path, at its largest.  The detect stage cuts a work of at most
-// IterationDetector::MAX_PERIOD ops.  The trust ladder holds each op at most
-// Edge::kMaxPort + 1 inputs and as many outputs.  Each spend of a count of
-// tensors comes after the build finds the run of the metadata of the work in
-// the log (mint_published_run), so the tensors of a work are also at most the
-// records of the largest log, MetaLog::MAX_CAPACITY.  So a work that the record
-// path gives meets no spend past the budget.  Complexity: compile time only.
+// IterationDetector::MAX_PERIOD ops.  Each spend of a count of tensors comes
+// after the build finds the run of the metadata of the work in the log
+// (mint_published_run), so the tensors of a work are at most the records of the
+// largest log, MetaLog::MAX_CAPACITY.  So a work that the record path gives
+// meets no spend past the budget.  Complexity: compile time only.
 consteval ::fixy::ByteCount TraceScratch::Arena::epoch_budget() noexcept {
     constexpr std::size_t ops = IterationDetector::MAX_PERIOD;
-    constexpr std::size_t ports = ::fixy::strict_add(std::size_t{Edge::kMaxPort}, std::size_t{1});
-    constexpr std::size_t tensors = ::fixy::min(::fixy::strict_mul(::fixy::strict_mul(std::size_t{2}, ports), ops),
-                                                std::size_t{MetaLog::MAX_CAPACITY});
+    constexpr std::size_t tensors = MetaLog::MAX_CAPACITY;
     // build_trace_columns_: the plan of the partition and the local edges.
     std::size_t const plan = ::fixy::epoch_run_bytes<std::size_t>(::fixy::strict_mul(ops, BuildPlan::row_words));
     std::size_t const local_edges = ::fixy::epoch_run_bytes<Edge>(tensors);
@@ -213,6 +210,10 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     // An op index has 32 bits, so a trace of more than 0xFFFFFFFF ops ends
     // the process here.  The count is a fact of the trace, not of the scope.
     const uint32_t count = ::fixy::narrow<uint32_t>(trace_data.size()).expect("the ops of a trace fit an op index");
+    // A source names each op of the trace, so the fill makes no word of an op
+    // past the last one that a source names.
+    if (count > StorageSource::MOST_OPS) [[unlikely]]
+        return ::fixy::err(BuildRefusal::OpsPastTheSources);
 
     // Scan for totals and for metadata-log overflow.  A metadata index is a
     // count of records with 64 bits, and the arithmetic on it keeps 64 bits.
@@ -246,9 +247,9 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
         // A raw entry of the ring, a test or a trace file skips the ladder, so
         // the scan refuses them too.  The fill then reads the data slots of
         // each op (scalar_kinds of TraceRing.h), and writes the position of
-        // each input and each output in a port of at most Edge::kMaxPort.
+        // each input and each output in the port of a source and of an edge.
         has_entry_past_the_ladder |=
-            re.data_slots().is_none() || ::fixy::max(re.num_inputs, re.num_outputs) > Edge::kMaxPort + 1;
+            re.data_slots().is_none() || re.num_inputs > kMaxOpInputs || re.num_outputs > kMaxOpOutputs;
         if (ms.is_valid()) {
             if (!first_meta.is_valid()) {
                 first_meta = ms;
@@ -667,15 +668,12 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
                         // check does not depend on the contract evaluation
                         // semantic, which is a per-target build option.  The
                         // scan refused an op with more ports than an edge holds,
-                        // so each port of j fits Edge::kMaxPort.
+                        // so each port of j fits the link.
                         *local_edges.get(num_edges).expect(
                             "the edge scratch holds an edge for each input and each output") =
                             Edge{.src = written.op,
                                  .dst = OpIndex{i},
-                                 .src_port = written.port,
-                                 .dst_port = static_cast<uint8_t>(j),
-                                 .kind = EdgeKind::DATA_FLOW,
-                                 .pad = 0};
+                                 .link = EdgeLink::of(written.port, j, EdgeKind::DATA_FLOW)};
                         ++num_edges;
                     }
                     // A slot id at or past slot_cap names no slot of this call.
@@ -732,7 +730,7 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
             const uint64_t output_span = span_bytes_of_(output_meta);
             // The scan refused an op with more ports than an edge holds, so
             // each position of an output fits a port.
-            const StorageSource written = StorageSource::of_output(OpIndex{i}, static_cast<uint8_t>(j));
+            const StorageSource written = StorageSource::of_output(OpIndex{i}, j);
             const PtrSlotPosition found = ptr_map_find(state.scratch_map_, local_gen, output_key);
 
             // The source of an output is the source of its storage before the
@@ -803,13 +801,8 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
                         // The same bound as the data-flow edge above, with the
                         // same check of the element.
                         *local_edges.get(num_edges).expect(
-                            "the edge scratch holds an edge for each input and each output") =
-                            Edge{.src = last.op,
-                                 .dst = OpIndex{i},
-                                 .src_port = last.port,
-                                 .dst_port = static_cast<uint8_t>(j),
-                                 .kind = EdgeKind::ALIAS,
-                                 .pad = 0};
+                            "the edge scratch holds an edge for each input and each output") = Edge{
+                            .src = last.op, .dst = OpIndex{i}, .link = EdgeLink::of(last.port, j, EdgeKind::ALIAS)};
                         ++num_edges;
                     }
                     state.scratch_map_.with_masked(position,

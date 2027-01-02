@@ -581,10 +581,9 @@ void test_each_storage_gets_a_slot() {
     ::fixy::check::pass(kTest, "  each_storage_gets_a_slot:                  PASSED\n");
 }
 
-// Two raw entries that the trust ladder refuses: a word of the data slots
-// that names slot 7, and an op of 300 inputs.  The build of the first ended
-// the process at scalar_kinds before, and the build of the second wrote the
-// port of each input in a byte, so two ports aliased.  The scan refuses each.
+// Three raw entries that the trust ladder refuses: a word of the data slots
+// that names slot 7, and an op with one input and an op with one output past the
+// ports of a source.  The scan refuses each, so the fill writes no such port.
 template <class Stopped>
 static void check_raw_entries_past_the_ladder_refuse_the_build(crucible::test::RigLog& metalog,
                                                                Stopped& stopped) noexcept {
@@ -597,26 +596,35 @@ static void check_raw_entries_past_the_ladder_refuse_the_build(crucible::test::R
     data_past_the_slots.data_slot_bits = 0x80;
     Work data_work;
     data_work.push_row(data_past_the_slots, MetaIndex::none(), crucible::OpDepth{});
-    TraceRing::Entry wide = Work::output_entry(1);
-    wide.num_outputs = 0;
-    wide.num_inputs = 300;
-    Work wide_work;
-    wide_work.push_row(wide, MetaIndex{0}, crucible::OpDepth{});
+    TraceRing::Entry many_inputs = Work::output_entry(1);
+    many_inputs.num_outputs = 0;
+    many_inputs.num_inputs = crucible::kMaxOpInputs + 1;
+    Work inputs_work;
+    inputs_work.push_row(many_inputs, MetaIndex{0}, crucible::OpDepth{});
+    TraceRing::Entry many_outputs = Work::output_entry(2);
+    many_outputs.num_outputs = crucible::kMaxOpOutputs + 1;
+    Work outputs_work;
+    outputs_work.push_row(many_outputs, MetaIndex{0}, crucible::OpDepth{});
 
-    const auto build = [&data_work, &wide_work, log, numerics, &test, &scratch](BuildState& state) noexcept {
-        scratch.arena.with_epoch<TwoGraphs>([&data_work, &wide_work, &state, log, numerics,
-                                             alloc = test.alloc](crucible::TraceScratch::Epoch& epoch,
-                                                                 crucible::TraceGraphSlot data_slot,
-                                                                 crucible::TraceGraphSlot wide_slot) noexcept {
-            const BackgroundThread::TraceBuild data_refused =
-                data_work.build(state, log, numerics, alloc, epoch, std::move(data_slot));
-            CRUCIBLE_TEST_ASSERT(kTest, data_refused.err().expect("a data slot past the slots refuses the build")
-                                            == BackgroundThread::BuildRefusal::EntryPastTheLadder);
-            const BackgroundThread::TraceBuild wide_refused =
-                wide_work.build(state, log, numerics, alloc, epoch, std::move(wide_slot));
-            CRUCIBLE_TEST_ASSERT(kTest, wide_refused.err().expect("an op of 300 inputs refuses the build")
-                                            == BackgroundThread::BuildRefusal::EntryPastTheLadder);
-        });
+    const auto build = [&data_work, &inputs_work, &outputs_work, log, numerics, &test,
+                        &scratch](BuildState& state) noexcept {
+        scratch.arena.with_epoch<ThreeGraphs>(
+            [&data_work, &inputs_work, &outputs_work, &state, log, numerics,
+             alloc = test.alloc](crucible::TraceScratch::Epoch& epoch, crucible::TraceGraphSlot data_slot,
+                                 crucible::TraceGraphSlot inputs_slot, crucible::TraceGraphSlot outputs_slot) noexcept {
+                const BackgroundThread::TraceBuild data_refused =
+                    data_work.build(state, log, numerics, alloc, epoch, std::move(data_slot));
+                CRUCIBLE_TEST_ASSERT(kTest, data_refused.err().expect("a data slot past the slots refuses the build")
+                                                == BackgroundThread::BuildRefusal::EntryPastTheLadder);
+                const BackgroundThread::TraceBuild inputs_refused =
+                    inputs_work.build(state, log, numerics, alloc, epoch, std::move(inputs_slot));
+                CRUCIBLE_TEST_ASSERT(kTest, inputs_refused.err().expect("one input past the ports refuses the build")
+                                                == BackgroundThread::BuildRefusal::EntryPastTheLadder);
+                const BackgroundThread::TraceBuild outputs_refused =
+                    outputs_work.build(state, log, numerics, alloc, epoch, std::move(outputs_slot));
+                CRUCIBLE_TEST_ASSERT(kTest, outputs_refused.err().expect("one output past the ports refuses the build")
+                                                == BackgroundThread::BuildRefusal::EntryPastTheLadder);
+            });
     };
     stopped.with_trace_build_state(build);
 }

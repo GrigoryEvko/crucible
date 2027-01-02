@@ -11,6 +11,8 @@ check runs through the two entries:
     count           a count of records that is not the inputs plus the outputs
                     gives REFUSED
     broken record   a record with the gradient byte 2 gives REFUSED
+    many inputs     100 inputs and one output give RECORD, because their records
+                    fit the record stack of the Vigil
     too many        more records than the record stack of the Vigil holds gives
                     REFUSED from crucible_dispatch_op.  crucible_dispatch_op_ex
                     keeps the first 32 records, as the native paths do, so it
@@ -59,7 +61,7 @@ torch.set_num_interop_threads(1)
 Meta = crucible_native.CrucibleMeta
 DispatchResult = crucible_native.CrucibleDispatchResult
 
-# The slots of the record stack of a Vigil (kMaxOpRecords of
+# The slots of the record stack of a Vigil (kMostLiveRecords of
 # crucible/ValidatedOp.h).
 MAX_OP_RECORDS = 128
 
@@ -159,6 +161,7 @@ def run_entry(entry: str, call, handle: int, too_many_action: DispatchAction) ->
     check(problems, entry, "three records for one input and one output", call(handle, 1, 1, three, 3),
           DispatchAction.REFUSED)
     check(problems, entry, "a record with the gradient byte 2", call(handle, 1, 1, broken, 2), DispatchAction.REFUSED)
+    check(problems, entry, "100 inputs and one output", call(handle, 100, 1, records(101), 101), DispatchAction.RECORD)
     check(problems, entry, f"{MAX_OP_RECORDS + 1} records", call(handle, 64, 65, too_many, MAX_OP_RECORDS + 1),
           too_many_action)
     check(problems, entry, "an op with one input and one output after the refused ops", call(handle, 1, 1, pair, 2),

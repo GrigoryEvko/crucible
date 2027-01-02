@@ -58,7 +58,7 @@ using crucible::TraceEntry;
 auto g_test = ::foundation::effects::testing::test();
 
 // The output of an op of the region with the position port.
-[[nodiscard]] StorageSource output_of(uint32_t op, uint8_t port = 0) {
+[[nodiscard]] StorageSource output_of(uint32_t op, uint16_t port = 0) {
     return StorageSource::of_output(OpIndex{op}, port);
 }
 

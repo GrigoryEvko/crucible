@@ -1259,16 +1259,23 @@ constexpr uint64_t kCaseSchemaHash = 0xC0DE0001ULL;
 template <uint32_t MetaCount>
 static ::fixy::Result<LoadedTrace, TraceLoadError> load_one_op_with_metas(InputCount const& num_inputs,
                                                                           OutputCount const& num_outputs) {
-    constexpr std::size_t kBytes =
-        16 + sizeof(TraceOpRecord) + std::size_t{MetaCount} * TRACE_META_BYTES + kNoTails + kEmptyNameTable;
-    ::fixy::FixedArray<std::byte, kBytes> buf = make_image<kBytes>(
+    constexpr std::size_t kHeadBytes = 16 + sizeof(TraceOpRecord);
+    constexpr std::size_t kBytes = kHeadBytes + std::size_t{MetaCount} * TRACE_META_BYTES + kNoTails + kEmptyNameTable;
+    ::fixy::FixedArray<std::byte, kHeadBytes> head = make_image<kHeadBytes>(
         HeaderImage{.magic = kMagic, .version = crucible::TRACE_FORMAT_VERSION, .n_ops = 1, .n_metas = MetaCount});
     // The op record begins at offset 16.  The schema hash is its first
     // field, and the two tensor counts sit at +72 and +74 inside it.
-    put_field<16>(buf, kCaseSchemaHash);
-    put_field<16 + 72>(buf, num_inputs.value());
-    put_field<16 + 74>(buf, num_outputs.value());
-    return load_image(buf.view(), "crtrace-one-op-metas.bin");
+    put_field<16>(head, kCaseSchemaHash);
+    put_field<16 + 72>(head, num_inputs.value());
+    put_field<16 + 74>(head, num_outputs.value());
+    // The records of a wide op do not fit the stack of a test, so the image is on the heap.
+    ::fixy::HeapArray<std::byte> image =
+        ::fixy::mint_heap_array_zeroed<std::byte>(kTest.cap().alloc, ::fixy::HeapCount<std::byte>::constant<kBytes>());
+    image = ::fixy::with_mut(std::move(image), [&head](auto run) noexcept {
+        ::fixy::copy(::fixy::take_window(std::move(run), 0, kHeadBytes).expect("the head fits the image"), head.view())
+            .expect("the window has the bytes of the head");
+    });
+    return load_image(image.view(), "crtrace-one-op-metas.bin");
 }
 
 static void test_meta_overrun_rejected() {
@@ -1302,8 +1309,8 @@ static void test_meta_count_uint16_overflow_rejected() {
 }
 
 // An op record that the trust ladder of the vessel refuses, the load refuses
-// too, because the two doors call entry_is_well_formed.  The old loader took
-// an op of the schema hash zero, and an op of 65 inputs or 65 outputs.
+// too, because the two doors call entry_is_well_formed: an op of the schema hash
+// zero, and an op with one input or one output past the bound.
 static void test_op_that_the_ladder_refuses_is_refused() {
     CRUCIBLE_TEST_ASSERT(kTest, is_refused_as(load_one_op(TraceOpRecord{}), TraceLoadError::OpCorrupt)
                                     && "the schema hash zero");

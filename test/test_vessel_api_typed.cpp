@@ -333,13 +333,13 @@ void test_data_ptr_typed() {
 }
 
 // The ranks of some records, in order.
-using Ranks = ::fixy::FixedList<uint8_t, crucible::kMaxOpRecords>;
+using Ranks = ::fixy::FixedList<uint8_t, crucible::kMostLiveRecords>;
 
 // The ranks of the records, in order.
 [[nodiscard]] Ranks ranks_of(::fixy::View<const crucible::TensorMeta> records) noexcept {
     Ranks ranks{};
     for (const crucible::TensorMeta& record : records) {
-        EXPECT(ranks.append(record.ndim).is_ok(), "a View of the slots holds at most kMaxOpRecords records");
+        EXPECT(ranks.append(record.ndim).is_ok(), "a View of the slots holds at most kMostLiveRecords records");
     }
     return ranks;
 }
@@ -556,7 +556,7 @@ void test_ffi_records_reuse_the_slots_of_the_producer() {
         none_read.match([](Ranks const& ranks) noexcept { return ranks.size() == 0; }, [] noexcept { return false; });
     EXPECT(is_none_read_empty, "an op with no tensor decodes, and reads no record of the call before");
 
-    EXPECT(decode_in_frame(stack, typed_at(first, 3), crucible::kMaxOpRecords + 1).is_none(),
+    EXPECT(decode_in_frame(stack, typed_at(first, 3), crucible::kMostLiveRecords + 1).is_none(),
            "a count past the slots of the stack is refused");
 
     // A thunk that runs while the frame of an outer op is open.  The arm of
@@ -575,7 +575,7 @@ void test_ffi_records_reuse_the_slots_of_the_producer() {
                         EXPECT(has_ranks(decode_in_frame(stack, nested_typed, 2).value_or(Ranks{}),
                                          ::fixy::FixedArray<uint8_t, 2>{4, 5}),
                                "a nested call reads its own records");
-                        EXPECT(decode_in_frame(stack, past_typed, crucible::kMaxOpRecords - 2).is_none(),
+                        EXPECT(decode_in_frame(stack, past_typed, crucible::kMostLiveRecords - 2).is_none(),
                                "a nested call past the free slots is refused");
                         return has_ranks(ranks_of(decoded.view()), ::fixy::FixedArray<uint8_t, 3>{1, 2, 3});
                     },

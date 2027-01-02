@@ -248,7 +248,7 @@ inline constexpr uint64_t kOpAgeLimitNanos = 1000000;
 // more, because the age limit ends the wait first, and a fast program gets its
 // regions later, because the stages start later.
 inline constexpr uint32_t kWaitOps = 512;
-static_assert(uint64_t{kWaitOps} * kMaxOpRecords <= MetaLog::MIN_CAPACITY / 2,
+static_assert(uint64_t{kWaitOps} * kMostLiveRecords <= MetaLog::MIN_CAPACITY / 2,
               "the ops of one wait of the drain fill at most half of the smallest metadata log");
 
 // The ops of a pop that is not a small one, and the rest after a small one.  A drain with a CPU
@@ -1774,12 +1774,11 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         }
 
         // The regions in front of the publish stage must leave room for the one of this
-        // work (RegionRowLimit).  The span of the records leaves out those of the newest op,
-        // which are at most kMaxOpRecords.  The wait comes before the look at the reset, so
-        // a work that a reset makes stale in that time gives no region.
-        const uint32_t region_rows =
-            ::fixy::narrow<uint32_t>(RegionRowLimit::rows_of(work_rows, hand.work->ops.record_span()))
-                .expect("a region has at most RegionRowLimit::kMostOfOne rows");
+        // work (RegionRowLimit).  The wait comes before the look at the reset, so a work that
+        // a reset makes stale in that time gives no region.
+        const uint64_t work_records = hand.work->record_count();
+        const uint32_t region_rows = ::fixy::narrow<uint32_t>(RegionRowLimit::rows_of(work_rows, work_records))
+                                         .expect("a region has at most RegionRowLimit::kMostOfOne rows");
         detail::bg_pipeline::wait_for_room(ctx, build_park, std::as_const(owner.region_rows_), stage, region_rows,
                                            can_spin);
 
@@ -1795,8 +1794,7 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         }
 
         // A large region takes milliseconds, and no message leaves the stage up to its end.
-        const bool is_large =
-            hand.work->ops.record_span() + hand.work->ops.size() >= detail::bg_pipeline::kLargeBuildSize;
+        const bool is_large = work_records + work_rows >= detail::bg_pipeline::kLargeBuildSize;
         if (is_large) owner.has_large_build_.store_release(true);
 
         // The columns and the tails of the ops, for which each chunk of the work ends.

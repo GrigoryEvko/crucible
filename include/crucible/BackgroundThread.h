@@ -415,12 +415,6 @@ public:
         return ops_.read<RECORDS>(ops_.first() + index).record_start();
     }
 
-    // The records in the stream from the start of the oldest held op up to the
-    // start of the newest one.  O(1).
-    [[nodiscard]] uint64_t record_span() const noexcept {
-        return size() == 0 ? 0 : record_start(size() - 1).raw() - record_start(0).raw();
-    }
-
     // A copy of the facts of one held op.
     struct HeldOp {
         TraceRing::Entry entry{};
@@ -668,15 +662,14 @@ public:
 
     // The most bytes of the heap of the arenas of some regions that have at most rows rows together
     // (RegionRowLimit::rows_of).  An op has at least kUsualRecords rows, so the rows bound the ops too.
-    // The rows of a region leave out the records of its newest op.
+    // Each record of a region is a row, so the bytes depend on no limit of the records of one op.
     [[nodiscard]] static constexpr ::fixy::ByteCount most_arena_bytes(::fixy::ElementCount rows,
                                                                       ::fixy::ElementCount regions) noexcept {
         using ::foundation::alloc::block_bytes;
         const size_t ops = rows.raw() / kUsualRecords;
         const size_t of_rows =
             ::fixy::strict_add(::fixy::strict_mul(rows.raw(), RECORD_BYTES), ::fixy::strict_mul(ops, MOST_OP_BYTES));
-        const size_t of_each = FIXED_BYTES + kMaxOpRecords * RECORD_BYTES
-                             + block_bytes(::fixy::ByteCount{sizeof(::fixy::BumpArena<DagArena>)}).raw();
+        const size_t of_each = FIXED_BYTES + block_bytes(::fixy::ByteCount{sizeof(::fixy::BumpArena<DagArena>)}).raw();
         return ::foundation::alloc::shared_block_bytes(
             ::fixy::ByteCount{::fixy::strict_add(of_rows, ::fixy::strict_mul(regions.raw(), of_each))}, regions);
     }
@@ -1052,6 +1045,12 @@ struct BgBuildWork {
     // A commit marker goes on in the block of its work, so a work has the size of
     // a message to the publish stage.
     ::fixy::FixedArray<uint8_t, 12> pad{};
+
+    // The records of the held ops of an iteration, with those of its newest op: the records in
+    // the stream from the start of its oldest op up to the floor behind it.  O(1).
+    [[nodiscard]] uint64_t record_count() const noexcept {
+        return ops.size() == 0 ? 0 : floor_behind.raw() - ops.record_start(0).raw();
+    }
 };
 
 // Lifetime: a Box owns each message.  The producing stage owns the Box until
@@ -2460,7 +2459,7 @@ public:
     // The most records of an iteration that gives a region, for a log of this capacity
     // (DetectState::most_held_records).
     [[nodiscard]] static constexpr uint64_t most_records_of_an_iteration(uint64_t log_capacity) noexcept {
-        return ::fixy::saturating_sub(log_capacity, uint64_t{kMaxOpRecords});
+        return ::fixy::saturating_sub(log_capacity, uint64_t{kMostLiveRecords});
     }
 
     // What the producer gave to the three buffers of the recording, or what one iteration needs
@@ -3786,9 +3785,15 @@ public:
         MetaRunNotPublished,
         // An entry that the trust ladder refuses: its word of the data slots
         // names a slot past the five inline slots, or the op has more inputs
-        // or more outputs than the ports of an edge hold (Edge::kMaxPort of
-        // TraceGraph.h).  Only a raw entry gives it.  The region stays eager.
+        // or more outputs than a port names (kMaxOpInputs and kMaxOpOutputs of
+        // crucible/ValidatedOp.h).  Only a raw entry gives it.  The region
+        // stays eager.
         EntryPastTheLadder,
+        // The trace has more ops than a source names (StorageSource::MOST_OPS
+        // of crucible/Types.h).  An iteration has at most
+        // IterationDetector::MAX_PERIOD ops, which is less, so only a trace of
+        // load_trace gives it.  The region stays eager.
+        OpsPastTheSources,
         // A run of the build epoch passes the budget of the build scratch
         // (TraceScratch::Arena::epoch_budget of TraceGraph.h), or the host
         // refuses the commit of its pages.  The budget holds each work of the
@@ -3819,6 +3824,8 @@ private:
                 return refused_meta_run_not_published_;
             case BuildRefusal::EntryPastTheLadder:
                 return refused_entry_past_the_ladder_;
+            case BuildRefusal::OpsPastTheSources:
+                return refused_ops_past_the_sources_;
             case BuildRefusal::ScratchFull:
                 return refused_scratch_full_;
             default:
@@ -3844,6 +3851,9 @@ private:
             case BuildRefusal::EntryPastTheLadder:
                 (void)refused_entry_past_the_ladder_.bump();
                 return;
+            case BuildRefusal::OpsPastTheSources:
+                (void)refused_ops_past_the_sources_.bump();
+                return;
             case BuildRefusal::ScratchFull:
                 (void)refused_scratch_full_.bump();
                 return;
@@ -3859,6 +3869,7 @@ private:
     ::fixy::AtomicMonotonic<uint64_t> refused_run_count_mismatch_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
     ::fixy::AtomicMonotonic<uint64_t> refused_meta_run_not_published_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
     ::fixy::AtomicMonotonic<uint64_t> refused_entry_past_the_ladder_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+    ::fixy::AtomicMonotonic<uint64_t> refused_ops_past_the_sources_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
     ::fixy::AtomicMonotonic<uint64_t> refused_scratch_full_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
 
 public:
