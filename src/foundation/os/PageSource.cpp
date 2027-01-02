@@ -335,6 +335,23 @@ core::Result<NumaNodeId, Errno> current_node() noexcept {
     return found;
 }
 
+// move_pages of the calling process with no target nodes writes the node of
+// each page, or the negative error of a page with no frame, into its status.
+core::Result<NumaNodeId, Errno> node_of_first_page(core::View<std::uint8_t const> run) noexcept {
+    if (run.is_empty()) return core::err(Errno::einval);
+    constexpr int kCallingProcess = 0;
+    constexpr unsigned kNoFlags = 0;
+    void const* const page = first_of_(core::detail::BaseLayerRead{}, run);
+    int status = 0;
+    CRUCIBLE_TRY(queried, result_of(raw_syscall(key_of<Syscall::move_pages>(), kCallingProcess, 1,
+                                                static_cast<void const*>(&page), Word{},
+                                                static_cast<void const*>(&status), kNoFlags)));
+    static_cast<void>(queried);
+    CRUCIBLE_TRY(node, result_of(static_cast<long>(status)));
+    CRUCIBLE_LET_ELSE(found, NumaNodeId::check(node), core::err(Errno::eoverflow));
+    return found;
+}
+
 MonotonicStamp monotonic_nanoseconds() noexcept {
     return read_kernel_clock(core::bit_cast<std::int32_t>(kClockMonotonic))
         .match(
@@ -790,20 +807,8 @@ core::Result<PopulateKind, Errno> Reservation::populate_by_kernel(CommittedRange
     return core::err(refusal);
 }
 
-// move_pages of the calling process with no target nodes writes the node of
-// each page, or the negative error of a page with no frame, into its status.
 core::Result<NumaNodeId, Errno> Reservation::node_of_first_page(CommittedRange const& range) noexcept {
-    constexpr int kCallingProcess = 0;
-    constexpr unsigned kNoFlags = 0;
-    void const* const page = first_of_(range);
-    int status = 0;
-    CRUCIBLE_TRY(queried, result_of(raw_syscall(key_of<Syscall::move_pages>(), kCallingProcess, 1,
-                                                static_cast<void const*>(&page), Word{},
-                                                static_cast<void const*>(&status), kNoFlags)));
-    static_cast<void>(queried);
-    CRUCIBLE_TRY(node, result_of(static_cast<long>(status)));
-    CRUCIBLE_LET_ELSE(found, NumaNodeId::check(node), core::err(Errno::eoverflow));
-    return found;
+    return os::node_of_first_page(bytes_of(range));
 }
 
 core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {

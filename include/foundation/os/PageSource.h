@@ -1049,6 +1049,14 @@ inline DecommitRangeSet Reservation::decommit_all(DecommitRanges const& ranges) 
 // kMaxNumaNodes gives eoverflow.
 [[nodiscard]] core::Result<NumaNodeId, Errno> current_node() noexcept;
 
+// The node of the page that holds the first byte of the run, by move_pages with no target
+// node, which moves no page.  The answer is a fact of that one page and of the moment of the
+// call, because the kernel can move a page later.  A page with no frame gives the error of the
+// kernel for it, such as enoent, and a run of no byte gives einval.  A node at or past
+// kMaxNumaNodes gives eoverflow.  A caller that asks for near memory takes each error as the
+// answer that the run is not near.
+[[nodiscard]] core::Result<NumaNodeId, Errno> node_of_first_page(core::View<std::uint8_t const> run) noexcept;
+
 // The memory and the swap of the host together, or none when the kernel refuses
 // the read.  Under vm.overcommit_memory=0, the kernel refuses each single commit
 // of more bytes, whatever the process unmaps.  Complexity: one system call.

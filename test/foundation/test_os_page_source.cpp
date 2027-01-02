@@ -810,6 +810,22 @@ void test_current_node(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "getcpu gives the node of the calling thread\n");
 }
 
+// The node of the first page of a run: an error for a run of no byte and for a page with no
+// frame, and the answer of the reservation for a page that holds a byte.  A host that refuses
+// the query refuses it at the two doors.
+void test_node_of_a_run(::fixy::TestRunnerCtx const& test) {
+    ::foundation::core::View<std::uint8_t const> const no_bytes{};
+    CRUCIBLE_TEST_ASSERT(test, os::node_of_first_page(no_bytes).err() == ::fixy::some(os::Errno::einval));
+
+    os::Reservation reservation = reserve_or_end(ByteCount{2 * kMebibyte}, os::ReserveAlignment::page);
+    os::CommittedRange const committed = commit_whole(reservation);
+    CRUCIBLE_TEST_ASSERT(test, os::node_of_first_page(reservation.bytes_of(committed)).is_err());
+    write_each_page(reservation.bytes_of(committed), 0x01);
+    CRUCIBLE_TEST_ASSERT(test, os::node_of_first_page(reservation.bytes_of(committed)).ok()
+                                   == reservation.node_of_first_page(committed).ok());
+    ::fixy::check::pass(test, "the node of a run is the node of its first page, and an error with no frame\n");
+}
+
 void test_grow_keeps_each_byte(::fixy::TestRunnerCtx const& test) {
     ::fixy::FixedArray<os::ReserveAlignment, 2> const alignments{os::ReserveAlignment::page,
                                                                  os::ReserveAlignment::huge_page};
@@ -1980,6 +1996,7 @@ int main() {
     test_advice_gives_the_policy_of_huge_pages(test);
     test_bind_places_the_pages(test);
     test_current_node(test);
+    test_node_of_a_run(test);
     test_grow_keeps_each_byte(test);
     test_grow_refusals(test);
     test_refused_move_of_a_grow(test);
