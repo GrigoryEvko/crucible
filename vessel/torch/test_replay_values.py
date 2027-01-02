@@ -122,7 +122,8 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         optional tensors
     lists of tensors    a cat, a stack, a split and a chunk, a write into an
                         element of a list that an op gave, and a write at an
-                        index whose list starts with None
+                        index whose list starts with None.  The storage of an
+                        argument in a list ends with its last name in the program
     many tensors        an op with 14 tensors, an op with eight results, the op
                         of an encoder layer, and an op that fills a record.  An
                         op with more tensors has some with no record, so the
@@ -2160,6 +2161,29 @@ def judge_storage_of_alias() -> list[str]:
         [] if has_ended else ["the first storage of the weight lives after the weight got other data"])
 
 
+def judge_storage_of_listed_argument() -> list[str]:
+    """Replay a cat of the argument, and look that the storage of the argument ends with the last name in the program.
+
+    The plan holds the list of the cat.  A replay that left the argument in that list would keep it up to the next call.
+    """
+    torch.manual_seed(SEED)
+    model = Net(lambda lin, source: torch.cat([lin(source), source]) * 2.0).eval()
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for _ in range(MAX_ITERATIONS):
+            model(torch.randn(4, WIDTH))
+            ctx.flush()
+        before = ctx.replay_outcomes[ReplayOutcome.DONE]
+        source = torch.randn(4, WIDTH)
+        storage = StorageWeakRef(source.untyped_storage())
+        model(source)
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE] - before
+        del source
+        has_ended = storage.expired()
+    return ([] if replays == 1 else ["the call does not replay"]) + (
+        [] if has_ended else ["the storage of the argument lives after the call and after its last name"])
+
+
 def judge_new_empty_buffer() -> list[str]:
     """Put a new buffer with no element in the place of the old one, and look that the later calls replay again.
 
@@ -2230,6 +2254,7 @@ def main() -> int:
     problems += [f"product with {line}" for line in judge_products_of_modes()]
     problems += [f"table that an op gives back: {line}" for line in judge_request_of_returned_table()]
     problems += [f"alias of a weight: {line}" for line in judge_storage_of_alias()]
+    problems += [f"argument in a list: {line}" for line in judge_storage_of_listed_argument()]
     problems += [f"new empty buffer: {line}" for line in judge_new_empty_buffer()]
     problems += [f"life of the weights: {line}" for line in judge_life_of_weights()]
     for line in problems:

@@ -3079,7 +3079,7 @@ struct BoundPlaces {
 };
 
 // Takes each bound tensor that the forward does not return out of the sources of a plan, and
-// gives their places.  The plan holds these tensors in the arguments of its ops (build_calls),
+// gives their places.  The plan holds these tensors in the arguments of its ops (pack_ops),
 // so a call puts none of them into the table of the values.  sources keeps the tensor
 // arguments of the forward and the bound tensors that it returned (bind_results).
 //
@@ -3501,22 +3501,256 @@ template <class Take>
     return true;
 }
 
-// body on each value of a list, in order.
-template <class Body>
-static void for_each_value(OpValueList const& values, Body&& body) {
-    for (uint32_t const value : values.view())
-        body(value);
+// What the replay does with one op of depth zero, apart from its kernel, its arguments and its
+// values (OpValues): the place of each tensor that a call puts into the boxed stack, the place
+// of each one that it puts into a list of tensors there, the count of the outputs, and the
+// state of the kernel.  A bound tensor has no binding, because the arguments of the plan hold
+// it (take_bound_sources).  gives_list is true for an op whose result is one list of tensors.
+struct OpBindings {
+    ::fixy::FixedList<TensorBinding, kReplayMaxTensors> tensors{};
+    ::fixy::FixedList<ElementBinding, kReplayMaxTensors> elements{};
+    uint32_t num_outputs = 0;
+    bool gives_list = false;
+    KernelState state{};
+};
+
+// Packed ops of a plan
+//
+// Each call walks over the ops of its plan one time, and the kernels of a large model leave
+// nothing of the plan in the cache.  So each use of a value stands in one array, in the order in
+// which a call needs them (for_each_use).  A packed op tells only how many uses of each kind
+// belong to it, and one cursor goes over the array from its start to its end (PlanWalk).  Then
+// a call loads few lines, and the processor loads the next ones ahead.
+
+// One op: the count of its arguments and of its uses of each kind, and its facts.  has_checked
+// is true when an output has a request to check.
+struct PackedOp {
+    uint16_t argument_count = 0;
+    uint8_t put_count = 0;
+    uint8_t list_put_count = 0;
+    uint8_t output_count = 0;
+    uint8_t released_count = 0;
+    bool gives_list = false;
+    bool has_checked = false;
+    bool is_below_autograd = true;
+    bool links_base = false;
+    ::fixy::FixedArray<uint8_t, 6> pad{};
+};
+
+// The request for a gradient that an output must have.  none stands for an output that gets the
+// request of its record from the op itself (OpValues::checked and asking).
+enum class RequestCheck : uint8_t {
+    none,
+    refuses,
+    asks,
+};
+
+// One use of a value of the call by an op.  position is the place of a tensor argument in the
+// boxed stack, or the place of its list there, and element is its place in that list.
+struct ValueUse {
+    uint32_t value = 0;
+    uint16_t element = 0;
+    uint8_t position = 0;
+    RequestCheck check = RequestCheck::none;
+};
+
+// take(use) for each use of an op, in the order in which a call needs them: the tensors that go
+// into the stack, in the order of their positions, the ones that go into lists, the outputs, and
+// the values that no later op reads.  Linear in the uses.
+template <class Take>
+static void for_each_use(OpBindings const& bindings, OpValues const& values, Take&& take) noexcept {
+    const auto narrow_position = [](uint32_t position) noexcept {
+        return ::fixy::narrow<uint8_t>(position).expect("a schema has less than 256 arguments");
+    };
+    // The loop of a call copies the other arguments up to the position of each tensor, so the
+    // positions of an op must rise.
+    uint32_t least_position = 0;
+    for (TensorBinding const& binding : bindings.tensors.view()) {
+        CRUCIBLE_FATAL_INVARIANT(binding.position >= least_position);
+        least_position = binding.position + 1;
+        take(ValueUse{.value = values.inputs.at(tensor_index(binding.input)),
+                      .position = narrow_position(binding.position)});
+    }
+    for (ElementBinding const& binding : bindings.elements.view())
+        take(ValueUse{.value = values.inputs.at(tensor_index(binding.input)),
+                      .element = ::fixy::narrow<uint16_t>(binding.element).expect("the lists of one op are short"),
+                      .position = narrow_position(binding.position)});
+    for (uint32_t output = 0; output < bindings.num_outputs; ++output) {
+        const ::fixy::Index<kReplayMaxTensors> place = tensor_index(output);
+        take(ValueUse{.value = values.outputs.at(place),
+                      .check = !values.checked.test(place) ? RequestCheck::none
+                             : values.asking.test(place)   ? RequestCheck::asks
+                                                           : RequestCheck::refuses});
+    }
+    for (uint32_t const value : values.released.view())
+        take(ValueUse{.value = value});
 }
 
-// body(value, asks) for each of the first count outputs of an op whose request the replay checks
-// (OpValues::checked), in order.  Cold: few ops have one.  Linear in count.
-template <class Body>
-CRUCIBLE_COLD static void for_each_checked_value(OpValues const& values, uint32_t count, Body&& body) {
-    for (uint32_t output = 0; output < count; ++output) {
-        const ::fixy::Index<kReplayMaxTensors> place = tensor_index(output);
-        if (values.checked.test(place)) body(values.outputs.at(place), values.asking.test(place));
-    }
+// The tensors and the scalars in the records of some ops.  Most arguments of an op have one of
+// them, so the count is about the one of the arguments.  Linear in the ops.
+[[nodiscard]] static std::size_t count_record_slots(CopiedOps const& ops) noexcept {
+    std::size_t count = 0;
+    for (OpHead const& head : ops.heads())
+        count = ::fixy::strict_add(count, std::size_t{head.num_tensors()} + head.num_scalars);
+    return count;
 }
+
+// The uses of the ops of a region, which a prepare packs one op after the other.
+class UseRun {
+public:
+    // Room for the most uses of the ops.  values holds the values of each op.  Linear in the ops.
+    UseRun(CopiedOps const& ops, ::fixy::HeapArray<OpValues, ::fixy::WithHolder> const& values,
+           ::foundation::effects::Alloc alloc) noexcept
+        : uses_{::fixy::mint_heap_array(
+              alloc,
+              ::fixy::HeapCount<ValueUse>::expect_fits(count_most_(ops, values), "the uses of a plan fit a layout"),
+              ValueUse{})} {}
+
+    // Puts a use behind the others.  A use past the room stops the process.  O(1).
+    void append(ValueUse const& use) noexcept {
+        uses_.set(count_, use);
+        ++count_;
+    }
+
+    // A copy of the uses with no more room than they need.  Linear in them.
+    [[nodiscard]] ::fixy::HeapArray<ValueUse> copy_uses(::foundation::effects::Alloc alloc) const noexcept {
+        return ::fixy::mint_heap_array_copy<ValueUse>(alloc, uses_.view().window(0, count_).expect("the uses so far"));
+    }
+
+private:
+    // Each tensor of an op has at most one use as an argument or an output, and a released value one more.
+    [[nodiscard]] static std::size_t
+    count_most_(CopiedOps const& ops, ::fixy::HeapArray<OpValues, ::fixy::WithHolder> const& values) noexcept {
+        std::size_t count = 0;
+        for (OpHead const& head : ops.heads())
+            count = ::fixy::strict_add(count, std::size_t{head.num_tensors()});
+        for (OpValues const& own : values)
+            count = ::fixy::strict_add(count, own.released.size());
+        return count;
+    }
+
+    ::fixy::HeapArray<ValueUse, ::fixy::WithHolder> uses_;
+    std::size_t count_ = 0;
+};
+
+// Packs an op with its bindings, its values and the count of its arguments: its uses go behind
+// the ones in uses, and the rest is the result.  Linear in the uses.
+[[nodiscard]] static PackedOp pack_op(OpBindings const& bindings, OpValues const& values, std::size_t argument_count,
+                                      UseRun& uses) noexcept {
+    const auto narrow_count = [](std::size_t count) noexcept {
+        return ::fixy::narrow<uint8_t>(count).expect("an op has at most kReplayMaxTensors items of a kind");
+    };
+    for_each_use(bindings, values, [&uses](ValueUse const& use) noexcept { uses.append(use); });
+    return PackedOp{.argument_count = ::fixy::narrow<uint16_t>(argument_count).expect("the arguments of one schema"),
+                    .put_count = narrow_count(bindings.tensors.size()),
+                    .list_put_count = narrow_count(bindings.elements.size()),
+                    .output_count = narrow_count(bindings.num_outputs),
+                    .released_count = narrow_count(values.released.size()),
+                    .gives_list = bindings.gives_list,
+                    .has_checked = !values.checked.is_empty(),
+                    .is_below_autograd = bindings.state.is_below_autograd,
+                    .links_base = links_base(bindings.state, values)};
+}
+
+// The walk of a call over the runs of its plan, from the first op to the last one.  For each op,
+// the call takes the parts in the order of these functions, which is the one of for_each_use.  One
+// cursor goes over the arguments and one over the uses, and a step past an end stops the process.
+// An argument of the plan has an empty value in the place of each tensor of a call.
+template <class Argument>
+class PlanWalk {
+public:
+    PlanWalk(::fixy::View<Argument const> arguments, ::fixy::View<ValueUse const> uses) noexcept
+        : run_{arguments}, arguments_{arguments.begin()}, uses_{uses.begin()} {}
+
+    // push(argument) for each argument of the op, in order: an argument of the plan, or
+    // tensor_of(value) in the place of a tensor of the call.  Linear in the arguments.
+    template <class Push, class TensorOf>
+    CRUCIBLE_INLINE void take_arguments(PackedOp const& op, Push&& push, TensorOf&& tensor_of) {
+        uint32_t position = 0;
+        for (uint32_t count = op.put_count; count != 0; --count) {
+            ValueUse const& put = take_(uses_);
+            for (; position < put.position; ++position)
+                push(take_(arguments_));
+            static_cast<void>(take_(arguments_));
+            ++position;
+            push(tensor_of(put.value));
+        }
+        for (; position < op.argument_count; ++position)
+            push(take_(arguments_));
+    }
+
+    // fill(list, element, value) for each tensor of the call in a list of tensors: the argument with
+    // the list, the place there, and the value.  The walk stays for empty_lists.  Linear in them.
+    template <class Fill>
+    CRUCIBLE_INLINE void fill_lists(PackedOp const& op, Fill&& fill) const {
+        if (op.list_put_count != 0) [[unlikely]]
+            look_at_elements_(op, fill);
+    }
+
+    // empty(list, element, value) for each tensor of fill_lists.  Linear in them.
+    template <class Empty>
+    CRUCIBLE_INLINE void empty_lists(PackedOp const& op, Empty&& empty) {
+        if (op.list_put_count != 0) [[unlikely]] {
+            look_at_elements_(op, empty);
+            for (uint32_t count = op.list_put_count; count != 0; --count)
+                static_cast<void>(take_(uses_));
+        }
+    }
+
+    // move(position, value) for each output, and then settle(value, asks) for each one whose
+    // request the replay checks.  So each output stands in its place before the first request
+    // changes.  Linear in the outputs.
+    template <class Move, class Settle>
+    CRUCIBLE_INLINE void take_outputs(PackedOp const& op, Move&& move, Settle&& settle) {
+        const ::foundation::core::ViewCursor<ValueUse const> first = uses_;
+        for (uint32_t position = 0; position < op.output_count; ++position)
+            move(position, take_(uses_).value);
+        if (op.has_checked) [[unlikely]]
+            settle_checked_(first, op.output_count, settle);
+    }
+
+    // release(value) for each value that no later op reads.  Linear in them.
+    template <class Release>
+    CRUCIBLE_INLINE void take_released(PackedOp const& op, Release&& release) {
+        for (uint32_t count = op.released_count; count != 0; --count)
+            release(take_(uses_).value);
+    }
+
+private:
+    // The element of a cursor, which stands at the next one then.
+    template <class Element>
+    [[nodiscard]] CRUCIBLE_INLINE static Element& take_(::foundation::core::ViewCursor<Element>& cursor) noexcept {
+        Element& element = *cursor;
+        ++cursor;
+        return element;
+    }
+
+    // body(list, element, value) for the tensors in lists of an op whose arguments the walk took.
+    // Cold: few ops have one.
+    template <class Body>
+    CRUCIBLE_COLD void look_at_elements_(PackedOp const& op, Body&& body) const {
+        ::foundation::core::ViewCursor<ValueUse const> uses = uses_;
+        const std::size_t first = run_.size() - arguments_.remaining() - op.argument_count;
+        for (uint32_t count = op.list_put_count; count != 0; --count) {
+            ValueUse const& put = take_(uses);
+            body(*run_.get(first + put.position).expect("a list of the op"), put.element, put.value);
+        }
+    }
+
+    // settle(value, asks) for each of count outputs whose request the replay checks.  Cold: few ops have one.
+    template <class Settle>
+    CRUCIBLE_COLD static void settle_checked_(::foundation::core::ViewCursor<ValueUse const> made, uint32_t count,
+                                              Settle&& settle) {
+        for (; count != 0; --count) {
+            ValueUse const& output = take_(made);
+            if (output.check != RequestCheck::none) settle(output.value, output.check == RequestCheck::asks);
+        }
+    }
+
+    ::fixy::View<Argument const> run_;
+    ::foundation::core::ViewCursor<Argument const> arguments_;
+    ::foundation::core::ViewCursor<ValueUse const> uses_;
+};
 
 // True when is_same holds for two of count things: the thing at a position and
 // one before it.  Quadratic in count: no call for one, and one call for two.
@@ -4223,31 +4457,30 @@ struct BoxedArguments {
     }
 };
 
-// The kernel of one op of depth zero: its operator handle, the boxed
-// arguments built one time for a plan, with each scalar argument and each bound
-// tensor in its place (take_bound_sources) and an empty value in the place of each
-// other tensor argument, the place of each of these others, and the count of the
-// outputs.  A call copies the stack and puts the tensor of each input in its place.
-// The values of the inputs and the outputs stand in the sources of the plan
-// (OpValues).  An operator handle has no empty value, so the handle has no
-// initializer: build_calls gives it.
-//
-// elements holds the place of each tensor in a list that is no bound tensor, and it
-// is empty for an op with no list of tensors.  gives_list is true for an op whose
-// result is one list of tensors.
-struct OpCall {
+// The kernel of one packed op of depth zero.  An operator handle has no empty value, so the handle
+// has no initializer: pack_ops gives it.
+struct KernelStep {
     c10::OperatorHandle handle;
-    torch::jit::Stack stack{};
-    ::fixy::FixedList<TensorBinding, kReplayMaxTensors> tensors{};
-    ::fixy::FixedList<ElementBinding, kReplayMaxTensors> elements{};
-    uint32_t num_outputs = 0;
-    bool gives_list = false;
-    KernelState state{};
+    PackedOp op{};
 };
 
-// The kernels of a plan, which no call changes.
+// One boxed argument of an op in a plan.  The prepare builds it one time: a scalar argument or a
+// bound tensor (take_bound_sources), or an empty value in the place of each other tensor.
+struct PlanArgument {
+    c10::IValue value{};
+
+    // Puts a tensor into a place of an argument that is a list of tensors.  Each copy of the
+    // argument shares the list.
+    void set_element(uint16_t element, at::Tensor tensor) const { value.toList().set(element, std::move(tensor)); }
+};
+
+// The kernels of a plan, which no call changes.  arguments holds the boxed arguments of each
+// op, one op after the other.  A call copies the ones of an op into its stack and puts the
+// tensor of each input in its place.
 struct ReplayKernels {
-    ::fixy::HeapArray<OpCall, ::fixy::UntilReplaced> calls{};
+    ::fixy::HeapArray<KernelStep, ::fixy::UntilReplaced> steps{};
+    ::fixy::HeapArray<PlanArgument, ::fixy::UntilReplaced> arguments{};
+    ::fixy::HeapArray<ValueUse, ::fixy::UntilReplaced> uses{};
     // Each operator of the ops, one time (list_operators).
     ::fixy::HeapArray<PlanOperator, ::fixy::UntilReplaced> operators{};
     // The parameters and the buffers of the bound module at the prepare, in
@@ -4368,16 +4601,19 @@ struct ReplayKernels {
                                  });
 }
 
-// The kernels of the ops of a region that check_calls took.  inputs holds the position among
-// bound of the bound tensor of each input (list_input_positions).  Linear in the ops and the
-// arguments of each.
-[[nodiscard]] static ::fixy::HeapArray<OpCall>
-build_calls(CopiedRegion const& region, ::fixy::HeapArray<InputPositions, ::fixy::WithHolder> const& inputs,
-            std::span<at::Tensor const> bound, ::foundation::effects::Alloc alloc) {
-    CopiedOps const& ops = region.ops;
-    return ::fixy::mint_heap_array_with<OpCall>(
-        alloc, ::fixy::HeapCount<OpCall>::expect_fits(ops.size(), "the calls of the ops of a region fit a layout"),
-        [&ops, &inputs, bound](std::size_t index) noexcept {
+// Packs the ops of a region that check_calls took into the kernels of a plan.  inputs holds the
+// position among bound of the bound tensor of each input (list_input_positions), and values the
+// values of each op.  One stack takes the arguments of all ops, so an op needs no block of its
+// own.  Linear in the ops and the arguments of each.
+static void pack_ops(CopiedOps const& ops, ::fixy::HeapArray<InputPositions, ::fixy::WithHolder> const& inputs,
+                     ::fixy::HeapArray<OpValues, ::fixy::WithHolder> const& values, std::span<at::Tensor const> bound,
+                     ::foundation::effects::Alloc alloc, ReplayKernels& kernels) {
+    BoxedArguments boxed{};
+    boxed.values.reserve(count_record_slots(ops));
+    UseRun uses{ops, values, alloc};
+    kernels.steps = ::fixy::mint_heap_array_with<KernelStep>(
+        alloc, ::fixy::HeapCount<KernelStep>::expect_fits(ops.size(), "the steps of a plan fit a layout"),
+        [&ops, &inputs, &values, &boxed, &uses, bound](std::size_t index) noexcept {
             const RecordedOp op = ops.op_of(*ops.heads().get(index).expect("an op of the region"));
             const std::optional<c10::OperatorHandle> handle = operator_of_hash(op.schema_hash);
             CRUCIBLE_FATAL_INVARIANT(handle.has_value());
@@ -4388,23 +4624,18 @@ build_calls(CopiedRegion const& region, ::fixy::HeapArray<InputPositions, ::fixy
             // A tensor takes an empty value in the stack, and a list of tensors
             // a list of empty ones.  Then each bound tensor goes to its place, and
             // the bindings put the other tensors of each call there.
-            BoxedArguments boxed{};
+            const std::size_t first = boxed.values.size();
             push_arguments(op, decoded, boxed);
-            const ::fixy::FixedList<TensorBinding, kReplayMaxTensors> tensors =
-                place_bound_tensors(tensor_bindings_of(decoded), inputs, index,
-                                    [&boxed, bound](TensorBinding const& binding, uint32_t position) {
-                                        boxed.values[binding.position] = bound[position];
-                                    });
-            const ::fixy::FixedList<ElementBinding, kReplayMaxTensors> elements =
-                place_bound_tensors(element_bindings_of(decoded), inputs, index,
-                                    [&boxed, bound](ElementBinding const& binding, uint32_t position) {
-                                        boxed.values[binding.position].toList().set(binding.element, bound[position]);
-                                    });
-            return OpCall{
-                .handle = *handle,
-                .stack = std::move(boxed.values),
-                .tensors = tensors,
-                .elements = elements,
+            const OpBindings bindings{
+                .tensors = place_bound_tensors(tensor_bindings_of(decoded), inputs, index,
+                                               [&boxed, bound, first](TensorBinding const& binding, uint32_t position) {
+                                                   boxed.values[first + binding.position] = bound[position];
+                                               }),
+                .elements = place_bound_tensors(
+                    element_bindings_of(decoded), inputs, index,
+                    [&boxed, bound, first](ElementBinding const& binding, uint32_t position) {
+                        boxed.values[first + binding.position].toList().set(binding.element, bound[position]);
+                    }),
                 .num_outputs = op.num_outputs,
                 .gives_list = returns_tensor_list(handle->schema()),
                 .state = kernel_state_of(KernelFacts{
@@ -4412,7 +4643,15 @@ build_calls(CopiedRegion const& region, ::fixy::HeapArray<InputPositions, ::fixy
                     .has_cpu = handle->hasKernelForDispatchKey(c10::DispatchKey::CPU),
                     .makes_view = handle->hasKernelForDispatchKey(c10::DispatchKey::ADInplaceOrView),
                     .is_inference_mode = c10::InferenceMode::is_enabled()})};
+            return KernelStep{.handle = *handle,
+                              .op = pack_op(bindings, *values.get(index).expect("the values of an op"),
+                                            boxed.values.size() - first, uses)};
         });
+    kernels.uses = uses.copy_uses(alloc);
+    kernels.arguments = ::fixy::mint_heap_array_with<PlanArgument>(
+        alloc,
+        ::fixy::HeapCount<PlanArgument>::expect_fits(boxed.values.size(), "the arguments of a plan fit a layout"),
+        [&boxed](std::size_t place) noexcept { return PlanArgument{.value = std::move(boxed.values[place])}; });
 }
 
 // True when each bound tensor of a plan has the facts of its row (holds_each_row).
@@ -4457,34 +4696,14 @@ build_calls(CopiedRegion const& region, ::fixy::HeapArray<InputPositions, ::fixy
     return true;
 }
 
-// Puts the tensors of a call into the lists of tensors of an op.  The copy of
-// the stack of the plan shares its lists with the plan, so a call allocates no
-// list, and empty_lists takes the tensors out again after the op.  An error of
-// the kernel drops the plan with its lists.  Linear in the elements.
-static void fill_lists(OpCall const& call, OpValues const& values, std::vector<at::Tensor> const& table) {
-    for (ElementBinding const& binding : call.elements.view())
-        call.stack[binding.position].toList().set(binding.element,
-                                                  table[values.inputs.at(tensor_index(binding.input))]);
-}
-
-// Leaves an undefined tensor in the place of each tensor of fill_lists, so the lists of the
-// plan hold no argument and no result of a call after it.  They keep the bound tensors, which
-// build_calls put there.  Linear in the elements.
-static void empty_lists(OpCall const& call) {
-    for (ElementBinding const& binding : call.elements.view())
-        call.stack[binding.position].toList().set(binding.element, at::Tensor{});
-}
-
 // Replaces the one result of an op, a list of tensors, by its tensors, so the
 // stack holds each tensor in the order of the outputs of the record.  True when
 // the list has count tensors.  The record holds no undefined tensor of a list,
 // so a kernel that gives one has another count.  Linear in the list.
 [[nodiscard]] static bool spread_list(torch::jit::Stack& stack, std::size_t count) {
-    const c10::List<at::Tensor> tensors = std::exchange(stack.front(), c10::IValue{}).toTensorList();
-    stack.clear();
-    for (std::size_t index = 0; index < tensors.size(); ++index)
-        stack.emplace_back(tensors.get(index));
-    return stack.size() == count;
+    const std::vector<at::Tensor> tensors = stack.front().toTensorVector();
+    stack.assign(tensors.begin(), tensors.end());
+    return tensors.size() == count;
 }
 
 // Gives the entry of the table for a tensor that an op of a replay gave its request for a
@@ -4510,50 +4729,58 @@ static void settle_request(at::Tensor& made, bool asks) {
 // record gives OUTPUT, and the forward runs eagerly.  That is safe after some
 // ops, because a plan writes no tensor of the caller.
 //
-// The table drops each tensor right after its last op (OpValues::released), so
+// The stack shares the lists of tensors of the plan, so a call allocates no list.  The tensors of
+// the call go into the lists before the op.  After it an undefined tensor takes each place again,
+// and the bound tensors of pack_ops stay.  So the plan holds no argument and no result of a
+// call after it.  An error of the kernel drops the plan with its lists.
+//
+// The table drops each tensor right after its last op (PackedOp::released_count), so
 // a replay holds no more memory than the eager forward.  The table and the stack
 // end with the call on each path, also after an error of PyTorch.  The table
 // holds one tensor for each value of the plan, so a view and its base are two
 // tensors of one storage, and an op that writes in place writes the bytes of
 // both.  Each output has the request for a gradient of its record
-// (OpValues::checked), because a later kernel can read that.  Linear in the ops and
+// (RequestCheck), because a later kernel can read that.  Linear in the ops and
 // the arguments of each.  The loop is a function of its own, so it shares its
 // registers with no other part of the call.
 [[nodiscard]] CRUCIBLE_NOINLINE static uint32_t
-run_kernels(::fixy::HeapArray<OpCall, ::fixy::UntilReplaced> const& calls, BoundSources const& sources,
+run_kernels(ReplayKernels const& kernels, ::fixy::HeapArray<BoundResult, ::fixy::HandedOn> const& returned,
             std::vector<at::Tensor>& table, ReplayResults& results) {
     const c10::impl::ExcludeDispatchKeyGuard no_crucible{c10::DispatchKey::Crucible};
     const c10::DispatchKeySet cpu{c10::DispatchKey::CPU};
     const c10::DispatchKeySet no_key{};
     torch::jit::Stack stack{};
-    std::size_t index = 0;
-    for (OpCall const& call : calls) {
-        OpValues const& values = *sources.ops.get(index).expect("each op of the region has its values");
-        ++index;
-        stack = call.stack;
-        for (TensorBinding const& binding : call.tensors.view())
-            stack[binding.position] = table[values.inputs.at(tensor_index(binding.input))];
-        fill_lists(call, values, table);
+    stack.reserve(kReplayMaxTensors);
+    PlanWalk<PlanArgument> walk{kernels.arguments.view(), kernels.uses.view()};
+    for (KernelStep const& step : kernels.steps) {
+        stack.clear();
+        walk.take_arguments(
+            step.op, [&stack](auto&& argument) { stack.push_back(std::forward<decltype(argument)>(argument).value); },
+            [&table](uint32_t value) { return PlanArgument{.value = table[value]}; });
+        walk.fill_lists(step.op, [&table](PlanArgument const& list, uint16_t element, uint32_t value) {
+            list.set_element(element, table[value]);
+        });
         {
             // The keys of autograd and the key ADInplaceOrView.
-            const c10::impl::ExcludeDispatchKeyGuard below{call.state.is_below_autograd ? kInferenceAbsentKeys
-                                                                                        : no_key};
-            call.handle.redispatchBoxed(
-                links_base(call.state, values) ? cpu.add(c10::DispatchKey::ADInplaceOrView) : cpu, &stack);
+            const c10::impl::ExcludeDispatchKeyGuard below{step.op.is_below_autograd ? kInferenceAbsentKeys : no_key};
+            step.handle.redispatchBoxed(step.op.links_base ? cpu.add(c10::DispatchKey::ADInplaceOrView) : cpu, &stack);
         }
-        empty_lists(call);
-        if (call.gives_list && !spread_list(stack, call.num_outputs)) [[unlikely]]
+        walk.empty_lists(step.op, [](PlanArgument const& list, uint16_t element, uint32_t /*value*/) {
+            list.set_element(element, at::Tensor{});
+        });
+        if (step.op.gives_list && !spread_list(stack, step.op.output_count)) [[unlikely]]
             return CRUCIBLE_REPLAY_OUTPUT;
         // Each output moves out of the stack, so only the table holds it.
-        for (uint32_t position = 0; position < call.num_outputs; ++position)
-            table[values.outputs.at(tensor_index(position))] = std::exchange(stack[position], c10::IValue{}).toTensor();
-        if (!values.checked.is_empty()) [[unlikely]]
-            for_each_checked_value(values, call.num_outputs,
-                                   [&table](uint32_t value, bool asks) { settle_request(table[value], asks); });
-        for_each_value(values.released, [&table](uint32_t value) { table[value].reset(); });
+        walk.take_outputs(
+            step.op,
+            [&stack, &table](uint32_t position, uint32_t value) {
+                table[value] = std::move(stack[position]).toTensor();
+            },
+            [&table](uint32_t value, bool asks) { settle_request(table[value], asks); });
+        walk.take_released(step.op, [&table](uint32_t value) { table[value].reset(); });
     }
     // No op released these tensors, and no two results have one value.
-    return holds_each_result(sources.results,
+    return holds_each_result(returned,
                              [&table, &results](uint32_t value) {
                                  results.push_back(std::move(table[value]));
                                  return results.back().defined();
@@ -4706,7 +4933,9 @@ CRUCIBLE_PROCESS_WIDE inline constinit crucible::vessel::GilSlots<PlanBox, kPlan
             plan.n_bound = block.n_bound();
             plan.n_args = block.n_tensors() - block.n_bound();
             const BoundPlaces places = take_bound_sources(region, plan.n_bound, plan.sources, alloc);
-            plan.kernels.calls = build_calls(region, places.inputs, block.bound, alloc);
+            // The packed ops hold what a call reads of these values, so the values end here.
+            const ::fixy::HeapArray<OpValues, ::fixy::WithHolder> ops = std::move(plan.sources.ops);
+            pack_ops(region.ops, places.inputs, ops, block.bound, alloc, plan.kernels);
             plan.kernels.operators = list_operators(region, alloc);
             plan.kernels.rows =
                 build_rows(places.taken, alloc, [bound = block.bound](uint32_t position, auto&& body) noexcept {
@@ -4845,8 +5074,8 @@ void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept {
         plan.warm_inputs.empty(), use,
         [&warm_inputs = plan.warm_inputs, args] { return has_warm_inputs(warm_inputs, args); },
         [] { return uint32_t{CRUCIBLE_REPLAY_UNPROVEN}; }, [&warm_inputs = plan.warm_inputs] { warm_inputs.clear(); },
-        [&calls = plan.kernels.calls, &values = plan.sources, &table, &results] {
-            return run_kernels(calls, values, table, results);
+        [&kernels = plan.kernels, &returned = plan.sources.results, &table, &results] {
+            return run_kernels(kernels, returned, table, results);
         });
 }
 
