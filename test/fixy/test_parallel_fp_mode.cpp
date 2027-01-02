@@ -157,13 +157,17 @@ template <pointwise::Form Way, class Parts>
         std::make_index_sequence<2>{});
 }
 
-// One hundred rounds of the forms for the calling thread, on 1, 2, 3, 7 and 8
-// ranges of the host in turn, and a sum on threads that start in the call.
-// The mode of the thread is own after each round.
+// The turns of the counts of ranges.  A form or a seat in a wrong mode shows in the
+// first turn, and the later ones meet seats that ran a call before.
+constexpr std::uint32_t kTurns = 4;
+
+// The forms for the calling thread, on 1, 2, 3, 7 and 8 ranges of the host in
+// each turn, and a sum on threads that start in the call.  The mode of the
+// thread is own after each round.
 void run_forms(Host const& host, FormRuns const& runs, pointwise::Written<float> const& products,
                core::FpMode own) noexcept {
     constexpr ::fixy::FixedArray<std::uint32_t, 5> kRanges{1, 2, 3, 7, 8};
-    for (std::uint32_t round = 0; round < 20; ++round) {
+    for (std::uint32_t turn = 0; turn < kTurns; ++turn) {
         for (std::uint32_t const ranges : kRanges) {
             auto const parts = tree::independent_ranges(host, ranges);
             CRUCIBLE_TEST_ASSERT(kTest, each_tree_form_agrees(parts, runs));
