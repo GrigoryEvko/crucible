@@ -83,7 +83,8 @@
 # that the call runs reads the View: a capture by a reference (111) and by a copy
 # (117).  A callee gives the owner to a call that ends it, and then it reads the View
 # (123).  The closure holds a copy of the borrow through a written copy constructor
-# (158), through a constructor in the capture (164), and through a local copy (170).
+# (158), through a constructor in the capture (164), and through a local copy (170).  A callee
+# also gets the owner by a value and ends it, and it reads a copy of the View (183).
 # In the unit routes the closure holds a borrow that the callee derives from the
 # parameter of the borrow, while the owner is away: a local from a member door
 # (174), an Option of a window (180), an init capture of a chain through a temporary
@@ -246,7 +247,8 @@
 # own object reads it by its name (306) and through a closure that captures this (311).
 # The end of a guard in a callee runs the closure that the guard keeps, after the one that
 # moves the array (328).  A call that gives true can have moved the array (348), and a
-# callee can move it and give false (354).
+# callee can move it and give false (354).  A class can keep the closure that a callee runs
+# (377), and a callee with two names of one array moves it into itself (386).
 # The pointer local and the placement new are quarantine lines.
 #
 # In the unit placement a payload whose move runs code goes into storage through a
@@ -591,6 +593,7 @@ finding beside view-escape stale-borrow src/beside.cpp:123:34 | borrow of items 
 finding beside view-escape stale-borrow src/beside.cpp:158:35 | borrow of items in window after a call of planted::move_on_and_copy_window with items, which moves an owner of the borrow
 finding beside view-escape stale-borrow src/beside.cpp:164:29 | borrow of items in an argument of the call after a call of planted::move_on_and_build with items, which moves an owner of the borrow
 finding beside view-escape stale-borrow src/beside.cpp:170:34 | borrow of items in an argument of the call after a call of planted::move_on_and_copy_local with items, which moves an owner of the borrow
+finding beside view-escape stale-borrow src/beside.cpp:183:32 | borrow of items in an argument of the call after a call of planted::end_a_value_and_read with a temporary
 error beside src/beside.cpp:48 | this use reads a borrow of items in an argument of the call after a call of a closure that captures items
 error beside src/beside.cpp:53 | this use reads a borrow of items in an argument of the call after a call of a closure that captures items
 error beside src/beside.cpp:58 | this use reads a borrow of items in an argument of the call after a call of planted::replace_and_read with items
@@ -602,6 +605,7 @@ error beside src/beside.cpp:123 | this use reads a borrow of items in an argumen
 error beside src/beside.cpp:158 | this use reads a borrow of items in window after a call of planted::move_on_and_copy_window with items, which moves an owner of the borrow
 error beside src/beside.cpp:164 | this use reads a borrow of items in an argument of the call after a call of planted::move_on_and_build with items, which moves an owner of the borrow
 error beside src/beside.cpp:170 | this use reads a borrow of items in an argument of the call after a call of planted::move_on_and_copy_local with items, which moves an owner of the borrow
+error beside src/beside.cpp:183 | this use reads a borrow of items in an argument of the call after a call of planted::end_a_value_and_read with a temporary
 
 compile routes src/routes.cpp
 flag routes -freflection
@@ -950,6 +954,8 @@ finding moves view-escape moved-use src/moves.cpp:311:20 | *this in the body of 
 finding moves view-escape moved-use src/moves.cpp:328:19 | items in the body of a closure after a call of a closure that captures items, which can move it
 finding moves view-escape moved-use src/moves.cpp:348:37 | items after a call of planted::give_when with items, which can move it
 finding moves view-escape moved-use src/moves.cpp:354:16 | items after a call of planted::give_and_deny with items, which can move it
+finding moves view-escape moved-use src/moves.cpp:377:20 | items in the body of a closure after a call of planted::take with items, which can move it
+finding moves view-escape moved-use src/moves.cpp:386:12 | items after a call of planted::move_into with items, which can move it
 error moves src/moves.cpp:45 | this use reads items after a call of planted::take with items, which can move it
 error moves src/moves.cpp:51 | this use reads items after a call of planted::take_on_one_path with items, which can move it
 error moves src/moves.cpp:57 | this use reads items after a call of planted::take_through_a_callee with items, which can move it
@@ -982,6 +988,8 @@ error moves src/moves.cpp:311 | this use reads *this in the body of a closure af
 error moves src/moves.cpp:328 | this use reads items in the body of a closure after a call of a closure that captures items, which can move it
 error moves src/moves.cpp:348 | this use reads items after a call of planted::give_when with items, which can move it
 error moves src/moves.cpp:354 | this use reads items after a call of planted::give_and_deny with items, which can move it
+error moves src/moves.cpp:377 | this use reads items in the body of a closure after a call of planted::take with items, which can move it
+error moves src/moves.cpp:386 | this use reads items after a call of planted::move_into with items, which can move it
 
 compile placement src/placement.cpp
 flag placement -freflection

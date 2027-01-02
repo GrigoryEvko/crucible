@@ -356,4 +356,34 @@ unsigned long use_after_a_denied_move() noexcept {
     return 0;
 }
 
+// A class keeps a closure, and a callee runs it after a move of the captured array.
+template <class Body>
+struct Keeper {
+    Body body;
+
+    unsigned long run() const noexcept { return body(); }
+};
+
+template <class Body>
+static unsigned long run_kept(Keeper<Body> const& keeper) noexcept {
+    return keeper.run();
+}
+
+unsigned long closure_in_a_member() noexcept {
+    Items items{};
+    auto const read = [&items]() noexcept { return items.size(); };
+    Keeper<decltype(read)> const keeper{read};
+    [[maybe_unused]] Items const taken = take(items);
+    return run_kept(keeper);
+}
+
+// A callee moves the array into itself, because its two parameters name one array.
+static void move_into(Items& to, Items& from) noexcept { to = std::move(from); }
+
+unsigned long into_itself_through_two_names() noexcept {
+    Items items{};
+    move_into(items, items);
+    return items.size();
+}
+
 }  // namespace planted

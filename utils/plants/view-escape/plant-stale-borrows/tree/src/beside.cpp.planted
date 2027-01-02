@@ -170,4 +170,17 @@ unsigned long local_beside_an_owner_that_moves_on() noexcept {
     return move_on_and_copy_local(items, view);
 }
 
+// The callee gets the owner by a value, ends it, and then reads the View by a name of its own.
+unsigned long end_a_value_and_read(Items items, View view) noexcept {
+    View const late = view;
+    drop(std::move(items));
+    return late.size();
+}
+
+unsigned long view_beside_an_owner_by_value() noexcept {
+    Items items{};
+    View const view = items.view();
+    return end_a_value_and_read(std::move(items), view);
+}
+
 }  // namespace planted
