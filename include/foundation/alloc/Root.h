@@ -559,10 +559,10 @@ private:
     }
 
     ::foundation::core::Atomic<RootWord> state_{RootWord{}};
-    WindowTable windows_{};
     // The host window with the words of its commits, which each heap changes
     // when it takes a chunk (the chunk source of foundation/alloc/Window.h).
-    ::foundation::core::Immortal<ChunkSource, ClaimedHeap> host_source_{};
+    // Each thread reads the state, so these words have another cache line.
+    alignas(64)::foundation::core::Immortal<ChunkSource, ClaimedHeap> host_source_{};
     ::foundation::core::Atomic<std::uint32_t> claimed_heaps_{0};
     // The reservation of the heap table, and the record table of its slots.
     ::foundation::core::Immortal<::foundation::os::Reservation> heap_table_{};
@@ -602,6 +602,9 @@ private:
     // The last heap that a claim built, which names the one before it.  A claim writes it after the last write
     // of the build, so a purger that reads a name sees the heap (the visits of foundation/alloc/HeapState.h).
     ::foundation::core::Atomic<ChunkOwner> last_built_{ChunkOwner::none};
+    // The table has 64 KiB, and a program writes its first words alone.  So it comes last, and the other members and these
+    // words need one page together.
+    WindowTable windows_{};
 };
 
 // The root of the process (the root).

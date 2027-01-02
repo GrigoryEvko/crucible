@@ -6,7 +6,7 @@
 //   - A fuller block changes a settled habit within two questions, for each pair of parts.
 //   - A fuller block corrects a young habit at once, and that is no change of the program.
 //   - Emptier blocks change it only with the whole row of answers, and one block of the habit starts the row again.
-//   - An answer that agrees takes one question, and no answer takes more than four.
+//   - An answer that agrees takes one question, as the first answer about a full block.  No answer takes more than five.
 //   - Only a known habit of emptier blocks that turned full has the mark of that, and it keeps the mark while blocks agree.
 //   - The wait between two questions doubles up to its end.  A row of emptier blocks asks soon and keeps the wait.
 //   - A give that keeps its block for the next take ends the questions of the gives until the answer.
@@ -115,6 +115,7 @@ void fullest_first_block_counts(TestRunnerCtx const& test) {
     // A full block ends the first questions, also behind an empty one.
     BlockHabit const full = ask_part(ask_part(BlockHabit{}, alloc::kEmptiest).answer.habit, 0).answer.habit;
     CRUCIBLE_TEST_ASSERT(test, full.is_known() && full.fills_blocks() && !full.needs_look());
+    CRUCIBLE_TEST_ASSERT(test, ask_part(BlockHabit{}, 0).questions == 1);
     pass(test, "  fullest_first_block_counts: PASSED\n");
 }
 
@@ -131,7 +132,7 @@ void fuller_block_changes_the_habit(TestRunnerCtx const& test) {
                     asked = ask_part(asked.answer.habit, after);
                 }
                 BlockHabit const fuller = asked.answer.habit;
-                CRUCIBLE_TEST_ASSERT(test, asked.answer.change == HabitChange::fuller && asked.questions <= 4);
+                CRUCIBLE_TEST_ASSERT(test, asked.answer.change == HabitChange::fuller && asked.questions <= 5);
                 CRUCIBLE_TEST_ASSERT(test, fuller.is_known() && fuller.emptiness() == after);
                 CRUCIBLE_TEST_ASSERT(test, fuller.has_turned_full() == (after == 0));
             }
@@ -154,7 +155,7 @@ void young_habit_is_corrected(TestRunnerCtx const& test) {
             BlockHabit const right = asked.answer.habit;
             CRUCIBLE_TEST_ASSERT(test, asked.answer.change == (after == 0 ? HabitChange::fills : HabitChange::learns));
             CRUCIBLE_TEST_ASSERT(test, right.is_known() && right.emptiness() == after && !right.has_turned_full());
-            CRUCIBLE_TEST_ASSERT(test, asked.questions <= 4 && right.needs_look() == (after != 0));
+            CRUCIBLE_TEST_ASSERT(test, asked.questions <= 5 && right.needs_look() == (after != 0));
         }
     }
     pass(test, "  young_habit_is_corrected: PASSED\n");
@@ -195,7 +196,7 @@ void emptier_blocks_need_a_whole_row(TestRunnerCtx const& test) {
                 CRUCIBLE_TEST_ASSERT(test, row.emptiness() == before && broken.emptiness() == before);
             }
             Asked const last = ask_part(row, after);
-            CRUCIBLE_TEST_ASSERT(test, last.answer.change == HabitChange::emptier && last.questions <= 4);
+            CRUCIBLE_TEST_ASSERT(test, last.answer.change == HabitChange::emptier && last.questions <= 5);
             CRUCIBLE_TEST_ASSERT(test, last.answer.habit.is_known() && last.answer.habit.emptiness() == after);
             // The row with a block of the habit in it starts again.
             for (std::uint32_t block = 0; block + 1 < BlockHabit::kMostAnswers; ++block)

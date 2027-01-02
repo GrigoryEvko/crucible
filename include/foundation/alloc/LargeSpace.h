@@ -507,7 +507,7 @@ private:
 
 // Each function that names no exception is for the thread with the turn.  The size of a space is a power of two, so the place
 // of a space in the list of them is one shift, and no space lies in two pages.
-class alignas(4096) LargeSpace final {
+class alignas(2048) LargeSpace final {
 public:
     constexpr LargeSpace() noexcept = default;
     LargeSpace(LargeSpace const&) = delete("the blocks of a space have one set of lists");
@@ -1018,7 +1018,7 @@ private:
     static constexpr RunSlot kFreshBlock = RunSlot::end;
     static constexpr std::uint32_t kListCount = 256;
     // The slots: the lists by their written granules, and the slots that a take looks at.
-    static constexpr std::uint32_t kSlotListCount = 128;
+    static constexpr std::uint32_t kSlotListCount = 64;
     static constexpr std::uint32_t kLooksForSlot = 8;
     static constexpr int kLeastRoomBits = 11;
     static constexpr std::uint32_t kOctaves = 10;
@@ -1240,11 +1240,15 @@ private:
         turn_.end();
         return ShortTake{first, ShortEnd::owned};
     }
+    // The list of a slot by its written granules: four lists for each power of two, and the list 0 for a slot with no frame.
+    [[nodiscard]] CRUCIBLE_INLINE static std::uint32_t slot_list_of_(std::uint32_t written) noexcept {
+        return (list_of_(written) + 1) / 2;
+    }
     // The free slot with the room for the count whose frames fit the written part best: the fewest frames that cover it, at
     // most two times as many, and else the most frames.  Complexity: O(1), at most kLooksForSlot slots on each side.
     [[nodiscard]] RunSlot pick_slot_(std::uint32_t part, std::uint32_t count) const noexcept {
-        std::uint32_t const own = list_of_(part);
-        std::uint32_t const last = list_of_(2 * part);
+        std::uint32_t const own = slot_list_of_(part);
+        std::uint32_t const last = slot_list_of_(2 * part);
         std::uint32_t looks = kLooksForSlot;
         for (std::uint32_t list = own; list <= last; ++list) {
             for (RunSlot slot = slot_heads_.at(SlotListIndex::mask(list)); slot != RunSlot::none && looks != 0;
@@ -1297,7 +1301,7 @@ private:
             run_(one.before).next.store_release(after);
             return;
         }
-        slot_heads_.set(SlotListIndex::mask(list_of_(one.written)), after);
+        slot_heads_.set(SlotListIndex::mask(slot_list_of_(one.written)), after);
     }
     [[nodiscard]] CRUCIBLE_INLINE bool has_frames_of_full_blocks_(RunSlot slot) const noexcept {
         std::uint32_t const longest = run_(slot).list;
@@ -1352,7 +1356,7 @@ private:
         RunRecord& one = run_(slot);
         one.frames = 0;
         one.state.store_release(RunState::slot);
-        std::uint32_t const list = list_of_(one.written);
+        std::uint32_t const list = slot_list_of_(one.written);
         RunSlot const after = slot_heads_.at(SlotListIndex::mask(list));
         one.next.store_release(after);
         one.before = RunSlot::none;

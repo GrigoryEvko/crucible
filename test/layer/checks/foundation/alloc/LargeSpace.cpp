@@ -28,7 +28,7 @@ static_assert(GranuleWord::kEntries == kGranulesOfWord / kFewestGranules);
 static_assert(sizeof(SpaceTurn) == 128 && alignof(LargeSpace) % 128 == 0);
 
 // Each space has one page, and its place in a list is one shift.
-static_assert(sizeof(LargeSpace) == 4096 && alignof(LargeSpace) == 4096);
+static_assert(sizeof(LargeSpace) == 2048 && alignof(LargeSpace) == 2048);
 
 // Only the search of a space makes a place at its end, and the take of that place refuses each other run.
 static_assert(!std::is_constructible_v<TopPlace, GranuleRun> && !std::is_convertible_v<GranuleRun, TopPlace>);

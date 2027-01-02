@@ -432,8 +432,9 @@ PurgeStep LargeBlocks::purge_old_() noexcept {
 }
 
 void LargeBlocks::flip_() noexcept {
-    purge_space_ = 0;
+    // A program with no large block writes no page here.
     if (!is_open()) return;
+    purge_space_ = 0;
     TurnMark const own = own_mark_();
     for (std::uint32_t index = next_started_(0); index < kSpaceCount; index = next_started_(index + 1)) {
         LargeSpace& space = spaces_[index];

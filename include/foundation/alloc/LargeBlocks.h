@@ -47,7 +47,7 @@
 //   The first large take reserves the address space of the spaces at once, and all of it is closed.  The kernel counts no
 //   byte of it, and it gives a page frame at the first write to a page.
 //   The first granules of a space hold its table.  The first growth opens the whole table with the first piece, in one call
-//   and as one mapping.  One page of the table holds the first 96 records and the words of the first 128 MiB of the space,
+//   and as one mapping.  One page of the table holds the first 50 records and the words of the first 312 MiB of the space,
 //   and no other page of it gets a frame before its first write.
 //   A growth of a space opens the granules and binds them to the node.  It opens at least kPieceGranules of them, and at
 //   least a part of 1 / kGrowthShare of the space, so the count of the mappings stays small.  Two pieces beside each
@@ -159,7 +159,7 @@ class LargeTestingDoor;
 
 // The door of the spaces.  It gives and takes raw addresses, so only the ambient blocks call it
 // (foundation/alloc/AmbientBlock.h).
-class LargeBlocks final {
+class alignas(4096) LargeBlocks final {
 public:
     constexpr LargeBlocks() noexcept = default;
     LargeBlocks(LargeBlocks const&) = delete("the blocks of a process have one set of spaces");
@@ -242,8 +242,9 @@ private:
 
     // The table of a space: its words, which end in the middle of the table, and then its records.  Each block has more than
     // kFewestGranules granules, and a hole can lie on each side of it.  The middle lies in a page, behind the words of the
-    // first 128 MiB.  So a page of 4 KiB also holds the first 96 records, and a small program has one page of the table.
-    static constexpr std::uint64_t kFirstWordBytes = 1024;
+    // first 312 MiB, which are the table and 272 MiB of blocks.  So a page of 4 KiB also holds the first 50 records, and a
+    // small program has one page of the table.
+    static constexpr std::uint64_t kFirstWordBytes = 2496;
     static constexpr std::uint64_t kMiddleBytes =
         kSpaceGranules / kGranulesOfWord * sizeof(GranuleWord) + kFirstWordBytes;
     static constexpr std::uint64_t kRecordBytes =

@@ -119,7 +119,7 @@ public:
     }
 
     // Asks about one block.  The body tells for a place if the program wrote it.  Complexity: one question for an answer
-    // that agrees, and at most four for another one.
+    // that agrees, and at most five for another one.
     template <class IsWritten>
     [[nodiscard]] constexpr HabitAnswer ask(IsWritten&& is_written) const noexcept;
 
@@ -140,11 +140,13 @@ private:
     constexpr BlockHabit(std::uint32_t emptiness, std::uint32_t answers, std::uint32_t marks) noexcept
         : word_{::foundation::core::wrapping_narrow<std::uint16_t>(emptiness | answers * kOneAnswer | marks)} {}
     [[nodiscard]] constexpr std::uint32_t answers_() const noexcept { return word_ / kOneAnswer % (kMostAnswers + 1); }
-    // The emptiness of the block, by halves of the places.
+    // The emptiness of the block.  The last place comes first, because most programs fill their blocks.  Then the search goes
+    // by halves of the others.
     template <class IsWritten>
     [[nodiscard]] static constexpr std::uint32_t search_(IsWritten&& is_written) noexcept {
+        if (::foundation::linear::call_lent(is_written, kEmptiest - 1)) return 0;
         std::uint32_t low = 0;
-        for (std::uint32_t high = kEmptiest; low < high;) {
+        for (std::uint32_t high = kEmptiest - 1; low < high;) {
             std::uint32_t const middle = (low + high) / 2;
             if (::foundation::linear::call_lent(is_written, middle))
                 low = middle + 1;
