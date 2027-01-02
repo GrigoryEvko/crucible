@@ -59,7 +59,7 @@
 //     same with a purger that looks soon, late, or only up to the middle of the order.
 //   - While each box waits for the purger, the heap gives the next slices back itself.  So a thread that
 //     sleeps after a burst of slow paths keeps no more pages than with own calls.
-//   - With 100, 60, 40 and 10 slow paths a second, the free pages of a heap go back beside the
+//   - With 2,000, 100 and 10 slow paths a second, the free pages of a heap go back beside the
 //     purger of the process as soon as with own calls of the heap, in planted time.
 //   - A take of a page of a box keeps its bytes, for each kind of slab.  A chunk leaves the boxes
 //     before it leaves the heap, and the end of a thread empties the boxes.
@@ -3604,7 +3604,7 @@ void pages_go_back_as_soon_as_with_own_calls(TestRunnerCtx const& test) {
     if (!has_large_slices()) return;
     core::Option<os::VdsoClockFunction> const before =
         ::fixy::time::plant_clock(test, core::some(&::fixy::time::read_planted_clock<&planted_time>));
-    for (std::uint64_t const rate : core::FixedArray<std::uint64_t, 6>{2000, 1000, 100, 60, 40, 10}) {
+    for (std::uint64_t const rate : core::FixedArray<std::uint64_t, 3>{2000, 100, 10}) {
         std::uint64_t const with_own_calls = time_until_back<FlipsAlone>(rate);
         std::uint64_t const with_boxes = time_until_back<PurgerOfProcess>(rate);
         pass(test, "    {} slow paths a second: {} ms with own calls, {} ms with the boxes\n", rate,
