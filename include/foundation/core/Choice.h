@@ -2759,7 +2759,9 @@ public:
         return *at_;
     }
 
-    constexpr OptionCursor& operator++() noexcept {
+    // The annotation empties_holder says that the cursor names no element after
+    // the step, so the quarantine plugin reads the body of a loop one time.
+    [[= ::foundation::linear::empties_holder{}]] constexpr OptionCursor& operator++() noexcept {
         at_ = nullptr;
         return *this;
     }

@@ -1,0 +1,66 @@
+// A range loop reads a View or a Ref out of an Option, or a View out of an array of Views, and
+// its body ends the owner.  The element is a borrow, and the object that the cursor reads holds its loan.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+unsigned long view_out_of_an_option() noexcept {
+    Items items{};
+    unsigned long total = 0;
+    for (View const view : items.view().window(0, 1)) {
+        items = Items{};
+        total += view.size();
+    }
+    return total;
+}
+
+unsigned long view_out_of_a_named_option() noexcept {
+    Items items{};
+    unsigned long total = 0;
+    fc::Option<View> const found = items.view().window(0, 1);
+    for (View const view : found) {
+        items = Items{};
+        total += view.size();
+    }
+    return total;
+}
+
+int ref_out_of_an_option() noexcept {
+    Items items{};
+    int total = 0;
+    for (auto const item : items.view().get(0)) {
+        items = Items{};
+        total += *item;
+    }
+    return total;
+}
+
+unsigned long view_out_of_an_array() noexcept {
+    Items items{};
+    fc::FixedArray<View, 1> const views{items.view()};
+    unsigned long total = 0;
+    for (View const view : views) {
+        items = Items{};
+        total += view.size();
+    }
+    return total;
+}
+
+unsigned long view_kept_past_the_loop() noexcept {
+    Items items{};
+    View last{};
+    for (View const view : items.view().window(0, 1))
+        last = view;
+    items = Items{};
+    return last.size();
+}
+
+}  // namespace planted

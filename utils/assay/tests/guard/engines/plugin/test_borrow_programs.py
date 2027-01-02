@@ -11,6 +11,7 @@ Programs
     can start there.  Then the owner leaves the place, to a name or to the list, and the place ends.
     A row of steps stores a View in a holder by a call.  A later call gets this holder and a second one, and it stores the
     View there or only reads it.  Then the program reads the second holder.
+    A range loop reads a View out of an Option or an array, and its body can end an owner.
     One step moves an owner into a Box and reads it by a plain reference.  Beside the read, the same call ends this Box,
     ends a different Box, or writes the object.
 
@@ -121,6 +122,7 @@ OWN_DOORS = {
 STEPS = (
     "View",
     "View through a temporary Ref",
+    "View out of a loop",
     "View of a member that the walk guesses",
     "new owner",
     "clear of the list",
@@ -149,6 +151,7 @@ STEPS = (
     "call with the owner and a View",
     "object of a Box",
     "loop over a View",
+    "loop over a holder of a View",
     "append to the list",
     "append to the full list",
     "take from the list",
@@ -658,6 +661,7 @@ class Writer:
                     f"auto const [first, second] = Two{{view_of({owner}), view_of({other})}}; "
                     f"static_cast<void>(second); {view} = first;"
                 ),
+                *self.views_out_of_a_loop(owner, view),
                 *self.views_through_a_ref(owner, view),
             )
         )
@@ -665,11 +669,29 @@ class Writer:
         if is_guess:
             form = self.guessed_view(owner, other, view)
         name = "View of a member that the walk guesses" if is_guess else "View"
-        self.use("View through a temporary Ref" if "fc::to(" in form else name)
+        if "fc::to(" in form:
+            name = "View through a temporary Ref"
+        elif "View const seen :" in form:
+            name = "View out of a loop"
+        self.use(name)
         self.lines.append(f"{{ {form} }}" if form.endswith(";") else f"{view} = {form};")
         self.model.views[view] = self.model.names[owner]
         if is_guess and self.source.random() < 0.5:
             self.fill(owner)
+
+    @staticmethod
+    def views_out_of_a_loop(owner: str, view: str) -> tuple[str, ...]:
+        """Return the forms that take `view` out of an Option or an array by a range loop.
+
+        The walk of the plugin counts a loop with no turn too, so the name gets an empty View before the loop.
+        """
+        return (
+            f"{view} = View{{}}; for (View const seen : ::fixy::some(view_of({owner}))) {view} = seen;",
+            (
+                f"{view} = View{{}}; fc::FixedArray<View, 1> const row{{view_of({owner})}}; "
+                f"for (View const seen : row) {view} = seen;"
+            ),
+        )
 
     @staticmethod
     def views_through_a_ref(owner: str, view: str) -> tuple[str, ...]:
@@ -848,7 +870,10 @@ class Writer:
                 ("owner in a place", lambda: self.visit_place(name, view, is_listed=False)),
             ]
             if model.views.get(view) is not None:
-                steps.append(("loop over a View", lambda: self.loop(name, view)))
+                steps += [
+                    ("loop over a View", lambda: self.loop(name, view)),
+                    ("loop over a holder of a View", lambda: self.loop_over_holder(name, view)),
+                ]
             append = "append to the full list" if len(model.listed) == LIST_MAXIMUM else "append to the list"
             steps.append((append, lambda: self.append(name)))
         if model.listed:
@@ -1046,6 +1071,24 @@ class Writer:
             self.model.make(name)
             self.model.read(view)
         self.lines.append(f"for (std::uint32_t const word : {view}) {{ {body} }}")
+
+    def loop_over_holder(self, name: str, view: str) -> None:
+        """Read a View out of an Option or an array in a loop, whose body can give an owner a new value.
+
+        The body runs one time, and only the type of an Option tells that.  So for an array no new value comes after
+        the read, because the walk of the plugin takes the read of the next turn for a use.
+        """
+        event = self.source.choice(("none", "before", "after"))
+        is_option = event == "after" or self.source.random() < 0.5
+        read, change = "sink += sum_of(seen);", f"{name} = make<O>();"
+        body = {"none": read, "before": f"{change} {read}", "after": f"{read} {change}"}[event]
+        holder = f"::fixy::some({view})" if is_option else f"fc::FixedArray<View, 1>{{{view}}}"
+        if event == "before":
+            self.model.make(name)
+        self.model.read(view)
+        if event == "after":
+            self.model.make(name)
+        self.lines.append(f"for (View const seen : {holder}) {{ {body} }}")
 
     def assign(self, name: str, other: str) -> None:
         """Move one owner over the other one."""

@@ -452,6 +452,13 @@ compile cursors src/cursors.cpp
 flag cursors -freflection
 exit cursors pass
 
+# In the unit loop_elements a range loop reads a View or a Ref out of an Option or out of an array of Views.  The
+# owner ends after the loop, or after the last read in a loop whose cursor names no object after one step.  A body
+# also ends a different owner, and a name past the loop keeps a number.
+compile loop_elements src/loop_elements.cpp must-consume=on
+flag loop_elements -freflection
+exit loop_elements pass
+
 # In the unit displaced no View is older than a door that ends an element of its list.
 # append() moves no element, a Ref of the whole list reads its new state, and a door of a
 # second list, or of a list of a different element type in the object, ends no View of the

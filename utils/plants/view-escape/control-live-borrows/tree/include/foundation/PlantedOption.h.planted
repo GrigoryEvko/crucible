@@ -1,0 +1,42 @@
+#pragma once
+
+// A base file with a holder of one object.  Its cursor names no object after one step, as the cursor of an
+// Option in foundation/core/Choice.h, and the annotation empties_holder states that.  The unit
+// loop_elements of this control reads the object in a range loop.
+#include <foundation/Linear.h>
+
+namespace foundation::core {
+
+template <class T>
+class PlantedCursor {
+public:
+    explicit PlantedCursor(T const* at) noexcept : at_{at} {}
+
+    T const& operator*() const noexcept { return *at_; }
+
+    [[= ::foundation::linear::empties_holder{}]] PlantedCursor& operator++() noexcept {
+        at_ = nullptr;
+        return *this;
+    }
+
+    friend bool operator==(PlantedCursor const& left, PlantedCursor const& right) noexcept {
+        return left.at_ == right.at_;
+    }
+
+private:
+    T const* at_ = nullptr;
+};
+
+template <class T>
+class PlantedOption {
+public:
+    explicit PlantedOption(T value) noexcept : value_{value} {}
+
+    PlantedCursor<T> begin() const noexcept { return PlantedCursor<T>{&value_}; }
+    PlantedCursor<T> end() const noexcept { return PlantedCursor<T>{nullptr}; }
+
+private:
+    T value_{};
+};
+
+}  // namespace foundation::core

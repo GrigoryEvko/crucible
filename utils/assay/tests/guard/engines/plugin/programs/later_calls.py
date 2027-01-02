@@ -255,6 +255,11 @@ CARGO_ROWS = (
         "a loop over the source",
         "for (Cargo const* name = &first.cargo; name != &first.cargo + 1; ++name) { second.cargo = *name; }",
     ),
+    Way("a loop over an Option", "for (Cargo const cargo : ::fixy::some(first.cargo)) { second.cargo = cargo; }"),
+    Way(
+        "a loop over an array",
+        "fc::FixedArray<Cargo, 1> const row{first.cargo}; for (Cargo const cargo : row) { second.cargo = cargo; }",
+    ),
     Way("an array", "Cargo row[2]{first.cargo, Cargo{}}; second.cargo = row[second.count];"),
     Way(
         "a statement with a value",
@@ -531,6 +536,7 @@ STORES = (
     Row("a store by a callee", "keep_in(first, items);"),
     Row("a store by a constructor", "{ Filler const filler{first, items}; static_cast<void>(filler); }"),
     Row("a store by a closure", "[&first, &items]() noexcept { first.keep(items); }();"),
+    Row("a store in a loop over an Option", "for (auto const name : ::fixy::some(fc::to(items))) first.keep(*name);"),
 )
 
 ENDS = (
@@ -547,8 +553,8 @@ FORMS = (
 )
 
 GAPS = (
-    Gap("a store in the destructor of a local", "a destructor", "in the program", in_share=1, in_table=1968),
-    Gap("a store through a pointer to a function", "a function pointer", "in the program", in_share=1, in_table=1968),
+    Gap("a store in the destructor of a local", "a destructor", "in the program", in_share=1, in_table=2540),
+    Gap("a store through a pointer to a function", "a function pointer", "in the program", in_share=1, in_table=2540),
 )
 
 

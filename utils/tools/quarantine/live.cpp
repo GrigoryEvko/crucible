@@ -629,7 +629,8 @@
 //     The walk reads the statements in their order.  A condition joins the state
 //     of its branches, and a loop gets two passes, with the states of each break
 //     and each continue.  A do-while loop with a false condition, as the body of a
-//     macro, gets one pass.  A new pass over the site of a loan gives the new value a
+//     macro, gets one pass, and so does a range loop over an Option (is_last_step).
+//     A new pass over the site of a loan gives the new value a
 //     loan of its own, so a local that keeps the borrow of the pass before keeps
 //     its ends.  A copy of a name is a use of it, so a chain of copies across the
 //     passes gives its finding at the first copy in the second pass.  A loan ends
@@ -3907,11 +3908,12 @@ private:
                 continue;
             }
             tree const held = element_class(TREE_TYPE(TREE_TYPE(argument)));
-            if (held == NULL_TREE || named == NULL_TREE || !has_type(inline_types(held), TYPE_UID(named))) {
+            if (held == NULL_TREE || named == NULL_TREE) {
                 continue;
             }
-            has_parts = has_parts || count_borrow_parts(held) > 1;
-            for (int const loan : loans_in(argument)) {
+            bool const is_part = has_type(inline_types(held), TYPE_UID(named));
+            has_parts = has_parts || (is_part && count_borrow_parts(held) > 1);
+            for (int const loan : is_part ? loans_in(argument) : loans_behind_cursor(argument, named)) {
                 if (loans_[loan].types.empty() || can_name_one_object(types_named_by(type), loans_[loan].types)) {
                     add_index(found, loan);
                     objects.insert(loans_[loan].place);
@@ -3919,6 +3921,21 @@ private:
             }
         }
         return has_parts && objects.size() > 1 ? std::vector<int>{} : found;
+    }
+
+    // The loans that the objects of the class NAMED hold behind the cursor ARGUMENT, as the View in an Option or
+    // in an array of Views that a range loop reads.  The cursor borrows the holder of these objects, so the
+    // holder has the loans.  Complexity: linear in the loans of the cursor, times the loans of each holder.
+    std::vector<int> loans_behind_cursor(tree argument, tree named) {
+        std::vector<int> found;
+        for (int const cursor : loans_in(argument)) {
+            int const holder = loans_[cursor].place;
+            tree const object = holder != kNoPlace ? element_class(object_type(places_.type(holder))) : NULL_TREE;
+            if (object != NULL_TREE && has_type(inline_types(object), TYPE_UID(named))) {
+                add_indices(found, loans_of_place(holder));
+            }
+        }
+        return found;
     }
 
     std::vector<int> loans_of_constructor(tree node) {
@@ -8745,6 +8762,18 @@ private:
         join(state_, after);
     }
 
+    // True when STEP is the step of a range loop, and after it the hidden cursor names no element.  A member
+    // with the annotation empties_holder of foundation/Linear.h states that, so the loop has at most one turn.
+    static bool is_last_step(tree step) {
+        tree const call = step != NULL_TREE ? strip_value(step) : NULL_TREE;
+        if (call == NULL_TREE || TREE_CODE(call) != CALL_EXPR || call_expr_nargs(call) != 1
+            || !is_empties_holder_door(cp_get_callee_fndecl_nofold(call))) {
+            return false;
+        }
+        tree const cursor = object_of(CALL_EXPR_ARG(call, 0));
+        return cursor != NULL_TREE && VAR_P(cursor) && DECL_ARTIFICIAL(cursor);
+    }
+
     // A loop: two passes, so a use reads an end of the pass before.  A state leaves
     // the loop where its condition is false and at each break.
     void walk_loop(tree condition, tree body, tree step, bool is_condition_last) {
@@ -8752,9 +8781,10 @@ private:
         FlowState exits;
         exits.is_reachable = false;
         // A do-while loop with a false condition, as the body of a macro, runs its
-        // body one time.
+        // body one time.  A range loop over an Option runs it at most one time.
         tree const value = condition != NULL_TREE ? tree_strip_any_location_wrapper(condition) : NULL_TREE;
-        int const passes = is_condition_last && value != NULL_TREE && integer_zerop(value) ? 1 : 2;
+        bool const is_macro_body = is_condition_last && value != NULL_TREE && integer_zerop(value);
+        int const passes = is_macro_body || is_last_step(step) ? 1 : 2;
         for (int pass = 0; pass < passes; ++pass) {
             state_ = head;
             if (!is_condition_last) {

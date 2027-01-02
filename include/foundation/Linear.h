@@ -179,8 +179,10 @@ struct unbinds_holder final {};
 // of each loan that the local of its object holds, as a store of an empty value
 // gives.  The annotation is true only for a member that ends each element: a
 // member that keeps an element, or a container that holds a borrow outside its
-// elements, does not carry it.  The rule trusts the annotation only in a base
-// file.
+// elements, does not carry it.  The step of a cursor carries it when the cursor
+// names no element after one step, such as operator++ of an OptionCursor.  Then a
+// range loop has at most one turn, and the rule reads its body one time.  The rule
+// trusts the annotation only in a base file.
 struct empties_holder final {};
 
 // The annotation of a member of a container that keeps its elements in its own

@@ -1946,6 +1946,23 @@ error temporary_borrows src/temporary_borrows.cpp:32 | this use reads a borrow o
 error temporary_borrows src/temporary_borrows.cpp:39 | this use reads a borrow of held in view after an assignment of held.items
 error temporary_borrows src/temporary_borrows.cpp:48 | this use reads a borrow of held in view after the end of the scope of held
 
+# In the unit loop_elements a range loop reads a borrow that a different object holds, and then the owner of the
+# elements gets a new value.  The object is a temporary Option (20), a named Option (31), an Option of a Ref (41)
+# and an array of Views (52).  A name also keeps the View past the loop (63).
+compile loop_elements src/loop_elements.cpp
+flag loop_elements -freflection
+exit loop_elements fail
+finding loop_elements view-escape stale-borrow src/loop_elements.cpp:20:18 | borrow of items in view after an assignment of items
+finding loop_elements view-escape stale-borrow src/loop_elements.cpp:31:18 | borrow of items in view after an assignment of items
+finding loop_elements view-escape stale-borrow src/loop_elements.cpp:41:19 | borrow of items in item after an assignment of items
+finding loop_elements view-escape stale-borrow src/loop_elements.cpp:52:18 | borrow of items in view after an assignment of items
+finding loop_elements view-escape stale-borrow src/loop_elements.cpp:63:12 | borrow of items in last after an assignment of items
+error loop_elements src/loop_elements.cpp:20 | this use reads a borrow of items in view after an assignment of items
+error loop_elements src/loop_elements.cpp:31 | this use reads a borrow of items in view after an assignment of items
+error loop_elements src/loop_elements.cpp:41 | this use reads a borrow of items in item after an assignment of items
+error loop_elements src/loop_elements.cpp:52 | this use reads a borrow of items in view after an assignment of items
+error loop_elements src/loop_elements.cpp:63 | this use reads a borrow of items in last after an assignment of items
+
 # In the unit carried_stores a call stores a View in a holder, and a later call gets this holder and a second one.
 # Each call stores it (53), only the last call stores one (62), only the first one does (71), and a later call
 # reaches a body that this unit does not have, directly (80) and behind a helper (89).  The chain also comes
