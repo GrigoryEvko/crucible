@@ -555,6 +555,13 @@
 //     effect of the body gives the same kind stored-borrow, with a mark or with none.
 //     The walk keeps each such call with its loans, and the end of the unit judges it by
 //     the fixed point of the stores.
+//     The body itself can make the store through a name that it takes out of a borrow, such as
+//     the element of a range loop over an Option of Refs.  The walk knows no name of the object
+//     then, but it knows each object that the borrow can name (lenders_behind).  When each of
+//     them belongs to the caller, the store is a finding.  When one of them is a local, or the
+//     body only assumes a loan, the walk does not know the object, and the store gives no
+//     finding (fail open).  The units lent_names of plant-stored-borrows and of
+//     control-stored-borrows pin these forms.
 //     A local lends two things: a borrow of itself, and each borrow that it holds.  A
 //     body that copies a View out of a table of the caller stores no borrow of the table.
 //     So the effect tells for each source whether the body borrows the object of the
@@ -1800,10 +1807,11 @@ struct SiblingBorrow {
     std::string cure;
 };
 
-// A call that can store a borrow of a local in an object of the caller (the borrows of
-// a local).  EARLIER is the call that gave the argument the borrow, when an earlier store
-// did.  NEEDS_OBJECT tells that the argument is the local itself, or a part of it, and that
-// it can hold a borrow, so only a store of a borrow of the local is a finding.
+// A store of a borrow of a local in an object of the caller (the borrows of a local).  STORE
+// is the call that can make it, or none for a store of the body itself behind a borrow.
+// EARLIER is the call that gave the argument the borrow, when an earlier store did.
+// NEEDS_OBJECT tells that the argument is the local itself, or a part of it, and that it can
+// hold a borrow, so only a store of a borrow of the local is a finding.
 struct FrameStore {
     location_t location = UNKNOWN_LOCATION;
     std::string entity;
@@ -4855,19 +4863,33 @@ private:
         }
     }
 
+    // The objects that a borrow can name (lenders_behind).  IS_COMPLETE tells that the walk knows each of
+    // them: no loan of the borrow is one that the walk of a body only assumes.
+    struct Lenders {
+        std::vector<int> places;
+        bool is_complete = false;
+    };
+
     // A store of VALUE, of the class TYPE with the loans LOANS, into one of LENDERS, the objects that the
-    // borrow in front of the store can name (lenders_behind), such as the array behind an element of a
-    // View.  The walk does not know which one gets the value, so each local of them holds the loans too,
-    // and it keeps its other loans, also after a store of a different value (fail closed).
-    // Complexity: the lenders times the loans of the value.
-    void store_behind_borrow(const std::vector<int>& lenders, tree value, tree type, const std::vector<int>& loans) {
-        for (int const lender : lenders) {
+    // borrow in front of the store can name, such as the array behind an element of a View.  The walk
+    // does not know which one gets the value, so each local of them holds the loans too, and it keeps its
+    // other loans, also after a store of a different value (fail closed).  When each of them is an object
+    // of the caller, the value surely stays after the body, so a loan of a local is a finding
+    // (note_frame_loans).  Complexity: the lenders times the loans of the value.
+    void store_behind_borrow(const Lenders& lenders, tree value, tree type, const std::vector<int>& loans) {
+        bool const outlives_body = lenders.is_complete
+                                && std::all_of(lenders.places.begin(), lenders.places.end(),
+                                               [&](int lender) { return is_object_of_caller(lender); });
+        for (int const lender : lenders.places) {
             tree const root = lender != kNoPlace ? places_.root_decl(lender) : NULL_TREE;
             if (root == NULL_TREE) {
                 continue;
             }
             if (is_object_of_caller(lender)) {
                 note_stored(lender, value, type);
+                if (outlives_body) {
+                    note_frame_loans(lender, loans, kNoPlace, NULL_TREE, StoreCall{});
+                }
             } else if (!loans.empty() && VAR_P(root) && !DECL_HAS_VALUE_EXPR_P(root) && !TREE_STATIC(root)
                        && !places_.has_dereference(lender) && holds_borrow(TREE_TYPE(root))) {
                 add_indices(state_.loans[static_cast<int>(DECL_UID(root))], loans);
@@ -4893,7 +4915,7 @@ private:
     // reading would come after the moves of the value, and it would make new loans.
     // Such a value can also hold the borrows that its object holds, as a list of Views does.  So only
     // a place whose class can own the object in front counts.
-    std::vector<int> lenders_behind(tree target, int place, const std::vector<int>& read) const {
+    Lenders lenders_behind(tree target, int place, const std::vector<int>& read) const {
         std::vector<int> behind = read;
         if (place != kNoPlace && places_.has_dereference(place)) {
             add_loans_of_local(behind, places_.root_decl(place));
@@ -4918,7 +4940,8 @@ private:
         if (object != NULL_TREE && VAR_P(object) && is_indirect_type(TREE_TYPE(object))) {
             add_loans_of_local(behind, object);
         }
-        return places_that_own(behind, front);
+        bool const has_assumed = std::any_of(behind.begin(), behind.end(), [&](int loan) { return is_assumed(loan); });
+        return Lenders{places_that_own(behind, front), !has_assumed};
     }
 
     // The places of LOANS whose class can own an object of the class OBJECT.  The object behind a borrow
@@ -5390,11 +5413,11 @@ private:
 
     // The call CALL can store the loans LENT in the object of the caller at TARGET.  Each
     // sure loan of an object that ends with the frame is a finding, when a body of the unit
-    // makes the store.  OBJECT is the place that the argument names, or none.  PART is the
-    // type of an argument that points into the object of a loan at a place that the walk
-    // does not know, or null.  A mark on the parameter gives the finding in escape.cpp (the
-    // stores into a holder).  Complexity: linear in the loans, times the depth of their
-    // places.
+    // makes the store.  With no call, this body makes it (store_behind_borrow).  OBJECT is
+    // the place that the argument names, or none.  PART is the type of an argument that
+    // points into the object of a loan at a place that the walk does not know, or null.  A
+    // mark on the parameter gives the finding in escape.cpp (the stores into a holder).
+    // Complexity: linear in the loans, times the depth of their places.
     void note_frame_loans(int target, const std::vector<int>& lent, int object, tree part, const StoreCall& call) {
         if (!reads_uses_ || !state_.is_reachable || call.is_marked || !is_object_of_caller(target)) {
             return;
@@ -11591,7 +11614,7 @@ private:
         for (int const place : argument.places) {
             bool const is_behind_local = places_.has_dereference(place) && VAR_P(places_.root_decl(place));
             if (is_behind_local) {
-                add_indices(found, lenders_behind(argument.node, place, argument.loans));
+                add_indices(found, lenders_behind(argument.node, place, argument.loans).places);
             } else {
                 add_index(found, place);
             }
@@ -13067,16 +13090,18 @@ std::set<StoredPair> close_objects(const std::set<StoredPair>& with_mark) {
     return objects;
 }
 
-// Gives the kind stored-borrow for each call that stores a borrow of a local in an object
-// of the caller, when a body of the unit makes the store (the borrows of a local).  SURE
+// Gives the kind stored-borrow for each store of a borrow of a local in an object of the
+// caller, when the body itself or a body of the unit makes it (the borrows of a local).  SURE
 // is the fixed point with no guess.
 void judge_frame_stores(const std::set<StoredPair>& sure) {
     std::set<StoredPair> const objects = close_objects(sure);
     for (const FrameStore& store : frame_stores) {
         bool const is_held = store.earlier.source < 0 || store_answer(store.earlier, sure) != StoreAnswer::none;
-        bool const is_stored =
-            is_held && store_answer(store.store, sure) == StoreAnswer::body
+        bool const is_own_store = store.store.source < 0;
+        bool const is_call_store =
+            !is_own_store && store_answer(store.store, sure) == StoreAnswer::body
             && (!store.needs_object || objects.count(StoredPair{store.store.holder, store.store.source}) != 0);
+        bool const is_stored = is_held && (is_own_store || is_call_store);
         Place const place = is_stored ? place_of(store.location, Scope::quarantine) : Place{};
         if (place.file != nullptr) {
             add_finding(Kind::stored_borrow, nullptr, place, store.entity);

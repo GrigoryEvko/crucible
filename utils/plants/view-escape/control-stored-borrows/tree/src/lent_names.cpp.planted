@@ -1,0 +1,97 @@
+// A function stores through a name that comes out of a borrow, and no stored borrow outlives its object.
+// The View is static or belongs to the caller, or the object behind the name is a local.  The name can
+// also stand for a local and for an object of the caller, and then the walk does not know the object.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Numbers = fc::FixedArray<int, 4>;
+using View = fc::View<int const>;
+
+inline constexpr Numbers kNumbers{1, 2, 3, 4};
+
+struct Kept {
+    View view{};
+    unsigned long count = 0;
+};
+struct Table {
+    Kept left{};
+    Kept right{};
+};
+
+static Kept& row_of(Table& table, Kept const& key) noexcept { return key.count == 0 ? table.left : table.right; }
+
+void store_a_static_run(Kept& out) noexcept {
+    for (auto const name : fc::some(fc::to(out)))
+        name->view = kNumbers.view();
+}
+
+[[maybe_unused]] static void store_a_view_of_the_caller(Kept& out, Numbers const& given) noexcept {
+    for (auto const name : fc::some(fc::to(out)))
+        name->view = given.view();
+}
+
+[[maybe_unused]] static void store_a_view_that_a_local_keeps(Kept& out, Kept const& given) noexcept {
+    Kept mine{};
+    mine.view = given.view;
+    for (auto const name : fc::some(fc::to(out)))
+        name->view = mine.view;
+}
+
+void store_a_count(Kept& out) noexcept {
+    Numbers const local{};
+    for (auto const name : fc::some(fc::to(out)))
+        name->count = local.view().size();
+}
+
+unsigned long store_into_a_local() noexcept {
+    Numbers const local{};
+    Kept mine{};
+    for (auto const name : fc::some(fc::to(mine)))
+        name->view = local.view();
+    return mine.view.size();
+}
+
+unsigned long store_into_a_parameter_by_value(Kept mine) noexcept {
+    Numbers const local{};
+    for (auto const name : fc::some(fc::to(mine)))
+        name->view = local.view();
+    return mine.view.size();
+}
+
+unsigned long store_into_a_copy(Kept const& out) noexcept {
+    Numbers const local{};
+    unsigned long size = 0;
+    for (Kept copy : fc::some(out)) {
+        copy.view = local.view();
+        size += copy.view.size();
+    }
+    return size;
+}
+
+unsigned long store_into_a_local_behind_a_list(Kept const& out) noexcept {
+    Numbers const local{};
+    Kept mine{};
+    fc::FixedList<Kept*, 2> names{};
+    static_cast<void>(names.append(&mine).expect("room"));
+    for (Kept* const name : names)
+        name->view = local.view();
+    return mine.view.size() + out.view.size();
+}
+
+unsigned long store_into_a_row_of_a_local_table(Kept const& key) noexcept {
+    Numbers const local{};
+    Table mine{};
+    row_of(mine, key).view = local.view();
+    return mine.left.view.size();
+}
+
+}  // namespace planted

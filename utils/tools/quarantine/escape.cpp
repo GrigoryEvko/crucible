@@ -207,22 +207,23 @@
 //   place for writing (lends_only_for_reading).  So a key by a const reference
 //   beside a local table is no place of the store.  The walks of the values and
 //   of the returns do not ask it, because a borrow of a const local ends too.
+//   This walk does not follow a name that comes out of a borrow: the element that a
+//   range loop reads out of an Option or of a list of borrows of the caller, the
+//   target of a pointer behind a local pointer, as `**second`, the result of std::ref,
+//   and the reference that a call through a function pointer gives.  For these,
+//   live.cpp reads the loans of the name, and it refuses the store when each object
+//   that the name can stand for belongs to the caller (the borrows of a local).
 //   The rule does not follow these names, and a store through one of them
 //   compiles (fail open):
-//     - the element that a range loop reads out of an Option or of a View of
-//       borrows of the caller, as in `for (auto const& held : place)`
 //     - the target of a pointer or of a borrow that an object of static storage
 //       holds, such as the FILE behind stderr
 //     - a reference member of a local object, as `link.to.first`.  The walk
 //       follows a pointer member of a local object
-//     - a pointer behind a local pointer, as `**second` with a local `second`,
-//       and an element of a local array of pointers
-//     - the result of std::ref and of std::tie, whose class holds the pointer
-//       of its argument, and an iterator of a std::vector, also the one of a
-//       range loop
+//     - an element of a local array of pointers
+//     - the result of std::tie, whose class holds the pointer of its argument,
+//       and an iterator of a std::vector, also the one of a range loop
 //     - an owner that moves out of an object of the caller and back into it
 //     - the storage of a placement new
-//     - the reference that a call through a function pointer gives
 //     - a place that a callee gives through a const_cast of a const argument.
 //       The kind const-cast of the rule banned refuses the cast in include/,
 //       src/ and vessel/

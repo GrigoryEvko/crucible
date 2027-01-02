@@ -9176,6 +9176,9 @@ fixy_neg_compile_test(neg_handle_publish_slot_pointer_pointee
 fixy_neg_compile_test(neg_publish_slot_reaches_a_view_of_the_caller
   "use of deleted function .void foundation::core::with_mut\\("
   "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_publish_slot_view_of_a_local_behind_the_slot
+  "neg_publish_slot_view_of_a_local_behind_the_slot\\.cpp:34:[0-9]+: error: this function stores a borrow of the local local into the capture shared"
+  "the borrowed object can end before the object that keeps the borrow")
 fixy_neg_compile_test(neg_publish_slot_takes_a_local_of_a_frame_body
   "use of deleted function .void foundation::core::with_mut\\("
   "a body of a frame door stores no borrow outside the frame")

@@ -30,6 +30,15 @@ compile frame_stores src/frame_stores.cpp
 flag frame_stores -freflection
 exit frame_stores pass
 
+# In the unit lent_names a name comes out of a borrow, and the store through it is correct.  The View
+# is static or of the caller, the store is a count, or the object behind the name is a local, a parameter
+# by value, a copy or a row of a local table.  The call that gives the row also takes a key of the
+# caller, so the name can stand for the two, and a reading that takes one of them for sure refuses it.
+compile lent_names src/lent_names.cpp
+flag lent_names -freflection
+exit lent_names pass
+finding lent_names quarantine raw-pointer-object src/lent_names.cpp:85:22 | name
+
 # In the unit second_names each store through a second name keeps a borrow that lives long
 # enough.  The name names a local that ends with the array, or the View names an array of
 # the caller.  A name of a binding over a copy names a part of the copy.  An arm of match

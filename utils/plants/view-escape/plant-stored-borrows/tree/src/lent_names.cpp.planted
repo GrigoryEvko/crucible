@@ -1,0 +1,107 @@
+// A function stores a borrow of local through a name that comes out of a borrow of the caller: the
+// element of a range loop over an Option or a list of Refs, a pointer behind a pointer, the reference
+// that a call through a function pointer gives, and std::ref.  Each object that the name can stand for
+// belongs to the caller, so the stored borrow outlives local.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+
+#include <functional>
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Numbers = fc::FixedArray<int, 4>;
+using View = fc::View<int const>;
+
+struct Kept {
+    View view{};
+    int const* first = nullptr;
+};
+
+void store_through_an_option(Kept& out) noexcept {
+    Numbers const local{};
+    for (auto const name : fc::some(fc::to(out)))
+        name->view = local.view();
+}
+
+void store_an_address(Kept& out) noexcept {
+    int const local = 7;
+    for (auto const name : fc::some(fc::to(out)))
+        name->first = &local;
+}
+
+void store_a_whole_object(Kept& out) noexcept {
+    Numbers const local{};
+    for (auto const name : fc::some(fc::to(out)))
+        *name = Kept{local.view()};
+}
+
+void store_through_two_options(Kept& out) noexcept {
+    Numbers const local{};
+    for (auto const& outer : fc::some(fc::some(fc::to(out)))) {
+        for (auto const name : outer)
+            name->view = local.view();
+    }
+}
+
+void store_a_view_that_a_local_keeps(Kept& out) noexcept {
+    Numbers const local{};
+    Kept mine{};
+    mine.view = local.view();
+    for (auto const name : fc::some(fc::to(out)))
+        name->view = mine.view;
+}
+
+class Keeper {
+public:
+    void store_through_a_member_of_this() noexcept {
+        Numbers const local{};
+        for (auto const name : fc::some(fc::to(kept_)))
+            name->view = local.view();
+    }
+
+private:
+    Kept kept_{};
+};
+
+void store_through_a_list(Kept& out) noexcept {
+    Numbers const local{};
+    auto one = fc::to(out);
+    fc::FixedList<decltype(one), 2> names{};
+    static_cast<void>(names.append(std::move(one)).expect("room"));
+    for (auto const name : names)
+        name->view = local.view();
+}
+
+void store_through_a_list_of_two(Kept& first, Kept& second) noexcept {
+    Numbers const local{};
+    fc::FixedList<Kept*, 2> names{};
+    static_cast<void>(names.append(&first).expect("room"));
+    static_cast<void>(names.append(&second).expect("room"));
+    for (Kept* const name : names)
+        name->view = local.view();
+}
+
+void store_through_a_pointer_to_a_local_pointer(Kept& out) noexcept {
+    Numbers const local{};
+    Kept* pointer = &out;
+    Kept** const second = &pointer;
+    (*second)->view = local.view();
+}
+
+void store_through_a_function_pointer(Kept& out, View& (*give_part)(Kept&) noexcept) noexcept {
+    Numbers const local{};
+    give_part(out) = local.view();
+}
+
+void store_through_a_reference_wrapper(Kept& out) noexcept {
+    Numbers const local{};
+    std::ref(out).get().view = local.view();
+}
+
+}  // namespace planted

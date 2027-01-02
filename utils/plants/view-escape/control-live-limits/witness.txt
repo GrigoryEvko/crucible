@@ -24,15 +24,14 @@
 # a member of the holder, so the read of the moved-from object in inspect() gives
 # no line.  The holder is the planted header include/foundation/PlantedHolder.h.
 # The next functions pin names that the walk of the places does not follow (the
-# stores of escape.cpp): the target of a static pointer (195), a reference member of a
-# local (201), a pointer behind a local pointer (208), an element of a local array of
-# pointers (214), a placement new (219), the part that a call through a function
-# pointer gives (224), std::ref (229) and std::tie (234).  Each one stores a View of a
+# stores of escape.cpp): the target of a static pointer (194), a reference member of a
+# local (200), an element of a local array of pointers (206), a placement new (211) and
+# std::tie (216).  Each one stores a View of a
 # local in an object that outlives it.  A line for one of them means that the walk
 # follows the name now, so the function goes into plant-stored-borrows.
 # The last functions pin changes that no closure at the call shows: an erased call of an
-# object with two call operators (250), and a callee that takes its own View of an object
-# beside a closure that captures the object (260).
+# object with two call operators (232), and a callee that takes its own View of an object
+# beside a closure that captures the object (242).
 
 compile limits src/limits.cpp
 flag limits -freflection
@@ -52,16 +51,11 @@ exit released_regions pass
 compile uncounted_lists src/uncounted_lists.cpp must-consume=on
 flag uncounted_lists -freflection
 exit uncounted_lists pass
-finding limits quarantine c-array-object src/limits.cpp:166:11 | list
-finding limits quarantine raw-pointer-object src/limits.cpp:191:14 | shared
-finding limits process-wide-state unmarked-static src/limits.cpp:191:14 | planted::shared
-finding limits quarantine raw-pointer-object src/limits.cpp:206:11 | pointer
-finding limits quarantine raw-pointer-object src/limits.cpp:207:18 | second
-finding limits quarantine c-array-object src/limits.cpp:213:17 | pointers
-finding limits quarantine raw-new-delete src/limits.cpp:219:73 | placement new
-finding limits quarantine raw-function-pointer src/limits.cpp:222:58 | give_part
-finding limits quarantine std-entity src/limits.cpp:229:13 | std::ref
-finding limits quarantine std-entity src/limits.cpp:229:22 | std::reference_wrapper::get
-finding limits quarantine std-entity src/limits.cpp:234:13 | std::tie
-finding limits quarantine std-entity src/limits.cpp:234:26 | std::tuple
-finding limits quarantine std-entity src/limits.cpp:234:50 | std::tuple::operator=
+finding limits quarantine c-array-object src/limits.cpp:165:11 | list
+finding limits quarantine raw-pointer-object src/limits.cpp:190:14 | shared
+finding limits process-wide-state unmarked-static src/limits.cpp:190:14 | planted::shared
+finding limits quarantine c-array-object src/limits.cpp:205:17 | pointers
+finding limits quarantine raw-new-delete src/limits.cpp:211:73 | placement new
+finding limits quarantine std-entity src/limits.cpp:216:13 | std::tie
+finding limits quarantine std-entity src/limits.cpp:216:26 | std::tuple
+finding limits quarantine std-entity src/limits.cpp:216:50 | std::tuple::operator=

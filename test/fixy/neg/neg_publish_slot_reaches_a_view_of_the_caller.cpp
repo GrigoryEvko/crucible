@@ -2,9 +2,12 @@
 //
 // A PublishSlot holds a pointer to a class of the caller, whose type names the
 // scope brand of an arena frame.  The body of with_mut reads the pointer through
-// a const reference to the slot and stores a View of its own array in the class.
-// The slot names the brand only through its value, so the store gate follows the
-// pointer (the walk of foundation/core/CaptureStore.h).
+// a const reference to the slot, so it can store a View of its own array in the
+// class.  The slot names the brand only through its value, so the store gate
+// follows the pointer (the walk of foundation/core/CaptureStore.h).
+//
+// The body here stores nothing, because the gate reads the captures alone.  The
+// fixture neg_publish_slot_view_of_a_local_behind_the_slot holds the store itself.
 
 #include <fixy/handle/PublishOnce.h>
 #include <foundation/core/Array.h>
@@ -40,8 +43,7 @@ int main() {
         slot.publish(fc::to(keeper));
         fc::FixedList<int, 2> list{};
         static_cast<void>(fc::with_mut(std::move(list), [&shared = std::as_const(slot)](auto /*run*/) noexcept {
-            fc::FixedArray<int, 4> const local{7, 7, 7, 7};
-            shared.observe()->note = local.view();
+            static_cast<void>(shared.observe());
         }));
         for (int const number : keeper.note)
             return number;

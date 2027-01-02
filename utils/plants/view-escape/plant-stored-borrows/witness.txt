@@ -408,6 +408,33 @@ error captures src/captures.cpp:101 | this function stores a borrow of the param
 error captures src/captures.cpp:133 | this function stores a borrow of the parameter part into the closure object, and the borrowed object can end before the object that keeps the borrow
 error captures src/captures.cpp:143 | this function stores a borrow of the local local into the closure object, and the borrowed object can end before the object that keeps the borrow
 
+# In the unit lent_names a name comes out of a borrow of the caller, and a store through it keeps a borrow
+# of a local.  The name is the element of a range loop over an Option (29), and the store is an address (35),
+# a whole object (41) or a View that a second local keeps (57).  The loop also runs over an Option in an
+# Option (48), a member of this (65) and a list of one object (78) and of two (87).  A pointer behind a local
+# pointer (94), a call through a function pointer (99) and std::ref (104) give such a name too.
+compile lent_names src/lent_names.cpp errors=lent_names
+flag lent_names -freflection
+exit lent_names fail
+finding lent_names quarantine raw-pointer-object src/lent_names.cpp:23:16 | first
+finding lent_names quarantine raw-pointer-object src/lent_names.cpp:86:22 | name
+finding lent_names quarantine raw-pointer-object src/lent_names.cpp:92:11 | pointer
+finding lent_names quarantine raw-pointer-object src/lent_names.cpp:93:18 | second
+finding lent_names quarantine raw-function-pointer src/lent_names.cpp:97:58 | give_part
+finding lent_names quarantine std-entity src/lent_names.cpp:104:13 | std::ref
+finding lent_names quarantine std-entity src/lent_names.cpp:104:22 | std::reference_wrapper::get
+finding lent_names view-escape stored-borrow src/lent_names.cpp:29:33 | borrow of the local local into the parameter out
+finding lent_names view-escape stored-borrow src/lent_names.cpp:35:13 | borrow of the local local into the parameter out
+finding lent_names view-escape stored-borrow src/lent_names.cpp:41:34 | borrow of the local local into the parameter out
+finding lent_names view-escape stored-borrow src/lent_names.cpp:48:37 | borrow of the local local into the parameter out
+finding lent_names view-escape stored-borrow src/lent_names.cpp:57:27 | borrow of the local local into the parameter out
+finding lent_names view-escape stored-borrow src/lent_names.cpp:65:37 | borrow of the local local into the object of the member function
+finding lent_names view-escape stored-borrow src/lent_names.cpp:78:33 | borrow of the local local into the parameter out
+finding lent_names view-escape stored-borrow src/lent_names.cpp:87:33 | borrow of the local local into the parameter first
+finding lent_names view-escape stored-borrow src/lent_names.cpp:94:34 | borrow of the local local into the parameter out
+finding lent_names view-escape stored-borrow src/lent_names.cpp:99:33 | borrow of the local local into the parameter out
+finding lent_names view-escape stored-borrow src/lent_names.cpp:104:43 | borrow of the local local into the parameter out
+
 # In the unit pointer_names a pointer names the place of the store, and a call or an address
 # gave that pointer: a row that a table finds, the address of a member, a name of a structured
 # binding, a door behind a door and a table behind a local pointer.  A const std::unique_ptr
