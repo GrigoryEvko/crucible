@@ -485,7 +485,7 @@ bool Reservation::holds_frame(CommittedRange const& range) const noexcept {
     bool const is_told =
         unit_of(raw_syscall(key_of<Syscall::mincore>(), first_of_(range), page_bytes_, static_cast<void*>(&state)))
             .is_ok();
-    return is_told && (state & 1U) != 0;
+    return !is_told || (state & 1U) != 0;
 }
 
 // The kernel gives efault for a growth of a range in more than one mapping, and it looks for that first.  The page behind a

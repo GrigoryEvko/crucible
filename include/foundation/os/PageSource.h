@@ -904,7 +904,8 @@ public:
 
     // True when the kernel has a frame for the first page of the range.  So a caller needs no size of a page.  A page that a
     // thread only read counts too, because it has the frame of zeros, and a page in the swap space does not.  A refused
-    // question is false.  Complexity: one call, which takes no page fault.
+    // question is true, so a caller that gives pages with no frame away keeps them.  Complexity: one call, which takes no
+    // page fault.
     [[nodiscard]] bool holds_frame(CommittedRange const& range) const noexcept;
 
     // Gives the frames of each range back to the kernel, and gives the set of the

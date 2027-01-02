@@ -1648,6 +1648,20 @@ void test_page_tells_its_frame(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, !memory.holds_frame(from_page(0)) && memory.holds_frame(from_page(1)));
     CRUCIBLE_TEST_ASSERT(test, memory.decommit(page_at(1), os::PurgeKind::dont_need).is_ok());
     CRUCIBLE_TEST_ASSERT(test, !memory.holds_frame(page_at(1)));
+    // A kernel that refuses the question tells of no page, and then each page counts as one with a frame.
+    fp::ChildReport const report =
+        fp::wait(
+            fp::spawn_child(test,
+                            [&test, &memory, &page_at] noexcept {
+                                if (!::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::mincore,
+                                                                    .mask = 0,
+                                                                    .error = ::fixy::some(os::Errno::eperm)}))
+                                    fp::exit_now(test, kNoFilter);
+                                CRUCIBLE_TEST_ASSERT(test, memory.holds_frame(page_at(1)));
+                            })
+                .expect("the test starts a child"))
+            .expect("the test waits for its child");
+    if (!report.is_exit_with(kNoFilter)) ::crucible::test::require_clean_exit(test, report);
     ::fixy::check::pass(test, "a page tells its frame after a write, and no frame before it and after a decommit\n");
 }
 

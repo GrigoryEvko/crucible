@@ -12,6 +12,7 @@
 //     A refused move leaves the pages, and the process makes no more moves.  A process that sets a limit of its address
 //     space or of its data makes no move, because the kernel could then end the map of the chunk and give no new one.
 //     A zeroed take reads zero in the place of a refused move too.
+//   - A kernel that answers no question about a page: each block counts as a full one.
 //   - A dying slot whose first pages move and whose other pages the kernel refuses to take: a later zeroed take there reads
 //     zero, and the account of the process follows the frames that the space tells of.
 //   - Granules in two mappings of the kernel: a dying slot moves a first part of its pages.  A place for a chunk gives its
@@ -712,6 +713,16 @@ void learn_empty_blocks(TestRunnerCtx const& test, std::size_t bytes) noexcept {
     }
 }
 
+// Fills some blocks of the bytes, so that the habit of them turns full.
+void learn_full_blocks(TestRunnerCtx const& test, std::size_t bytes) noexcept {
+    // A question comes after fewer gives than this.
+    for (int step = 0; step < 300; ++step) {
+        alloc::AddressWord const block = take(bytes);
+        write_words(test, block, bytes, kGranule, 2);
+        give(test, block, bytes);
+    }
+}
+
 // A program with random lengths writes one word into each block.  Its blocks start at the same pages again and again, so
 // the later steps take no page fault, and the program holds some pages alone.
 void empty_blocks_keep_their_starts(TestRunnerCtx const& test) {
@@ -781,6 +792,34 @@ void late_size_waits_after_its_first_answer(TestRunnerCtx const& test) {
     pass(test, "  late_size_waits_after_its_first_answer: PASSED\n");
 }
 
+// The kernel answers no question about a page.  Then each block counts as a full one, so a program that fills its blocks holds
+// their frames alone.
+void refused_question_keeps_the_exact_places(TestRunnerCtx const& test) {
+    auto const body = [&test] noexcept {
+        constexpr std::size_t kBytes = 24 * kMiB;
+        constexpr std::size_t kLonger = 26 * kMiB;
+        constexpr std::size_t kShort = 5 * kMiB;
+        if (!::crucible::test::filter_call(
+                {.call = ::crucible::test::FilteredSyscall::mincore, .mask = 0, .error = core::some(os::Errno::eperm)}))
+            fp::exit_now(test, kNoFilter);
+        learn_full_blocks(test, kBytes);
+        CRUCIBLE_TEST_ASSERT(test, census().slots == 0 && census().holes == 1);
+        alloc::AddressWord const longer = take(kLonger);
+        write_words(test, longer, kLonger, kPageBytes, 2);
+        alloc::AddressWord const shorter = take(kShort);
+        write_words(test, shorter, kShort, kPageBytes, 2);
+        CRUCIBLE_TEST_ASSERT(test, census().framed_granules == (kLonger + kShort) / kGranule);
+    };
+    fp::ChildReport const report =
+        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        core::report(core::Sink::Err, "refused_question_keeps_the_exact_places: SKIPPED (the host refuses a filter)\n");
+        return;
+    }
+    require_clean_exit(test, report);
+    pass(test, "  refused_question_keeps_the_exact_places: PASSED\n");
+}
+
 // A program fills its small blocks and one half of its longer ones.  The longer size learns after some gives and gets a slot,
 // and that slot stands at the place that its blocks had.  So no step after the first one needs a new frame.
 void half_empty_size_keeps_its_place(TestRunnerCtx const& test) {
@@ -822,16 +861,6 @@ void zeroed_block_in_a_slot_has_no_old_page(TestRunnerCtx const& test) {
         give(test, zeroed, kBytes);
     });
     pass(test, "  zeroed_block_in_a_slot_has_no_old_page: PASSED\n");
-}
-
-// Fills some blocks of the bytes, so that the habit of them turns full.
-void learn_full_blocks(TestRunnerCtx const& test, std::size_t bytes) noexcept {
-    // A question comes after fewer gives than this.
-    for (int step = 0; step < 300; ++step) {
-        alloc::AddressWord const block = take(bytes);
-        write_words(test, block, bytes, kGranule, 2);
-        give(test, block, bytes);
-    }
 }
 
 // A program with empty blocks begins to fill them.  A block of the time before stands in a slot.  Each page of it has a
@@ -1505,6 +1534,7 @@ void run_each_case_of_one_thread() noexcept {
     refused_growth_ends_the_rooms(test);
     late_size_waits_after_its_first_answer(test);
     half_empty_size_keeps_its_place(test);
+    refused_question_keeps_the_exact_places(test);
     slot_gives_its_pages_to_the_exact_places(test);
     moved_pages_keep_their_offset(test);
     slot_over_two_pieces_moves_a_part(test);
