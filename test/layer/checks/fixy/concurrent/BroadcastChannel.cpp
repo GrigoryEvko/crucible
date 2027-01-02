@@ -6,6 +6,8 @@
 #include <foundation/EndProof.h>
 #include <foundation/Linear.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/Demand.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
@@ -62,6 +64,15 @@ static_assert(HasAShape<1> && HasAShape<1024> && !HasAShape<1025> && !HasAShape<
 static_assert(sizeof(CheckChannel)
               == sizeof(BroadcastOf<std::uint64_t, LaneCells{64}, LaneCount{1024}>::channel<CheckBrand>));
 static_assert(sizeof(CheckChannel) == 64 + 64 + 64 * sizeof(std::uint64_t) + 64);
+
+// The facts of the channel are those of its ring, and its one block has a line for each consumer that
+// the mint can open.
+static_assert(::foundation::alloc::StatesPlaces<CheckChannel> && CheckChannel::place_facts().places.raw() == 64
+              && CheckChannel::place_facts().enders == ::foundation::alloc::SideCount::each);
+static_assert(::foundation::alloc::bound_part<CheckChannel>().contents.raw() == 64);
+static_assert(::foundation::alloc::bound_part<CheckChannel>().memory
+              == ::foundation::alloc::MemoryBound{
+                  .heap = ::foundation::alloc::block_bytes(::foundation::core::ByteCount{std::size_t{8 * 64}})});
 
 // An item is Shareable and holds no address (the items).
 struct Borrower final {

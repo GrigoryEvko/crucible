@@ -122,11 +122,13 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/algebra/Graded.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/List.h>
 #include <foundation/core/OneOf.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
@@ -346,6 +348,13 @@ public:
     using row_discipline = ::fixy::row_discipline::broadcast_channel;
     using row_payload = T;
     static constexpr std::size_t channel_capacity = ring_type::channel_capacity;
+    // The facts of the ring (foundation/alloc/PlaceFacts.h), and the most consumers, each with one
+    // line in the block of the counts.
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        return ring_type::place_facts();
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = ring_type::no_loss;
+    static constexpr ::foundation::core::ElementCount most_rows{static_cast<std::size_t>(Most)};
 
     // The ends, and what the body of the mint gets after the channel.
     using producer_position = typename ring_type::ProducerPosition;
@@ -435,7 +444,8 @@ concept BroadcastBody = detail::slot_scope::BodyLeavesScope<Body, typename Shape
 // explicit template argument after the shape and refuses it, so no caller names the brand
 // of the scope.  Complexity: one allocation, and linear in the cells and in the consumers.
 template <class Shape, class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires ::foundation::core::NamesNoArgument<Refused...> && BroadcastBody<Shape, Body, Fresh>
+    requires ::foundation::core::NamesNoArgument<Refused...> && detail::slot_scope::ShapeStatesPlaces<Shape, Fresh>
+          && BroadcastBody<Shape, Body, Fresh>
 [[nodiscard]] CRUCIBLE_INLINE detail::slot_scope::scope_value_t<Body, typename Shape::template channel<Fresh>>
 mint_broadcast(::foundation::effects::Alloc alloc, typename Shape::consumer_count count, Body&& body) noexcept {
     return detail::slot_scope::ScopeDoor::run<typename Shape::template channel<Fresh>>(
@@ -445,12 +455,12 @@ mint_broadcast(::foundation::effects::Alloc alloc, typename Shape::consumer_coun
         });
 }
 
-// A body that does not fit the scope binds to this overload, so the refusal gives
-// the reasons (SecondChoice of fixy/concurrent/SlotScope.h).
+// A body that does not fit the scope, and a shape whose channel states no facts, bind to this
+// overload, so the refusal gives the reasons (SecondChoice of fixy/concurrent/SlotScope.h).
 template <class Shape, class... Refused, class Body>
     requires ::foundation::core::NamesNoArgument<Refused...>
 void mint_broadcast(detail::slot_scope::SecondChoice<::foundation::effects::Alloc> alloc,
-                    typename Shape::consumer_count count,
-                    Body&& body) = delete("mint_broadcast: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
+                    typename Shape::consumer_count count, Body&& body) =
+    delete("mint_broadcast: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL CRUCIBLE_SLOT_SCOPE_FACTS_REFUSAL);
 
 }  // namespace fixy::concurrent

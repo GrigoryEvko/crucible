@@ -4,7 +4,9 @@
 
 #include <fixy/Mutation.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/CaptureStore.h>
+#include <foundation/core/Quantity.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -40,5 +42,14 @@ static_assert(!std::is_default_constructible_v<Ring>);
 
 // A count of consumers comes with its bounds, and a ring has at least one.
 static_assert(BroadcastConsumerCount::check(0).is_none() && BroadcastConsumerCount::check(1).is_some());
+
+// The facts of the ring as a part that holds items: its cells, which each consumer reads and can lend
+// to one body.
+static_assert(::foundation::alloc::StatesPlaces<Ring>);
+static_assert(Ring::place_facts()
+              == ::foundation::alloc::PlaceFacts{.places = ::foundation::core::ElementCount{std::size_t{1024}},
+                                                 .enders = ::foundation::alloc::SideCount::each,
+                                                 .order = ::foundation::alloc::EndOrder::first_in_first_out,
+                                                 .held_by_ender = ::foundation::core::ElementCount{std::size_t{1024}}});
 
 }  // namespace fixy::concurrent::detail::broadcast_ring_checks

@@ -118,6 +118,7 @@
 #include <foundation/Platform.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Bits.h>
@@ -126,6 +127,7 @@
 #include <foundation/core/Frame.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/LoanKeyTrait.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/RingCells.h>
 #include <foundation/effects/Effect.h>
@@ -218,6 +220,21 @@ public:
     using row_discipline = ::fixy::row_discipline::broadcast_ring;
     using row_payload = T;
     using owner_type = Owner;
+
+    // The facts of the ring as a part that holds items (foundation/alloc/PlaceFacts.h).  A push
+    // publishes its items before it returns, and a full ring leaves the item with the producer.  Each
+    // consumer reads each item, and a visit lends up to all cells to its body.  The places are the
+    // cells for each count of consumers.  Only the lines of the counts grow with that count.
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        return ::foundation::alloc::PlaceFacts{
+            .places = ::foundation::core::ElementCount{Capacity},
+            .enders = ::foundation::alloc::SideCount::each,
+            .order = ::foundation::alloc::EndOrder::first_in_first_out,
+            .when_full = ::foundation::alloc::FullAnswer::refuses,
+            .held_by_ender = ::foundation::core::ElementCount{Capacity},
+        };
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;
 
     // The proof of one side of the ring.  Only Owner makes one, for the call of the holder of
     // that side, and it does not copy or move.

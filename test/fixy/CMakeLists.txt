@@ -8023,6 +8023,9 @@ fixy_neg_compile_test(neg_mint_merge_shape_with_no_bound
 fixy_neg_compile_test(neg_mint_chunk_loop_shape_with_no_facts
   "use of deleted function .void fixy::concurrent::mint_chunk_loop\\("
   "the channel of this shape states no bound of its contents")
+fixy_neg_compile_test(neg_mint_broadcast_shape_with_no_facts
+  "use of deleted function .void fixy::concurrent::mint_broadcast\\("
+  "the channel of this shape states no bound of its contents")
 fixy_neg_compile_test(neg_merge_late_producer
   "no matching function for call to .with_producer\\(fixy::concurrent::MergeChannel<int, "
   "neg_merge_late_producer\\.cpp:[0-9]+:[0-9]+: error")
