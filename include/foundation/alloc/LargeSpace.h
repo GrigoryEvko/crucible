@@ -987,12 +987,13 @@ public:
         return GranuleRun{run.first + part, run.count - part};
     }
     // Tells the record which frames went away, and lets a block with an exact place become a slot when its program leaves the
-    // blocks empty.  The run of the dropped granules has none when the kernel refused.
+    // blocks empty.  The run of the dropped granules has none when the kernel refused.  Another thread can turn the habit full
+    // between the two functions, and the record follows the dropped frames then too.
     void start_slot(GranuleRun run, GranuleRun dropped) noexcept {
         RunRecord& block = run_(entry_of_(run.first).load_acquire());
         BlockHabit const own = habit(run.count);
         bool const is_in_slot = (block.frames & RunFrames::kInSlot) != 0;
-        if (is_in_slot ? dropped.is_empty() : own.fills_blocks()) return;
+        if (dropped.is_empty() && (is_in_slot || own.fills_blocks())) return;
         std::uint32_t const kept = dropped.is_empty() ? run.count : dropped.first - run.first;
         block.list = ::foundation::core::wrapping_narrow<std::uint16_t>(kept);
         block.written = ::foundation::core::wrapping_narrow<std::uint16_t>(

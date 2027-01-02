@@ -4,6 +4,7 @@
 //   - A block of a one-word program gets a room, and later blocks of each length start at the same granule again.
 //   - A take gets the slot whose frames fit the written part best, and a full block gets no slot.
 //   - A block with an exact place and old frames gives the ones behind its written part back when it becomes a slot.
+//     The record tells of these frames too when another thread turns the habit full in the middle of the give.
 //   - After a change to full blocks, a slot gives its frames back with its block, and no exact place starts in it.
 //   - Two passes with no block in a slot make a hole of it, and its frames go away.
 //   - A small block lives in the slot of a long one.  The second pass takes the frames behind it, and the slot has its whole
@@ -202,6 +203,28 @@ void old_frames_of_an_exact_place_go_away(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, core::min(again.first, other.first) == old.first);
     CRUCIBLE_TEST_ASSERT(test, space.tells_its_own_frames(again) && space.tells_its_own_frames(other));
     pass(test, "  old_frames_of_an_exact_place_go_away: PASSED\n");
+}
+
+// A thread gives the frames behind the written part of its block back, and then another thread turns the habit full.
+void habit_changes_after_the_drop(TestRunnerCtx const& test) {
+    constexpr std::uint32_t kCount = 200;
+    constexpr std::uint32_t kHalf = 2;
+    SlotSpace held{};
+    LargeSpace& space = held.space;
+    GranuleRun const before = take_granules(space, kCount);
+    static_cast<void>(take_granules(space, 40));
+    space.give(before);
+    GranuleRun const old = take_granules(space, kCount);
+    teach(test, space, kCount, kHalf);
+    GranuleRun const due = space.frames_to_drop(old);
+    CRUCIBLE_TEST_ASSERT(test, old == before && due.count == kCount / 2);
+    while (!space.habit(kCount).fills_blocks())
+        answer(space, kCount, 0);
+    space.start_slot(old, due);
+    space.give(old);
+    CRUCIBLE_TEST_ASSERT(test, space.census().is_whole && space.census().framed_granules == kCount / 2 + 40);
+    CRUCIBLE_TEST_ASSERT(test, run_pass(space) + run_pass(space) + run_pass(space) == kCount / 2);
+    pass(test, "  habit_changes_after_the_drop: PASSED\n");
 }
 
 void change_to_full_blocks_empties_the_slots(TestRunnerCtx const& test) {
@@ -832,6 +855,7 @@ int main() {
     take_gets_the_slot_that_fits(test);
     long_slot_has_each_frame_of_a_short_block(test);
     old_frames_of_an_exact_place_go_away(test);
+    habit_changes_after_the_drop(test);
     change_to_full_blocks_empties_the_slots(test);
     idle_slot_becomes_a_hole(test);
     frames_behind_a_live_block_go_back(test);
