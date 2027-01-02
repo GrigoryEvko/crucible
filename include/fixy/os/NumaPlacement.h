@@ -782,7 +782,9 @@ struct RangeMemoryPolicy final {
 };
 
 // The kind of the policy word that get_mempolicy gives for a range, or no
-// value for a word that the door does not name, as thread_policy_kind_of.
+// value for a word that the door does not name, as thread_policy_kind_of.  The
+// two forms of the policy of one node have one kind (NodePolicyForm of
+// foundation/os/PageSource.h).
 [[nodiscard]] constexpr Option<RangePolicyKind> range_policy_kind_of(int word) noexcept {
     switch (word) {
         case ::foundation::os::kMemoryPolicyDefault:
@@ -792,8 +794,10 @@ struct RangeMemoryPolicy final {
         case ::foundation::os::kMemoryPolicyInterleave:
             return Option<RangePolicyKind>::some(RangePolicyKind::interleave);
         case ::foundation::os::kMemoryPolicyPreferred:
+        case ::foundation::os::kMemoryPolicyPreferred | ::foundation::os::kMemoryPolicyStaticNodes:
             return Option<RangePolicyKind>::some(RangePolicyKind::preferred);
         case ::foundation::os::kMemoryPolicyPreferredMany:
+        case ::foundation::os::kMemoryPolicyPreferredMany | ::foundation::os::kMemoryPolicyStaticNodes:
             return Option<RangePolicyKind>::some(RangePolicyKind::preferred_many);
         case ::foundation::os::kMemoryPolicyLocal:
             return Option<RangePolicyKind>::some(RangePolicyKind::first_touch);
@@ -809,7 +813,7 @@ enum class RangePolicyFault : std::uint8_t {
     not_mapped,
     // The kernel holds a policy that the door does not name: a policy of a
     // later kernel, such as MPOL_WEIGHTED_INTERLEAVE, or a word with a mode
-    // flag.  The error is eopnotsupp.
+    // flag that range_policy_kind_of does not name.  The error is eopnotsupp.
     unnamed_policy,
     // The mask holds a node past the nodes that NumaNodeId names.  The error
     // is eoverflow.

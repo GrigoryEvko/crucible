@@ -86,6 +86,9 @@
 //   bind(range, placement) mbind with MPOL_PREFERRED_MANY for one node,
 //                          MPOL_INTERLEAVE for a set of nodes, or MPOL_LOCAL for
 //                          the node of each first touch (the balancing)
+//   bind_to_node(range, node, form)
+//                          the bind to one node in one of two forms, which keep
+//                          two neighbour ranges apart (the forms of a policy)
 //   advise_huge(range, placement)
 //                          MADV_HUGEPAGE, after mbind with MPOL_PREFERRED for one
 //                          node (the policy of one node)
@@ -205,6 +208,15 @@
 //                  range gets base pages and no huge page of another node
 //   The last of the two calls decides for the pages that get a frame later.  An owner that wants
 //   huge pages and then base pages calls take_huge_units, which gives the two policies in order.
+//
+// Forms of a policy
+//   The kernel joins two neighbour ranges of one reservation into one mapping when they have
+//   the same access and the same policy.  A page fault of a thread changes the lock word of
+//   its mapping, so threads that write for the first time into one mapping share that word.
+//   NodePolicyForm has two words for the policy of one node, which place each page in the same
+//   way.  Two neighbours with different forms stay two mappings.  MPOL_INTERLEAVE with one node
+//   is no such form: Linux 7.2 takes its pages from another node while the kernel frees memory
+//   of that node (foundation/os/MemoryPolicyWords.h).
 //
 // Offers
 //   An offered page keeps its frame until the kernel needs memory.  So an owner that uses the page
@@ -529,6 +541,14 @@ enum class PlacementKind : std::uint8_t {
     // Each page comes from the node of the CPU that touches it first, whatever
     // policy the thread has (MPOL_LOCAL).
     first_touch,
+};
+
+// The form of the policy of one node (the forms of a policy).
+enum class NodePolicyForm : std::uint8_t {
+    // The word of the policy alone, as Reservation::bind gives it.
+    plain,
+    // The same word with the flag kMemoryPolicyStaticNodes.
+    static_nodes,
 };
 
 // The NUMA placement of a range: unknown, one node, the nodes of a set, or
@@ -919,6 +939,9 @@ public:
     // got (the fallbacks).  The unknown placement issues no call.  The policy is
     // the one for pages of the base size (the policy of one node).
     [[nodiscard]] Placement bind(ReservedRange const& range, Placement placement) noexcept;
+    // The same for one node, in the form (the forms of a policy).  False when the kernel refuses the
+    // bind, and the range then keeps the policy of the thread.
+    [[nodiscard]] bool bind_to_node(ReservedRange const& range, NumaNodeId node, NodePolicyForm form) noexcept;
 
     // Asks for transparent huge pages in the range, whose placement the caller
     // gives.  For one node, the range also gets the policy for huge pages (the

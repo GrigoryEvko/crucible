@@ -47,6 +47,12 @@ inline constexpr int kMemoryPolicyLocal = 4;
 // pages of the base size.
 inline constexpr int kMemoryPolicyPreferredMany = 5;
 
+// The flag of a policy word that keeps the nodes of the mask as the caller gave
+// them, also after a change of the cpuset of the process (MPOL_F_STATIC_NODES).
+// It changes the place of no page while the cpuset holds these nodes.  The kernel
+// joins no two mappings whose words differ in it.
+inline constexpr int kMemoryPolicyStaticNodes = 1 << 15;
+
 // The flag of mbind that fails the call when a page of the range is not on a
 // node of the policy after the call (MPOL_MF_STRICT).
 inline constexpr unsigned kMemoryPolicyStrict = 1U << 0;

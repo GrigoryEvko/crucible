@@ -16,8 +16,8 @@
 //   - A process whose limit refuses the reservation gets no large block, and the heap door gives a slot or a span.  So does
 //     a host whose address space has no room for the reservation, such as one with 39 bits.
 //   - The process can write 32 MiB of a space first, and then the pieces that its blocks need, and no granule after them.
-//     Two pieces beside each other stay two mappings.  A take whose piece the kernel refuses to open gives no block and
-//     keeps no granule.
+//     Two pieces beside each other stay two mappings, and each one prefers the node of its space.  A take whose piece the
+//     kernel refuses to open gives no block and keeps no granule.
 //   - A take that finds a busy space goes to the next one, and a give there does not wait.
 //   - A thread that moved to another node takes the memory that it freed, while the pages have their frames.
 //   - A thread of another node looks at a free place with no page and does not use it.  Then the next block there counts as
@@ -50,11 +50,15 @@
 #include <foundation/AlignedBytes.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
+#include <foundation/core/Algorithms.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/List.h>
+#include <foundation/core/Parse.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/heap/RawHeap.h>
 #include <foundation/heap/LargeTesting.h>
@@ -527,9 +531,7 @@ void small_address_space_gives_no_block(TestRunnerCtx const& test) {
     pass(test, "  small_address_space_gives_no_block: PASSED\n");
 }
 
-// The process can write the pieces of its blocks.  Each other granule of a space stays closed, so a program that locks
-// its memory gets no frame for it.
-// Writes a word into each page of the block, which no other block of the case has.
+// A block with a word in each of its pages, which no other block of the case has.
 struct NamedBlock final {
     alloc::AddressWord first{};
     std::size_t bytes = 0;
@@ -568,6 +570,27 @@ void live_blocks_share_no_granule(TestRunnerCtx const& test) {
     pass(test, "  live_blocks_share_no_granule: PASSED\n");
 }
 
+// The text of the memory policy of the mapping that starts at the address, such as "prefer (many):0", or no character when
+// no mapping starts there.  Complexity: O(n) in the bytes of the file.
+[[nodiscard]] core::TextView policy_of_mapping(TestRunnerCtx const& test, std::uint64_t first) noexcept {
+    os::read_file(test.cap().io, test.cap().block, "/proc/self/numa_maps", maps_text)
+        .expect("the host gives the policies");
+    core::TextView rest = maps_text.view();
+    while (rest.size() != 0) {
+        std::size_t const line_size = core::find(rest, '\n').value_or(rest.size());
+        core::TextView const line = rest.prefix_up_to(line_size);
+        rest = rest.suffix_after(line_size + 1);
+        std::size_t const digits = core::find(line, ' ').value_or(line.size());
+        if (core::parse_hex<std::uint64_t>(line.prefix_up_to(digits)).ok() != core::some(first)) continue;
+        core::TextView const policy = line.suffix_after(digits + 1);
+        // The facts behind the policy have the form "name=value".
+        return policy.prefix_up_to(core::find(policy, core::TextView{" anon="}).value_or(policy.size()));
+    }
+    return core::TextView{};
+}
+
+// The process can write the pieces of its blocks.  Each other granule of a space stays closed, so a program that locks
+// its memory gets no frame for it.
 void space_opens_in_pieces(TestRunnerCtx const& test) {
     run_child(test, [&test] noexcept {
         alloc::AddressWord const small = take(3 * kMiB);
@@ -583,6 +606,9 @@ void space_opens_in_pieces(TestRunnerCtx const& test) {
         // The block needs six more pieces and a part of a seventh one, in one mapping.
         CRUCIBLE_TEST_ASSERT(test, range_at(base).end == base + kPiece);
         CRUCIBLE_TEST_ASSERT(test, range_at(base + kPiece).end == base + 7 * kPiece);
+        // Linux 7.2 takes a page of the policy interleave from another node while it frees memory of the one node in it.
+        for (std::uint64_t const piece : core::FixedArray<std::uint64_t, 2>{range_at(base).first, base + kPiece})
+            CRUCIBLE_TEST_ASSERT(test, core::starts_with(policy_of_mapping(test, piece), core::TextView{"prefer"}));
         write_words(test, large, 200 * kMiB, kGranule, 7);
         CRUCIBLE_TEST_ASSERT(test, holds_words(test, large, 200 * kMiB, kGranule, 7));
         give(test, large, 200 * kMiB);

@@ -12,9 +12,10 @@
 // process that refuses THP gets the base pages of a collapse, a bind to a
 // node that the host does not have gives the unknown placement, and on a
 // host with two nodes a bind to node 1 puts the first page on node 1, or
-// numa_foreign of node 1 counts the page that went to another node.  A grow
-// keeps each byte and the alignment of a huge page, and refuses a smaller
-// count and a reservation of two kinds of access.
+// numa_foreign of node 1 counts the page that went to another node.  Two
+// neighbour ranges with the two forms of the policy of one node stay two
+// mappings.  A grow keeps each byte and the alignment of a huge page, and
+// refuses a smaller count and a reservation of two kinds of access.
 //
 // The closed parts: a read of one faults, and the door of a closed reservation
 // changes no access.  In a process that locks its later maps, a part that opens
@@ -677,6 +678,7 @@ kind_after_bind_to_one_node(::fixy::TestRunnerCtx const& test) {
 [[nodiscard]] bool refuse_preferred_many(os::Errno error) noexcept {
     return ::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::mbind,
                                           .argument = ::crucible::test::CallArgument::third,
+                                          .mask = ~std::uint32_t{os::kMemoryPolicyStaticNodes},
                                           .value = std::uint32_t{os::kMemoryPolicyPreferredMany},
                                           .error = ::fixy::some(error)});
 }
@@ -790,6 +792,65 @@ void test_huge_units_get_their_first_page(::fixy::TestRunnerCtx const& test) {
     for (std::uint8_t const byte : reservation.bytes_of(asked))
         CRUCIBLE_TEST_ASSERT(test, byte == 0);
     ::fixy::check::pass(test, "each unit of a range gets its first page, and the range then takes base pages\n");
+}
+
+// Two neighbour ranges of 1 MiB with the forms.  They are one mapping for one form, and two mappings for two forms.  Each
+// of the two has the kind on node 0.  False when the kernel refuses a bind.
+[[nodiscard]] bool keeps_forms_apart(::fixy::TestRunnerCtx const& test, os::NodePolicyForm low, os::NodePolicyForm high,
+                                     ::fixy::numa::RangePolicyKind kind) noexcept {
+    os::NumaNodeId const node = os::NumaNodeId::constant<0>();
+    os::Reservation reservation = reserve_or_end(ByteCount{4 * kMebibyte}, os::ReserveAlignment::huge_page);
+    auto const range_at = [&reservation](std::size_t start) noexcept {
+        return reservation.range(start_at(start), ByteCount{kMebibyte}).expect("a part of the reservation is a range");
+    };
+    os::ReservedRange const first = range_at(kMebibyte);
+    os::ReservedRange const second = range_at(2 * kMebibyte);
+    if (!reservation.bind_to_node(first, node, low) || !reservation.bind_to_node(second, node, high)) return false;
+    os::CommittedRange const whole = commit_whole(reservation);
+    for (std::size_t const start : ::fixy::FixedArray<std::size_t, 2>{kMebibyte, 2 * kMebibyte}) {
+        os::CommittedRange const part =
+            reservation.part_of(whole, start_at(start), ByteCount{kMebibyte}).expect("the whole range holds the part");
+        ::fixy::numa::RangeMemoryPolicy const policy =
+            ::fixy::numa::read_range_memory_policy(test, reservation.bytes_of(part))
+                .expect("the kernel gives a policy");
+        CRUCIBLE_TEST_ASSERT(test, policy.kind == kind && policy.nodes == ::fixy::numa_node_set_of(node));
+    }
+    std::uint64_t const middle = reservation.address_of(second);
+    ::crucible::test::MappingRange const range =
+        ::crucible::test::record_of_mapping(test, middle).expect("a mapping holds the address").range;
+    std::uint64_t const start = low == high ? middle - kMebibyte : middle;
+    CRUCIBLE_TEST_ASSERT(test, range.first == start && range.end == middle + kMebibyte);
+    return true;
+}
+
+// The two forms of the policy of one node give one kind, and only ranges of one form become one mapping.  So do the two
+// forms of the earlier word, which the door takes on a kernel before 5.15.
+void test_forms_of_a_policy(::fixy::TestRunnerCtx const& test) {
+    using os::NodePolicyForm;
+    using ::fixy::numa::RangePolicyKind;
+    if (kind_after_bind_to_one_node(test) != ::fixy::some(RangePolicyKind::preferred_many)) {
+        ::fixy::check::pass(test, "  [skipped] the kernel refuses a bind, its read or the word preferred_many\n");
+        return;
+    }
+    auto const require_forms = [test](RangePolicyKind kind) noexcept {
+        for (NodePolicyForm const low :
+             ::fixy::FixedArray<NodePolicyForm, 2>{NodePolicyForm::plain, NodePolicyForm::static_nodes})
+            for (NodePolicyForm const high :
+                 ::fixy::FixedArray<NodePolicyForm, 2>{NodePolicyForm::plain, NodePolicyForm::static_nodes})
+                CRUCIBLE_TEST_ASSERT(test, keeps_forms_apart(test, low, high, kind));
+    };
+    require_forms(RangePolicyKind::preferred_many);
+    fp::Child child = fp::spawn_child(test, [test, &require_forms] noexcept {
+                          if (!refuse_preferred_many(os::Errno::einval)) fp::exit_now(test, kNoFilter);
+                          require_forms(RangePolicyKind::preferred);
+                      }).expect("the test starts a child");
+    fp::ChildReport const report = fp::wait(std::move(child)).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        ::fixy::report(::fixy::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
+        return;
+    }
+    ::crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "two forms of the policy of a node keep two neighbour ranges apart\n");
 }
 
 // On a host with two nodes, a bind to node 1 before the first touch sends each
@@ -2257,6 +2318,7 @@ int main() {
     test_bind_of_one_node_keeps_to_it(test);
     test_advice_gives_the_policy_of_huge_pages(test);
     test_huge_units_get_their_first_page(test);
+    test_forms_of_a_policy(test);
     test_bind_places_the_pages(test);
     test_current_node(test);
     test_node_of_a_run(test);

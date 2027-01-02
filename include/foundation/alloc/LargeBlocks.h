@@ -51,8 +51,9 @@
 //   and no other page of it gets a frame before its first write.
 //   A growth of a space opens the granules and binds them to the node.  It opens at least kPieceGranules of them, and at
 //   least a part of 1 / kGrowthShare of the space, so the count of the mappings stays small.  Two pieces beside each
-//   other have two forms of the same memory policy.  So the kernel keeps them apart, and threads that write into
-//   different pieces change the lock words of different mappings at their page faults.
+//   other have the two forms of the policy of their node (NodePolicyForm of foundation/os/PageSource.h).  So the kernel
+//   keeps them apart, and threads that write into different pieces change the lock words of different mappings at their
+//   page faults.
 //   A program that leaves its blocks empty gets rooms (the slots of foundation/alloc/LargeSpace.h).  A growth then opens
 //   kRoomsOfGrowth rooms at once.  A room costs 1 KiB of the table and half a KiB of the page tables for its 128 MiB.
 //

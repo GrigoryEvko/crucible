@@ -393,13 +393,10 @@ bool LargeBlocks::open_granules_(std::uint32_t index, std::uint32_t from, std::u
         part_of(range, std::uint64_t{from} * kGranuleBytes, std::uint64_t{end - from} * kGranuleBytes);
     // The policy comes first, because the kernel gives the frames of a locked map when it opens.  A refused bind keeps
     // the policy of the thread (the fallbacks of foundation/os/PageSource.h).
-    for (os::NumaNodeId const node : os::NumaNodeId::check(group_of_(index / kSpacesOfNode))) {
-        os::NumaNodeSet only_node{};
-        only_node.set(node);
-        os::Placement const placement = spaces_[index].count_growths() % 2 == 0 ? os::Placement::on_node(node)
-                                                                                : os::Placement::interleaved(only_node);
-        static_cast<void>(range.bind(part, placement));
-    }
+    bool const is_even = spaces_[index].count_growths() % 2 == 0;
+    os::NodePolicyForm const form = is_even ? os::NodePolicyForm::plain : os::NodePolicyForm::static_nodes;
+    for (os::NumaNodeId const node : os::NumaNodeId::check(group_of_(index / kSpacesOfNode)))
+        static_cast<void>(range.bind_to_node(part, node, form));
     return range.open_part(part).is_ok();
 }
 

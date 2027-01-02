@@ -158,6 +158,8 @@ static_assert(range_policy_kind_of(4).is_some_and([](RangePolicyKind kind) {
 static_assert(range_policy_kind_of(5).is_some_and([](RangePolicyKind kind) {
     return kind == RangePolicyKind::preferred_many;
 }));
+static_assert(range_policy_kind_of(1 | (1 << 15)) == range_policy_kind_of(1));
+static_assert(range_policy_kind_of(5 | (1 << 15)) == range_policy_kind_of(5));
 static_assert(range_policy_kind_of(6).is_none(), "MPOL_WEIGHTED_INTERLEAVE is a policy that the door does not name.");
 static_assert(range_policy_kind_of(2 | (1 << 15)).is_none(), "a word with a mode flag is no plain policy.");
 static_assert(RangeMemoryPolicy{} == RangeMemoryPolicy{.kind = RangePolicyKind::follows_thread, .nodes = nodes()});

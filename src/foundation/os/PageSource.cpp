@@ -678,32 +678,33 @@ struct PolicyNodes final {
 
 }  // namespace
 
+bool Reservation::bind_to_node(ReservedRange const& range, NumaNodeId node, NodePolicyForm form) noexcept {
+    std::uint8_t* const first = first_of_(range);
+    int const flag = form == NodePolicyForm::static_nodes ? kMemoryPolicyStaticNodes : 0;
+    PolicyNodes nodes{};
+    nodes.add(node);
+    core::Result<core::Unit, Errno> bound =
+        ask_for_policy(first, range.size(), kMemoryPolicyPreferredMany | flag, nodes);
+    if (bound.is_ok()) return true;
+    // A kernel before 5.15 does not know the word MPOL_PREFERRED_MANY.
+    return std::move(bound).err().value_or(Errno::eio) == Errno::einval
+        && ask_for_policy(first, range.size(), kMemoryPolicyPreferred | flag, nodes).is_ok();
+}
+
 Placement Reservation::bind(ReservedRange const& range, Placement placement) noexcept {
     std::uint8_t* const first = first_of_(range);
     if (placement.kind() == PlacementKind::unknown) return Placement::unknown();
+    if (placement.kind() == PlacementKind::node)
+        return bind_to_node(range, placement.node(), NodePolicyForm::plain) ? placement : Placement::unknown();
+    // MPOL_LOCAL asks for the empty set, and the placement of each first touch has no nodes.
     PolicyNodes nodes{};
-    int policy = kMemoryPolicyPreferredMany;
-    if (placement.kind() == PlacementKind::node) {
-        nodes.add(placement.node());
-    } else if (placement.kind() == PlacementKind::first_touch) {
-        // MPOL_LOCAL asks for the empty set.
-        policy = kMemoryPolicyLocal;
-    } else {
-        policy = kMemoryPolicyInterleave;
-        NumaNodeSet const wanted = placement.nodes();
-        wanted.with_keys([&nodes](auto const& keys) noexcept {
-            for (NumaNodeId const node : keys)
-                nodes.add(node);
-        });
-    }
-    core::Result<core::Unit, Errno> bound = ask_for_policy(first, range.size(), policy, nodes);
-    if (bound.is_ok()) return placement;
-    // A kernel before 5.15 does not know the word MPOL_PREFERRED_MANY.
-    bool const is_unknown_word =
-        policy == kMemoryPolicyPreferredMany && std::move(bound).err().value_or(Errno::eio) == Errno::einval;
-    return is_unknown_word && ask_for_policy(first, range.size(), kMemoryPolicyPreferred, nodes).is_ok()
-             ? placement
-             : Placement::unknown();
+    NumaNodeSet const wanted = placement.nodes();
+    wanted.with_keys([&nodes](auto const& keys) noexcept {
+        for (NumaNodeId const node : keys)
+            nodes.add(node);
+    });
+    int const word = placement.kind() == PlacementKind::first_touch ? kMemoryPolicyLocal : kMemoryPolicyInterleave;
+    return ask_for_policy(first, range.size(), word, nodes).is_ok() ? placement : Placement::unknown();
 }
 
 HugePageAdvice Reservation::advise_no_huge(ReservedRange const& range) noexcept {
