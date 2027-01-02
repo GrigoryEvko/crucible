@@ -879,7 +879,7 @@ public:
         }
         return PassEnd::goes_on;
     }
-    // The runs of the call.  Only the purger changes them, so it reads them with no turn.
+    // The runs of the call.  Only the thread inside of a step of the purge changes them, so it reads them with no turn.
     [[nodiscard]] ::foundation::core::View<GranuleRun const> runs_in_call() const& noexcept { return in_call_.view(); }
     void runs_in_call() const&& = delete("a View of a temporary space points into an ended list");
     // Ends the call.  The predicate tells for the rank of a run if the kernel refused it, and its granules keep their

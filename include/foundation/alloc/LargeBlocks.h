@@ -465,7 +465,8 @@ private:
     // The moves of pages into chunks that can still come (the frames for a chunk).  It is zero before the reservation, and a
     // refused move takes kMostPageMoves from it.  So it goes below zero when some threads move at one time.
     ::foundation::core::Atomic<std::int32_t> moves_left_{std::int32_t{0}};
-    // The space of the pass, and the one of the call.  Only the purger uses them.
+    // The space of the pass, and the one of the call.  Only the thread inside of a step of the host purge uses them, and
+    // the turn of a step orders two such threads (fixy/os/ChunkPurger.h).
     std::uint32_t purge_space_ = 0;
     std::uint32_t call_space_ = 0;
     ::foundation::core::Immortal<::foundation::os::Reservation> reservation_{};

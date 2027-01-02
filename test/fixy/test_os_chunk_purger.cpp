@@ -27,14 +27,16 @@
 //   - The free spans of the process and the chunks flip in one step, also when the
 //     spans take more steps than the chunks.
 //   - The bytes that a step returned count the free large blocks too.  In a shortage, each step takes the pages that it
-//     returned from the missing ones, also a step that carries its rest.
+//     returned from the missing ones, also a step that carries its rest.  The purger and a step at a hit of a limit on
+//     another thread go through one free block in turns.
 //   - The purger in the frame of a call takes a step with no look at the
 //     period.  The call does nothing while another purger lives.  The heaps hear of its flip
 //     only when the caller says so.
 //   - The steps at a hit of a limit come while a purger waits out its period.  A purger that
 //     finds another thread inside of a step returns at once and comes again a moment later.
 //     The child of a fork frees the turn of a thread that it does not have, and keeps the one
-//     of the thread that forked.
+//     of the thread that forked.  When that other thread had pages of a large block in its
+//     call, the steps of the child give them back.
 //   - A thread with a filter refuses the call for many ranges for the process.  After a
 //     flip of the purger, a list of another thread finds the call again.
 //   - When a heap found a page that is due after a flip, the purger looks at the boxes of the
@@ -71,6 +73,7 @@
 #include <foundation/alloc/Window.h>
 #include <foundation/core/Convert.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/heap/LargeTesting.h>
 #include <foundation/heap/RawHeap.h>
 #include <foundation/heap/RootTesting.h>
 #include <foundation/os/Errno.h>
@@ -398,33 +401,6 @@ void large_blocks_count_as_returned_bytes(TestRunnerCtx const& test) {
     pass(test, "  large_blocks_count_as_returned_bytes: PASSED\n");
 }
 
-// The block is three steps long, so the first steps are carried.  The pages that each step returned leave the missing
-// ones at once, so no step offers a page of a heap at rest for them.
-void large_blocks_end_a_shortage(TestRunnerCtx const& test) {
-    constexpr std::size_t kBytes = 3 * ::foundation::alloc::kLargePurgeGranules * ::foundation::alloc::kGranuleBytes;
-    constexpr std::uint64_t kMissing = kBytes / kPageBytes;
-    auto const reader = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test);
-    ::fixy::Box<pages::HostChunkPurger> purger = mint_after_the_cases_before(test, reader);
-    leave_written_block(test, kBytes);
-    static_cast<void>(run_period(test, reader, *purger));
-    ::foundation::alloc::process_shortage.note_look(kMissing, 0);
-    std::uint64_t returned = 0;
-    std::uint32_t carried_steps = 0;
-    for (;;) {
-        ::foundation::alloc::PurgeStep const step =
-            purger->purge(test, read_now(test, reader)).expect("a decay of zero takes a step at each call");
-        returned += step.census.purged_granules.raw() * (::foundation::alloc::kGranuleBytes / kPageBytes);
-        CRUCIBLE_TEST_ASSERT(test, ::foundation::alloc::process_shortage.pages_to_offer(0) == kMissing - returned);
-        CRUCIBLE_TEST_ASSERT(test, step.census.offered_pages.raw() == 0);
-        if (step.progress == ::foundation::alloc::PurgeProgress::flipped) break;
-        ++carried_steps;
-    }
-    CRUCIBLE_TEST_ASSERT(test, carried_steps >= 2 && returned == kMissing);
-    CRUCIBLE_TEST_ASSERT(test, ::foundation::alloc::process_shortage.is_covered());
-    ::foundation::alloc::process_shortage.note_look(0, 0);
-    pass(test, "  large_blocks_end_a_shortage: PASSED\n");
-}
-
 // The purger in the frame of a call takes a step with no look at the period, and its claim ends with the call.
 void purger_in_a_frame_takes_a_step(TestRunnerCtx const& test) {
     ::foundation::heap::RootTesting::release_host_chunks(::foundation::effects::testing::test(), 1);
@@ -449,6 +425,13 @@ using ::foundation::core::ThreadIdentity;
 // One step as the memory helper makes it at a hit of a limit, or no value while another thread is inside of a step.
 [[nodiscard]] ::foundation::core::Option<::foundation::alloc::PurgeStep> make_step_at_hit() noexcept {
     return pages::detail::try_step_at_hit_();
+}
+[[nodiscard]] ::foundation::alloc::PurgeStep make_step_at_hit_on_another_thread() noexcept {
+    auto const [step] = ::fixy::thread::run_joined(
+                            ::fixy::BgLoadCtx{::foundation::effects::testing::bg()}, ::fixy::thread::ThreadOptions{},
+                            []() noexcept { return make_step_at_hit().expect("no other thread is inside of a step"); })
+                            .expect("the host starts a thread");
+    return step;
 }
 // Gives the turn of a step to a thread, or to no thread.
 void plant_turn(ThreadIdentity thread) noexcept { pages::detail::purger_claim_cell.stepper.store_release(thread); }
@@ -513,6 +496,66 @@ void child_keeps_only_the_turn_of_its_own_thread(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, does_child_step(identity_of_a_lost_thread()));
     CRUCIBLE_TEST_ASSERT(test, !does_child_step(::foundation::core::calling_thread_identity()));
     pass(test, "  child_keeps_only_the_turn_of_its_own_thread: PASSED\n");
+}
+
+// The block is three steps long, so the first steps are carried, and two threads make them in turns: the purger and a step
+// at a hit of a limit.  Each step goes on where the other thread stopped.  The pages that it returned leave the missing ones
+// at once, so no step offers a page of a heap at rest for them.
+void two_threads_end_a_shortage_with_large_blocks(TestRunnerCtx const& test) {
+    constexpr std::size_t kBytes = 3 * ::foundation::alloc::kLargePurgeGranules * ::foundation::alloc::kGranuleBytes;
+    constexpr std::uint64_t kMissing = kBytes / kPageBytes;
+    auto const reader = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test);
+    ::fixy::Box<pages::HostChunkPurger> purger = mint_after_the_cases_before(test, reader);
+    leave_written_block(test, kBytes);
+    static_cast<void>(run_period(test, reader, *purger));
+    ::foundation::alloc::process_shortage.note_look(kMissing, 0);
+    std::uint64_t returned = 0;
+    std::uint32_t steps = 0;
+    for (bool has_flipped = false; !has_flipped; ++steps) {
+        ::foundation::alloc::PurgeStep const step =
+            steps % 2 == 0
+                ? purger->purge(test, read_now(test, reader)).expect("a decay of zero takes a step at each call")
+                : make_step_at_hit_on_another_thread();
+        std::size_t const granules = step.census.purged_granules.raw();
+        CRUCIBLE_TEST_ASSERT(test, granules == (steps < 3 ? ::foundation::alloc::kLargePurgeGranules : 0U));
+        returned += granules * (::foundation::alloc::kGranuleBytes / kPageBytes);
+        CRUCIBLE_TEST_ASSERT(test, ::foundation::alloc::process_shortage.pages_to_offer(0) == kMissing - returned);
+        CRUCIBLE_TEST_ASSERT(test, step.census.offered_pages.raw() == 0);
+        has_flipped = step.progress == ::foundation::alloc::PurgeProgress::flipped;
+    }
+    CRUCIBLE_TEST_ASSERT(test, steps >= 3 && returned == kMissing);
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::alloc::process_shortage.is_covered());
+    ::foundation::alloc::process_shortage.note_look(0, 0);
+    pass(test, "  two_threads_end_a_shortage_with_large_blocks: PASSED\n");
+}
+
+// A fork comes in the middle of a step of another thread, which has the granules of a free large block in its call.  The
+// child frees the turn of that thread, and its own steps give the pages of that call back too.
+void child_ends_the_large_step_of_a_lost_thread(TestRunnerCtx const& test) {
+    constexpr std::size_t kBytes = std::size_t{4} << 20;
+    constexpr std::size_t kGranules = kBytes / ::foundation::alloc::kGranuleBytes;
+    auto const reader = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test);
+    ::fixy::Box<pages::HostChunkPurger> purger = mint_after_the_cases_before(test, reader);
+    leave_written_block(test, kBytes);
+    static_cast<void>(run_period(test, reader, *purger));
+    ThreadIdentity const lost = identity_of_a_lost_thread();
+    std::size_t const granules = ::foundation::heap::LargeTesting::with_open_purge(test.cap(), [&test, lost] noexcept {
+        plant_turn(lost);
+        fp::Child child = fp::spawn_child(test, [&test] noexcept {
+                              std::size_t purged = 0;
+                              for (std::uint32_t flips = 0; flips < 3;) {
+                                  ::foundation::alloc::PurgeStep const step =
+                                      make_step_at_hit().expect("the hook of the child frees the turn");
+                                  purged += step.census.purged_granules.raw();
+                                  if (step.progress == ::foundation::alloc::PurgeProgress::flipped) ++flips;
+                              }
+                              CRUCIBLE_TEST_ASSERT(test, purged == kGranules);
+                          }).expect("the test starts a child");
+        plant_turn(ThreadIdentity::no_thread);
+        CRUCIBLE_TEST_ASSERT(test, fp::wait(std::move(child)).expect("the test waits for its child").is_exit_with(0));
+    });
+    CRUCIBLE_TEST_ASSERT(test, granules == kGranules);
+    pass(test, "  child_ends_the_large_step_of_a_lost_thread: PASSED\n");
 }
 
 // The counts of the host source: its flips, the news that the heaps hear of, and the flips that ask them.
@@ -855,11 +898,12 @@ int main() {
     long_generation_carries_its_steps(test);
     spans_and_chunks_flip_together(test);
     large_blocks_count_as_returned_bytes(test);
-    large_blocks_end_a_shortage(test);
     purger_in_a_frame_takes_a_step(test);
     step_at_a_hit_comes_beside_a_purger(test);
     purger_waits_for_no_step_of_another_thread(test);
     child_keeps_only_the_turn_of_its_own_thread(test);
+    two_threads_end_a_shortage_with_large_blocks(test);
+    child_ends_the_large_step_of_a_lost_thread(test);
     step_tells_the_heaps_only_when_its_caller_says_so(test);
     flip_lets_the_next_list_ask_again(test);
     looks_at_the_boxes_get_rarer(test);
