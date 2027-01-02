@@ -6302,7 +6302,9 @@ private:
             }
             int const whole = places_.dereference(places_.root(parameter));
             tree const given = result != NULL_TREE ? TREE_TYPE(result) : NULL_TREE;
-            bool const has_one = given != NULL_TREE && count_owner_parts(TREE_TYPE(type), given) == 1;
+            // Most paths take no owner out, and then the count of the owners tells nothing.
+            bool const has_one =
+                !state_.taken_out.empty() && given != NULL_TREE && count_owner_parts(TREE_TYPE(type), given) == 1;
             bool const is_taken = std::any_of(state_.taken_out.begin(), state_.taken_out.end(), [&](int taken) {
                 return places_.holds(taken, whole)
                     || (has_one && places_.holds(whole, taken) && can_hold_object(given, places_.type(taken)));
