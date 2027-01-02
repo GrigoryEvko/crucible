@@ -498,8 +498,8 @@
 //     (lenders_behind), and an object of the caller gives the effect of its parameter.  The
 //     walk does not know which element gets the value, so the local keeps its other loans
 //     until it gets a new value as a whole (fail closed).  An object behind const is a holder
-//     when a mutable member of it can keep a borrow (holder_class).  A closure that stores
-//     into such a member is no holder (fail open).
+//     when a mutable member of it can keep a borrow (holder_class), also when a closure
+//     captures the object (can_keep_borrow).
 //     The units element_stores of the plant plant-stale-borrows and of the control
 //     control-live-borrows pin these forms.
 //     A local that a call fills counts as a holder of the parameters too, because
@@ -540,9 +540,12 @@
 //     function sees the store of an arm.  A closure inside a closure gives its step to
 //     the capture of the outer one.  The end of the unit judges the condition, because
 //     the unit can read the body of a generic closure after the call.  A call that only
-//     keeps the closure counts as one that runs it (fail closed).  The units
-//     closure_stores of the plant plant-stale-borrows and of the control
-//     control-live-borrows pin these forms.
+//     keeps the closure counts as one that runs it (fail closed).
+//     A closure can write a const object too, through a mutable member that keeps a borrow
+//     (can_keep_borrow).  When it captures the name of an element, each object that the name
+//     can stand for is a holder (keepers_of).
+//     The units closure_stores and captured_members of the plant plant-stale-borrows and of
+//     the control control-live-borrows pin these forms.
 //
 // Borrows of a local
 //     A call can store a borrow of a local in an object of the caller, as a setter of a
@@ -4300,7 +4303,7 @@ private:
         if (!is_field || !is_indirect_type(TREE_TYPE(field))) {
             for (int loan : loans_of_value(value)) {
                 // The call operator can write through a borrow that it captures.
-                if (is_field && closure_id != 0 && loans_[loan].is_unique
+                if (is_field && closure_id != 0 && can_keep_borrow(loans_[loan])
                     && loans_[loan].source != LoanSource::capture) {
                     Loan captured = loans_[loan];
                     captured.source = LoanSource::capture;
@@ -11740,6 +11743,39 @@ private:
         }
     }
 
+    // True when code can store a borrow in the object of LOAN through the loan: a unique borrow, or a
+    // shared one of an object whose mutable member keeps a borrow (the stores of a borrow).
+    bool can_keep_borrow(const Loan& loan) const {
+        return loan.is_unique || (loan.place != kNoPlace && keeps_borrow_behind_const(class_at(loan.place)));
+    }
+
+    // The captures among the loans HELD of a closure, each at an object that the closure can write and
+    // that can hold a borrow.  A capture of a local reference, as the element of a range loop, gives
+    // each object that the reference can name (places_that_own).
+    // Complexity: the captures times the loans of such a reference.
+    std::vector<Loan> keepers_of(const std::vector<int>& held) const {
+        std::vector<Loan> found;
+        for (int const at : held) {
+            const Loan& capture = loans_[at];
+            tree const holder = capture.place != kNoPlace ? class_at(capture.place) : NULL_TREE;
+            if (capture.source != LoanSource::capture || holder == NULL_TREE || !holds_borrow(holder)
+                || !can_keep_borrow(capture)) {
+                continue;
+            }
+            std::vector<int> places{capture.place};
+            if (places_.has_dereference(capture.place) && VAR_P(places_.root_decl(capture.place))) {
+                std::vector<int> behind;
+                add_loans_of_local(behind, places_.root_decl(capture.place));
+                places = places_that_own(behind, holder);
+            }
+            for (int const place : places) {
+                found.push_back(capture);
+                found.back().place = place;
+            }
+        }
+        return found;
+    }
+
     // A call that gets a closure can run it, and the body of the closure can store a
     // borrow in an object that it captures, as an arm of match does (the stores of a
     // closure).  Each captured object that the closure can write is a holder.  It can
@@ -11750,13 +11786,8 @@ private:
     void note_closure_stores(const std::vector<Argument>& arguments) {
         for (std::size_t index = 0; state_.is_reachable && index < arguments.size(); ++index) {
             std::vector<int> const held = arguments[index].loans;
-            for (int at : held) {
-                Loan const keeper = loans_[at];
-                tree const holder = keeper.place != kNoPlace ? class_at(keeper.place) : NULL_TREE;
-                if (keeper.source != LoanSource::capture || !keeper.is_unique || holder == NULL_TREE
-                    || !holds_borrow(holder)) {
-                    continue;
-                }
+            for (const Loan& keeper : keepers_of(held)) {
+                tree const holder = class_at(keeper.place);
                 std::uint64_t const key = capture_key(keeper.closure, keeper.field);
                 for (int other : held) {
                     Loan const lender = loans_[other];

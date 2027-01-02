@@ -1,0 +1,93 @@
+// A closure captures a const object with a mutable member, and no read is stale.  The stored run is
+// static, the read comes first, the array outlives the object, or the closure stores no borrow: it
+// stores a count, it only reads the object, or it captures an object that can keep no borrow.
+#include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Numbers = fc::FixedArray<int, 4>;
+using View = fc::View<int const>;
+
+inline constexpr Numbers kNumbers{1, 2, 3, 4};
+
+struct Memo {
+    mutable View last{};
+    mutable unsigned long count = 0;
+};
+using Memos = fc::FixedArray<Memo, 2>;
+struct Plain {
+    View last{};
+};
+
+unsigned long first_size(Memos const& held) noexcept { return held.at(fc::index<0>()).last.size(); }
+
+unsigned long store_a_static_run() noexcept {
+    Memos const held{};
+    {
+        auto const keep = [run = held.view()](View given) noexcept { run.at(fc::index<0>()).last = given; };
+        keep(kNumbers.view());
+    }
+    return first_size(held);
+}
+
+unsigned long read_before_the_end() noexcept {
+    Memos const held{};
+    unsigned long size = 0;
+    {
+        Numbers const local{};
+        auto const keep = [run = held.view()](View given) noexcept { run.at(fc::index<0>()).last = given; };
+        keep(local.view());
+        size = first_size(held);
+    }
+    return size;
+}
+
+unsigned long store_an_array_that_lives_on() noexcept {
+    Numbers const lives{};
+    Memos const held{};
+    {
+        auto const keep = [&held](View given) noexcept { held.at(fc::index<0>()).last = given; };
+        keep(lives.view());
+    }
+    return first_size(held);
+}
+
+unsigned long store_a_count() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        auto const keep = [&held](View given) noexcept { held.at(fc::index<0>()).count = given.size(); };
+        keep(local.view());
+    }
+    return held.at(fc::index<0>()).count;
+}
+
+unsigned long read_the_object_only() noexcept {
+    Memos const held{};
+    unsigned long size = 0;
+    {
+        Numbers const local{};
+        auto const measure = [run = held.view(), &size](View given) noexcept {
+            size = given.size() + run.at(fc::index<0>()).last.size();
+        };
+        measure(local.view());
+    }
+    return size + first_size(held);
+}
+
+unsigned long capture_an_object_with_no_mutable_member() noexcept {
+    Plain const held{kNumbers.view()};
+    unsigned long size = 0;
+    {
+        Numbers const local{};
+        auto const measure = [&held, &size](View given) noexcept { size = given.size() + held.last.size(); };
+        measure(local.view());
+    }
+    return size + held.last.size();
+}
+
+}  // namespace planted

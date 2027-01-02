@@ -1,0 +1,95 @@
+// A closure captures a const object, and it stores a borrow of local into a mutable member of it.  The
+// object is read after the end of the scope of local.  The closure captures a View, a Ref or a reference.
+#include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Numbers = fc::FixedArray<int, 4>;
+using View = fc::View<int const>;
+
+struct Memo {
+    mutable View last{};
+};
+using Memos = fc::FixedArray<Memo, 2>;
+
+unsigned long first_size(Memos const& held) noexcept { return held.at(fc::index<0>()).last.size(); }
+
+template <class Body>
+void run_with(Body const& body, View value) noexcept {
+    body(value);
+}
+
+unsigned long capture_a_view() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        auto const keep = [run = held.view()](View given) noexcept { run.at(fc::index<0>()).last = given; };
+        keep(local.view());
+    }
+    return first_size(held);
+}
+
+unsigned long capture_the_array() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        auto const keep = [&held](View given) noexcept { held.at(fc::index<0>()).last = given; };
+        keep(local.view());
+    }
+    return first_size(held);
+}
+
+unsigned long capture_a_ref() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        auto const keep = [one = fc::to(held)](View given) noexcept { one->at(fc::index<0>()).last = given; };
+        keep(local.view());
+    }
+    return first_size(held);
+}
+
+unsigned long capture_the_name_of_an_element() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        Memo const& name = held.at(fc::index<0>());
+        auto const keep = [&name](View given) noexcept { name.last = given; };
+        keep(local.view());
+    }
+    return first_size(held);
+}
+
+unsigned long capture_the_stored_view_too() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        auto const keep = [run = held.view(), value = local.view()]() noexcept { run.at(fc::index<0>()).last = value; };
+        keep();
+    }
+    return first_size(held);
+}
+
+unsigned long call_with_no_name() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        [run = held.view()](View given) noexcept { run.at(fc::index<0>()).last = given; }(local.view());
+    }
+    return first_size(held);
+}
+
+unsigned long call_in_a_function() noexcept {
+    Memos const held{};
+    {
+        Numbers const local{};
+        run_with([run = held.view()](View given) noexcept { run.at(fc::index<0>()).last = given; }, local.view());
+    }
+    return first_size(held);
+}
+
+}  // namespace planted

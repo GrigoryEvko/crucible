@@ -443,6 +443,12 @@ compile closure_stores src/closure_stores.cpp
 flag closure_stores -freflection
 exit closure_stores pass
 
+# In the unit captured_members a closure captures a const object with a mutable member.  It stores a static
+# run, a View of an array that lives on, or a View that the code reads in time, or it stores no borrow.
+compile captured_members src/captured_members.cpp must-consume=on
+flag captured_members -freflection
+exit captured_members pass
+
 # In the unit cursors a cursor replaces its array in each call and gives a View of the new
 # one.  A loop assigns each value to one name, so no read sees the value of a call before
 # the last one: with the call in the step, at the end of a while loop, and in the body

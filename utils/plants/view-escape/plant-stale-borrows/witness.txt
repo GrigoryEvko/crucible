@@ -1438,6 +1438,28 @@ error closure_stores src/closure_stores.cpp:96 | this use reads a borrow of item
 error closure_stores src/closure_stores.cpp:104 | this use reads a borrow of items in kept after an assignment of items
 error closure_stores src/closure_stores.cpp:116 | this use reads a borrow of items in keeper after an assignment of items
 
+# In the unit captured_members a closure stores a borrow of local into a mutable member of a const object that
+# it captures, and the object is read after the end of local.  It captures a View (33), the array (43), a Ref
+# (53) and the name of an element (64), and the stored View too (74).  The call stands at the closure
+# itself (83) and in a function that takes it (92).
+compile captured_members src/captured_members.cpp must-consume=on
+flag captured_members -freflection
+exit captured_members fail
+finding captured_members view-escape stale-borrow src/captured_members.cpp:33:23 | borrow of local in held after the end of the scope of local
+finding captured_members view-escape stale-borrow src/captured_members.cpp:43:23 | borrow of local in held after the end of the scope of local
+finding captured_members view-escape stale-borrow src/captured_members.cpp:53:23 | borrow of local in held after the end of the scope of local
+finding captured_members view-escape stale-borrow src/captured_members.cpp:64:23 | borrow of local in held after the end of the scope of local
+finding captured_members view-escape stale-borrow src/captured_members.cpp:74:23 | borrow of local in held after the end of the scope of local
+finding captured_members view-escape stale-borrow src/captured_members.cpp:83:23 | borrow of local in held after the end of the scope of local
+finding captured_members view-escape stale-borrow src/captured_members.cpp:92:23 | borrow of local in held after the end of the scope of local
+error captured_members src/captured_members.cpp:33 | this use reads a borrow of local in held after the end of the scope of local
+error captured_members src/captured_members.cpp:43 | this use reads a borrow of local in held after the end of the scope of local
+error captured_members src/captured_members.cpp:53 | this use reads a borrow of local in held after the end of the scope of local
+error captured_members src/captured_members.cpp:64 | this use reads a borrow of local in held after the end of the scope of local
+error captured_members src/captured_members.cpp:74 | this use reads a borrow of local in held after the end of the scope of local
+error captured_members src/captured_members.cpp:83 | this use reads a borrow of local in held after the end of the scope of local
+error captured_members src/captured_members.cpp:92 | this use reads a borrow of local in held after the end of the scope of local
+
 # In the unit displaced a door of a list of numbers ends its last element, and an older
 # View of the list still counts it: after the door itself (30), after a member function
 # of a class with the list (36), after a helper (42) and after a closure (49).  No number
