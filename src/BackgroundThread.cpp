@@ -1908,13 +1908,14 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     using detail::bg_pipeline::DroppedRegion;
     using detail::bg_pipeline::RunningPacking;
     ::fixy::Option<RunningPacking> running{};
+    // Each fill gives the alternative itself, so the region is built in its place and no choice moves.
     ::fixy::Option<DroppedRegion> dropped{};
     detail::KeptMarker waiting{};
     // Publishes the region, or keeps it when the store is full.
     const auto publish_or_drop = [&owner, &ctx, &dropped](PlannedRegion planned, StreamPoint reset_point,
                                                           IterationDetector::ForwardOwner forward) noexcept {
         owner.publish_region(ctx, PublishStage{}, std::move(planned), reset_point, forward)
-            .match([&dropped](PlannedRegion kept) noexcept { dropped.fill(DroppedRegion{std::move(kept)}); },
+            .match([&dropped](PlannedRegion kept) noexcept { dropped.fill(std::move(kept)); },
                    [&owner]() noexcept { owner.base_region_ = owner.last_published_; });
         return StageStep::Next;
     };
@@ -1936,7 +1937,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     const auto pack_on = [&owner, &ctx, &running, &dropped, &keep_or_publish]() noexcept {
         RunningPacking in_hand = running.take().expect("the step Pack comes with a packing in hand");
         if (in_hand.reset_point != owner.requested_reset()) {
-            dropped.fill(DroppedRegion{std::move(in_hand.packing)});
+            dropped.fill(std::move(in_hand.packing));
             return false;
         }
         const ::foundation::effects::cap::Nondet nondet =
@@ -2006,7 +2007,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         if (has_no_room) [[unlikely]]
             ++owner.regions_dropped_full_;
         if (is_stale || has_no_room) {
-            dropped.fill(DroppedRegion{std::move(parts)});
+            dropped.fill(std::move(parts));
             return StageStep::Next;
         }
         return keep_or_publish(RegionPacker::start(ctx.cap().alloc, std::move(parts)), reset_point, forward);
