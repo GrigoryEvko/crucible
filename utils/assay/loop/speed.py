@@ -53,9 +53,12 @@ The cores
     claim runs beside it (assay.loop.bench_groups).  When another claim holds a
     core, the benches that fit in one L3 group run on the first group with no
     other claim, and the larger ones then wait for the whole host.  So a long
-    claim in one group does not stop the compare.  Each of the two claims waits
-    for at most WAIT_LIMIT_S, and then its benches are not measured.  A landing
-    keeps no program of a bench that was not measured, so the next landing
+    claim in one group does not stop the compare.  The two claims together wait
+    for at most WAIT_LIMIT_S, and then the rest is not measured.  While a claim of
+    the compare waits, no other claim starts (Turn.AT_ONCE of
+    assay.loop.bench_line).  A landing whose change can change a bench also books
+    the cores at its start (booked_cores()).  Until the compare is done, other
+    claims then hold them for some minutes at most.  A landing keeps no program of a bench that was not measured, so the next landing
     compares with the programs before, and no slower row gets lost.
 
     The benches run in turns.  The ones of one turn run at the same time, each
@@ -180,11 +183,14 @@ LIMITS_PCT: dict[str, float] = {"p50": 5.0, "p99": 10.0}
 EARLIER_FACTOR = 2.0
 EARLIER_DAYS = 14.0
 DAY_S = 86_400.0
-# The time that a bench waits for reserved cores, and the time limit of one bench with all its pairs, in seconds.
-WAIT_LIMIT_S = 240.0
+# The time that the benches of a compare wait for reserved cores, and the time limit of one bench with all its pairs, in
+# seconds.
+WAIT_LIMIT_S = 600.0
 PROGRAM_LIMIT_S = 1500.0
 # The time that one look at a running compare takes, in seconds.
 POLL_S = 0.05
+# The paths of a change that can change a program of the compare (booked_cores()).
+PROGRAM_PREFIXES = ("include/", "src/", "bench/", "cmake/", "CMakeLists.txt", "CMakePresets.json")
 EXCEPTION_FIELDS = 5
 PERCENT = 100.0
 
@@ -565,14 +571,36 @@ class Host:
     """How a compare gets its cores (the cores).
 
     `claim` takes the count of the cores, or None for each reserved core, and the limit of the wait in seconds.  `room`
-    gives the most cores of one L3 group.
+    gives the most cores of one L3 group, and `clock` the time in seconds.
     """
 
     claim: Callable[[int | None, float], ClaimOfHost] = claim_of_host
     room: Callable[[], int] = room_of_host
+    clock: Callable[[], float] = time.monotonic
 
 
 THIS_HOST = Host()
+
+
+@contextlib.contextmanager
+def booked_cores(changed: Sequence[str], title: str) -> Iterator[None]:
+    """Book the reserved cores of the host for the block, when a change can change a program of the compare (the cores).
+
+    The booking ends with the block, or when the compare of the landing ends it.  A host that reserves no core, or that
+    gives no file of the booking, has none.
+
+    Args:
+        changed: The paths that the change touches
+        title: The words that name the landing for a claim that waits
+    """
+    with contextlib.ExitStack() as stack:
+        if any(path.startswith(PROGRAM_PREFIXES) for path in changed):
+            try:
+                if room_of_host():
+                    stack.enter_context(bench_line.booked(bench.core_lock_dir(), title))
+            except (bench.BenchError, OSError) as problem:
+                check_report.write_line(f"{VOICE}: the landing books no reserved core: {problem}")
+        yield
 
 
 def measure(
@@ -852,8 +880,9 @@ def run_benches(build: Path, kept: Path, benches: Sequence[Bench], host: Host) -
     """Run the compare of each bench in turns, and return their exits and outputs (the cores).
 
     One claim of each reserved core takes all the benches when no other claim holds a core.  Else the benches that fit
-    in one L3 group run on the first group with no other claim, and then the larger ones wait for the whole host.  A
-    bench that finds no cores gets the exit SKIPPED and a line with the reason.
+    in one L3 group run on the first group with no other claim, and then the larger ones wait for the whole host.  The
+    two claims share the wait of WAIT_LIMIT_S.  A bench that finds no cores gets the exit SKIPPED and a line with the
+    reason.
 
     Raises:
         proc.ToolFailed: If a compare cannot start, or it runs past its limit
@@ -861,10 +890,14 @@ def run_benches(build: Path, kept: Path, benches: Sequence[Bench], host: Host) -
     results: dict[Bench, tuple[int, str]] = {}
     if not benches:
         return results
+    left_s = WAIT_LIMIT_S
 
     def run_on(count: int | None, limit_s: float, some: Sequence[Bench]) -> None:
-        """Run some benches in turns on one claim."""
+        """Run some benches in turns on one claim, and take its wait off the time that is left."""
+        nonlocal left_s
+        started = host.clock()
         with host.claim(count, limit_s) as where:
+            left_s = max(0.0, left_s - (host.clock() - started))
             groups = bench.cache_groups(bench.cores_of(where.reserved))
             for turn in turns_of(some, len(where.order)):
                 results.update(run_turn(build, kept, parts_of_turn(turn, where.order, groups)))
@@ -882,9 +915,9 @@ def run_benches(build: Path, kept: Path, benches: Sequence[Bench], host: Host) -
                 "free L3 group, and a larger one waits for the whole host"
             )
             if small:
-                run_on(max(item.cores for item in small), WAIT_LIMIT_S, small)
+                run_on(max(item.cores for item in small), left_s, small)
             if large:
-                run_on(None, WAIT_LIMIT_S, large)
+                run_on(None, left_s, large)
     except (CoresHeld, bench.BenchError) as problem:
         reason = f"the host gives no cores: {problem}"
     for item in benches:
@@ -1062,7 +1095,11 @@ def run_command(argv: list[str]) -> int:
         if store is None:
             check_report.write_line(f"{VOICE}: the caches are off, so no programs of main are kept")
             return ExitCode.SKIPPED
-        return compare_build(build, store, options.is_fresh)
+        try:
+            return compare_build(build, store, options.is_fresh)
+        finally:
+            if options.is_landing:
+                bench_line.end_bookings(bench.core_lock_dir())
     except (
         SpeedError,
         bench.BenchError,

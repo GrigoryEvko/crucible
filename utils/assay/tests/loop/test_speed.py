@@ -21,7 +21,7 @@ from unittest import mock
 
 from assay.core import testing
 from assay.core.exit import ExitCode
-from assay.loop import bench, bench_record, speed
+from assay.loop import bench, bench_line, bench_record, speed
 
 WORDS = 'the owner, 2026-12-29: "this price is fine"'
 NOISY = [100.0, 97.0, 103.0, 98.0, 102.0, 99.0, 101.0, 96.0, 104.0]
@@ -436,14 +436,22 @@ def claim_cases(expect: testing.Expect) -> None:
     """Hold on which claims the benches run while another claim holds an L3 group."""
     small, group, large = speed.Bench("small", 1), speed.Bench("group", 8), speed.Bench("large", 9)
 
-    def ran(is_whole_free: Callable[[float], bool], is_group_free: bool) -> tuple[list[object], list[str]]:
-        """Run the three benches on a planted host, and return the claims that it saw and the benches that ran."""
+    def ran(
+        is_whole_free: Callable[[float], bool], is_group_free: bool, group_wait_s: float = 0.0
+    ) -> tuple[list[object], list[str]]:
+        """Run the three benches on a planted host, and return the claims that it saw and the benches that ran.
+
+        The claim of one group gets its cores after `group_wait_s` seconds of the planted clock.
+        """
         claims: list[object] = []
+        now = 0.0
 
         @contextmanager
         def claim(count: int | None, limit_s: float) -> Iterator[bench.Placement]:
             """Give the whole host, one group, or no core."""
+            nonlocal now
             claims.append((count, limit_s))
+            now += 0.0 if count is None else group_wait_s
             if not (is_whole_free(limit_s) if count is None else is_group_free):
                 raise speed.CoresHeld("another claim holds a core")
             order = (*GROUP_A, *GROUP_B) if count is None else GROUP_A
@@ -453,7 +461,7 @@ def claim_cases(expect: testing.Expect) -> None:
             """Pass each bench of a turn with no run."""
             return {item: (ExitCode.OK, "") for item in parts}
 
-        host = speed.Host(claim, lambda: len(GROUP_A))
+        host = speed.Host(claim, lambda: len(GROUP_A), lambda: now)
         with mock.patch.object(speed, "run_turn", run_turn):
             results = speed.run_benches(Path("build"), Path("kept"), (small, group, large), host)
         return claims, [item.name for item, (status, _) in results.items() if status == ExitCode.OK]
@@ -475,11 +483,41 @@ def claim_cases(expect: testing.Expect) -> None:
         f"a larger bench runs when the other claim ends within the wait: {passed}",
         sorted(passed) == ["group", "large", "small"],
     )
+    claims, _ = ran(lambda limit_s: False, True, 200.0)
+    expect(
+        f"the two claims of a compare share one wait: {claims}",
+        claims == [whole, one_group, (None, speed.WAIT_LIMIT_S - 200.0)],
+    )
     claims, passed = ran(lambda limit_s: False, False)
     expect(
         f"with no free group, no bench is measured, after one wait: {claims} {passed}",
         claims == [whole, one_group] and not passed,
     )
+
+
+def booking_cases(expect: testing.Expect) -> None:
+    """Hold which changes book the reserved cores of the host for a landing."""
+    with tempfile.TemporaryDirectory(prefix="speed-test-") as scratch:
+        locks = Path(scratch)
+
+        def booking(changed: Sequence[str], room: int) -> str | None:
+            """Return the text of the booking of a change on a host with `room` cores in its largest L3 group."""
+            with (
+                mock.patch.object(speed, "room_of_host", lambda: room),
+                mock.patch.object(bench, "core_lock_dir", lambda: locks),
+                speed.booked_cores(changed, "the landing of 1a2b3c4d5e"),
+            ):
+                return bench_line.booking_of(locks)
+
+        expect(
+            "a change of a header books the cores",
+            booking(["test/test_a.cpp", "include/fixy/Core.h"], 8) == "the landing of 1a2b3c4d5e",
+        )
+        expect(
+            "a change of tests and of tools books no core", booking(["test/test_a.cpp", "utils/bin/loop"], 8) is None
+        )
+        expect("a host that reserves no core has no booking", booking(["src/A.cpp"], 0) is None)
+        expect("the booking ends with its block", not any((locks / bench_line.LINE_DIR).iterdir()))
 
 
 @contextmanager
@@ -654,6 +692,7 @@ def main(argv: list[str]) -> int:
         exception_cases,
         turn_cases,
         claim_cases,
+        booking_cases,
         store_cases,
         older_cases,
         verdict_cases,

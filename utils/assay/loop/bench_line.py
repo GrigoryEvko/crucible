@@ -22,6 +22,20 @@ lock when the process ends in any way, so a place whose lock is free belongs to
 nobody, and the next reader removes it.  A claim gets the lock before its place
 gets a name of the line, so no reader sees a live place with a free lock.
 
+The claim of the compare with main (assay.loop.speed) is Turn.AT_ONCE.  A landing
+waits for it, so its place has the time 0: it is the first one, and no other claim
+takes a core while it waits.
+
+The booking
+    A claim of some minutes that starts just before the compare still holds it up.
+    So a landing that can need the compare books the cores at its start
+    (booked()).  While the booking lives, a claim in the line starts only when it
+    holds its cores for at most SHORT_S (`loop bench --at-most`).  A longer one waits
+    with no place in the line, so the short ones go on.  The compare ends the
+    booking when it is done (end_bookings()), and the end of the landing ends it
+    too.  A booking is a file of LINE_DIR with a lock, as a place is, so the
+    booking of a landing that was killed binds nobody.
+
 `guard selftest tests.loop.test_bench_line` does a test of the module.
 """
 
@@ -31,6 +45,7 @@ import contextlib
 import enum
 import fcntl
 import os
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -40,8 +55,11 @@ LINE_DIR = "line"
 PATIENCE_S = 60.0
 # The time for which one claim keeps the others from the cores, in seconds.
 FIRST_S = 600.0
-# The start of the name of a place, and of a place that has no lock yet.
+# The most seconds that a claim holds its cores when it starts beside a booking of a landing.
+SHORT_S = 180.0
+# The start of the name of a place, of a booking, and of a file that has no lock yet.
 PLACE_PREFIX = "place-"
+BOOKING_PREFIX = "landing-"
 MADE_PREFIX = "made-"
 
 
@@ -50,8 +68,31 @@ class Turn(enum.Enum):
 
     IN_LINE = "in line"
     # For the compare with main (assay.loop.speed): its claims are short, a landing waits for them, and it gives a
-    # bench up after a bounded wait.
+    # bench up after a bounded wait.  Its place in the line goes before each other one.
     AT_ONCE = "at once"
+
+
+def locked_file(directory: Path, prefix: str, name: str, text: str) -> tuple[Path, int]:
+    """Make a file of the line with its text and an exclusive lock, and return its path and the descriptor of the lock.
+
+    The file gets its name after its lock, so no reader sees it with a free lock.
+
+    Raises:
+        OSError: If the file cannot be made
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    made = directory / f"{MADE_PREFIX}{name}"
+    lock = os.open(made, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o644)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        os.write(lock, text.encode())
+        path = directory / f"{prefix}{name}"
+        made.rename(path)
+    except BaseException:
+        os.close(lock)
+        made.unlink(missing_ok=True)
+        raise
+    return path, lock
 
 
 class Line:
@@ -77,21 +118,9 @@ class Line:
         """
         if self.place is not None:
             return
-        self.directory.mkdir(parents=True, exist_ok=True)
         # The address of the object separates two claims of one process at one time.
         name = f"{int(now * 1000):015d}-{os.getpid()}-{id(self)}"
-        made = self.directory / f"{MADE_PREFIX}{name}"
-        lock = os.open(made, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o644)
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            os.write(lock, text.encode())
-            place = self.directory / f"{PLACE_PREFIX}{name}"
-            made.rename(place)
-        except BaseException:
-            os.close(lock)
-            made.unlink(missing_ok=True)
-            raise
-        self.place, self.lock = place, lock
+        self.place, self.lock = locked_file(self.directory, PLACE_PREFIX, name, text)
 
     def close(self) -> None:
         """Give the place back, when the claim has one."""
@@ -132,6 +161,43 @@ class Line:
         with contextlib.suppress(FileNotFoundError):
             return first.read_text()
         return None
+
+
+@contextlib.contextmanager
+def booked(lock_dir: Path, text: str) -> Iterator[None]:
+    """Hold a booking of the reserved cores for the block (the booking).
+
+    `text` tells a claim that waits who booked the cores, such as "the landing of 1a2b3c4d5e".
+
+    Raises:
+        OSError: If the file of the booking cannot be made
+    """
+    booking, lock = locked_file(lock_dir / LINE_DIR, BOOKING_PREFIX, f"{os.getpid()}-{time.monotonic_ns()}", text)
+    try:
+        yield
+    finally:
+        booking.unlink(missing_ok=True)
+        os.close(lock)
+
+
+def booking_of(lock_dir: Path) -> str | None:
+    """Return the text of a booking whose landing lives, or None, and remove each other booking.
+
+    Complexity: one open file for each booking.
+    """
+    for booking in (lock_dir / LINE_DIR).glob(f"{BOOKING_PREFIX}*"):
+        if is_locked(booking):
+            with contextlib.suppress(FileNotFoundError):
+                return booking.read_text()
+        else:
+            booking.unlink(missing_ok=True)
+    return None
+
+
+def end_bookings(lock_dir: Path) -> None:
+    """End each booking of the cores, because the compare of the landing needs them no more."""
+    for booking in (lock_dir / LINE_DIR).glob(f"{BOOKING_PREFIX}*"):
+        booking.unlink(missing_ok=True)
 
 
 def time_of(place: Path) -> float:

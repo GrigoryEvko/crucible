@@ -282,10 +282,10 @@ def ab_cases(expect: testing.Expect) -> None:
 
 def parse_cases(expect: testing.Expect) -> None:
     """Hold the words of --ab: the two paths, the pairs, the cores and the target, and each refusal."""
-    request = bench.parse_ab(["--a", "x", "--b", "y", "--pairs", "7", "--cores", "2", "bench_a"])
+    request = bench.parse_ab(["--a", "x", "--b", "y", "--pairs", "7", "--cores", "2", "--at-most", "170", "bench_a"])
     expect(
-        "--ab reads its two paths, its pairs, its cores and its target",
-        request == bench.AbRequest(Path("x"), Path("y"), 7, "bench_a", bench.CoreCount(2)),
+        "--ab reads its two paths, its pairs, its cores, the time of its claim and its target",
+        request == bench.AbRequest(Path("x"), Path("y"), 7, "bench_a", bench.CoreCount(2), at_most_s=170.0),
     )
     refused = []
     for words in (["--a", "x", "bench_a"], ["--a", "x", "--b", "y"], ["--a", "x", "--b", "y", "--pairs", "0", "t"]):

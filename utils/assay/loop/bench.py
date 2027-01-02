@@ -185,6 +185,13 @@ Cores of a run
     first.  The core of CRUCIBLE_BENCH_CORE takes the same lock and no probe,
     and a claim of more than one core with it is refused.
 
+    A landing compares its benches with the ones of main on the same cores
+    (assay.loop.speed), so it books them at its start.  Until that compare is
+    done, a claim starts only with --at-most SECONDS of at most
+    bench_line.SHORT_S, and a longer one waits.  A claim with --at-most holds its
+    cores for at most that time: the command then stops the program that runs, and
+    it exits with 1.  Each run that ended before has its record.
+
 Order of the cores
     The host can take one reserved core again and again and leave the others
     alone.  On one bench VM, the first reserved core had 2 s of steal since the
@@ -375,10 +382,11 @@ Environment
     CRUCIBLE_BENCH_SLICE   The slice of the partition when the host has more than one
 
 Usage
-    loop bench [--no-build] [--cores N] [--rounds N] [--shared] [TARGET]... [-- ARG...]
+    loop bench [--no-build] [--cores N] [--rounds N] [--shared] [--at-most S] [TARGET]... [-- ARG...]
                                                                     build and run each TARGET, or the default set, in
                                                                     rounds until each report has N clean copies
-    loop bench --cores N [--shared] --command -- WORD...            run one command on a claim of N cores
+    loop bench --cores N [--shared] [--at-most S] --command -- WORD...
+                                                                    run one command on a claim of N cores
     loop bench --scale N [--no-build] [--runs N] [--rows NAME,NAME...] [--wait S] [--drain S] [--limit S] TARGET...
         [-- ARG...]
                                                                     run each TARGET on N CPUs that the host does not
@@ -388,16 +396,18 @@ Usage
     loop bench --list                                               print the bench targets of the build directory
     loop bench --compare RUN_A RUN_B                                compare two records, and refuse a run that is not
                                                                     valid (assay.loop.bench_compare)
-    loop bench --ab --a PATH --b PATH [--pairs N] [--cores N] [--shared] TARGET
+    loop bench --ab --a PATH --b PATH [--pairs N] [--cores N] [--shared] [--at-most S] TARGET
                                                                     run an A/B of two builds on one claim of cores
                                                                     (assay.loop.bench_compare)
     guard selftest loop.bench
 
     With --shared, other claims with --shared can use the other cores of the
     L3 groups of the claim, so it waits less, and no number of its runs is of
-    record (assay.loop.bench_groups).  Each ARG after -- goes to each bench.  The default set is the hot-path
-    latency set: bench_trace_ring, bench_swiss_table, bench_philox and
-    bench_pool_allocator.  With no --cores, each bench gets the count of its
+    record (assay.loop.bench_groups).  With --at-most, each claim holds its
+    cores for at most S seconds, and with at most 180 it also starts while a
+    landing books the cores.  Each ARG after -- goes to each bench.  The
+    default set is the hot-path latency set: bench_trace_ring,
+    bench_swiss_table, bench_philox and bench_pool_allocator.  With no --cores, each bench gets the count of its
     definition CORES_DEFINE, and a command gets one core.  With no --rounds,
     each report needs ROUNDS clean copies.  An A/B needs N clean pairs of
     each report, ROUNDS by default.
@@ -416,6 +426,7 @@ import fcntl
 import functools
 import hashlib
 import io
+import math
 import os
 import shutil
 import signal
@@ -589,7 +600,7 @@ class Request:
     cores is the count of --cores, or None for the count of each bench.  command holds the words of the form
     --command, and it is empty for the form of the targets.  rounds is the count of the clean copies that each report
     of a bench needs, ROUNDS of assay.loop.bench_record or the count of --rounds (the record).  share is Share.SHARED
-    for --shared (assay.loop.bench_groups).
+    for --shared (assay.loop.bench_groups).  at_most_s is the time of --at-most, or None for a claim with no limit.
     """
 
     should_build: bool
@@ -600,6 +611,7 @@ class Request:
     command: tuple[str, ...] = ()
     rounds: int = bench_record.ROUNDS
     share: Share = Share.ALONE
+    at_most_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -646,7 +658,8 @@ class HeldClaim:
     reserved holds the reserved cores of the host, record the record of the steal time, and clock the time of now in
     seconds since the epoch.  setup is the setup core of the run, or None, and the claim holds its shared lock beside
     the locks of its cores (take_setup()).  share tells whether the claim is alone in its L3 groups, and then locks
-    holds each core of them, also the idle ones (assay.loop.bench_groups).
+    holds each core of them, also the idle ones (assay.loop.bench_groups).  until is the time of clock at which the claim
+    ends, or None for a claim with no limit (limit()).
     """
 
     __slots__ = (
@@ -661,6 +674,7 @@ class HeldClaim:
         "share",
         "stat_file",
         "taskset",
+        "until",
     )
 
     def __init__(
@@ -686,6 +700,24 @@ class HeldClaim:
         self.share = share
         self.setup: int | None = None
         self.locks: dict[int, int] = {}
+        self.until: float | None = None
+
+    def limit(self, at_most_s: float | None) -> None:
+        """Let the claim hold its cores for at most `at_most_s` seconds from now, or with no limit for None."""
+        self.until = None if at_most_s is None else self.clock() + at_most_s
+
+    def left_s(self) -> float:
+        """Return the seconds for which the claim can hold its cores from now, which are infinite with no limit.
+
+        Raises:
+            BenchError: If that time is over
+        """
+        if self.until is None:
+            return math.inf
+        left = self.until - self.clock()
+        if left <= 0:
+            raise BenchError("the claim held its cores for the time of --at-most, so no more program starts on it")
+        return left
 
     def hold(self, core: int, descriptor: int) -> None:
         """Keep the descriptor of the lock of a core that the claim took."""
@@ -837,6 +869,17 @@ def parse_core_count(text: str) -> CoreCount:
     return CoreCount(int(text))
 
 
+def parse_seconds(text: str) -> float:
+    """Read the time of --at-most.
+
+    Raises:
+        BenchError: If the text is not a decimal number of at least one
+    """
+    if not text.isdigit() or int(text) < 1:
+        raise BenchError(f"the seconds of --at-most {text!r} are not a decimal number of at least one")
+    return float(text)
+
+
 def parse(argv: list[str]) -> Request:
     """Read the command line.
 
@@ -847,6 +890,7 @@ def parse(argv: list[str]) -> Request:
     should_build, should_list, is_command, share = True, False, False, Share.ALONE
     cores: CoreCount | None = None
     rounds: int | None = None
+    at_most_s: float | None = None
     targets: list[str] = []
     bench_args: tuple[str, ...] = ()
     words = iter(enumerate(argv))
@@ -865,6 +909,9 @@ def parse(argv: list[str]) -> Request:
         elif word == "--cores":
             _, count = next(words, (index, ""))
             cores = parse_core_count(count)
+        elif word == "--at-most":
+            _, seconds = next(words, (index, ""))
+            at_most_s = parse_seconds(seconds)
         elif word == "--rounds":
             _, count = next(words, (index, ""))
             if not count.isdigit() or int(count) < 1:
@@ -883,13 +930,14 @@ def parse(argv: list[str]) -> Request:
             cores,
             rounds=rounds or bench_record.ROUNDS,
             share=share,
+            at_most_s=at_most_s,
         )
     if targets or not bench_args or rounds is not None:
         raise BenchError(
             "--command takes no target and no --rounds, and it runs the words after -- one time: loop bench --command "
             "-- WORD..."
         )
-    return Request(False, should_list, (), (), cores, bench_args, share=share)
+    return Request(False, should_list, (), (), cores, bench_args, share=share, at_most_s=at_most_s)
 
 
 def bench_targets(model: cmake_reader.CodeModel) -> tuple[str, ...]:
@@ -1915,6 +1963,7 @@ def wait_for_cores(
     hooks: Hooks,
     turn: bench_line.Turn,
     share: Share,
+    is_short: bool = False,
 ) -> Taken:
     """Lock the cores of a claim out of the ranked groups, and wait while other benches hold too many of them (the cores
     of a run).
@@ -1931,6 +1980,7 @@ def wait_for_cores(
         hooks: The wait and the clock
         turn: Whether the claim lets the oldest waiting claim go before it
         share: Whether the claim takes its groups alone (assay.loop.bench_groups)
+        is_short: Whether the claim starts beside the booking of a landing (assay.loop.bench_line)
 
     Raises:
         BenchError: If too few cores pass their probes
@@ -1957,8 +2007,10 @@ def wait_for_cores(
                 has_spanned = True
             lost_before = len(probed.lost)
             probed.met_leftover = False
-            before = line.claim_before(hooks.clock()) if turn is bench_line.Turn.IN_LINE else None
-            for pool in pools if before is None else ():
+            is_in_line = turn is bench_line.Turn.IN_LINE
+            booking = bench_line.booking_of(directory) if is_in_line and not is_short else None
+            before = line.claim_before(hooks.clock()) if is_in_line and booking is None else None
+            for pool in pools if before is None and booking is None else ():
                 if share is Share.SHARED:
                     taken = take_cores(pool, count, directory, probed)
                 else:
@@ -1968,15 +2020,21 @@ def wait_for_cores(
             if len(probed.lost) > lost_before:
                 # A probe lost too much, so the pools change: try them again at once, or refuse when none fits.
                 continue
-            if probed.met_leftover or line.is_spent(hooks.clock()):
+            # A claim that waits for a landing, or for a person who ends a process, keeps no other claim from the cores.
+            if probed.met_leftover or booking is not None or line.is_spent(hooks.clock()):
                 line.close()
             wanted = bench_groups.wanted_text(count.value, share)
-            line.join(hooks.clock(), f"{wanted}, for pid {os.getpid()}")
-            reason = (
-                f"other benches hold cores of {format_cpu_list(cores)}"
-                if before is None
-                else f"an older claim goes first ({before})"
-            )
+            if booking is None and (is_in_line or not probed.met_leftover):
+                line.join(hooks.clock() if is_in_line else 0.0, f"{wanted}, for pid {os.getpid()}")
+            if booking is not None:
+                reason = (
+                    f"{booking} needs the reserved cores soon, and until then only a claim with --at-most "
+                    f"{bench_line.SHORT_S:.0f} or less starts"
+                )
+            elif before is not None:
+                reason = f"an older claim goes first ({before})"
+            else:
+                reason = f"other benches hold cores of {format_cpu_list(cores)}"
             if reason != said:
                 log(f"{reason}: wait for {wanted}")
                 said = reason
@@ -1991,6 +2049,7 @@ def claimed(
     hooks: Hooks = HOST_HOOKS,
     turn: bench_line.Turn = bench_line.Turn.IN_LINE,
     share: Share = Share.ALONE,
+    at_most_s: float | None = None,
 ) -> Iterator[Placement]:
     """Hold count cores that no other bench holds for the block, and give their placement (the cores of a run).
 
@@ -2008,6 +2067,8 @@ def claimed(
         hooks: The probe, the wait and the clock
         turn: Whether the claim lets the oldest waiting claim go before it (assay.loop.bench_line)
         share: Whether other claims can use the other cores of the L3 groups of the claim
+        at_most_s: The most seconds that the claim holds its cores, or None.  Each run of a program on the claim ends
+            then (run_placed()).  A claim of at most SHORT_S of assay.loop.bench_line starts beside a booking
 
     Raises:
         BenchError: If read_reserved() refuses, if taskset is not on PATH, if CRUCIBLE_BENCH_CORE is not a CPU number,
@@ -2069,8 +2130,10 @@ def claimed(
         )
     groups = ranked_groups(cache_groups(cores, roots.cpu_root), load, boot_steals(cores, roots.stat_file))
     whole = cache_groups(reserved_cores, roots.cpu_root)
-    taken = wait_for_cores(groups, whole, count, directory, probed, hooks, turn, share)
+    is_short = at_most_s is not None and at_most_s <= bench_line.SHORT_S
+    taken = wait_for_cores(groups, whole, count, directory, probed, hooks, turn, share, is_short)
     claim = HeldClaim(directory, record, roots, probed, hooks.clock, reserved_cores, taskset, share)
+    claim.limit(at_most_s)
     for core, descriptor in taken.locks.items():
         claim.hold(core, descriptor)
     try:
@@ -2324,7 +2387,8 @@ def run(root: Path, request: Request, settings: Settings) -> int:
     if request.command:
         # The form --command builds nothing, so it takes the tool of the steal clock that a build or the host holds.
         clock = steal_clock_of(root, (build_dir,))
-        with claimed(settings, request.cores or ONE_CORE, roots, share=request.share) as where:
+        cores, at_most_s = request.cores or ONE_CORE, request.at_most_s
+        with claimed(settings, cores, roots, share=request.share, at_most_s=at_most_s) as where:
             announce(where)
             log(f"run  {' '.join(request.command)}   (cpu {where.listed()})")
             program = Path(shutil.which(request.command[0]) or request.command[0])
@@ -2359,7 +2423,8 @@ def run(root: Path, request: Request, settings: Settings) -> int:
             continue
         words = (str(binary), *request.bench_args, *host_profile_words(os.environ))
         placed = tuple(caps.wrapped(words)) if is_launched else words
-        with claimed(settings, counts.get(target, ONE_CORE), roots, share=request.share) as where:
+        cores, at_most_s = counts.get(target, ONE_CORE), request.at_most_s
+        with claimed(settings, cores, roots, share=request.share, at_most_s=at_most_s) as where:
             announce(where)
             rounds = Rounds(where, clock=clock)
 
@@ -2442,8 +2507,8 @@ def core_counts(build_dir: Path, request: Request) -> dict[str, CoreCount]:
 
 @dataclass(frozen=True, slots=True)
 class AbRequest:
-    """The command line of an A/B: the two builds or programs, the count of the valid pairs, the target, --cores and
-    --shared."""
+    """The command line of an A/B: the two builds or programs, the count of the valid pairs, the target, --cores,
+    --shared and --at-most."""
 
     first: Path
     second: Path
@@ -2451,10 +2516,11 @@ class AbRequest:
     target: str
     cores: CoreCount | None = None
     share: Share = Share.ALONE
+    at_most_s: float | None = None
 
 
 def parse_ab(argv: list[str]) -> AbRequest:
-    """Read the words after --ab: --a PATH --b PATH [--pairs N] [--cores N] [--shared] TARGET (the A/B).
+    """Read the words after --ab: --a PATH --b PATH [--pairs N] [--cores N] [--shared] [--at-most S] TARGET (the A/B).
 
     Raises:
         BenchError: If a word is unknown, a value is absent, the count of pairs is not a number of at least one, or
@@ -2467,7 +2533,7 @@ def parse_ab(argv: list[str]) -> AbRequest:
     for word in words:
         if word == "--shared":
             share = Share.SHARED
-        elif word in ("--a", "--b", "--pairs", "--cores"):
+        elif word in ("--a", "--b", "--pairs", "--cores", "--at-most"):
             value = next(words, "")
             if not value:
                 raise BenchError(f"{word} takes a value: loop bench --ab --a PATH --b PATH [--pairs N] TARGET")
@@ -2482,7 +2548,8 @@ def parse_ab(argv: list[str]) -> AbRequest:
     if not pairs.isdigit() or int(pairs) < 1:
         raise BenchError(f"the count of pairs {pairs!r} is not a decimal number of at least one")
     cores = parse_core_count(values["--cores"]) if "--cores" in values else None
-    return AbRequest(Path(values["--a"]), Path(values["--b"]), int(pairs), targets[0], cores, share)
+    at_most_s = parse_seconds(values["--at-most"]) if "--at-most" in values else None
+    return AbRequest(Path(values["--a"]), Path(values["--b"]), int(pairs), targets[0], cores, share, at_most_s)
 
 
 def program_of(path: Path, target: str) -> Path:
@@ -2519,7 +2586,8 @@ def run_ab(root: Path, request: AbRequest, settings: Settings) -> int:
     launched = {label: uses_launcher(program.parent.parent) for label, program in programs.items()}
     # The tool of the steal clock comes from the build of A, then from the build of the tree.
     clock = steal_clock_of(root, (programs["A"].parent.parent, root / settings.build))
-    with claimed(settings, count or ONE_CORE, Roots(core_lock_dir()), share=request.share) as where:
+    roots, at_most_s = Roots(core_lock_dir()), request.at_most_s
+    with claimed(settings, count or ONE_CORE, roots, share=request.share, at_most_s=at_most_s) as where:
         announce(where)
         # The two runs of a pair share one placement, and slot 0 moves off a stolen core only between two pairs.
         pairs = Rounds(where, span=len(bench_compare.AB_ORDER) // 2, clock=clock)
@@ -2681,7 +2749,7 @@ def run_placed(
     A scale run (`is_scale`) marks its rows in place of a drop (scale_judgment() of assay.loop.bench_scale), and it
     prints the steal of each row.  It prints each line of the program when it comes, so a run past its limit still
     shows its rows, and it reads the foreign time of its CPUs with `read_host`.  `limit_s` is the most time of the
-    program in seconds.
+    program in seconds.  A claim with a limit of its own ends the program at that time too (HeldClaim.left_s()).
 
     `program` is the file of the program, whose hash goes into the record.  The program gets JSON_VARIABLE of assay.readers.bench, so a bench of the harness prints its reports as a JSON tail.
     The command prints the output of the program before that tail when the program ends.  It judges the run with
@@ -2693,7 +2761,13 @@ def run_placed(
 
     Returns:
         The record of the run, with the exit status of the program
+
+    Raises:
+        BenchError: If the time of the claim is over
+        proc.TimedOut: If the program runs past its limit
     """
+    if where.claim is not None:
+        limit_s = min(limit_s, where.claim.left_s())
     environment = {**proc.environment(), bench_reader.JSON_VARIABLE: "1"}
     where = where.for_program(program)
     if where.claim is not None:

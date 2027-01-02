@@ -78,6 +78,7 @@ class Host:
         count: int,
         pause: Callable[[float], None] = bench.stop_waiting,
         turn: bench_line.Turn = bench_line.Turn.IN_LINE,
+        at_most_s: float | None = None,
     ) -> contextlib.AbstractContextManager[bench.Placement]:
         """Return a claim whose wait between two tries is `pause`.
 
@@ -85,14 +86,16 @@ class Host:
         """
         hooks = bench.Hooks(lambda core: 0, pause, lambda: self.now, lambda core: None)
         cores = bench.CoreCount(count)
-        return bench.claimed(bench.Settings("b", "p"), cores, self.roots, hooks, turn, Share.SHARED)
+        return bench.claimed(bench.Settings("b", "p"), cores, self.roots, hooks, turn, Share.SHARED, at_most_s)
 
-    def taken(self, count: int, turn: bench_line.Turn = bench_line.Turn.IN_LINE) -> tuple[int, str]:
+    def taken(
+        self, count: int, turn: bench_line.Turn = bench_line.Turn.IN_LINE, at_most_s: float | None = None
+    ) -> tuple[int, str]:
         """Take a claim and end it, and return the count of its cores, or 0 when it waits, and what it printed."""
         said = io.StringIO()
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
             try:
-                with self.claim(count, turn=turn) as where:
+                with self.claim(count, turn=turn, at_most_s=at_most_s) as where:
                     return len(where.cores), said.getvalue()
             except bench.Waited:
                 return 0, said.getvalue()
@@ -201,6 +204,105 @@ def bound_cases(expect: testing.Expect) -> None:
     )
 
 
+def compare_cases(expect: testing.Expect) -> None:
+    """Check that no other claim takes a core while the compare with main waits for its cores."""
+    with planted_host() as host, contextlib.redirect_stdout(io.StringIO()), contextlib.ExitStack() as held:
+        host.now = 1.0e9
+        held.enter_context(host.claim(1))
+        beside: list[int] = []
+
+        def look(seconds: float) -> None:
+            """Try a small claim beside the wait of the compare, and then end the claim that holds a core."""
+            host.now += seconds
+            beside.append(host.taken(1)[0])
+            held.close()
+
+        with host.claim(4, look, bench_line.Turn.AT_ONCE) as whole:
+            cores = whole.cores
+    expect(
+        f"no claim starts while the compare with main waits, so it gets the cores at its second try: {beside}",
+        beside == [0] and cores == CPUS,
+    )
+    with planted_host() as host, contextlib.redirect_stdout(io.StringIO()):
+        host.plant_leftover(4242, 224)
+        counts: list[int] = []
+
+        def look_beside(seconds: float) -> None:
+            """Try a small claim beside a compare that waits for a process of a killed run."""
+            counts.append(host.taken(1)[0])
+            raise bench.Waited(seconds)
+
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            contextlib.suppress(bench.Waited),
+            host.claim(4, look_beside, bench_line.Turn.AT_ONCE),
+        ):
+            counts.clear()
+    expect("a compare that waits for a process of a killed run keeps no other claim from the cores", counts == [1])
+
+
+def booking_cases(expect: testing.Expect) -> None:
+    """Check which claims start while a landing books the cores."""
+    short_s = bench_line.SHORT_S
+    with planted_host() as host, contextlib.closing(bench_line.Line(host.locks)) as older:
+        with bench_line.booked(host.locks, "the landing of 1a2b3c4d5e"):
+            count, said = host.taken(1)
+            reason = "the landing of 1a2b3c4d5e needs the reserved cores soon"
+            expect(
+                f"beside a booking, a claim with no limit waits, and it names the landing and the option: {said}",
+                count == 0 and reason in said and "--at-most 180" in said,
+            )
+            expect("a claim that waits for a landing has no place in the line", host.places() == 1)
+            expect("a claim of more than SHORT_S waits too", host.taken(1, at_most_s=short_s + 1)[0] == 0)
+            expect("a claim of SHORT_S starts beside a booking", host.taken(1, at_most_s=short_s)[0] == 1)
+            expect("the compare with main starts beside a booking", host.taken(4, bench_line.Turn.AT_ONCE)[0] == 4)
+            older.join(0.0, "4 cores for pid 4242")
+            host.now = bench_line.PATIENCE_S
+            expect("a short claim keeps the order of the line", host.taken(1, at_most_s=short_s)[0] == 0)
+            older.close()
+            bench_line.end_bookings(host.locks)
+            expect("a claim with no limit starts when the compare ended the booking", host.taken(4)[0] == 4)
+        with bench_line.booked(host.locks, "the landing of 1a2b3c4d5e"):
+            held = host.taken(1)[0]
+        expect("the end of the landing ends the booking", held == 0 and host.taken(1)[0] == 1 and host.places() == 0)
+
+
+def limit_cases(expect: testing.Expect) -> None:
+    """Check that a claim with a limit ends its programs at that time."""
+    with planted_host() as host, contextlib.redirect_stdout(io.StringIO()):
+        with host.claim(1) as where:
+            host.now = 1.0e6
+            has_no_end = where.claim is not None and where.claim.left_s() > 1e9
+            expect("a claim with no limit holds its cores for ever", has_no_end)
+        with host.claim(1, at_most_s=100.0) as where:
+            assert where.claim is not None
+            host.now += 30.0
+            left = where.claim.left_s()
+            host.now += 70.0
+            try:
+                where.claim.left_s()
+                refusal = ""
+            except bench.BenchError as problem:
+                refusal = str(problem)
+    expect(f"the limit counts from the time at which the claim got its cores: {left:g} s are left", left == 70.0)
+    expect(f"no program starts after the limit: {refusal}", "--at-most" in refusal)
+
+
+def word_cases(expect: testing.Expect) -> None:
+    """Check that each form of the command reads --at-most, and that it refuses a time that is no count of seconds."""
+    targets = bench.parse(["--at-most", "90", "bench_a"])
+    command = bench.parse(["--cores", "2", "--at-most", "90", "--command", "--", "true"])
+    expect("the targets and the command read --at-most", targets.at_most_s == command.at_most_s == 90.0)
+    expect("a claim has no limit with no --at-most", bench.parse(["bench_a"]).at_most_s is None)
+    refused = []
+    for seconds in ("0", "-5", "3m", ""):
+        try:
+            bench.parse(["--at-most", seconds, "bench_a"])
+        except bench.BenchError:
+            refused.append(seconds)
+    expect(f"--at-most refuses a time that is no count of seconds: {refused}", len(refused) == 4)
+
+
 def ended_cases(expect: testing.Expect) -> None:
     """Check that the place of a process that ended keeps no claim from the cores."""
     with planted_host() as host:
@@ -215,6 +317,11 @@ def ended_cases(expect: testing.Expect) -> None:
         expect(
             "a claim goes before the place of a process that ended, and it removes that place",
             was_there and host.taken(4)[0] == 4 and host.places() == 0,
+        )
+        plant(host.locks / bench_line.LINE_DIR / f"{bench_line.BOOKING_PREFIX}1-1", "the landing of an ended process")
+        expect(
+            "the booking of a process that ended binds no claim, and the next claim removes it",
+            host.taken(4)[0] == 4 and host.places() == 0,
         )
 
 
@@ -270,5 +377,15 @@ def main(argv: list[str]) -> int:
     return testing.run(
         __name__.removeprefix("assay."),
         argv,
-        (order_cases, large_claim_cases, bound_cases, ended_cases, repository_cases),
+        (
+            order_cases,
+            large_claim_cases,
+            bound_cases,
+            compare_cases,
+            booking_cases,
+            limit_cases,
+            word_cases,
+            ended_cases,
+            repository_cases,
+        ),
     )

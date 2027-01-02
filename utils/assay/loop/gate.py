@@ -3007,7 +3007,9 @@ class Gate:
         """Check a candidate with the farm open: check_with() gives the rules and the errors.
 
         The farm gives each compile its place, on this host or on the far host that the work directory names, and each
-        other step runs here (assay.loop.farm).  A check in a tree of its caller (`own_tree`) has no farm.
+        other step runs here (assay.loop.farm).  The check also books the reserved cores for the compare of the benches
+        with main (booked_cores() of assay.loop.speed).  A check in a tree of its caller (`own_tree`) has no farm and no
+        booking.
         """
         if self.own_tree is not None:
             return self.check_with(candidate, is_retry, {})
@@ -3034,7 +3036,11 @@ class Gate:
             self.note_compiles(socket_path, host)
 
         lock = self.work / lane_lock(self.tree.name)
-        with farm_near.session(host, self.tree, self.work, say, keep, lock, build_directories()) as handed:
+        compared = () if candidate.focus else candidate.changed
+        with (
+            speed.booked_cores(compared, f"the landing of {candidate.commit[:10]}"),
+            farm_near.session(host, self.tree, self.work, say, keep, lock, build_directories()) as handed,
+        ):
             verdict = self.check_with(candidate, is_retry, handed)
         if "use" not in ended:
             return verdict
