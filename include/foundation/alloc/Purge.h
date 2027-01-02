@@ -160,8 +160,8 @@ struct PurgeCensus final {
     // refused (the purge of foundation/alloc/Spans.h).
     ::foundation::core::ElementCount purged_spans{std::size_t{0}};
     ::foundation::core::ElementCount refused_spans{std::size_t{0}};
-    // The bytes of the chunks and of the spans that went back, also of a span that
-    // keeps a part of its pages.
+    // The bytes of the chunks, of the spans and of the large blocks that went back, also of
+    // a span that keeps a part of its pages.
     ::foundation::core::ByteCount returned_bytes{std::size_t{0}};
     // The free granules of 64 KiB of the large blocks whose frames went back, and the ones
     // that the kernel refused (the purge of foundation/alloc/LargeBlocks.h).

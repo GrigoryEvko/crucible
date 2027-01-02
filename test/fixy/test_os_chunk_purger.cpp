@@ -26,6 +26,8 @@
 //     them, up to its flip.
 //   - The free spans of the process and the chunks flip in one step, also when the
 //     spans take more steps than the chunks.
+//   - The bytes that a step returned count the free large blocks too.  In a shortage, each step takes the pages that it
+//     returned from the missing ones, also a step that carries its rest.
 //   - The purger in the frame of a call takes a step with no look at the
 //     period.  The call does nothing while another purger lives.  The heaps hear of its flip
 //     only when the caller says so.
@@ -57,8 +59,11 @@
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
 #include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/LargeBlocks.h>
+#include <foundation/alloc/LargeSpace.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Outbox.h>
+#include <foundation/alloc/OwnerMap.h>
 #include <foundation/alloc/Purge.h>
 #include <foundation/alloc/Root.h>
 #include <foundation/alloc/RunBox.h>
@@ -89,6 +94,9 @@ namespace pages = ::fixy::pages;
 using ::fixy::TestRunnerCtx;
 using ::fixy::check::pass;
 using ::foundation::heap::RawHeap;
+
+// The bytes of the smallest page of a host.
+constexpr std::size_t kPageBytes = 4096;
 
 constexpr os::Nanoseconds kNoDecay{std::uint64_t{0}};
 constexpr os::Nanoseconds kHourDecay{std::uint64_t{3600000000000}};
@@ -354,6 +362,67 @@ void spans_and_chunks_flip_together(TestRunnerCtx const& test) {
     Period const chunks = run_period(test, reader, *purger);
     CRUCIBLE_TEST_ASSERT(test, chunks.census.purged_spans.raw() == 0 && chunks.census.purged_chunks.raw() >= 1);
     pass(test, "  spans_and_chunks_flip_together: PASSED\n");
+}
+
+// A free block of the heap door whose pages were all written.
+void leave_written_block(TestRunnerCtx const& test, std::size_t bytes) noexcept {
+    ::foundation::alloc::AddressWord const block = RawHeap::take_of_address(test.cap(), ::fixy::ByteCount{bytes});
+    CRUCIBLE_TEST_ASSERT(test, block != ::foundation::alloc::AddressWord{0});
+    for (std::size_t offset = 0; offset < bytes; offset += kPageBytes)
+        RawHeap::write_first_word(test.cap(),
+                                  ::foundation::alloc::AddressWord{static_cast<std::uint64_t>(block) + offset}, 1);
+    RawHeap::release_address(test.cap(), block);
+}
+
+// A purger with no decay, after the periods that purge each chunk, span and block of the cases before.
+template <class Reader>
+[[nodiscard]] ::fixy::Box<pages::HostChunkPurger> mint_after_the_cases_before(TestRunnerCtx const& test,
+                                                                              Reader const& reader) noexcept {
+    ::fixy::Box<pages::HostChunkPurger> purger = mint_or_end(test, kNoDecay);
+    CRUCIBLE_TEST_ASSERT(test, purger->purge(test, read_now(test, reader)).is_none());
+    static_cast<void>(run_period(test, reader, *purger));
+    static_cast<void>(run_period(test, reader, *purger));
+    return purger;
+}
+
+void large_blocks_count_as_returned_bytes(TestRunnerCtx const& test) {
+    constexpr std::size_t kBytes = std::size_t{4} << 20;
+    auto const reader = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test);
+    ::fixy::Box<pages::HostChunkPurger> purger = mint_after_the_cases_before(test, reader);
+    leave_written_block(test, kBytes);
+    CRUCIBLE_TEST_ASSERT(test, run_period(test, reader, *purger).census.purged_granules.raw() == 0);
+    ::foundation::alloc::PurgeCensus const census = run_period(test, reader, *purger).census;
+    CRUCIBLE_TEST_ASSERT(test, census.purged_granules.raw() == kBytes / ::foundation::alloc::kGranuleBytes);
+    CRUCIBLE_TEST_ASSERT(test, census.purged_spans.raw() == 0 && census.purged_chunks.raw() == 0);
+    CRUCIBLE_TEST_ASSERT(test, census.returned_bytes.raw() == kBytes);
+    pass(test, "  large_blocks_count_as_returned_bytes: PASSED\n");
+}
+
+// The block is three steps long, so the first steps are carried.  The pages that each step returned leave the missing
+// ones at once, so no step offers a page of a heap at rest for them.
+void large_blocks_end_a_shortage(TestRunnerCtx const& test) {
+    constexpr std::size_t kBytes = 3 * ::foundation::alloc::kLargePurgeGranules * ::foundation::alloc::kGranuleBytes;
+    constexpr std::uint64_t kMissing = kBytes / kPageBytes;
+    auto const reader = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test);
+    ::fixy::Box<pages::HostChunkPurger> purger = mint_after_the_cases_before(test, reader);
+    leave_written_block(test, kBytes);
+    static_cast<void>(run_period(test, reader, *purger));
+    ::foundation::alloc::process_shortage.note_look(kMissing, 0);
+    std::uint64_t returned = 0;
+    std::uint32_t carried_steps = 0;
+    for (;;) {
+        ::foundation::alloc::PurgeStep const step =
+            purger->purge(test, read_now(test, reader)).expect("a decay of zero takes a step at each call");
+        returned += step.census.purged_granules.raw() * (::foundation::alloc::kGranuleBytes / kPageBytes);
+        CRUCIBLE_TEST_ASSERT(test, ::foundation::alloc::process_shortage.pages_to_offer(0) == kMissing - returned);
+        CRUCIBLE_TEST_ASSERT(test, step.census.offered_pages.raw() == 0);
+        if (step.progress == ::foundation::alloc::PurgeProgress::flipped) break;
+        ++carried_steps;
+    }
+    CRUCIBLE_TEST_ASSERT(test, carried_steps >= 2 && returned == kMissing);
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::alloc::process_shortage.is_covered());
+    ::foundation::alloc::process_shortage.note_look(0, 0);
+    pass(test, "  large_blocks_end_a_shortage: PASSED\n");
 }
 
 // The purger in the frame of a call takes a step with no look at the period, and its claim ends with the call.
@@ -785,6 +854,8 @@ int main() {
     next_step_waits_out_the_decay(test);
     long_generation_carries_its_steps(test);
     spans_and_chunks_flip_together(test);
+    large_blocks_count_as_returned_bytes(test);
+    large_blocks_end_a_shortage(test);
     purger_in_a_frame_takes_a_step(test);
     step_at_a_hit_comes_beside_a_purger(test);
     purger_waits_for_no_step_of_another_thread(test);

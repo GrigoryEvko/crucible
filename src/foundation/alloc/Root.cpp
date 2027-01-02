@@ -1085,6 +1085,7 @@ struct RootDoor {
                                               ChunkPurgeWriter<HostChunkPurge> const& chunk_writer,
                                               SpanPurgeWriter<HostChunkPurge> const& span_writer) noexcept {
         PurgeStep const blocks = process_large_blocks.purge_old(span_writer);
+        process_shortage.note_returned(blocks.census.returned_bytes);
         if (blocks.progress == PurgeProgress::carried) return blocks;
         PurgeStep spans = root.spans_.get()->purge_older(span_writer);
         process_shortage.note_returned(spans.census.returned_bytes);

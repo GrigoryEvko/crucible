@@ -7,6 +7,7 @@
 //     also when that thread ended before.
 //   - A process that holds less than 256 MiB gets no helper.
 //   - A process that holds more in spans of 16 MiB gets no helper.  A map of 32 MiB then starts one.
+//   - A large block of the heap door of 256 MiB starts one as a span does.  One of 16 MiB starts none.
 // Each next case has a second thread that sleeps, and it maps spans of 256 MiB and more.
 //   - A process with one CPU gets no helper, and it reads no CPU limit.
 //   - A process with one CPU that asks for the helper gets one.  When it goes back to its cores, the helper ends.
@@ -16,6 +17,8 @@
 //   - A process that pins itself to one CPU after its start gets a helper, and its child does not.
 //   - A child of a process that never had a helper gets one of its own.
 //   - A child whose fork came inside a change to automatic gets no helper with one CPU.
+//   - A child of a process that asked for the helper gets one at its first take of a large block, also when the block has
+//     its pages from the parent, so that the child maps nothing.
 //
 // Each case is a new start of this program with the CPUs of the case, because the start step reads the mask.  A
 // test can set no CPU limit with no right to its cgroup.  So a wrapper of the linker stands before the read of the
@@ -38,11 +41,14 @@
 #include <foundation/Quarantine.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/alloc/HeldMemory.h>
+#include <foundation/alloc/LargeBlocks.h>
+#include <foundation/alloc/OwnerMap.h>
 #include <foundation/alloc/Spans.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/heap/RawHeap.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/ProcessBarrier.h>
 #include <foundation/os/RootSet.h>
@@ -108,6 +114,15 @@ static_assert(kBelowTheLimit > pages::kHelperStartBytes && kSmallMap < alloc::kL
     return alloc::mint_node_span(eff::testing::test().alloc, alloc::SpanRequest{bytes, os::Placement{}})
         .expect("the host maps a span of the test");
 }
+
+// A block of the heap door that comes from the large blocks and not from the span source.  A question to the span source
+// would itself look at the limit in a child, so the test asks the large blocks.
+[[nodiscard]] alloc::AddressWord take_block(::fixy::ByteCount bytes) noexcept {
+    alloc::AddressWord const block = ::foundation::heap::RawHeap::take_of_address(kTest.cap(), bytes);
+    CRUCIBLE_TEST_ASSERT(kTest, alloc::process_large_blocks.holds(block));
+    return block;
+}
+void give_block(alloc::AddressWord block) noexcept { ::foundation::heap::RawHeap::release_address(kTest.cap(), block); }
 
 // The mebibytes of the takes below, each one of another class.  So each take maps memory.  A span from a stack starts
 // no helper, and its take writes each of its bytes.  With the first one, the process holds the bytes of the limit.
@@ -195,6 +210,16 @@ void setting_off_registers_no_barrier() noexcept {
         return os::has_process_barrier();
     });
 #endif
+}
+
+void large_block_has_a_helper() noexcept {
+    alloc::AddressWord const small = take_block(kSmallMap);
+    CRUCIBLE_TEST_ASSERT(kTest, !pages::has_memory_helper() && pages::memory_helper_counts().starts == 0);
+    alloc::AddressWord const large = take_block(pages::kAutomaticStartBytes);
+    CRUCIBLE_TEST_ASSERT(kTest, alloc::process_held_memory.held() >= pages::kAutomaticStartBytes);
+    give_block(small);
+    give_block(large);
+    CRUCIBLE_TEST_ASSERT(kTest, pages::memory_helper_counts().starts == 1);
 }
 
 void one_cpu_has_no_helper() noexcept {
@@ -322,12 +347,37 @@ void child_of_a_change_with_one_cpu() noexcept {
     pages::set_memory_helper(kSetter, MemoryHelper::automatic);
 }
 
+// The helper of the parent waits an hour before its first turn, so the free block keeps its pages up to the fork.
+// ThreadSanitizer refuses a thread start in a child of a process with threads.
+void child_that_maps_nothing_has_the_helper_that_it_asks_for() noexcept {
+#if !defined(__SANITIZE_THREAD__)
+    pages::set_memory_helper_decay(kTest, os::Nanoseconds{std::uint64_t{3600000000000}});
+    pages::set_memory_helper(kSetter, MemoryHelper::on);
+    static_assert(kSmallMap > pages::kHelperStartBytes);
+    alloc::AddressWord const block = take_block(kSmallMap);
+    for (std::size_t offset = 0; offset < kSmallMap.raw(); offset += 4096)
+        ::foundation::heap::RawHeap::write_first_word(
+            kTest.cap(), alloc::AddressWord{static_cast<std::uint64_t>(block) + offset}, 1);
+    give_block(block);
+    require_clean_child([] noexcept {
+        ::fixy::ByteCount const held = alloc::process_held_memory.held();
+        CRUCIBLE_TEST_ASSERT(kTest, held > pages::kHelperStartBytes && !pages::has_memory_helper());
+        alloc::AddressWord const again = take_block(kSmallMap);
+        CRUCIBLE_TEST_ASSERT(kTest, alloc::process_held_memory.held() == held);
+        CRUCIBLE_TEST_ASSERT(kTest, pages::has_memory_helper() && pages::memory_helper_counts().starts == 1);
+        give_block(again);
+        pages::set_memory_helper(kSetter, MemoryHelper::off);
+    });
+#endif
+}
+
 enum class CaseBody : std::uint8_t {
     first_thread_registers_the_barrier,
     setting_off_registers_no_barrier,
     one_thread_has_no_helper,
     little_memory_has_no_helper,
     small_maps_have_no_helper,
+    large_block_has_a_helper,
     one_cpu_has_no_helper,
     one_cpu_has_the_helper_that_it_asks_for,
     two_cpus_have_a_helper,
@@ -336,18 +386,20 @@ enum class CaseBody : std::uint8_t {
     a_later_pin_counts_only_for_a_child,
     child_of_a_process_with_no_helper,
     child_of_a_change_with_one_cpu,
+    child_that_maps_nothing_has_the_helper_that_it_asks_for,
 };
 struct Case {
     core::TextView name{};
     std::uint32_t cpus = 0;
     CaseBody body = CaseBody::one_cpu_has_no_helper;
 };
-constexpr ::fixy::FixedArray<Case, 13> kCases{
+constexpr ::fixy::FixedArray<Case, 15> kCases{
     Case{"first_thread_registers_the_barrier", 2, CaseBody::first_thread_registers_the_barrier},
     Case{"setting_off_registers_no_barrier", 2, CaseBody::setting_off_registers_no_barrier},
     Case{"one_thread_has_no_helper", 2, CaseBody::one_thread_has_no_helper},
     Case{"little_memory_has_no_helper", 2, CaseBody::little_memory_has_no_helper},
     Case{"small_maps_have_no_helper", 2, CaseBody::small_maps_have_no_helper},
+    Case{"large_block_has_a_helper", 2, CaseBody::large_block_has_a_helper},
     Case{"one_cpu_has_no_helper", 1, CaseBody::one_cpu_has_no_helper},
     Case{"one_cpu_has_the_helper_that_it_asks_for", 1, CaseBody::one_cpu_has_the_helper_that_it_asks_for},
     Case{"two_cpus_have_a_helper", 2, CaseBody::two_cpus_have_a_helper},
@@ -356,6 +408,8 @@ constexpr ::fixy::FixedArray<Case, 13> kCases{
     Case{"a_later_pin_counts_only_for_a_child", 2, CaseBody::a_later_pin_counts_only_for_a_child},
     Case{"child_of_a_process_with_no_helper", 2, CaseBody::child_of_a_process_with_no_helper},
     Case{"child_of_a_change_with_one_cpu", 1, CaseBody::child_of_a_change_with_one_cpu},
+    Case{"child_that_maps_nothing_has_the_helper_that_it_asks_for", 2,
+         CaseBody::child_that_maps_nothing_has_the_helper_that_it_asks_for},
 };
 
 void run_body(CaseBody body) noexcept {
@@ -370,6 +424,8 @@ void run_body(CaseBody body) noexcept {
             return little_memory_has_no_helper();
         case CaseBody::small_maps_have_no_helper:
             return small_maps_have_no_helper();
+        case CaseBody::large_block_has_a_helper:
+            return large_block_has_a_helper();
         case CaseBody::one_cpu_has_no_helper:
             return one_cpu_has_no_helper();
         case CaseBody::one_cpu_has_the_helper_that_it_asks_for:
@@ -386,6 +442,8 @@ void run_body(CaseBody body) noexcept {
             return child_of_a_process_with_no_helper();
         case CaseBody::child_of_a_change_with_one_cpu:
             return child_of_a_change_with_one_cpu();
+        case CaseBody::child_that_maps_nothing_has_the_helper_that_it_asks_for:
+            return child_that_maps_nothing_has_the_helper_that_it_asks_for();
         default:
             ::fixy::unreachable();
     }

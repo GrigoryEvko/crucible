@@ -253,7 +253,16 @@ bool LargeBlocks::open_range_() noexcept {
     return true;
 }
 
+void LargeBlocks::let_next_take_look() noexcept {
+    std::uint32_t const started = started_.load_acquire();
+    for (std::uint32_t first = 0; first != kSpaceCount; first += kSpacesOfNode) {
+        // No habit of a space that never started is known, so its takes come to the questions with no mark.
+        if ((started >> first & 1U) != 0) spaces_[first].mark_question();
+    }
+}
+
 void LargeBlocks::ask_before_take_(LargeSpace& space, std::uint32_t count) noexcept {
+    process_held_memory.look_at_limit();
     if (GranuleRun const kept = space.take_sample(); !kept.is_empty()) ask_habit_(space, kept);
     if (space.habit(count).is_known()) return;
     GranuleRun const last = space.swap_sample(GranuleRun{kNoGranule, count});
@@ -497,7 +506,9 @@ void LargeBlocks::return_step_(PurgeCensus& census) noexcept {
         (is_refused ? refused_granules : purged_granules) += run.count;
         ++rank;
     }
-    process_held_memory.note_returned(core::ByteCount{purged_granules * kGranuleBytes});
+    core::ByteCount const returned{purged_granules * kGranuleBytes};
+    process_held_memory.note_returned(returned);
+    census.returned_bytes = core::ByteCount{census.returned_bytes.raw() + returned.raw()};
     census.purged_granules = core::ElementCount{census.purged_granules.raw() + purged_granules};
     census.refused_granules = core::ElementCount{census.refused_granules.raw() + refused_granules};
     bool const has_turn = wait_for_turn_(space, own_mark_());

@@ -8,9 +8,10 @@
 //   note_mapped(bytes)      a take mapped memory, or it took purged memory.  Past the limit, the call
 //                           runs the start
 //   look_at_limit()         past the limit, the call runs the start.  A take of a free chunk makes it, and
-//                           the first take of a span in a child of a fork
+//                           the first take of a span or of a large block in a child of a fork
 //   has_start_for_map(bytes)  true when a map of so many bytes runs the start of the large maps
-//   look_at_large_map()     a take maps kLargeMapBytes or more.  The call runs the start of the large maps
+//   look_at_large_map()     a take maps kLargeMapBytes or more, or a large block has so many bytes with no
+//                           frame.  The call runs the start of the large maps
 //   note_returned(bytes)    memory went back to the kernel
 //   held()                 the held bytes
 //   is_past_limit()         true when the held bytes are past an armed limit
@@ -22,8 +23,8 @@
 //   MemoryHelperTurnProof   the proof of the thread that has the turn of the helper
 //
 // Held memory
-//   The count holds the chunks and the spans of a class, because the purge can give their pages
-//   back.  A span past the largest class goes to the kernel at its end, so it does not count.  The
+//   The count holds the chunks, the large blocks and the spans of a class, because the purge can give their
+//   pages back.  A span past the largest class goes to the kernel at its end, so it does not count.  The
 //   count is an estimate: a fresh chunk counts whole, before the first write to it, and a return of
 //   some free pages of a chunk does not count.
 //   Only the thread that owns a chunk or a span at that time counts its bytes.  So each return comes
@@ -31,8 +32,10 @@
 //   A take of free memory that no purge touched does not count again, and a release does not count.
 //   But a child of a fork can start past the limit with free memory of its parent, and it can live from that
 //   memory and map none.  So its first take of a span looks at the limit (the repair after a fork of
-//   foundation/alloc/Root.h), and so does each take of a free chunk.  A take of a free span in each other
-//   process makes no look, because the count rises only with a take that maps, and that take looks.
+//   foundation/alloc/Root.h), its first take of a large block does (the fork of
+//   foundation/alloc/LargeBlocks.h), and so does each take of a free chunk.  A take of a free span or of a free
+//   large block in each other process needs no look, because the count rises only with a take that maps, and
+//   that take looks.
 //
 // Start
 //   The memory helper is a thread that gives free memory back (fixy/os/MemoryHelper.h).  This layer

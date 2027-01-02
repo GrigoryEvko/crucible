@@ -22,6 +22,7 @@
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/HeldMemory.h>
+#include <foundation/alloc/LargeBlocks.h>
 #include <foundation/alloc/Purge.h>
 #include <foundation/alloc/Root.h>
 #include <foundation/contracts/Pre.h>
@@ -990,6 +991,9 @@ void begin_in_child() noexcept {
         arm_takes(turn);
 #endif
     });
+    // A child that lives from the free memory of its parent maps nothing, so its next take of a large block looks at the
+    // limit, as its first take of a span does.
+    if (alloc::process_held_memory.is_past_limit()) alloc::process_large_blocks.let_next_take_look();
 }
 
 }  // namespace

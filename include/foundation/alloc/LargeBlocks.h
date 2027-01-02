@@ -107,6 +107,10 @@
 //   A child has the spaces and their blocks.  A space whose turn a thread of the parent had at the fork serves no take of
 //   the child (the fork of foundation/alloc/LargeSpace.h).  When each space of a node is so, the caller asks the span
 //   source.  A child of a fork in the middle of the reservation makes one of its own.
+//   A child can live from the free granules of its parent, and a take of them maps nothing, so it does not look at the
+//   limit of the held memory.  The hook of the child marks the question of the first space of each node
+//   (let_next_take_look).  The next take on the node then goes to the questions, and it looks at the limit there.  So the
+//   other takes have no test for it.
 //
 // The spaces live for the process, so their reservation never ends.  This header is in the layer F0_doors of
 // utils/rule-table.txt, and src/foundation/alloc/LargeBlocks.cpp holds the bodies.
@@ -204,6 +208,10 @@ public:
     // O(1), the search of a space and one call of the kernel.
     [[nodiscard, gnu::cold, gnu::noinline]] bool
     move_free_pages(::foundation::os::Reservation& target, ::foundation::os::CommittedRange const& place) noexcept;
+
+    // Lets the next take on each node look at the limit of the held memory, also when it takes only free granules with
+    // frames (the fork).  The hook of a child calls it, while the child has one thread.  Complexity: O(1).
+    void let_next_take_look() noexcept;
 
     // Its progress is carried when an old granule can be left, and else flipped: the caller can end the period.  The
     // writer proves the one purger of the spaces.  Complexity: linear in the runs that the step passes over, and one
@@ -361,9 +369,14 @@ private:
         // The next take asks about this block.  Each of its granules had no frame before, so its frames are its own.
         if (block.fresh == count && !space.habit(count).is_known()) [[unlikely]]
             static_cast<void>(space.swap_sample(block.run));
-        // The note can start the memory helper, so it comes after the turn.
-        if (block.fresh != 0)
-            process_held_memory.note_mapped(::foundation::core::ByteCount{block.fresh * kGranuleBytes});
+        // Each of the two can start the memory helper, so they come after the turn.  The start for a large map reads the
+        // held bytes, so the note comes first.
+        if (block.fresh != 0) {
+            ::foundation::core::ByteCount const fresh_bytes{block.fresh * kGranuleBytes};
+            process_held_memory.note_mapped(fresh_bytes);
+            if (process_held_memory.has_start_for_map(fresh_bytes)) [[unlikely]]
+                process_held_memory.look_at_large_map();
+        }
         return address_of_(block.run);
     }
 
@@ -414,7 +427,7 @@ private:
     // The mode of the host for the next move, which some moves read again.
     [[nodiscard]] ::foundation::os::HostCommit look_at_host_() const noexcept;
     // The same about the last block of the octave, for the next take of it.  That block can be free by now, and its pages
-    // still tell what the program wrote.
+    // still tell what the program wrote.  It looks at the limit of the held memory first (the fork), and it has no turn.
     [[gnu::cold, gnu::noinline]] void ask_before_take_(LargeSpace& space, std::uint32_t count) noexcept;
     // Lets no later take begin.  Each block can still go back.
     void close_() noexcept { state_.store_release(kRefused); }

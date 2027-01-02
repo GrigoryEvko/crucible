@@ -19,6 +19,7 @@
 //     wait.is_due(habit)        true when the next given block, which has the habit, is one to ask about
 //     wait.is_running()         true when that question is some gives away for each habit
 //     wait.after_sample(habit)  the wait after a give kept its block, which has the habit, for the question of the next take
+//     wait.after_mark()         the wait whose next take looks for such a block, also when no give kept one
 //     wait.has_sample()         true until the answer about that block
 //     wait.after_loss()         the wait when nobody can ask about that block any more
 //     wait.after_give()         the wait with one give fewer
@@ -243,6 +244,7 @@ public:
         if (parts.close == 0 && habit.is_settled()) parts.left = kMostWaitOfFull;
         return QuestionWait{make_(parts).word_ | kSample};
     }
+    [[nodiscard]] constexpr QuestionWait after_mark() const noexcept { return QuestionWait{word_ | kSample}; }
     [[nodiscard]] constexpr QuestionWait after_loss() const noexcept {
         Parts parts = parts_();
         parts.left = 0;

@@ -208,8 +208,8 @@
 // Fork
 //   A child has only the thread that called fork, so it has no helper.  The child hook of the start step
 //   sets the state, the turn and the counts back, and it arms the start again.  So a take of the child starts a
-//   helper of its own as in each process.  With MemoryHelper::on, that is the first take of a chunk or of a span
-//   when the child holds more than kHelperStartBytes.
+//   helper of its own as in each process.  With MemoryHelper::on, that is the first take of a chunk, of a span
+//   or of a large block when the child holds more than kHelperStartBytes.
 //   The C library keeps its slow paths in a child whose parent had threads, so a child of a parent with a thread
 //   of the base meets the second fact of the setting.  The memory that the child has from its parent counts too,
 //   also when the take maps nothing.  The hook starts no thread itself, because most children start a program.

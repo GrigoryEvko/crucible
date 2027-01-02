@@ -998,6 +998,9 @@ public:
         sample_.store_release(__builtin_bit_cast(std::uint64_t, run));
         question_.store_release(question_.load_acquire().after_sample(habit(run.count)));
     }
+    // Gives the next take a question with no block, so that take looks at the facts of its process.  No other thread uses
+    // the space, such as in the hook of a child of a fork.
+    void mark_question() noexcept { question_.store_release(question_.load_acquire().after_mark()); }
     // True when the take of a block of the count has a question to ask.
     [[nodiscard]] CRUCIBLE_INLINE bool has_question(std::uint32_t count) const noexcept {
         return question_.load_acquire().has_sample() || !habit(count).is_known();
