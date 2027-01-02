@@ -882,7 +882,9 @@ public:
     [[nodiscard]] core::Result<PurgeKind, DecommitRefusal> decommit(CommittedRange const& range,
                                                                     PurgeKind kind) noexcept;
 
-    // True when the page of the range has a frame.  Complexity: one call, which takes no page fault.
+    // True when the kernel has a frame for the page of the range.  A page that a thread only read counts too, because it has
+    // the frame of zeros, and a page in the swap space does not.  A refused question is false.  Complexity: one call, which
+    // takes no page fault.
     [[nodiscard]] bool holds_frame(CommittedRange const& page) const noexcept;
 
     // Gives the frames of each range back to the kernel, and gives the set of the

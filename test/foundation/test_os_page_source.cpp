@@ -1510,6 +1510,46 @@ void test_admits_commit(::fixy::TestRunnerCtx const& test) {
 }
 
 // The memory of the host is the sum of the two totals of /proc/meminfo.
+void test_page_tells_its_frame(::fixy::TestRunnerCtx const& test) {
+    os::Reservation memory =
+        os::reserve_read_write(ByteCount{2 * kMebibyte}, os::ReserveAlignment::huge_page).expect("the host maps 2 MiB");
+    static_cast<void>(memory.advise_no_huge(memory.whole()));
+    os::CommittedRange const whole =
+        memory.commit(memory.whole()).expect("a read-write reservation has no call to refuse");
+    auto const page_at = [&memory, &whole](std::size_t number) noexcept {
+        return memory.part_of(whole, start_at(number * host_page_bytes()), ByteCount{host_page_bytes()})
+            .expect("a page is a part");
+    };
+    CRUCIBLE_TEST_ASSERT(test, !memory.holds_frame(page_at(0)) && !memory.holds_frame(page_at(1)));
+    write_each_page(memory.bytes_of(page_at(1)), 0x31);
+    CRUCIBLE_TEST_ASSERT(test, !memory.holds_frame(page_at(0)) && memory.holds_frame(page_at(1)));
+    CRUCIBLE_TEST_ASSERT(test, !memory.holds_frame(page_at(2)));
+    CRUCIBLE_TEST_ASSERT(test, memory.decommit(page_at(1), os::PurgeKind::dont_need).is_ok());
+    CRUCIBLE_TEST_ASSERT(test, !memory.holds_frame(page_at(1)));
+    ::fixy::check::pass(test, "a page tells its frame after a write, and no frame before it and after a decommit\n");
+}
+
+// A limit of the process counts as one of the host, and so does a refused question.
+void test_process_commit(::fixy::TestRunnerCtx const& test) {
+    CRUCIBLE_TEST_ASSERT(test, os::read_process_commit() == os::read_host_commit());
+    auto const body = [&test] noexcept {
+        if (!::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::getrlimit,
+                                            .argument = ::crucible::test::CallArgument::first,
+                                            .value = os::kLimitOfData,
+                                            .error = ::fixy::some(os::Errno::eperm)}))
+            fp::exit_now(test, kNoFilter);
+        CRUCIBLE_TEST_ASSERT(test, os::read_process_commit() == os::HostCommit::limited);
+    };
+    fp::ChildReport const report =
+        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        ::fixy::report(::fixy::Sink::Err, "test_process_commit: SKIPPED (the host refuses a filter)\n");
+        return;
+    }
+    CRUCIBLE_TEST_ASSERT(test, report.is_exit_with(0));
+    ::fixy::check::pass(test, "a limit of the process is a limit of its commits\n");
+}
+
 void test_read_host_memory(::fixy::TestRunnerCtx const& test) {
     ::foundation::core::FixedText<16384> text{};
     CRUCIBLE_TEST_ASSERT(test, os::read_file(test.cap().io, test.cap().block, "/proc/meminfo", text).is_ok());
@@ -2243,6 +2283,8 @@ int main() {
     test_decommit_each_takes_one_call(test);
     test_decommit_each_refuses_a_foreign_range(test);
     test_admits_commit(test);
+    test_page_tells_its_frame(test);
+    test_process_commit(test);
     test_read_host_memory(test);
     test_reserved_page_faults(test);
     test_read_write_reserve(test);

@@ -79,14 +79,16 @@ enum class FilteredSyscall : std::uint8_t {
     epoll_pwait,
     futex,
     get_mempolicy,
+    getrlimit,
     getrusage,
     io_uring_enter,
     io_uring_setup,
     madvise,
     mbind,
     membarrier,
-    move_pages,
+    mincore,
     mmap,
+    move_pages,
     mprotect,
     mremap,
     munmap,
@@ -216,6 +218,8 @@ namespace crucible::test {
             return SYS_futex;
         case FilteredSyscall::get_mempolicy:
             return SYS_get_mempolicy;
+        case FilteredSyscall::getrlimit:
+            return SYS_getrlimit;
         case FilteredSyscall::getrusage:
             return SYS_getrusage;
         case FilteredSyscall::io_uring_enter:
@@ -228,10 +232,12 @@ namespace crucible::test {
             return SYS_mbind;
         case FilteredSyscall::membarrier:
             return SYS_membarrier;
-        case FilteredSyscall::move_pages:
-            return SYS_move_pages;
+        case FilteredSyscall::mincore:
+            return SYS_mincore;
         case FilteredSyscall::mmap:
             return SYS_mmap;
+        case FilteredSyscall::move_pages:
+            return SYS_move_pages;
         case FilteredSyscall::mprotect:
             return SYS_mprotect;
         case FilteredSyscall::mremap:
