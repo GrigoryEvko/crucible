@@ -60,13 +60,14 @@ extern "C" {
 [[gnu::visibility("default")]] std::size_t bench_memory_glibc_find_byte(char const* text, std::size_t size,
                                                                         char byte) noexcept {
     void const* const found = memchr(text, byte, size);
-    return found == nullptr ? size : static_cast<std::size_t>(static_cast<char const*>(found) - text);
+    // The place stands at or after the start of the text, so its difference has the same bits without a sign.
+    return found == nullptr ? size : __builtin_bit_cast(std::size_t, static_cast<char const*>(found) - text);
 }
 
 [[gnu::visibility("default")]] std::size_t
 bench_memory_glibc_find_text(char const* text, std::size_t size, char const* needle, std::size_t needle_size) noexcept {
     void const* const found = memmem(text, size, needle, needle_size);
-    return found == nullptr ? size : static_cast<std::size_t>(static_cast<char const*>(found) - text);
+    return found == nullptr ? size : __builtin_bit_cast(std::size_t, static_cast<char const*>(found) - text);
 }
 
 }  // extern "C"
