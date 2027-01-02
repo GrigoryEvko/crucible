@@ -10,6 +10,11 @@
 //   (bench/recorded_program.h).  The program stands in the L3 group of the stages, as the recorder
 //   places them, or in another one.  One more row has the pace of 5 us on a beat.
 //
+//   The last row has eight iterations of 100,000 ops at 400 ns.  There the program records on for
+//   some ten milliseconds while the detect stage waits behind the build of the first region.  The
+//   text of each row tells how many segments of the metadata log the program met with no pages.
+//   Each one costs the program some page faults, and some of them in a run move the p99.9 to 3 us.
+//
 //   Each row holds the times of all ops.  A row `p99.9 of` beside it holds one number, the p99.9 of
 //   the run.  The recorder has two or three slow ops in each segment of the metadata log of 1,024
 //   ops, and only the p99.9 sees them.
@@ -75,11 +80,18 @@ constexpr std::uint32_t kShort = kIsBesideMain ? 4 : 10;
             .end = bench::recorded::RecordEnd::executed};
 }
 
-constexpr ::fixy::FixedArray<Pace, 4> kPaces{
+constexpr Program kLongLoop{.iterations = 8,
+                            .period = bench::recorded::kMostPeriod,
+                            .nanos_of_one_op = 400,
+                            .moments = Moments::spread,
+                            .end = bench::recorded::RecordEnd::executed};
+
+constexpr ::fixy::FixedArray<Pace, 5> kPaces{
     Pace{.name = ::fixy::TextView{"record at 5 us"}, .program = program_of(kLong, 5000, Moments::spread)},
     Pace{.name = ::fixy::TextView{"record at 1 us"}, .program = program_of(kShort, 1000, Moments::spread)},
     Pace{.name = ::fixy::TextView{"record at 400 ns"}, .program = program_of(kShort, 400, Moments::spread)},
-    Pace{.name = ::fixy::TextView{"record at 5 us on a beat"}, .program = program_of(kLong, 5000, Moments::on_a_beat)}};
+    Pace{.name = ::fixy::TextView{"record at 5 us on a beat"}, .program = program_of(kLong, 5000, Moments::on_a_beat)},
+    Pace{.name = ::fixy::TextView{"record at 400 ns, 8 iterations of 100,000 ops"}, .program = kLongLoop}};
 
 struct Placement {
     ::fixy::TextView name;
@@ -99,15 +111,15 @@ struct Placement {
     return stages;
 }
 
-using Reports = ::fixy::FixedList<bench::Report, 16>;
+using Reports = ::fixy::FixedList<bench::Report, 20>;
 
 void add_pace(Reports& reports, Placement const& placement, Outputs const& outputs, Pace const& pace) {
     Outcome outcome = bench::recorded::run_program(placement.stages, outputs, pace.program);
     ::fixy::FixedText<96> name{};
     bool const fits = name.append(pace.name).is_ok() && name.append(placement.name).is_ok();
     CRUCIBLE_BENCH_CHECK(fits && "the name of a row fits");
-    bench::print("  {}: {} ns for an op of the program\n", name.view(),
-                 ::fixy::saturating_narrow<std::uint64_t>(outcome.program_nanos));
+    bench::print("  {}: {} ns for an op of the program, {} segments with no pages\n", name.view(),
+                 ::fixy::saturating_narrow<std::uint64_t>(outcome.program_nanos), outcome.late_segments);
     CRUCIBLE_BENCH_CHECK(!outcome.has_loss() && "a program that pauses lost an op");
     ::fixy::FixedText<96> tail_name{};
     bool const tail_fits =

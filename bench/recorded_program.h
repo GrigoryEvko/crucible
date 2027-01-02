@@ -2,8 +2,8 @@
 
 // A program that gives its ops to the background pipeline at a pace, for the benches of the recorder.
 //
-// The program runs a loop of 60,000 ops with four records each, as an iteration of a large model
-// does, and it records one op at each step of a clock.  The pipeline drains, detects, builds and
+// The program runs a loop of 60,000 ops or more with four records each, as an iteration of a large
+// model does, and it records one op at each step of a clock.  The pipeline drains, detects, builds and
 // publishes beside it, each stage on a core of its own.  Each iteration is equal to the one before,
 // but its storages have new addresses, so the build stage builds one region and compares the others
 // (crucible/RegionBase.h).
@@ -32,7 +32,9 @@
 
 namespace bench::recorded {
 
+// The ops of one iteration, unless the program names another count, and the most of them.
 inline constexpr std::uint32_t kPeriod = 60000;
+inline constexpr std::uint32_t kMostPeriod = 100000;
 inline constexpr std::uint32_t kRecords = 4;
 
 enum class Marks : std::uint8_t {
@@ -61,6 +63,8 @@ enum class RecordEnd : std::uint8_t {
 
 struct Program {
     std::uint32_t iterations = 1;
+    // The ops of one iteration, at most kMostPeriod.
+    std::uint32_t period = kPeriod;
     std::uint32_t nanos_of_one_op = 1000;
     Moments moments = Moments::on_a_beat;
     Marks marks = Marks::none;
@@ -97,7 +101,7 @@ using Outputs = ::fixy::HeapArray<crucible::TensorMeta>;
 
 [[nodiscard]] inline Outputs make_outputs() noexcept {
     return ::fixy::mint_heap_array_with<crucible::TensorMeta>(
-        ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<crucible::TensorMeta>::constant<kPeriod>(),
+        ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<crucible::TensorMeta>::constant<kMostPeriod>(),
         [](std::size_t place) noexcept { return output_of(place); });
 }
 
@@ -106,17 +110,19 @@ using Outputs = ::fixy::HeapArray<crucible::TensorMeta>;
 [[nodiscard]] inline crucible::TensorMeta record_of(Outputs const& outputs, std::uint32_t iteration,
                                                     std::uint32_t place) noexcept {
     crucible::TensorMeta meta = *outputs.get(place).expect("a place of the loop");
-    std::uint64_t const number = std::uint64_t{iteration} * kPeriod + place + 1;
+    std::uint64_t const number = std::uint64_t{iteration} * kMostPeriod + place + 1;
     meta.data_ptr = crucible::mint_synthetic_data_ptr(crucible::SyntheticAddress{number << 20});
     meta.storage_generation = crucible::StorageGeneration::known(
         crucible::AllocationCount{::fixy::narrow<std::uint32_t>(number).expect("a run has fewer storages")});
     return meta;
 }
 
-// What a run lost, the times of its records in ns, and the time that the program took for one op.
+// What a run lost, the segments of the metadata log that it met with no pages, the times of its
+// records in ns, and the time that the program took for one op.
 struct Outcome {
     std::uint64_t refused_by_the_ring = 0;
     std::uint64_t refused_by_the_log = 0;
+    std::uint64_t late_segments = 0;
     double program_nanos = 0.0;
     ::fixy::HeapArray<double> record_nanos{};
 
@@ -144,7 +150,8 @@ struct Outcome {
     });
     ::fixy::TestRunnerCtx const waiter{::foundation::effects::testing::test()};
     vigil.flush(waiter).expect("the pipeline of the bench runs");
-    std::uint32_t const ops = kPeriod * program.iterations;
+    CRUCIBLE_BENCH_CHECK(program.period <= kMostPeriod && "the loop has more ops than outputs");
+    std::uint32_t const ops = program.period * program.iterations;
     Outcome outcome{};
     outcome.record_nanos = ::fixy::mint_heap_array(
         ::foundation::effects::testing::test().alloc,
@@ -160,7 +167,7 @@ struct Outcome {
             vigil.mark_iteration_entry(fg);
             static_cast<void>(vigil.take_entry_marks(fg));
         }
-        for (std::uint32_t place = 0; place < kPeriod; ++place) {
+        for (std::uint32_t place = 0; place < program.period; ++place) {
             ::fixy::FixedArray<crucible::TensorMeta, kRecords> records{};
             for (auto const index : records.indices()) {
                 std::uint32_t const back =
@@ -197,7 +204,9 @@ struct Outcome {
         static_cast<double>(bench::rdtsc_start() - start) * bench::Timer::ns_per_cycle() / static_cast<double>(ops);
     vigil.flush(waiter).expect("the pipeline of the bench runs");
     outcome.refused_by_the_ring = vigil.ring_drops();
-    outcome.refused_by_the_log = vigil.meta_log_figures().refused_ops;
+    auto const figures = vigil.meta_log_figures();
+    outcome.refused_by_the_log = figures.refused_ops;
+    outcome.late_segments = figures.late_segments;
     return outcome;
 }
 
