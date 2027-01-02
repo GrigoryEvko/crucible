@@ -123,6 +123,26 @@ def path_cases(expect: testing.Expect) -> None:
         ruletable.holds("include/fixy/Tagged.h", "include/fixy/Tagged.h")
         and not ruletable.holds("include/fixy/Tagged.h", "include/fixy/Tagged.hpp"),
     )
+    table = ruletable.RuleTable(
+        layers=(ruletable.Layer("lower", 0, ("include/", "src/a.cpp")), ruletable.Layer("upper", 1, ("include/up/",))),
+        allows=(),
+        doors=(),
+        admits=(),
+        quarantines=("include/up/old/", "src/"),
+        enforces=(),
+    )
+    classes = {
+        "include/x.h": ("base", "lower"),
+        "include/up/x.h": ("base", "upper"),
+        "include/up/old/deep/x.h": ("quarantined", ""),
+        "include/upper.h": ("base", "lower"),
+        "src/a.cpp": ("base", "lower"),
+        "src/a.cpp2": ("quarantined", ""),
+        "test/x.cpp": ("", ""),
+        "x.cpp": ("", ""),
+    }
+    found = {path: (kind, layer.name if layer else "") for path in classes for kind, layer in [table.class_of(path)]}
+    expect(f"the longest path of a row that holds a file gives its class: {found}", found == classes)
     build = home.Build(frozenset({"src/a.cpp", "bench/b.cpp"}))
     expect("each header under include/ is compiled", build.compiles("include/fixy/") and build.compiles("include/x.h"))
     expect(

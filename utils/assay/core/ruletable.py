@@ -408,26 +408,35 @@ class RuleTable:
         """Return the class of a path relative to the source root, and its layer.
 
         The longest path of a layer row, a quarantine row, a host row or a kernel row that holds the file gives the
-        class.  Complexity: O(rows).
+        class.  Complexity: one lookup for the path and for each of its folders.
 
         Returns:
             ("base", layer), ("quarantined", None), ("host", None), ("kernel", None) or ("", None) when no row holds
             the file
         """
-        best: tuple[str, Layer | None] = ("", None)
-        best_length = -1
+        rows = self.class_rows
+        found = rows.get(rel)
+        end = len(rel)
+        while found is None and (end := rel.rfind("/", 0, end)) >= 0:
+            found = rows.get(rel[: end + 1])
+        return ("", None) if found is None else found
+
+    @functools.cached_property
+    def class_rows(self) -> dict[str, tuple[str, Layer | None]]:
+        """The class and the layer of each path of a layer row, a quarantine row, a host row and a kernel row.
+
+        A path of two rows has the class of the first one in that sequence.
+        """
+        found: dict[str, tuple[str, Layer | None]] = {}
         for layer in self.layers:
             for path in layer.paths:
-                if holds(path, rel) and len(path) > best_length:
-                    best, best_length = ("base", layer), len(path)
+                found.setdefault(path, ("base", layer))
         for path in self.quarantines:
-            if holds(path, rel) and len(path) > best_length:
-                best, best_length = ("quarantined", None), len(path)
+            found.setdefault(path, ("quarantined", None))
         for exempt in self.exempts:
             for path in exempt.paths:
-                if holds(path, rel) and len(path) > best_length:
-                    best, best_length = (exempt.kind, None), len(path)
-        return best
+                found.setdefault(path, (exempt.kind, None))
+        return found
 
     def mode_of(self, rel: str) -> str:
         """Return the enforce mode of the kinds of a path relative to the source root: report or error.
