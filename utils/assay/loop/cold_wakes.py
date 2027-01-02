@@ -46,6 +46,11 @@ Rows
     and their share changes from run to run (bench/bench_cold_wakes.cpp).  The row fresh-frames has the kind huge, the
     share of the huge pages in percent.  The row data-tlb has the kind misses, the misses for 100 pages of the takes.
 
+Change
+    One run of eight can have a p90 twice as long as the other runs, so only the median of a row is compared.  A later
+    row is a change only when its median moves by more than 10 %.  For a smaller difference, run the two builds in turns
+    (--beside).
+
 Exit status
     0 when each build has each of its runs, 1 when a build has too few runs that count, 2 for wrong words, and 4 when a
     program does not build or fails, the host has no counter of the misses, a landing came or the rows cannot be written.
