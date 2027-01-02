@@ -166,11 +166,12 @@ inline constexpr std::size_t kFirstStepPlaces = 16;
 // The places of the first step whose byte is equal to byte: bit i for place i.
 [[nodiscard, gnu::always_inline]] inline std::uint32_t first_step_mask_(unsigned char const* text,
                                                                         unsigned char byte) noexcept {
-    typedef char Bytes __attribute__((vector_size(kFirstStepPlaces)));
-    typedef char Unaligned __attribute__((vector_size(kFirstStepPlaces), aligned(1), may_alias));
+    typedef unsigned char Bytes __attribute__((vector_size(kFirstStepPlaces)));
+    typedef unsigned char Unaligned __attribute__((vector_size(kFirstStepPlaces), aligned(1), may_alias));
+    typedef char Signs __attribute__((vector_size(kFirstStepPlaces)));
     Bytes const held = *static_cast<Unaligned const*>(static_cast<void const*>(text));
-    Bytes const wanted = Bytes{} + static_cast<char>(byte);
-    return __builtin_bit_cast(std::uint32_t, __builtin_ia32_pmovmskb128(__builtin_bit_cast(Bytes, held == wanted)));
+    Bytes const wanted = Bytes{} + byte;
+    return __builtin_bit_cast(std::uint32_t, __builtin_ia32_pmovmskb128(__builtin_bit_cast(Signs, held == wanted)));
 }
 
 // The least size of a needle that has_needle_words_ compares.

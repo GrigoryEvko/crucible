@@ -239,7 +239,7 @@ inline constexpr std::size_t kInlineSearchText = 32;
                                                                                 char character) noexcept {
     constexpr std::size_t step = ::foundation::os::detail::kFirstStepPlaces;
     unsigned char const* const bytes = ::foundation::os::detail::bytes_of_text_(first);
-    unsigned char const wanted = static_cast<unsigned char>(character);
+    unsigned char const wanted = __builtin_bit_cast(unsigned char, character);
     std::uint32_t const mask = ::foundation::os::detail::first_step_mask_(bytes, wanted);
     if (mask != 0) return Option<std::size_t>::some(::foundation::os::detail::first_place_of_(mask));
     std::size_t const rest = size - step;
