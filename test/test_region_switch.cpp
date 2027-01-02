@@ -524,6 +524,59 @@ void test_switch_of_a_planned_pool_loses_no_slot() {
     ::fixy::check::pass(kTest, "  test_switch_of_a_planned_pool_loses_no_slot: PASSED\n");
 }
 
+// The bytes of the storage that the pool of the plan takes for a block of its own.
+[[nodiscard]] ::fixy::ByteCount count_storage_of(MemoryPlan const& plan) noexcept {
+    crucible::PoolAllocator pool;
+    pool.init(kAlloc, plan).expect("the host gives the table of the slots");
+    static_cast<void>(pool.back(kAlloc, plan).expect("the host gives the block of the pool"));
+    const crucible::PoolBlock block = pool.detach();
+    return block.storage_bytes();
+}
+
+// A pool that stays in the block of the old one holds the whole storage of the old one.  The bound
+// of its plan has these bytes, also for the smallest plan that still keeps the block: one byte past
+// the size class below it, or one byte past the units of 2 MiB below it.  A plan with that byte less
+// takes a block of its own.
+void test_kept_block_is_inside_the_bound_of_its_plan() {
+    struct Sizes {
+        uint64_t old_bytes = 0;
+        uint64_t below = 0;
+    };
+    constexpr Sizes kClass{.old_bytes = uint64_t{512} << 10, .below = uint64_t{448} << 10};
+    constexpr Sizes kSpan{.old_bytes = uint64_t{6} << 20, .below = uint64_t{4} << 20};
+    const Program old_program = make_pair(7, true);
+    const Program new_program = make_pair(8, true);
+    for (Sizes const& sizes : ::fixy::FixedArray<Sizes, 2>{kClass, kSpan}) {
+        for (const uint64_t past_below : ::fixy::FixedArray<uint64_t, 2>{0u, 1u}) {
+            const TwoPlans plans{.old_region = {.pool_bytes = sizes.old_bytes},
+                                 .new_region = {.pool_bytes = sizes.below + past_below}};
+            with_two_regions(
+                old_program.view(), new_program.view(), plans,
+                [&, past_below](CrucibleContext& context, crucible::RegionCache const& cache,
+                                crucible::RegionCache::Slot entry, RegionNode const& old, RegionNode const& fresh) {
+                    static_cast<void>(replay_ops(context, old_program.view(), 0, 1));
+                    // A large pool stays only when it is near the thread.
+                    if (!stand_near_pool(context)) {
+                        ::fixy::report(::fixy::Sink::Out, "  [skipped] the host tells no node of the pool\n");
+                        return;
+                    }
+                    const auto old_address = address_of_pool(context);
+                    CRUCIBLE_TEST_ASSERT(kTest, context.switch_region(cache, entry, 1).is_ok());
+                    const bool is_kept = address_of_pool(context) == old_address;
+                    CRUCIBLE_TEST_ASSERT(kTest, is_kept == (past_below == 1));
+                    const ::fixy::ByteCount storage = count_storage_of(plan_of(is_kept ? old : fresh));
+                    const ::fixy::ByteCount most = crucible::PoolAllocator::most_block_bytes_of(
+                        ::fixy::ByteCount{std::size_t{plan_of(fresh).pool_bytes}});
+                    CRUCIBLE_TEST_ASSERT(kTest, storage.raw() <= most.raw()
+                                                    && "the pool holds more storage than the bound of its plan");
+                    const Values result = replay_ops(context, new_program.view(), 1, 2);
+                    CRUCIBLE_TEST_ASSERT(kTest, gives_last_result(result, new_program.view()));
+                });
+        }
+    }
+    ::fixy::check::pass(kTest, "  test_kept_block_is_inside_the_bound_of_its_plan: PASSED\n");
+}
+
 // True when the process has room for one block of a pool, and for no second one
 // beside it.  The block ends at the return, so the next pool takes its room.
 [[nodiscard]] bool has_room_for_one_pool(::fixy::BlockBytes<crucible::PoolAllocator::ALIGNMENT> pool_bytes) noexcept {
@@ -644,6 +697,7 @@ int main() {
     test_switch_refuses_a_lost_slot();
     test_switch_of_a_planned_pool_loses_no_slot();
     test_switch_refuses_a_slot_that_an_op_wrote_over();
+    test_kept_block_is_inside_the_bound_of_its_plan();
     test_one_pool_lives_at_a_switch();
     test_storage_goes_back_before_a_larger_pool();
     ::fixy::check::pass(kTest, "test_region_switch: all tests passed\n");

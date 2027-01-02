@@ -464,6 +464,11 @@ static void test_integration_with_sweep_line() {
 
     CRUCIBLE_TEST_ASSERT(kTest, pool.is_planned());
     CRUCIBLE_TEST_ASSERT(kTest, pool.block_bytes() == plan.pool_bytes);
+    // The bound of the plan holds the block of the pool and a column for each fact of a slot.
+    auto const most = PoolAllocator::most_memory_of(::fixy::ElementCount{size_t{pool.num_slots()}},
+                                                    ::fixy::ByteCount{size_t{plan.pool_bytes}});
+    CRUCIBLE_TEST_ASSERT(kTest, most.heap.raw() >= pool.block_bytes() + pool.num_slots() * sizeof(::fixy::RunAddress)
+                                    && most.own_pages.raw() == 0);
 
     CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(SlotId{3}, pv).is_none());
 
@@ -1051,6 +1056,18 @@ static void test_plan_starts_on_a_block() {
                 other.start_plan(::foundation::effects::testing::test().alloc, *plan, crucible::PoolBlock{}));
         },
         ::fixy::TextView{"block.view().size() == plan.pool_bytes"});
+    // A block with the count of the plan and with 2 MiB more storage than its bound.
+    ::fixy::check::expect_dies(
+        kTest,
+        [plan] noexcept {
+            auto const alloc_in_child = ::foundation::effects::testing::test().alloc;
+            crucible::PoolBlock larger{::foundation::mint_aligned_bytes_zeroed(
+                alloc_in_child, ::fixy::BlockBytes<crucible::warden::kHugePageBytes>::constant<kTwoStateBytes + 1>())};
+            PoolAllocator other;
+            static_cast<void>(other.start_plan(alloc_in_child, *plan,
+                                               std::move(larger).recounted(::fixy::ByteCount{kTwoStateBytes})));
+        },
+        ::fixy::TextView{"block.storage_bytes().raw() <= most_block_bytes_of"});
     ::fixy::check::pass(kTest, "  test_plan_starts_on_a_block: PASSED\n");
 }
 

@@ -25,6 +25,22 @@ static_assert(alignof(PoolAllocator) == 8);
 // field would let it escape. This walks the struct, nested members included.
 static_assert(::fixy::no_scoped_view_field_check<PoolAllocator>());
 
+// The facts of a pool for the count of the slots of its plan.
+static_assert(::foundation::alloc::StatesPlacesOfSize<PoolAllocator>
+              && !::foundation::alloc::StatesPlaces<PoolAllocator>);
+static_assert(PoolAllocator::place_facts_of(::fixy::ElementCount{size_t{9}}).places.raw() == 9);
+// A pool with no slot and no byte takes no memory.  The block of a small pool is a whole count of 256
+// bytes, and the one of a large pool is a whole count of 2 MiB.
+static_assert(PoolAllocator::most_memory_of(::fixy::ElementCount{size_t{0}}, ::fixy::ByteCount{size_t{0}})
+              == ::foundation::alloc::MemoryBound{});
+static_assert(PoolAllocator::most_memory_of(::fixy::ElementCount{size_t{0}}, ::fixy::ByteCount{size_t{257}}).heap
+              == ::foundation::alloc::block_bytes(::fixy::ByteCount{size_t{512}}));
+static_assert(
+    PoolAllocator::most_memory_of(::fixy::ElementCount{size_t{0}}, ::fixy::ByteCount{(size_t{2} << 20) + 1}).heap.raw()
+    == size_t{4} << 20);
+static_assert(PoolAllocator::most_memory_of(::fixy::ElementCount{size_t{100}}, ::fixy::ByteCount{size_t{0}}).heap
+              == PoolSlotColumns::most_block_bytes(::fixy::ElementCount{size_t{100}}));
+
 // The lend row of the pool (foundation/core/LendTable.h).  The pool gives the
 // View of its bytes and of a slot, and the address of a slot, out of a call,
 // beside destroy and detach, which free the bytes.  The count of the lends

@@ -71,6 +71,8 @@
 #include <foundation/AlignedBytes.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/contracts/Decide.h>
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
@@ -81,6 +83,7 @@
 #include <foundation/core/Paired.h>
 #include <foundation/effects/Effect.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 #include <utility>
@@ -191,6 +194,38 @@ struct CRUCIBLE_OWNER PoolAllocator {
     static constexpr uint32_t kMaxNumSlots = 1u << 20;
     static constexpr uint64_t kMaxPoolBytes = uint64_t{256} << 30;
 
+    // The facts of the pool of a plan of so many slots as a part that holds tensors (foundation/alloc/
+    // PlaceFacts.h).  The pool has one place for each slot of its plan, and destroy ends them at one
+    // time.  The pool refuses a slot that its plan does not have, and its caller still has the tensor.
+    using value_type = TensorSlot;
+    using place_size = ::fixy::ElementCount;
+    [[nodiscard]] static constexpr ::foundation::alloc::PlaceFacts place_facts_of(::fixy::ElementCount slots) noexcept {
+        return ::foundation::alloc::PlaceFacts{
+            .places = slots,
+            .order = ::foundation::alloc::EndOrder::together,
+            .when_full = ::foundation::alloc::FullAnswer::refuses,
+        };
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;
+
+    // The most memory of the pool of a plan of so many slots and bytes: the columns of the slots, and
+    // the block, which can be the one of an earlier plan (start_plan).
+    [[nodiscard]] static constexpr ::foundation::alloc::MemoryBound most_memory_of(::fixy::ElementCount slots,
+                                                                                   ::fixy::ByteCount pool) noexcept {
+        return ::foundation::alloc::MemoryBound{
+            .heap = ::fixy::ByteCount{
+                ::fixy::strict_add(PoolSlotColumns::most_block_bytes(slots).raw(), most_block_bytes_of(pool).raw())}};
+    }
+
+    // The most bytes of the block of a pool of so many bytes.  A block of its own has a whole count
+    // of its alignment.  A block that stays from an earlier plan has at most the bytes that the fit of
+    // foundation/RegionMoves.h takes, and start_plan refuses one with more.
+    [[nodiscard]] static constexpr ::fixy::ByteCount most_block_bytes_of(::fixy::ByteCount pool) noexcept {
+        size_t const alignment =
+            is_huge_pool(pool.raw()) ? size_t{crucible::warden::kHugePageBytes} : size_t{ALIGNMENT};
+        return ::foundation::alloc::kept_block_bytes(::fixy::ByteCount{::fixy::strict_align_up(pool.raw(), alignment)});
+    }
+
     // True when a pool of pool_bytes can serve the slot.  An external slot
     // lives outside the pool.  A pooled slot must start on the alignment and
     // end inside the pool, with no wrap in the sum.  back aborts on a slot
@@ -283,13 +318,15 @@ struct CRUCIBLE_OWNER PoolAllocator {
     // plan.  Each byte that no live slot holds reads zero, as after a back: the caller gives
     // such a block.  On an AllocError of the table the pool stays empty, and the block is gone.
     // A block of another count ends the process, and so does a start of a lent pool (the lent
-    // pool).  The door has no cold attribute, for the reason of back.  Complexity: linear in the
-    // slots.
+    // pool).  A block with more storage than the bound of the plan ends it too, because the plan
+    // would hold this storage for its whole life (most_memory_of).  The door has no cold
+    // attribute, for the reason of back.  Complexity: linear in the slots.
     [[nodiscard, gnu::noinline]]
     ::fixy::Result<BackedView, ::fixy::AllocError> start_plan(::foundation::effects::Alloc allocation,
                                                               const MemoryPlan& plan, PoolBlock block) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(block.view().size() == plan.pool_bytes);
+        CRUCIBLE_PRE(block.storage_bytes().raw() <= most_block_bytes_of(::fixy::ByteCount{plan.pool_bytes}).raw());
         CRUCIBLE_TRY(planned, init(allocation, plan));
         static_cast<void>(planned);
         return bind_block_(plan, std::move(block));

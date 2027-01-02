@@ -873,6 +873,16 @@ public:
     operator=(HeapColumnsOf const&) = delete("a HeapColumns owns its columns alone: a copy would free them two times");
     ~HeapColumnsOf() = default;
 
+    // The most bytes of the heap of so many rows, with no block of an element: one block for each
+    // column.
+    [[nodiscard]] static constexpr ByteCount most_block_bytes(ElementCount rows) noexcept {
+        std::size_t total = 0;
+        ((total =
+              strict_add(total, ::foundation::alloc::block_bytes(ByteCount{strict_mul(rows.raw(), sizeof(Ts))}).raw())),
+         ...);
+        return ByteCount{total};
+    }
+
     // The doors of the columns of a member, as CRUCIBLE_OWNER_OF_A_MEMBER of
     // foundation/core/Storage.h gives them to an owner on the core.
     [[nodiscard]] constexpr HeapColumnsOf(
