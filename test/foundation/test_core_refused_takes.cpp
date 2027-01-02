@@ -10,6 +10,7 @@
 //     the blocks of a cut, leave each row as it was, and the same call works when the host has memory.
 //   - A BumpArena that took its first block early asks the heap for nothing while the objects fit in that block, each with
 //     the bytes that its alignment skips.  A refused first block leaves the arena with no block, and the arena asks again.
+//     The same holds for the take of a thread that fills the block now, at a slot and at a block of more than 2 MiB.
 //   - An EpochArena asks for the bytes of the run alone when the host refuses the doubled step.  When the host refuses
 //     both, the run gives EpochFull, the epoch names the error of the host, and this epoch and the next one go on.
 
@@ -89,6 +90,8 @@ using Committed = ::foundation::core::Result<::foundation::os::CommittedRange, :
 
 void* __real__ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
     std::size_t bytes, std::size_t alignment) noexcept;
+void* __real__ZN10foundation4core6detail25heap_try_take_huge_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentENS2_10WrittenNowENS0_5BlockE(
+    std::size_t bytes, std::size_t alignment, std::size_t written_now, ::foundation::core::Block block) noexcept;
 HeapTake __real__ZN10foundation4core6detail15heap_ask_again_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
     std::size_t bytes, std::size_t alignment) noexcept;
 Committed __real__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(
@@ -96,6 +99,8 @@ Committed __real__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(
 
 void* __wrap__ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
     std::size_t bytes, std::size_t alignment) noexcept;
+void* __wrap__ZN10foundation4core6detail25heap_try_take_huge_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentENS2_10WrittenNowENS0_5BlockE(
+    std::size_t bytes, std::size_t alignment, std::size_t written_now, ::foundation::core::Block block) noexcept;
 HeapTake __wrap__ZN10foundation4core6detail15heap_ask_again_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
     std::size_t bytes, std::size_t alignment) noexcept;
 Committed __wrap__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(
@@ -106,6 +111,13 @@ void* __wrap__ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWord
     return answer(refuses_this_take(), nullptr, [bytes, alignment] noexcept {
         return __real__ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
             bytes, alignment);
+    });
+}
+void* __wrap__ZN10foundation4core6detail25heap_try_take_huge_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentENS2_10WrittenNowENS0_5BlockE(
+    std::size_t bytes, std::size_t alignment, std::size_t written_now, ::foundation::core::Block block) noexcept {
+    return answer(refuses_this_take(), nullptr, [bytes, alignment, written_now, block] noexcept {
+        return __real__ZN10foundation4core6detail25heap_try_take_huge_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentENS2_10WrittenNowENS0_5BlockE(
+            bytes, alignment, written_now, block);
     });
 }
 HeapTake __wrap__ZN10foundation4core6detail15heap_ask_again_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
@@ -319,6 +331,23 @@ void test_a_first_block_comes_before_the_objects() {
     heap_requests.lift();
 }
 
+// The take for a thread that fills the block now gives a refusal back in the same way.
+template <std::size_t Size>
+void test_a_first_block_for_a_fill_now_can_be_refused() {
+    constexpr ::foundation::effects::Block kBlock = ::foundation::effects::testing::test().block;
+    constexpr core::ByteCount kFilledNow{Size / 2};
+    auto arena = core::mint_bump_arena<RefusedArena>(core::ByteCount{Size});
+    heap_requests.plant(1, 1);
+    CRUCIBLE_TEST_ASSERT(kTest, arena.try_take_block(kAlloc, kBlock, kFilledNow).is_err_and(is_out_of_memory));
+    CRUCIBLE_TEST_ASSERT(kTest, arena.retained_bytes() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, arena.try_take_block(kAlloc, kBlock, kFilledNow).is_ok());
+    // A second call of each form takes no block.
+    CRUCIBLE_TEST_ASSERT(kTest, arena.try_take_block(kAlloc, kBlock, kFilledNow).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, arena.try_take_block(kAlloc).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, arena.retained_bytes() == Size && heap_requests.requests == 2);
+    heap_requests.lift();
+}
+
 // The owner of an epoch arena of 64 MiB.
 struct RefusedScratch {
     struct[[= ::foundation::brand::arena_member_brand{}]] Arena final {
@@ -381,6 +410,8 @@ int main() {
     test_a_queue_keeps_its_rows_at_each_refusal();
     test_a_refused_chunk_appends_no_row();
     test_a_first_block_comes_before_the_objects();
+    test_a_first_block_for_a_fill_now_can_be_refused<4096>();
+    test_a_first_block_for_a_fill_now_can_be_refused<std::size_t{5} << 20>();
     test_a_refused_commit_gives_the_run_back();
     ::fixy::check::pass(kTest, "test_core_refused_takes: passed\n");
     return 0;

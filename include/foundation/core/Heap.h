@@ -30,7 +30,7 @@
 // request has bytes above zero at a power of two.  The plain takes do not fail:
 // a request that the allocator cannot give ends the process through fatal().
 // The tree does not run where an exhausted memory of its own data can recover.
-// The two takes whose names start with heap_try_ can fail: they give a null
+// The takes whose names start with heap_try_ can fail: they give a null
 // pointer, and heap_ask_again_ then gives the AllocError.  They serve an owner
 // that sizes its storage from data outside the program (the fallible doors of
 // foundation/alloc/Layout.h).
@@ -48,6 +48,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/AllocTag.h>
+#include <foundation/core/IoTag.h>
 #include <foundation/core/Zeroize.h>
 
 #include <cstddef>
@@ -80,6 +81,9 @@ class RawDoorWords final : ::foundation::NoObject<RawDoorWords> {
     };
     enum class Alignment : std::size_t {
     };
+    // The first bytes of a block that its thread writes right after the take.
+    enum class WrittenNow : std::size_t {
+    };
     // The layout of a block that goes back, which passes in two registers as a Layout.
     // The constructor is explicit, so a layout in braces builds none with no name.
     // Only the release door reads the layout.
@@ -98,6 +102,8 @@ class RawDoorWords final : ::foundation::NoObject<RawDoorWords> {
     friend void* heap_take_words_(Bytes bytes, Alignment alignment) noexcept;
     friend void* heap_take_zeroed_words_(Bytes bytes, Alignment alignment) noexcept;
     friend void* heap_try_take_words_(Bytes bytes, Alignment alignment) noexcept;
+    friend void* heap_try_take_huge_words_(Bytes bytes, Alignment alignment, WrittenNow written_now,
+                                           Block block) noexcept;
     friend void* heap_try_take_zeroed_words_(Bytes bytes, Alignment alignment) noexcept;
     friend ::foundation::core::Result<void*, ::foundation::alloc::AllocError>
     heap_ask_again_(Bytes bytes, Alignment alignment) noexcept;
@@ -155,13 +161,22 @@ heap_take_words_(RawDoorWords::Bytes bytes, RawDoorWords::Alignment alignment) n
   gnu::alloc_size(1), gnu::alloc_align(2)]] void*
 heap_take_zeroed_words_(RawDoorWords::Bytes bytes, RawDoorWords::Alignment alignment) noexcept;
 
-// The two doors that can fail: the same requests,
+// The doors that can fail: the same requests,
 // and a null pointer when the allocator refuses one (the fallible doors of
 // foundation/alloc/Layout.h).  A layout holds no storage past kMaxBlockBytes, so
 // no body tests a bound.
 [[nodiscard, gnu::malloc, gnu::malloc(heap_release_, 1), gnu::malloc(heap_release_storage_, 1), gnu::alloc_size(1),
   gnu::alloc_align(2)]] void*
 heap_try_take_words_(RawDoorWords::Bytes bytes, RawDoorWords::Alignment alignment) noexcept;
+
+// The first one for a thread that writes the first written_now bytes right after the take and
+// that can wait.  In a block of more than 2 MiB, these bytes then have huge pages where the
+// host gives them, so their first writes take one page fault for each 2 MiB (the huge pages of
+// a take of foundation/alloc/Spans.h).  The allocator of a sanitizer gives its plain block.
+[[nodiscard, gnu::malloc, gnu::malloc(heap_release_, 1), gnu::malloc(heap_release_storage_, 1), gnu::alloc_size(1),
+  gnu::alloc_align(2)]] void*
+heap_try_take_huge_words_(RawDoorWords::Bytes bytes, RawDoorWords::Alignment alignment,
+                          RawDoorWords::WrittenNow written_now, Block block) noexcept;
 
 [[nodiscard, gnu::malloc, gnu::malloc(heap_release_, 1), gnu::malloc(heap_release_storage_, 1), gnu::alloc_size(1),
   gnu::alloc_align(2)]] void*

@@ -5,6 +5,8 @@
 //   - A free span waits one period on the older stack with its pages, and its pages go
 //     back in the next one.  The take of the purged span maps nothing, and the span reads
 //     zero with no write.
+//   - A take for a thread that writes the first bytes of a purged span now gives pages to
+//     the units of these bytes, and to no other unit.
 //   - A span that a take needs in each period keeps its pages, and a span beside it that
 //     no take needs goes back.
 //   - A span of more bytes than one step goes back in parts, from its end on.  A take
@@ -33,6 +35,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/NumaPlacement.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/core/Algorithms.h>
@@ -152,6 +155,14 @@ public:
     return reads_zero(span.view());
 }
 
+// The count of the pages of the bytes that have a frame.
+[[nodiscard]] std::size_t pages_with_frame(core::View<std::uint8_t const> bytes) noexcept {
+    constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
+    ::fixy::numa::PageNodeCensus const census =
+        ::fixy::numa::census_page_nodes(kStartup, bytes).expect("the kernel gives the node of each page");
+    return census.pages() - census.pages_without_node();
+}
+
 // Takes a span of the bytes, writes each byte, and ends it.  It gives the address.
 [[nodiscard]] std::uintptr_t give_written_span(alloc::SpanSource& source, std::size_t bytes) noexcept {
     alloc::NodeSpan span = source.take(request_of(bytes)).expect("the source gives a span of the case");
@@ -180,6 +191,28 @@ void idle_span_loses_its_pages_after_two_flips(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, counts.fresh_maps == 1 && counts.stack_takes == 1 && counts.unmaps == 0);
     CRUCIBLE_TEST_ASSERT(test, reads_zero_when_zeroed(std::move(again)));
     pass(test, "  idle_span_loses_its_pages_after_two_flips: PASSED\n");
+}
+
+// A take for a thread that writes the first bytes now gives pages to the first units of a purged span too.  The
+// units past these bytes have no page, and the span has no advice for huge pages after the take.
+void huge_take_gives_a_purged_span_its_first_units(TestRunnerCtx const& test) {
+    constexpr std::size_t kNamedBytes = 4 * kMiB;
+    // A unit is no huge page on a host with larger pages, so the take writes nothing there.
+    std::size_t const units = os::host_page_bytes().raw() == os::kHugeUnitPageBytes ? 2 : 0;
+    alloc::SpanSource source{fresh_registry()};
+    std::uintptr_t const address = give_written_span(source, kStepBytes);
+    static_cast<void>(TestPurger::run_period(source));
+    CRUCIBLE_TEST_ASSERT(test, TestPurger::run_period(source).purged_spans.raw() == 1);
+    alloc::NodeSpan const again =
+        source.take_unwritten_huge(request_of(kStepBytes), core::ByteCount{kNamedBytes}, test.cap().block)
+            .expect("the purged span")
+            .zeroed();
+    CRUCIBLE_TEST_ASSERT(test, again.address() == address && source.counts().fresh_maps == 1);
+    CRUCIBLE_TEST_ASSERT(test, pages_with_frame(again.view().prefix_up_to(kNamedBytes)) >= units);
+    CRUCIBLE_TEST_ASSERT(test, pages_with_frame(again.view().suffix_after(kNamedBytes)) == 0);
+    CRUCIBLE_TEST_ASSERT(test, ::crucible::test::advice_of_mapping(test, address)
+                                   == ::crucible::test::MappingAdvice::no_huge);
+    pass(test, "  huge_take_gives_a_purged_span_its_first_units: PASSED\n");
 }
 
 void used_span_keeps_its_pages(TestRunnerCtx const& test) {
@@ -548,6 +581,7 @@ int main() {
     takes_and_gives_meet_the_purger(test, kLargeSpans);
     takes_and_gives_meet_the_purger(test, kSmallSpans);
     idle_span_loses_its_pages_after_two_flips(test);
+    huge_take_gives_a_purged_span_its_first_units(test);
     used_span_keeps_its_pages(test);
     long_span_goes_back_in_parts(test);
     spans_of_a_step_go_back_in_one_call(test);

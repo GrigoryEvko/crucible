@@ -27,6 +27,10 @@
 //   arena.try_take_block(alloc)        takes the first block before the first
 //                                      object, or gives the AllocError of its
 //                                      storage
+//   arena.try_take_block(alloc, block, filled_now)
+//                                      the same for a thread that fills the
+//                                      first filled_now bytes now and that can
+//                                      wait
 //   retained_bytes()                   the bytes of each block of the arena
 //   arena.position_of(object)          the ArenaPosition of an object that the
 //                                      arena made, or no value for an object
@@ -185,6 +189,7 @@
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Heap.h>
 #include <foundation/core/Identity.h>
+#include <foundation/core/IoTag.h>
 #include <foundation/core/Link.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Quantity.h>
@@ -862,6 +867,11 @@ private:
     // call as cold too.
     [[nodiscard]] Result<Unit, ::foundation::alloc::AllocError> try_take_block_(PlaceRight<Alloc> right) noexcept;
 
+    // The same for a thread that fills the first filled_now bytes of the block now and that can wait
+    // (try_take_huge_storage_ of foundation/core/Storage.h).
+    [[nodiscard]] Result<Unit, ::foundation::alloc::AllocError> try_take_block_(PlaceRight<Alloc> right, Block block,
+                                                                                ByteCount filled_now) noexcept;
+
     // Counts the new block of bytes bytes whose storage stands at the end of the list.
     void count_block_(std::size_t bytes) noexcept;
 
@@ -1096,6 +1106,23 @@ public:
         requires AllocationCapability<Marker>
     [[nodiscard]] Result<Unit, ::foundation::alloc::AllocError> try_take_block(Marker allocation) & noexcept {
         return core_.try_take_block_(allocation);
+    }
+
+    // The same for a thread that fills the first filled_now bytes of the block right after the
+    // call and that can wait, as the tag Block shows.  In a block of more than 2 MiB, these
+    // bytes get huge pages where the host gives them, so their fill takes one page fault for
+    // each 2 MiB in place of 512 (the huge pages of a take of foundation/alloc/Spans.h).
+    //
+    // The process holds the memory of these bytes from the call on.  So a caller that gives
+    // other memory back in the middle of its fill names only the bytes that it fills before
+    // that.  The pages lie near the calling thread, so the same thread fills the block.  Each
+    // later block is a plain one.  Complexity: at most one allocation, and one page fault for
+    // each 2 MiB of these bytes with no page.
+    template <class Marker>
+        requires AllocationCapability<Marker>
+    [[nodiscard]] Result<Unit, ::foundation::alloc::AllocError> try_take_block(Marker allocation, Block block,
+                                                                               ByteCount filled_now) & noexcept {
+        return core_.try_take_block_(allocation, block, filled_now);
     }
 
     // The position of object in this arena, or no value when object lies in

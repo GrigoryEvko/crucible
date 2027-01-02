@@ -43,6 +43,7 @@ function(crucible_counted_heap_test name)
       _ZN10foundation4core6detail16heap_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
       _ZN10foundation4core6detail23heap_take_zeroed_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
       _ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
+      _ZN10foundation4core6detail25heap_try_take_huge_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentENS2_10WrittenNowENS0_5BlockE
       _ZN10foundation4core6detail27heap_try_take_zeroed_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
       _ZN10foundation4core6detail13heap_release_EPvNS1_12RawDoorWords5GivenE
       _ZN10foundation4core6detail21heap_release_storage_EPvNS1_12RawDoorWords5BytesE
@@ -5971,6 +5972,14 @@ foundation_neg_compile_test(neg_alloc_epoch_arena_mint_budget_of_zero_bytes
 foundation_neg_compile_test(neg_alloc_epoch_arena_mint_memory_of_another_tag
   "no matching function for call to .mint_epoch_arena<Owner::Large>\\([^\\n]*EpochBacking<Owner::Small>"
   "cannot convert [^\\n]*EpochBacking<Owner::Small>[^\\n]* to type .foundation::alloc::EpochBacking<Owner::Large>&&.")
+# The take of a first block with huge pages can wait, so it takes the tag Block
+# beside the allocation capability.
+foundation_neg_compile_test(neg_core_bump_arena_first_block_without_block
+  "no matching function for call to .extract_bare_from_ctx<foundation::effects::Effect::Block>\\(const \\{anonymous\\}::BuildCtx&\\)."
+  "required for the satisfaction of .CtxOwnsCapability<CtxT, E>. \\[with CtxT = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >; E = foundation::effects::Effect::Block\\]")
+foundation_neg_compile_test(neg_core_bump_arena_first_block_alloc_twice
+  "no matching function for call to .foundation::core::BumpArena<Family>::try_take_block\\(const foundation::core::Alloc&, const foundation::core::Alloc&"
+  "neg_core_bump_arena_first_block_alloc_twice\\.cpp:[0-9]+:[0-9]+: error")
 foundation_neg_compile_test(neg_core_bump_arena_cross_family
   "conversion from .Ref<\\[...\\],Family>. to non-scalar type .Ref<\\[...\\],Other>. requested"
   "neg_core_bump_arena_cross_family\\.cpp:[0-9]+:[0-9]+: error")
@@ -8278,6 +8287,7 @@ foundation_test(test_core_refused_takes)
 target_link_libraries(test_core_refused_takes PRIVATE fixy)
 foreach(_door
     _ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
+    _ZN10foundation4core6detail25heap_try_take_huge_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentENS2_10WrittenNowENS0_5BlockE
     _ZN10foundation4core6detail15heap_ask_again_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
     _ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE)
   target_link_options(test_core_refused_takes PRIVATE "-Wl,--wrap=${_door}")

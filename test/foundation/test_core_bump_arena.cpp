@@ -521,6 +521,22 @@ void test_family_arena_lives_in_a_box() {
     CRUCIBLE_FATAL_INVARIANT(is_kept);
 }
 
+// An arena holds its first block from the early take on, for a thread that fills it now and that can wait, at
+// a size of a slot and at a size of more than 2 MiB.  Its objects go into that block, and a later block comes
+// as in each other arena.
+template <std::size_t Size>
+void test_first_block_for_a_fill_now() {
+    ::foundation::effects::Test const test = ::foundation::effects::testing::test();
+    ::foundation::effects::Alloc const alloc = test.alloc;
+    BumpArena<TestFamily> arena = ::foundation::core::mint_bump_arena<TestFamily>(Bytes{Size});
+    CRUCIBLE_FATAL_INVARIANT(arena.try_take_block(alloc, test.block, Bytes{Size / 2}).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(arena.retained_bytes() == Size);
+    ArenaRun<std::uint8_t, TestFamily> const run = arena.array(alloc, Size / 2, std::uint8_t{3});
+    CRUCIBLE_FATAL_INVARIANT(run.size() == Size / 2 && arena.retained_bytes() == Size);
+    static_cast<void>(arena.array(alloc, Size, std::uint8_t{4}));
+    CRUCIBLE_FATAL_INVARIANT(arena.retained_bytes() > Size);
+}
+
 // A position of an object names the same object in its arena, in the first
 // block and in a later block.  A position gives no object in another arena
 // of the same family, and an object of another arena has no position in
@@ -1088,6 +1104,8 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_write_array_refuses_a_run_that_the_writer_did_not_fill(test);
     test_large_request_takes_its_own_block();
     test_family_arena_lives_in_a_box();
+    test_first_block_for_a_fill_now<4096>();
+    test_first_block_for_a_fill_now<std::size_t{5} << 20>();
     test_position_names_its_object_in_its_arena();
     test_object_of_a_frame_body_outlives_the_frame();
     test_end_keeps_the_addresses();

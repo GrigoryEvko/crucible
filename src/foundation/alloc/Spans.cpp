@@ -122,6 +122,22 @@ struct NodeSpanDoor {
         return AddressWord{__builtin_bit_cast(std::uint64_t, span.take_state_().span.first)};
     }
 
+    // The same address for a thread that writes the first bytes of the span right after the take,
+    // and that can wait for the huge pages of these bytes.
+    [[nodiscard]] static core::Result<AddressWord, AllocError> take_huge_address(SpanSource& source,
+                                                                                 SpanRequest const& request,
+                                                                                 core::ByteCount written_now,
+                                                                                 core::Block block) noexcept {
+        return source.take_unwritten_huge(request, written_now, block).map([](UnwrittenSpan span) noexcept {
+            return AddressWord{__builtin_bit_cast(std::uint64_t, span.take_state_().span.first)};
+        });
+    }
+
+    // The record of a span, from the word that its state took from the Built.
+    [[nodiscard]] static SpanBuilt built_of(UnwrittenSpan const& span) noexcept {
+        return SpanVoucher::built_of_word_(span.state_.span.record);
+    }
+
     // Lowers the count of the old bytes to the bytes that can hold data (the purge).
     static void lower_old_bytes(UnwrittenSpan& span, core::ByteCount written) noexcept {
         span.state_.old_bytes = core::min(span.state_.old_bytes, written.raw());
@@ -151,7 +167,7 @@ namespace {
 // The node of a placement (the node stacks).  An interleaved placement has no
 // node.  An unknown placement takes the node of the calling thread, and node 0
 // on a host that tells no node.
-[[nodiscard]] core::Option<os::NumaNodeId> node_of(os::Placement const& placement) noexcept {
+[[nodiscard]] CRUCIBLE_INLINE core::Option<os::NumaNodeId> node_of(os::Placement const& placement) noexcept {
     if (placement.kind() == os::PlacementKind::node) return core::some(placement.node());
     if (placement.kind() == os::PlacementKind::interleaved) return core::none;
     return core::some(os::current_node().match([](os::NumaNodeId found) noexcept { return found; },
@@ -470,7 +486,8 @@ core::Result<SpanBuilt, AllocError> SpanSource::map_fresh_(os::Placement const& 
         return core::err(std::move(table).err().value_or(AllocError::span_table_refused));
     }
     // No fault of a client in the span compacts, and khugepaged does not
-    // collapse the span.  A span with huge pages comes from a booking.
+    // collapse the span.  A span with huge pages comes from a booking, or it
+    // gets them after this (the huge pages of a take).
     static_cast<void>(reservation.advise_no_huge(whole));
     auto filled = records_.view().at(record);
     filled->stack_ = stack;
@@ -629,6 +646,26 @@ core::Result<UnwrittenSpan, AllocError> SpanSource::take_unwritten(SpanRequest c
         return take_aged_or_fresh_(request, units, node);
     }
     return take_fresh_(request, units, node);
+}
+
+core::Result<UnwrittenSpan, AllocError>
+SpanSource::take_unwritten_huge(SpanRequest const& request, core::ByteCount written_now, core::Block block) noexcept {
+    return take_unwritten(request).map([this, &request, written_now, block](UnwrittenSpan span) noexcept {
+        // The old bytes of a span have their pages, and the bytes past them read zero and have none.
+        std::size_t const unit = core::kHugePageBytes.raw();
+        std::size_t const start = (span.old_bytes().raw() + (unit - 1)) / unit * unit;
+        std::size_t const end = core::min(written_now.raw(), request.bytes.raw()) / unit * unit;
+        if (start < end) {
+            os::Placement const placement = fresh_placement_of(request.placement, node_of(request.placement));
+            with_reservation_(detail::NodeSpanDoor::built_of(span),
+                              [block, &placement, start, end](os::Reservation& reservation) noexcept {
+                                  os::CommittedRange const unread =
+                                      committed_part(reservation, core::ByteCount{start}, core::ByteCount{end - start});
+                                  static_cast<void>(reservation.take_huge_units(block, unread, placement));
+                              });
+        }
+        return span;
+    });
 }
 
 namespace {
@@ -1362,6 +1399,14 @@ core::Result<AddressWord, TakeRefusal> detail::take_zeroed_block_span_(core::Byt
 AddressWord detail::try_take_block_span_(core::ByteCount bytes) noexcept {
     if (try_ensure_root().is_err()) return AddressWord{0};
     return NodeSpanDoor::take_address(process_span_source_(), SpanRequest{bytes, os::Placement{}})
+        .value_or(AddressWord{0});
+}
+
+AddressWord detail::try_take_huge_block_span_(core::ByteCount bytes, core::ByteCount written_now,
+                                              core::Block block) noexcept {
+    if (try_ensure_root().is_err()) return AddressWord{0};
+    return NodeSpanDoor::take_huge_address(process_span_source_(), SpanRequest{bytes, os::Placement{}}, written_now,
+                                           block)
         .value_or(AddressWord{0});
 }
 

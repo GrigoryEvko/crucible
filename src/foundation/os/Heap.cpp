@@ -136,6 +136,15 @@ pop_ready_block_(std::size_t bytes, std::size_t alignment) noexcept {
                               ::foundation::alloc::detail::AmbientBlockDoor::take(rounded_request_(bytes, alignment)));
 }
 
+// The same storage for a thread that writes its first written_now bytes now and that
+// can wait, or null when the allocator refuses (the huge pages of a take of
+// foundation/alloc/Spans.h).
+[[nodiscard]] void* take_huge_or_null_(std::size_t bytes, std::size_t alignment, ByteCount written_now,
+                                       Block block) noexcept {
+    return __builtin_bit_cast(void*, ::foundation::alloc::detail::AmbientBlockDoor::take_huge(
+                                         rounded_request_(bytes, alignment), written_now, block));
+}
+
 // True when a slot holds the block of a request.  A slot keeps the bytes of
 // its last owner, so a zeroed door writes zero into them.  A larger block is a
 // span, which knows its old bytes, so its own zeroed take clears those alone
@@ -241,6 +250,13 @@ using Refusal = AllocError;
 [[nodiscard, gnu::always_inline]] inline void* take_or_null_(std::size_t bytes, std::size_t alignment) noexcept {
     return alignment <= kMallocAlignment ? __builtin_malloc(bytes)
                                          : __builtin_aligned_alloc(alignment, asked_bytes_(bytes, alignment));
+}
+
+// The allocator of a sanitizer picks the pages of its blocks itself, so the take
+// for a thread that can wait gives its plain block.
+[[nodiscard]] void* take_huge_or_null_(std::size_t bytes, std::size_t alignment, ByteCount /*written_now*/,
+                                       Block /*block*/) noexcept {
+    return take_or_null_(bytes, alignment);
 }
 
 // The zeroed storage of bytes, or null when the allocator refuses.  Up to its
@@ -388,7 +404,7 @@ void* heap_take_zeroed_words_(RawDoorWords::Bytes asked, RawDoorWords::Alignment
 }
 #pragma GCC diagnostic pop
 
-// The bodies of the two doors that can fail: the same picks.  A refusal gives
+// The bodies of the doors that can fail: the same picks.  A refusal gives
 // a null pointer to the door of Heap.h, which then asks again for the reason.
 void* heap_try_take_words_(RawDoorWords::Bytes asked, RawDoorWords::Alignment aligned) noexcept {
     std::size_t const bytes = std::to_underlying(asked);
@@ -401,6 +417,12 @@ void* heap_try_take_words_(RawDoorWords::Bytes asked, RawDoorWords::Alignment al
 #else
     return take_or_null_(bytes, alignment);
 #endif
+}
+
+void* heap_try_take_huge_words_(RawDoorWords::Bytes asked, RawDoorWords::Alignment aligned,
+                                RawDoorWords::WrittenNow written_now, Block block) noexcept {
+    return take_huge_or_null_(std::to_underlying(asked), std::to_underlying(aligned),
+                              ByteCount{std::to_underlying(written_now)}, block);
 }
 
 void* heap_try_take_zeroed_words_(RawDoorWords::Bytes asked, RawDoorWords::Alignment aligned) noexcept {

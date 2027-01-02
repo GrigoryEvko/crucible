@@ -34,6 +34,9 @@
 //                                  mapping.  The end of the span puts it back
 //                                  onto the stack of its class on its node, or
 //                                  unmaps it
+//     source.take_unwritten_huge(request, written_now, block)
+//                                  the same span, with huge pages for the units of
+//                                  its first written_now bytes that hold no page yet
 //     source.take(request)         the same span as a NodeSpan, whose bytes
 //                                  read zero
 //     source.record_at(first)      the proof of the record of the span that
@@ -191,6 +194,24 @@
 //   lowers the demand by one.  This layer names no broker: SpanFeedDoor, whose
 //   one definition is in fixy/concurrent/HugePageBroker.h, is the one door to
 //   the demand words, the wake word and the feed.
+//
+// Huge pages of a take
+//   A thread that writes a whole block one time pays one page fault for each 4 KiB of a
+//   fresh span.  take_unwritten_huge() gives such a thread one fault for each unit of
+//   2 MiB, where the node has a free huge page (take_huge_units of
+//   foundation/os/PageSource.h).  The take writes each of these units, so the process holds
+//   their memory from the take on.  For this reason the caller names the first bytes that it
+//   writes right after the take, and the units past them get their pages at their first
+//   write, as in each other span.  The take asks only for units that lie whole inside of
+//   these bytes and past the old bytes.  So a span from a node stack keeps the pages that it
+//   has, and a purged one gets huge pages again.
+//   The fault of a unit can wait for a compaction, so the take asks for the tag Block.  No
+//   advice stays on the span, so each later fault of it takes a page of the base size, and
+//   its give is the give of each other span.  The record counts no unit as huge, because no
+//   census looked.
+//   The take is the plain take and one step after it, so a plain take pays nothing for it.
+//   The step takes at most four calls that change the mapping, also on a host with no free
+//   huge page.  Each of them waits for the mmap lock of the process.
 //
 // Bound
 //   No byte cap bounds the stacks.  A free span of a class serves the next
@@ -374,6 +395,7 @@
 #include <foundation/core/Convert.h>
 #include <foundation/core/HandoffSlot.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/IoTag.h>
 #include <foundation/core/List.h>
 #include <foundation/core/NonZeroCount.h>
 #include <foundation/core/Owner.h>
@@ -988,6 +1010,13 @@ public:
     [[nodiscard, gnu::flatten]] ::foundation::core::Result<UnwrittenSpan, AllocError>
     take_unwritten(SpanRequest const& request) noexcept;
 
+    // The span of take_unwritten() for a thread that writes its first written_now bytes right
+    // after the take and that can wait (the huge pages of a take).  Complexity: the take, and
+    // take_huge_units of foundation/os/PageSource.h for the units of these bytes with no page.
+    [[nodiscard]] ::foundation::core::Result<UnwrittenSpan, AllocError>
+    take_unwritten_huge(SpanRequest const& request, ::foundation::core::ByteCount written_now,
+                        ::foundation::core::Block block) noexcept;
+
     // The span of take_unwritten() with a zero in each byte.  Complexity: the take,
     // and one write over the old bytes.
     [[nodiscard]] ::foundation::core::Result<NodeSpan, AllocError> take(SpanRequest request) noexcept;
@@ -1371,11 +1400,15 @@ namespace detail {
 // refusal.  take_block_span_ is the second request of a caller that got it: it
 // gives the refusal of the root or of the source, and it waits for no other
 // refused take (the turn).  Their span can hold old bytes, and the two zeroed
-// forms give one whose bytes read zero (zero and poison).
+// forms give one whose bytes read zero (zero and poison).  The huge form is for a
+// thread that writes the first bytes now and can wait (the huge pages of a take).
 // src/foundation/alloc/Spans.cpp holds the bodies.
 [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<AddressWord, TakeRefusal>
 take_block_span_(::foundation::core::ByteCount bytes) noexcept;
 [[nodiscard, gnu::cold, gnu::noinline]] AddressWord try_take_block_span_(::foundation::core::ByteCount bytes) noexcept;
+[[nodiscard, gnu::cold, gnu::noinline]] AddressWord try_take_huge_block_span_(::foundation::core::ByteCount bytes,
+                                                                              ::foundation::core::ByteCount written_now,
+                                                                              ::foundation::core::Block block) noexcept;
 [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<AddressWord, TakeRefusal>
 take_zeroed_block_span_(::foundation::core::ByteCount bytes) noexcept;
 [[nodiscard, gnu::cold, gnu::noinline]] AddressWord

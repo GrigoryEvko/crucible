@@ -662,6 +662,9 @@ class StorageDoor final : ::foundation::NoObject<StorageDoor> {
     friend StorageTake<Facts> try_take_storage_(PlaceRight<typename Facts::place> const& right,
                                                 typename Facts::count count) noexcept;
     template <RunStorage Facts>
+    friend StorageTake<Facts> try_take_huge_storage_(PlaceRight<typename Facts::place> const& right, Block block,
+                                                     typename Facts::count count, ByteCount written_now) noexcept;
+    template <RunStorage Facts>
     friend typename Facts::element* take_zeroed_storage_(PlaceRight<typename Facts::place> const& right,
                                                          typename Facts::count count) noexcept;
     template <RunStorage Facts>
@@ -708,10 +711,21 @@ class StorageDoor final : ::foundation::NoObject<StorageDoor> {
         return storage;
     }
 
-    // The two takes that can be refused.  A refused take asks a second time, for the
+    // The takes that can be refused.  A refused take asks a second time, for the
     // reason (heap_ask_again_ of foundation/core/Heap.h).
     [[nodiscard]] CRUCIBLE_INLINE static HeapTake try_take_(::foundation::alloc::Layout layout) noexcept {
         void* const storage = heap_try_take_words_(bytes_of_(layout), alignment_of_(layout));
+        if (storage == nullptr) [[unlikely]] {
+            return heap_ask_again_(bytes_of_(layout), alignment_of_(layout));
+        }
+        return HeapTake{storage};
+    }
+    // The same take for a thread that writes its first bytes now and that can wait.  Its second request is the
+    // plain one, and a block of that request gets its pages at its first writes.
+    [[nodiscard]] static HeapTake try_take_huge_(::foundation::alloc::Layout layout, ByteCount written_now,
+                                                 Block block) noexcept {
+        void* const storage = heap_try_take_huge_words_(bytes_of_(layout), alignment_of_(layout),
+                                                        RawDoorWords::WrittenNow{written_now.raw()}, block);
         if (storage == nullptr) [[unlikely]] {
             return heap_ask_again_(bytes_of_(layout), alignment_of_(layout));
         }
@@ -875,6 +889,17 @@ template <RunStorage Facts>
 try_take_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
     CRUCIBLE_TRY(storage, StorageDoor::try_take_(Facts::layout_of(count)));
+    return StorageTake<Facts>{as_storage_of_<Facts>(storage)};
+}
+
+// The same take, for a thread that writes the first written_now bytes right after it and that
+// can wait, as the tag Block shows.  In a run of more than 2 MiB, these bytes get huge pages
+// where the host gives them (the huge pages of a take of foundation/alloc/Spans.h).
+template <RunStorage Facts>
+[[nodiscard]] StorageTake<Facts> try_take_huge_storage_(PlaceRight<typename Facts::place> const& /*right*/, Block block,
+                                                        typename Facts::count count, ByteCount written_now) noexcept {
+    static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
+    CRUCIBLE_TRY(storage, StorageDoor::try_take_huge_(Facts::layout_of(count), written_now, block));
     return StorageTake<Facts>{as_storage_of_<Facts>(storage)};
 }
 

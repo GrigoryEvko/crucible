@@ -38,6 +38,9 @@
 //   - take_unwritten gives an UnwrittenSpan and writes no byte of a span from a
 //     stack.  Its count of the old bytes is the whole request there, and zero for a
 //     fresh span.  zeroed() gives a NodeSpan whose bytes read zero.
+//   - take_unwritten_huge writes one page of each whole unit of the named bytes of a fresh
+//     span, and no page past them.  It leaves no advice for huge pages on the span, and it
+//     writes no byte of a span from a stack.
 
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Spans.h>
@@ -45,6 +48,8 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/NumaPlacement.h>
+#include <fixy/os/Pages.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/core/Report.h>
@@ -59,6 +64,7 @@
 #include <cstdint>
 #include <utility>
 
+#include "../door_keys.h"
 #include "../filtered_call.h"
 #include "limited_child.h"
 #include "smaps_record.h"
@@ -574,6 +580,82 @@ void plain_take_writes_no_byte(TestRunnerCtx const& test) {
     pass(test, "  plain_take_writes_no_byte: PASSED\n");
 }
 
+// A take for a thread that writes the first bytes of the span now writes one page of each whole unit of these
+// bytes, and no page past them.  The process refuses huge pages for the time of the test, so each written unit
+// takes one page of the base size.  The census of the span counts the pages that have a frame.
+void huge_take_writes_only_the_named_bytes(TestRunnerCtx const& test) {
+    constexpr std::size_t kSpanBytes = 9 * kMiB;
+    constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
+    constexpr auto kPrctl = ::crucible::test::door_key_v<::crucible::test::DoorCall::prctl>;
+    // A unit is no huge page on a host with larger pages, so the take writes nothing there.
+    if (os::host_page_bytes().raw() != os::kHugeUnitPageBytes) {
+        pass(test, "  huge_take_writes_only_the_named_bytes: [skipped] the host has no such huge page\n");
+        return;
+    }
+    // An emulator has no setting for huge pages.
+    core::Result<::fixy::pages::ThpSetting, os::Errno> before =
+        ::fixy::pages::exchange_thp_setting(kStartup, kPrctl, ::fixy::pages::ThpSetting::refused);
+    if (before.is_err()) {
+        pass(test, "  huge_take_writes_only_the_named_bytes: [skipped] the host gives no setting for huge pages\n");
+        return;
+    }
+    struct Case {
+        std::size_t written_now = 0;
+        std::size_t units = 0;
+    };
+    constexpr core::FixedArray<Case, 7> kCases{
+        Case{0, 0},        Case{kMiB, 0},       Case{2 * kMiB, 1},  Case{3 * kMiB, 1},
+        Case{5 * kMiB, 2}, Case{kSpanBytes, 4}, Case{64 * kMiB, 4},
+    };
+    for (Case const& wanted : kCases) {
+        // A source of its own gives each case a fresh span, whose bytes read zero with no write of zeroed().
+        alloc::SpanSource source{fresh_registry()};
+        alloc::NodeSpan const span =
+            source.take_unwritten_huge(request_of(kSpanBytes), core::ByteCount{wanted.written_now}, test.cap().block)
+                .expect("a span of 9 MiB")
+                .zeroed();
+        ::fixy::numa::PageNodeCensus const census =
+            ::fixy::numa::census_page_nodes(kStartup, span.view()).expect("the kernel gives the node of each page");
+        CRUCIBLE_TEST_ASSERT(test, census.pages() - census.pages_without_node() == wanted.units);
+    }
+    static_cast<void>(::fixy::pages::exchange_thp_setting(kStartup, kPrctl,
+                                                          std::move(before).expect("the test above found a setting"))
+                          .expect("the process puts its setting back"));
+    pass(test, "  huge_take_writes_only_the_named_bytes: PASSED\n");
+}
+
+// A huge take leaves no advice for huge pages on a fresh span, whose bytes still read zero.  A span from a stack
+// holds its pages already, so the take writes no byte of it.
+void huge_take_writes_only_fresh_units(TestRunnerCtx const& test) {
+    constexpr std::uint8_t kOldByte = 0xA5;
+    alloc::SpanSource source{fresh_registry()};
+    std::uintptr_t first_address = 0;
+    {
+        alloc::UnwrittenSpan fresh =
+            source.take_unwritten_huge(request_of(5 * kMiB), core::ByteCount{5 * kMiB}, test.cap().block)
+                .expect("a span of 5 MiB");
+        first_address = fresh.address();
+        CRUCIBLE_TEST_ASSERT(test, fresh.old_bytes().raw() == 0 && fresh.size().raw() == 5 * kMiB);
+        ::crucible::test::MappingRecord const record =
+            ::crucible::test::record_of_mapping(test, first_address).expect("the record of the span");
+        CRUCIBLE_TEST_ASSERT(test, record.advice == ::crucible::test::MappingAdvice::no_huge);
+        alloc::NodeSpan span = std::move(fresh).zeroed();
+        CRUCIBLE_TEST_ASSERT(test, reads_zero(span.view()));
+        core::fill(span.view(), kOldByte);
+    }
+    // The bytes of the span stay, so the first byte of each unit tells of a write.
+    ::foundation::effects::Test const grant = ::foundation::effects::testing::test();
+    alloc::UnwrittenSpan const again =
+        source.take_unwritten_huge(request_of(5 * kMiB), core::ByteCount{5 * kMiB}, test.cap().block)
+            .expect("the span of the stack");
+    CRUCIBLE_TEST_ASSERT(test, again.address() == first_address && again.old_bytes().raw() == 5 * kMiB);
+    for (std::size_t unit = 0; unit < 2; ++unit) {
+        alloc::AddressWord const place{std::uint64_t{first_address} + unit * core::kHugePageBytes.raw()};
+        CRUCIBLE_TEST_ASSERT(test, (::foundation::heap::RawHeap::read_first_word(grant, place) & 0xFF) == kOldByte);
+    }
+    pass(test, "  huge_take_writes_only_fresh_units: PASSED\n");
+}
+
 // Two spans go onto the stack.  The test reads the head, takes the top span
 // and the one below it, and gives the top span back: the head names the same
 // record again, with another tag.  One step of a take from the head of before
@@ -746,6 +828,8 @@ int main() {
     small_free_spans_make_room(test);
     request_past_the_host_keeps_the_free_spans(test);
     plain_take_writes_no_byte(test);
+    huge_take_writes_only_the_named_bytes(test);
+    huge_take_writes_only_fresh_units(test);
     tag_refuses_a_stale_head(test);
     threads_map_the_ranges_of_each_other(test);
     threads_share_one_stack(test);

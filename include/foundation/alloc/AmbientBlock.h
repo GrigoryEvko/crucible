@@ -10,6 +10,10 @@
 //   detail::AmbientBlockDoor::take_or_refusal(bytes)
 //                     the address of a block that holds the bytes, or the
 //                     TakeRefusal
+//   detail::AmbientBlockDoor::take_huge(bytes, written_now, block)
+//                     the block of take() with huge pages for its first
+//                     written_now bytes, for a thread that writes them now and
+//                     that can wait
 //   detail::AmbientBlockDoor::take_zeroed_span(bytes),
 //   detail::AmbientBlockDoor::take_zeroed_span_or_refusal(bytes)
 //                     the same two takes for a block of more than 2 MiB, whose
@@ -103,6 +107,7 @@
 #include <foundation/alloc/Spans.h>
 #include <foundation/alloc/TakeRefusal.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/IoTag.h>
 #include <foundation/core/Quantity.h>
 
 namespace foundation::alloc::detail {
@@ -152,6 +157,17 @@ public:
         ::foundation::core::Option<SizeClass> const size_class = class_of_rounded_bytes(bytes);
         if (size_class.is_none()) return take_block_span_(bytes);
         return take_slot_(::foundation::core::Option<SizeClass>{size_class}.expect("the test above found a class"));
+    }
+
+    // The same block for a thread that writes its first written_now bytes right after the take and that can wait (the
+    // huge pages of a take of foundation/alloc/Spans.h), or the address 0 for a refusal.  A block of at most 2 MiB is
+    // the slot of take().  The caller asks again with take_or_refusal, as after take().  Complexity: the take, and one
+    // page fault for each unit of 2 MiB of these bytes with no page.
+    [[nodiscard]] static AddressWord take_huge(::foundation::core::ByteCount bytes,
+                                               ::foundation::core::ByteCount written_now,
+                                               ::foundation::core::Block block) noexcept {
+        if (class_of_rounded_bytes(bytes).is_some()) return take(bytes);
+        return try_take_huge_block_span_(bytes, written_now, block);
     }
 
     // The two takes for a block of more than 2 MiB whose bytes read zero: the address,

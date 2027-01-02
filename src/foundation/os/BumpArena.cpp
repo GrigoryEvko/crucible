@@ -117,6 +117,18 @@ Result<Unit, ::foundation::alloc::AllocError> BumpArenaCore::try_take_block_(Pla
     return Unit{};
 }
 
+Result<Unit, ::foundation::alloc::AllocError> BumpArenaCore::try_take_block_(PlaceRight<Alloc> right, Block block,
+                                                                             ByteCount filled_now) noexcept {
+    using Facts = still_owner::BumpArenaState::facts;
+    if (state_.count != 0) return Unit{};
+    CRUCIBLE_LET_ELSE(bytes, Facts::count::check(block_size_), err(::foundation::alloc::AllocError::layout_too_large));
+    CRUCIBLE_TRY(storage, try_take_huge_storage_<Facts>(right, block, bytes, filled_now));
+    state_.blocks[0] = storage;
+    count_block_(block_size_);
+    make_current_(0);
+    return Unit{};
+}
+
 void BumpArenaCore::count_block_(std::size_t bytes) noexcept {
     state_.bytes[state_.count] = bytes;
     ::foundation::os::poison_bytes(state_.blocks[state_.count], bytes);

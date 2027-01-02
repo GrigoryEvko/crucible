@@ -40,10 +40,12 @@ static_assert(!AllocationCapability<int>);
 // no layout in braces converts to the private types of its arguments.
 using ::foundation::alloc::Layout;
 template <class... Words>
-concept TakesRawWords = requires(Words... words) { heap_take_words_(words...); }
-                     || requires(Words... words) { heap_take_zeroed_words_(words...); }
-                     || requires(Words... words) { heap_try_take_words_(words...); }
-                     || requires(Words... words) { heap_try_take_zeroed_words_(words...); };
+concept TakesRawWords =
+    requires(Words... words) { heap_take_words_(words...); }
+    || requires(Words... words) { heap_take_zeroed_words_(words...); }
+    || requires(Words... words) { heap_try_take_words_(words...); }
+    || requires(Words... words, ByteCount now, Block block) { heap_try_take_huge_words_(words..., now, block); }
+    || requires(Words... words) { heap_try_take_zeroed_words_(words...); };
 static_assert(!TakesRawWords<std::size_t, std::size_t> && !TakesRawWords<int, int>);
 static_assert(!TakesRawWords<ByteCount, ::foundation::alloc::Alignment> && !TakesRawWords<Layout>);
 template <class Word>
