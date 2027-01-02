@@ -270,8 +270,11 @@ void purge_ends_behind_a_longer_block(TestRunnerCtx const& test) {
         // The steps of a period that ends.  A period with no end takes more.
         constexpr std::size_t kMostSteps = 100;
         core::FixedArray<alloc::AddressWord, kRuns> blocks{};
-        for (core::Index<kRuns> const at : core::IndexRange<kRuns>{})
+        // Each granule has a word, because a program that leaves its blocks empty gets other places.
+        for (core::Index<kRuns> const at : core::IndexRange<kRuns>{}) {
             blocks.set(at, take(kBytes));
+            write_words(test, blocks.at(at), kBytes, kGranule, 1);
+        }
         give(test, blocks.at(core::index<0>()), kBytes);
         static_cast<void>(TestPurger::run_period());
         for (core::Index<kRuns> const at : core::IndexRange<kRuns>{})
@@ -568,6 +571,7 @@ void live_blocks_share_no_granule(TestRunnerCtx const& test) {
 void space_opens_in_pieces(TestRunnerCtx const& test) {
     run_child(test, [&test] noexcept {
         alloc::AddressWord const small = take(3 * kMiB);
+        write_words(test, small, 3 * kMiB, kGranule, 7);
         // The table of the space lies in front of the first block, in the same mapping as the first piece.
         std::uint64_t const base = raw(small);
         auto const range_at = [&test](std::uint64_t address) noexcept {
@@ -579,8 +583,8 @@ void space_opens_in_pieces(TestRunnerCtx const& test) {
         // The block needs six more pieces and a part of a seventh one, in one mapping.
         CRUCIBLE_TEST_ASSERT(test, range_at(base).end == base + kPiece);
         CRUCIBLE_TEST_ASSERT(test, range_at(base + kPiece).end == base + 7 * kPiece);
-        write_words(test, large, 200 * kMiB, 4 * kMiB, 7);
-        CRUCIBLE_TEST_ASSERT(test, holds_words(test, large, 200 * kMiB, 4 * kMiB, 7));
+        write_words(test, large, 200 * kMiB, kGranule, 7);
+        CRUCIBLE_TEST_ASSERT(test, holds_words(test, large, 200 * kMiB, kGranule, 7));
         give(test, large, 200 * kMiB);
         CRUCIBLE_TEST_ASSERT(test, range_at(base + kPiece).end == base + 7 * kPiece);
         // The hole at the end of the space is too short, so the next block starts there and opens the rest of its bytes.
@@ -652,10 +656,15 @@ void moved_thread_takes_the_memory_that_it_freed(TestRunnerCtx const& test) {
     constexpr std::uint32_t kFirstNode = 5;
     constexpr std::uint32_t kSecondNode = kFirstNode + 1;
     run_child(test, [&test] noexcept {
+        // Each granule of a block has a word, so its memory is worth a take on another node.
         auto const take_on = [&test](std::uint32_t node, std::size_t bytes) noexcept {
-            return LargeTesting::take_large_on(test.cap(), node, core::ByteCount{bytes});
+            alloc::AddressWord const block = LargeTesting::take_large_on(test.cap(), node, core::ByteCount{bytes});
+            write_words(test, block, bytes, kGranule, 9);
+            return block;
         };
-        give(test, take(3 * kMiB), 3 * kMiB);
+        alloc::AddressWord const small = take(3 * kMiB);
+        write_words(test, small, 3 * kMiB, kGranule, 9);
+        give(test, small, 3 * kMiB);
         alloc::AddressWord const first = take_on(kFirstNode, 64 * kMiB);
         // A second block behind it, so the hole of the first one is not the end of the space.  The free 3 MiB of the node of
         // this thread covers too little of it.
@@ -1021,7 +1030,6 @@ void run_each_case_of_one_thread() noexcept {
     each_space_serves(test);
     take_waits_for_a_refused_start(test);
     take_waits_for_the_start(test);
-    blocks_start_at_granules(test);
     fork_in_a_step_of_the_purge(test);
     zeroed_block_reads_zero(test);
     idle_block_gives_its_pages_back(test);
@@ -1029,6 +1037,8 @@ void run_each_case_of_one_thread() noexcept {
     chunk_gets_the_pages_of_a_free_block(test);
     worst_order_adds_two_mappings(test);
     refused_move_ends_the_moves(test);
+    // This case writes one page of each block.  So it comes last, because the blocks after it get slots.
+    blocks_start_at_granules(test);
 }
 
 }  // namespace

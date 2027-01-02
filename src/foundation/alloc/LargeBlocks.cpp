@@ -257,9 +257,17 @@ void LargeBlocks::ask_habit_(LargeSpace& space, GranuleRun run) noexcept {
         std::uint64_t const granule = run.first + granule_of_place(place, run.count);
         return range.holds_frame(committed_part(range, granule * kGranuleBytes, 4096));
     });
-    // A program changes as a whole, so the other octaves ask at their next give.
-    if (answer.is_fuller) space.ask_each_octave();
-    space.set_habit(run.count, answer.habit);
+    space.note_answer(run.count, answer);
+}
+
+void LargeBlocks::drop_frames_(LargeSpace& space, GranuleRun run, GranuleRun due) noexcept {
+    os::Reservation& range = *reservation_.get();
+    os::CommittedRange const part =
+        committed_part(range, std::uint64_t{due.first} * kGranuleBytes, std::uint64_t{due.count} * kGranuleBytes);
+    // The kernel refuses it for locked memory.  The frames stay then, and the record tells that already.
+    if (range.decommit(part, os::PurgeKind::dont_need).is_err()) return;
+    space.note_dropped(run, due);
+    process_held_memory.note_returned(core::ByteCount{due.count * kGranuleBytes});
 }
 
 bool LargeBlocks::start_space_(std::uint32_t index, std::uint32_t count) noexcept {
@@ -487,7 +495,7 @@ LargeSpace::Census LargeSpace::census() const noexcept {
         RunState const state = own.state.load_acquire();
         GranuleRun run = own.run;
         bool const is_block = state == RunState::live || state == RunState::returned;
-        if (is_block && own.before != RunSlot::none) run.count = static_cast<std::uint32_t>(own.before);
+        if (is_block && (own.frames & RunFrames::kInSlot) != 0) run.count = static_cast<std::uint32_t>(own.before);
         bool const has_place = state != RunState::none && own.below == before && run.first == at && !run.is_empty()
                             && run.count <= top() - at;
         if (!has_place) {

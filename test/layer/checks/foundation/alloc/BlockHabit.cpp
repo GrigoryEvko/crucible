@@ -9,13 +9,16 @@
 
 namespace foundation::alloc {
 
-// A cell holds the habit as its own bits, and memory that reads zero holds an unknown one.
-static_assert(core::detail::AtomicBitsValue<BlockHabit> && sizeof(BlockHabit) == sizeof(std::uint32_t));
-static_assert(!BlockHabit{}.is_known() && BlockHabit{}.fills_blocks() && BlockHabit{}.is_question_due());
-static_assert(__builtin_bit_cast(std::uint32_t, BlockHabit{}) == 0);
+// A cell holds each of the two as its own bits, and memory that reads zero holds an unknown habit and a due question.
+static_assert(core::detail::AtomicBitsValue<BlockHabit> && sizeof(BlockHabit) == 1);
+static_assert(core::detail::AtomicBitsValue<QuestionWait> && sizeof(QuestionWait) == sizeof(std::uint32_t));
+static_assert(!BlockHabit{}.is_known() && BlockHabit{}.fills_blocks() && QuestionWait{}.is_due(BlockHabit{}));
+static_assert(__builtin_bit_cast(std::uint8_t, BlockHabit{}) == 0);
+static_assert(__builtin_bit_cast(std::uint32_t, QuestionWait{}) == 0);
 
-// Only an answer makes a known habit.
-static_assert(!std::is_constructible_v<BlockHabit, std::uint32_t> && !std::is_convertible_v<std::uint32_t, BlockHabit>);
+// Only an answer makes a known habit or a wait.
+static_assert(!std::is_constructible_v<BlockHabit, std::uint8_t>
+              && !std::is_constructible_v<QuestionWait, std::uint32_t>);
 
 // The places of the shortest block stand in it, one behind the other.
 static_assert(granule_of_place(0, 32) == 1 && granule_of_place(kEmptiest - 1, 32) < 32);

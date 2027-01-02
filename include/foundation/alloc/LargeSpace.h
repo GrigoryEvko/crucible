@@ -211,6 +211,8 @@ struct RunFrames final {
     // The block stands in a slot, and the slot was free at the last pass (the slots).
     static constexpr std::uint32_t kInSlot = 8;
     static constexpr std::uint32_t kAgedSlot = 16;
+    // The block has an exact place and becomes a slot, and its record tells the frames of the slot already.
+    static constexpr std::uint32_t kStartsSlot = 32;
 };
 
 // The table reads zero before the first write, which is a record that no run uses.  Half a cache line.
@@ -627,11 +629,14 @@ public:
         }
         if ((block.frames & RunFrames::kUnused) != 0 && block.run.count >= kGranulesOfLongBlock) {
             block.frames = RunFrames::kWarm;
+            block.before = kFreshBlock;
             return NewBlock{block.run, block.run.count};
         }
         if ((block.frames & RunFrames::kWarm) == 0) {
             block.frames = RunFrames::kWritten;
-            return NewBlock{block.run, set_frames_(block.run, old)};
+            std::uint32_t const fresh = set_frames_(block.run, old);
+            if (fresh == block.run.count) block.before = kFreshBlock;
+            return NewBlock{block.run, fresh};
         }
         old.add_run(block.run);
         return NewBlock{block.run, 0};
@@ -724,8 +729,7 @@ public:
     // The granules of take_framed back into the holes, after their frames went away.  Complexity: O(1).
     void give_unframed(FreePlace place) noexcept {
         RunRecord& block = run_(place.slot_);
-        each_word_(block.run,
-                   [this](std::uint32_t word, std::uint64_t mask) noexcept { word_at_(word).framed &= ~mask; });
+        drop_bits_(block.run);
         block.frames = RunFrames::kWritten;
         put_back_(place.slot_);
     }
@@ -793,11 +797,7 @@ public:
         std::size_t rank = 0;
         for (GranuleRun const& run : in_call_) {
             if (!::foundation::linear::call_lent(is_refused, rank)) {
-                each_word_(run, [this](std::uint32_t word, std::uint64_t mask) noexcept {
-                    GranuleWord& bits = word_at_(word);
-                    bits.framed &= ~mask;
-                    bits.aged &= ~mask;
-                });
+                drop_bits_(run);
             }
             ++rank;
         }
@@ -827,18 +827,42 @@ public:
     [[nodiscard]] CRUCIBLE_INLINE BlockHabit habit(std::uint32_t count) const noexcept {
         return habits_[octave_of(count)].load_acquire();
     }
-    void set_habit(std::uint32_t count, BlockHabit habit) noexcept { habits_[octave_of(count)].store_release(habit); }
     // True when the frames behind the written part of the block can only come from this block.  A slot keeps the frames of
-    // its earlier blocks, and they would look like writes of a shorter one.  The owner of the live block calls it.
+    // its earlier blocks, and they would look like writes of a shorter one.  An exact place has them too, so its block only
+    // tells of an unknown habit and of one that fills its blocks.  The owner of the live block calls it.
     [[nodiscard]] bool tells_its_own_frames(GranuleRun run) const noexcept {
         RunRecord const& block = run_(entry_of_(run.first).load_acquire());
-        return (block.frames & RunFrames::kInSlot) == 0 || block.written <= written_part_(run.count);
+        BlockHabit const own = habit(run.count);
+        if ((block.frames & RunFrames::kInSlot) != 0) return block.written <= own.written_part(run.count);
+        return block.before == kFreshBlock || own.fills_blocks() || !own.is_known();
     }
     // The granules of a slot that have frames, by the habit of the program, or zero for a block with an exact place.  The
     // owner of the live block calls it.
     [[nodiscard]] std::uint32_t written_in_slot(std::uint32_t first) const noexcept {
         RunRecord const& block = run_(entry_of_(first).load_acquire());
         return (block.frames & RunFrames::kInSlot) != 0 ? block.written : 0;
+    }
+    // The granules of a live block whose frames its slot does not keep, or none.  The caller gives these frames back to the
+    // kernel, and then it calls note_dropped.  There are two cases:
+    //   - The habit turned full.  The blocks of the time before stand in slots, and the exact cut cannot join their granules.
+    //   - A block with an exact place becomes a slot.  Behind its written part, it can have the frames of earlier blocks, and
+    //     a later question would read them.  A fresh block has none.
+    // The owner of the live block calls both functions.
+    [[nodiscard]] GranuleRun frames_to_drop(GranuleRun run) const noexcept {
+        RunRecord const& block = run_(entry_of_(run.first).load_acquire());
+        BlockHabit const own = habit(run.count);
+        if ((block.frames & RunFrames::kInSlot) != 0)
+            return GranuleRun{run.first, own.has_turned_full() ? block.list : 0U};
+        if (own.fills_blocks() || block.before == kFreshBlock) return GranuleRun{run.first, 0};
+        std::uint32_t const part = own.written_part(run.count);
+        return GranuleRun{run.first + part, run.count - part};
+    }
+    void note_dropped(GranuleRun run, GranuleRun dropped) noexcept {
+        RunRecord& block = run_(entry_of_(run.first).load_acquire());
+        auto const kept = ::foundation::core::wrapping_narrow<std::uint16_t>(dropped.first - run.first);
+        block.list = kept;
+        block.written = kept;
+        if ((block.frames & RunFrames::kInSlot) == 0) block.frames |= RunFrames::kStartsSlot;
     }
     // True after a take asked for a slot.
     [[nodiscard]] bool has_rooms() const noexcept { return room_ != 0; }
@@ -849,13 +873,29 @@ public:
         ::foundation::core::Atomic<std::uint64_t>& sample = samples_[octave_of(run.count)];
         return __builtin_bit_cast(GranuleRun, sample.exchange_acq_rel(__builtin_bit_cast(std::uint64_t, run)));
     }
-    // Lets the next give of each octave ask, because a program changes as a whole.
-    void ask_each_octave() noexcept {
-        for (::foundation::core::Atomic<BlockHabit>& habit : habits_)
-            habit.store_release(habit.load_acquire().with_question_due());
+    // True when the give of a block of the count is one to ask about.
+    [[nodiscard]] bool is_question_due(std::uint32_t count) const noexcept {
+        return question_.load_acquire().is_due(habit(count));
+    }
+    // False when the give of a block of the count asks nothing and drops no frame.
+    [[nodiscard]] CRUCIBLE_INLINE bool needs_look(std::uint32_t count) const noexcept {
+        return !question_.load_acquire().is_running() || habit(count).needs_look();
+    }
+    // Keeps the habit of an answer about a block of the count, and sets the wait for the next question.
+    void note_answer(std::uint32_t count, HabitAnswer answer) noexcept {
+        // A fuller block before the first answer that agrees corrects the first answers, and the program did not change.
+        QuestionWait const before = question_.load_acquire();
+        habits_[octave_of(count)].store_release(before.has_agreed() ? answer.habit : answer.habit.without_turn());
+        bool is_full = true;
+        for (::foundation::core::Atomic<BlockHabit> const& habit : habits_)
+            is_full = is_full && habit.load_acquire().fills_blocks();
+        question_.store_release(
+            before.after_answer(answer.change, is_full ? QuestionWait::kMostWaitOfFull : QuestionWait::kMostWait));
     }
 
 private:
+    // The word RunRecord::before of a live block with an exact place whose granules had no frame before it.
+    static constexpr RunSlot kFreshBlock = RunSlot::end;
     static constexpr std::uint32_t kListCount = 256;
     // The slots: the lists by their written granules, and the slots that a take looks at.
     static constexpr std::uint32_t kSlotListCount = 128;
@@ -971,6 +1011,14 @@ private:
             bits.aged &= ~mask;
         });
         return fresh;
+    }
+    // Marks each granule of the run as one with no frame.  Complexity: O(n) for n words.
+    void drop_bits_(GranuleRun run) noexcept {
+        each_word_(run, [this](std::uint32_t word, std::uint64_t mask) noexcept {
+            GranuleWord& bits = word_at_(word);
+            bits.framed &= ~mask;
+            bits.aged &= ~mask;
+        });
     }
     // Writes the bits of a warm run that has none.  The run stays warm.  Complexity: O(n) for n words, and O(1) for a run with
     // its bits.
@@ -1113,11 +1161,13 @@ private:
         RunRecord& block = run_(slot);
         if ((block.frames & RunFrames::kInSlot) != 0) [[likely]] {
             block.run.count = static_cast<std::uint32_t>(block.before);
+        } else if ((block.frames & RunFrames::kStartsSlot) != 0) {
+            drop_bits_(GranuleRun{run.first + block.list, run.count - block.list});
         } else {
             block.list = ::foundation::core::wrapping_narrow<std::uint16_t>(run.count);
             block.written = written_part_(run.count);
         }
-        if (habit.fills_blocks()) [[unlikely]]
+        if (habit.fills_blocks() && block.list != 0) [[unlikely]]
             return split_slot_(slot);
         has_full_slots_ = true;
         link_slot_(slot);
@@ -1381,12 +1431,11 @@ private:
     }
     // Each granule of a block has a frame and is not aged, so its hole starts warm.
     CRUCIBLE_INLINE void give_(RunSlot slot, GranuleRun run) noexcept {
-        ::foundation::core::Atomic<BlockHabit>& own = habits_[octave_of(run.count)];
-        BlockHabit const habit = own.load_acquire();
-        if (!habit.is_question_due()) [[likely]]
-            own.store_release(habit.after_give());
-        if (((run_(slot).frames & RunFrames::kInSlot) | habit.emptiness()) != 0) [[unlikely]]
-            return give_slot_(slot, run, habit);
+        question_.store_release(question_.load_acquire().after_give());
+        BlockHabit const own = habit(run.count);
+        if ((run_(slot).frames & (RunFrames::kInSlot | RunFrames::kStartsSlot)) != 0 || !own.fills_blocks())
+            [[unlikely]]
+            return give_slot_(slot, run, own);
         note_(run, free_run_(slot, run, run_(slot).frames | RunFrames::kWarm));
     }
     void put_back_(RunSlot slot) noexcept {
@@ -1549,6 +1598,7 @@ private:
     ::foundation::core::FixedArray<RunSlot, kListCount> heads_{};
     ::foundation::core::FixedList<GranuleRun, kRunsOfCall> in_call_{};
     // The habits of the program, one for each power of two (the slots).
+    ::foundation::core::Atomic<QuestionWait> question_{};
     ::foundation::core::Atomic<BlockHabit> habits_[kOctaves]{};
     // The last block of each octave while its habit is unknown.
     ::foundation::core::Atomic<std::uint64_t> samples_[kOctaves]{};
