@@ -65,6 +65,8 @@
 //   Then the take looks at the list of its count.  The lists hold the holes by their counts, eight lists for each power
 //   of two, and a hole that changes its list comes first.  The first hole of the own list can be too short, and each hole
 //   of a later list is long enough.  The block stands at the start of the hole.
+//   One bit for each list names the ones with a hole.  A give changes a hole more often than a take reads the bits, so a
+//   list that loses its last hole keeps its bit, and the next take that reads the bit clears it.
 //   The lists can hide one hole that is long enough: the own list shows only its first hole, and that one can be too
 //   short, or have a granule of a call.  So the take also asks the hole that ends at the last block of the space.
 //   With no such hole, the block stands past the last one, and it takes the shorter hole that ends there.  Only this take
@@ -299,9 +301,10 @@ public:
     [[nodiscard]] CRUCIBLE_INLINE bool try_take(TurnMark own) noexcept {
         return is_free() && holder_.cas_acq_rel(TurnMark::free, own).is_ok();
     }
-    // The same with no load before it, for a thread that has the word in no other way.
+    // The same with no load before it, for a give, which finds the turn free nearly always.  A give that fails puts its
+    // block onto the stack, and it asks for no value of the word.
     [[nodiscard]] CRUCIBLE_INLINE bool try_take_now(TurnMark own) noexcept {
-        return holder_.cas_acq_rel(TurnMark::free, own).is_ok();
+        return holder_.cas_seq_cst(TurnMark::free, own).is_ok();
     }
     CRUCIBLE_INLINE void end() noexcept { holder_.store_release(TurnMark::free); }
 
@@ -425,6 +428,9 @@ public:
     // The turn of the space (SpaceTurn).  Any thread calls these, and only the thread with the turn ends it.
     [[nodiscard]] CRUCIBLE_INLINE bool try_take_turn(TurnMark own) noexcept { return turn_.try_take(own); }
     CRUCIBLE_INLINE void end_turn() noexcept { turn_.end(); }
+    // Writes the free turn of a space that no thread knows yet.  Its page gets a frame with one page fault then.  A read
+    // first would cost one fault, and the first write behind it a second one.
+    void touch() noexcept { turn_.end(); }
     [[nodiscard]] bool has_free_turn() const noexcept { return turn_.is_free(); }
     [[nodiscard]] bool has_lost_turn(TurnMark own) const noexcept { return turn_.is_lost(own); }
 
@@ -534,15 +540,17 @@ public:
         });
         return frames;
     }
+    // Complexity: O(1) for a warm place, and else as above.
     [[nodiscard]] std::uint32_t count_frames(FreePlace const& place) const noexcept {
-        return count_frames(run_(place.slot_).run);
+        RunRecord const& block = run_(place.slot_);
+        return block.is_warm != 0 ? block.run.count : count_frames(block.run);
     }
 
     // Complexity: O(1) for a warm place, and else O(n) for n words of the bits.
     template <class Old>
     [[nodiscard]] CRUCIBLE_INLINE NewBlock note_frames(FreePlace place, Old& old) noexcept {
         RunRecord const& block = run_(place.slot_);
-        if (block.is_warm == 0 && !is_warm_(block.run)) return NewBlock{block.run, set_frames_(block.run, old)};
+        if (block.is_warm == 0) return NewBlock{block.run, set_frames_(block.run, old)};
         old.add_run(block.run);
         return NewBlock{block.run, 0};
     }
@@ -568,13 +576,13 @@ public:
         RunSlot const slot = entry_of_(run.first).load_acquire();
         if (!is_block_(slot, run)) [[unlikely]]
             return false;
-        if (!turn_.try_take_now(own)) [[unlikely]] {
+        if (turn_.try_take_now(own)) {
+            drain();
+            give_(slot, run);
+            turn_.end();
+        } else {
             push_(slot);
-            return true;
         }
-        drain();
-        give_(slot, run);
-        turn_.end();
         return true;
     }
     // The run is a live block.  Complexity: O(1).
@@ -608,6 +616,7 @@ public:
                     63 - ::foundation::core::wrapping_narrow<std::uint32_t>(::foundation::core::countl_zero(rest));
                 rest &= ~(std::uint64_t{1} << bit);
                 RunSlot const slot = heads_.at(ListIndex::mask(word * 64 + bit));
+                if (slot == RunSlot::none) continue;
                 GranuleRun const hole = run_(slot).run;
                 // Each later list has shorter holes.
                 if (hole.count < count) return FreePlace{};
@@ -790,20 +799,27 @@ private:
         return __builtin_bit_cast(std::uint64_t, block.run) == __builtin_bit_cast(std::uint64_t, run);
     }
 
-    // Calls the body for each word of the bits with a granule of the run, with the bits of these granules.
+    // Calls the body for each word of the bits with a granule of the run, with the bits of these granules.  The loop has only
+    // whole words, so a long run costs some instructions for each 4 MiB.
     template <class Body>
     CRUCIBLE_INLINE static void each_word_(GranuleRun run, Body&& body) noexcept {
-        for (std::uint32_t at = run.first; at != run.end();) {
-            std::uint32_t const bit = at % kGranulesOfWord;
-            std::uint32_t const part = ::foundation::core::min(kGranulesOfWord - bit, run.end() - at);
+        if (run.is_empty()) return;
+        std::uint32_t at = run.first;
+        if (std::uint32_t const bit = at % kGranulesOfWord; bit != 0) {
+            std::uint32_t const part = ::foundation::core::min(kGranulesOfWord - bit, run.count);
             ::foundation::linear::call_lent(body, at / kGranulesOfWord, bits_of_(bit, part));
             at += part;
         }
+        std::uint32_t const last = run.end() / kGranulesOfWord;
+        for (std::uint32_t word = at / kGranulesOfWord; word < last; ++word)
+            ::foundation::linear::call_lent(body, word, ~std::uint64_t{0});
+        at = ::foundation::core::max(at, last * kGranulesOfWord);
+        if (at != run.end()) ::foundation::linear::call_lent(body, at / kGranulesOfWord, bits_of_(0, run.end() - at));
     }
     // Marks each granule of the run as one with a frame that is not aged, and counts the ones with no frame before.
     // Complexity: O(n) for n words.
     template <class Old>
-    [[nodiscard, gnu::cold, gnu::noinline]] std::uint32_t set_frames_(GranuleRun run, Old& old) noexcept {
+    [[nodiscard, gnu::noinline]] std::uint32_t set_frames_(GranuleRun run, Old& old) noexcept {
         std::uint32_t fresh = 0;
         each_word_(run, [this, &fresh, &old](std::uint32_t word, std::uint64_t mask) noexcept {
             GranuleWord& bits = word_at_(word);
@@ -882,8 +898,11 @@ private:
         hole.next.store_release(after);
         hole.before = RunSlot::none;
         hole.list = ::foundation::core::wrapping_narrow<std::uint16_t>(list);
-        if (after != RunSlot::none) records.at(after).before = slot;
         heads_.set(ListIndex::mask(list), slot);
+        if (after != RunSlot::none) {
+            records.at(after).before = slot;
+            return;
+        }
         ListWord const word = ListWord::mask(list / 64);
         filled_.set(word, filled_.at(word) | std::uint64_t{1} << list % 64);
     }
@@ -896,11 +915,7 @@ private:
             records.at(before).next.store_release(after);
             return;
         }
-        std::uint32_t const list = hole.list;
-        heads_.set(ListIndex::mask(list), after);
-        if (after != RunSlot::none) return;
-        ListWord const word = ListWord::mask(list / 64);
-        filled_.set(word, filled_.at(word) & ~(std::uint64_t{1} << list % 64));
+        heads_.set(ListIndex::mask(hole.list), after);
     }
     // Gives a hole other granules.  It keeps its place in its list when the new count has the same one.
     CRUCIBLE_INLINE void resize_(Records records, RunSlot slot, GranuleRun run) noexcept {
@@ -913,18 +928,25 @@ private:
     }
 
     // The first hole of the lists that is long enough, or none (the places).
-    [[nodiscard]] CRUCIBLE_INLINE RunSlot find_listed_(std::uint32_t count) const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE RunSlot find_listed_(std::uint32_t count) noexcept {
         std::uint32_t const own = list_of_(count);
         RunSlot const head = heads_.at(ListIndex::mask(own));
         if (head != RunSlot::none && run_(head).run.count >= count) return head;
         std::uint32_t word = (own + 1) / 64;
         std::uint64_t rest = filled_.at(ListWord::mask(word)) & (~std::uint64_t{0} << (own + 1) % 64);
-        while (rest == 0) {
-            if (++word == kListWords) return RunSlot::none;
-            rest = filled_.at(ListWord::mask(word));
+        for (;;) {
+            while (rest == 0) {
+                if (++word == kListWords) return RunSlot::none;
+                rest = filled_.at(ListWord::mask(word));
+            }
+            RunSlot const first = heads_.at(ListIndex::mask(
+                word * 64 + ::foundation::core::wrapping_narrow<std::uint32_t>(::foundation::core::countr_zero(rest))));
+            if (first != RunSlot::none) [[likely]]
+                return first;
+            // The list lost its last hole after its bit came.
+            filled_.set(ListWord::mask(word), filled_.at(ListWord::mask(word)) & ~(rest & -rest));
+            rest &= rest - 1;
         }
-        return heads_.at(ListIndex::mask(
-            word * 64 + ::foundation::core::wrapping_narrow<std::uint32_t>(::foundation::core::countr_zero(rest))));
     }
     // A place for a block of the count: the one of a note, and else the start of a hole.  It writes 1 into is_warm when each
     // granule of the place has a frame and is not aged, and it leaves a 0 for a place whose bits tell.  Complexity: O(1).
@@ -934,7 +956,7 @@ private:
         return find_free_(count, is_warm);
     }
     // The start of the first hole that is long enough.  Complexity: O(1), four words for the lists.
-    [[nodiscard]] CRUCIBLE_INLINE Spot find_free_(std::uint32_t count, std::uint32_t& is_warm) const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE Spot find_free_(std::uint32_t count, std::uint32_t& is_warm) noexcept {
         RunSlot slot = find_listed_(count);
         if (slot == RunSlot::none || is_in_a_call_(GranuleRun{run_(slot).run.first, count})) {
             // A space with no start has no free granule, and no records.
@@ -1030,7 +1052,7 @@ private:
         RunRecord const& place = run_(slot);
         static_cast<void>(free_run_(slot, place.run, place.is_warm));
     }
-    CRUCIBLE_INLINE void push_(RunSlot slot) noexcept {
+    [[gnu::noinline]] void push_(RunSlot slot) noexcept {
         RunRecord& block = run_(slot);
         block.state.store_release(RunState::returned);
         turn_.push(block.next, slot);

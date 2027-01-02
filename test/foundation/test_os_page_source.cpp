@@ -904,6 +904,8 @@ void test_grow_refusals(::fixy::TestRunnerCtx const& test) {
 }
 
 // Two reservations of 4 MiB, and the second 2 MiB of the one beside the first 2 MiB of the other.
+constexpr os::HostCommit kNoLimit = os::HostCommit::has_no_limit;
+
 struct PagesToMove final {
     os::Reservation source = reserve_or_end(ByteCount{4 * kMebibyte}, os::ReserveAlignment::huge_page);
     os::Reservation target = reserve_or_end(ByteCount{4 * kMebibyte}, os::ReserveAlignment::huge_page);
@@ -929,7 +931,7 @@ void test_move_of_locked_pages(::fixy::TestRunnerCtx const& test) {
     pages::lock_pages(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::mlock>,
                       pages::storage_of(moved.source.bytes_of(first_page)))
         .expect("a lock of one page fits below the limit");
-    CRUCIBLE_TEST_ASSERT(test, moved.target.move_pages_from(moved.source, moved.from, moved.to).err()
+    CRUCIBLE_TEST_ASSERT(test, moved.target.move_pages_from(moved.source, moved.from, moved.to, kNoLimit).err()
                                    == ::fixy::some(os::Errno::einval));
     CRUCIBLE_TEST_ASSERT(test, holds_each_page(moved.source.bytes_of(moved.whole_source), 0x51));
     CRUCIBLE_TEST_ASSERT(test, holds_each_page(moved.target.bytes_of(moved.whole_target), 0x13));
@@ -942,7 +944,7 @@ void test_move_under_a_limit(::fixy::TestRunnerCtx const& test) {
     constexpr ByteCount kRoom{std::size_t{1} << 32};
     ::fixy::process::ChildReport const report = ::crucible::test::run_under_limit_as_is(test, kRoom, [test] noexcept {
         PagesToMove pages{};
-        CRUCIBLE_TEST_ASSERT(test, pages.target.move_pages_from(pages.source, pages.from, pages.to).err()
+        CRUCIBLE_TEST_ASSERT(test, pages.target.move_pages_from(pages.source, pages.from, pages.to, kNoLimit).err()
                                        == ::fixy::some(os::Errno::enomem));
         CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.source.bytes_of(pages.whole_source), 0x51));
         CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.target.bytes_of(pages.whole_target), 0x13));
@@ -953,7 +955,12 @@ void test_move_under_a_limit(::fixy::TestRunnerCtx const& test) {
 
 void test_move_of_pages(::fixy::TestRunnerCtx const& test) {
     PagesToMove pages{};
-    CRUCIBLE_TEST_ASSERT(test, pages.target.move_pages_from(pages.source, pages.from, pages.to).is_ok());
+    CRUCIBLE_TEST_ASSERT(test,
+                         pages.target.move_pages_from(pages.source, pages.from, pages.to, os::HostCommit::limited).err()
+                             == ::fixy::some(os::Errno::enomem));
+    CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.target.bytes_of(pages.to), 0x13));
+    CRUCIBLE_TEST_ASSERT(
+        test, pages.target.move_pages_from(pages.source, pages.from, pages.to, os::read_host_commit()).is_ok());
     CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.target.bytes_of(pages.to), 0x51));
     CRUCIBLE_TEST_ASSERT(test, reads_zero(pages.source.bytes_of(pages.from)));
     // The other halves keep their bytes, and both ranges take writes.
@@ -973,7 +980,7 @@ void test_refused_move_of_pages(::fixy::TestRunnerCtx const& test) {
     auto const move_and_write = [test](RefusedPlace left) noexcept {
         PagesToMove pages{};
         if (!::crucible::test::refuse_moves(left)) fp::exit_now(test, kNoFilter);
-        CRUCIBLE_TEST_ASSERT(test, pages.target.move_pages_from(pages.source, pages.from, pages.to).err()
+        CRUCIBLE_TEST_ASSERT(test, pages.target.move_pages_from(pages.source, pages.from, pages.to, kNoLimit).err()
                                        == ::fixy::some(os::Errno::enomem));
         CRUCIBLE_TEST_ASSERT(test, holds_each_page(pages.source.bytes_of(pages.whole_source), 0x51));
         write_each_page(pages.target.bytes_of(pages.whole_target), 0x54);

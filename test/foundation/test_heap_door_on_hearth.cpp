@@ -3,8 +3,8 @@
 // This binary links the arm of src/foundation/os/Heap.cpp that takes each
 // block from the allocator of the base (cmake/HeapDoor.cmake).  So each owner
 // below takes and releases real slots, real large blocks and real spans.  A block of at
-// most 128 KiB is a slot.  A larger one is a large block, up to 1 GiB and for an
-// alignment of at most 64 KiB.  Each other block is a slot of 2 MiB or a span.
+// most 2 MiB is a slot.  A larger one is a large block, up to 1 GiB and for an
+// alignment of at most 64 KiB, and else a span.
 //
 //   - Each owner class takes and releases a block at the sizes around 2 MiB,
 //     at each alignment to 2 MiB.  The first byte lies at the alignment, and a
@@ -120,10 +120,9 @@ void take_zeroed_owners(TestRunnerCtx const& test) {
         check_zeroed<Align>(test, array.view());
         array.set(0, kStamp);
         array.set(Bytes - 1, kStamp);
-        // Each owner takes its bytes rounded up to the alignment and no more.  The large blocks serve an alignment of at
-        // most 64 KiB.  Past it, an owner of 2 MiB is a slot, and an owner of more is a span.
-        constexpr bool kIsLarge = Bytes > alloc::kLargestDoorSlotBytes && Align <= alloc::kGranuleBytes;
-        CRUCIBLE_TEST_ASSERT(test, live_spans() == before + (kIsLarge || Bytes > kUnitBytes ? 2U : 0U));
+        // Each owner takes its bytes rounded up to the alignment and no more.  So an owner of 2 MiB is a slot, and an
+        // owner of more is a large block or a span.
+        CRUCIBLE_TEST_ASSERT(test, live_spans() == before + (Bytes > kUnitBytes ? 2U : 0U));
     }
     CRUCIBLE_TEST_ASSERT(test, live_spans() == before);
 }
@@ -291,7 +290,7 @@ void owners_of_zeros_on_a_written_span(TestRunnerCtx const& test) {
 //   - The same thread gives the block back, and another thread does.
 //   - A smaller zeroed block of the same granules comes between, so the bytes past
 //     it keep the stamp.  The next block of all these granules reads zero there.
-//   - A block of 2 MiB, whose granules an earlier block of 2 MiB wrote.
+//   - A slot of 2 MiB, which the door fills itself.
 // The large blocks of each NUMA node lie apart, and a take asks the node of its
 // thread.  So the calling thread stays on one node.
 void reuse_written_blocks(TestRunnerCtx const& test) {
@@ -317,9 +316,9 @@ void reuse_written_blocks(TestRunnerCtx const& test) {
 
     std::uint64_t const spans = live_spans();
     static_cast<void>(written_block<kUnitBytes>());
-    AlignedBytes<64> const unit =
+    AlignedBytes<64> const slot =
         ::foundation::mint_aligned_bytes_zeroed(alloc_of_test(), alloc::BlockBytes<64>::constant<kUnitBytes>());
-    CRUCIBLE_TEST_ASSERT(test, bytes_not_zero(unit) == 0 && live_spans() == spans + 1);
+    CRUCIBLE_TEST_ASSERT(test, bytes_not_zero(slot) == 0 && live_spans() == spans);
 }
 
 // Runs the cases above on a thread that stays on the CPU where this thread runs
@@ -353,22 +352,22 @@ using Bytes = core::HeapArray<std::uint8_t, core::Alloc, 64>;
 // thread takes a slot and a large block too, and this thread ends them.
 void blocks_end_on_another_thread(TestRunnerCtx const& test) {
     std::uint64_t const before = live_spans();
-    Bytes slot = zeroed_bytes(alloc::kLargestDoorSlotBytes);
+    Bytes slot = zeroed_bytes(kUnitBytes);
     Bytes large = zeroed_bytes(kUnitBytes + 1);
     CRUCIBLE_TEST_ASSERT(test, live_spans() == before + 1);
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
-    auto values = ::fixy::thread::run_joined(
-                      bg, ::fixy::thread::ThreadOptions{},
-                      [slot = std::move(slot), large = std::move(large)]() mutable noexcept {
-                          std::size_t const count = slot.size() + large.size();
-                          slot = zeroed_bytes(1);
-                          large = zeroed_bytes(1);
-                          return count;
-                      },
-                      []() noexcept { return zeroed_bytes(alloc::kLargestDoorSlotBytes); },
-                      []() noexcept { return zeroed_bytes(3 * kUnitBytes); })
-                      .expect("the host starts the threads of the test");
-    CRUCIBLE_TEST_ASSERT(test, values.at(::fixy::index<0>()) == alloc::kLargestDoorSlotBytes + kUnitBytes + 1);
+    auto values =
+        ::fixy::thread::run_joined(
+            bg, ::fixy::thread::ThreadOptions{},
+            [slot = std::move(slot), large = std::move(large)]() mutable noexcept {
+                std::size_t const count = slot.size() + large.size();
+                slot = zeroed_bytes(1);
+                large = zeroed_bytes(1);
+                return count;
+            },
+            []() noexcept { return zeroed_bytes(kUnitBytes); }, []() noexcept { return zeroed_bytes(3 * kUnitBytes); })
+            .expect("the host starts the threads of the test");
+    CRUCIBLE_TEST_ASSERT(test, values.at(::fixy::index<0>()) == 2 * kUnitBytes + 1);
     CRUCIBLE_TEST_ASSERT(test, live_spans() == before + 1);
     {
         auto const ended = std::move(values);
@@ -381,7 +380,7 @@ void blocks_end_on_another_thread(TestRunnerCtx const& test) {
 // A child of a fork ends its own copies of the large block and of the slot that the
 // parent took, and it takes and ends one more large block.  The parent keeps its own.
 void child_ends_the_blocks_of_its_parent(TestRunnerCtx const& test) {
-    Bytes slot = zeroed_bytes(alloc::kLargestDoorSlotBytes);
+    Bytes slot = zeroed_bytes(kUnitBytes);
     Bytes large = zeroed_bytes(2 * kUnitBytes);
     std::uint64_t const held = live_spans();
     fp::Child child = fp::spawn_child(test, [&test, &slot, &large, held] noexcept {
@@ -393,8 +392,7 @@ void child_ends_the_blocks_of_its_parent(TestRunnerCtx const& test) {
                       }).expect("the test starts a child");
     fp::ChildReport const report = fp::wait(std::move(child)).expect("the test waits for its child");
     ::crucible::test::require_clean_exit(test, report);
-    CRUCIBLE_TEST_ASSERT(test, live_spans() == held && slot.size() == alloc::kLargestDoorSlotBytes);
-    CRUCIBLE_TEST_ASSERT(test, large.size() == 2 * kUnitBytes);
+    CRUCIBLE_TEST_ASSERT(test, live_spans() == held && slot.size() == kUnitBytes && large.size() == 2 * kUnitBytes);
     pass(test, "  child_ends_the_blocks_of_its_parent: PASSED\n");
 }
 

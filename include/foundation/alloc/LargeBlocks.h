@@ -35,11 +35,11 @@
 //   these frames back when nobody uses them, and later blocks stand in their own node again.
 //   At last the block stands past the last block of its space, and when that space is full, past the last one of the
 //   next space.
-//   A take gives no block, and the address 0, for less than kFewestGranules granules, for more than 1 GiB, on a node past the ones with spaces, in a program that
-//   fills each space of its node, and when the kernel refuses the memory.  A process that starts with a limit of its
-//   address space gets no reservation.  With vm.overcommit_memory=2, it gets the reservation, whose closed bytes count as
-//   no commit, and the kernel can refuse to open a piece of it.  The caller then asks the span source
-//   (foundation/alloc/AmbientBlock.h).
+//   A take gives no block, and the address 0, for less than kFewestGranules granules, for more than 1 GiB, on a node past
+//   the ones with spaces, in a program that fills each space of its node, and when the kernel refuses the memory.  A
+//   process that starts with a limit of its address space gets no reservation.  With vm.overcommit_memory=2, it gets the
+//   reservation, whose closed bytes count as no commit, and the kernel can refuse to open a piece of it.  The caller
+//   then asks the span source (foundation/alloc/AmbientBlock.h).
 //
 // Address space
 //   The first large take reserves the address space of the spaces at once, and all of it is closed.  The kernel counts no
@@ -87,7 +87,7 @@
 //   Each move can add two mappings to the process, so a process makes at most kMostPageMoves of them.  A refusal ends them
 //   for the process, and the chunk then gets its pages by page faults.  The door of the move refuses each one under a limit
 //   of the address space and with vm.overcommit_memory=2, because the kernel could end the map of the chunk there and give
-//   no new one (Reservation::move_pages_from).
+//   no new one (Reservation::move_pages_from).  The first move and each kMovesOfLook-th one read that mode of the host.
 //
 // Fork
 //   A child has the spaces and their blocks.  A space whose turn a thread of the parent had at the fork serves no take of
@@ -129,7 +129,8 @@ inline constexpr std::uint32_t kSpaceCount = kSpacesOfNode * kNodesWithSpaces;
 
 // The most moves of pages into a chunk in the life of a process (the frames for a chunk).
 // Its 4,096 mappings are a sixteenth of the usual limit of a process.
-inline constexpr std::uint32_t kMostPageMoves = 2048;
+inline constexpr std::int32_t kMostPageMoves = 2048;
+inline constexpr std::int32_t kMovesOfLook = 64;
 
 // The most granules that one step of the purge gives back: 32 MiB, as for a step of the spans.
 inline constexpr std::uint32_t kLargePurgeGranules = 512;
@@ -161,12 +162,13 @@ public:
     // end the process.  Complexity: O(1), and one more join for each block that came back during the turn of a different
     // thread.
     [[nodiscard]] CRUCIBLE_INLINE bool try_give(AddressWord first, ::foundation::core::ByteCount bytes) noexcept {
-        std::uint64_t const offset = static_cast<std::uint64_t>(first) - first_address_.load_acquire();
+        std::uint64_t const offset = static_cast<std::uint64_t>(first) - first_address_();
         if (offset >= kReservedBytes) return false;
+        if (offset % kGranuleBytes != 0) [[unlikely]]
+            refuse_give_(first, bytes);
         GranuleRun const run{::foundation::core::wrapping_narrow<std::uint32_t>(offset / kGranuleBytes),
                              granules_of_(bytes)};
-        if (offset % kGranuleBytes != 0 || !give_(run)) [[unlikely]]
-            refuse_give_(first, bytes);
+        give_(spaces_[run.first / kSpaceGranules], run, own_mark_(), first, bytes);
         return true;
     }
 
@@ -174,14 +176,12 @@ public:
     [[nodiscard]] bool try_give_address(AddressWord first) noexcept;
     [[nodiscard]] GranuleRun run_of_address(AddressWord first) const noexcept;
     [[nodiscard]] bool holds(AddressWord first) const noexcept {
-        return static_cast<std::uint64_t>(first) - first_address_.load_acquire() < kReservedBytes;
+        return static_cast<std::uint64_t>(first) - first_address_() < kReservedBytes;
     }
 
-    // False when no such move can come: no large block was there yet, or the process made its last move.  Complexity: two
-    // loads.
-    [[nodiscard]] CRUCIBLE_INLINE bool can_move_pages() const noexcept {
-        return is_open() && page_moves_.load_acquire() < kMostPageMoves;
-    }
+    // False when no such move can come: no large block was there yet, or the process made its last move.  Complexity: one
+    // load.
+    [[nodiscard]] CRUCIBLE_INLINE bool can_move_pages() const noexcept { return moves_left_.load_acquire() > 0; }
     // Moves the pages of free granules into the place, which is a whole count of granules at a whole count of itself, and
     // whose bytes nobody needs.  True when each page of the place has a frame then (the frames for a chunk).  Complexity:
     // O(1), the search of a space and one call of the kernel.
@@ -235,8 +235,14 @@ private:
     static constexpr std::uint32_t kTableGranules = ::foundation::core::wrapping_narrow<std::uint32_t>(
         (kMiddleBytes + kRecordBytes + (kUnitBytes - 1)) / kUnitBytes * kFewestGranules);
     static constexpr std::uint64_t kReservedBytes = std::uint64_t{kSpaceCount} * kSpaceGranules * kGranuleBytes;
+
     // No block has an offset from this address, so it stands for the reservation before it is there.
     static constexpr std::uint64_t kNoReservation = std::uint64_t{1} << 63;
+
+    // The address of the first granule, or kNoReservation.
+    [[nodiscard]] CRUCIBLE_INLINE std::uint64_t first_address_() const noexcept {
+        return first_word_.load_acquire() ^ kNoReservation;
+    }
 
     // A place of a space.  A take that finds none gives the place with no granule.
     struct Found final {
@@ -254,11 +260,13 @@ private:
         return mark_of_process(::foundation::os::current_fork_epoch().raw());
     }
 
-    // The give of a run that lies in the reservation, or false for one that is no live block.
-    [[nodiscard]] CRUCIBLE_INLINE bool give_(GranuleRun run) noexcept {
+    // The give of a run of the space.  It is one function that the caller goes on into, so the caller saves no register.
+    [[gnu::noinline]] void give_(LargeSpace& space, GranuleRun run, TurnMark own, AddressWord first,
+                                 ::foundation::core::ByteCount bytes) noexcept {
         // The next owner can have the bytes right after the give, so the poison comes before it.
-        poison_run_(run);
-        return spaces_[run.first / kSpaceGranules].try_give(run, own_mark_());
+        ::foundation::os::poison_bytes(bytes_at_(static_cast<std::uint64_t>(first)), run.count * kGranuleBytes);
+        if (!space.try_give(run, own)) [[unlikely]]
+            refuse_give_(first, bytes);
     }
 
     // The fewest bytes of a block (LargeSpace::kFewestGranules).
@@ -276,36 +284,36 @@ private:
             ::foundation::os::read_cpu_node(::foundation::os::CpuNodeWay{node_way_.load_acquire()});
         if (node >= kNodesWithSpaces) [[unlikely]]
             return AddressWord{0};
-        return take_on_<Old>(node, granules_of_(bytes), old);
+        return take_on_<Old>(group_of_(node), granules_of_(bytes), old);
     }
-    // A block for a thread on the node.
+    // The spaces of a node, and the node of such a group of spaces.
+    [[nodiscard]] CRUCIBLE_INLINE std::uint32_t group_of_(std::uint32_t node) const noexcept {
+        return node ^ first_node_.load_acquire();
+    }
+    // A block for a thread on the node of the group.
     template <class Old>
-    [[nodiscard]] CRUCIBLE_INLINE AddressWord take_on_(std::uint32_t node, std::uint32_t count, Old old) noexcept {
-        ShortTake const taken = spaces_[node * kSpacesOfNode].take_short(count, own_mark_());
+    [[nodiscard]] CRUCIBLE_INLINE AddressWord take_on_(std::uint32_t group, std::uint32_t count, Old old) noexcept {
+        ShortTake const taken = spaces_[group * kSpacesOfNode].take_short(count, own_mark_());
         if (taken.end != ShortEnd::owned) [[unlikely]]
-            return take_other_<Old>(node, count, taken, old);
+            return take_other_<Old>(group, count, taken, old);
         old.add_run(GranuleRun{taken.first, count});
         return address_of_(GranuleRun{taken.first, count});
     }
-    CRUCIBLE_INLINE void poison_run_(GranuleRun run) const noexcept {
-        ::foundation::os::poison_bytes(bytes_at_(first_address_.load_acquire() + run.first * kGranuleBytes),
-                                       run.count * kGranuleBytes);
-    }
     // The address of a run, whose bytes the owner can write from here on.
     [[nodiscard]] CRUCIBLE_INLINE AddressWord address_of_(GranuleRun run) const noexcept {
-        std::uint64_t const address = first_address_.load_acquire() + run.first * kGranuleBytes;
+        std::uint64_t const address = first_address_() + run.first * kGranuleBytes;
         ::foundation::os::unpoison_bytes(bytes_at_(address), run.count * kGranuleBytes);
         return AddressWord{address};
     }
     // Goes on with a short take of the first space of the node that did not end.  It is one function for each of the two
     // forms, with no copy in the callers.
     template <class Old>
-    [[nodiscard, gnu::noinline]] AddressWord take_other_(std::uint32_t node, std::uint32_t count, ShortTake begun,
+    [[nodiscard, gnu::noinline]] AddressWord take_other_(std::uint32_t group, std::uint32_t count, ShortTake begun,
                                                          Old old) noexcept {
         TurnMark const own = own_mark_();
-        Found found{node * kSpacesOfNode, spaces_[node * kSpacesOfNode].place_of(begun)};
+        Found found{group * kSpacesOfNode, spaces_[group * kSpacesOfNode].place_of(begun)};
         if (begun.end == ShortEnd::busy) {
-            found.space = wait_for_space_(node, own);
+            found.space = wait_for_space_(group, own);
             if (found.space == kSpaceCount) return AddressWord{0};
         }
         if (found.place.is_empty()) {
@@ -331,9 +339,12 @@ private:
         return address_of_(block.run);
     }
 
-    // The turn of a space of the node, whose first space was busy, or kSpaceCount when a fork cut off each turn.
+    // The first space from the given one on that had a block, or kSpaceCount.  The other spaces can have no page, so the
+    // purge does not read them.  Complexity: one load.
+    [[nodiscard]] std::uint32_t next_started_(std::uint32_t from) const noexcept;
+    // The turn of a space of the group, whose first space was busy, or kSpaceCount when a fork cut off each turn.
     // Complexity: O(n) for n looks at the turns, until one is free.
-    [[nodiscard, gnu::cold, gnu::noinline]] std::uint32_t wait_for_space_(std::uint32_t node, TurnMark own) noexcept;
+    [[nodiscard, gnu::cold, gnu::noinline]] std::uint32_t wait_for_space_(std::uint32_t group, TurnMark own) noexcept;
     // Writes zero over the old granules of a block.
     void clear_old_(AddressWord block, ::foundation::core::ByteCount bytes, OldRuns const& old) const noexcept;
 
@@ -369,14 +380,19 @@ private:
     void return_step_(PurgeCensus& census) noexcept;
 
     alignas(128)::foundation::core::Atomic<std::uint64_t> state_{kClosed};
-    // The address of the first granule, or kNoReservation.
-    ::foundation::core::Atomic<std::uint64_t> first_address_{kNoReservation};
+    // The address of the first granule with the bits of kNoReservation changed, so zero names no reservation.  Each word of
+    // this object starts at zero, so the object has no page in the file of the program.
+    ::foundation::core::Atomic<std::uint64_t> first_word_{0U};
     // How the process reads the node of a CPU.
     ::foundation::core::Atomic<std::uint32_t> node_way_{std::uint32_t{0}};
+    // The node of the first take, which has the first spaces.  So a process on one node has no closed map in front of its
+    // blocks.
+    ::foundation::core::Atomic<std::uint32_t> first_node_{std::uint32_t{0}};
     // The spaces that had a block, one bit for each.
     ::foundation::core::Atomic<std::uint32_t> started_{std::uint32_t{0}};
-    // The moves of pages into chunks, and kMostPageMoves more for each refused one (the frames for a chunk).
-    ::foundation::core::Atomic<std::uint32_t> page_moves_{std::uint32_t{0}};
+    // The moves of pages into chunks that can still come (the frames for a chunk).  It is zero before the reservation, and a
+    // refused move takes kMostPageMoves from it.  So it goes below zero when some threads move at one time.
+    ::foundation::core::Atomic<std::int32_t> moves_left_{std::int32_t{0}};
     // The space of the pass, and the one of the call.  Only the purger uses them.
     std::uint32_t purge_space_ = 0;
     std::uint32_t call_space_ = 0;

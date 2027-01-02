@@ -384,17 +384,17 @@ OwnedChunk ChunkSource::start_chunk(ClaimedChunk claimed, ChunkOwner owner) noex
     ChunkBuilt const chunk_built = chunk_records_.build(RecordIndex{chunk.raw()});
     ChunkView const view = chunk_records_.view();
     view.at(chunk_built)->set_owner(owner);
-    // No page of a fresh chunk has a frame, or each one has a frame of a free large
-    // granule (the page sets of foundation/alloc/Metadata.h).
-    bool const has_frames = move_free_pages_into_(chunk);
-    view.at(chunk_built)->set_unit_set(PageSet::clean, has_frames ? UnitBits{} : kEachUnit);
-    if (has_frames) view.at(chunk_built)->note_free_frames();
+    // No page of a fresh chunk has a frame (the page sets of
+    // foundation/alloc/Metadata.h).
+    view.at(chunk_built)->set_unit_set(PageSet::clean, kEachUnit);
     // The first life of the chunk starts, and the owner heap keeps the chunk
     // by its address, so the owned lease parks in the record (the chunk
     // states of foundation/alloc/Metadata.h).
     mint_record_lease<ChunkOwned>(detail::RecordLeaseKey{}, view, chunk_built).park(detail::RecordLeaseKey{});
     window_.write_owner_(chunk, owner);
     process_held_memory.note_mapped(core::ByteCount{kChunkBytes});
+    if (process_large_blocks.can_move_pages()) [[unlikely]]
+        move_free_pages_into_(chunk_built);
     return mint_owned_(chunk);
 }
 
@@ -495,14 +495,18 @@ core::Result<ChunkBuilt, ChunkRelease> ChunkSource::end_owned_life_(OwnedChunk c
     return built;
 }
 
-bool ChunkSource::move_free_pages_into_(ChunkIndex chunk) noexcept {
-    if (!process_large_blocks.can_move_pages()) return false;
-    return committed_part_of_(chunk, core::ByteCount{std::size_t{0}}, core::ByteCount{kChunkBytes})
-        .match(
-            [this](os::CommittedRange whole) noexcept {
-                return process_large_blocks.move_free_pages(window_.window_, whole);
-            },
-            []() noexcept { return false; });
+void ChunkSource::move_free_pages_into_(ChunkBuilt chunk) noexcept {
+    bool const has_frames = committed_part_of_(ChunkIndex{chunk.index().raw()}, core::ByteCount{std::size_t{0}},
+                                               core::ByteCount{kChunkBytes})
+                                .match(
+                                    [this](os::CommittedRange whole) noexcept {
+                                        return process_large_blocks.move_free_pages(window_.window_, whole);
+                                    },
+                                    []() noexcept { return false; });
+    if (!has_frames) return;
+    auto const meta = chunk_records_.view().at(chunk);
+    meta->set_unit_set(PageSet::clean, UnitBits{});
+    meta->note_free_frames();
 }
 
 OwnedChunk ChunkSource::restart_chunk_(ChunkBuilt chunk, RestKind kind, ChunkOwner owner) noexcept {
@@ -520,25 +524,26 @@ OwnedChunk ChunkSource::restart_chunk_(ChunkBuilt chunk, RestKind kind, ChunkOwn
     meta->set_role(ChunkRole::slabs);
     meta->set_free_units(UnitMap{});
     meta->set_purge_refusals(PurgeRefusals{});
-    ChunkIndex const index{chunk.index().raw()};
-    os::unpoison_bytes(first_byte_of_chunk(window_.record(), index), kChunkBytes);
     // The purge took the frames of a purged chunk, and a dirty chunk can hold
-    // each of its frames (the page sets of foundation/alloc/Metadata.h).  A purged
-    // chunk can get the frames of free large granules.
-    bool const has_frames = kind == RestKind::dirty || move_free_pages_into_(index);
+    // each of its frames (the page sets of foundation/alloc/Metadata.h).
     meta->set_unit_set(PageSet::aged, UnitBits{});
-    meta->set_unit_set(PageSet::clean, has_frames ? UnitBits{} : kEachUnit);
+    meta->set_unit_set(PageSet::clean, kind == RestKind::purged ? kEachUnit : UnitBits{});
     meta->forget_free_frames();
-    if (has_frames) meta->note_free_frames();
+    if (kind == RestKind::dirty) meta->note_free_frames();
     // The last owner took each page of the chunk out of its boxes.
     meta->set_box_marks(BoxMarks{});
     meta->set_owner(owner);
     mint_record_lease<ChunkOwned>(detail::RecordLeaseKey{}, view, chunk).park(detail::RecordLeaseKey{});
+    ChunkIndex const index{chunk.index().raw()};
+    os::unpoison_bytes(first_byte_of_chunk(window_.record(), index), kChunkBytes);
     window_.write_owner_(index, owner);
-    if (kind == RestKind::purged)
+    if (kind == RestKind::purged) {
         process_held_memory.note_mapped(core::ByteCount{kChunkBytes});
-    else
+        if (process_large_blocks.can_move_pages()) [[unlikely]]
+            move_free_pages_into_(chunk);
+    } else {
         process_held_memory.look_at_limit();
+    }
     return mint_owned_(index);
 }
 

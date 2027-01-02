@@ -407,20 +407,16 @@ struct BusyPurger final {
 // The addresses of the spaces of the process.
 class Spaces final {
 public:
-    // The first block of the node 0 stands in the mapping that begins with the first space.
+    // The first block of the process stands in the mapping that begins with the first space.
     explicit Spaces(TestRunnerCtx const& test) noexcept {
         core::ByteCount const bytes{3 * kMiB};
         alloc::AddressWord const opened = alloc::process_large_blocks.take(bytes);
-        CRUCIBLE_TEST_ASSERT(test, alloc::process_large_blocks.try_give(opened, bytes));
-        // The hole of the first block covers less than half of this one, so the space of the node 0 serves it.
-        core::ByteCount const longer{7 * kMiB};
-        alloc::AddressWord const low = RootTesting::take_large_on(test.cap(), 0, longer);
         constexpr std::uint64_t kSpaceBytes = std::uint64_t{alloc::kSpaceGranules} * kGranule;
-        range_.first = ::crucible::test::record_of_mapping(test, static_cast<std::uint64_t>(low))
+        range_.first = ::crucible::test::record_of_mapping(test, static_cast<std::uint64_t>(opened))
                            .expect("a mapping holds the block")
                            .range.first;
         range_.end = range_.first + alloc::kSpaceCount * kSpaceBytes;
-        CRUCIBLE_TEST_ASSERT(test, alloc::process_large_blocks.try_give(low, longer));
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_large_blocks.try_give(opened, bytes));
         CRUCIBLE_TEST_ASSERT(test, !alloc::process_large_blocks.holds(alloc::AddressWord{range_.first - 1})
                                        && alloc::process_large_blocks.holds(alloc::AddressWord{range_.first})
                                        && !alloc::process_large_blocks.holds(alloc::AddressWord{range_.end}));

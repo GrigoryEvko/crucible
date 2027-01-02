@@ -179,7 +179,7 @@ public:
             if (block != AddressWord{0}) [[likely]]
                 return block;
         }
-        return take(bytes);
+        return try_take_block_span_(bytes);
     }
     // A large block whose bytes read zero, or the address 0 when no space serves the bytes.  The caller then asks for a
     // zeroed span.  Complexity: the same take, and one write over the old bytes.
@@ -247,7 +247,7 @@ public:
         // The heap is the next thing that the thread asks for, so its page comes beside this give.
         ::foundation::core::prefetch<::foundation::core::PrefetchAccess::read, 3>(current_front());
         if (!process_large_blocks.try_give(first, bytes)) [[unlikely]]
-            release(first, bytes);
+            give_block_span_(first, bytes);
     }
 
     // The take of a block that goes back by its address alone, or the address 0 for a refusal, and the release of such a

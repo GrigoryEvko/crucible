@@ -306,9 +306,31 @@ core::Result<Reservation, Errno> reserve_read_write(ByteCount bytes, ReserveAlig
     return reserve_with(bytes, alignment, ReserveAccess::read_write, kProtectReadWrite, CommitCount::none);
 }
 
+namespace {
+
+// A closed map of the bytes.  A kernel of version 6.7 or a subsequent version starts a map of whole huge pages at a huge
+// page by itself.  So the first map of such a count has no slack, and there is no edge to give back.  With another start,
+// that map goes back, and the map with the slack comes.
+[[nodiscard]] core::Result<Reservation, Errno> map_closed(ByteCount bytes, ReserveAlignment alignment) noexcept {
+    std::size_t const huge_bytes = core::kHugePageBytes.raw();
+    if (alignment == ReserveAlignment::huge_page && bytes.raw() % huge_bytes == 0) {
+        CRUCIBLE_TRY(mapped, map_with(bytes.raw(), kProtectNone, CommitCount::none));
+        std::size_t const page_bytes = read_page_bytes();
+        if (word_of(mapped) % huge_bytes == 0) {
+            return detail::PageSourceDoor::build(mapped, bytes.raw(), page_bytes, detail::MapEdges{}, alignment,
+                                                 ReserveAccess::read_write);
+        }
+        // A map that the kernel does not end stays closed, so it costs only addresses.
+        static_cast<void>(unmap_edge(mapped, bytes.raw(), page_bytes));
+    }
+    return reserve_with(bytes, alignment, ReserveAccess::read_write, kProtectNone, CommitCount::none);
+}
+
+}  // namespace
+
 // A refusal of the lock ends the reservation, which unmaps its range.
 core::Result<Reservation, Errno> reserve_closed(ByteCount bytes, ReserveAlignment alignment) noexcept {
-    CRUCIBLE_TRY(reserved, reserve_with(bytes, alignment, ReserveAccess::read_write, kProtectNone, CommitCount::none));
+    CRUCIBLE_TRY(reserved, map_closed(bytes, alignment));
     CRUCIBLE_TRY(locked, detail::PageSourceDoor::lock_at_touch(reserved));
     static_cast<void>(locked);
     return reserved;
@@ -890,18 +912,13 @@ core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {
 
 namespace {
 
-// False when the kernel can refuse to map a place again whose map it just ended: under a limit of the address space, and
-// when each commit counts against a limit of the host.  A host that does not tell its state counts as such a one.
+// False when a limit of the address space can refuse to map a place again whose map the kernel just ended.
 [[nodiscard]] bool can_map_an_ended_place() noexcept {
     KernelLimit limit{};
     bool const is_told =
         unit_of(raw_syscall(key_of<Syscall::getrlimit>(), kLimitOfAddressSpace, static_cast<void const*>(&limit)))
             .is_ok();
-    if (!is_told || limit.soft != ~std::uint64_t{0}) return false;
-    // The mode is one digit and a newline: 0 and 1 admit a commit with no such limit, and 2 does not.
-    core::FixedText<8> mode{};
-    if (detail::read_file_floor_("/proc/sys/vm/overcommit_memory", mode).is_err()) return false;
-    return mode.view() == core::TextView{"0\n"} || mode.view() == core::TextView{"1\n"};
+    return is_told && limit.soft == ~std::uint64_t{0};
 }
 
 // Maps the place of a refused move again, whose map the kernel ended.  A place that another map took since then, and a
@@ -919,13 +936,21 @@ CRUCIBLE_COLD void map_lost_place(std::uint8_t* place, std::size_t bytes, Errno 
 
 }  // namespace
 
+// The mode is one digit and a newline: 0 and 1 admit a commit with no limit of all commits, and 2 does not.
+HostCommit read_host_commit() noexcept {
+    core::FixedText<8> mode{};
+    if (detail::read_file_floor_("/proc/sys/vm/overcommit_memory", mode).is_err()) return HostCommit::limited;
+    bool const has_no_limit = mode.view() == core::TextView{"0\n"} || mode.view() == core::TextView{"1\n"};
+    return has_no_limit ? HostCommit::has_no_limit : HostCommit::limited;
+}
+
 core::Result<core::Unit, Errno> Reservation::move_pages_from(Reservation const& source, CommittedRange const& from,
-                                                             CommittedRange const& to) noexcept {
+                                                             CommittedRange const& to, HostCommit host) noexcept {
     std::uint8_t* const taken = source.first_of_(from);
     std::uint8_t* const place = first_of_(to);
     std::size_t const bytes = to.size().raw();
     CRUCIBLE_FATAL_INVARIANT(from.size() == to.size());
-    if (!can_map_an_ended_place()) return core::err(Errno::enomem);
+    if (host != HostCommit::has_no_limit || !can_map_an_ended_place()) return core::err(Errno::enomem);
     // This advice only makes one page the first one that the kernel would swap, and the kernel refuses it for a locked map.
     CRUCIBLE_TRY(is_unlocked, unit_of(raw_syscall(key_of<Syscall::madvise>(), taken, page_bytes_, kAdviseCold)));
     static_cast<void>(is_unlocked);

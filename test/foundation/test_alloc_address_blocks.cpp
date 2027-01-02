@@ -12,8 +12,6 @@
 //   - The heap tells its slots and its spans from the memory of another owner, also when a map of that owner starts where
 //     a span does and holds the words that stand in front of a block.
 //   - A second release of a block, an address inside of one and an address outside of the allocator end the process.
-//   - A thread keeps the last large block that it gave for its next take of the same size.  The next block takes its
-//     place, slow paths of the heap give it home, and a second release of it ends the process.
 // Each case but the one of the spans runs two times: with the large blocks, and then with none, so the slots and the spans
 // serve each size.
 
@@ -361,48 +359,6 @@ void wrong_address_ends_the_process(TestRunnerCtx const& test) {
     pass(test, "  wrong_address_ends_the_process: PASSED\n");
 }
 
-// The kept block of foundation/alloc/AmbientBlock.h.
-void thread_keeps_its_last_block(TestRunnerCtx const& test) {
-    auto const count_kept = []() noexcept { return alloc::process_large_blocks.census().kept; };
-    auto const count_blocks = []() noexcept { return alloc::process_large_blocks.census().blocks; };
-    alloc::current_heap().flush_bins();
-    std::uint32_t const others = count_blocks();
-    Held const low = take(test, kMiB, 1);
-    Held const high = take(test, kMiB, 2);
-    give(test, low);
-    CRUCIBLE_TEST_ASSERT(test, count_kept() == 1 && count_blocks() == others + 1);
-    // The hole behind the two blocks serves another size, and the kept block serves its own size.
-    Held const longer = take(test, kMiB + 64, 3);
-    Held const again = take(test, kMiB, 4);
-    CRUCIBLE_TEST_ASSERT(test, longer.first != low.first && again.first == low.first && count_kept() == 0);
-    give(test, again);
-    give(test, high);
-    CRUCIBLE_TEST_ASSERT(test, count_kept() == 1 && count_blocks() == others + 1);
-    expect_dies(
-        test,
-        [first = high.first]() noexcept {
-            TestRunnerCtx const own{::foundation::effects::testing::test()};
-            RawHeap::release_address(own.cap(), first);
-        },
-        "names no block of the allocator");
-    // A block of more than 2 MiB goes to its space at once.
-    Held const wide = take(test, kUnitBytes + 64, 5);
-    give(test, wide);
-    CRUCIBLE_TEST_ASSERT(test, count_kept() == 1 && take(test, kMiB, 6).first == high.first);
-    RawHeap::release_address(test.cap(), high.first);
-    // Each refill of a bin is a slow path, and enough of them give the block home.
-    LiveBlocks<4 * alloc::kIdleBinPeriod> slots{};
-    while (!slots.is_full())
-        slots.add(take(test, alloc::kLargestDoorSlotBytes, slots.size()));
-    CRUCIBLE_TEST_ASSERT(test, count_kept() == 0 && count_blocks() == others + 1);
-    while (slots.size() != 0)
-        give(test, slots.remove(0));
-    give(test, longer);
-    alloc::current_heap().flush_bins();
-    CRUCIBLE_TEST_ASSERT(test, count_kept() == 0 && count_blocks() == others);
-    pass(test, "  thread_keeps_its_last_block: PASSED\n");
-}
-
 }  // namespace
 
 int main() {
@@ -418,7 +374,6 @@ int main() {
         wrong_address_ends_the_process(test);
     };
     run_each_case();
-    thread_keeps_its_last_block(test);
     CRUCIBLE_TEST_ASSERT(test,
                          alloc::process_large_blocks.is_open() && alloc::process_large_blocks.census().blocks == 0);
     ::foundation::heap::RootTesting::close_large_range(test.cap());

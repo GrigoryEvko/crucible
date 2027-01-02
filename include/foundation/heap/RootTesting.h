@@ -33,8 +33,7 @@
 //   RootTesting::close_large_range(test)
 //                                   closes the spaces of the large blocks of the
 //                                   process, so each later take of more than
-//                                   128 KiB asks a slab or the span source (the
-//                                   closed range)
+//                                   2 MiB asks the span source (the closed range)
 //   RootTesting::leave_range_start(test)
 //                                   leaves the start of that range in the middle,
 //                                   as a fork beside the first large take does
@@ -235,7 +234,8 @@ class RootTestingDoor final : ::foundation::NoObject<RootTestingDoor> {
     // process has a large block already.
     [[nodiscard]] static AddressWord take_large_on_(std::uint32_t node, ::foundation::core::ByteCount bytes) noexcept {
         CRUCIBLE_PRE(process_large_blocks.is_open() && node < kNodesWithSpaces);
-        return process_large_blocks.take_on_<NoOldRuns>(node, LargeBlocks::granules_of_(bytes), NoOldRuns{});
+        return process_large_blocks.take_on_<NoOldRuns>(process_large_blocks.group_of_(node),
+                                                        LargeBlocks::granules_of_(bytes), NoOldRuns{});
     }
 
     // Takes the turn of a space of the node of a large block and keeps it, as a thread that lost its CPU or a fork in
@@ -247,8 +247,7 @@ class RootTestingDoor final : ::foundation::NoObject<RootTestingDoor> {
         space_beside_(block, space).end_turn();
     }
     [[nodiscard]] static LargeSpace& space_beside_(AddressWord block, std::uint32_t space) noexcept {
-        std::uint64_t const offset =
-            static_cast<std::uint64_t>(block) - process_large_blocks.first_address_.load_acquire();
+        std::uint64_t const offset = static_cast<std::uint64_t>(block) - process_large_blocks.first_address_();
         std::uint64_t const own = offset / (kGranuleBytes * kSpaceGranules);
         return process_large_blocks.spaces_[own / kSpacesOfNode * kSpacesOfNode + space];
     }

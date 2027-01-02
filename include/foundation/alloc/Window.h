@@ -837,9 +837,10 @@ private:
 
     // The new life of a chunk that a take got, for the owner.
     [[nodiscard]] OwnedChunk restart_chunk_(ChunkBuilt chunk, RestKind kind, ChunkOwner owner) noexcept;
-    // Gives a chunk with no page the pages of free large granules (the frames for a chunk of
-    // foundation/alloc/LargeBlocks.h).  True when each page of the chunk has a frame then.
-    [[nodiscard]] bool move_free_pages_into_(ChunkIndex chunk) noexcept;
+    // Gives a chunk with no page, which no other thread knows, the pages of free large granules (the frames for a chunk of
+    // foundation/alloc/LargeBlocks.h).  Its record tells then that each page has a frame.  With no such granules, it
+    // changes nothing.
+    [[gnu::cold, gnu::noinline]] void move_free_pages_into_(ChunkBuilt chunk) noexcept;
 
     // The committed range of the extent of the chunk, when the committed bit
     // of the extent is set, or none (the chunk source).  Complexity: one

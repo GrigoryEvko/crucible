@@ -332,6 +332,8 @@ void unused_place_gets_no_note(TestRunnerCtx const& test) {
     // A thread looks at the place and does not use it, because no granule of it has a frame.
     alloc::FreePlace refused = space.take(block.count);
     CRUCIBLE_TEST_ASSERT(test, refused.first() == block.first && space.count_frames(refused) == 0);
+    // A run with no granule can stand in the middle of a word.
+    CRUCIBLE_TEST_ASSERT(test, space.count_frames(alloc::GranuleRun{block.first + 1, 0}) == 0);
     space.put_back(std::move(refused));
     CRUCIBLE_TEST_ASSERT(test, space.census().is_whole && space.census().free_granules == block.count);
     // The next take of the count must ask the bits, and each granule gets its frame bit.

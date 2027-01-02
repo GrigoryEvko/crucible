@@ -389,6 +389,14 @@ enum class ReserveAccess : std::uint8_t {
 struct ReserveCapTag final {};
 using ReserveCap = core::Id<ReserveCapTag, std::size_t>;
 
+// Whether the host has a limit of all commits, which vm.overcommit_memory=2 turns on.
+enum class HostCommit : std::uint8_t {
+    limited,
+    has_no_limit,
+};
+// The state of the host now.  A host that does not tell it counts as one with the limit.  Complexity: three calls.
+[[nodiscard, gnu::cold]] HostCommit read_host_commit() noexcept;
+
 // The release of the pages of a committed range (the calls).
 enum class PurgeKind : std::uint8_t {
     // MADV_DONTNEED: the kernel takes each frame back at once, and each page
@@ -1014,15 +1022,16 @@ public:
     // The answer is einval on a kernel below 5.7, and for a source that the process locked in memory: up to some kernels,
     // the move ends the lock of the whole map of the source.
     // The answer is enomem in the two states where the kernel can end the map of the target and then refuse each new map.
-    // One is a limit of the address space, which the process can set below its size.  The other one is
-    // vm.overcommit_memory=2, where a different process can take the committed bytes of the target in between.  The door
-    // asks for the two states before it does anything, so both ranges keep their bytes.
+    // One is a limit of the address space, which the process can set below its size.  The other one is a host with a
+    // limit of all commits, where a different process can take the committed bytes of the target in between.  The door
+    // asks for the first state itself, and the caller gives the second one (read_host_commit), which is one for the
+    // whole host and seldom changes.  The door looks at both before it does anything, so both ranges keep their bytes.
     // The target becomes a map of its own, so the process has at most two more maps for each move.  Two moves whose
     // sources and targets lie beside each other in the same order share one map.
-    // Complexity: six calls and one page fault.  Two ranges at whole counts of 2 MiB move one entry of the page tables for
+    // Complexity: three calls and one page fault.  Two ranges at whole counts of 2 MiB move one entry of the page tables for
     // each 2 MiB, also when they hold pages of 4 KiB.
     [[nodiscard]] core::Result<core::Unit, Errno> move_pages_from(Reservation const& source, CommittedRange const& from,
-                                                                  CommittedRange const& to) noexcept;
+                                                                  CommittedRange const& to, HostCommit host) noexcept;
 
 private:
     friend struct detail::PageSourceDoor;
