@@ -432,6 +432,18 @@ public:
         bool has_tail = false;
     };
 
+    // The facts of at most ops held ops as a part that holds contents (foundation/alloc/PlaceFacts.h).
+    // One stage adds the newest op and takes the oldest ones away, and the chunks grow with the ops.
+    using value_type = HeldOp;
+    using place_size = ::fixy::ElementCount;
+    [[nodiscard]] static constexpr ::foundation::alloc::PlaceFacts place_facts_of(::fixy::ElementCount ops) noexcept {
+        return ::foundation::alloc::PlaceFacts{
+            .places = ops,
+            .order = ::foundation::alloc::EndOrder::first_in_first_out,
+            .when_full = ::foundation::alloc::FullAnswer::grows,
+        };
+    }
+
     // The op at index, counted from the oldest held op.  The index is below size().  The
     // columns of gather() hold the same facts, and this read needs no copy of them.  O(1).
     [[nodiscard]] HeldOp read_op(uint64_t index) const noexcept {
@@ -2033,6 +2045,12 @@ public:
         built_regions = 4,
         // The region that the publish stage took out of its message, to pack and to publish it.
         packed_region = 5,
+        // The ops that the detect stage holds for a later iteration.
+        held_ops = 6,
+        // The fingerprints of the ops in the history of the detector.
+        op_history = 7,
+        // The windows of that history in the table of the detector.
+        window_table = 8,
     };
     // The most messages of a part, and the most memory of them (bound_part of
     // foundation/alloc/Demand.h).
@@ -2046,10 +2064,9 @@ public:
     // too.  A region holds the records of its iteration, and the log bounds these, so the two rows
     // of the regions state the bound for a log of the largest budget.  With the log of the default
     // budget, the regions that wait hold at most RegionRowLimit::kSharedRows rows.  These stand in
-    // no row, because no type states their most bytes: the held ops and the history of the
-    // detector, the metadata log, the scratch of the build, the arrays of the packing, the
-    // region store and the tensor pool.
-    [[nodiscard]] static ::fixy::FixedArray<PartRow, 6> list_bounded_parts() noexcept;
+    // no row, because no type states their most bytes: the metadata log, the scratch of the build,
+    // the arrays of the packing, the region store and the tensor pool.
+    [[nodiscard]] static ::fixy::FixedArray<PartRow, 9> list_bounded_parts() noexcept;
 
 private:
     // The build stage is the one writer of the two.

@@ -217,6 +217,12 @@ static_assert(BuiltRegion::RECORD_BYTES + BuiltRegion::MOST_OP_BYTES - (kScalarS
                      std::type_identity<::foundation::core::ArenaParcel<Brand, Elements...>>) consteval {
                      return (sizeof(Elements) + ...);
                  }(std::type_identity<BuiltRegion::Parcel>{}));
+// The facts of the held ops for a count of ops.  The queues grow with the ops, so no op gets lost.
+static_assert(::foundation::alloc::StatesPlacesOfSize<PendingOps> && !::foundation::alloc::StatesPlaces<PendingOps>);
+static_assert(PendingOps::place_facts_of(::fixy::ElementCount{size_t{7}})
+              == ::foundation::alloc::PlaceFacts{.places = ::fixy::ElementCount{size_t{7}},
+                                                 .order = ::foundation::alloc::EndOrder::first_in_first_out,
+                                                 .when_full = ::foundation::alloc::FullAnswer::grows});
 // The regions that wait hold at most the records of one log of the default budget: 176 MiB of records, and
 // the other bytes of their rows, less than one and a half times that.
 static_assert(size_t{RegionRowLimit::kSharedRows} * sizeof(TensorMeta) == size_t{176} << 20);

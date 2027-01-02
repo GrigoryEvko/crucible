@@ -262,6 +262,18 @@ template <class Part, class Owner>
     return Part::place_facts_of(typename Part::place_size{number_of_size_t<Part>{Owner::most_rows.raw()}});
 }
 
+// The reason of a part that loses nothing, for a type around the part.  A part that waits or grows
+// names none.
+template <class Part>
+struct LossOf {};
+template <class Part>
+    requires requires {
+        { Part::no_loss } -> std::convertible_to<NoLoss>;
+    }
+struct LossOf<Part> {
+    static constexpr NoLoss no_loss = Part::no_loss;
+};
+
 }  // namespace detail
 
 // Such a part in the class Owner, which states the largest size that it gives the mint as its
@@ -271,10 +283,9 @@ template <class Part, class Owner>
 template <class Part, class Owner>
     requires detail::SizeHoldsRowsOf<Part, Owner>
           && (detail::can_be_true_of_<Part>(detail::facts_within_<Part, Owner>()))
-struct PartWithin final {
+struct PartWithin final : detail::LossOf<Part> {
     using value_type = typename detail::ContentOf<Part>::type;
     static constexpr core::ElementCount most_rows = Owner::most_rows;
-    static constexpr NoLoss no_loss = Part::no_loss;
     [[nodiscard]] static consteval PlaceFacts place_facts() noexcept { return detail::facts_within_<Part, Owner>(); }
 
     Part part;

@@ -376,6 +376,14 @@ struct PublishHand {
     ::fixy::Option<Received> stashed{};
 };
 
+// The most ops that the detect stage holds for a later iteration.  It drops the ops that no iteration
+// can claim after each op, so the newest op stands beside the most of them for a moment
+// (DetectState::drop_unclaimable_ops).
+struct HeldOpLimit {
+    static constexpr ::fixy::ElementCount most_rows{
+        ::fixy::strict_add(size_t{IterationDetector::MAX_HELD_OPS}, size_t{1})};
+};
+
 }  // namespace
 
 // Receives one item for a stage, or no value at the end of its stream: with the
@@ -792,7 +800,7 @@ private:
 };
 
 // The rows are constants, so a type of a message that loses its bound stops the build here.
-::fixy::FixedArray<BackgroundThread::PartRow, 6> BackgroundThread::list_bounded_parts() noexcept {
+::fixy::FixedArray<BackgroundThread::PartRow, 9> BackgroundThread::list_bounded_parts() noexcept {
     using ::foundation::alloc::bound_part;
     using ::foundation::alloc::PartBound;
     using detail::bg_pipeline::BuildHand;
@@ -831,12 +839,19 @@ private:
     static constexpr PartBound packed{.contents = one,
                                       .memory = {.heap = BuiltRegion::most_arena_bytes(
                                                      ::fixy::ElementCount{size_t{RegionRowLimit::kMostOfOne}}, one)}};
-    return ::fixy::FixedArray<PartRow, 6>{PartRow{.part = MessagePart::trace_ring, .bound = ring},
+    static constexpr PartBound held =
+        bound_part<::foundation::alloc::PartWithin<PendingOps, detail::bg_pipeline::HeldOpLimit>>();
+    static constexpr PartBound history = bound_part<IterationHistory>();
+    static constexpr PartBound windows = bound_part<IterationWindowTable>();
+    return ::fixy::FixedArray<PartRow, 9>{PartRow{.part = MessagePart::trace_ring, .bound = ring},
                                           PartRow{.part = MessagePart::trace_batches, .bound = batches},
                                           PartRow{.part = MessagePart::build_works, .bound = works},
                                           PartRow{.part = MessagePart::gathered_ops, .bound = gathered},
                                           PartRow{.part = MessagePart::built_regions, .bound = regions},
-                                          PartRow{.part = MessagePart::packed_region, .bound = packed}};
+                                          PartRow{.part = MessagePart::packed_region, .bound = packed},
+                                          PartRow{.part = MessagePart::held_ops, .bound = held},
+                                          PartRow{.part = MessagePart::op_history, .bound = history},
+                                          PartRow{.part = MessagePart::window_table, .bound = windows}};
 }
 
 namespace {

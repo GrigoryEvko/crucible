@@ -1620,6 +1620,27 @@ void test_each_op_makes_at_most_one_chunk_and_one_bucket() {
     ::fixy::check::pass(kTest, "  test_one_chunk_and_one_bucket:   PASSED\n");
 }
 
+// A stream with no period fills the history, and then each op takes the place of the oldest one.  The
+// chunks and the buckets stay inside the bounds that the two parts state, and both bounds are close:
+// the history gets to all of its ops, and the table to one bucket less than its most slots.
+void test_a_full_history_stays_inside_its_bounds() {
+    constexpr uint64_t kChunk = 1024;
+    constexpr uint64_t kMostOps = crucible::IterationHistory::place_facts().places.raw();
+    constexpr uint64_t kMostSlots = crucible::IterationWindowTable::place_facts().places.raw();
+    IterationDetector d;
+    uint64_t most_chunks = 0;
+    uint64_t most_slots = 0;
+    for (uint64_t i = 0; i < kMostOps + 4 * kChunk; i++) {
+        static_cast<void>(d.check(kAlloc, H(i)));
+        most_chunks = ::fixy::max(most_chunks, d.history_chunks());
+        most_slots = ::fixy::max(most_slots, d.table_buckets() * kChunk);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, !d.confirmed);
+    CRUCIBLE_TEST_ASSERT(kTest, most_chunks >= kMostOps / kChunk && most_chunks <= kMostOps / kChunk + 1);
+    CRUCIBLE_TEST_ASSERT(kTest, most_slots <= kMostSlots && most_slots + 2 * kChunk > kMostSlots);
+    ::fixy::check::pass(kTest, "  test_full_history_bounds:        PASSED\n");
+}
+
 // A detector whose first op came after a mark never searched, so it holds no
 // table.  After reset() the search starts, and it finds the period.
 void test_a_reset_after_marks_starts_the_search() {
@@ -1757,6 +1778,7 @@ int main() {
     test_a_run_of_opaque_ops_gives_no_period();
     test_reset_clears_everything();
     test_each_op_makes_at_most_one_chunk_and_one_bucket();
+    test_a_full_history_stays_inside_its_bounds();
     test_a_reset_after_marks_starts_the_search();
     test_the_table_holds_no_bucket_outside_the_search();
     test_typestate_witness_minting();

@@ -10,11 +10,13 @@
 //
 // The detect stage of the background pipeline is the one writer of both.
 
+#include <cstddef>
 #include <cstdint>
 
 #include <fixy/Core.h>
 #include <fixy/Refined.h>
 #include <foundation/Platform.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/reflect/Mix.h>
 
@@ -36,6 +38,19 @@ public:
 
     // The most ops that the detector holds.
     static constexpr uint32_t MAX_OPS = uint32_t{1} << 19;
+
+    // The facts of the history as a part that holds ops (foundation/alloc/PlaceFacts.h).  The
+    // detector forgets the oldest op before it adds one to MAX_OPS ops, and the chunks grow with the
+    // ops.  A content is the row of an op: its two fingerprints and its link.
+    using value_type = ::fixy::Record<uint64_t, uint64_t, uint32_t>;
+    static constexpr ::fixy::ElementCount most_rows{size_t{MAX_OPS}};
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        return ::foundation::alloc::PlaceFacts{
+            .places = most_rows,
+            .order = ::foundation::alloc::EndOrder::first_in_first_out,
+            .when_full = ::foundation::alloc::FullAnswer::grows,
+        };
+    }
 
     // A square of P ops ending at window start s needs the keys of
     // [s - 2P, s + K) and the prefix before s - 2P.
@@ -302,7 +317,24 @@ private:
 //
 // Each door takes the history and the oldest start of a window in the table.
 class IterationWindowTable {
+    static constexpr size_t BUCKET_SLOTS = 1024;
+
 public:
+    // The facts of the table as a part that holds windows (foundation/alloc/PlaceFacts.h).  It holds at
+    // most one window for each op of the history.  A new bucket comes only while 3 of 8 slots are
+    // full, and a rebuild makes buckets up to the same share.  So the slots are at most 8/3 of the
+    // ops, and one bucket more.
+    using value_type = IterationWindowSlot;
+    static constexpr ::fixy::ElementCount most_rows{
+        ::fixy::strict_add(::fixy::strict_mul(size_t{IterationHistory::MAX_OPS}, size_t{8}) / 3 + 1, BUCKET_SLOTS)};
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        return ::foundation::alloc::PlaceFacts{
+            .places = most_rows,
+            .order = ::foundation::alloc::EndOrder::none,
+            .when_full = ::foundation::alloc::FullAnswer::grows,
+        };
+    }
+
     // The count of the full slots.
     [[nodiscard]] uint64_t used() const noexcept { return used_; }
     [[nodiscard]] uint64_t bucket_count() const noexcept { return slots_.size() / BUCKET_SLOTS; }
@@ -385,7 +417,6 @@ public:
     }
 
 private:
-    static constexpr size_t BUCKET_SLOTS = 1024;
     using Bucket = ::fixy::FixedArray<IterationWindowSlot, BUCKET_SLOTS>;
 
     // The windows of one group of a rebuild.
