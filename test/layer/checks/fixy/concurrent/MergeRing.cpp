@@ -100,6 +100,7 @@ static_assert(!std::is_convertible_v<LaneCells, LaneQuota> && !std::is_convertib
 // lanes has facts only for a count of lanes, so its type alone states none.
 using MintedRing = MergeRing<std::uint64_t, LaneCells{8}, lanes_of_the_mint, MergeOwner, LaneQuota{3}>;
 static_assert(::foundation::alloc::StatesPlaces<Ring> && !::foundation::alloc::StatesPlaces<MintedRing>);
+static_assert(::foundation::alloc::StatesPlacesOfSize<MintedRing>);
 // In the smallest lane, the consumer holds back no more than the ring has (StatesPlaces).
 static_assert(
     ::foundation::alloc::StatesPlaces<MergeRing<std::uint64_t, LaneCells{1}, LaneCount{1}, MergeOwner, LaneQuota{1}>>);

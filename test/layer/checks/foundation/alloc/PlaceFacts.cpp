@@ -65,6 +65,43 @@ struct Nameless {
         return PlaceFacts{.places = count_of(4), .when_full = FullAnswer::waits};
     }
 };
+// A part whose contents each thread of a side reads, and one whose contents each thread starts, which
+// says nothing.
+template <SideCount Starters, SideCount Enders>
+struct Sided {
+    using value_type = int;
+    [[nodiscard]] static consteval PlaceFacts place_facts() noexcept {
+        return PlaceFacts{
+            .places = count_of(4), .starters = Starters, .enders = Enders, .when_full = FullAnswer::waits};
+    }
+};
+// A part whose mint takes its size, and owners that state a largest size or none.
+struct Sized {
+    using value_type = int;
+    enum class place_size : std::uint8_t {
+    };
+    static constexpr NoLoss no_loss = NoLoss::starter_keeps_content;
+    [[nodiscard]] static constexpr PlaceFacts place_facts_of(place_size size) noexcept {
+        return PlaceFacts{.places = count_of(static_cast<std::size_t>(size))};
+    }
+};
+// The same for a size that is a quantity of 32 bits, as the one of a slot map, and for a bare number.
+template <class Size>
+struct SizedBy {
+    using value_type = int;
+    using place_size = Size;
+    static constexpr NoLoss no_loss = NoLoss::starter_keeps_content;
+    [[nodiscard]] static constexpr PlaceFacts place_facts_of(Size const& /*size*/) noexcept {
+        return PlaceFacts{.places = count_of(4)};
+    }
+};
+using SizedByQuantity = SizedBy<core::Quantity<core::unit::Element, std::uint32_t>>;
+template <std::size_t Rows>
+struct OwnerOfSized {
+    static constexpr core::ElementCount most_rows{Rows};
+};
+template <class Part, class Owner>
+concept FitsWithin = requires { typename PartWithin<Part, Owner>; };
 
 }  // namespace place_facts_check
 
@@ -73,6 +110,24 @@ using namespace place_facts_check;
 static_assert(StatesPlaces<Refusing> && StatesPlaces<Counting> && StatesPlaces<Waiting>);
 static_assert(!StatesPlaces<Unbounded> && !StatesPlaces<Silent> && !StatesPlaces<Hoarding> && !StatesPlaces<Nameless>);
 static_assert(!StatesPlaces<HoardingAtTheEnd> && !StatesPlaces<int>);
+static_assert(StatesPlaces<Sided<SideCount::one, SideCount::each>>
+              && !StatesPlaces<Sided<SideCount::each, SideCount::one>>);
+
+// A part with a size of its mint has facts for each size, and no facts of its type alone.  In an owner
+// that states the largest size, it is a part with a bound.  An owner with no size, or with the size
+// zero, gives none.
+static_assert(StatesPlacesOfSize<Sized> && !StatesPlaces<Sized> && !StatesPlacesOfSize<Refusing>);
+static_assert(StatesPlaces<PartWithin<Sized, OwnerOfSized<12>>>
+              && PartWithin<Sized, OwnerOfSized<12>>::place_facts() == Sized::place_facts_of(Sized::place_size{12}));
+static_assert(FitsWithin<Sized, OwnerOfSized<1>> && !FitsWithin<Sized, OwnerOfSized<0>> && !FitsWithin<Sized, int>);
+static_assert(!FitsWithin<Refusing, OwnerOfSized<12>>);
+// An owner whose most rows pass the number of the size gives none.  The cast would give a size of 4, and
+// a bound that is too small.
+constexpr std::size_t kPast32Bits = (std::size_t{1} << 32) + 4;
+static_assert(FitsWithin<SizedByQuantity, OwnerOfSized<kPast32Bits - 5>>
+              && !FitsWithin<SizedByQuantity, OwnerOfSized<kPast32Bits>>);
+static_assert(FitsWithin<Sized, OwnerOfSized<255>> && !FitsWithin<Sized, OwnerOfSized<256 + 4>>);
+static_assert(!StatesPlacesOfSize<SizedBy<std::uint32_t>> && !FitsWithin<SizedBy<std::uint32_t>, OwnerOfSized<12>>);
 
 // The two kinds of a bound add apart, and the total has both.
 constexpr MemoryBound kHeap{.heap = core::ByteCount{std::size_t{96}}};

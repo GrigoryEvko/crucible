@@ -156,6 +156,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/alloc/PlaceFacts.h>
+#include <foundation/core/Arithmetic.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/AtomicBitSet.h>
 #include <foundation/core/Choice.h>
@@ -377,9 +378,10 @@ public:
     // PlaceFacts.h).  A push of a full lane leaves its item with the producer.  The consumer holds
     // back the pops of a lane before the publish of its tail, and the items that a batch receive
     // lends to its body.  The items of one lane end in their order.
-    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts_of(LaneCount lanes) noexcept {
+    using place_size = LaneCount;
+    [[nodiscard]] static constexpr ::foundation::alloc::PlaceFacts place_facts_of(LaneCount lanes) noexcept {
         using ::foundation::alloc::SideCount;
-        std::size_t const places = lane_capacity * static_cast<std::size_t>(lanes);
+        std::size_t const places = ::foundation::core::strict_mul(lane_capacity, static_cast<std::size_t>(lanes));
         std::size_t const held = tail_interval - 1 + visit_bound;
         return ::foundation::alloc::PlaceFacts{
             .places = ::foundation::core::ElementCount{places},

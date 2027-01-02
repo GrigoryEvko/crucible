@@ -3,7 +3,7 @@
 // The facts of a part that holds contents in places, such as a ring, a channel, an arena
 // or a pool (one machine for regions, channels and queues of misc/LIFETIME.md).
 //
-//   SideCount            one thread on a side of a part, or many
+//   SideCount            one thread on a side of a part, many, or many that each read all
 //   EndOrder             the order in which the contents of a part end
 //   FullAnswer           what a start does when no place is empty
 //   NoLoss               why a start with no empty place loses nothing
@@ -11,6 +11,10 @@
 //   MemoryBound          the most bytes of blocks of the heap, and of own pages
 //   PlaceFacts           the facts of a part
 //   StatesPlaces<Part>   a part that states its facts, with a bound of its places
+//   StatesPlacesOfSize<Part>
+//                        a part that states its facts for a size that its mint takes
+//   PartWithin<Part, Owner>
+//                        such a part, with the largest size that its owner states
 //   PartBound            the most contents of a part, and the most memory of it
 //
 // Place
@@ -37,17 +41,29 @@
 //   The first form tells why no content is lost.  The second one gives the count of
 //   the lost contents.
 //
+// Size of the mint
+//   The mint of some parts takes a size, such as the lanes of a merge or the slots of a slot
+//   map.  The type of such a part has no number, so the part states its facts for a size:
+//
+//       using place_size = LaneCount;
+//       static constexpr PlaceFacts place_facts_of(LaneCount lanes) noexcept;
+//
+//   A program can call the function with a size that only the run knows.  Where the owner of the
+//   part states the largest size that it gives the mint, PartWithin is the part with a bound.
+//
 // Bytes
 //   The facts name no byte.  The bytes of a content come from its type
 //   (foundation/alloc/Demand.h), so a part that states its facts reads no reflection,
 //   and the facts cost its includers almost nothing.
 
 #include <foundation/core/Arithmetic.h>
+#include <foundation/core/Number.h>
 #include <foundation/core/Quantity.h>
 
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace foundation::alloc {
 
@@ -56,6 +72,9 @@ namespace foundation::alloc {
 enum class SideCount : std::uint8_t {
     one = 0,
     many = 1,
+    // Each thread of the side reads each content, as the consumers of a broadcast do.  A place is empty
+    // again when the last of them passed it.  Only a side that ends contents has this count.
+    each = 2,
 };
 
 // The order in which the contents end.  A part states the strongest order that is true.
@@ -161,19 +180,104 @@ concept NamesItsLoss = requires {
     return answer == FullAnswer::refuses || answer == FullAnswer::ends_oldest;
 }
 
+// True for facts that can be true of the part: its places have a bound above zero, no side holds
+// back more than the part has, one thread starts a content, and a part whose start can lose a
+// content names the loss.
+template <class Part>
+[[nodiscard]] consteval bool can_be_true_of_(PlaceFacts const& facts) noexcept {
+    return facts.places > core::ElementCount{std::size_t{0}} && facts.held_by_starter <= facts.places
+        && facts.held_by_ender <= facts.places && facts.starters != SideCount::each
+        && (!can_lose_(facts.when_full) || NamesItsLoss<Part>);
+}
+
+// The content of a part whose mint takes its size: its value_type, or the element_type of an owner of
+// the base (foundation/core/Verbs.h).
+template <class Part>
+struct ContentOf final {};
+template <class Part>
+    requires requires { typename Part::value_type; }
+struct ContentOf<Part> final {
+    using type = typename Part::value_type;
+};
+template <class Part>
+    requires(
+        !requires { typename Part::value_type; } && requires { typename Part::element_type; })
+struct ContentOf<Part> final {
+    using type = typename Part::element_type;
+};
+
+// The type of the number of a size: the one below an enum class, or the one of a quantity.
+template <class Size>
+struct NumberOfSize final {};
+template <class Size>
+    requires std::is_enum_v<Size>
+struct NumberOfSize<Size> final {
+    using type = std::underlying_type_t<Size>;
+};
+template <core::QuantityUnit Unit, core::Integer Number>
+struct NumberOfSize<core::Quantity<Unit, Number>> final {
+    using type = Number;
+};
+
 }  // namespace detail
 
-// A part that states its content and its facts (the statement): its places have a bound
-// above zero, no side holds back more than the part has, and a part whose start can lose
-// a content names the loss.
+// A part that states its content and its facts (the statement), and the facts can be true of it.
 template <class Part>
 concept StatesPlaces = requires {
     typename Part::value_type;
     { Part::place_facts() } noexcept -> std::same_as<PlaceFacts>;
-    requires Part::place_facts().places > core::ElementCount{std::size_t{0}};
-    requires Part::place_facts().held_by_starter <= Part::place_facts().places;
-    requires Part::place_facts().held_by_ender <= Part::place_facts().places;
-    requires !detail::can_lose_(Part::place_facts().when_full) || detail::NamesItsLoss<Part>;
+    requires detail::can_be_true_of_<Part>(Part::place_facts());
+};
+
+// A part whose mint takes its size (the size of the mint).
+template <class Part>
+concept StatesPlacesOfSize = requires(typename Part::place_size const& size) {
+    typename detail::ContentOf<Part>::type;
+    typename detail::NumberOfSize<typename Part::place_size>::type;
+    { Part::place_facts_of(size) } noexcept -> std::same_as<PlaceFacts>;
+};
+
+// A class that states the most rows of what it builds (the rows of foundation/alloc/Demand.h).
+template <class Owner>
+concept StatesMostRows = requires {
+    { Owner::most_rows } -> std::same_as<core::ElementCount const&>;
+};
+
+namespace detail {
+
+template <StatesPlacesOfSize Part>
+using number_of_size_t = typename NumberOfSize<typename Part::place_size>::type;
+
+// True when the size of the part can hold the most rows of Owner.  The braces take a constant only when
+// the number holds its value.  A cast would give a smaller size with no error, and the bound of the
+// part would be too small.
+template <class Part, class Owner>
+concept SizeHoldsRowsOf =
+    StatesPlacesOfSize<Part> && StatesMostRows<Owner> && requires { number_of_size_t<Part>{Owner::most_rows.raw()}; };
+
+// The facts of a part with the largest size that Owner gives its mint.
+template <class Part, class Owner>
+    requires SizeHoldsRowsOf<Part, Owner>
+[[nodiscard]] consteval PlaceFacts facts_within_() noexcept {
+    return Part::place_facts_of(typename Part::place_size{number_of_size_t<Part>{Owner::most_rows.raw()}});
+}
+
+}  // namespace detail
+
+// Such a part in the class Owner, which states the largest size that it gives the mint as its
+// most_rows.  This type states its facts as a part of a fixed size does, so bound_part of
+// foundation/alloc/Demand.h takes it.  Only the type has a use, and no code makes an object of it.  An
+// owner whose most rows do not fit the size of the part gets no such type.
+template <class Part, class Owner>
+    requires detail::SizeHoldsRowsOf<Part, Owner>
+          && (detail::can_be_true_of_<Part>(detail::facts_within_<Part, Owner>()))
+struct PartWithin final {
+    using value_type = typename detail::ContentOf<Part>::type;
+    static constexpr core::ElementCount most_rows = Owner::most_rows;
+    static constexpr NoLoss no_loss = Part::no_loss;
+    [[nodiscard]] static consteval PlaceFacts place_facts() noexcept { return detail::facts_within_<Part, Owner>(); }
+
+    Part part;
 };
 
 }  // namespace foundation::alloc

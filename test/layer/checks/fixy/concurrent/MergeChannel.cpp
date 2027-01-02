@@ -7,6 +7,7 @@
 #include <foundation/EndProof.h>
 #include <foundation/Linear.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/Demand.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Ref.h>
@@ -56,6 +57,10 @@ static_assert(kFacts.starters == SideCount::many && kFacts.enders == SideCount::
               && kFacts.when_full == ::foundation::alloc::FullAnswer::refuses);
 using LoneChannel = MergeOf<std::uint64_t, LaneCells{64}, LaneCount{1}>::channel<CheckBrand>;
 static_assert(LoneChannel::place_facts().starters == SideCount::one);
+// The one block of the channel holds the most lanes, and each lane has its 64 items.
+static_assert(::foundation::alloc::bound_part<CheckChannel>().contents.raw() == 64 * 8);
+static_assert(::foundation::alloc::bound_part<CheckChannel>().memory.heap.raw() >= 64 * 8 * sizeof(std::uint64_t)
+              && ::foundation::alloc::bound_part<CheckChannel>().memory.own_pages.raw() == 0);
 
 // A pipeline reads the two poles of the channel, and the pop of the consumer is a merge.
 static_assert(is_producer_handle_v<Producer> && is_consumer_handle_v<Consumer> && is_merge_consumer_handle_v<Consumer>);

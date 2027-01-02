@@ -178,6 +178,7 @@
 #include <foundation/core/Index.h>
 #include <foundation/core/List.h>
 #include <foundation/core/OneOf.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
@@ -697,6 +698,8 @@ public:
         return facts;
     }
     static constexpr ::foundation::alloc::NoLoss no_loss = ring_type::no_loss;
+    // The most lanes in the block of the ring.
+    static constexpr ::foundation::core::ElementCount most_rows{static_cast<std::size_t>(Most)};
 
     // The ends, and what the body of the mint gets after the channel.
     using lane_index = typename ring_type::lane_index;
