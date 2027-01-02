@@ -12,6 +12,8 @@
 //     A refused move leaves the pages, and the process makes no more moves.  A process that sets a limit of its address
 //     space or of its data makes no move, because the kernel could then end the map of the chunk and give no new one.
 //     A zeroed take reads zero in the place of a refused move too.
+//   - A dying slot whose first pages move and whose other pages the kernel refuses to take: a later zeroed take there reads
+//     zero, and the account of the process follows the frames that the space tells of.
 //   - Granules in two mappings of the kernel: a dying slot moves a first part of its pages.  A place for a chunk gives its
 //     frames back, and the next chunks get the pages of other places.
 //   - Each space of a node serves, and then a take gives no block.
@@ -989,6 +991,47 @@ void moves_go_on_behind_two_mappings(TestRunnerCtx const& test) {
     pass(test, "  moves_go_on_behind_two_mappings: PASSED\n");
 }
 
+// A block has words in two parts.  Its slot dies, the first part moves, and the kernel refuses to take the pages behind it.
+// The next owner of these granules asks for zero bytes, and it finds no old word.
+void refused_drop_behind_a_move_keeps_the_old_runs(TestRunnerCtx const& test) {
+    auto const body = [&test] noexcept {
+        constexpr std::size_t kBytes = 24 * kMiB;
+        constexpr std::size_t kLonger = 40 * kMiB;
+        constexpr std::size_t kFirstPart = 100 * kGranule;
+        constexpr std::size_t kSecondPart = 250 * kGranule;
+        learn_empty_blocks(test, kLonger);
+        learn_empty_blocks(test, kBytes);
+        alloc::AddressWord const in_slot = take(kBytes);
+        write_words(test, in_slot, kFirstPart, kPageBytes, 0x6b6b);
+        write_words(test, alloc::AddressWord{raw(in_slot) + kSecondPart}, 50 * kGranule, kPageBytes, 0x6b6b);
+        learn_full_blocks(test, kBytes);
+        std::size_t const others = alloc::process_held_memory.held().raw() - census().framed_granules * kGranule;
+        // A longer block had the slot before, so the slot tells of the frames of that one.
+        if (!::crucible::test::refuse_ranges_of(kLonger - kFirstPart)) fp::exit_now(test, kNoFilter);
+        give(test, in_slot, kBytes);
+        CRUCIBLE_TEST_ASSERT(test, census().is_whole);
+        CRUCIBLE_TEST_ASSERT(test,
+                             alloc::process_held_memory.held().raw() == others + census().framed_granules * kGranule);
+        bool has_place = false;
+        for (int count = 0; count < 12; ++count) {
+            std::size_t const bytes = count % 2 == 0 ? kBytes : kLonger;
+            alloc::AddressWord const block = alloc::process_large_blocks.take_zeroed(core::ByteCount{bytes});
+            CRUCIBLE_TEST_ASSERT(test, holds_words(test, block, bytes, kPageBytes, 0));
+            has_place = has_place || (raw(block) <= raw(in_slot) && raw(in_slot) < raw(block) + bytes);
+        }
+        CRUCIBLE_TEST_ASSERT(test, has_place);
+    };
+    fp::ChildReport const report =
+        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        core::report(core::Sink::Err,
+                     "refused_drop_behind_a_move_keeps_the_old_runs: SKIPPED (the host refuses a filter)\n");
+        return;
+    }
+    require_clean_exit(test, report);
+    pass(test, "  refused_drop_behind_a_move_keeps_the_old_runs: PASSED\n");
+}
+
 void refused_move_drops_the_pages_of_a_slot(TestRunnerCtx const& test) {
     constexpr std::size_t kBytes = 24 * kMiB;
     auto const body = [&test] noexcept {
@@ -1466,6 +1509,7 @@ void run_each_case_of_one_thread() noexcept {
     moved_pages_keep_their_offset(test);
     slot_over_two_pieces_moves_a_part(test);
     moves_go_on_behind_two_mappings(test);
+    refused_drop_behind_a_move_keeps_the_old_runs(test);
     refused_move_drops_the_pages_of_a_slot(test);
     fork_in_a_turn(test);
     each_space_serves(test);

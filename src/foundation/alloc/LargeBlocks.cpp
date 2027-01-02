@@ -292,7 +292,12 @@ bool LargeBlocks::drop_frames_(LargeSpace& space, GranuleRun run, GranuleRun due
     if (rest.is_empty()) return true;
     os::CommittedRange const part =
         committed_part(range, std::uint64_t{rest.first} * kGranuleBytes, std::uint64_t{rest.count} * kGranuleBytes);
-    if (range.decommit(part, os::PurgeKind::dont_need).is_err()) return moved != 0;
+    if (range.decommit(part, os::PurgeKind::dont_need).is_err()) {
+        // The slot goes on to tell of a frame in each of its granules, so the next owner finds old bytes there.  The moved
+        // ones count two times then, until a pass of the purge or the next dying block takes the slot.
+        process_held_memory.note_mapped(core::ByteCount{moved * kGranuleBytes});
+        return false;
+    }
     process_held_memory.note_returned(core::ByteCount{rest.count * kGranuleBytes});
     return true;
 }
