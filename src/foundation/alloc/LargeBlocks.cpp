@@ -434,6 +434,7 @@ LargeSpace::Census LargeBlocks::census() const noexcept {
         LargeSpace::Census const one = space.census();
         sum.blocks += one.blocks;
         sum.kept += one.kept;
+        sum.returned += one.returned;
         sum.holes += one.holes;
         sum.free_granules += one.free_granules;
         sum.framed_granules += one.framed_granules;
@@ -504,7 +505,7 @@ LargeSpace::Census LargeSpace::census() const noexcept {
             // Two holes beside each other have one hole for the two.
             sum.is_whole = sum.is_whole && state_of_(at - 1) != kHole;
         } else {
-            ++(state == kKept ? sum.kept : sum.blocks);
+            ++(state == kKept ? sum.kept : state == kReturned ? sum.returned : sum.blocks);
         }
         // A record inside of a run is no start, so the way from a noted place ends at a run (find_start_).
         for (std::uint32_t inside = at + 1; inside < core::min(run.end(), at + kLooksInside); ++inside) {

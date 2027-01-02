@@ -632,8 +632,10 @@ public:
     // The counts of the space for a test.  Complexity: O(n) for n runs and words.
     struct Census final {
         std::uint32_t blocks = 0;
-        // The blocks that a thread keeps for its next take, which blocks leaves out.
+        // The blocks that a thread keeps for its next take, and the ones that came back during the turn of a different
+        // thread and wait on its stack.  The count of the blocks leaves both out.
         std::uint32_t kept = 0;
+        std::uint32_t returned = 0;
         std::uint32_t holes = 0;
         std::uint32_t free_granules = 0;
         std::uint32_t framed_granules = 0;

@@ -594,7 +594,7 @@ void busy_space_stops_nobody(TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, other != kNoBlock && raw(other) / kSpaceBytes != raw(own) / kSpaceBytes);
         // The block waits on the stack of the busy space, and the next take there joins it.
         give(test, own, 3 * kMiB);
-        CRUCIBLE_TEST_ASSERT(test, census().blocks == 2);
+        CRUCIBLE_TEST_ASSERT(test, census().blocks == 1 && census().returned == 1);
         RootTesting::end_space_turn(test.cap(), own, 0);
         CRUCIBLE_TEST_ASSERT(test, take(3 * kMiB) == own);
         give(test, own, 3 * kMiB);

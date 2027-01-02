@@ -671,7 +671,7 @@ public:
     // The runs cover each granule up to the end of the space one time, and no live block ends behind it.
     void check(TestRunnerCtx const& test) const noexcept {
         LargeSpace::Census const census = space_.census();
-        CRUCIBLE_TEST_ASSERT(test, census.is_whole && census.blocks == live_.size() + pushed_);
+        CRUCIBLE_TEST_ASSERT(test, census.is_whole && census.blocks == live_.size() && census.returned == pushed_);
         CRUCIBLE_TEST_ASSERT(test, live_.last_end() <= space_.top());
         CRUCIBLE_TEST_ASSERT(test, census.framed_granules == model_.count_frames());
     }

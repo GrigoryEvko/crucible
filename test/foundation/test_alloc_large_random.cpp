@@ -451,7 +451,8 @@ void run_threads(TestRunnerCtx const& test, std::uint32_t churners, Bodies... bo
     for (int period = 0; period < 4; ++period)
         RandomPurger::run_period(test);
     alloc::LargeSpace::Census const facts = alloc::process_large_blocks.census();
-    CRUCIBLE_TEST_ASSERT(test, facts.is_whole && facts.blocks == 0 && facts.kept == 0 && facts.framed_granules == 0);
+    CRUCIBLE_TEST_ASSERT(test,
+                         facts.is_whole && facts.blocks + facts.kept + facts.returned + facts.framed_granules == 0);
     CRUCIBLE_TEST_ASSERT(test, spaces.count_resident_bytes(test) == 0);
 }
 
