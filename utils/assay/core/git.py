@@ -284,7 +284,9 @@ def listed_files(root: Path, options: Sequence[str], pathspec: Sequence[str] = (
         GitError: If root is not in a git work tree
     """
     listed = null_separated(run(root, "ls-files", "-z", *options, "--", *pathspec))
-    return tuple(sorted({path for path in listed if (root / path).is_file()}))
+    # A join of two strings costs less than one Path for each file of the tree.
+    folder = f"{root}/"
+    return tuple(sorted({path for path in listed if os.path.isfile(folder + path)}))
 
 
 def blobs(root: Path, names: Sequence[str]) -> list[bytes | None]:
