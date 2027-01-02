@@ -112,7 +112,7 @@ enum class Arm : std::uint8_t {
         is_named = word.names(request) && !word.is_empty();
         slot.store_release(MarkedSlotLink{});
     };
-    if (!cc::post_and_wait(slot, MarkedSlotLink{}, request, read_the_slot).is_ok()) return 6;
+    if (!cc::post_and_wait(slot, cc::none, request, read_the_slot).is_ok()) return 6;
     return arm == Arm::link && question == 7 && is_named ? 0 : 7;
 }
 
@@ -128,7 +128,7 @@ enum class Arm : std::uint8_t {
         is_stale_refused = slot.cas_acq_rel(closed, MarkedSlotLink{}).is_err();
         is_moved_back = slot.cas_acq_rel(slot.load_acquire(), closed).is_ok();
     };
-    if (!cc::post_and_wait(slot, MarkedSlotLink::mark(SlotMark::closed), request, move_back).is_ok()) return 1;
+    if (!cc::post_and_wait(slot, cc::some(SlotMark::closed), request, move_back).is_ok()) return 1;
     if (!is_stale_refused) return 2;
     if (!is_moved_back) return 3;
     return slot.load_acquire() == MarkedSlotLink::mark(SlotMark::closed) ? 0 : 4;
@@ -147,7 +147,7 @@ enum class Arm : std::uint8_t {
                 CRUCIBLE_SPIN_PAUSE;
             }
         };
-        if (cc::post_and_wait(slot, Link{}, request, wait_for_done).is_ok()) {
+        if (cc::post_and_wait(slot, cc::none, request, wait_for_done).is_ok()) {
             answered.store_release(request.answer.load_acquire());
         }
     };
@@ -186,11 +186,11 @@ enum class Arm : std::uint8_t {
     bool is_kept = false;
     auto const post_a_second = [&slot, &held, &posted, &waits, &is_refused, &is_kept] noexcept {
         auto const count_waits = [&waits] noexcept { static_cast<void>(waits.fetch_add_acq_rel(1)); };
-        is_refused = cc::post_and_wait(slot, Link{}, posted, count_waits).is_err();
+        is_refused = cc::post_and_wait(slot, cc::none, posted, count_waits).is_err();
         is_kept = slot.load_acquire().names(held);
         slot.store_release(Link{});
     };
-    if (!cc::post_and_wait(slot, Link{}, held, post_a_second).is_ok()) return 1;
+    if (!cc::post_and_wait(slot, cc::none, held, post_a_second).is_ok()) return 1;
     if (!is_refused) return 2;
     if (waits.load_acquire() != 0) return 3;
     return is_kept ? 0 : 4;
@@ -205,7 +205,7 @@ enum class Arm : std::uint8_t {
         [] noexcept {
             Request const request{.question = 3};
             core::Atomic<Link> slot{Link{}};
-            static_cast<void>(cc::post_and_wait(slot, Link{}, request, [] noexcept {}));
+            static_cast<void>(cc::post_and_wait(slot, cc::none, request, [] noexcept {}));
         },
         ::fixy::TextView{"post_and_wait: the slot still names the posted object after the wait"});
     return 0;

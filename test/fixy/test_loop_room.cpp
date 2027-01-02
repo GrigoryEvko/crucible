@@ -246,9 +246,17 @@ struct LaneBlock {
     }
 };
 
-// A mailbox of one word, whose poster waits until the word is empty.
+// A mailbox of one word, whose post takes only an empty word.  So its poster waits for room, as the
+// poster of a marked link does.
+class Slot {
+    ::fixy::Atomic<std::uint32_t> word_{};
+
+public:
+    static constexpr std::size_t sure_room = 1;
+    [[nodiscard]] bool try_post() noexcept { return word_.cas_acq_rel(0, 1).is_ok(); }
+    [[nodiscard]] bool try_take() noexcept { return word_.cas_acq_rel(1, 0).is_ok(); }
+};
 struct Mailbox {
-    using Slot = ::fixy::Atomic<std::uint32_t>;
     struct SlotName {};
     using Cell = cc::LoopCell<SlotName, Slot>;
 
@@ -256,10 +264,77 @@ struct Mailbox {
     [[nodiscard]] static bool runs(std::size_t more) noexcept {
         Slot slot{};
         return goes_through(
-            "mailbox", period_of<Cell, First>(more), [&slot]() noexcept { return slot.cas_acq_rel(0, 1).is_ok(); },
-            [&slot]() noexcept { return slot.cas_acq_rel(1, 0).is_ok(); });
+            "mailbox", period_of<Cell, First>(more), [&slot]() noexcept { return slot.try_post(); },
+            [&slot]() noexcept { return slot.try_take(); });
     }
 };
+
+// The store of a flag waits for nothing.  A sender that sets it two times loses a signal, and the proof
+// refuses that loop.
+static_assert(cc::check_loop<period_loop::Loop<period_loop::Flag, 1, 1>>().says(
+    "order: sender sends 'channel 0' step 1 with no wait, and nothing makes sure that receiver took step 0 first.  The "
+    "send can replace a content that nobody took."));
+[[nodiscard]] bool runs_over_a_flag() noexcept {
+    ::fixy::Atomic<bool> flag{};
+    return goes_through(
+        "flag", Period{.items = 2, .first = 1},
+        [&flag]() noexcept {
+            flag.store_release(true);
+            return true;
+        },
+        [&flag]() noexcept { return flag.cas_acq_rel(true, false).is_ok(); });
+}
+// One signal in a period loses too, because the sender can set the flag of the next period.
+static_assert(cc::check_loop<period_loop::Loop<period_loop::Flag, 1, 0>>().says(
+    "order: sender sends 'channel 0' step 0 with no wait, and nothing makes sure that receiver took step 0 of the "
+    "period before it.  The send can replace a content that nobody took."));
+
+// A sender that waits for an answer loses none, and the proof finds the order through the answer.  The
+// sender runs ahead as far as it can, for 40 signals.
+static_assert(cc::check_loop<period_loop::AnsweredLoop>().is_admitted());
+[[nodiscard]] bool runs_with_an_answer() noexcept {
+    constexpr std::size_t signals = 40;
+    ::fixy::Atomic<bool> flag{};
+    ::fixy::Atomic<bool> answer{};
+    std::size_t sent = 0;
+    std::size_t taken = 0;
+    bool does_wait = false;
+    bool has_moved = true;
+    while (has_moved) {
+        has_moved = false;
+        while (sent < signals && !does_wait) {
+            flag.store_release(true);
+            ++sent;
+            does_wait = true;
+            has_moved = true;
+            if (answer.cas_acq_rel(true, false).is_ok()) does_wait = false;
+        }
+        if (flag.cas_acq_rel(true, false).is_ok()) {
+            ++taken;
+            answer.store_release(true);
+            has_moved = true;
+        }
+        if (does_wait && answer.cas_acq_rel(true, false).is_ok()) {
+            does_wait = false;
+            has_moved = true;
+        }
+    }
+    ::fixy::report(::fixy::Sink::Out, "  flag with an answer: sent {}, taken {}\n", sent, taken);
+    return sent == signals && taken == signals;
+}
+
+// Each of two arms keeps the order alone.  In the first arm the receiver asks for a signal, and in the
+// second one it answers.  The step from the first arm to the second one has no such order, because the
+// receiver took the last signal and told nobody.
+struct AskName {};
+using Ask = cc::LoopCell<AskName, Slot>;
+using AskArm =
+    cc::StageLoop<cc::LoopProcess<period_loop::SenderName, cc::ReceivesOn<Ask>, cc::SendsOn<period_loop::Flag>>,
+                  cc::LoopProcess<period_loop::ReceiverName, cc::SendsOn<Ask>, cc::ReceivesOn<period_loop::Flag>>>;
+static_assert(cc::check_arms<AskArm>().is_admitted() && cc::check_arms<period_loop::AnsweredLoop>().is_admitted());
+static_assert(cc::check_arms<AskArm, period_loop::AnsweredLoop>().says(
+    "arms: from arm 0 to arm 1: sender sends 'channel 0' step 0 with no wait, and nothing makes sure that receiver "
+    "took step 0 of the period before it.  The send can replace a content that nobody took."));
 
 // A count that a sender steps and a receiver waits on.  A step finds no full count, so the proof has no
 // longest period, and a period of many items goes through.
@@ -306,6 +381,7 @@ int main() {
     is_sound = run_longest_periods<LaneBlock<8>>(std::make_index_sequence<2>{}) && is_sound;
     is_sound = run_longest_periods<Mailbox>(std::make_index_sequence<2>{}) && is_sound;
     is_sound = runs_over_a_count() && is_sound;
+    is_sound = runs_with_an_answer() && is_sound;
     CRUCIBLE_TEST_ASSERT(kTest, is_sound && "the proof admits a loop that stops on the real channel");
 
     // One item more stops where the receiver holds back the most.  So the proof refuses no longer
@@ -317,6 +393,8 @@ int main() {
     CRUCIBLE_TEST_ASSERT(kTest, !Merge<8>::runs<1>(1));
     CRUCIBLE_TEST_ASSERT(kTest, !LaneBlock<8>::runs<1>(1));
     CRUCIBLE_TEST_ASSERT(kTest, !Mailbox::runs<1>(1));
+    // The loop over a flag that the proof refuses loses its second signal.
+    CRUCIBLE_TEST_ASSERT(kTest, !runs_over_a_flag());
     ::fixy::check::pass(kTest, "test_loop_room: all tests passed\n");
     return 0;
 }

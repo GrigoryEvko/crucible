@@ -12,6 +12,7 @@
 // checks a period of one item more than the longest one that the proof admits.  The fixture
 // neg_stage_loop_states_no_room checks a channel that states no sure room.
 
+#include <fixy/Core.h>
 #include <fixy/concurrent/LaneRing.h>
 #include <fixy/concurrent/StageNet.h>
 #include <foundation/algebra/net/Net.h>
@@ -63,6 +64,26 @@ struct EightSurePlaces {
     static constexpr std::size_t channel_capacity = 8;
     static constexpr std::size_t sure_room = channel_capacity;
 };
+
+// A flag, whose store waits for nothing and replaces a signal that nobody took.
+struct FlagName {};
+using Flag = cc::LoopCell<FlagName, ::fixy::Atomic<bool>>;
+
+// The loop over a flag whose sender waits for an answer, so the receiver takes each signal before the
+// next one.
+struct AnswerName {};
+using Answer = cc::LoopCell<AnswerName, ::fixy::Atomic<bool>>;
+using AnsweredLoop = cc::StageLoop<cc::LoopProcess<SenderName, cc::SendsOn<Flag>, cc::ReceivesOn<Answer>>,
+                                   cc::LoopProcess<ReceiverName, cc::ReceivesOn<Flag>, cc::SendsOn<Answer>>>;
+
+// The same answered loop with a second sender, which sets the flag in the same period.
+struct SecondSenderName {
+    static constexpr net::NetName process_name{"second sender"};
+};
+using TwoSenderLoop =
+    cc::StageLoop<cc::LoopProcess<SenderName, cc::SendsOn<Flag>, cc::ReceivesOn<Answer>>,
+                  cc::LoopProcess<SecondSenderName, cc::SendsOn<Flag>>,
+                  cc::LoopProcess<ReceiverName, cc::ReceivesOn<Flag>, cc::SendsOn<Answer>, cc::ReceivesOn<Flag>>>;
 
 // A ring of Lanes lanes of Cells cells, which states its facts.
 struct RingOwner {};

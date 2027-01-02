@@ -102,12 +102,18 @@ class MarkedLink;
 template <class Wait>
 concept PostWait = ::foundation::linear::LentNothrowCall<Wait&> && ::foundation::core::FrameGates<Wait>;
 
+// The state of a slot that takes a post: none for the empty word, or a mark.  A slot with a link is
+// no such state, so no caller can ask for a post over an object that the reader did not take.  The
+// slot gives the type of the marks, and this argument does not.
+template <class Mark>
+using FreeSlot = std::type_identity_t<::foundation::core::Option<Mark>>;
+
 // The one maker of a link of an object (the definition below).  MarkedLink
 // names it as a friend, so this declaration stands before the class.
 template <class T, class Mark, class Wait>
     requires PostWait<Wait>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::CasRefusal<MarkedLink<T, Mark>>>
-post_and_wait(::foundation::core::Atomic<MarkedLink<T, Mark>>& slot, MarkedLink<T, Mark> expected, T const& posted,
+post_and_wait(::foundation::core::Atomic<MarkedLink<T, Mark>>& slot, FreeSlot<Mark> expected, T const& posted,
               Wait&& wait) noexcept;
 
 // The door of a marked link to the door of a Ref: RefDoor befriends it, and
@@ -132,6 +138,10 @@ class MarkedLink final {
 public:
     // The Ref of the link arm of match.
     using LinkRef = ::foundation::core::Ref<T const, ::foundation::brand::brand_of_t<T>>;
+    // The links that a slot holds at one time, for a proof of a wait (foundation/alloc/PlaceFacts.h).
+    // Only post_and_wait makes a link, and the type of its expected state has no link (FreeSlot).  So a
+    // poster waits until the reader took the link before.
+    static constexpr std::size_t sure_room = 1;
 
     // The empty word.
     constexpr MarkedLink() noexcept = default;
@@ -198,7 +208,7 @@ private:
     template <class U, class M, class Wait>
         requires PostWait<Wait>
     friend ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::CasRefusal<MarkedLink<U, M>>>
-    post_and_wait(::foundation::core::Atomic<MarkedLink<U, M>>& slot, MarkedLink<U, M> expected, U const& posted,
+    post_and_wait(::foundation::core::Atomic<MarkedLink<U, M>>& slot, FreeSlot<M> expected, U const& posted,
                   Wait&& wait) noexcept;
 
     static constexpr std::uintptr_t kMarkCount = ::foundation::reflect::enum_count<Mark>;
@@ -228,7 +238,8 @@ namespace detail {
 
 }  // namespace detail
 
-// Stores the link of posted into slot when slot holds expected, calls wait one
+// Stores the link of posted into slot when slot holds expected, which is the
+// empty word or a mark and never a link, calls wait one
 // time, and gives Unit.  A refused compare stores nothing, calls no wait, and
 // gives the refusal with the value that slot held.  After the wait, the door
 // reads slot with acquire order, and it ends the process when slot still names
@@ -236,9 +247,12 @@ namespace detail {
 template <class T, class Mark, class Wait>
     requires PostWait<Wait>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::CasRefusal<MarkedLink<T, Mark>>>
-post_and_wait(::foundation::core::Atomic<MarkedLink<T, Mark>>& slot, MarkedLink<T, Mark> expected, T const& posted,
+post_and_wait(::foundation::core::Atomic<MarkedLink<T, Mark>>& slot, FreeSlot<Mark> expected, T const& posted,
               Wait&& wait) noexcept {
-    auto stored = slot.cas_acq_rel(expected, MarkedLink<T, Mark>::of_(posted));
+    MarkedLink<T, Mark> const free_word =
+        expected.match([](Mark marked) noexcept { return MarkedLink<T, Mark>::mark(marked); },
+                       []() noexcept { return MarkedLink<T, Mark>{}; });
+    auto stored = slot.cas_acq_rel(free_word, MarkedLink<T, Mark>::of_(posted));
     if (stored.is_err()) {
         return stored;
     }
@@ -252,9 +266,17 @@ post_and_wait(::foundation::core::Atomic<MarkedLink<T, Mark>>& slot, MarkedLink<
 // A posted temporary ends at the end of the full expression, before the
 // reader takes the link.
 template <class T, class Mark, class Wait>
-void post_and_wait(::foundation::core::Atomic<MarkedLink<T, Mark>>& slot, MarkedLink<T, Mark> expected,
-                   T const&& posted, Wait&& wait) = delete("a posted link of a temporary names an object that ends at "
-                                                           "the end of the full expression: post an object of the "
-                                                           "frame of the caller");
+void post_and_wait(::foundation::core::Atomic<MarkedLink<T, Mark>>& slot, FreeSlot<Mark> expected, T const&& posted,
+                   Wait&& wait) = delete("a posted link of a temporary names an object that ends at "
+                                         "the end of the full expression: post an object of the "
+                                         "frame of the caller");
+
+// A word that a caller read from the slot can be the link of another poster, and a
+// post over it would replace an object that the reader did not take.
+template <class T, class Mark, class Wait>
+void post_and_wait(::foundation::core::Atomic<MarkedLink<T, Mark>>& slot, MarkedLink<T, Mark> expected, T const& posted,
+                   Wait&& wait) = delete("the expected word of a post can be the link of another poster, whose object "
+                                         "the reader did not take: name the free state, which is none for the empty "
+                                         "slot, or a mark");
 
 }  // namespace foundation::core

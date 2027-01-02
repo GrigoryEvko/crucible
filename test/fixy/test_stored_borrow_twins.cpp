@@ -145,7 +145,7 @@ void test_a_posted_link_names_its_object() {
         read = links::number_of(slot.load_acquire());
         slot.store_release(links::Link{});
     };
-    CRUCIBLE_FATAL_INVARIANT(rig::core::post_and_wait(slot, links::Link{}, number, read_the_slot).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(rig::core::post_and_wait(slot, ::fixy::none, number, read_the_slot).is_ok());
     CRUCIBLE_FATAL_INVARIANT(read == 7 && links::number_of(slot.load_acquire()) == 0);
     ::fixy::check::pass(kTestRunner, "  the door of the post makes the link of an object\n");
 }

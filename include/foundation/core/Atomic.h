@@ -955,10 +955,10 @@ class[[= ::foundation::transfer::payload_cell{}]] Atomic : ::foundation::Pinned<
 
 public:
     using value_type = T;
-    // The sure room of the cell in a proof of a wait (foundation/alloc/PlaceFacts.h): it holds one
-    // content, such as a link or a signal.  A store waits for no reader, and it replaces a content that
-    // nobody read.  So each loop over the cell must let a reader take it before the next store.
-    static constexpr std::size_t sure_room = 1;
+    // The contents that the cell holds, for a proof of a wait (foundation/alloc/PlaceFacts.h): one value,
+    // such as a signal.  A store waits for no reader, and it replaces a value that nobody read.  So the
+    // proof looks for the order from each read to the next store.
+    static constexpr std::size_t kept_contents = 1;
 
     constexpr Atomic() noexcept
         requires std::is_nothrow_default_constructible_v<T>

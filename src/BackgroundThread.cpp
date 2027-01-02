@@ -2343,13 +2343,15 @@ void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
                 && marked.channels[3].capacity == Pipeline::StartChannel::channel_capacity
                 && marked.channels[4].capacity == 0;
         }());
-        // The cells of the loop around the stages.  Each one takes its room from the object that holds
-        // its contents.  The ring holds ops, the mailbox one job, and the flag of a job one signal.  The
-        // three others are counts: a place is a value that the count did not reach, so a send never
-        // waits there.
+        // The cells of the loop around the stages.  Each one takes its room from the type that holds
+        // its contents.  The ring holds ops, and the mailbox one job, whose poster waits for a free
+        // slot.  The three counts hold each step: a place is a value that the count did not reach, so
+        // a send never waits there.  The store of the done flag waits for nothing either, and a second
+        // one would replace the first.  The door finds the order that prevents it: the foreground reads
+        // the flag of a job before it posts the next job.
         using ring = cc::LoopCell<loop::RingCell, TraceRing>;
         using processed_count = cc::LoopCell<loop::ProcessedCountCell, TotalProcessedCell>;
-        using owner_mailbox = cc::LoopCell<loop::OwnerMailboxCell, decltype(owner_mailbox_)>;
+        using owner_mailbox = cc::LoopCell<loop::OwnerMailboxCell, JobLink>;
         using job_done = cc::LoopCell<loop::JobDoneCell, decltype(OwnerJob::done)>;
         using work_room = cc::LoopCell<loop::WorkRoomCell, decltype(rows_in_flight_)>;
         using region_room = cc::LoopCell<loop::RegionRoomCell, decltype(region_rows_)>;
@@ -2385,7 +2387,7 @@ void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
                 && marked.channels[5].capacity == Pipeline::GraphPublishChannel::channel_capacity
                 && marked.channels[6].capacity == ~uint32_t{0};
         }());
-        static_assert(owner_mailbox::sure_room == 1 && job_done::sure_room == 1);
+        static_assert(owner_mailbox::sure_room == 1 && job_done::kept_contents == 1);
 
         // No stage pins to the CPU of the producer.  The stages spin only on
         // reserved cores of the process, one for each stage, because a stage

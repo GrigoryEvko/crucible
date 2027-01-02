@@ -8209,6 +8209,9 @@ set_tests_properties(test_marked_link PROPERTIES PROCESSORS 2)
 fixy_neg_compile_test(neg_post_and_wait_temporary
   "use of deleted function .void foundation::core::post_and_wait\\("
   "a posted link of a temporary names an object that ends at the end of the full expression")
+fixy_neg_compile_test(neg_post_and_wait_over_a_link
+  "use of deleted function .void foundation::core::post_and_wait\\("
+  "the expected word of a post can be the link of another poster, whose object the reader did not take")
 fixy_neg_compile_test(neg_post_and_wait_storing_wait
   "no matching function for call to .post_and_wait"
   "required for the satisfaction of .PostWait<")
@@ -8845,6 +8848,18 @@ fixy_neg_compile_test(neg_stage_loop_states_no_room
   "static assertion failed"
   "loop: 'sender' sends into 'channel 0', which states a capacity and no sure room\\."
   "neg_stage_loop_states_no_room\\.cpp:[0-9]+:[0-9]+: +required from here")
+
+# A cell whose send waits for nothing: the order from each receive to the next send,
+# and one sender for the cell.
+fixy_neg_compile_test(neg_stage_loop_replaces_a_signal
+  "static assertion failed"
+  "order: sender sends 'channel 0' step 1 with no wait, and nothing makes sure that receiver took step 0 first\\."
+  "neg_stage_loop_replaces_a_signal\\.cpp:[0-9]+:[0-9]+: +required from here")
+
+fixy_neg_compile_test(neg_stage_loop_two_senders_of_a_flag
+  "static assertion failed"
+  "liveness: the send side of channel 'channel 0' is held by 'sender' and by 'second sender'\\."
+  "neg_stage_loop_two_senders_of_a_flag\\.cpp:[0-9]+:[0-9]+: +required from here")
 
 fixy_neg_compile_test(neg_stage_loop_arms_disagree_on_capacity
   "static assertion failed"

@@ -22,6 +22,10 @@
 //                        that count
 //   sure_room_or<Channel>(stated)
 //                        that count, or a stated number for a channel that does not tell it
+//   StatesKeptContents<Channel>
+//                        a cell whose start waits for nothing and ends the oldest content
+//   kept_contents_of<Channel>()
+//                        the contents that such a cell holds
 //
 // Place
 //   A side starts a content in an empty place, and a side ends it.  The place is then
@@ -245,24 +249,45 @@ concept StatesPlaces = requires {
     requires detail::can_be_true_of_<Part>(Part::place_facts());
 };
 
-// A channel that tells the sure room of one starting thread: by its facts, or by the constant
-// sure_room.  A channel whose mint takes its size has no facts of its type alone, but its sure room
-// can be the same for each size, as for a ring of lanes.
+// A channel or a cell whose start waits for nothing: with no empty place it ends the oldest content,
+// also one that nobody read.  Its facts tell it (FullAnswer::ends_oldest), or the constant
+// kept_contents, which counts the contents that it holds.  The store of a flag is such a start.
 template <class Channel>
-concept StatesSureRoom = StatesPlaces<Channel> || requires {
+concept StatesKeptContents =
+    (StatesPlaces<Channel> && requires { requires Channel::place_facts().when_full == FullAnswer::ends_oldest; })
+    || (!StatesPlaces<Channel> && requires {
+           { Channel::kept_contents } -> std::convertible_to<std::size_t>;
+       });
+
+// The contents that such a cell holds.
+template <StatesKeptContents Channel>
+[[nodiscard]] consteval std::size_t kept_contents_of() noexcept {
+    if constexpr (StatesPlaces<Channel>) {
+        return Channel::place_facts().sure_room().raw();
+    } else {
+        return static_cast<std::size_t>(Channel::kept_contents);
+    }
+}
+
+// A channel that tells the sure room of one starting thread: by its facts, or by the constant
+// sure_room.  A start past this room waits, or its thread keeps the content.  So a cell whose start
+// ends the oldest content has no sure room.  A channel whose mint takes its size has no facts of its
+// type alone, but its sure room can be the same for each size, as for a ring of lanes.
+template <class Channel>
+concept StatesSureRoom = !StatesKeptContents<Channel> && (StatesPlaces<Channel> || requires {
     { Channel::sure_room } -> std::convertible_to<std::size_t>;
-};
+});
 
 // The room that a proof of a wait counts for a channel: its sure room when the channel states its
 // facts or the constant sure_room, and else the capacity that the caller read from it.
 template <class Channel>
 [[nodiscard]] consteval std::size_t sure_room_or(std::size_t stated) noexcept {
-    if constexpr (StatesPlaces<Channel>) {
-        return Channel::place_facts().sure_room().raw();
-    } else if constexpr (StatesSureRoom<Channel>) {
-        return static_cast<std::size_t>(Channel::sure_room);
-    } else {
+    if constexpr (!StatesSureRoom<Channel>) {
         return stated;
+    } else if constexpr (StatesPlaces<Channel>) {
+        return Channel::place_facts().sure_room().raw();
+    } else {
+        return static_cast<std::size_t>(Channel::sure_room);
     }
 }
 

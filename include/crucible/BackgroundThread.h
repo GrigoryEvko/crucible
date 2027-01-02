@@ -1749,7 +1749,7 @@ private:
                 refuse_job_in_a_child_();
             }
             if (seen.is_empty()) {
-                if (::fixy::post_and_wait(owner_mailbox_, seen, request, wait_for_done).is_ok()) {
+                if (::fixy::post_and_wait(owner_mailbox_, ::fixy::none, request, wait_for_done).is_ok()) {
                     return;
                 }
                 continue;

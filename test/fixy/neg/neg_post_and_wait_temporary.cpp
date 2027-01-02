@@ -20,6 +20,6 @@ using Link = ::foundation::core::MarkedLink<Request, ::foundation::core::NoMark>
 
 int main() {
     ::foundation::core::Atomic<Link> slot{Link{}};
-    static_cast<void>(::foundation::core::post_and_wait(slot, Link{}, Request{}, [] noexcept {}));
+    static_cast<void>(::foundation::core::post_and_wait(slot, ::fixy::none, Request{}, [] noexcept {}));
     return 0;
 }

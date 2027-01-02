@@ -60,6 +60,17 @@ struct HoardingAtTheEnd {
         return PlaceFacts{.places = count_of(4), .when_full = FullAnswer::waits, .held_by_ender = count_of(5)};
     }
 };
+// A part and a cell whose start ends the oldest content, and waits for nothing.
+struct EndsOldest {
+    using value_type = int;
+    static constexpr NoLoss no_loss = NoLoss::starter_keeps_content;
+    [[nodiscard]] static consteval PlaceFacts place_facts() noexcept {
+        return PlaceFacts{.places = count_of(6), .when_full = FullAnswer::ends_oldest};
+    }
+};
+struct KeepsTwo {
+    static constexpr std::size_t kept_contents = 2;
+};
 // A channel with no facts of its type, which states its sure room alone.
 struct StatesRoomAlone {
     static constexpr std::size_t sure_room = 2;
@@ -130,6 +141,12 @@ static_assert(StatesPlaces<Missing<3>> && !StatesPlaces<Missing<4>> && !StatesPl
 static_assert(sure_room_or<Missing<3>>(4) == 1 && sure_room_or<Missing<0>>(4) == 4 && sure_room_or<int>(4) == 4);
 static_assert(StatesSureRoom<StatesRoomAlone> && StatesSureRoom<Missing<3>> && !StatesSureRoom<int>);
 static_assert(!StatesPlaces<StatesRoomAlone> && sure_room_or<StatesRoomAlone>(4) == 2);
+// A start that ends the oldest content has no sure room, and a proof reads the contents that stay.
+static_assert(StatesKeptContents<EndsOldest> && StatesKeptContents<KeepsTwo> && !StatesKeptContents<StatesRoomAlone>
+              && !StatesKeptContents<Missing<3>> && !StatesKeptContents<int>);
+static_assert(StatesPlaces<EndsOldest> && !StatesSureRoom<EndsOldest> && !StatesSureRoom<KeepsTwo>);
+static_assert(kept_contents_of<EndsOldest>() == 6 && kept_contents_of<KeepsTwo>() == 2
+              && sure_room_or<KeepsTwo>(4) == 4);
 
 // A part with a size of its mint has facts for each size, and no facts of its type alone.  In an owner
 // that states the largest size, it is a part with a bound.  An owner with no size, or with the size

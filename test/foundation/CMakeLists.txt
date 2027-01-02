@@ -11479,12 +11479,14 @@ foundation_neg_compile_test(neg_simd_mask_lane_of_an_int
 #
 # The positive checks of each header are in its check file under
 # test/layer/checks.  The scale test runs each check on the nets of about
-# 1,000 agents of probe E4.  The match test builds the net of each plan of
+# 1,000 agents of probe E4.  The test of the send order compares the order
+# check with a search through each run of small drawn systems.  The match test builds the net of each plan of
 # the reductions, the scans and the sort, and runs each implementation on the
 # agents of its net.  Each fixture holds a net, a system or a rule table that
 # one check refuses.  The first regex names the refusal, and the second names
 # the agent, the node or the rule and the port.
 foundation_test(test_algebra_net_scale)
+foundation_test(test_algebra_net_send_order)
 foundation_test(test_net_reductions_match_checks)
 foundation_test(test_net_reductions_match_product)
 foundation_test(test_net_reductions_match_tree_bits)

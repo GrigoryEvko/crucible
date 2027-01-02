@@ -77,12 +77,16 @@
 //   the cells of the others.  So a proof with the whole capacity admits a loop that stops
 //   (test/fixy/test_loop_room.cpp).
 //
-//   Three things stay outside of the system:
-//     - A wait inside the body of a visit.
-//     - Contents that a process keeps in a variable of its own between two ends.
-//     - A send that replaces a content that nobody took, such as the store of a flag.  The
-//       system reads it as a send that waits for room.  So the caller makes sure that the
-//       receiver takes each content before the next send, as with one flag for each job.
+//   A cell whose send replaces a content that nobody took, such as the store of a flag, has
+//   no limit in the system, because that send waits for nothing.  A loop over such a cell
+//   also proves the order from each receive to the send that replaces its content
+//   (foundation/algebra/net/SendOrder.h), in one period, and from each arm to each arm.
+//
+//   Two things stay outside of the system: a wait inside the body of a visit, and contents
+//   that a process keeps in a variable of its own between two ends.
+//
+//   A receive takes the content.  A reader that waits for a flag and leaves it set is no
+//   receive, because its next wait ends at the old signal.  The proof does not see that.
 //
 //   The edges of a well-formed graph run forward.  With a capacity of one
 //   message or more on each channel, each wait of a period then goes forward
@@ -219,10 +223,12 @@
 #include <foundation/alloc/PlaceFacts.h>
 #include <foundation/algebra/net/Net.h>
 #include <foundation/algebra/net/Priority.h>
+#include <foundation/algebra/net/SendOrder.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <meta>
+#include <utility>
 
 namespace fixy::concurrent {
 
@@ -343,6 +349,19 @@ struct channel_of_end<End> {
     using type = handle_channel_t<End>;
 };
 
+// The contents that the channel of an end keeps when its send replaces the oldest one
+// (StatesKeptContents of foundation/alloc/PlaceFacts.h), or 0 for a channel whose send waits.
+template <class End>
+[[nodiscard]] consteval std::uint32_t kept_contents_of_handle_() noexcept {
+    using channel = typename channel_of_end<End>::type;
+    if constexpr (::foundation::alloc::StatesKeptContents<channel>) {
+        constexpr std::size_t kept = ::foundation::alloc::kept_contents_of<channel>();
+        return kept < 0xFFFFFFFFu ? static_cast<std::uint32_t>(kept) : 0xFFFFFFFFu;
+    } else {
+        return 0;
+    }
+}
+
 // The capacity that the system counts for the channel of a handle (the marked
 // system): the sure room of the channel, the one that the handle states for a channel
 // that states none, and else the capacity that the handle states.  A loop refuses an end
@@ -350,9 +369,14 @@ struct channel_of_end<End> {
 // runs forward, so one place on each edge is enough.  The count is cut at the top of the
 // range of a channel of a system, and it is 0 for a handle that states none, which only a
 // sink can be.
+//
+// A cell whose send replaces a content that nobody took has no limit here, because its send
+// never waits.  The check of the order reads what it keeps (kept_contents_of_handle_).
 template <class Handle>
 [[nodiscard]] consteval std::uint32_t capacity_of_handle_() noexcept {
-    if constexpr (StatesHandleCapacity<Handle>) {
+    if constexpr (kept_contents_of_handle_<Handle>() != 0) {
+        return 0xFFFFFFFFu;
+    } else if constexpr (StatesHandleCapacity<Handle>) {
         constexpr std::size_t counted = ::foundation::alloc::sure_room_or<typename channel_of_end<Handle>::type>(
             ::foundation::alloc::sure_room_or<std::remove_cvref_t<Handle>>(
                 static_cast<std::size_t>(Handle::channel_capacity)));
@@ -367,7 +391,8 @@ template <class Handle>
 enum class CapacityStatement : std::uint8_t {
     None = 0,
     Stated = 1,
-    // The type states a capacity above 0, and neither the channel nor the end states the sure room.
+    // The type states a capacity above 0.  Neither the channel nor the end states the sure room, and the
+    // channel does not state the contents that it keeps.
     StatedWithNoRoom = 2,
 };
 
@@ -379,6 +404,7 @@ template <class Handle>
         return CapacityStatement::None;
     } else {
         constexpr bool has_room = static_cast<std::size_t>(Handle::channel_capacity) == 0
+                               || kept_contents_of_handle_<Handle>() != 0
                                || ::foundation::alloc::StatesSureRoom<typename channel_of_end<Handle>::type>
                                || ::foundation::alloc::StatesSureRoom<std::remove_cvref_t<Handle>>;
         return has_room ? CapacityStatement::Stated : CapacityStatement::StatedWithNoRoom;
@@ -652,13 +678,19 @@ using pipeline_graph_t = typename detail::pipeline_graph<Runner>::type;
 // ── The loop ────────────────────────────────────────────────────────────
 
 // A cell of a loop that is no channel of the base, such as a mailbox, a flag or a count that one
-// process waits on.  Cell is the type of the object that holds the contents, and the proof counts the
-// sure room that this type states.  Name tells two cells of one type apart.
+// process waits on.  Cell is the type that holds the contents.  The proof counts the sure room that
+// this type states, or it reads the contents that the type keeps when a send replaces the oldest one.
+// Name tells two cells of one type apart.
 template <class Name, class Cell>
-    requires ::foundation::alloc::StatesSureRoom<Cell>
+    requires(::foundation::alloc::StatesSureRoom<Cell> || ::foundation::alloc::StatesKeptContents<Cell>)
 struct LoopCell final {
     static constexpr std::size_t sure_room = ::foundation::alloc::sure_room_of<Cell>();
     static constexpr std::size_t channel_capacity = sure_room;
+};
+template <class Name, ::foundation::alloc::StatesKeptContents Cell>
+struct LoopCell<Name, Cell> final {
+    static constexpr std::size_t kept_contents = ::foundation::alloc::kept_contents_of<Cell>();
+    static constexpr std::size_t channel_capacity = kept_contents;
 };
 
 // One send into the channel (the loop).
@@ -818,6 +850,8 @@ struct loop_end {
     LoopEndId first{};
     LoopEndId bracket = no_bracket;
     std::uint32_t capacity = 0;
+    // The contents that the channel keeps when its send replaces the oldest one, or 0.
+    std::uint32_t kept = 0;
     LoopMove move = LoopMove::Send;
     CapacityStatement statement = CapacityStatement::None;
     std::uint8_t reserved[2]{};
@@ -865,6 +899,7 @@ consteval void put_stage_inputs_(loop_scan<Count>& scan, ::foundation::algebra::
                           loop_end{.process = process,
                                    .bracket = bracket,
                                    .capacity = capacity_of_handle_<handle>(),
+                                   .kept = kept_contents_of_handle_<handle>(),
                                    .move = LoopMove::Receive,
                                    .statement = capacity_statement_of_<handle>()},
                           key_of_<handle_channel_t<handle>>());
@@ -889,6 +924,7 @@ consteval void put_stage_outputs_(loop_scan<Count>& scan, ::foundation::algebra:
                           loop_end{.process = process,
                                    .bracket = bracket,
                                    .capacity = capacity_of_handle_<handle>(),
+                                   .kept = kept_contents_of_handle_<handle>(),
                                    .move = LoopMove::Send,
                                    .statement = capacity_statement_of_<handle>()},
                           key_of_<handle_channel_t<handle>>());
@@ -924,6 +960,8 @@ consteval void put_stage_edges_(loop_scan<Count>& scan, ::foundation::algebra::n
             key_of_<handle_channel_t<stage_output_handle_t<Stages...[Edges::from], Edges::from_output>>>()...};
         constexpr std::uint32_t input_capacities[] = {
             capacity_of_handle_<stage_input_handle_t<Stages...[Edges::to], Edges::to_input>>()...};
+        constexpr std::uint32_t kept_contents[] = {
+            kept_contents_of_handle_<stage_output_handle_t<Stages...[Edges::from], Edges::from_output>>()...};
         constexpr CapacityStatement output_statements[] = {
             capacity_statement_of_<stage_output_handle_t<Stages...[Edges::from], Edges::from_output>>()...};
         constexpr CapacityStatement input_statements[] = {
@@ -936,6 +974,7 @@ consteval void put_stage_edges_(loop_scan<Count>& scan, ::foundation::algebra::n
                           loop_end{.process = process,
                                    .bracket = bracket,
                                    .capacity = is_send ? marked.channels[channel].capacity : input_capacities[channel],
+                                   .kept = kept_contents[channel],
                                    .move = is_send ? LoopMove::Send : LoopMove::Receive,
                                    .statement = is_send ? output_statements[channel] : input_statements[channel]},
                           keys[channel]);
@@ -951,6 +990,7 @@ consteval void put_end_(loop_scan<Count>& scan, ::foundation::algebra::net::Proc
                   loop_end{.process = process,
                            .bracket = bracket,
                            .capacity = capacity_of_handle_<Channel>(),
+                           .kept = kept_contents_of_handle_<Channel>(),
                            .move = LoopMove::Send,
                            .statement = capacity_statement_of_<Channel>()},
                   key_of_<Channel>());
@@ -962,6 +1002,7 @@ consteval void put_end_(loop_scan<Count>& scan, ::foundation::algebra::net::Proc
                   loop_end{.process = process,
                            .bracket = bracket,
                            .capacity = capacity_of_handle_<Channel>(),
+                           .kept = kept_contents_of_handle_<Channel>(),
                            .move = LoopMove::Receive,
                            .statement = capacity_statement_of_<Channel>()},
                   key_of_<Channel>());
@@ -1042,6 +1083,8 @@ template <std::size_t Count>
 struct loop_shape {
     std::uint32_t place_of[Count == 0 ? 1 : Count]{};
     std::uint32_t capacity_of[Count == 0 ? 1 : Count]{};
+    // The contents that each channel keeps when its send replaces the oldest one, or 0.
+    std::uint32_t kept_of[Count == 0 ? 1 : Count]{};
     std::uint32_t channel_count = 0;
     std::uint32_t lock_count = 0;
     std::uint32_t action_count = 0;
@@ -1075,6 +1118,7 @@ template <std::size_t Count>
         if (end.statement == CapacityStatement::Stated && !is_stated[channel]) {
             is_stated[channel] = true;
             shape.capacity_of[channel] = end.capacity;
+            shape.kept_of[channel] = end.kept;
         }
     }
     return shape;
@@ -1301,6 +1345,28 @@ template <class... Processes>
     }
 }
 
+// The contents that each channel of the marked system of a loop keeps when its send replaces the
+// oldest one (the limits of the marked system), for a loop with an end of a channel.  Complexity:
+// quadratic in the ends.
+template <class... Processes>
+[[nodiscard]] consteval auto kept_contents_of_loop_(StageLoop<Processes...>) noexcept {
+    constexpr auto shape = shape_of_loop_(read_loop_(StageLoop<Processes...>{}));
+    ::foundation::algebra::net::KeptContents<shape.channel_count> kept{};
+    for (std::uint32_t channel = 0; channel < shape.channel_count; ++channel)
+        kept.of[channel] = shape.kept_of[channel];
+    return kept;
+}
+
+// True when a send into a channel of the loop replaces a content.
+template <class Loop>
+inline constexpr bool does_loop_replace_v = [] consteval noexcept {
+    constexpr auto shape = shape_of_loop_(read_loop_(Loop{}));
+    for (std::uint32_t channel = 0; channel < shape.channel_count; ++channel) {
+        if (shape.kept_of[channel] != 0) return true;
+    }
+    return false;
+}();
+
 // ── The arms ────────────────────────────────────────────────────────────
 
 // The place of an arm in the arms of a loop.
@@ -1525,6 +1591,80 @@ template <class... Arms>
     return ArmsFault{};
 }
 
+// The process and the channel of the loop After for each of the loop Before, by the types that the arms
+// compare (the arms).  Complexity: quadratic in the ends of the two loops, times the ends again for the
+// place of a channel.
+template <class Before, class After>
+[[nodiscard]] consteval auto map_arms_() noexcept {
+    constexpr std::uint32_t none = ::foundation::algebra::net::not_in_system;
+    constexpr std::uint32_t channels = shape_of_loop_(read_loop_(Before{})).channel_count;
+    arms_scan<loop_end_total_v<Before> + loop_end_total_v<After>,
+              loop_process_count_v<Before> + loop_process_count_v<After>>
+        scan{};
+    put_arm_(scan, ArmId{0}, Before{});
+    put_arm_(scan, ArmId{1}, After{});
+    ::foundation::algebra::net::PeriodMaps<loop_process_count_v<Before>, channels> maps{};
+    for (std::uint32_t& place : maps.process_to)
+        place = none;
+    for (std::uint32_t& place : maps.channel_to)
+        place = none;
+    std::uint32_t const members = loop_process_count_v<Before>;
+    for (std::uint32_t process = 0; process < members; ++process) {
+        for (std::uint32_t later = members; later < scan.process_count; ++later) {
+            if (scan.name_keys[process] == scan.name_keys[later]) maps.process_to[process] = later - members;
+        }
+    }
+    for (std::uint32_t index = 0; index < scan.ends.count; ++index) {
+        if (scan.arm_of[index] != ArmId{0} || !is_channel_move_(scan.ends.ends[index].move)) continue;
+        for (std::uint32_t later = index + 1; later < scan.ends.count; ++later) {
+            if (scan.arm_of[later] != ArmId{1} || !is_channel_move_(scan.ends.ends[later].move)
+                || scan.ends.keys[index] != scan.ends.keys[later])
+                continue;
+            maps.channel_to[place_in_arm_(scan, LoopEndId{index})] = place_in_arm_(scan, LoopEndId{later});
+            break;
+        }
+    }
+    return maps;
+}
+
+// The first send of a period of arm After that can replace a content of an earlier period of arm Before
+// (foundation/algebra/net/SendOrder.h), or no fault.
+template <class Before, class After>
+[[nodiscard]] consteval ::foundation::algebra::net::SendOrderFault find_order_fault_between_() noexcept {
+    if constexpr (does_loop_replace_v<Before> && does_loop_replace_v<After>) {
+        return ::foundation::algebra::net::find_replaced_send(
+            marked_system_of_loop_(Before{}), marked_system_of_loop_(After{}), kept_contents_of_loop_(Before{}),
+            map_arms_<Before, After>());
+    } else {
+        return ::foundation::algebra::net::SendOrderFault{};
+    }
+}
+
+// The first such send over each pair of two arms, and the two arms.  The door of a loop checks an arm
+// beside itself.  Complexity: one check for each pair of arms that replace a content.
+struct ArmsOrderFault {
+    ::foundation::algebra::net::SendOrderFault order{};
+    ArmId before{};
+    ArmId after{};
+};
+template <class... Arms, std::size_t... Pairs>
+[[nodiscard]] consteval ArmsOrderFault find_arms_order_fault_(std::index_sequence<Pairs...>) noexcept {
+    constexpr std::size_t count = sizeof...(Arms);
+    ArmsOrderFault found{};
+    auto const look = [&found]<std::size_t Pair>() consteval noexcept {
+        constexpr std::size_t before = Pair / count;
+        constexpr std::size_t after = Pair % count;
+        if constexpr (before != after) {
+            if (found.order.is_found) return;
+            found = ArmsOrderFault{.order = find_order_fault_between_<Arms...[before], Arms...[after]>(),
+                                   .before = ArmId{static_cast<std::uint32_t>(before)},
+                                   .after = ArmId{static_cast<std::uint32_t>(after)}};
+        }
+    };
+    (look.template operator()<Pairs>(), ...);
+    return found;
+}
+
 }  // namespace detail
 
 // True when the type is a loop (the loop): a StageLoop of one process or
@@ -1604,7 +1744,8 @@ template <class Loop>
             .put_name(net::NetName{detail::index_label_v<LabelKind::Channel, fault.place>.text})
             .put(
                 "', which states a capacity and no sure room.  Its receiver can hold places back while it waits.  Give "
-                "the channel place_facts(), or the constant sure_room (foundation/alloc/PlaceFacts.h).");
+                "the channel place_facts(), the constant sure_room, or kept_contents for a send that waits for nothing "
+                "(foundation/alloc/PlaceFacts.h).");
     } else if constexpr (fault.code == LoopFaultCode::CapacityDisagrees) {
         return net::NetVerdict::refuse("loop: the ends of '")
             .put_name(net::NetName{detail::index_label_v<LabelKind::Channel, fault.place>.text})
@@ -1627,8 +1768,12 @@ template <class Loop>
                 .put_number(detail::count_moves_(marked, liveness.channel, net::Move::Receive))
                 .put(" receives.  Each period gives back the marking that it starts from, so each sequence of arms "
                      "stays live.");
-        } else {
+        } else if constexpr (liveness.is_fault()) {
             return net::explain_liveness_fault(marked, liveness);
+        } else {
+            constexpr net::SendOrderFault order =
+                net::find_replaced_send(marked, detail::kept_contents_of_loop_(Loop{}));
+            return net::explain_replaced_send(marked, order);
         }
     }
 }
@@ -1730,7 +1875,20 @@ template <class... Arms>
                 .put(is_write ? "' writes it." : "' reads it.")
                 .put("  The arms agree on the writer and the reader of each lock.");
         } else {
-            return net::NetVerdict{};
+            constexpr detail::ArmsOrderFault order =
+                detail::find_arms_order_fault_<Arms...>(std::make_index_sequence<sizeof...(Arms) * sizeof...(Arms)>{});
+            if constexpr (order.order.is_found) {
+                constexpr auto after = static_cast<std::uint32_t>(order.after);
+                net::NetVerdict verdict = net::NetVerdict::refuse("arms: from arm ");
+                verdict.put_number(static_cast<std::uint32_t>(order.before))
+                    .put(" to arm ")
+                    .put_number(after)
+                    .put(": ");
+                net::put_replaced_send(verdict, detail::marked_system_of_loop_(Arms... [after] {}), order.order);
+                return verdict;
+            } else {
+                return net::NetVerdict{};
+            }
         }
     }
 }
