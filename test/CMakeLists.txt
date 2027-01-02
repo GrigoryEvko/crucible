@@ -6515,9 +6515,18 @@ crucible_script_test(NAME plugin_moved_use_growth
 crucible_script_test(NAME plugin_borrow_programs
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.guard.engines.plugin.test_borrow_programs
           --build-dir ${CMAKE_BINARY_DIR})
+# plugin_later_calls — programs in which a later call gets the holder of a View
+# beside a second holder get the same answer from the kind stale-borrow
+# (utils/tools/quarantine/carry.cpp) and from their run under AddressSanitizer.
+# The test judges a fixed share of a table, in which each row of the table
+# stands one time or more, and the step later-calls of `loop nightly` judges the
+# whole table.  A build with no AddressSanitizer or with no plugin gives 77.
+crucible_script_test(NAME plugin_later_calls
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.guard.engines.plugin.test_later_calls
+          --build-dir ${CMAKE_BINARY_DIR})
 set_tests_properties(guard_plugin plugin_runner_self_test plugin_witness_self_test
     plugin_declarations_self_test plugin_home_self_test plugin_owners_self_test plugin_moved_use_growth
-    plugin_borrow_programs
+    plugin_borrow_programs plugin_later_calls
     PROPERTIES LABELS "ci_guard" SKIP_RETURN_CODE 77)
 crucible_plugin_rule_tests(view-escape 2)
 

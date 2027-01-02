@@ -351,6 +351,22 @@ STEPS = (
         preset="default",
     ),
     Step(
+        "later-calls",
+        tiers.Tier.NIGHTLY,
+        (
+            "guard",
+            "selftest",
+            "tests.guard.engines.plugin.test_later_calls",
+            "--all",
+            "--jobs",
+            "32",
+            BUILD_OPTION,
+        ),
+        "compares the answers of the rule view-escape for each program of the table of the later calls with a model "
+        "and with their runs",
+        preset="default",
+    ),
+    Step(
         "bpf",
         tiers.Tier.NIGHTLY,
         ("ctest", "--label-regex", "^bpf$"),

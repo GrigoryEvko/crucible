@@ -1,5 +1,5 @@
-"""The test of the frame of the random programs (programs/), with no compile: the draws, the shrinker and the
-answers.
+"""The test of the frame of the random programs (programs/), with no compile: the draws, the shrinker, the answers and
+the table of the later calls.
 
 `guard selftest tests.guard.engines.plugin.test_program_frame` runs the test.  Exit 0 when each case holds, else 1.
 """
@@ -11,7 +11,7 @@ from collections.abc import Iterator, Sequence
 
 from assay.core import testing
 from assay.tests.guard.engines.plugin import test_borrow_programs as borrow_programs
-from assay.tests.guard.engines.plugin.programs import draws, frame
+from assay.tests.guard.engines.plugin.programs import draws, frame, later_calls
 
 
 def words_of(source: draws.Draws) -> tuple[str, ...]:
@@ -125,6 +125,32 @@ def file_cases(expect: testing.Expect) -> None:
     )
 
 
+def table_cases(expect: testing.Expect) -> None:
+    """Check the table of the later calls: its share, its known gaps and its smaller forms."""
+    share = later_calls.share_of_cases()
+    expect("no program stands two times in the share", len(set(share)) == len(share))
+    for rows, part in zip(later_calls.TABLES, ("way", "wrapper", "place", "store", "end", "form"), strict=True):
+        names = [row.name for row in rows]
+        expect(f"each name of a {part} stands one time in its table", len(set(names)) == len(names))
+        missing = [row.name for row in rows if all(getattr(case, part) != row for case in share)]
+        expect(f"each {part} stands in the share: {missing}", missing == [])
+    programs = [case.program() for case in share]
+    whole = Counter(
+        case.gap() for case in later_calls.all_cases() if case.gap() and case.way.takes and case.form.is_late
+    )
+    for gap in later_calls.GAPS:
+        counts = (sum(program.gap == gap.name for program in programs), whole[gap.name])
+        expect(f"the row of the gap {gap.name} tells its counts {counts}", counts == (gap.in_share, gap.in_table))
+    last = next(iter(later_calls.all_cases(later_calls.count_of_cases() - 1)))
+    expect("the last case of the table has the last row of each part", last.way == later_calls.WAYS[-1])
+    expect("the steps of a program name its case", later_calls.case_of(last.program().steps) == last)
+    forms = [later_calls.case_of(one.steps) for one in later_calls.smaller_forms(last.program())]
+    expect(
+        "the smaller forms of a case change one or more parts to the plainest row, and keep the form",
+        len(set(forms)) == 31 and last not in forms and all(one.form == last.form for one in forms),
+    )
+
+
 def writer_cases(expect: testing.Expect) -> None:
     """Check that the draws of a program write this program again, for each writer of the programs with owners."""
     makers = (borrow_programs.file_with_owners, borrow_programs.file_with_regions)
@@ -137,5 +163,5 @@ def writer_cases(expect: testing.Expect) -> None:
 
 def main(argv: Sequence[str]) -> int:
     """Run the test and return its exit code."""
-    cases = (draw_cases, shrinker_cases, answer_cases, file_cases, writer_cases)
+    cases = (draw_cases, shrinker_cases, answer_cases, file_cases, table_cases, writer_cases)
     return testing.run(__name__.removeprefix("assay."), argv, cases)
