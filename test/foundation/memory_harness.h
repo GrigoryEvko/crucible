@@ -873,7 +873,7 @@ inline constexpr ::foundation::core::FixedArray<unsigned char, 4> kWantedBytes{0
 // Fills a range with bytes that are not the wanted one, and the guards with the wanted one.
 [[gnu::no_sanitize_thread]] void write_searched(unsigned char* text, std::size_t size, unsigned char wanted) noexcept {
     for (std::size_t at = 0; at < size; ++at)
-        text[at] = static_cast<unsigned char>(wanted ^ (at % 3 == 0 ? 0x80 : 0x01));
+        text[at] = static_cast<unsigned char>((wanted ^ (at % 3 == 0 ? 0x80U : 0x01U)) & 0xFFU);
     for (std::size_t at = 1; at <= kGuard; ++at) {
         *(text - at) = wanted;
         text[size - 1 + at] = wanted;
@@ -920,7 +920,7 @@ template <class Forms>
 check_needle_searches(Blocks const& blocks, std::size_t size, std::size_t offset, std::size_t needle_size) noexcept {
     unsigned char* const needle = blocks.second + kGuard + offset;
     for (std::size_t at = 0; at < needle_size; ++at)
-        needle[at] = static_cast<unsigned char>(0x80 + at * 3);
+        needle[at] = static_cast<unsigned char>((0x80U + at * 3) & 0xFFU);
     unsigned char* const text = blocks.first + kGuard + offset;
     std::uint64_t checks = 0;
     std::size_t const starts = size - needle_size + 1;
