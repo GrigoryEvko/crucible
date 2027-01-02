@@ -636,10 +636,12 @@ public:
             RunSlot const slot = take_record_();
             put_beside_(records_, slot, run_(RunSlot::end).below, RunSlot::end);
             GranuleRun const lead{start, place.first() - start};
+            constexpr std::uint32_t kNoFrame = RunFrames::kWritten | RunFrames::kUnused;
             run_(slot).run = lead;
+            run_(slot).frames = kNoFrame;
             run_(slot).before = RunSlot::none;
             raise_top_(lead.end());
-            static_cast<void>(free_run_(slot, lead, RunFrames::kWritten | RunFrames::kUnused));
+            static_cast<void>(free_run_(slot, lead, kNoFrame));
         }
         return take_top(place);
     }
@@ -1381,6 +1383,7 @@ private:
             // The whole room goes into a hole, as in end_slot_.
             first_warm_ = noted_;
             static_cast<void>(set_frames_(used, old));
+            one.frames = RunFrames::kWritten;
             one.before = RunSlot::none;
             static_cast<void>(free_run_(slot, one.run, RunFrames::kWritten));
             return;
@@ -1555,8 +1558,9 @@ private:
     }
 
     // Makes one hole of a block and of the holes beside it, and gives the record of that hole.  The hole has the facts of
-    // RunFrames that the block and each of these holes have.  Complexity: O(1), and one write of the bits for a run that has
-    // none.
+    // RunFrames that the block and each of these holes have.  The record of the block tells if its bits are written, because
+    // a join with a hole that has none writes the bits of each of them (write_each_).  Complexity: O(1), and one write of the
+    // bits for a run that has none.
     CRUCIBLE_INLINE RunSlot free_run_(RunSlot slot, GranuleRun run, std::uint32_t frames) noexcept {
         Records const records = records_;
         RunRecord& own = record_(records, slot);

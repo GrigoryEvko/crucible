@@ -9,6 +9,7 @@
 //   - A question about a kept block ends when the purge returns frames before it.
 //   - The rooms end one time.  Then each free slot is a part of a hole, and each later block has an exact place.
 //     A note of the time before the slot tells of no warm place then.
+//   - Granules with no frame that join a long warm hole stay granules with no frame.
 //   - Under a limit of the commits, the room of a slot is as long as its first block.
 //   - A random program with habits that change, refused calls, a pass and the end of the rooms: no two blocks share a granule,
 //     the old runs of a block cover each granule with a frame, and the count of the held granules agrees after each step.
@@ -407,6 +408,41 @@ void note_of_a_slot_tells_of_no_warm_place(TestRunnerCtx const& test) {
 }
 
 // A give with a wrong count finds no block.
+// A long hole has a frame in each granule and no bits, and granules with no frame come beside it: the room of a slot whose
+// rooms ended, or the granules before a place for moved pages.  The joined hole tells only of the frames of the blocks.
+void granules_with_no_frame_stay_so_beside_a_warm_hole(TestRunnerCtx const& test) {
+    constexpr std::uint32_t kLong = 1100;
+    constexpr std::uint32_t kCount = 256;
+    {
+        SlotSpace held{};
+        LargeSpace& space = held.space;
+        teach(test, space, kCount, alloc::kEmptiest);
+        GranuleRun const block = take_granules(space, kLong);
+        GranuleRun const in_slot = take_granules(space, kCount);
+        CRUCIBLE_TEST_ASSERT(test, in_slot.first == block.end());
+        space.give(block);
+        CRUCIBLE_TEST_ASSERT(test, space.end_rooms());
+        space.give(in_slot);
+        CRUCIBLE_TEST_ASSERT(test, space.census().is_whole && space.census().framed_granules == kLong + kCount);
+        CRUCIBLE_TEST_ASSERT(test, space.census().holes == 1 && space.census().free_granules == kLong + kRoom);
+        CRUCIBLE_TEST_ASSERT(test, run_pass(space) + run_pass(space) + run_pass(space) == kLong + kCount);
+    }
+    {
+        SlotSpace held{};
+        LargeSpace& space = held.space;
+        GranuleRun const block = take_granules(space, kLong);
+        space.give(block);
+        alloc::TopPlace const found = space.find_end(GranuleRun{space.first(), 64});
+        std::uint32_t const lead = found.first() - block.end();
+        CRUCIBLE_TEST_ASSERT(test, lead != 0 && lead < alloc::kFewestGranules);
+        space.put_back(space.take_end(found));
+        CRUCIBLE_TEST_ASSERT(test, space.census().is_whole && space.census().framed_granules == kLong);
+        CRUCIBLE_TEST_ASSERT(test, space.census().holes == 1 && space.census().free_granules == kLong + lead + 64);
+        CRUCIBLE_TEST_ASSERT(test, run_pass(space) + run_pass(space) + run_pass(space) == kLong);
+    }
+    pass(test, "  granules_with_no_frame_stay_so_beside_a_warm_hole: PASSED\n");
+}
+
 void wrong_count_finds_no_block(TestRunnerCtx const& test) {
     SlotSpace held{};
     LargeSpace& space = held.space;
@@ -661,6 +697,7 @@ int main() {
     returned_frames_end_the_question(test);
     rooms_end_one_time(test);
     note_of_a_slot_tells_of_no_warm_place(test);
+    granules_with_no_frame_stay_so_beside_a_warm_hole(test);
     wrong_count_finds_no_block(test);
     limited_room_has_the_length_of_its_block(test);
     random_programs_keep_their_frames(test);
