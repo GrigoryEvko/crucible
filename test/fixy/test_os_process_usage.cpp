@@ -29,7 +29,9 @@ using ::fixy::process::PageFaults;
 
 constexpr std::size_t kPages = 64;
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-constexpr ::fixy::BgLoadCtx kBackground{::foundation::effects::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_background() noexcept {
+    return ::fixy::BgLoadCtx{::foundation::effects::testing::bg()};
+}
 
 [[nodiscard]] PageFaults read_faults() noexcept {
     return ::fixy::process::read_page_faults(kTest).expect("the kernel gives the counts");
@@ -39,7 +41,7 @@ constexpr ::fixy::BgLoadCtx kBackground{::foundation::effects::testing::bg()};
 template <class Body>
 void run_in_a_thread(Body body) noexcept {
     ::fixy::thread::OwnedThread const thread =
-        ::fixy::thread::mint_owned_thread(kBackground, ::fixy::thread::ThreadOptions{}, body)
+        ::fixy::thread::mint_owned_thread(grant_background(), ::fixy::thread::ThreadOptions{}, body)
             .expect("the thread starts");
 }
 
@@ -67,7 +69,7 @@ void test_pages_of_a_thread_are_major_faults() noexcept {
     };
     {
         ::fixy::thread::OwnedThread const giver =
-            ::fixy::thread::mint_owned_thread(kBackground, ::fixy::thread::ThreadOptions{}, give_each)
+            ::fixy::thread::mint_owned_thread(grant_background(), ::fixy::thread::ThreadOptions{}, give_each)
                 .expect("the thread starts");
         pages.touch_each();
     }

@@ -35,7 +35,9 @@ namespace {
 // The views of the replay chain are minted on the thread that holds a
 // Vigil's producer claim.  The benches that drive the chain without a
 // Vigil take that context from the test door.
-constexpr VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<Vigil>();
+[[nodiscard]] constexpr VigilFgCtx grant_foreground() noexcept {
+    return ::foundation::effects::testing::foreground<Vigil>();
+}
 
 // The cores of a run (bench/bench_harness.h).  The measuring thread of each
 // row takes the core of slot 0.  A Vigil starts its pipeline thread and its
@@ -908,7 +910,7 @@ int main() {
         CrucibleContext engine_owner{br.test.alloc, leases.held};
         engine_owner.activate(leases.source()).expect("the host gives the pool of the bench region");
         ReplayEngine& engine = engine_owner.engine(br.test);
-        auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+        auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
 
         // At the end of the cycle the engine starts the region again.
         OpSlot slot = ::fixy::index<0>();

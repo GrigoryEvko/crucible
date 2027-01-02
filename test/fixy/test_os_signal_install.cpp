@@ -27,7 +27,9 @@ namespace os = ::foundation::os;
 
 // The context of the test, and the context of the install.
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
-constexpr ::fixy::ColdInitCtx kStartup{eff::testing::init()};
+[[nodiscard]] constexpr ::fixy::ColdInitCtx grant_startup() noexcept {
+    return ::fixy::ColdInitCtx{eff::testing::init()};
+}
 
 // The exit code of a child whose own handler of SIGABRT ran.
 constexpr std::uint8_t kOwnHandlerCode = 42;
@@ -60,16 +62,16 @@ void report_nothing(int /*signal_number*/) noexcept {}
 // Puts action on SIGABRT in a child, installs the fatal handlers, sends one more SIGABRT, and gives the end of the
 // child.  The child ends with the code 0 when no signal ended it.
 [[nodiscard]] fp::ChildReport install_over(os::KernelSignalAction const& action) {
-    fp::Child child =
-        fp::spawn_child(kTest, [&action]() noexcept {
-            static_cast<void>(
-                os::exchange_signal_action(::fixy::signal::mint_test_signal_key(kTest), os::SignalNumber::abort, action)
-                    .expect("the kernel takes the action of the test"));
-            g_awaits_install.store_release(true);
-            ::fixy::signal::install_fatal_handlers(kStartup, &report_nothing).expect("the install of the handlers");
-            g_awaits_install.store_release(false);
-            send_abort();
-        }).expect("the test starts a child");
+    fp::Child child = fp::spawn_child(kTest, [&action]() noexcept {
+                          static_cast<void>(os::exchange_signal_action(::fixy::signal::mint_test_signal_key(kTest),
+                                                                       os::SignalNumber::abort, action)
+                                                .expect("the kernel takes the action of the test"));
+                          g_awaits_install.store_release(true);
+                          ::fixy::signal::install_fatal_handlers(grant_startup(), &report_nothing)
+                              .expect("the install of the handlers");
+                          g_awaits_install.store_release(false);
+                          send_abort();
+                      }).expect("the test starts a child");
     return fp::wait(std::move(child)).expect("the test waits for its child");
 }
 

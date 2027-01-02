@@ -36,7 +36,9 @@ namespace fc = ::foundation::core;
 using ::fixy::TestRunnerCtx;
 using ::fixy::check::pass;
 
-constexpr ::fixy::BgLoadCtx kBg{::foundation::effects::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_bg() noexcept {
+    return ::fixy::BgLoadCtx{::foundation::effects::testing::bg()};
+}
 
 using Slot = KernelSlot;
 using Kept = KernelShare;
@@ -271,7 +273,7 @@ void test_replace_keeps_the_old_kernel(TestRunnerCtx const& test) {
     fc::Atomic<bool> is_replaced{false};
     [[maybe_unused]] auto [is_whole, count] =
         ::fixy::thread::run_joined_raw_probe(
-            kBg, test, "the two threads share a table on purpose", ::fixy::thread::ThreadOptions{},
+            grant_bg(), test, "the two threads share a table on purpose", ::fixy::thread::ThreadOptions{},
             [&table, &is_held, &is_replaced]() noexcept {
                 auto const old = table.look();
                 is_held.store_release(true);
@@ -313,7 +315,7 @@ void test_replace_beside_a_read(TestRunnerCtx const& test) {
     };
     [[maybe_unused]] auto [is_first_whole, is_second_whole] =
         ::fixy::thread::run_joined_raw_probe(
-            kBg, test, "the two threads share a table on purpose", ::fixy::thread::ThreadOptions{},
+            grant_bg(), test, "the two threads share a table on purpose", ::fixy::thread::ThreadOptions{},
             [&replace_and_read]() noexcept { return replace_and_read(1000); },
             [&replace_and_read]() noexcept { return replace_and_read(9000); })
             .expect("the host starts the two threads");
@@ -339,7 +341,7 @@ void test_last_shares_on_two_threads(TestRunnerCtx const& test) {
             return last.ref()->is_of(turn);
         };
         [[maybe_unused]] auto [is_read_there, is_read_here] =
-            ::fixy::thread::run_beside(kBg, ::fixy::thread::ThreadOptions{}, std::move(read_there),
+            ::fixy::thread::run_beside(grant_bg(), ::fixy::thread::ThreadOptions{}, std::move(read_there),
                                        std::move(read_here))
                 .expect("the host starts a second thread");
         CRUCIBLE_TEST_ASSERT(test, is_read_there && is_read_here);
@@ -359,7 +361,7 @@ void test_count_that_two_threads_write(TestRunnerCtx const& test) {
     };
     [[maybe_unused]] auto [is_added_there, is_added_here] =
         ::fixy::thread::run_beside(
-            kBg, ::fixy::thread::ThreadOptions{}, [add, held = count.another()]() noexcept { return add(held); },
+            grant_bg(), ::fixy::thread::ThreadOptions{}, [add, held = count.another()]() noexcept { return add(held); },
             [add, held = count.another()]() noexcept { return add(held); })
             .expect("the host starts a second thread");
     CRUCIBLE_TEST_ASSERT(test, is_added_there && is_added_here && count.ref()->load_acquire() == 2 * kSteps);
@@ -415,8 +417,8 @@ void test_two_publishes_at_one_time_die(TestRunnerCtx const& test) {
                 return true;
             };
             static_cast<void>(::fixy::thread::run_joined_raw_probe(
-                                  kBg, test, "the two threads share a slot on purpose", ::fixy::thread::ThreadOptions{},
-                                  [&publish]() noexcept { return publish(); },
+                                  grant_bg(), test, "the two threads share a slot on purpose",
+                                  ::fixy::thread::ThreadOptions{}, [&publish]() noexcept { return publish(); },
                                   [&publish]() noexcept { return publish(); })
                                   .is_ok());
         });
@@ -459,9 +461,10 @@ template <class Body>
 // Keeps the calling thread and its later children on the CPU on which it runs.
 void pin_to_one_cpu() noexcept {
     namespace sc = ::fixy::atom::syscall;
-    ::fixy::sched::apply_affinity_to_cpu(kBg, ::fixy::mint_grant_key<sc::SyscallId::sched_getaffinity>(kBg),
-                                         ::fixy::mint_grant_key<sc::SyscallId::sched_setaffinity>(kBg),
-                                         ::fixy::sched::read_current_cpu(kBg).expect("the kernel gives the CPU"))
+    ::fixy::sched::apply_affinity_to_cpu(grant_bg(),
+                                         ::fixy::mint_grant_key<sc::SyscallId::sched_getaffinity>(grant_bg()),
+                                         ::fixy::mint_grant_key<sc::SyscallId::sched_setaffinity>(grant_bg()),
+                                         ::fixy::sched::read_current_cpu(grant_bg()).expect("the kernel gives the CPU"))
         .expect("the thread can use the CPU on which it runs")
         .keep();
 }

@@ -24,7 +24,7 @@ namespace eff = ::foundation::effects;
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 using Count = std::uint64_t;
 using RunCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block>>;
-constexpr RunCtx kCtx{eff::testing::bg()};
+[[nodiscard]] constexpr RunCtx grant_run() noexcept { return RunCtx{eff::testing::bg()}; }
 constexpr std::size_t kNodes = 64;
 
 // A node that publishes its weight in an Atomic, as a region of the DAG publishes its
@@ -55,9 +55,9 @@ template <class Host>
                                                      [](Count near, Count far) noexcept { return near + far; });
     };
     Count const sum =
-        host.run(kCtx, add_all).expect("a scope with no cancel ends").expect("a plan of grains gives a sum");
+        host.run(grant_run(), add_all).expect("a scope with no cancel ends").expect("a plan of grains gives a sum");
     scope.cancel();
-    return sum == Count{kNodes} * (kNodes + 1) / 2 && host.run(kCtx, add_all).is_err();
+    return sum == Count{kNodes} * (kNodes + 1) / 2 && host.run(grant_run(), add_all).is_err();
 }
 
 }  // namespace

@@ -264,17 +264,19 @@ void test_explains_a_refusal(perf::GlobalTaskRef task) {
 constexpr ::fixy::process::PidNamespaceId kFirstPidNamespace{0xEFFFFFFCU};
 
 // The startup context of a load of a facade.
-constexpr ::fixy::InitLoadCtx kStartup{eff::testing::init()};
+[[nodiscard]] constexpr ::fixy::InitLoadCtx grant_startup() noexcept {
+    return ::fixy::InitLoadCtx{eff::testing::init()};
+}
 
 // True when task holds the ids that the calling thread has in the first pid
 // namespace.  A process of another namespace cannot compare the two kinds of ids,
 // so the answer is true there.
 [[nodiscard]] bool names_the_calling_thread(perf::GlobalTaskRef task) noexcept {
-    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(kStartup, ::fixy::fs::RootPlan{});
-    auto const space = ::fixy::fs::read_pid_namespace(kStartup, roots.ref()).expect("/proc gives the namespace");
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(grant_startup(), ::fixy::fs::RootPlan{});
+    auto const space = ::fixy::fs::read_pid_namespace(grant_startup(), roots.ref()).expect("/proc gives the namespace");
     if (space != kFirstPidNamespace) return true;
-    return std::to_underlying(task->process()) == std::to_underlying(::fixy::process::current_process(kStartup))
-        && std::to_underlying(task->thread()) == std::to_underlying(::fixy::process::current_thread(kStartup));
+    return std::to_underlying(task->process()) == std::to_underlying(::fixy::process::current_process(grant_startup()))
+        && std::to_underlying(task->thread()) == std::to_underlying(::fixy::process::current_thread(grant_startup()));
 }
 
 // The ids are the ones of the thread that called the door.  A child of a fork that
@@ -282,13 +284,14 @@ constexpr ::fixy::InitLoadCtx kStartup{eff::testing::init()};
 void test_reads_the_ids_of_the_caller(perf::GlobalTaskRef task) {
     CRUCIBLE_TEST_ASSERT(kTest, names_the_calling_thread(task));
     auto child = ::fixy::process::spawn_child(kTest, [parent = task->process()]() noexcept {
-        bool const has_own_ids = perf::with_load_facts(kStartup, [parent](perf::LoadFacts const& facts) noexcept {
-            return perf::CallerTask{facts.caller}.match(
-                [parent](perf::GlobalTaskRef own) noexcept {
-                    return own->process() != parent && names_the_calling_thread(own);
-                },
-                [](perf::ObjectLoadRefusal) noexcept { return false; });
-        });
+        bool const has_own_ids =
+            perf::with_load_facts(grant_startup(), [parent](perf::LoadFacts const& facts) noexcept {
+                return perf::CallerTask{facts.caller}.match(
+                    [parent](perf::GlobalTaskRef own) noexcept {
+                        return own->process() != parent && names_the_calling_thread(own);
+                    },
+                    [](perf::ObjectLoadRefusal) noexcept { return false; });
+            });
         CRUCIBLE_TEST_ASSERT(kTest, has_own_ids);
     });
     ::fixy::process::ChildReport const report =
@@ -322,7 +325,7 @@ int main() {
         ::fixy::report(::fixy::Sink::Out, "[skipped] the process or the host lacks the rights of the run\n");
         return crucible::test::kSkippedExit;
     }
-    perf::with_load_facts(kStartup, [rights](perf::LoadFacts const& facts) noexcept {
+    perf::with_load_facts(grant_startup(), [rights](perf::LoadFacts const& facts) noexcept {
         perf::GlobalTaskRef const task =
             perf::CallerTask{facts.caller}.expect("the kernel gives the ids of the thread");
         load_each_object(rights, *facts.kernel, task);

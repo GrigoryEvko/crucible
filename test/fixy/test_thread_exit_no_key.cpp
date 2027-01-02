@@ -55,7 +55,9 @@ using ::crucible::test::require_clean_exit;
 using ::fixy::TestRunnerCtx;
 using ::fixy::check::pass;
 
-constexpr ::fixy::BgLoadCtx kSetter{::foundation::effects::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_setter() noexcept {
+    return ::fixy::BgLoadCtx{::foundation::effects::testing::bg()};
+}
 constexpr fp::WaitLimit kLongestCase{60000};
 
 constexpr auto kBlock = alloc::BlockBytes<64>::constant<256>();
@@ -235,9 +237,10 @@ void a_thread_of_two_doors_runs_each_hook_one_time(TestRunnerCtx const& test) {
 // Pins the calling thread to the CPU on which it runs, until its process ends.
 void pin_to_one_cpu() noexcept {
     namespace sc = ::fixy::atom::syscall;
-    ::fixy::CpuIndex const here = ::fixy::sched::read_current_cpu(kSetter).expect("the kernel gives the CPU");
-    ::fixy::sched::apply_affinity_to_cpu(kSetter, ::fixy::mint_grant_key<sc::SyscallId::sched_getaffinity>(kSetter),
-                                         ::fixy::mint_grant_key<sc::SyscallId::sched_setaffinity>(kSetter), here)
+    ::fixy::CpuIndex const here = ::fixy::sched::read_current_cpu(grant_setter()).expect("the kernel gives the CPU");
+    ::fixy::sched::apply_affinity_to_cpu(grant_setter(),
+                                         ::fixy::mint_grant_key<sc::SyscallId::sched_getaffinity>(grant_setter()),
+                                         ::fixy::mint_grant_key<sc::SyscallId::sched_setaffinity>(grant_setter()), here)
         .expect("the thread can use the CPU on which it runs")
         .keep();
 }
@@ -253,11 +256,11 @@ void change_the_setting() noexcept {
     constexpr std::uint32_t kRounds = 2000;
 #endif
     for (std::uint32_t round = 0; round < kRounds; ++round) {
-        pages::set_memory_helper(kSetter, pages::MemoryHelper::on);
+        pages::set_memory_helper(grant_setter(), pages::MemoryHelper::on);
         static_cast<void>(alloc::mint_node_span(::foundation::effects::testing::test().alloc,
                                                 alloc::SpanRequest{kPastTheLimit, os::Placement{}})
                               .expect("the host maps a span of the test"));
-        pages::set_memory_helper(kSetter, pages::MemoryHelper::off);
+        pages::set_memory_helper(grant_setter(), pages::MemoryHelper::off);
     }
 }
 

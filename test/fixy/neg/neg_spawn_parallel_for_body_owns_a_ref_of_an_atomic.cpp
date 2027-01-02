@@ -18,7 +18,7 @@ int main() {
     static_cast<void>(
         ::fixy::with_region<waits::rig::Written>(waits::rig::make_items(), [&host, signal](auto region) noexcept {
             return ::fixy::spawn::mint_parallel_for<2>(
-                waits::kCtx, ::fixy::spawn::independent_parts(*host), waits::kBudget, std::move(region),
+                waits::grant_pool(), ::fixy::spawn::independent_parts(*host), waits::kBudget, std::move(region),
                 ::fixy::spawn::reads(),
                 [signal](auto, auto place) noexcept { waits::wait_or_signal(place.index().raw() == 0, *signal); });
         }));

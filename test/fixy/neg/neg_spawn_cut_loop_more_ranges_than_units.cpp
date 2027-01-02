@@ -10,10 +10,10 @@ namespace waits = sibling_wait_rig;
 int main() {
     static_cast<void>(::fixy::build_fixed_array<float, 3>([](auto out) noexcept {
         auto const take_part = [](auto part) noexcept { static_cast<void>(part); };
-        static_cast<void>(::fixy::spawn::for_each_cut(waits::kCtx, ::fixy::spawn::waiting_parts<4>(), waits::kBudget,
-                                                      waits::core::GrainPlan<1>{::fixy::ElementCount{3}},
-                                                      ::fixy::spawn::cuts(std::move(out)), ::fixy::spawn::windows(),
-                                                      take_part));
+        static_cast<void>(
+            ::fixy::spawn::for_each_cut(waits::grant_pool(), ::fixy::spawn::waiting_parts<4>(), waits::kBudget,
+                                        waits::core::GrainPlan<1>{::fixy::ElementCount{3}},
+                                        ::fixy::spawn::cuts(std::move(out)), ::fixy::spawn::windows(), take_part));
     }));
     return 0;
 }

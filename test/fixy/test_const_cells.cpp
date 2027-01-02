@@ -29,7 +29,7 @@ namespace spawn = ::fixy::spawn;
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 using Count = std::uint64_t;
 using LoopCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block>>;
-constexpr LoopCtx kCtx{eff::testing::bg()};
+[[nodiscard]] constexpr LoopCtx grant_loop() noexcept { return LoopCtx{eff::testing::bg()}; }
 constexpr cc::WorkBudget kBudget{.read_bytes = std::size_t{1} << 40U};
 constexpr core::GrainPlan<1> kGrains{::fixy::ElementCount{16}};
 
@@ -61,7 +61,7 @@ using OneSeat = cc::PoolHost<1, 2>;
 template <class Host>
 [[nodiscard]] Count count_grains_of_two_halves(Host const& host, cc::TaskScope const& scope) noexcept {
     using Worker = typename Host::Worker;
-    return host.run(kCtx, [&scope](Worker& worker) noexcept {
+    return host.run(grant_loop(), [&scope](Worker& worker) noexcept {
         auto const run_grains = [&scope](Worker& own) noexcept -> Count {
             if (scope.is_cancelled(eff::testing::test().nondet)) return 0;
             ::foundation::ShardedTally const grains;
@@ -110,7 +110,7 @@ template <class Host>
     ::fixy::HeapArray<Node> const nodes = make_nodes(64);
     ::fixy::View<Node const> const run = nodes.view();
     Count const sum =
-        host.run(kCtx, [run](typename Host::Worker& worker) noexcept { return add_weights(worker, run); });
+        host.run(grant_loop(), [run](typename Host::Worker& worker) noexcept { return add_weights(worker, run); });
     return sum == Count{64} * 65 / 2;
 }
 
@@ -126,7 +126,7 @@ template <class Host>
     };
     ::fixy::HeapArray<Count> const sums =
         ::fixy::with_region<Parts>(make_zeros(4), [&host, &nodes, add_all](auto region) noexcept {
-            return spawn::mint_parallel_for<4>(kCtx, spawn::independent_parts(host), kBudget, std::move(region),
+            return spawn::mint_parallel_for<4>(grant_loop(), spawn::independent_parts(host), kBudget, std::move(region),
                                                spawn::reads(nodes), add_all);
         });
     Count total = 0;

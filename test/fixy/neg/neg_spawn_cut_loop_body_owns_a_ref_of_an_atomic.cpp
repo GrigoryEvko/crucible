@@ -16,7 +16,7 @@ int main() {
     auto const signal = waits::core::erase_brand(waits::core::to(word));
     static_cast<void>(waits::core::with_mut(waits::rig::make_items(), [&host, signal](auto out) noexcept {
         static_cast<void>(::fixy::spawn::for_each_cut(
-            waits::kCtx, ::fixy::spawn::independent_parts(*host), waits::kBudget, waits::kPlan,
+            waits::grant_pool(), ::fixy::spawn::independent_parts(*host), waits::kBudget, waits::kPlan,
             ::fixy::spawn::cuts(std::move(out)), ::fixy::spawn::windows(),
             [signal](auto part) noexcept { waits::wait_or_signal(part.size() > 1, *signal); }));
     }));

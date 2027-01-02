@@ -44,10 +44,7 @@ using ::foundation::os::WakePosition;
 using model::expect_failure;
 using model::expect_success;
 
-[[nodiscard]] ::fixy::BgLoadCtx const& context() noexcept {
-    static constexpr ::fixy::BgLoadCtx ctx{eff::testing::bg()};
-    return ctx;
-}
+[[nodiscard]] ::fixy::BgLoadCtx context() noexcept { return ::fixy::BgLoadCtx{eff::testing::bg()}; }
 
 // What a program takes from outside its executions: the fence of the notifier, the fence of
 // the parks, and the deadline of a brief park.

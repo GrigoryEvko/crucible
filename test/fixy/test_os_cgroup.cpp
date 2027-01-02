@@ -22,7 +22,9 @@ namespace core = ::foundation::core;
 namespace os = ::foundation::os;
 namespace cgroup = ::fixy::cgroup;
 
-constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
+[[nodiscard]] constexpr ::fixy::InitLoadCtx grant_startup() noexcept {
+    return ::fixy::InitLoadCtx{::foundation::effects::testing::init()};
+}
 
 // One of two texts, by a volatile choice, so no parse folds.
 [[nodiscard]] core::TextView pick(core::TextView first, core::TextView second) noexcept {
@@ -50,7 +52,8 @@ void parse_of_each_file_runs_at_run_time() {
 }
 
 void headroom_of_the_host_reads() {
-    core::Result<core::Option<core::ByteCount>, os::Errno> const headroom = cgroup::read_memory_headroom(kStartup);
+    core::Result<core::Option<core::ByteCount>, os::Errno> const headroom =
+        cgroup::read_memory_headroom(grant_startup());
     CRUCIBLE_FATAL_INVARIANT(headroom.is_ok() || headroom.err().value_or(os::Errno::eio) == os::Errno::eopnotsupp);
 }
 
@@ -59,14 +62,14 @@ void headroom_of_the_host_reads() {
 void pages_of_a_level_read() {
     cgroup::LevelPages const pages = cgroup::level_pages_of(pick("file 9\ninactive_file 8\nactive_file 4\n", ""));
     CRUCIBLE_FATAL_INVARIANT(pages.cache.raw() == 9 && pages.offered.raw() == 3);
-    static_cast<void>(cgroup::read_level_pages(kStartup, "/"));
-    CRUCIBLE_FATAL_INVARIANT(cgroup::read_level_pages(kStartup, "/no-such-level-of-a-test").is_none());
+    static_cast<void>(cgroup::read_level_pages(grant_startup(), "/"));
+    CRUCIBLE_FATAL_INVARIANT(cgroup::read_level_pages(grant_startup(), "/no-such-level-of-a-test").is_none());
 }
 
 // Two reads of the limit of the host agree.  A program with no conversation holds no CPU
 // allowance, also after such a read.
 void cpu_limit_of_the_host_reads() {
-    CRUCIBLE_FATAL_INVARIANT(cgroup::is_cpu_limited(kStartup) == cgroup::is_cpu_limited(kStartup));
+    CRUCIBLE_FATAL_INVARIANT(cgroup::is_cpu_limited(grant_startup()) == cgroup::is_cpu_limited(grant_startup()));
     CRUCIBLE_FATAL_INVARIANT(os::cpu_allowance_of_process(::foundation::effects::testing::test().nondet).is_none());
 }
 

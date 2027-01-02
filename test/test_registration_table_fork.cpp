@@ -48,7 +48,9 @@ using ::fixy::TestRunnerCtx;
 using CountCell = ::fixy::Atomic<std::uint32_t>;
 
 constexpr TestRunnerCtx kTest{::foundation::effects::testing::test()};
-constexpr crucible::VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<crucible::Vigil>();
+[[nodiscard]] constexpr crucible::VigilFgCtx grant_foreground() noexcept {
+    return ::foundation::effects::testing::foreground<crucible::Vigil>();
+}
 
 // The longest time of a child, which has some calls to make.
 constexpr fp::WaitLimit kChildLimit{30000};
@@ -91,7 +93,7 @@ void require_clean_child(Body const& body) {
 }
 
 [[nodiscard]] bool registers(std::uint32_t number) noexcept {
-    return crucible::register_schema_hash(kVigilForeground,
+    return crucible::register_schema_hash(grant_foreground(),
                                           ::fixy::mint_tagged<::fixy::tags::source::External>(hash_of(number)),
                                           crucible::CKernelId::EWISE_ADD);
 }

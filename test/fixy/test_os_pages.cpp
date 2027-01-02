@@ -35,7 +35,9 @@ namespace core = ::foundation::core;
 namespace os = ::foundation::os;
 namespace pages = ::fixy::pages;
 
-constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
+[[nodiscard]] constexpr ::fixy::InitLoadCtx grant_startup() noexcept {
+    return ::fixy::InitLoadCtx{::foundation::effects::testing::init()};
+}
 
 // The grant keys of the page doors (test/door_keys.h).
 constexpr auto kMlock = crucible::test::door_key_v<crucible::test::DoorCall::mlock>;
@@ -105,7 +107,7 @@ constexpr core::FixedArray<std::uint64_t, 4096> kReadOnlyWords = make_read_only_
 // wrote has no frame, and a page that a read only touched maps the shared
 // zero page, which has no node either.
 [[nodiscard]] std::size_t pages_with_no_frame(core::View<std::byte const> bytes) noexcept {
-    return ::fixy::numa::census_page_nodes(kStartup, bytes)
+    return ::fixy::numa::census_page_nodes(grant_startup(), bytes)
         .expect("the kernel gives the node of each page")
         .pages_without_node();
 }
@@ -140,9 +142,10 @@ void lock_and_unlock_reach_the_kernel() {
         alloc, core::HeapCount<std::byte, kPageBytes>::constant<kPageBytes>(), std::byte{0});
     pages::PageRange const range = pages::storage_of(page.view());
 
-    pages::lock_pages(kStartup, kMlock, range).expect("a lock of one page fits below the limit");
-    pages::unlock_pages(kStartup, kMunlock, range).expect("the unlock of the locked page works");
-    core::Result<core::Unit, os::Errno> const locked_on_fault = pages::lock_pages_on_fault(kStartup, kMlock2, range);
+    pages::lock_pages(grant_startup(), kMlock, range).expect("a lock of one page fits below the limit");
+    pages::unlock_pages(grant_startup(), kMunlock, range).expect("the unlock of the locked page works");
+    core::Result<core::Unit, os::Errno> const locked_on_fault =
+        pages::lock_pages_on_fault(grant_startup(), kMlock2, range);
     bool const has_no_mlock2 = locked_on_fault.match(
         [](core::Unit) noexcept { return false; }, [](os::Errno error) noexcept { return error == os::Errno::enosys; });
     if (has_no_mlock2) {
@@ -150,17 +153,17 @@ void lock_and_unlock_reach_the_kernel() {
         ::fixy::report(::fixy::Sink::Err, "lock_and_unlock_reach_the_kernel: the lock on fault SKIPPED (qemu-user)\n");
     } else {
         CRUCIBLE_FATAL_INVARIANT(locked_on_fault.is_ok());
-        pages::unlock_pages(kStartup, kMunlock, range).expect("the unlock of the page locked on fault works");
+        pages::unlock_pages(grant_startup(), kMunlock, range).expect("the unlock of the page locked on fault works");
     }
 
     core::HeapArray<std::byte, core::Alloc, kPageBytes> large = core::mint_heap_array<std::byte, kPageBytes>(
         alloc, core::HeapCount<std::byte, kPageBytes>::constant<kPastTheLockLimit>(), std::byte{0});
     pages::PageRange const large_range = pages::storage_of(large.view());
-    core::Result<core::Unit, os::Errno> const locked = pages::lock_pages(kStartup, kMlock, large_range);
+    core::Result<core::Unit, os::Errno> const locked = pages::lock_pages(grant_startup(), kMlock, large_range);
     bool const is_refused = locked.match([](core::Unit) noexcept { return false; },
                                          [](os::Errno error) noexcept { return is_lock_refusal(error); });
     CRUCIBLE_FATAL_INVARIANT(locked.is_ok() || is_refused);
-    pages::unlock_pages(kStartup, kMunlock, large_range).expect("an unlock of the large range works");
+    pages::unlock_pages(grant_startup(), kMunlock, large_range).expect("an unlock of the large range works");
 }
 
 // The advice goes to each whole huge page of the range.  An aligned range of
@@ -177,7 +180,7 @@ void huge_page_advice_covers_the_whole_huge_pages() {
     core::View<std::byte const> const bytes = region.view();
 
     core::Result<std::size_t, os::Errno> const advised =
-        pages::advise_huge_pages(kStartup, kMadvise, pages::storage_of(bytes));
+        pages::advise_huge_pages(grant_startup(), kMadvise, pages::storage_of(bytes));
     bool const is_without_thp = advised.match([](std::size_t) noexcept { return false; },
                                               [](os::Errno error) noexcept { return error == os::Errno::einval; });
     CRUCIBLE_FATAL_INVARIANT(advised.is_ok() || is_without_thp);
@@ -190,22 +193,22 @@ void huge_page_advice_covers_the_whole_huge_pages() {
 
     pages::PageRange const shifted =
         pages::storage_of(bytes.window(1, 2 * core::kHugePageBytes.raw() - 1).expect("the window fits in the range"));
-    CRUCIBLE_FATAL_INVARIANT(pages::advise_huge_pages(kStartup, kMadvise, shifted).value_or(0)
+    CRUCIBLE_FATAL_INVARIANT(pages::advise_huge_pages(grant_startup(), kMadvise, shifted).value_or(0)
                              == core::kHugePageBytes.raw());
 
     pages::PageRange const short_range =
         pages::storage_of(bytes.window(kPageBytes, core::kHugePageBytes.raw()).expect("the window fits in the range"));
-    CRUCIBLE_FATAL_INVARIANT(pages::advise_huge_pages(kStartup, kMadvise, short_range).expect("no call, no error")
-                             == 0);
-    CRUCIBLE_FATAL_INVARIANT(pages::collapse_huge_pages(kStartup, kMadvise, short_range).expect("no call, no error")
-                             == 0);
+    CRUCIBLE_FATAL_INVARIANT(
+        pages::advise_huge_pages(grant_startup(), kMadvise, short_range).expect("no call, no error") == 0);
+    CRUCIBLE_FATAL_INVARIANT(
+        pages::collapse_huge_pages(grant_startup(), kMadvise, short_range).expect("no call, no error") == 0);
 
     // The collapse needs Linux 6.1.  The kernel can refuse it for a reason of
     // the moment, such as a lack of free huge pages (enomem), a refused charge
     // of the cgroup (ebusy) or a page that another thread holds (eagain).  So
     // the case asserts only that a collapse that works covers the whole range.
     core::Result<std::size_t, os::Errno> const collapsed =
-        pages::collapse_huge_pages(kStartup, kMadvise, pages::storage_of(bytes));
+        pages::collapse_huge_pages(grant_startup(), kMadvise, pages::storage_of(bytes));
     std::size_t const collapsed_bytes =
         collapsed.match([](std::size_t count) noexcept { return count; },
                         [](os::Errno) noexcept { return 2 * core::kHugePageBytes.raw(); });
@@ -226,7 +229,7 @@ void populate_faults_in_each_page_of(core::View<std::byte> const fresh) {
     std::size_t const page = page_size();
     core::View<std::byte const> const probe_page = fresh.window(page, page).expect("the page fits in the mapping");
     os::Errno const refusal =
-        pages::populate_pages(kStartup, kMadvise, kMincore, pages::storage_of(probe_page))
+        pages::populate_pages(grant_startup(), kMadvise, kMincore, pages::storage_of(probe_page))
             .match([](core::Unit) noexcept { return os::Errno{}; }, [](os::Errno error) noexcept { return error; });
     if (refusal == os::Errno::einval) {
         ::fixy::report(::fixy::Sink::Err, "populate_faults_in_each_page_of_the_range: SKIPPED (Linux before 5.14)\n");
@@ -242,8 +245,8 @@ void populate_faults_in_each_page_of(core::View<std::byte> const fresh) {
     CRUCIBLE_FATAL_INVARIANT(pages_with_no_frame(probe_page) == 0);
     // A huge page would give a frame to the pages around a range, so the
     // process refuses huge pages in this case.
-    pages::ThpSetting const first_thp =
-        pages::exchange_thp_setting(kStartup, kPrctl, pages::ThpSetting::refused).expect("the process refuses THP");
+    pages::ThpSetting const first_thp = pages::exchange_thp_setting(grant_startup(), kPrctl, pages::ThpSetting::refused)
+                                            .expect("the process refuses THP");
     core::View<std::byte> const bytes =
         fresh.window(3 * page, 5 * page).expect("the five pages after the probe fit in the mapping");
     core::View<std::byte const> const four_pages = bytes.window(page, 4 * page).expect("the pages fit in the mapping");
@@ -252,22 +255,23 @@ void populate_faults_in_each_page_of(core::View<std::byte> const fresh) {
     };
     CRUCIBLE_FATAL_INVARIANT(pages_with_no_frame(four_pages) == 4);
 
-    pages::populate_pages(kStartup, kMadvise, kMincore, pages::PageRange{}).expect("an empty range makes no call");
+    pages::populate_pages(grant_startup(), kMadvise, kMincore, pages::PageRange{})
+        .expect("an empty range makes no call");
     CRUCIBLE_FATAL_INVARIANT(pages_with_no_frame(four_pages) == 4);
 
-    pages::populate_pages(kStartup, kMadvise, kMincore, pages::storage_of(window(3 * page, page)))
+    pages::populate_pages(grant_startup(), kMadvise, kMincore, pages::storage_of(window(3 * page, page)))
         .expect("the kernel faults in the last page");
     CRUCIBLE_FATAL_INVARIANT(pages_with_no_frame(window(3 * page, page)) == 0);
     CRUCIBLE_FATAL_INVARIANT(pages_with_no_frame(window(0, 3 * page)) == 3);
 
-    pages::populate_pages(kStartup, kMadvise, kMincore, pages::storage_of(window(page - 1, 2)))
+    pages::populate_pages(grant_startup(), kMadvise, kMincore, pages::storage_of(window(page - 1, 2)))
         .expect("the kernel faults in the two pages of the window");
     CRUCIBLE_FATAL_INVARIANT(pages_with_no_frame(window(0, 2 * page)) == 0);
     CRUCIBLE_FATAL_INVARIANT(pages_with_no_frame(window(2 * page, page)) == 1);
 
     std::size_t const mark_offset = (3 * page) + 7;
     *bytes.get(mark_offset).expect("the mark is inside the mapping") = std::byte{0x5a};
-    pages::populate_pages(kStartup, kMadvise, kMincore, pages::storage_of(four_pages))
+    pages::populate_pages(grant_startup(), kMadvise, kMincore, pages::storage_of(four_pages))
         .expect("the kernel faults in each page of the four pages");
     CRUCIBLE_FATAL_INVARIANT(pages_with_no_frame(four_pages) == 0);
     std::size_t position = page;
@@ -275,7 +279,8 @@ void populate_faults_in_each_page_of(core::View<std::byte> const fresh) {
         CRUCIBLE_FATAL_INVARIANT(value == (position == mark_offset ? std::byte{0x5a} : std::byte{0}));
         ++position;
     }
-    static_cast<void>(pages::exchange_thp_setting(kStartup, kPrctl, first_thp).expect("the process puts back THP"));
+    static_cast<void>(
+        pages::exchange_thp_setting(grant_startup(), kPrctl, first_thp).expect("the process puts back THP"));
 }
 
 // The case of the populate door on the fresh pages of its own permission,
@@ -300,7 +305,8 @@ void populate_refuses_a_range_with_no_write_access() {
         return;
     }
     CRUCIBLE_FATAL_INVARIANT(
-        pages::populate_pages(kStartup, kMadvise, kMincore, pages::storage_of(core::bytes(kReadOnlyWords))).is_err());
+        pages::populate_pages(grant_startup(), kMadvise, kMincore, pages::storage_of(core::bytes(kReadOnlyWords)))
+            .is_err());
 }
 
 // A record with padding, which bytes() refuses.
@@ -336,7 +342,7 @@ void storage_of_gives_the_range_of_an_object_and_of_a_run() {
 // skips.  On a kernel, einval is a wrong option, and the case fails.
 void thp_exchange_reads_and_sets_the_setting() {
     core::Result<pages::ThpSetting, os::Errno> const exchanged =
-        pages::exchange_thp_setting(kStartup, kPrctl, pages::ThpSetting::refused);
+        pages::exchange_thp_setting(grant_startup(), kPrctl, pages::ThpSetting::refused);
     bool const is_refused_option = exchanged.match([](pages::ThpSetting) noexcept { return false; },
                                                    [](os::Errno error) noexcept { return error == os::Errno::einval; });
     if (is_refused_option) {
@@ -347,17 +353,17 @@ void thp_exchange_reads_and_sets_the_setting() {
     CRUCIBLE_FATAL_INVARIANT(exchanged.is_ok());
     pages::ThpSetting const first = exchanged.match([](pages::ThpSetting setting) noexcept { return setting; },
                                                     [](os::Errno) noexcept { return pages::ThpSetting::allowed; });
-    pages::ThpSetting const refused = pages::exchange_thp_setting(kStartup, kPrctl, pages::ThpSetting::refused)
+    pages::ThpSetting const refused = pages::exchange_thp_setting(grant_startup(), kPrctl, pages::ThpSetting::refused)
                                           .expect("the process reads the refusal");
     CRUCIBLE_FATAL_INVARIANT(refused == pages::ThpSetting::refused);
-    pages::ThpSetting const again =
-        pages::exchange_thp_setting(kStartup, kPrctl, pages::ThpSetting::allowed).expect("the process allows THP");
+    pages::ThpSetting const again = pages::exchange_thp_setting(grant_startup(), kPrctl, pages::ThpSetting::allowed)
+                                        .expect("the process allows THP");
     CRUCIBLE_FATAL_INVARIANT(again == pages::ThpSetting::refused);
     pages::ThpSetting const allowed =
-        pages::exchange_thp_setting(kStartup, kPrctl, first).expect("the process puts back its first setting");
+        pages::exchange_thp_setting(grant_startup(), kPrctl, first).expect("the process puts back its first setting");
     CRUCIBLE_FATAL_INVARIANT(allowed == pages::ThpSetting::allowed);
     pages::ThpSetting const back =
-        pages::exchange_thp_setting(kStartup, kPrctl, first).expect("the process reads its first setting");
+        pages::exchange_thp_setting(grant_startup(), kPrctl, first).expect("the process reads its first setting");
     CRUCIBLE_FATAL_INVARIANT(back == first);
 }
 
@@ -411,9 +417,9 @@ void thp_defrag_parses_the_word_in_brackets() {
 // The THP mode of the host is one of the three, or the host has no THP and
 // the read gives enoent.  The same holds for the defrag setting.
 void thp_mode_reads_the_mode_of_the_host() {
-    core::Result<pages::ThpMode, os::Errno> const mode = pages::read_thp_mode(kStartup);
+    core::Result<pages::ThpMode, os::Errno> const mode = pages::read_thp_mode(grant_startup());
     CRUCIBLE_FATAL_INVARIANT(mode.is_ok() || mode.err().value_or(os::Errno::eio) == os::Errno::enoent);
-    core::Result<pages::ThpDefrag, os::Errno> const defrag = pages::read_thp_defrag(kStartup);
+    core::Result<pages::ThpDefrag, os::Errno> const defrag = pages::read_thp_defrag(grant_startup());
     CRUCIBLE_FATAL_INVARIANT(defrag.is_ok() || defrag.err().value_or(os::Errno::eio) == os::Errno::enoent);
 }
 

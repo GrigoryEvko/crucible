@@ -28,7 +28,7 @@ namespace spawn = ::fixy::spawn;
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 using Count = std::uint64_t;
 using LoopCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block>>;
-constexpr LoopCtx kCtx{eff::testing::bg()};
+[[nodiscard]] constexpr LoopCtx grant_loop() noexcept { return LoopCtx{eff::testing::bg()}; }
 
 constexpr std::size_t kOuterShards = pool_host_rig::kSlots * 4;
 constexpr std::uint32_t kInnerShards = 16;
@@ -60,7 +60,7 @@ struct Inner {
 // The sum of the elements after a loop that adds one to each of them.
 [[nodiscard]] Count run_an_inner_loop(pool_host_rig::Host const& host, ::foundation::ShardedTally const& tally) {
     return sum_of(::fixy::with_region<Inner>(make_zeros(kInnerElements), [&host, &tally](auto region) noexcept {
-        return spawn::mint_parallel_for_n(kCtx, spawn::independent_parts(host), kBudget, std::move(region),
+        return spawn::mint_parallel_for_n(grant_loop(), spawn::independent_parts(host), kBudget, std::move(region),
                                           spawn::ShardCount{kInnerShards}, spawn::reads(),
                                           [&tally](auto shard, auto) noexcept {
                                               for (Count& element : shard)
@@ -79,7 +79,7 @@ struct Inner {
                 for (Count& element : shard)
                     element = run_an_inner_loop(seats, tally);
             };
-            return spawn::mint_parallel_for<kOuterShards>(kCtx, spawn::independent_parts(*host), kBudget,
+            return spawn::mint_parallel_for<kOuterShards>(grant_loop(), spawn::independent_parts(*host), kBudget,
                                                           std::move(region), spawn::reads(), run_inner);
         }));
     constexpr Count written = Count{kOuterShards} * kInnerElements;

@@ -16,8 +16,7 @@
 
 using namespace crucible;
 
-static const auto BG = ::foundation::effects::testing::bg();
-static constexpr auto A = BG.alloc;
+static constexpr auto A = ::foundation::effects::testing::bg().alloc;
 
 // Avoids collision with crucible::make_region — this one builds a region
 // populated with realistic (schema/shape/scope/callsite, 2-input GEMM)

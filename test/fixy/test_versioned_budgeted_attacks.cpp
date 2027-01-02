@@ -105,11 +105,6 @@ fixy::VersionSource& version_source() {
     return source;
 }
 
-fixy::BudgetAuthority& budget_authority() {
-    static fixy::BudgetAuthority authority = fixy::mint_budget_authority(InitCtx{fe::testing::init()});
-    return authority;
-}
-
 VersionStamp stamp_at(std::uint64_t epoch, std::uint64_t generation) {
     return version_source()
         .stamp_received(count_at<EpochLattice>(epoch), count_at<GenerationLattice>(generation))
@@ -117,7 +112,8 @@ VersionStamp stamp_at(std::uint64_t epoch, std::uint64_t generation) {
 }
 
 fixy::BudgetStamp grant(std::uint64_t bits, std::uint64_t peak) {
-    return budget_authority().grant(BitsBudgetBound{bits}, PeakBytesBound{peak});
+    fixy::BudgetAuthority authority = fixy::mint_budget_authority(InitCtx{fe::testing::init()});
+    return authority.grant(BitsBudgetBound{bits}, PeakBytesBound{peak});
 }
 
 // The numeric reading of "a is at or above b", written with no lattice,

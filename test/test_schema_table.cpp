@@ -149,7 +149,9 @@ static void clear_table(SchemaTableOf<Capacity, PoolBytes>& table) {
 
 // A mutable view asks for the context of a Vigil's producer claim.  These
 // tests use no Vigil, so they take that context from the test door.
-static constexpr VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<Vigil>();
+[[nodiscard]] static constexpr VigilFgCtx grant_foreground() noexcept {
+    return ::foundation::effects::testing::foreground<Vigil>();
+}
 
 static void test_empty_lookup_returns_nullptr() {
     SchemaTable t;
@@ -161,7 +163,7 @@ static void test_empty_lookup_returns_nullptr() {
 
 static void test_register_and_lookup() {
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     reg(t, mv, S(H(0x100), "aten::mm"));
     reg(t, mv, S(H(0x200), "aten::add.Tensor"));
     reg(t, mv, S(H(0x300), "aten::linear"));
@@ -175,7 +177,7 @@ static void test_register_and_lookup() {
 
 static void test_short_name_strips_aten_prefix() {
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     reg(t, mv, S(H(0x100), "aten::mm"));
     reg(t, mv, S(H(0x200), "aten::scaled_dot_product_attention"));
     reg(t, mv, S(H(0x300), "prim::TupleConstruct"));  // non-aten
@@ -192,7 +194,7 @@ static void test_short_name_strips_aten_prefix() {
 // valid, and a lookup gives the same characters at the same address.
 static void test_same_name_registers_once() {
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     reg(t, mv, S(H(0x42), "first"));
     const InternedSchemaName held = t.lookup(H(0x42)).expect("the hash is registered");
     reg(t, mv, S(H(0x42), "first"));
@@ -209,7 +211,7 @@ static void test_same_name_registers_once() {
 // Registers two names for one hash.
 static void register_two_names_of_one_hash() noexcept {
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     reg(t, mv, S(H(0x42), "first"));
     reg(t, mv, S(H(0x42), "second"));
 }
@@ -219,7 +221,7 @@ static void register_two_names_of_one_hash() noexcept {
 // The same name from outside registers as an internal name does.
 static void test_outside_name_collision_is_refused() {
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     reg(t, mv, S(H(0x42), "first"));
     const SanitizedSchemaName other = sanitize_outside_name(H(0x42), "second");
     CRUCIBLE_TEST_ASSERT(kTest, is_collision(register_schema_name_in(t, kTest, mv, other)));
@@ -283,7 +285,7 @@ static void fill_table(SchemaTable& t, SchemaTable::MutableView const& view) {
 // each name, and a held hash still gives its first name or a collision.
 static void test_outside_name_at_full_table_is_refused() {
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     fill_table(t, mv);
     const SanitizedSchemaName outside = sanitize_outside_name(H(1), "aten::outside");
     CRUCIBLE_TEST_ASSERT(kTest, is_full(register_schema_name_in(t, kTest, mv, outside)));
@@ -305,7 +307,7 @@ static void test_outside_name_at_full_table_is_refused() {
 // Fills a table and registers one more internal name.
 static void register_past_a_full_table() noexcept {
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     fill_table(t, mv);
     reg(t, mv, S(H(1), "aten::one_too_many"));
 }
@@ -330,7 +332,7 @@ static void test_internal_name_at_full_table_ends_the_process() {
 // for the schema aten::internal".
 static void test_outside_names_leave_the_room_of_internal_names() {
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     uint32_t registered = 0;
     for (; registered <= SCHEMA_TABLE_CAP; ++registered) {
         const ::fixy::FixedText<16> name = op_name(registered);
@@ -345,7 +347,7 @@ static void test_outside_names_leave_the_room_of_internal_names() {
 
 static void test_binary_search_across_many() {
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     constexpr uint32_t N = 256;
     for (uint32_t i = 0; i < N; ++i) {
         // Deterministic but shuffled — test sort-on-insert.
@@ -365,7 +367,7 @@ static void test_binary_search_across_many() {
 
 static void test_global_table_convenience() {
     clear_table(global_schema_table);  // this table outlives the test
-    const auto gv = global_schema_table.mint_mutable_view(kVigilForeground).expect("a cleared table is open");
+    const auto gv = global_schema_table.mint_mutable_view(grant_foreground()).expect("a cleared table is open");
     const bool was_registered = register_schema_name(kTest, gv, S(H(0xAA), "aten::relu")).is_ok();
     CRUCIBLE_TEST_ASSERT(kTest, was_registered);
     CRUCIBLE_TEST_ASSERT(kTest, eq(schema_name(H(0xAA)), "aten::relu"));
@@ -393,7 +395,7 @@ static void test_empty_name_is_refused() {
 // so the table keeps one entry.  The overload of an empty overload adds no dot.
 static void test_internal_name_of_two_parts() {
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     constexpr InternalSchemaName add_tensor{H(0x61),
                                             ::fixy::side_as<side::SchemaBaseName>(::fixy::TextView{"aten::add"}),
                                             ::fixy::side_as<side::SchemaOverload>(::fixy::TextView{"Tensor"})};
@@ -418,7 +420,7 @@ static void test_internal_name_of_two_parts() {
 // name.
 static void register_other_overload_of_one_hash() noexcept {
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     reg(t, mv, S(H(0x63), "aten::add.Tensor"));
     reg(t, mv,
         InternalSchemaName{H(0x63), ::fixy::side_as<side::SchemaBaseName>(::fixy::TextView{"aten::add"}),
@@ -453,14 +455,14 @@ static void test_sealed_table_mints_no_mutable_view() {
     // well: a sealed table hands out no view that could write to it.
     SchemaTable t;
     t.seal(kTest);
-    CRUCIBLE_TEST_ASSERT(kTest, t.mint_mutable_view(kVigilForeground).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, t.mint_mutable_view(grant_foreground()).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, t.count() == 0);
     ::fixy::check::pass(kTest, "  test_sealed_no_mutable_view:    PASSED\n");
 }
 
 static void test_clear_resets_seal() {
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     reg(t, mv, S(H(0xAB), "aten::matmul"));
     t.seal(kTest);
     CRUCIBLE_TEST_ASSERT(kTest, t.is_sealed());
@@ -470,7 +472,7 @@ static void test_clear_resets_seal() {
     CRUCIBLE_TEST_ASSERT(kTest, !t.is_sealed());
     CRUCIBLE_TEST_ASSERT(kTest, t.count() == 0);
     // After clear, the table is Mutable again — register works.
-    const auto mv_after_clear = t.mint_mutable_view(kVigilForeground).expect("a cleared table is open");
+    const auto mv_after_clear = t.mint_mutable_view(grant_foreground()).expect("a cleared table is open");
     reg(t, mv_after_clear, S(H(0xCD), "aten::add"));
     CRUCIBLE_TEST_ASSERT(kTest, t.count() == 1);
     CRUCIBLE_TEST_ASSERT(kTest, eq(t.lookup(H(0xCD)), "aten::add"));
@@ -481,7 +483,7 @@ static void test_write_after_seal_through_an_older_view_is_refused() {
     // The view proves only that the table was open when it was minted.  A
     // seal that lands between the mint and the write must refuse the write.
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     reg(t, mv, S(H(0x10), "aten::before"));
     t.seal(kTest);
     CRUCIBLE_TEST_ASSERT(kTest, is_sealed_refusal(register_schema_name_in(t, kTest, mv, S(H(0x20), "aten::after"))));
@@ -495,7 +497,7 @@ static void test_write_after_seal_through_an_older_view_is_refused() {
 
 static void test_typed_register_with_mutable_view() {
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     reg(t, mv, S(H(0xBEEF), "aten::conv2d"));
     CRUCIBLE_TEST_ASSERT(kTest, eq(t.lookup(H(0xBEEF)), "aten::conv2d"));
     ::fixy::check::pass(kTest, "  test_typed_register:            PASSED\n");
@@ -505,7 +507,7 @@ static void test_sanitized_boundary_name_registers() {
     // A name from the C ABI registers only after the boundary check, which
     // sanitize_schema_name runs, and which its Sanitized name records.
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     const SanitizedSchemaName sanitized =
         sanitize_schema_name(H(0xAB1), ::fixy::mint_tagged<source::ABIBoundary>(::fixy::TextView{"aten::from_abi"}))
             .expect("a valid name of the C interface passes");
@@ -519,7 +521,7 @@ static void test_lookup_works_post_seal() {
     // Sealing stops writers, not readers.  Lookup is the background
     // thread's path and has to keep working afterwards.
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     reg(t, mv, S(H(0x111), "aten::sum"));
     reg(t, mv, S(H(0x222), "aten::mean"));
     // An open table gives no sealed view.
@@ -539,12 +541,12 @@ static void test_lookup_works_post_seal() {
 // sealed from a table that a seal closed after the mint of its view.
 static void test_sole_writer_registers_with_one_exchange() {
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
-    CRUCIBLE_TEST_ASSERT(kTest, register_schema_name_in(t, kVigilForeground, mv, S(H(0x51), "aten::sole")).is_ok());
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
+    CRUCIBLE_TEST_ASSERT(kTest, register_schema_name_in(t, grant_foreground(), mv, S(H(0x51), "aten::sole")).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, eq(t.lookup(H(0x51)), "aten::sole"));
     t.seal(kTest);
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         is_sealed_refusal(register_schema_name_in(t, kVigilForeground, mv, S(H(0x52), "aten::late"))));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_sealed_refusal(register_schema_name_in(t, grant_foreground(), mv, S(H(0x52), "aten::late"))));
     ::fixy::check::pass(kTest, "  test_sole_writer:               PASSED\n");
 }
 
@@ -555,7 +557,7 @@ static void enter_the_held_section_as_the_sole_writer() noexcept {
     SchemaTable table;
     static_cast<void>(table.try_enter_write_section(kTest).match(
         [&table](WriteSection<SchemaTable> /*held*/) noexcept {
-            return table.try_enter_write_section(kVigilForeground).is_some();
+            return table.try_enter_write_section(grant_foreground()).is_some();
         },
         [] noexcept { return false; }));
 }
@@ -580,7 +582,7 @@ static void take_section_away(WriteSection<SchemaTable>& section) noexcept {
 // moved-from section names no seal.
 static void register_through_a_moved_section() noexcept {
     SchemaTable table;
-    const auto view = table.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto view = table.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     static_cast<void>(table.try_enter_write_section(kTest).match(
         [&table, &view](WriteSection<SchemaTable> section) noexcept {
             take_section_away(section);
@@ -677,7 +679,7 @@ static SchemaRegistration register_walk(SchemaTable& t, SchemaTable::MutableView
 // walk.
 static void test_register_names_writes_each_name_or_none() {
     SchemaTable t;
-    const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     reg(t, mv, S(H(0x42), "first"));
     const ::fixy::FixedArray<WalkName, 2> held_hash_renamed{WalkName{.hash = H(0x41), .name = "aten::a"},
                                                             WalkName{.hash = H(0x42), .name = "second"}};
@@ -720,7 +722,7 @@ static void test_register_names_writes_each_name_or_none() {
 static void test_late_table_holds_many_names() {
     LateSchemaTable& late = late_schema_table;
     clear_table(late);
-    const auto view = late.mint_mutable_view(kVigilForeground).expect("nothing seals the late table");
+    const auto view = late.mint_mutable_view(grant_foreground()).expect("nothing seals the late table");
     constexpr uint64_t kSpread = 0x9E3779B97F4A7C15ULL;
     constexpr uint32_t kNames = 2 * SCHEMA_TABLE_CAP + 76;
     const auto hash_at = [](uint32_t i) noexcept { return SchemaHash{kSpread * (uint64_t{i} + 1)}; };
@@ -753,7 +755,7 @@ static void test_late_table_holds_many_names() {
 static void test_late_table_refuses_names_past_its_bytes() {
     LateSchemaTable& late = late_schema_table;
     clear_table(late);
-    const auto view = late.mint_mutable_view(kVigilForeground).expect("nothing seals the late table");
+    const auto view = late.mint_mutable_view(grant_foreground()).expect("nothing seals the late table");
     ::fixy::FixedText<SCHEMA_NAME_MAX> longest{};
     for (std::size_t character = 0; character < SCHEMA_NAME_MAX; ++character) {
         CRUCIBLE_TEST_ASSERT(kTest, longest.append('n').is_ok());
@@ -787,7 +789,7 @@ static void test_late_table_refuses_names_past_its_bytes() {
 // outside gets full, and an internal name still finds a place in the room.
 static void test_global_table_refuses_names_past_its_pool() {
     SchemaTable t;
-    const auto view = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto view = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     constexpr std::size_t kLength = 4095;
     ::fixy::FixedText<kLength> name{};
     for (std::size_t character = 0; character < kLength; ++character) {
@@ -846,7 +848,7 @@ static void register_longest_from(Table& table, typename Table::MutableView cons
 // each on its own hash, and then registers one more internal name.
 template <class Table>
 static void register_past_the_pool_of(Table& table) noexcept {
-    const auto view = table.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto view = table.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     register_longest_from<Table, 0>(table, view);
     CRUCIBLE_TEST_ASSERT(kTest, table.name_bytes() == Table::kPoolBytes);
     static_cast<void>(register_schema_name_in(table, kTest, view, S(H(1), "aten::past_the_pool")));
@@ -884,7 +886,7 @@ static void test_internal_name_past_each_pool_ends_the_process() {
 // and the table keeps each name that it holds.
 static void test_global_table_takes_the_longest_outside_name() {
     SchemaTable t;
-    const auto view = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto view = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     uint32_t registered = 0;
     for (; registered < SCHEMA_TABLE_CAP; ++registered) {
         const SanitizedSchemaName longest = sanitize_outside_name(filler_hash(registered), kLongestName.view());
@@ -904,10 +906,10 @@ static void test_global_table_takes_the_longest_outside_name() {
 static void register_other_internal_name_of_a_global_hash() noexcept {
     clear_table(global_schema_table);
     clear_table(late_schema_table);
-    const auto gv = global_schema_table.mint_mutable_view(kVigilForeground).expect("a cleared table is open");
+    const auto gv = global_schema_table.mint_mutable_view(grant_foreground()).expect("a cleared table is open");
     reg(global_schema_table, gv, S(H(0x5A), "aten::global"));
     global_schema_table.seal(kTest);
-    static_cast<void>(register_schema_name(kVigilForeground, S(H(0x5A), "aten::internal_other")));
+    static_cast<void>(register_schema_name(grant_foreground(), S(H(0x5A), "aten::internal_other")));
 }
 
 // A hash that the sealed global table holds keeps its name there.  A late
@@ -919,14 +921,14 @@ static void register_other_internal_name_of_a_global_hash() noexcept {
 static void test_late_name_of_a_held_global_hash_is_a_collision() {
     clear_table(global_schema_table);
     clear_table(late_schema_table);
-    const auto gv = global_schema_table.mint_mutable_view(kVigilForeground).expect("a cleared table is open");
+    const auto gv = global_schema_table.mint_mutable_view(grant_foreground()).expect("a cleared table is open");
     reg(global_schema_table, gv, S(H(0x5A), "aten::global"));
     global_schema_table.seal(kTest);
     CRUCIBLE_TEST_ASSERT(
-        kTest, is_collision(register_schema_name(kVigilForeground, sanitize_outside_name(H(0x5A), "aten::other"))));
+        kTest, is_collision(register_schema_name(grant_foreground(), sanitize_outside_name(H(0x5A), "aten::other"))));
     CRUCIBLE_TEST_ASSERT(
-        kTest, register_schema_name(kVigilForeground, sanitize_outside_name(H(0x5A), "aten::global")).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, register_schema_name(kVigilForeground, S(H(0x5A), "aten::global")).is_ok());
+        kTest, register_schema_name(grant_foreground(), sanitize_outside_name(H(0x5A), "aten::global")).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, register_schema_name(grant_foreground(), S(H(0x5A), "aten::global")).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, late_schema_table.count() == 0 && eq(schema_name(H(0x5A)), "aten::global"));
     clear_table(global_schema_table);
     ::fixy::check::expect_dies(

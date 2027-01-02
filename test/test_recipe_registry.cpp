@@ -57,9 +57,8 @@ constexpr ::fixy::Quantity<::fixy::unit::Byte, size_t> kArenaBlock{size_t{1} << 
 namespace eff = ::foundation::effects;
 
 auto g_test = eff::testing::test();
-auto g_init = eff::testing::init();
 inline eff::Alloc alloc_cap() noexcept { return g_test.alloc; }
-inline eff::Init init_cap() noexcept { return g_init; }
+inline eff::Init init_cap() noexcept { return eff::testing::init(); }
 
 // The Ref that to() gives, with the fresh brand of its call.
 using MintedPoolBorrow = decltype(::fixy::to(std::declval<RecipePool&>()));
@@ -67,7 +66,7 @@ using MintedPoolBorrow = decltype(::fixy::to(std::declval<RecipePool&>()));
 // A context whose row is empty, which each read of the registry admits.  The
 // reads take the row of the context, so a context that holds an effect does
 // not pass.
-constexpr ::fixy::HotFgCtx kPure = eff::testing::foreground();
+[[nodiscard]] constexpr ::fixy::HotFgCtx grant_pure() noexcept { return eff::testing::foreground(); }
 
 template <typename Ctx>
 concept ReadsByName =
@@ -76,7 +75,7 @@ static_assert(ReadsByName<::fixy::HotFgCtx>);
 static_assert(!ReadsByName<::fixy::TestRunnerCtx>);
 static_assert(!ReadsByName<::fixy::ColdInitCtx>);
 
-[[nodiscard]] inline auto entries_view(const RecipeRegistry& reg) noexcept { return reg.entries(kPure).value(); }
+[[nodiscard]] inline auto entries_view(const RecipeRegistry& reg) noexcept { return reg.entries(grant_pure()).value(); }
 
 }  // namespace
 
@@ -160,16 +159,16 @@ static_assert(!ReadsByName<::fixy::ColdInitCtx>);
         };
 
         for (auto n : known_names) {
-            RecipeRegistry::RecipeRef const r = reg.by_name(kPure, n).expect("a starter recipe lookup hits");
+            RecipeRegistry::RecipeRef const r = reg.by_name(grant_pure(), n).expect("a starter recipe lookup hits");
             // Lookup by name must land on a pointer the pool already owns,
             // not on a fresh copy of the same recipe.
             CRUCIBLE_TEST_ASSERT(kTest, is_held_once(r));
         }
 
         RecipeRegistry::RecipeRef const first =
-            reg.by_name(kPure, names::kF16F32AccumTc).expect("the starter is present");
+            reg.by_name(grant_pure(), names::kF16F32AccumTc).expect("the starter is present");
         RecipeRegistry::RecipeRef const second =
-            reg.by_name(kPure, names::kF16F32AccumTc).expect("the starter is present");
+            reg.by_name(grant_pure(), names::kF16F32AccumTc).expect("the starter is present");
         CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_object(first, second));
     }
 
@@ -193,7 +192,7 @@ static_assert(!ReadsByName<::fixy::ColdInitCtx>);
         };
 
         for (auto n : missing) {
-            auto r = reg.by_name(kPure, n);
+            auto r = reg.by_name(grant_pure(), n);
             CRUCIBLE_TEST_ASSERT(kTest, r.is_err() && "missing recipe must not hit");
             CRUCIBLE_TEST_ASSERT(kTest, std::move(r).err().expect("the lookup missed") == RecipeError::NameNotFound);
         }
@@ -208,7 +207,7 @@ static_assert(!ReadsByName<::fixy::ColdInitCtx>);
         RecipeRegistry reg{::fixy::to(pool), alloc_cap()};
 
         {
-            auto r = reg.by_name(kPure, names::kF32Strict);
+            auto r = reg.by_name(grant_pure(), names::kF32Strict);
             RecipeRegistry::RecipeRef const recipe = std::move(r).expect("the starter is present");
             const auto& x = *recipe;
             CRUCIBLE_TEST_ASSERT(kTest, x.accum_dtype == ScalarType::Float);
@@ -224,7 +223,7 @@ static_assert(!ReadsByName<::fixy::ColdInitCtx>);
         // FP16 and BF16 tensor-core fragments give different bits on
         // different vendors, so the two tensor-core recipes are UNORDERED.
         {
-            auto r = reg.by_name(kPure, names::kF16F32AccumTc);
+            auto r = reg.by_name(grant_pure(), names::kF16F32AccumTc);
             RecipeRegistry::RecipeRef const recipe = std::move(r).expect("the starter is present");
             const auto& x = *recipe;
             CRUCIBLE_TEST_ASSERT(kTest, x.accum_dtype == ScalarType::Float);
@@ -235,7 +234,7 @@ static_assert(!ReadsByName<::fixy::ColdInitCtx>);
         }
 
         {
-            auto r = reg.by_name(kPure, names::kBf16F32AccumTc);
+            auto r = reg.by_name(grant_pure(), names::kBf16F32AccumTc);
             RecipeRegistry::RecipeRef const recipe = std::move(r).expect("the starter is present");
             const auto& x = *recipe;
             CRUCIBLE_TEST_ASSERT(kTest, x.accum_dtype == ScalarType::Float);
@@ -245,7 +244,7 @@ static_assert(!ReadsByName<::fixy::ColdInitCtx>);
         }
 
         {
-            auto r = reg.by_name(kPure, names::kFp8E4m3F32AccumMxOrd);
+            auto r = reg.by_name(grant_pure(), names::kFp8E4m3F32AccumMxOrd);
             RecipeRegistry::RecipeRef const recipe = std::move(r).expect("the starter is present");
             const auto& x = *recipe;
             CRUCIBLE_TEST_ASSERT(kTest, x.accum_dtype == ScalarType::Float);
@@ -260,7 +259,7 @@ static_assert(!ReadsByName<::fixy::ColdInitCtx>);
         }
 
         {
-            auto r = reg.by_name(kPure, names::kFp8E5m2F32AccumMxOrd);
+            auto r = reg.by_name(grant_pure(), names::kFp8E5m2F32AccumMxOrd);
             RecipeRegistry::RecipeRef const recipe = std::move(r).expect("the starter is present");
             const auto& x = *recipe;
             CRUCIBLE_TEST_ASSERT(kTest, x.out_dtype == ScalarType::Float8_e5m2);
@@ -340,7 +339,7 @@ static_assert(!ReadsByName<::fixy::ColdInitCtx>);
 
         bool any_drift = false;
         for (auto g : goldens) {
-            const uint64_t actual = reg.by_name(kPure, g.name).expect("each golden names a starter")->hash.raw();
+            const uint64_t actual = reg.by_name(grant_pure(), g.name).expect("each golden names a starter")->hash.raw();
             if (actual != g.expected) {
                 ::fixy::report(::fixy::Sink::Err, "recipe-hash golden DRIFT for {}: expected {}, got {}\n", g.name,
                                g.expected, actual);
@@ -367,7 +366,8 @@ static_assert(!ReadsByName<::fixy::ColdInitCtx>);
             // Re-intern the starter spec's fields → must hit the canonical
             // pointer already stored by the registry.
             RecipeRegistry::RecipeRef const via_pool = pool.intern(alloc_cap(), spec.fields);
-            RecipeRegistry::RecipeRef const via_reg = reg.by_name(kPure, spec.name).expect("each starter is present");
+            RecipeRegistry::RecipeRef const via_reg =
+                reg.by_name(grant_pure(), spec.name).expect("each starter is present");
             CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_object(via_pool, via_reg));
         }
         // An unchanged pool size is what proves every intern was a hit.
@@ -383,10 +383,11 @@ static_assert(!ReadsByName<::fixy::ColdInitCtx>);
 
         for (const auto& entry : entries_view(reg)) {
             RecipeRegistry::RecipeRef const via_hash =
-                reg.by_hash(kPure, entry.recipe->hash).expect("each hash resolves");
+                reg.by_hash(grant_pure(), entry.recipe->hash).expect("each hash resolves");
             CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_object(via_hash, entry.recipe));
 
-            RecipeRegistry::RecipeRef const via_name = reg.by_name(kPure, entry.name).expect("each name resolves");
+            RecipeRegistry::RecipeRef const via_name =
+                reg.by_name(grant_pure(), entry.name).expect("each name resolves");
             CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_object(via_hash, via_name));
         }
 
@@ -401,15 +402,15 @@ static_assert(!ReadsByName<::fixy::ColdInitCtx>);
             crucible::RecipeHash{0xFFFFFFFFFFFFFFFEULL},
         };
         for (auto h : bogus_hashes) {
-            CRUCIBLE_TEST_ASSERT(kTest, reg.by_hash(kPure, h).err().expect("a bogus hash misses")
+            CRUCIBLE_TEST_ASSERT(kTest, reg.by_hash(grant_pure(), h).err().expect("a bogus hash misses")
                                             == RecipeError::HashNotFound);
         }
 
         // The sentinel value marks the end of a region, so a real recipe
         // resolving to it would make a region terminate early.
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             reg.by_hash(kPure, crucible::RecipeHash::sentinel()).err().expect("the sentinel misses")
-                                 == RecipeError::HashNotFound);
+        CRUCIBLE_TEST_ASSERT(
+            kTest, reg.by_hash(grant_pure(), crucible::RecipeHash::sentinel()).err().expect("the sentinel misses")
+                       == RecipeError::HashNotFound);
     }
 
     // Identity is per pool and equality is by content.  Two registries
@@ -424,9 +425,9 @@ static_assert(!ReadsByName<::fixy::ColdInitCtx>);
         RecipeRegistry reg_b{::fixy::to(pool_b), alloc_cap()};
 
         RecipeRegistry::RecipeRef const a =
-            reg_a.by_name(kPure, names::kF16F32AccumTc).expect("the starter is present");
+            reg_a.by_name(grant_pure(), names::kF16F32AccumTc).expect("the starter is present");
         RecipeRegistry::RecipeRef const b =
-            reg_b.by_name(kPure, names::kF16F32AccumTc).expect("the starter is present");
+            reg_b.by_name(grant_pure(), names::kF16F32AccumTc).expect("the starter is present");
         CRUCIBLE_TEST_ASSERT(kTest, !::fixy::same_object(a, b));
         CRUCIBLE_TEST_ASSERT(kTest, a->hash == b->hash);
         CRUCIBLE_TEST_ASSERT(kTest, a->out_dtype == b->out_dtype);

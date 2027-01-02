@@ -381,7 +381,8 @@ CRUCIBLE_KIND(marker_not_inline, "marker-not-inline", process_wide_state, by_rul
 // A marked declaration that holds no such object.
 CRUCIBLE_KIND(marker_without_object, "marker-without-object", process_wide_state, by_rule, entity, directory, no_owner, never)
 // An object with static storage duration whose type holds a class that states
-// thread_bound{} (declaration.cpp, the thread-bound statics).
+// thread_bound{} or no_static_storage{} (declaration.cpp, the thread-bound
+// statics).
 CRUCIBLE_KIND(thread_bound_static, "thread-bound-static", process_wide_state, each_mode, place, directory, no_owner, by_name)
 // An object with static or thread storage duration whose type reaches a loan
 // key or a keyed owner through a path that is not const (declaration.cpp, the

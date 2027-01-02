@@ -17,8 +17,8 @@ int main() {
             waits::wait_or_signal(range.first().raw() == 0, (*range.run().begin()).raised);
         };
         static_cast<void>(::fixy::spawn::for_each_grain_range<waits::core::GrainInputs::Run>(
-            waits::kCtx, ::fixy::spawn::independent_parts(*host), waits::kBudget, waits::kPlan, run, std::move(slots),
-            ::fixy::spawn::cuts(), wait));
+            waits::grant_pool(), ::fixy::spawn::independent_parts(*host), waits::kBudget, waits::kPlan, run,
+            std::move(slots), ::fixy::spawn::cuts(), wait));
     }));
     return 0;
 }

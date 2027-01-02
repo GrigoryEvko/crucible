@@ -618,13 +618,18 @@ private:
 // A bare source is the source of a context of calling_thread: the thread that
 // holds it, with no name.  So it goes to no other thread and gives a
 // reference to no other thread (foundation/Transfer.h), and each door that
-// starts a thread refuses it.  Apart from the owners and the test witness,
-// one door builds a bare source: detail::ctx_mint::EraseDoor below, from the
-// source of a named thread (the erase of the brand, erase_thread of
-// foundation/effects/Ctx.h).  The erase runs on the thread of the context, so
-// the bare source stays on that thread.
+// starts a thread refuses it.  It states no_static_storage{}, so no object of
+// static storage holds it: a body that captures nothing could reach such an
+// object from each thread.  Each thread can hold a bare source of its own, so
+// the source states no thread_bound{} and proves no owner thread.
+//
+// Apart from the owners and the test witness, one door builds a bare source:
+// detail::ctx_mint::EraseDoor below, from the source of a named thread (the
+// erase of the brand, erase_thread of foundation/effects/Ctx.h).  The erase
+// runs on the thread of the context, so the bare source stays on that thread.
 
-class[[= ::foundation::transfer::not_sendable{}]][[= ::foundation::transfer::not_shareable{}]] Bg final
+class[[= ::foundation::transfer::not_sendable{}]][[= ::foundation::transfer::not_shareable{}]]
+     [[= ::foundation::transfer::no_static_storage{}]] Bg final
     : public detail::ContextBase<Bg, detail::ctx_mint::bg_key, Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block,
                                  Effect::Nondet, Effect::Div> {
     constexpr Bg() noexcept : ContextBase(host::AtomOwner{}) {}
@@ -634,7 +639,8 @@ class[[= ::foundation::transfer::not_sendable{}]][[= ::foundation::transfer::not
     friend constexpr CtxT mint_context(Key) noexcept;
 };
 
-class[[= ::foundation::transfer::not_sendable{}]][[= ::foundation::transfer::not_shareable{}]] Init final
+class[[= ::foundation::transfer::not_sendable{}]][[= ::foundation::transfer::not_shareable{}]]
+     [[= ::foundation::transfer::no_static_storage{}]] Init final
     : public detail::ContextBase<Init, detail::ctx_mint::init_key, Effect::Init, Effect::Alloc, Effect::IO,
                                  Effect::Block, Effect::Nondet, Effect::Div> {
     constexpr Init() noexcept : ContextBase(host::AtomOwner{}) {}

@@ -52,7 +52,7 @@ using ::fixy::TestRunnerCtx;
 using ::fixy::check::pass;
 
 constexpr TestRunnerCtx kTest{eff::testing::test()};
-constexpr ::fixy::BgLoadCtx kStarter{eff::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_starter() noexcept { return ::fixy::BgLoadCtx{eff::testing::bg()}; }
 
 // The longest time of a case, and the longest wait inside of one.  A case that
 // a hook stops is red then, and it does not stand.
@@ -91,7 +91,7 @@ void register_hooks(os::ForkHooks hooks) noexcept {
 
 void wait_for(Counter const& flag) noexcept {
     constexpr std::uint64_t kMillisecond = 1000000;
-    auto const sleeper = ::fixy::time::mint_bounded_sleep<kMillisecond>(kStarter);
+    auto const sleeper = ::fixy::time::mint_bounded_sleep<kMillisecond>(grant_starter());
     for (std::uint32_t waits = 0; flag.load_acquire() == 0; ++waits) {
         CRUCIBLE_TEST_ASSERT(kTest, waits < kMostWaits && "the other thread did not come");
         static_cast<void>(sleeper.sleep_for(kMillisecond));
@@ -167,8 +167,8 @@ void fork_beside_a_fork_in_its_hook() noexcept {
                              }));
     };
     ::fixy::thread::run_joined_raw_probe(
-        kStarter, kTest, "the two forks share the counts of the hooks on purpose", ::fixy::thread::ThreadOptions{},
-        [fork_one_time] noexcept { fork_one_time(); },
+        grant_starter(), kTest, "the two forks share the counts of the hooks on purpose",
+        ::fixy::thread::ThreadOptions{}, [fork_one_time] noexcept { fork_one_time(); },
         [fork_one_time] noexcept {
             wait_for(is_first_in_its_hook);
             fork_one_time();
@@ -292,7 +292,7 @@ void forks_take_turns_at_the_span_cache() noexcept {
         }
     };
     ::fixy::thread::run_joined_raw_probe(
-        kStarter, kTest, "the threads fork one process on purpose", ::fixy::thread::ThreadOptions{},
+        grant_starter(), kTest, "the threads fork one process on purpose", ::fixy::thread::ThreadOptions{},
         [fork_many_times] noexcept { fork_many_times(); }, [fork_many_times] noexcept { fork_many_times(); },
         [fork_many_times] noexcept { fork_many_times(); }, [fork_many_times] noexcept { fork_many_times(); })
         .expect("the host starts the four threads of the case");

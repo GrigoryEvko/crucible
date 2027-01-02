@@ -129,7 +129,7 @@ void run_version(model::Run run) noexcept {
 
 // A load waits for the end of a publish, and it always gives a whole one.
 void run_waiting_load(model::Run run) noexcept {
-    static constexpr ::fixy::BgLoadCtx ctx{::foundation::effects::testing::bg()};
+    constexpr ::fixy::BgLoadCtx ctx{::foundation::effects::testing::bg()};
     Snapshot snapshot{};
     run.threads(
         [&]() noexcept {

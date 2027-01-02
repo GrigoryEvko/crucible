@@ -28,7 +28,9 @@ namespace crucible::test {
 inline constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 // The startup context of a load of a facade.
-inline constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
+[[nodiscard]] constexpr ::fixy::InitLoadCtx grant_startup() noexcept {
+    return ::fixy::InitLoadCtx{::foundation::effects::testing::init()};
+}
 
 // The most events of a process that waits for its child or for a thread.  The start and the
 // wait are system calls and switches of the process itself, and the sense is right to count
@@ -50,10 +52,10 @@ inline constexpr std::uint64_t kMostEventsOfAWait = 100;
 
 // The hub of a load that asks for form, which the kernel has.  Each of its programs counts.
 [[nodiscard]] inline perf::SenseHub load_hub(perf::detail::LoadFacts const& facts, perf::SystemCallForm form) noexcept {
-    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(kStartup, ::fixy::fs::RootPlan{});
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(grant_startup(), ::fixy::fs::RootPlan{});
     perf::LoadOptions const options{.reports = perf::LoadReports::none, .system_calls = form};
     perf::SenseHub hub =
-        perf::detail::load_sense_hub_against(kStartup, roots.ref(), facts, options).expect("the hub loads");
+        perf::detail::load_sense_hub_against(grant_startup(), roots.ref(), facts, options).expect("the hub loads");
     CRUCIBLE_TEST_ASSERT(kTest, hub.system_call_form() == ::fixy::some(form));
     CRUCIBLE_TEST_ASSERT(kTest, hub.attach_failures().value() == 0);
     ::fixy::report(::fixy::Sink::Out, "  the hub with {} has {} programs\n",

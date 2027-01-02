@@ -49,10 +49,7 @@ using ::foundation::core::TurnCount;
 using cc::operator""_us;
 using ParkAtOnce = cc::SpinFor<0_us>;
 
-[[nodiscard]] ::fixy::BgLoadCtx const& context() noexcept {
-    static constexpr ::fixy::BgLoadCtx ctx{eff::testing::bg()};
-    return ctx;
-}
+[[nodiscard]] ::fixy::BgLoadCtx context() noexcept { return ::fixy::BgLoadCtx{eff::testing::bg()}; }
 
 // A message: its number two times, in plain memory.
 struct Message final {

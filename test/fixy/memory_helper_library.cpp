@@ -41,7 +41,7 @@ constexpr ::fixy::ByteCount kPastTheLimit{std::size_t{256} << 20};
 constexpr ::fixy::ByteCount kWithNoThread{std::size_t{512} << 20};
 static_assert(kPastTheLimit >= pages::kAutomaticStartBytes && kWithNoThread > kPastTheLimit);
 
-constexpr ::fixy::BgLoadCtx kSetter{eff::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_setter() noexcept { return ::fixy::BgLoadCtx{eff::testing::bg()}; }
 constexpr std::uint64_t kDecay = 1000000;
 
 [[nodiscard]] alloc::NodeSpan take_span(::fixy::ByteCount bytes) noexcept {
@@ -54,11 +54,11 @@ constexpr std::uint64_t kDecay = 1000000;
 [[gnu::constructor]] void start_and_end_the_helper() noexcept;
 
 void start_and_end_the_helper() noexcept {
-    pages::set_memory_helper(kSetter, pages::MemoryHelper::on);
+    pages::set_memory_helper(grant_setter(), pages::MemoryHelper::on);
     static_cast<void>(take_span(kPastTheLimit));
     while (alloc::process_held_memory.held() >= pages::kHelperEndBytes)
         CRUCIBLE_SPIN_PAUSE;
-    pages::set_memory_helper(kSetter, pages::MemoryHelper::off);
+    pages::set_memory_helper(grant_setter(), pages::MemoryHelper::off);
 }
 #endif
 
@@ -74,7 +74,7 @@ std::uint64_t has_helper_with_no_thread_of_the_base() noexcept {
 }
 
 std::uint64_t start_memory_helper_of_library() noexcept {
-    ::fixy::thread::mint_owned_thread(kSetter, ::fixy::thread::ThreadOptions{}, [] noexcept {})
+    ::fixy::thread::mint_owned_thread(grant_setter(), ::fixy::thread::ThreadOptions{}, [] noexcept {})
         .expect("the host starts a thread of the library")
         .join();
     static_cast<void>(take_span(kPastTheLimit));
@@ -83,9 +83,9 @@ std::uint64_t start_memory_helper_of_library() noexcept {
 }
 
 std::uint64_t has_helper_after_its_looks() noexcept {
-    pages::set_memory_helper(kSetter, pages::MemoryHelper::on);
+    pages::set_memory_helper(grant_setter(), pages::MemoryHelper::on);
     alloc::NodeSpan const held = take_span(kPastTheLimit);
     // The helper looks after each decay time.
-    static_cast<void>(::fixy::time::mint_bounded_sleep<100 * kDecay>(kSetter).sleep_for(100 * kDecay));
+    static_cast<void>(::fixy::time::mint_bounded_sleep<100 * kDecay>(grant_setter()).sleep_for(100 * kDecay));
     return pages::has_memory_helper() ? 1 : 0;
 }

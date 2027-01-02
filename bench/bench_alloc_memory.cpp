@@ -138,7 +138,7 @@ constexpr std::uint64_t kSliceNanoseconds = 5000000;
 constexpr std::uint64_t kNanosecondsOfSecond = 1000000000;
 
 // The context of a thread that starts others, and that sets the helper.
-constexpr ::fixy::BgLoadCtx kStarter{eff::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_starter() noexcept { return ::fixy::BgLoadCtx{eff::testing::bg()}; }
 
 // ── Cells ──────────────────────────────────────────────────────────────
 
@@ -562,7 +562,7 @@ template <class A>
     Readings readings{};
     auto const work = [cell, &gate](::fixy::thread::BesideIndex worker) noexcept { run_worker<A>(cell, worker, gate); };
     auto const read = [cell, &gate, &readings]() noexcept { readings = read_cell(cell, gate); };
-    ::fixy::thread::run_beside_each(kStarter, ::fixy::thread::ThreadOptions{},
+    ::fixy::thread::run_beside_each(grant_starter(), ::fixy::thread::ThreadOptions{},
                                     ::fixy::thread::BesideCount<kThreads>::check(kThreads).expect(
                                         "a cell has exactly the most threads of its door"),
                                     work, read)
@@ -573,10 +573,10 @@ template <class A>
 [[nodiscard]] Readings run_allocator(Cell const& cell) noexcept {
     switch (cell.allocator) {
         case Allocator::ours_helper:
-            ::fixy::pages::set_memory_helper(kStarter, ::fixy::pages::MemoryHelper::on);
+            ::fixy::pages::set_memory_helper(grant_starter(), ::fixy::pages::MemoryHelper::on);
             return run_with<bench_alloc::BaseAdapter>(cell);
         case Allocator::ours:
-            ::fixy::pages::set_memory_helper(kStarter, ::fixy::pages::MemoryHelper::off);
+            ::fixy::pages::set_memory_helper(grant_starter(), ::fixy::pages::MemoryHelper::off);
             return run_with<bench_alloc::BaseAdapter>(cell);
 #if defined(CRUCIBLE_BENCH_MIMALLOC)
         case Allocator::mimalloc:

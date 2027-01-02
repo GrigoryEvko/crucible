@@ -58,10 +58,7 @@ using Bound = core::Option<Deadline>;
 // The bound of a park of the drain: a brief deadline, or none.
 using DrainBound = core::Option<BriefDeadline>;
 
-[[nodiscard]] ::fixy::BgLoadCtx const& context() noexcept {
-    static constexpr ::fixy::BgLoadCtx ctx{eff::testing::bg()};
-    return ctx;
-}
+[[nodiscard]] ::fixy::BgLoadCtx context() noexcept { return ::fixy::BgLoadCtx{eff::testing::bg()}; }
 
 // The notify of a producer after a publish, and its wrong forms.
 enum class Notify : std::uint8_t {

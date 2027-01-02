@@ -77,11 +77,6 @@ using cpu::read_input;
 using cpu::write_output;
 namespace roles = cpu::side;
 
-// The views of the replay chain are minted on the thread that holds a
-// Vigil's producer claim.  This test drives the context without a Vigil,
-// so it takes that context from the test door.
-static constexpr VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<Vigil>();
-
 static constexpr int BATCH = 2;
 static constexpr int IN_DIM = 4;
 static constexpr int HIDDEN = 8;

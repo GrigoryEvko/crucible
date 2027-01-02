@@ -67,11 +67,11 @@ using namespace crucible;
 
 namespace {
 
-// Benches run outside the normal bg thread, so the bench takes one
-// background context from the test door and threads its .alloc token
-// through every capability-tagged call.
-const auto BG_CTX = ::foundation::effects::testing::bg();
-constexpr auto A = BG_CTX.alloc;
+// Benches run outside the normal bg thread, so the bench takes the tokens
+// of a background context from the test door and threads them through every
+// capability-tagged call.
+constexpr auto A = ::foundation::effects::testing::bg().alloc;
+constexpr auto kBlock = ::foundation::effects::testing::bg().block;
 
 using Bytes = ::fixy::Quantity<::fixy::unit::Byte, size_t>;
 
@@ -288,7 +288,7 @@ BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState& s
                                             const LoadedTrace& trace CRUCIBLE_LIFETIMEBOUND,
                                             FoldableNumericsHash numerics, TraceScratch::Epoch& scratch,
                                             TraceGraphSlot graph_slot) {
-    return BackgroundThread::build_trace_from(state, meta_log, A, BG_CTX.block, scratch, std::move(graph_slot),
+    return BackgroundThread::build_trace_from(state, meta_log, A, kBlock, scratch, std::move(graph_slot),
                                               trace.ops.view(), trace.tails.view(), numerics);
 }
 BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState&, MetaLogConsumerView, LoadedTrace&&,

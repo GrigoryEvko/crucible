@@ -21,7 +21,9 @@ inline constexpr crucible::StaticCKernelTable kPublishedTable{.entries = kPublis
 
 // A mutable view asks for the context of a Vigil's producer claim.  No Vigil
 // runs here, so the context comes from the test door.
-constexpr crucible::VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<crucible::Vigil>();
+[[nodiscard]] constexpr crucible::VigilFgCtx grant_foreground() noexcept {
+    return ::foundation::effects::testing::foreground<crucible::Vigil>();
+}
 
 }  // namespace
 }  // namespace process_wide_libraries
@@ -31,15 +33,15 @@ void process_wide_write() noexcept {
     crucible::publish_static_ckernel_table<^^kPublishedTable>();
 
     const bool was_kernel_registered = crucible::register_schema_hash(
-        kVigilForeground, ::fixy::mint_tagged<::fixy::tags::source::External>(crucible::SchemaHash{kRegisteredHash}),
+        grant_foreground(), ::fixy::mint_tagged<::fixy::tags::source::External>(crucible::SchemaHash{kRegisteredHash}),
         crucible::CKernelId::EWISE_ADD);
     CRUCIBLE_FATAL_INVARIANT(was_kernel_registered);
 
-    const auto view = crucible::global_schema_table.mint_mutable_view(kVigilForeground)
+    const auto view = crucible::global_schema_table.mint_mutable_view(grant_foreground())
                           .expect("no code seals the global schema table before the writer runs");
     const bool was_name_registered =
         crucible::register_schema_name(
-            kVigilForeground, view,
+            grant_foreground(), view,
             crucible::InternalSchemaName{crucible::SchemaHash{kNamedHash}, ::fixy::TextView{kSchemaName}})
             .is_ok();
     CRUCIBLE_FATAL_INVARIANT(was_name_registered);

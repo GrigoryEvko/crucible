@@ -64,7 +64,9 @@ using crucible::ShapeHash;
 
 // The startup load context of the test door, which each Vigil of the test
 // takes.
-constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
+[[nodiscard]] constexpr ::fixy::InitLoadCtx grant_startup() noexcept {
+    return ::fixy::InitLoadCtx{::foundation::effects::testing::init()};
+}
 
 // The key of the store root at the path name under directory, which plan
 // holds as a made root, so the mint of the set makes it.  The set of the plan
@@ -85,7 +87,7 @@ constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
 [[nodiscard]] static crucible::Vigil
 vigil_of_store(::foundation::os::RootSetRef const& roots, crucible::Cipher::RootKey key,
                ::fixy::fs::LockReach reach = ::fixy::fs::LockReach::local_file_system) {
-    return crucible::mint_vigil(kStartup,
+    return crucible::mint_vigil(grant_startup(),
                                 crucible::Vigil::Config{.cipher_root = ::fixy::some(crucible::Vigil::CipherRoot{
                                                             .roots = roots, .key = key, .reach = reach})});
 }
@@ -324,8 +326,8 @@ static void test_region_hashes_under_the_numerics_of_the_config() {
     crucible::Vigil::Config strict_config;
     strict_config.numerics.determinism = crucible::ReductionDeterminism::BITEXACT_STRICT;
     strict_config.eager = kFlushing;
-    crucible::Vigil strict = crucible::mint_vigil(kStartup, std::move(strict_config));
-    crucible::Vigil ordered = crucible::mint_vigil(kStartup, {});
+    crucible::Vigil strict = crucible::mint_vigil(grant_startup(), std::move(strict_config));
+    crucible::Vigil ordered = crucible::mint_vigil(grant_startup(), {});
     divrig::feed_one_region(strict, 0);
     divrig::feed_one_region(ordered, 0);
     crucible::test::flush_and_wait_region_published(kTest, strict);
@@ -364,7 +366,7 @@ static void test_region_of_other_numerics_does_not_replay(::fixy::TextView direc
     const ::foundation::os::RootSet set = ::fixy::fs::mint_test_root_set(ctx, plan);
     {
         crucible::Vigil recorder =
-            crucible::mint_vigil(kStartup, config_with_store(set.ref(), key, crucible::NumericsPolicy{}));
+            crucible::mint_vigil(grant_startup(), config_with_store(set.ref(), key, crucible::NumericsPolicy{}));
         divrig::feed_one_region(recorder, 0);
         crucible::test::flush_and_wait_region_published(kTest, recorder);
         for (uint32_t i = 0; i < divrig::NUM_OPS; i++) {
@@ -378,14 +380,14 @@ static void test_region_of_other_numerics_does_not_replay(::fixy::TextView direc
     crucible::NumericsPolicy strict{};
     strict.determinism = crucible::ReductionDeterminism::BITEXACT_STRICT;
     {
-        crucible::Vigil other = crucible::mint_vigil(kStartup, config_with_store(set.ref(), key, strict));
+        crucible::Vigil other = crucible::mint_vigil(grant_startup(), config_with_store(set.ref(), key, strict));
         CRUCIBLE_TEST_ASSERT(kTest, other.load(ctx, ctx.cap().alloc) && "the store gives the region of its head");
         CRUCIBLE_TEST_ASSERT(kTest, !other.context().is_compiled() && "a region of other numerics must not replay");
         CRUCIBLE_TEST_ASSERT(kTest, !other.is_compiled());
     }
 
     crucible::Vigil same =
-        crucible::mint_vigil(kStartup, config_with_store(set.ref(), key, crucible::NumericsPolicy{}));
+        crucible::mint_vigil(grant_startup(), config_with_store(set.ref(), key, crucible::NumericsPolicy{}));
     CRUCIBLE_TEST_ASSERT(kTest, same.load(ctx, ctx.cap().alloc) && "the store gives the region of its head");
     CRUCIBLE_TEST_ASSERT(kTest, same.context().is_compiled() && "the region replays under its own numerics");
     ::fixy::check::pass(kTest, "  region_of_other_numerics_does_not_replay: PASSED\n");
@@ -428,20 +430,20 @@ static void test_loaded_region_replays_under_another_gradient_mode(::fixy::TextV
     crucible::ContentHash stored{};
     {
         crucible::Vigil recorder =
-            crucible::mint_vigil(kStartup, config_with_store(set.ref(), key, crucible::NumericsPolicy{}));
+            crucible::mint_vigil(grant_startup(), config_with_store(set.ref(), key, crucible::NumericsPolicy{}));
         divrig::feed_one_region(recorder, 0, with_gradients);
         crucible::test::flush_and_wait_region_published(kTest, recorder);
         (void)replay_one_iteration(recorder, with_gradients);
         CRUCIBLE_TEST_ASSERT(kTest, recorder.persist(ctx).is_ok() && "the recorder stores its region");
         stored = newest_region(recorder).content_hash;
     }
-    crucible::Vigil without_gradients = crucible::mint_vigil(kStartup, {});
+    crucible::Vigil without_gradients = crucible::mint_vigil(grant_startup(), {});
     divrig::feed_one_region(without_gradients, 0);
     crucible::test::flush_and_wait_region_published(kTest, without_gradients);
     CRUCIBLE_TEST_ASSERT(kTest, newest_region(without_gradients).content_hash == stored);
 
     crucible::Vigil loader =
-        crucible::mint_vigil(kStartup, config_with_store(set.ref(), key, crucible::NumericsPolicy{}));
+        crucible::mint_vigil(grant_startup(), config_with_store(set.ref(), key, crucible::NumericsPolicy{}));
     CRUCIBLE_TEST_ASSERT(kTest, loader.load(ctx, ctx.cap().alloc) && "the store gives the region of its head");
     CRUCIBLE_TEST_ASSERT(kTest, replay_one_iteration(loader, {}) == crucible::ReplayStatus::COMPLETE);
     CRUCIBLE_TEST_ASSERT(kTest, loader.diverged_count() == 0);
@@ -464,7 +466,7 @@ static void test_repeated_loads_keep_a_bounded_heap(::fixy::TextView directory) 
     crucible::Cipher::RootKey const key = plan_store(plan, directory, "/numerics");
     const ::foundation::os::RootSet set = ::fixy::fs::mint_test_root_set(ctx, plan);
     crucible::Vigil loader =
-        crucible::mint_vigil(kStartup, config_with_store(set.ref(), key, crucible::NumericsPolicy{}));
+        crucible::mint_vigil(grant_startup(), config_with_store(set.ref(), key, crucible::NumericsPolicy{}));
     const crucible::VigilFgCtx fg = loader.mint_producer_context();
     for (uint32_t load = 0; load < kLoads; ++load) {
         CRUCIBLE_TEST_ASSERT(ctx, loader.load(ctx, ctx.cap().alloc));
@@ -482,7 +484,7 @@ static void test_repeated_loads_keep_a_bounded_heap(::fixy::TextView directory) 
 // does.  The old Vigil had no door for the eager word after the attach, so
 // the region of the old word kept on replaying.
 static void test_eager_word_change_is_a_divergence() {
-    crucible::Vigil vigil = crucible::mint_vigil(kStartup, {});
+    crucible::Vigil vigil = crucible::mint_vigil(grant_startup(), {});
     const crucible::VigilFgCtx fg = vigil.mint_producer_context();
     divrig::feed_one_region(vigil, 0);
     crucible::test::flush_and_wait_region_published(kTest, vigil);

@@ -30,9 +30,13 @@ constexpr std::size_t kLargeStageBytes = 20 * MiB;
 constexpr std::size_t kLargeStages = 5;
 constexpr std::size_t kLargeStageWords = kLargeStageBytes / sizeof(std::uint64_t);
 
-constexpr fixy::HotFgCtx kForeground = foundation::effects::testing::foreground();
+[[nodiscard]] constexpr fixy::HotFgCtx grant_foreground() noexcept {
+    return foundation::effects::testing::foreground();
+}
 // The router starts threads, so the context that runs it must own Bg.
-constexpr fixy::BgDrainCtx kCoordinator{foundation::effects::testing::bg()};
+[[nodiscard]] constexpr fixy::BgDrainCtx grant_coordinator() noexcept {
+    return fixy::BgDrainCtx{foundation::effects::testing::bg()};
+}
 // The allocation capability of the words of the large stages.
 constexpr ::foundation::effects::Alloc kAlloc = ::foundation::effects::testing::test().alloc;
 
@@ -174,7 +178,7 @@ static_assert(LargePipeline::inline_safe);
 
 template <class Stage>
 [[nodiscard]] static auto mint_bench_stage() noexcept {
-    return cc::mint_stage<Stage::fn_ptr()>(kForeground, typename Stage::consumer_handle_type{},
+    return cc::mint_stage<Stage::fn_ptr()>(grant_foreground(), typename Stage::consumer_handle_type{},
                                            typename Stage::producer_handle_type{});
 }
 
@@ -188,7 +192,8 @@ static void run_in_order(StageList<Stages...> /*stages*/) noexcept {
 // thread per stage.
 template <class... Stages>
 static void run_through_router(StageList<Stages...> /*stages*/) noexcept {
-    CRUCIBLE_FATAL_INVARIANT(cc::mint_pipeline(kCoordinator, mint_bench_stage<Stages>()...).run(kCoordinator).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(
+        cc::mint_pipeline(grant_coordinator(), mint_bench_stage<Stages>()...).run(grant_coordinator()).is_ok());
 }
 
 static void fill_inputs() {

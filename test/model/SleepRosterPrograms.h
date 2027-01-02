@@ -36,10 +36,10 @@ using cc::QueueBefore;
 using cc::RosterWorker;
 using cc::SearchReach;
 
-inline constexpr ::fixy::BgLoadCtx kContext{eff::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_context() noexcept { return ::fixy::BgLoadCtx{eff::testing::bg()}; }
 
 [[nodiscard]] inline ::fixy::futex::FutexKey futex_key() noexcept {
-    return ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(kContext);
+    return ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(grant_context());
 }
 
 inline constexpr std::size_t kMostWorkers = 2;
@@ -87,7 +87,8 @@ public:
     void run_worker(std::uint32_t index) noexcept {
         RosterWorker const worker{index};
         auto seat = roster_.claim_seat(worker);
-        static_cast<void>(seat.find_work(kContext, [this](SearchReach reach) noexcept { return search_(reach); }));
+        static_cast<void>(
+            seat.find_work(grant_context(), [this](SearchReach reach) noexcept { return search_(reach); }));
         if constexpr (Left == LeftJobs::wake_a_sleeper)
             roster_.wake_for_left_jobs(futex_key(), worker, [this](std::uint32_t most) noexcept {
                 return ::fixy::min(jobs_.load_acquire(), most);

@@ -87,7 +87,7 @@ using alloc_cells::kCtx;
 using ::foundation::core::ByteCount;
 using ::foundation::heap::RawHeap;
 
-constexpr ::fixy::BgLoadCtx kStarter{eff::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_starter() noexcept { return ::fixy::BgLoadCtx{eff::testing::bg()}; }
 
 constexpr std::size_t kMostThreads = 128;
 constexpr std::size_t kCountedWakes = 2;
@@ -197,7 +197,7 @@ private:
 }
 
 void rest_for(std::uint64_t nanoseconds) noexcept {
-    ::fixy::time::mint_bounded_sleep<kLongestRest>(kStarter)
+    ::fixy::time::mint_bounded_sleep<kLongestRest>(grant_starter())
         .sleep_for(nanoseconds)
         .expect("a thread of the bench can sleep");
 }
@@ -309,7 +309,7 @@ void run_sleeper(Times& times, Misses& misses, Plan const& plan, std::size_t thr
 // Takes as many blocks as a take needs to start the memory helper, on the CPU of the calling thread.
 void start_memory_helper(Plan const& plan) noexcept {
     ::fixy::pages::set_memory_helper_decay(kCtx, os::Nanoseconds{plan.rest_nanoseconds / kPeriodsOfRest});
-    ::fixy::pages::set_memory_helper(kStarter, ::fixy::pages::MemoryHelper::on);
+    ::fixy::pages::set_memory_helper(grant_starter(), ::fixy::pages::MemoryHelper::on);
     SleeperBlocks first{};
     first.fill();
     SleeperBlocks second{};
@@ -377,7 +377,7 @@ void run(Plan const& plan) noexcept {
     static constinit Misses misses{};
     using Count = ::fixy::thread::BesideCount<kMostThreads>;
     ::fixy::thread::run_beside_each(
-        kStarter,
+        grant_starter(),
         ::fixy::thread::ThreadOptions{.affinity = cpus, .placement = ::fixy::thread::ThreadPlacement::OneCpuEach},
         Count::check(plan.threads).expect("a plan has at most the threads of the bench"),
         [plan](::fixy::thread::BesideIndex thread) noexcept { run_sleeper(times, misses, plan, thread.raw()); },

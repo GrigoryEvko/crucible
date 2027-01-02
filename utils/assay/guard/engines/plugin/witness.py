@@ -352,13 +352,14 @@ SUM_ERRORS = {
     "or of the thread ends it with no consume: {entity}",
 }
 # The rule process-wide-state, and the start of the error of each of its kinds that are errors in each mode: an object
-# with static storage duration that holds a thread_bound class, and an object with static or thread storage duration
-# that reaches a loan key, a keyed owner or an owner of the base (the thread-bound statics, the loan-key statics and
-# the owner statics of utils/tools/quarantine/declaration.cpp).  Its other kinds are lines of a ledger.
+# with static storage duration that holds a class with the mark thread_bound or no_static_storage, and an object with
+# static or thread storage duration that reaches a loan key, a keyed owner or an owner of the base (the thread-bound
+# statics, the loan-key statics and the owner statics of utils/tools/quarantine/declaration.cpp).  Its other kinds are
+# lines of a ledger.
 PROCESS_WIDE_RULE = "process-wide-state"
 STATIC_ERRORS = {
     "thread-bound-static": "an object with static storage duration holds a value of a class that states "
-    "'thread_bound', so each thread reaches it: {entity}",
+    "'thread_bound' or 'no_static_storage', so each thread reaches it: {entity}",
     "loan-key-static": "an object with static or thread storage duration reaches a loan key, a keyed owner or an "
     "owner of the base through a path that is not const, so a body with no capture reaches it: {entity}",
 }

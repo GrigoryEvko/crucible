@@ -10,8 +10,8 @@ namespace waits = sibling_wait_rig;
 int main() {
     static_cast<void>(waits::core::with_mut(waits::rig::make_items(), [](auto out) noexcept {
         auto const take_part = [](auto part) noexcept { static_cast<void>(part); };
-        static_cast<void>(::fixy::spawn::for_each_cut(waits::kCtx, ::fixy::spawn::waiting_parts(), waits::kBudget,
-                                                      waits::kPlan, ::fixy::spawn::cuts(std::move(out)),
+        static_cast<void>(::fixy::spawn::for_each_cut(waits::grant_pool(), ::fixy::spawn::waiting_parts(),
+                                                      waits::kBudget, waits::kPlan, ::fixy::spawn::cuts(std::move(out)),
                                                       ::fixy::spawn::windows(), take_part));
     }));
     return 0;

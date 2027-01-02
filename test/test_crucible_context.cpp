@@ -48,11 +48,6 @@ using crucible::Layout;
 using crucible::SchemaHash;
 using crucible::ShapeHash;
 
-// The views of the replay chain are minted on the thread that holds a
-// Vigil's producer claim.  These tests run the context without a Vigil,
-// so they take that context from the test door.
-static constexpr crucible::VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<crucible::Vigil>();
-
 // A region of count ops and a plan, which one frame on the arena builds.  The
 // frame makes the ops and gives the frame and the run of the ops to fill,
 // which fills the ops and gives the plan of the region in the frame.  The

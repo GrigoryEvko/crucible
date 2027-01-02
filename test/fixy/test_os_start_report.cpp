@@ -31,29 +31,31 @@ using ::foundation::os::Errno;
 using Outcome = ::fixy::Result<::fixy::Unit, Errno>;
 
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-constexpr ::fixy::BgLoadCtx kBg{::foundation::effects::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_bg() noexcept {
+    return ::fixy::BgLoadCtx{::foundation::effects::testing::bg()};
+}
 
 // Starts a thread that keeps the report and then runs body, and gives what the caller waits for.
 template <class Body>
 [[nodiscard]] Outcome outcome_of(StartReport& report, Body const& body) noexcept {
     report.rearm();
     auto [ended, outcome] = ::fixy::thread::run_beside(
-                                kBg, ::fixy::thread::ThreadOptions{},
+                                grant_bg(), ::fixy::thread::ThreadOptions{},
                                 [&report, body]() noexcept {
-                                    CRUCIBLE_FATAL_INVARIANT(report.keep_to_the_end(kBg));
+                                    CRUCIBLE_FATAL_INVARIANT(report.keep_to_the_end(grant_bg()));
                                     body(report);
                                 },
-                                [&report]() noexcept { return report.wait(kBg); })
+                                [&report]() noexcept { return report.wait(grant_bg()); })
                                 .expect("the host starts the thread of the test");
     static_cast<void>(ended);
     return std::move(outcome);
 }
 
 void each_word_reaches_the_starter() {
-    auto const starts = [](StartReport& told) noexcept { told.tell_started(kBg); };
+    auto const starts = [](StartReport& told) noexcept { told.tell_started(grant_bg()); };
     auto const is_refused_first = [](StartReport& told) noexcept {
-        told.tell_refused(kBg, Errno::eagain);
-        told.tell_started(kBg);
+        told.tell_refused(grant_bg(), Errno::eagain);
+        told.tell_started(grant_bg());
     };
     StartReport report{};
     CRUCIBLE_TEST_ASSERT(kTest, report.outcome().err() == ::fixy::some(Errno::ecanceled));
@@ -77,8 +79,8 @@ void a_second_report_of_a_thread_is_a_refusal() {
     StartReport first{};
     StartReport second{};
     CRUCIBLE_TEST_ASSERT(kTest, outcome_of(first, [&second](StartReport& told) noexcept {
-                                    CRUCIBLE_FATAL_INVARIANT(!second.keep_to_the_end(kBg));
-                                    told.tell_started(kBg);
+                                    CRUCIBLE_FATAL_INVARIANT(!second.keep_to_the_end(grant_bg()));
+                                    told.tell_started(grant_bg());
                                 }).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, second.outcome().err() == ::fixy::some(Errno::ebusy));
     ::fixy::check::pass(kTest, "  a_second_report_of_a_thread_is_a_refusal: PASSED\n");
@@ -89,15 +91,15 @@ void a_word_before_the_wait_ends_it() {
     StartReport report{};
     report.rearm();
     auto [ended, outcome] = ::fixy::thread::run_beside(
-                                kBg, ::fixy::thread::ThreadOptions{},
+                                grant_bg(), ::fixy::thread::ThreadOptions{},
                                 [&report]() noexcept {
-                                    CRUCIBLE_FATAL_INVARIANT(report.keep_to_the_end(kBg));
-                                    report.tell_started(kBg);
+                                    CRUCIBLE_FATAL_INVARIANT(report.keep_to_the_end(grant_bg()));
+                                    report.tell_started(grant_bg());
                                 },
                                 [&report]() noexcept {
                                     bounded_wait::wait_for("the word of the thread",
                                                            [&report]() noexcept { return report.outcome().is_ok(); });
-                                    return report.wait(kBg);
+                                    return report.wait(grant_bg());
                                 })
                                 .expect("the host starts the thread of the test");
     static_cast<void>(ended);
@@ -114,11 +116,11 @@ void each_outcome_wakes_a_sleeping_starter() {
     };
     auto const starts = [wait_until_asleep](StartReport& told) noexcept {
         wait_until_asleep();
-        told.tell_started(kBg);
+        told.tell_started(grant_bg());
     };
     auto const is_refused = [wait_until_asleep](StartReport& told) noexcept {
         wait_until_asleep();
-        told.tell_refused(kBg, Errno::eagain);
+        told.tell_refused(grant_bg(), Errno::eagain);
     };
     auto const tells_nothing = [wait_until_asleep](StartReport& /*told*/) noexcept { wait_until_asleep(); };
     StartReport report{};
@@ -137,7 +139,7 @@ void a_sleeping_starter_wakes() {
         CRUCIBLE_TEST_ASSERT(kTest, outcome_of(report, [pauses](StartReport& told) noexcept {
                                         for (std::uint32_t pause = 0; pause < pauses; ++pause)
                                             CRUCIBLE_SPIN_PAUSE;
-                                        told.tell_started(kBg);
+                                        told.tell_started(grant_bg());
                                     }).is_ok());
     }
     ::fixy::check::pass(kTest, "  a_sleeping_starter_wakes: PASSED\n");

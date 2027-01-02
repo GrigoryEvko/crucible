@@ -55,17 +55,20 @@ using ::fixy::thread::ThreadOptions;
 using ::foundation::algebra::lattices::AffinityMask;
 
 using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
-constexpr WorkerCtx kCtx{eff::testing::bg()};
-constexpr eff::Ctx<
-    eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>
-    kWaitCtx{eff::testing::bg()};
-constexpr ::fixy::ColdInitCtx kStartup{eff::testing::init()};
+[[nodiscard]] constexpr WorkerCtx grant_worker() noexcept { return WorkerCtx{eff::testing::bg()}; }
+using WaitCtx =
+    eff::Ctx<eff::Bg,
+             eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+[[nodiscard]] constexpr WaitCtx grant_wait() noexcept { return WaitCtx{eff::testing::bg()}; }
+[[nodiscard]] constexpr ::fixy::ColdInitCtx grant_startup() noexcept {
+    return ::fixy::ColdInitCtx{eff::testing::init()};
+}
 constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
 constexpr std::uint8_t kSkipped = 77;
 
 // The CPUs of the calling thread.
 [[nodiscard]] AffinityMask read_own_cpus() noexcept {
-    return ::fixy::sched::read_affinity(kStartup,
+    return ::fixy::sched::read_affinity(grant_startup(),
                                         crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
         .expect("the kernel gives the CPUs of a thread");
 }
@@ -76,10 +79,11 @@ constinit thread_local ::fixy::FixedArray<std::uint64_t, 16> cells_with_zeros{};
 
 void test_the_bodies_give_their_values() noexcept {
     std::uint64_t const factor = 6;
-    auto const [first, second, third] = run_joined(
-                                            kCtx, ThreadOptions{}, [&factor]() noexcept { return factor * 7; },
-                                            []() noexcept { return 'b'; }, []() noexcept { return std::uint64_t{3}; })
-                                            .expect("the kernel starts three threads");
+    auto const [first, second, third] =
+        run_joined(
+            grant_worker(), ThreadOptions{}, [&factor]() noexcept { return factor * 7; }, []() noexcept { return 'b'; },
+            []() noexcept { return std::uint64_t{3}; })
+            .expect("the kernel starts three threads");
     CRUCIBLE_FATAL_INVARIANT(first == 42 && second == 'b' && third == 3);
 }
 
@@ -87,7 +91,7 @@ void test_the_bodies_give_their_values() noexcept {
 void test_each_thread_has_its_own_storage() noexcept {
     bare::RandomWords const words = bare::read_guard_words();
     for (std::uint32_t round = 0; round < 8; ++round) {
-        run_joined(kCtx, ThreadOptions{}, [&words]() noexcept {
+        run_joined(grant_worker(), ThreadOptions{}, [&words]() noexcept {
             CRUCIBLE_FATAL_INVARIANT(cell_with_a_value == 77);
             for (std::uint64_t const word : cells_with_zeros)
                 CRUCIBLE_FATAL_INVARIANT(word == 0);
@@ -102,10 +106,10 @@ void test_each_thread_has_its_own_storage() noexcept {
 void test_each_thread_has_its_cpu() noexcept {
     AffinityMask const all = read_own_cpus();
     ThreadOptions const options{.affinity = all, .placement = ::fixy::thread::ThreadPlacement::OneCpuEach};
-    auto const [first, second] =
-        run_joined(
-            kCtx, options, []() noexcept { return read_own_cpus(); }, []() noexcept { return read_own_cpus(); })
-            .expect("the kernel starts two threads");
+    auto const [first, second] = run_joined(
+                                     grant_worker(), options, []() noexcept { return read_own_cpus(); },
+                                     []() noexcept { return read_own_cpus(); })
+                                     .expect("the kernel starts two threads");
     std::uint32_t count = 0;
     for ([[maybe_unused]] auto const cpu : first)
         ++count;
@@ -153,10 +157,11 @@ struct SplitCpus final {
 void test_a_starter_elsewhere_gives_each_thread_its_cpu() noexcept {
     SplitCpus const split = split_own_cpus();
     if (split.others.is_empty()) return;
-    run_joined(kCtx, ThreadOptions{.affinity = split.first}, [&split]() noexcept {
+    run_joined(grant_worker(), ThreadOptions{.affinity = split.first}, [&split]() noexcept {
         for (std::uint32_t round = 0; round < 20; ++round) {
             run_beside_each(
-                kCtx, ThreadOptions{.affinity = split.others, .placement = ::fixy::thread::ThreadPlacement::OneCpuEach},
+                grant_worker(),
+                ThreadOptions{.affinity = split.others, .placement = ::fixy::thread::ThreadPlacement::OneCpuEach},
                 BesideCount<9>::check(9).expect("the count of the test"),
                 [others = split.others](BesideIndex index) noexcept {
                     CRUCIBLE_FATAL_INVARIANT(read_own_cpus() == mask_of(cpu_of_thread(others, index.raw())));
@@ -176,7 +181,7 @@ void test_a_starter_elsewhere_gives_each_thread_its_cpu() noexcept {
 void test_a_thread_has_the_float_mode_of_its_starter() noexcept {
     ::fixy::Atomic<std::uint32_t> const least_normal{0x00800000U};
     auto const halve_on_thread = [&least_normal]() noexcept {
-        auto const [half] = run_joined(kCtx, ThreadOptions{}, [&least_normal]() noexcept {
+        auto const [half] = run_joined(grant_worker(), ThreadOptions{}, [&least_normal]() noexcept {
                                 return ::fixy::bit_cast<std::uint32_t>(halve(least_normal));
                             }).expect("the kernel starts a thread");
         return half;
@@ -195,7 +200,7 @@ constinit ::fixy::Atomic<std::uint32_t> hooks_run{0};
 void test_the_hooks_of_the_end_run() noexcept {
     std::uint32_t const slots = ::foundation::live_thread_slots();
     for (std::uint32_t round = 1; round <= 3; ++round) {
-        run_joined(kCtx, ThreadOptions{}, []() noexcept {
+        run_joined(grant_worker(), ThreadOptions{}, []() noexcept {
             static_cast<void>(::foundation::current_thread_slot());
             os::run_at_thread_exit(os::ThreadExitPlace::first_probe, [] noexcept {
                 static_cast<void>(hooks_run.fetch_add_acq_rel(1));
@@ -213,10 +218,10 @@ void run_at_one_time(ThreadOptions const& options = ThreadOptions{}) noexcept {
     ::fixy::Atomic<std::uint32_t> running{0};
     ::fixy::concurrent::EventCount all_run{};
     run_beside_each(
-        kCtx, options, BesideCount<Count>::check(Count).expect("the count of the test"),
+        grant_worker(), options, BesideCount<Count>::check(Count).expect("the count of the test"),
         [&running, &all_run](BesideIndex) noexcept {
-            if (running.fetch_add_acq_rel(1) + 1 == Count) all_run.notify_all(kWaitCtx);
-            ::fixy::concurrent::wait_for(kWaitCtx, all_run,
+            if (running.fetch_add_acq_rel(1) + 1 == Count) all_run.notify_all(grant_wait());
+            ::fixy::concurrent::wait_for(grant_wait(), all_run,
                                          [&running]() noexcept { return running.load_acquire() == Count; });
             ::fixy::FixedArray<std::uint8_t, DeepBytes> deep{};
             deep.fill(1);
@@ -261,7 +266,7 @@ void test_many_threads_leave_little_memory() noexcept {
 
 void test_a_refused_start_is_an_error() noexcept {
     auto const error_of = [](ThreadOptions const& options) noexcept {
-        return run_joined(kCtx, options, []() noexcept {}).err();
+        return run_joined(grant_worker(), options, []() noexcept {}).err();
     };
     CRUCIBLE_FATAL_INVARIANT(error_of(ThreadOptions{.stack_bytes = 1}) == ::fixy::some(os::Errno::einval));
     CRUCIBLE_FATAL_INVARIANT(error_of(ThreadOptions{.stack_bytes = std::size_t{1} << 50U})
@@ -291,9 +296,9 @@ void test_a_refused_cpu_is_an_error() noexcept {
         return [&bodies]() noexcept { static_cast<void>(bodies.fetch_add_acq_rel(1)); };
     };
     for (std::uint32_t round = 0; round < 20; ++round) {
-        CRUCIBLE_FATAL_INVARIANT(run_joined(kCtx, ThreadOptions{.affinity = absent}, make_body()).err()
+        CRUCIBLE_FATAL_INVARIANT(run_joined(grant_worker(), ThreadOptions{.affinity = absent}, make_body()).err()
                                  == ::fixy::some(os::Errno::einval));
-        CRUCIBLE_FATAL_INVARIANT(run_joined(kCtx, both, make_body(), make_body(), make_body()).err()
+        CRUCIBLE_FATAL_INVARIANT(run_joined(grant_worker(), both, make_body(), make_body(), make_body()).err()
                                  == ::fixy::some(os::Errno::einval));
     }
     // A starter on the first CPU has no CPU in common with the others, so it asks the kernel for them.
@@ -302,13 +307,13 @@ void test_a_refused_cpu_is_an_error() noexcept {
         AffinityMask const one = ::foundation::algebra::lattices::mask_of_cpu(cpu).expect("a CPU of a mask has a mask");
         if (one != first) others = ::foundation::algebra::lattices::AffinityLattice::join(others, one);
     }
-    run_joined(kCtx, ThreadOptions{.affinity = first}, [&others, &absent, &make_body]() noexcept {
+    run_joined(grant_worker(), ThreadOptions{.affinity = first}, [&others, &absent, &make_body]() noexcept {
         for (std::uint32_t round = 0; round < 20 && !others.is_empty(); ++round) {
-            CRUCIBLE_FATAL_INVARIANT(run_joined(kCtx, ThreadOptions{.affinity = absent}, make_body()).err()
+            CRUCIBLE_FATAL_INVARIANT(run_joined(grant_worker(), ThreadOptions{.affinity = absent}, make_body()).err()
                                      == ::fixy::some(os::Errno::einval));
             // The threads before the last CPU of the mask start, and then the kernel refuses that CPU.
             auto const started = run_beside_each(
-                kCtx,
+                grant_worker(),
                 ThreadOptions{.affinity = ::foundation::algebra::lattices::AffinityLattice::join(others, absent),
                               .placement = ::fixy::thread::ThreadPlacement::OneCpuEach},
                 BesideCount<1024>::check(others.popcount() + std::size_t{1}).expect("a mask names 1024 CPUs"),
@@ -317,7 +322,7 @@ void test_a_refused_cpu_is_an_error() noexcept {
         }
     }).expect("the kernel starts the starter");
     CRUCIBLE_FATAL_INVARIANT(bodies.load_acquire() == 0);
-    run_joined(kCtx, ThreadOptions{.affinity = first}, make_body(), make_body())
+    run_joined(grant_worker(), ThreadOptions{.affinity = first}, make_body(), make_body())
         .expect("the kernel starts two threads");
     CRUCIBLE_FATAL_INVARIANT(bodies.load_acquire() == 2);
 }
@@ -327,7 +332,7 @@ constexpr std::size_t kMebibyte = std::size_t{1} << 20;
 // Runs the body on a thread of its own, whose filters end with it.
 template <class Body>
 void run_with_faults(Body body) noexcept {
-    run_joined(kCtx, ThreadOptions{}, std::move(body)).expect("the kernel starts the thread of the faults");
+    run_joined(grant_worker(), ThreadOptions{}, std::move(body)).expect("the kernel starts the thread of the faults");
 }
 
 // A refused clone is the error of the start, and no body runs.  Each refused start has a stack of its own size, so no
@@ -337,9 +342,9 @@ void test_a_refused_clone_is_an_error() noexcept {
     run_with_faults([]() noexcept {
         bare::refuse_call(bare::RefusedCall::clone, os::Errno::eagain);
         auto const refuse_start_of = [](std::size_t pages) noexcept {
-            auto const thread =
-                ::fixy::thread::mint_owned_thread(kCtx, ThreadOptions{.stack_bytes = kMebibyte + pages * 4096},
-                                                  []() noexcept { ::fixy::fatal("a body ran after a refused clone"); });
+            auto const thread = ::fixy::thread::mint_owned_thread(
+                grant_worker(), ThreadOptions{.stack_bytes = kMebibyte + pages * 4096},
+                []() noexcept { ::fixy::fatal("a body ran after a refused clone"); });
             CRUCIBLE_FATAL_INVARIANT(thread.is_err());
         };
         refuse_start_of(1);
@@ -349,7 +354,7 @@ void test_a_refused_clone_is_an_error() noexcept {
         std::uint64_t const after = read_mapped_mebibytes();
         if (after > before + 64) ::fixy::fatal("the refused starts hold {} MiB, and before {} MiB", after, before);
         auto const started = run_beside_each(
-            kCtx, ThreadOptions{}, BesideCount<8>::check(8).expect("the count of the test"),
+            grant_worker(), ThreadOptions{}, BesideCount<8>::check(8).expect("the count of the test"),
             [](BesideIndex) noexcept { ::fixy::fatal("a body ran after a refused clone"); }, []() noexcept {});
         CRUCIBLE_FATAL_INVARIANT(started.err() == ::fixy::some(os::Errno::eagain));
     });
@@ -374,11 +379,11 @@ void test_a_refused_read_of_the_cpus_is_no_error() noexcept {
     SplitCpus const split = split_own_cpus();
     if (split.others.is_empty()) return;
     for (AffinityMask const& starter : ::fixy::FixedArray<AffinityMask, 2>{split.first, read_own_cpus()}) {
-        run_joined(kCtx, ThreadOptions{.affinity = starter}, [&split]() noexcept {
+        run_joined(grant_worker(), ThreadOptions{.affinity = starter}, [&split]() noexcept {
             bare::refuse_call(bare::RefusedCall::sched_getaffinity, os::Errno::einval);
             for (std::uint32_t round = 0; round < 10; ++round) {
                 run_beside_each(
-                    kCtx,
+                    grant_worker(),
                     ThreadOptions{.affinity = split.others, .placement = ::fixy::thread::ThreadPlacement::OneCpuEach},
                     BesideCount<9>::check(9).expect("the count of the test"),
                     [others = split.others](BesideIndex index) noexcept {
@@ -399,7 +404,7 @@ void test_a_thread_of_a_real_time_starter_is_ordinary() noexcept {
     run_with_faults([]() noexcept {
         bare::take_batch_policy();
         auto const policy_on_thread = []() noexcept {
-            auto const [policy] = run_joined(kCtx, ThreadOptions{}, []() noexcept {
+            auto const [policy] = run_joined(grant_worker(), ThreadOptions{}, []() noexcept {
                                       return bare::read_policy();
                                   }).expect("the kernel starts a thread");
             return policy;
@@ -414,8 +419,8 @@ void test_a_thread_of_a_real_time_starter_is_ordinary() noexcept {
 void test_large_blocks_do_not_stay() noexcept {
     std::uint64_t const before = read_mapped_mebibytes();
     run_beside_each(
-        kCtx, ThreadOptions{.stack_bytes = 1024 * kMebibyte}, BesideCount<4>::check(4).expect("the count of the test"),
-        [](BesideIndex) noexcept {}, []() noexcept {})
+        grant_worker(), ThreadOptions{.stack_bytes = 1024 * kMebibyte},
+        BesideCount<4>::check(4).expect("the count of the test"), [](BesideIndex) noexcept {}, []() noexcept {})
         .expect("the kernel starts four threads");
     std::uint64_t const after = read_mapped_mebibytes();
     if (after > before + 64) ::fixy::fatal("the ended threads hold {} MiB, and before {} MiB", after, before);
@@ -426,18 +431,18 @@ void test_large_blocks_do_not_stay() noexcept {
 void test_a_start_takes_the_room_of_the_kept_blocks() noexcept {
     run_at_one_time<4, 1024>();
     bare::limit_address_space((read_mapped_mebibytes() + 8) * kMebibyte);
-    auto const error = run_joined(kCtx, ThreadOptions{.stack_bytes = 16 * kMebibyte}, []() noexcept {}).err();
+    auto const error = run_joined(grant_worker(), ThreadOptions{.stack_bytes = 16 * kMebibyte}, []() noexcept {}).err();
     bare::limit_address_space(bare::kNoLimit);
     CRUCIBLE_FATAL_INVARIANT(error.is_none());
 }
 
 void test_kept_threads_serve_their_calls() noexcept {
-    auto threads = ::fixy::thread::mint_parked_threads<4>(kCtx, ThreadOptions{});
+    auto threads = ::fixy::thread::mint_parked_threads<4>(grant_worker(), ThreadOptions{});
     std::uint64_t sum = 0;
     for (std::uint64_t call = 0; call < 200; ++call) {
         auto const [first, second] =
             run_joined(
-                kCtx, threads, [call]() noexcept { return call; }, [call]() noexcept { return call * 2; })
+                grant_worker(), threads, [call]() noexcept { return call; }, [call]() noexcept { return call * 2; })
                 .expect("the owner gives each body a thread");
         sum += first + second;
     }
@@ -491,18 +496,21 @@ void overflow_beside_a_watcher() noexcept {
 std::uint8_t crucible::test::bare::run_bare_program() noexcept {
     ::fixy::TextView const wanted = argument_at(1).value_or(::fixy::TextView{"threads"});
     if (wanted == ::fixy::TextView{"overflow"}) {
-        ::fixy::signal::install_fatal_handlers(kStartup, &report_the_fault).expect("the kernel takes the handlers");
+        ::fixy::signal::install_fatal_handlers(grant_startup(), &report_the_fault)
+            .expect("the kernel takes the handlers");
         run_joined(
-            kCtx, ThreadOptions{}, []() noexcept { overflow_beside_a_watcher(); }, []() noexcept { watch_own_cell(); })
+            grant_worker(), ThreadOptions{}, []() noexcept { overflow_beside_a_watcher(); },
+            []() noexcept { watch_own_cell(); })
             .expect("the kernel starts two threads");
         return 1;
     }
     if (wanted == ::fixy::TextView{"handler"}) {
-        ::fixy::signal::install_fatal_handlers(kStartup, &overflow_in_the_handler)
+        ::fixy::signal::install_fatal_handlers(grant_startup(), &overflow_in_the_handler)
             .expect("the kernel takes the handlers");
         // The storage of the second thread is not whole after such a write, so the third one ends the process.
         run_joined(
-            kCtx, ThreadOptions{}, []() noexcept { overflow_beside_a_watcher(); }, []() noexcept { watch_own_cell(); },
+            grant_worker(), ThreadOptions{}, []() noexcept { overflow_beside_a_watcher(); },
+            []() noexcept { watch_own_cell(); },
             []() noexcept {
                 while (!is_lower_thread_written.load_acquire())
                     CRUCIBLE_SPIN_PAUSE;
@@ -512,10 +520,11 @@ std::uint8_t crucible::test::bare::run_bare_program() noexcept {
         return 1;
     }
     if (wanted == ::fixy::TextView{"spill"}) {
-        ::fixy::signal::install_fatal_handlers(kStartup, &report_the_fault).expect("the kernel takes the handlers");
+        ::fixy::signal::install_fatal_handlers(grant_startup(), &report_the_fault)
+            .expect("the kernel takes the handlers");
         // Each frame has more than 1 KiB, so 128 frames pass the end of a stack of 64 KiB by 64 KiB or more.
         overflow_limit.store_release(128);
-        run_joined(kCtx, ThreadOptions{.stack_bytes = 65536}, []() noexcept {
+        run_joined(grant_worker(), ThreadOptions{.stack_bytes = 65536}, []() noexcept {
             static_cast<void>(overflow_stack(0, Frame{}));
         }).expect("the kernel starts a thread");
         return 1;

@@ -68,7 +68,9 @@ static bool missing(::fixy::Option<InternedSchemaName> const& name) { return nam
 // A load that registers schema names takes the context of a Vigil's producer
 // claim.  These tests load without a Vigil, so they take that context from
 // the test door.
-constexpr VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<Vigil>();
+[[nodiscard]] constexpr VigilFgCtx grant_foreground() noexcept {
+    return ::foundation::effects::testing::foreground<Vigil>();
+}
 
 // Each load reads a file, so it also takes a context that owns IO and Block.
 constexpr ::fixy::TestRunnerCtx kTestIo{::foundation::effects::testing::test()};
@@ -102,7 +104,7 @@ constexpr SchemaNameReserve kNoReservedNames = SchemaNameReserve::none();
 [[nodiscard]] static ::fixy::Result<LoadedTrace, TraceLoadError> load_named_trace(::fixy::AbsolutePath const& path,
                                                                                   SchemaNameReserve const& reserve) {
     const ::foundation::os::RootSet roots = mint_trace_roots();
-    return load_trace(kTestIo, kVigilForeground, roots.ref(), path, reserve);
+    return load_trace(kTestIo, grant_foreground(), roots.ref(), path, reserve);
 }
 
 // The sanitized form of the absolute path of a test file.  No path of these
@@ -698,7 +700,7 @@ static void test_schema_name_table_collision_is_refused(::fixy::AbsolutePath con
     constexpr SchemaHash kFirstHash{0xAAAA111122223333ULL};
     constexpr SchemaHash kHeldHash{0xBBBB444455556666ULL};
     constexpr SchemaHash kLaterHash{0xCCCC777788889999ULL};
-    global_schema_table.mint_mutable_view(kVigilForeground)
+    global_schema_table.mint_mutable_view(grant_foreground())
         .match(
             [&kHeldHash](SchemaTable::MutableView view) noexcept {
                 const bool was_registered =
@@ -741,7 +743,7 @@ static void test_schema_name_table_collision_is_refused(::fixy::AbsolutePath con
 // on the hashes from 1.  A hash of the run time comes from outside, so each
 // name goes through sanitize_schema_name.
 static void register_outside_fillers(::fixy::ElementCount count) {
-    global_schema_table.mint_mutable_view(kVigilForeground)
+    global_schema_table.mint_mutable_view(grant_foreground())
         .match(
             [count](SchemaTable::MutableView view) noexcept {
                 for (uint64_t filler = 1; filler <= count.raw(); ++filler) {

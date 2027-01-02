@@ -142,12 +142,14 @@ void unmap_signal_memory(void* memory) noexcept {
     end_on_error(::munmap(memory, kGuardBytes + kSignalStackBytes) != 0, "munmap of a signal stack");
 }
 
-constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
+[[nodiscard]] constexpr ::fixy::InitLoadCtx grant_startup() noexcept {
+    return ::fixy::InitLoadCtx{::foundation::effects::testing::init()};
+}
 
 // Gives the calling thread the CPUs of the mask, with one system call.
 void take_cpus(::fixy::AffinityMask const& mask) noexcept {
     bool const is_taken =
-        ::fixy::sched::change_affinity_to_mask(kStartup, bench::detail::affinity_set_key, mask).is_ok();
+        ::fixy::sched::change_affinity_to_mask(grant_startup(), bench::detail::affinity_set_key, mask).is_ok();
     bench::do_not_optimize(is_taken);
 }
 
@@ -264,7 +266,7 @@ void make_calls(Call call) noexcept {
     ::stack_t previous{};
     ::cpu_set_t cpus{};
     ::fixy::AffinityMask const held_cpus =
-        ::fixy::sched::read_affinity(kStartup, bench::detail::affinity_read_key).expect("a thread has CPUs");
+        ::fixy::sched::read_affinity(grant_startup(), bench::detail::affinity_read_key).expect("a thread has CPUs");
     std::uint32_t attributes[14]{};
     for (void*& memory : mapped_memory) {
         switch (call) {
@@ -307,7 +309,7 @@ namespace {
 
 namespace eff = ::foundation::effects;
 using StartCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
-constexpr StartCtx kCtx{eff::testing::bg()};
+[[nodiscard]] constexpr StartCtx grant_start() noexcept { return StartCtx{eff::testing::bg()}; }
 constexpr std::size_t kSpinners = 8;
 constexpr std::size_t kWarmup = 20;
 
@@ -355,7 +357,7 @@ template <std::size_t Threads>
     ::fixy::Atomic<std::uint64_t> last_begin{0};
     std::uint64_t const began = bench::detail::read_monotonic_ns();
     ::fixy::thread::run_beside_each(
-        kCtx, options, ::fixy::thread::BesideCount<Threads>::check(Threads).expect("the count of the row"),
+        grant_start(), options, ::fixy::thread::BesideCount<Threads>::check(Threads).expect("the count of the row"),
         [&last_begin](::fixy::thread::BesideIndex) noexcept {
             static_cast<void>(last_begin.fetch_max_acq_rel(bench::detail::read_monotonic_ns()));
         },
@@ -473,7 +475,7 @@ void print_nodes() noexcept {
             ::fixy::thread::ThreadOptions const options{.affinity = cpus};
             if (options.affinity.is_empty()) continue;
             auto [census] =
-                ::fixy::thread::run_joined(kCtx, options, []() noexcept {
+                ::fixy::thread::run_joined(grant_start(), options, []() noexcept {
                     ::fixy::FixedArray<std::uint8_t, std::size_t{64} << 10U> frames{};
                     return ::fixy::numa::census_page_nodes(::fixy::InitLoadCtx{eff::testing::init()}, frames.view())
                         .expect("the kernel gives the node of each page");
@@ -511,7 +513,7 @@ int main() {
         add_call_rows(reports, 0);
         ::fixy::Atomic<bool> has_ended{false};
         ::fixy::thread::run_beside_each(
-            kCtx, options, ::fixy::thread::BesideCount<kSpinners>::check(kSpinners).expect("the spinners"),
+            grant_start(), options, ::fixy::thread::BesideCount<kSpinners>::check(kSpinners).expect("the spinners"),
             [&has_ended](::fixy::thread::BesideIndex) noexcept {
                 while (!has_ended.load_acquire())
                     CRUCIBLE_SPIN_PAUSE;

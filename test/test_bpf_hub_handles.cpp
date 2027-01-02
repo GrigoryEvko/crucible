@@ -60,8 +60,8 @@ using crucible::perf::SystemCallForm;
 using crucible::perf::detail::LoadFacts;
 using crucible::test::CopyFork;
 using crucible::test::count_over;
+using crucible::test::grant_startup;
 using crucible::test::HubCountersTag;
-using crucible::test::kStartup;
 using crucible::test::kTest;
 
 // The open descriptors of the process, with the one of the listing.
@@ -82,12 +82,12 @@ using crucible::test::kTest;
 [[nodiscard]] StartingSenseHub start_a_hub(::foundation::os::RootSet const& roots) noexcept {
     crucible::perf::LoadOptions options = crucible::perf::kStartOptions;
     options.reports = crucible::perf::LoadReports::none;
-    return crucible::perf::start_sense_hub(kStartup, roots.ref(), options).expect("the hub starts");
+    return crucible::perf::start_sense_hub(grant_startup(), roots.ref(), options).expect("the hub starts");
 }
 
 // The hub of a start, after the wait for its attach.
 [[nodiscard]] SenseHub start_and_wait(::foundation::os::RootSet const& roots) noexcept {
-    return start_a_hub(roots).wait(kStartup, roots.ref()).expect("the kernel attaches the programs");
+    return start_a_hub(roots).wait(grant_startup(), roots.ref()).expect("the kernel attaches the programs");
 }
 
 // The hub counts each read of this thread.
@@ -118,7 +118,7 @@ void test_a_start_gives_the_hub_of_a_load(LoadFacts const& facts, ::foundation::
     CRUCIBLE_TEST_ASSERT(kTest, hub.attach_failures().value() == 0 && hub.attached_programs().value() != 0);
     CRUCIBLE_TEST_ASSERT(kTest, count_open_descriptors() > before);
     test_a_hub_counts_the_reads(hub);
-    EndingSenseHub ending = crucible::perf::end_sense_hub(kStartup, std::move(hub));
+    EndingSenseHub ending = crucible::perf::end_sense_hub(grant_startup(), std::move(hub));
     while (!ending.has_ended())
         CRUCIBLE_SPIN_PAUSE;
     std::move(ending).wait();
@@ -169,7 +169,7 @@ void test_an_end_keeps_no_caller(::foundation::os::RootSet const& roots) noexcep
                              return std::move(moved).end();
                          }));
     CRUCIBLE_TEST_ASSERT(kTest, keeps_no_caller([&roots]() noexcept {
-                             return crucible::perf::end_sense_hub(kStartup, start_and_wait(roots));
+                             return crucible::perf::end_sense_hub(grant_startup(), start_and_wait(roots));
                          }));
 }
 
@@ -206,12 +206,13 @@ void test_a_child_gets_no_hub_of_a_start(::foundation::os::RootSet const& roots)
         CopyFork const forked = CopyFork::here();
         if (forked.is_child()) {
             CRUCIBLE_TEST_ASSERT(kTest, starting.has_ended());
-            CRUCIBLE_TEST_ASSERT(kTest, std::move(starting).wait(kStartup, roots.ref()).is_none());
+            CRUCIBLE_TEST_ASSERT(kTest, std::move(starting).wait(grant_startup(), roots.ref()).is_none());
             return CopyFork::end_child<void>();
         }
         CRUCIBLE_TEST_ASSERT(kTest, forked.has_child_ended_well());
-        SenseHub hub = std::move(starting).wait(kStartup, roots.ref()).expect("the kernel attaches the programs");
-        crucible::perf::end_sense_hub(kStartup, std::move(hub)).wait();
+        SenseHub hub =
+            std::move(starting).wait(grant_startup(), roots.ref()).expect("the kernel attaches the programs");
+        crucible::perf::end_sense_hub(grant_startup(), std::move(hub)).wait();
         CRUCIBLE_TEST_ASSERT(kTest, count_open_descriptors() == before);
     }
 }
@@ -257,9 +258,9 @@ void test_a_child_keeps_no_attach(LoadFacts const& facts, ::foundation::os::Root
         CRUCIBLE_SPIN_PAUSE;
     CRUCIBLE_TEST_ASSERT(kTest, count_open_links() >= 4);
     expect_links_in_a_child(1);
-    SenseHub hub = std::move(starting).wait(kStartup, roots.ref()).expect("the kernel attaches the programs");
+    SenseHub hub = std::move(starting).wait(grant_startup(), roots.ref()).expect("the kernel attaches the programs");
     expect_links_in_a_child(0);
-    EndingSenseHub ending = crucible::perf::end_sense_hub(kStartup, std::move(hub));
+    EndingSenseHub ending = crucible::perf::end_sense_hub(grant_startup(), std::move(hub));
     expect_links_in_a_child(1);
     std::move(ending).wait();
     CRUCIBLE_TEST_ASSERT(kTest, count_open_descriptors() == before);
@@ -273,16 +274,16 @@ constinit ::fixy::Atomic<std::uint32_t> mappers_arrived{0};
 [[nodiscard]] bool map_the_counters_beside_another() noexcept {
     constexpr int kMaps = 1000;
     perf::LoadSpec const spec{.facade = "the counters beside another thread", .bytecode = perf::sense_hub_bpf_object()};
-    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(kStartup, ::fixy::fs::RootPlan{});
-    return perf::with_load_facts(kStartup, [&spec, &roots](LoadFacts const& facts) noexcept {
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(grant_startup(), ::fixy::fs::RootPlan{});
+    return perf::with_load_facts(grant_startup(), [&spec, &roots](LoadFacts const& facts) noexcept {
         perf::BpfObject<64> object{};
-        bool are_mapped = object.open_and_load(kStartup, roots.ref(), facts, spec);
+        bool are_mapped = object.open_and_load(grant_startup(), roots.ref(), facts, spec);
         static_cast<void>(mappers_arrived.fetch_add_acq_rel(1));
         while (mappers_arrived.load_acquire() != 2)
             CRUCIBLE_SPIN_PAUSE;
         for (int map = 0; map < kMaps && are_mapped; ++map) {
             are_mapped =
-                perf::map_array<HubCountersTag>(kStartup, object, spec, "counters",
+                perf::map_array<HubCountersTag>(grant_startup(), object, spec, "counters",
                                                 ::fixy::ByteCount{crucible::perf::NUM_COUNTERS * sizeof(std::uint64_t)})
                     .is_some();
         }
@@ -311,8 +312,8 @@ void test_a_load_beside_a_start(::foundation::os::RootSet const& roots) noexcept
     std::size_t const before = count_open_descriptors();
     {
         StartingSenseHub starting = start_a_hub(roots);
-        ::fixy::Option<SenseHub> const loaded = crucible::perf::load_sense_hub(kStartup, roots.ref());
-        ::fixy::Option<SenseHub> const started = std::move(starting).wait(kStartup, roots.ref());
+        ::fixy::Option<SenseHub> const loaded = crucible::perf::load_sense_hub(grant_startup(), roots.ref());
+        ::fixy::Option<SenseHub> const started = std::move(starting).wait(grant_startup(), roots.ref());
         CRUCIBLE_TEST_ASSERT(kTest, loaded.is_some() && started.is_some());
     }
     CRUCIBLE_TEST_ASSERT(kTest, count_open_descriptors() == before);
@@ -326,8 +327,8 @@ int main() {
         ::fixy::report(::fixy::Sink::Out, "[skipped] the process lacks the rights of the load\n");
         return crucible::test::kSkippedExit;
     }
-    crucible::perf::detail::with_load_facts(kStartup, [](LoadFacts const& facts) noexcept {
-        ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(kStartup, ::fixy::fs::RootPlan{});
+    crucible::perf::detail::with_load_facts(grant_startup(), [](LoadFacts const& facts) noexcept {
+        ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(grant_startup(), ::fixy::fs::RootPlan{});
         test_a_start_gives_the_hub_of_a_load(facts, roots);
         test_the_threads_of_a_start_widen_nothing(roots);
         test_an_end_keeps_no_caller(roots);

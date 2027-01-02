@@ -183,9 +183,10 @@ struct BlockListsTag final {};
 constinit ::fixy::spin::BlockingLocked<BlockLists, BlockListsTag, ::fixy::GateLevel{1}> block_lists{};
 // The context of the lock: its waiter sleeps in the kernel.
 namespace eff = ::foundation::effects;
-constexpr eff::Ctx<
-    eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>
-    kListsCtx{eff::testing::bg()};
+using ListsCtx =
+    eff::Ctx<eff::Bg,
+             eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+[[nodiscard]] constexpr ListsCtx grant_lists() noexcept { return ListsCtx{eff::testing::bg()}; }
 
 constinit std::uint32_t has_started = 0;
 // What the process knows of the mark of a guard.
@@ -244,7 +245,7 @@ struct BlockPlaces final {
 
 // Takes a kept block of these sizes, the last one first, and gives its first address.  Gives zero for none.
 [[nodiscard]] std::uint64_t take_kept_block(std::uint64_t bytes, std::uint64_t guard_bytes) noexcept {
-    return block_lists.with(kListsCtx, [bytes, guard_bytes](BlockLists& lists) noexcept -> std::uint64_t {
+    return block_lists.with(grant_lists(), [bytes, guard_bytes](BlockLists& lists) noexcept -> std::uint64_t {
         for (std::uint32_t place = lists.count_of_kept; place > 0; --place) {
             Block const block = lists.kept[place - 1];
             if (block.bytes != bytes || block.guard_bytes != guard_bytes) continue;
@@ -303,7 +304,7 @@ void chain_oldest(BlockLists& lists) noexcept {
 // larger than the limit goes there itself.
 void give_block(ThreadRecord const& record) noexcept {
     Block const block{.first = record.first, .bytes = record.bytes, .guard_bytes = record.guard_bytes};
-    block_lists.with(kListsCtx, [block](BlockLists& lists) noexcept {
+    block_lists.with(grant_lists(), [block](BlockLists& lists) noexcept {
         if (block.bytes > kMostKeptBytes) return chain_block(lists, block);
         std::uint64_t bytes = block.bytes;
         for (std::uint32_t place = 0; place < lists.count_of_kept; ++place)
@@ -319,7 +320,7 @@ void give_block(ThreadRecord const& record) noexcept {
 
 // Moves each kept block to the chain.
 void chain_kept_blocks() noexcept {
-    block_lists.with(kListsCtx, [](BlockLists& lists) noexcept {
+    block_lists.with(grant_lists(), [](BlockLists& lists) noexcept {
         while (lists.count_of_kept > 0)
             chain_oldest(lists);
     });
@@ -327,7 +328,7 @@ void chain_kept_blocks() noexcept {
 
 // Takes the whole chain of the blocks that go back, and gives the address of its first row, or zero.
 [[nodiscard]] std::uint64_t take_chain() noexcept {
-    return block_lists.with(kListsCtx, [](BlockLists& lists) noexcept {
+    return block_lists.with(grant_lists(), [](BlockLists& lists) noexcept {
         std::uint64_t const chain = lists.chain;
         lists.chain = 0;
         return chain;
@@ -338,7 +339,7 @@ void chain_kept_blocks() noexcept {
 void unmap_run(std::uint64_t first, std::uint64_t end) noexcept {
     if (first == end || issue(__NR_munmap, first, end - first) == 0) return;
     Block const run{.first = first, .bytes = end - first};
-    block_lists.with(kListsCtx, [run](BlockLists& lists) noexcept { chain_block(lists, run); });
+    block_lists.with(grant_lists(), [run](BlockLists& lists) noexcept { chain_block(lists, run); });
 }
 
 // Unmaps the blocks of the chain, with one call for each run of blocks that stand side by side.  The row of a block

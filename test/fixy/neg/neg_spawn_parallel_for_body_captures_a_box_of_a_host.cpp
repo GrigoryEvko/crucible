@@ -13,9 +13,10 @@ int main() {
     ::fixy::Box<pool_host_rig::Host> const host = pool_host_rig::mint_host();
     auto const run_loop = [&host](auto region) noexcept {
         return ::fixy::spawn::mint_parallel_for<2>(
-            waits::kCtx, ::fixy::spawn::independent_parts(*host), waits::kBudget, std::move(region),
+            waits::grant_pool(), ::fixy::spawn::independent_parts(*host), waits::kBudget, std::move(region),
             ::fixy::spawn::reads(), [&host](auto, auto) noexcept {
-                static_cast<void>(host->run(waits::kCtx, [](pool_host_rig::Host::Worker&) noexcept { return true; }));
+                static_cast<void>(
+                    host->run(waits::grant_pool(), [](pool_host_rig::Host::Worker&) noexcept { return true; }));
             });
     };
     static_cast<void>(::fixy::with_region<waits::rig::Written>(waits::rig::make_items(), run_loop));

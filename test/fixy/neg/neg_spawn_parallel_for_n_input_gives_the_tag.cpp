@@ -19,8 +19,8 @@ int main() {
         }
     };
     auto const run_loop = [&host, &tags, wait](auto region) noexcept {
-        return ::fixy::spawn::mint_parallel_for_n(waits::kCtx, ::fixy::spawn::independent_parts(*host), waits::kBudget,
-                                                  std::move(region), ::fixy::spawn::ShardCount{2},
+        return ::fixy::spawn::mint_parallel_for_n(waits::grant_pool(), ::fixy::spawn::independent_parts(*host),
+                                                  waits::kBudget, std::move(region), ::fixy::spawn::ShardCount{2},
                                                   ::fixy::spawn::reads(tags), wait);
     };
     static_cast<void>(::fixy::with_region<waits::rig::Written>(waits::rig::make_items(), run_loop));

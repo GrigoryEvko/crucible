@@ -25,7 +25,7 @@ int main() {
             static_cast<void>(::fixy::walk(
                 [&tally](waits::Tagged const& given) noexcept { waits::add_and_wait(tally, given.tag, 128); }, part));
         };
-        static_cast<void>(::fixy::spawn::for_each_cut(waits::kCtx, ::fixy::spawn::independent_parts(*host),
+        static_cast<void>(::fixy::spawn::for_each_cut(waits::grant_pool(), ::fixy::spawn::independent_parts(*host),
                                                       waits::kBudget, waits::kPlan, ::fixy::spawn::cuts(std::move(out)),
                                                       ::fixy::spawn::windows(window), wait));
     }));

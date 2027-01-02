@@ -12,7 +12,7 @@ int main() {
     ::fixy::View<float const> const run = items.view();
     static_cast<void>(waits::core::with_mut(waits::rig::make_items(), [run](auto slots) noexcept {
         static_cast<void>(::fixy::spawn::for_each_grain_range<waits::core::GrainInputs::Run>(
-            waits::kCtx, ::fixy::spawn::waiting_parts(), waits::kBudget, waits::kPlan, run, std::move(slots),
+            waits::grant_pool(), ::fixy::spawn::waiting_parts(), waits::kBudget, waits::kPlan, run, std::move(slots),
             ::fixy::spawn::cuts(), [](auto range) noexcept { static_cast<void>(range); }));
     }));
     return 0;

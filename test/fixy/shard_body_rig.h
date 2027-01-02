@@ -31,7 +31,7 @@ namespace spawn = ::fixy::spawn;
 using Count = core::Atomic<int>;
 using Items = ::fixy::HeapArray<float>;
 
-inline constexpr rig::PoolCtx kCtx{rig::eff::testing::bg()};
+[[nodiscard]] constexpr rig::PoolCtx grant_pool() noexcept { return rig::PoolCtx{rig::eff::testing::bg()}; }
 inline constexpr std::size_t kShards = 4;
 
 // Its bytes copy as bytes, and a const door writes them.  It states that two threads can
@@ -130,15 +130,16 @@ struct KeepsARefInABox {
 // The items after a loop of kShards shards of mint_parallel_for_n with the body.
 [[nodiscard]] Items run_counted_loop(auto const& make_parts, cc::WorkBudget budget, auto const& body) noexcept {
     return ::fixy::with_region<rig::Written>(rig::make_items(), [budget, &make_parts, &body](auto region) noexcept {
-        return spawn::mint_parallel_for_n(kCtx, make_parts(), budget, std::move(region), spawn::ShardCount{kShards},
-                                          spawn::reads(), body);
+        return spawn::mint_parallel_for_n(grant_pool(), make_parts(), budget, std::move(region),
+                                          spawn::ShardCount{kShards}, spawn::reads(), body);
     });
 }
 
 // The same for mint_parallel_for.
 [[nodiscard]] Items run_fixed_loop(auto const& make_parts, cc::WorkBudget budget, auto const& body) noexcept {
     return ::fixy::with_region<rig::Written>(rig::make_items(), [budget, &make_parts, &body](auto region) noexcept {
-        return spawn::mint_parallel_for<kShards>(kCtx, make_parts(), budget, std::move(region), spawn::reads(), body);
+        return spawn::mint_parallel_for<kShards>(grant_pool(), make_parts(), budget, std::move(region), spawn::reads(),
+                                                 body);
     });
 }
 
@@ -191,7 +192,7 @@ void check_each_body(auto const& make_parts, cc::WorkBudget budget) noexcept {
 void check_a_body_that_keeps_a_ref(auto const& waiting_parts, cc::WorkBudget budget) noexcept {
     Items const items =
         ::fixy::with_region<rig::Written>(rig::make_items(), [budget, &waiting_parts](auto region) noexcept {
-            return spawn::mint_parallel_for_n(kCtx, waiting_parts(), budget, std::move(region),
+            return spawn::mint_parallel_for_n(grant_pool(), waiting_parts(), budget, std::move(region),
                                               spawn::ShardCount{kShards}, spawn::reads(), KeepsARefInABox{});
         });
     check_each_saw(items, 0);

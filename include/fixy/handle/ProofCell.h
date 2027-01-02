@@ -78,6 +78,13 @@ namespace fixy::handle {
 
 // A token of one thread: a class that states thread_bound{} and that no two
 // threads read (the owner thread).
+//
+// A closed token is not enough (is_closed_token of foundation/Transfer.h).  Only
+// a mint builds a closed class, but a mint can run on each thread, as the mint of
+// a source of a context does.  So each source of a context is closed, and two
+// threads can hold one each.  The statement thread_bound{} is the word of the
+// author that one thread holds the proof.  A source states no_static_storage{}
+// and no thread_bound{}, so it is no proof.
 template <class Proof>
 concept ThreadProof =
     std::is_class_v<Proof> && ::foundation::transfer::detail::states(^^Proof, ^^::foundation::transfer::thread_bound)

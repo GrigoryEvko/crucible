@@ -23,11 +23,6 @@ inline constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::tes
 
 namespace test_end_to_end {
 
-// The views of the replay chain are minted on the thread that holds a
-// Vigil's producer claim.  This test drives the context without a Vigil,
-// so it takes that context from the test door.
-inline constexpr crucible::VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<crucible::Vigil>();
-
 // The synthetic workload is a linear chain: op 0 has no input, and
 // every later op consumes exactly the tensor its predecessor produced.
 // Each tensor is a contiguous 1D float of 1024 elements, which is where

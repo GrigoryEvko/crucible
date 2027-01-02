@@ -286,10 +286,12 @@ namespace ctx_cap {
 // The source belongs to the thread that holds the claim of its brand, so it
 // neither moves to another thread nor gives a reference to two threads
 // (foundation/Transfer.h).  A class that holds a reference to it is neither
-// Sendable nor Shareable, and a door that starts a thread refuses it.
+// Sendable nor Shareable, and a door that starts a thread refuses it.  Each
+// source states no_static_storage{}, so no object of static storage holds a
+// context.
 template <class Brand>
 class[[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::transfer::not_sendable{}]]
-     [[= ::foundation::transfer::not_shareable{}]] BrandedFg {
+     [[= ::foundation::transfer::not_shareable{}]][[= ::foundation::transfer::no_static_storage{}]] BrandedFg {
 public:
     using brand_type = Brand;
 
@@ -319,7 +321,7 @@ private:
 // the thread that holds it, with no name, so it goes to no other thread and
 // gives a reference to no other thread, as a bare rostered source does.
 class[[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::transfer::not_sendable{}]]
-     [[= ::foundation::transfer::not_shareable{}]] Fg {
+     [[= ::foundation::transfer::not_shareable{}]][[= ::foundation::transfer::no_static_storage{}]] Fg {
 public:
     template <template <Effect...> class R>
     using permitted_as = R<>;
@@ -394,7 +396,7 @@ private:
 template <class Source, auto Level>
     requires IsHoldableSource<Source> && IsGateLevel<decltype(Level)>
 class[[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::transfer::not_sendable{}]]
-     [[= ::foundation::transfer::not_shareable{}]] Held
+     [[= ::foundation::transfer::not_shareable{}]][[= ::foundation::transfer::no_static_storage{}]] Held
     : public HeldAtoms<typename Source::template permitted_as<Row>> {
 public:
     using source_type = Source;
@@ -450,7 +452,7 @@ private:
 template <class Source, class Brand>
     requires IsContext<Source> && SoleThreadBrand<Brand>
 class[[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::transfer::not_sendable{}]]
-     [[= ::foundation::transfer::not_shareable{}]] OnThread
+     [[= ::foundation::transfer::not_shareable{}]][[= ::foundation::transfer::no_static_storage{}]] OnThread
     : public HeldAtoms<typename Source::template permitted_as<Row>> {
 public:
     using source_type = Source;

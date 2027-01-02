@@ -98,7 +98,9 @@ namespace pages = ::fixy::pages;
 using ::fixy::ByteCount;
 using ::foundation::core::kHugePageBytes;
 
-constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
+[[nodiscard]] constexpr ::fixy::InitLoadCtx grant_startup() noexcept {
+    return ::fixy::InitLoadCtx{::foundation::effects::testing::init()};
+}
 
 constexpr std::size_t kMebibyte = std::size_t{1} << 20;
 
@@ -325,7 +327,7 @@ void test_decommit_of_a_locked_range(::fixy::TestRunnerCtx const& test) {
     ::fixy::View<std::uint8_t> const bytes = reservation.bytes_of(committed);
     write_each_page(bytes, 0x6b);
     pages::PageRange const range = pages::storage_of(bytes);
-    pages::lock_pages(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::mlock>, range)
+    pages::lock_pages(grant_startup(), crucible::test::door_key_v<crucible::test::DoorCall::mlock>, range)
         .expect("a lock of one page fits below the limit");
     ::fixy::Result<os::PurgeKind, os::DecommitRefusal> const released =
         reservation.decommit(committed, os::PurgeKind::dont_need);
@@ -347,7 +349,7 @@ void test_decommit_of_a_locked_range(::fixy::TestRunnerCtx const& test) {
         }));
         CRUCIBLE_TEST_ASSERT(test, holds_each_page(reservation.bytes_of(committed), 0x6b));
     }
-    pages::unlock_pages(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::munlock>, range)
+    pages::unlock_pages(grant_startup(), crucible::test::door_key_v<crucible::test::DoorCall::munlock>, range)
         .expect("the unlock of the locked page works");
     ::fixy::check::pass(test, "a decommit of a locked range drops its frames or gives einval, and the process runs\n");
 }
@@ -539,7 +541,7 @@ void test_huge_pages_change_no_byte(::fixy::TestRunnerCtx const& test) {
 // refuses the THP options of prctl with einval, so the case does not run there.
 void test_refused_collapse_gives_base_pages(::fixy::TestRunnerCtx const& test) {
     ::fixy::Result<pages::ThpSetting, os::Errno> exchanged = pages::exchange_thp_setting(
-        kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>, pages::ThpSetting::refused);
+        grant_startup(), crucible::test::door_key_v<crucible::test::DoorCall::prctl>, pages::ThpSetting::refused);
     if (CRUCIBLE_TEST_UNDER_EMULATOR != 0 && exchanged.is_err()) {
         CRUCIBLE_TEST_ASSERT(test, std::move(exchanged).err() == ::fixy::some(os::Errno::einval));
         ::fixy::report(::fixy::Sink::Out, "[skipped] qemu-user refuses the THP options of prctl\n");
@@ -552,7 +554,7 @@ void test_refused_collapse_gives_base_pages(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, reservation.collapse(committed) == os::PageKind::base);
     CRUCIBLE_TEST_ASSERT(test, holds_each_page(reservation.bytes_of(committed), 0x42));
     static_cast<void>(
-        pages::exchange_thp_setting(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>, first)
+        pages::exchange_thp_setting(grant_startup(), crucible::test::door_key_v<crucible::test::DoorCall::prctl>, first)
             .expect("the process puts back its THP setting"));
     ::fixy::check::pass(test, "a refused collapse gives the base pages\n");
 }
@@ -990,7 +992,7 @@ void test_move_of_locked_pages(::fixy::TestRunnerCtx const& test) {
     os::CommittedRange const first_page =
         moved.source.part_of(moved.from, start_at(2 * kMebibyte), ByteCount{host_page_bytes()})
             .expect("a page is a part");
-    pages::lock_pages(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::mlock>,
+    pages::lock_pages(grant_startup(), crucible::test::door_key_v<crucible::test::DoorCall::mlock>,
                       pages::storage_of(moved.source.bytes_of(first_page)))
         .expect("a lock of one page fits below the limit");
     CRUCIBLE_TEST_ASSERT(test, moved.target.move_pages_from(moved.source, moved.from, moved.to, kNoLimit).err()
@@ -1233,7 +1235,7 @@ void require_ranges_go_back(::fixy::TestRunnerCtx const& test) {
     bool const has_locked_advice =
         os::judge_flag(os::KernelFlag::advise_dont_need_locked, os::running_kernel()) == os::FlagVerdict::admitted;
     if (CRUCIBLE_TEST_UNDER_EMULATOR == 0 && has_locked_advice) {
-        pages::lock_pages(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::mlock>,
+        pages::lock_pages(grant_startup(), crucible::test::door_key_v<crucible::test::DoorCall::mlock>,
                           pages::storage_of(reservation.bytes_of(pages_at(kTestRanges / 2 * 4, one_page))))
             .expect("a lock of one page fits below the limit");
     }

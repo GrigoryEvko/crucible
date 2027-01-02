@@ -46,11 +46,11 @@ using model::expect_success;
 using model::is_large_run;
 using model::is_part_run;
 
-constexpr ::fixy::BgLoadCtx kContext{eff::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_context() noexcept { return ::fixy::BgLoadCtx{eff::testing::bg()}; }
 constexpr eff::cap::Nondet kSnapshot = eff::testing::test().nondet;
 
 [[nodiscard]] ::fixy::futex::FutexKey futex_key() noexcept {
-    return ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(kContext);
+    return ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(grant_context());
 }
 
 // The rule that a program leaves out (the tickets of others of
@@ -117,7 +117,7 @@ public:
             last_reach = reach;
             return search_(worker, reach);
         };
-        static_cast<void>(seat.find_work(kContext, search));
+        static_cast<void>(seat.find_work(grant_context(), search));
         bool const is_after_the_spin = last_reach == SearchReach::own && Rule != Missing::look_after_the_spin;
         bool const has_look = last_reach == SearchReach::wide || is_after_the_spin;
         if (Rule != Missing::look_after_a_find && has_look) wake_for_a_left_ticket_(worker);

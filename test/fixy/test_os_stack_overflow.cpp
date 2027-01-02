@@ -36,9 +36,11 @@ namespace eff = ::foundation::effects;
 using ::fixy::thread::ThreadOptions;
 
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
-constexpr ::fixy::ColdInitCtx kStartup{eff::testing::init()};
+[[nodiscard]] constexpr ::fixy::ColdInitCtx grant_startup() noexcept {
+    return ::fixy::ColdInitCtx{eff::testing::init()};
+}
 using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
-constexpr WorkerCtx kCtx{eff::testing::bg()};
+[[nodiscard]] constexpr WorkerCtx grant_worker() noexcept { return WorkerCtx{eff::testing::bg()}; }
 using PoolCtx =
     eff::Ctx<eff::Bg,
              eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
@@ -79,7 +81,7 @@ void expect_the_handler(::fixy::TextView form, Start start) noexcept {
     ::fixy::process::ChildReport const report =
         ::fixy::process::spawn_child(kTest,
                                      [start]() noexcept {
-                                         ::fixy::signal::install_fatal_handlers(kStartup, &end_from_handler)
+                                         ::fixy::signal::install_fatal_handlers(grant_startup(), &end_from_handler)
                                              .expect("the child installs its handlers");
                                          start();
                                          ::fixy::process::exit_now(kTest, kNoOverflow);
@@ -103,28 +105,29 @@ void expect_the_handler(::fixy::TextView form, Start start) noexcept {
 // Each form starts no thread that ends before the overflow.  ThreadSanitizer reports such a thread
 // at the end of the child, and the report changes the exit code.
 void overflow_in_a_joined_body() noexcept {
-    static_cast<void>(::fixy::thread::run_joined(kCtx, ThreadOptions{}, []() noexcept { overflow_this_thread(); }));
+    static_cast<void>(
+        ::fixy::thread::run_joined(grant_worker(), ThreadOptions{}, []() noexcept { overflow_this_thread(); }));
 }
 
 void overflow_beside_a_continuation() noexcept {
-    static_cast<void>(
-        ::fixy::thread::run_beside(kCtx, ThreadOptions{}, []() noexcept { overflow_this_thread(); }, []() noexcept {}));
+    static_cast<void>(::fixy::thread::run_beside(
+        grant_worker(), ThreadOptions{}, []() noexcept { overflow_this_thread(); }, []() noexcept {}));
 }
 
 // The smallest stack that the C library takes for a thread is far less than the preset.
 void overflow_on_a_small_stack() noexcept {
     ThreadOptions const small{.stack_bytes = std::size_t{128} << 10U};
-    static_cast<void>(::fixy::thread::run_joined(kCtx, small, []() noexcept { overflow_this_thread(); }));
+    static_cast<void>(::fixy::thread::run_joined(grant_worker(), small, []() noexcept { overflow_this_thread(); }));
 }
 
 void overflow_on_a_parked_thread() noexcept {
-    auto threads = ::fixy::thread::mint_parked_threads<1>(kCtx, ThreadOptions{});
-    static_cast<void>(::fixy::thread::run_joined(kCtx, threads, []() noexcept {}));
-    static_cast<void>(::fixy::thread::run_joined(kCtx, threads, []() noexcept { overflow_this_thread(); }));
+    auto threads = ::fixy::thread::mint_parked_threads<1>(grant_worker(), ThreadOptions{});
+    static_cast<void>(::fixy::thread::run_joined(grant_worker(), threads, []() noexcept {}));
+    static_cast<void>(::fixy::thread::run_joined(grant_worker(), threads, []() noexcept { overflow_this_thread(); }));
 }
 
 void overflow_on_an_owned_thread() noexcept {
-    auto thread = ::fixy::thread::mint_owned_thread(kCtx, ThreadOptions{}, [] noexcept {
+    auto thread = ::fixy::thread::mint_owned_thread(grant_worker(), ThreadOptions{}, [] noexcept {
                       overflow_this_thread();
                   }).expect("the child starts its thread");
     std::move(thread).join();

@@ -13,16 +13,18 @@
 
 namespace crucible::test {
 
-inline constexpr ::fixy::BgLoadCtx kPolicyProbe{::foundation::effects::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_policy_probe() noexcept {
+    return ::fixy::BgLoadCtx{::foundation::effects::testing::bg()};
+}
 
 [[nodiscard]] inline bool has_memory_policy(::fixy::numa::ThreadPolicyKind kind) noexcept {
-    return ::fixy::numa::read_thread_memory_policy(kPolicyProbe)
+    return ::fixy::numa::read_thread_memory_policy(grant_policy_probe())
         .is_ok_and([kind](::fixy::numa::ThreadMemoryPolicy const& found) noexcept { return found.kind == kind; });
 }
 
 [[nodiscard]] inline bool prefer_first_node() noexcept {
     return ::fixy::numa::set_thread_memory_policy(
-               kPolicyProbe,
+               grant_policy_probe(),
                ::fixy::numa::ThreadMemoryPolicy{.kind = ::fixy::numa::ThreadPolicyKind::preferred,
                                                 .nodes = ::fixy::numa_node_set_of(::fixy::NumaNodeId::constant<0>())})
         .is_ok();

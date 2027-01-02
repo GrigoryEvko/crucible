@@ -76,7 +76,7 @@ using Channel = cc::channel_t<Item, kRingSlots, decltype(arm_root<Arm>())>;
 
 // The context of each typed step.  The pole table of the bridge writes and
 // reads the ring, each one time.
-constexpr auto kForeground = ::foundation::effects::testing::foreground();
+[[nodiscard]] constexpr auto grant_foreground() noexcept { return ::foundation::effects::testing::foreground(); }
 
 // A rejected push means the next pop finds an empty ring, so the arm does
 // not measure a round trip.  The arm stops at the first one.
@@ -132,7 +132,7 @@ void with_boxed_ends(::fixy::Box<Channel<Arm>>& channel, Body&& body) noexcept {
 // the storage of the Seat.
 template <typename Session>
 [[gnu::always_inline]] inline void send_in_seat(::foundation::core::Seat<Session>& seat, Item item) noexcept {
-    seat.step([item](Session&& session) noexcept { return std::move(session).send(kForeground, item); });
+    seat.step([item](Session&& session) noexcept { return std::move(session).send(grant_foreground(), item); });
 }
 
 // One receive of the session in a Seat.  It gives the received item.
@@ -140,7 +140,7 @@ template <typename Session>
 [[nodiscard, gnu::always_inline]] inline Item recv_in_seat(::foundation::core::Seat<Session>& seat) noexcept {
     Item received = 0;
     seat.step([&received](Session&& session) noexcept {
-        auto [value, next] = std::move(session).recv(kForeground);
+        auto [value, next] = std::move(session).recv(grant_foreground());
         received = value;
         return std::move(next);
     });
@@ -159,7 +159,7 @@ template <typename Session>
         auto [measured, session] = bench::run_with(
             name,
             ::foundation::core::mint_seat(channels::mint_substrate_session<Channel<1>, channels::Direction::Producer>(
-                kForeground, std::move(producer))),
+                grant_foreground(), std::move(producer))),
             [&item, popper = ::fixy::to(consumer)] [[gnu::always_inline]] (auto& seat) noexcept {
                 send_in_seat(seat, ++item);
                 bench::do_not_optimize(pop_value(*popper));
@@ -180,7 +180,7 @@ template <typename Session>
         auto [measured, session] = bench::run_with(
             name,
             ::foundation::core::mint_seat(channels::mint_substrate_session<Channel<2>, channels::Direction::Consumer>(
-                kForeground, std::move(consumer))),
+                grant_foreground(), std::move(consumer))),
             [&item, pusher = ::fixy::to(producer)] [[gnu::always_inline]] (auto& seat) noexcept {
                 if (!pusher->try_push(++item)) [[unlikely]]
                     stop_on_rejected_push(name);
@@ -203,10 +203,10 @@ template <typename Session>
             name,
             ::fixy::Record{::foundation::core::mint_seat(
                                channels::mint_substrate_session<Channel<3>, channels::Direction::Producer>(
-                                   kForeground, std::move(producer))),
+                                   grant_foreground(), std::move(producer))),
                            ::foundation::core::mint_seat(
                                channels::mint_substrate_session<Channel<3>, channels::Direction::Consumer>(
-                                   kForeground, std::move(consumer)))},
+                                   grant_foreground(), std::move(consumer)))},
             [&item] [[gnu::always_inline]] (auto& held) noexcept {
                 auto& [sender, receiver] = held;
                 send_in_seat(sender, ++item);

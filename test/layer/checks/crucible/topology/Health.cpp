@@ -52,8 +52,12 @@ struct Evidence {
     bool has_wear = false;
 };
 
-constexpr ::fixy::BgDrainCtx kBackground{::foundation::effects::testing::bg()};
-constexpr ::fixy::ColdInitCtx kInit{::foundation::effects::testing::init()};
+[[nodiscard]] constexpr ::fixy::BgDrainCtx grant_background() noexcept {
+    return ::fixy::BgDrainCtx{::foundation::effects::testing::bg()};
+}
+[[nodiscard]] constexpr ::fixy::ColdInitCtx grant_init() noexcept {
+    return ::fixy::ColdInitCtx{::foundation::effects::testing::init()};
+}
 
 // The peer of the table.
 consteval cog::CogIdentity table_peer() {
@@ -72,26 +76,27 @@ consteval DropCounters drops_after(std::uint64_t packets, std::uint64_t dropped,
 
 // The state of a peer with the sources owned after evidence.
 consteval HealthState state_after(Evidence const& evidence, HealthSources owned = each_health_source()) {
-    auto scorer = mint_topology_health<::fixy::ColdInitCtx, 1, 2, 1>(kInit);
+    auto scorer = mint_topology_health<::fixy::ColdInitCtx, 1, 2, 1>(grant_init());
     cog::CogIdentity const peer = table_peer();
-    bool is_taken = scorer.declare_sources(kBackground, peer, owned);
-    if (evidence.has_heartbeat) is_taken = scorer.record_heartbeat(kBackground, peer, 1000) && is_taken;
+    bool is_taken = scorer.declare_sources(grant_background(), peer, owned);
+    if (evidence.has_heartbeat) is_taken = scorer.record_heartbeat(grant_background(), peer, 1000) && is_taken;
     if (evidence.has_thermal) {
-        is_taken =
-            scorer.update_thermal(kBackground, peer, ThermalSample{.temperature_millicelsius = 40000}) && is_taken;
+        is_taken = scorer.update_thermal(grant_background(), peer, ThermalSample{.temperature_millicelsius = 40000})
+                && is_taken;
     }
     for (std::uint64_t sample = 0; sample < evidence.ecc_samples; ++sample) {
-        is_taken = scorer.update_ecc(kBackground, peer, EccCounters{.sequence = sample}) && is_taken;
+        is_taken = scorer.update_ecc(grant_background(), peer, EccCounters{.sequence = sample}) && is_taken;
     }
     if (evidence.drops != DropSamples::none) {
-        is_taken = scorer.update_drops(kBackground, peer, drops_after(100, 0, 0)) && is_taken;
+        is_taken = scorer.update_drops(grant_background(), peer, drops_after(100, 0, 0)) && is_taken;
     }
     if (evidence.drops == DropSamples::two_idle || evidence.drops == DropSamples::two) {
         std::uint64_t const packets = evidence.drops == DropSamples::two ? 200 : 100;
-        is_taken = scorer.update_drops(kBackground, peer, drops_after(packets, 0, 1)) && is_taken;
+        is_taken = scorer.update_drops(grant_background(), peer, drops_after(packets, 0, 1)) && is_taken;
     }
-    if (evidence.has_wear) is_taken = scorer.update_wear(kBackground, peer, WearSample{.used_ppm = 1000}) && is_taken;
-    ::fixy::SequenceSource const sequences = ::fixy::mint_sequence_source(kInit);
+    if (evidence.has_wear)
+        is_taken = scorer.update_wear(grant_background(), peer, WearSample{.used_ppm = 1000}) && is_taken;
+    ::fixy::SequenceSource const sequences = ::fixy::mint_sequence_source(grant_init());
     HealthState const state = scorer.compute(peer, 1001, sequences).peek().state;
     return is_taken ? state : HealthState::Permanent;
 }
@@ -190,14 +195,14 @@ constexpr Reading kTerrible{89000, 100000};
 // The state of the peer after a compute for each reading.
 template <class... Readings>
 consteval HealthState state_after_readings(Readings... readings) {
-    auto scorer = mint_topology_health<::fixy::ColdInitCtx, 1, 2, 8>(kInit);
+    auto scorer = mint_topology_health<::fixy::ColdInitCtx, 1, 2, 8>(grant_init());
     cog::CogIdentity const peer = table_peer();
     HealthSources sources{};
     sources.set(HealthSource::Thermal);
     sources.set(HealthSource::Drops);
-    bool is_taken = scorer.declare_sources(kBackground, peer, sources)
-                 && scorer.update_drops(kBackground, peer, drops_after(0, 0, 0));
-    ::fixy::SequenceSource const sequences = ::fixy::mint_sequence_source(kInit);
+    bool is_taken = scorer.declare_sources(grant_background(), peer, sources)
+                 && scorer.update_drops(grant_background(), peer, drops_after(0, 0, 0));
+    ::fixy::SequenceSource const sequences = ::fixy::mint_sequence_source(grant_init());
     HealthState state = HealthState::Unknown;
     std::uint64_t count = 0;
     std::uint64_t dropped = 0;
@@ -205,9 +210,9 @@ consteval HealthState state_after_readings(Readings... readings) {
         ++count;
         dropped += reading.dropped;
         is_taken =
-            scorer.update_thermal(kBackground, peer,
+            scorer.update_thermal(grant_background(), peer,
                                   ThermalSample{.temperature_millicelsius = reading.millicelsius, .sequence = count})
-            && scorer.update_drops(kBackground, peer, drops_after(count * 1000000, dropped, count)) && is_taken;
+            && scorer.update_drops(grant_background(), peer, drops_after(count * 1000000, dropped, count)) && is_taken;
         state = scorer.compute(peer, 1000, sequences).peek().state;
     };
     (read(readings), ...);

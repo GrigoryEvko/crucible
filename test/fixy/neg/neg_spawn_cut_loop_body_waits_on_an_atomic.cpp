@@ -13,7 +13,7 @@ int main() {
     waits::Word word{0};
     static_cast<void>(waits::core::with_mut(waits::rig::make_items(), [&host, &word](auto out) noexcept {
         auto const wait_or_signal = [&word](auto part) noexcept { waits::wait_or_signal(part.size() > 1, word); };
-        static_cast<void>(::fixy::spawn::for_each_cut(waits::kCtx, ::fixy::spawn::independent_parts(*host),
+        static_cast<void>(::fixy::spawn::for_each_cut(waits::grant_pool(), ::fixy::spawn::independent_parts(*host),
                                                       waits::kBudget, waits::kPlan, ::fixy::spawn::cuts(std::move(out)),
                                                       ::fixy::spawn::windows(), wait_or_signal));
     }));

@@ -41,8 +41,8 @@ struct MovesOnly {
 
 void check_one_shard(auto const& make_parts) noexcept {
     auto const back = ::fixy::with_region<rig::Written>(rig::make_items(), [&make_parts](auto region) noexcept {
-        return spawn::mint_parallel_for<1>(bodies::kCtx, make_parts(), kSmallBudget, std::move(region), spawn::reads(),
-                                           MovesOnly{3.0F});
+        return spawn::mint_parallel_for<1>(bodies::grant_pool(), make_parts(), kSmallBudget, std::move(region),
+                                           spawn::reads(), MovesOnly{3.0F});
     });
     for (float const element : back)
         CRUCIBLE_FATAL_INVARIANT(!(element < 3.0F) && !(element > 3.0F));

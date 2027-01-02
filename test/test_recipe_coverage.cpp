@@ -53,14 +53,13 @@ namespace names = crucible::recipe_names;
 constexpr ::fixy::Quantity<::fixy::unit::Byte, size_t> kArenaBlock{size_t{1} << 20};
 
 auto g_test = ::foundation::effects::testing::test();
-auto g_init = ::foundation::effects::testing::init();
 inline ::foundation::effects::Alloc alloc_cap() noexcept { return g_test.alloc; }
-inline ::foundation::effects::Init init_cap() noexcept { return g_init; }
+inline ::foundation::effects::Init init_cap() noexcept { return ::foundation::effects::testing::init(); }
 
 // A context whose row is empty, which each read of the registry admits.
-constexpr ::fixy::HotFgCtx kPure = ::foundation::effects::testing::foreground();
+[[nodiscard]] constexpr ::fixy::HotFgCtx grant_pure() noexcept { return ::foundation::effects::testing::foreground(); }
 
-[[nodiscard]] inline auto entries_view(const RecipeRegistry& reg) noexcept { return reg.entries(kPure).value(); }
+[[nodiscard]] inline auto entries_view(const RecipeRegistry& reg) noexcept { return reg.entries(grant_pure()).value(); }
 
 // Each op falls in exactly one category, and the category says which fields
 // of a recipe carry weight for that op.
@@ -422,8 +421,8 @@ int main() {
 
         for (const auto& cell : kCoverageMatrix) {
             if (cell.covered) {
-                RecipeRegistry::RecipeRef const rec =
-                    registry.by_name(kPure, cell.starter_name).expect("a claimed-covered starter is in the registry");
+                RecipeRegistry::RecipeRef const rec = registry.by_name(grant_pure(), cell.starter_name)
+                                                          .expect("a claimed-covered starter is in the registry");
                 CRUCIBLE_TEST_ASSERT(kTest, rec->out_dtype == cell.out_dtype);
                 CRUCIBLE_TEST_ASSERT(kTest, rec->determinism == cell.det);
             } else {

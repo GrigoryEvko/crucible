@@ -45,12 +45,11 @@ namespace names = crucible::recipe_names;
 constexpr ::fixy::Quantity<::fixy::unit::Byte, size_t> kArenaBlock{size_t{1} << 20};
 
 auto g_test = ::foundation::effects::testing::test();
-auto g_init = ::foundation::effects::testing::init();
 inline ::foundation::effects::Alloc alloc_cap() noexcept { return g_test.alloc; }
-inline ::foundation::effects::Init init_cap() noexcept { return g_init; }
+inline ::foundation::effects::Init init_cap() noexcept { return ::foundation::effects::testing::init(); }
 
 // A context whose row is empty, which each read of the registry admits.
-constexpr ::fixy::HotFgCtx kPure = ::foundation::effects::testing::foreground();
+[[nodiscard]] constexpr ::fixy::HotFgCtx grant_pure() noexcept { return ::foundation::effects::testing::foreground(); }
 
 // The schema hashes are fixed so a comparison across pools or processes
 // stays stable.  The ops are a run of an arena, because the region keeps
@@ -78,9 +77,9 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
         RecipeRegistry reg_b{::fixy::to(pool_b), alloc_cap()};
 
         RecipeRegistry::RecipeRef const a =
-            reg_a.by_name(kPure, names::kF16F32AccumTc).expect("the starter is present");
+            reg_a.by_name(grant_pure(), names::kF16F32AccumTc).expect("the starter is present");
         RecipeRegistry::RecipeRef const b =
-            reg_b.by_name(kPure, names::kF16F32AccumTc).expect("the starter is present");
+            reg_b.by_name(grant_pure(), names::kF16F32AccumTc).expect("the starter is present");
 
         // Two pools, two addresses.
         CRUCIBLE_TEST_ASSERT(kTest, !::fixy::same_object(a, b));
@@ -102,9 +101,9 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
         RecipeRegistry registry{::fixy::to(pool), alloc_cap()};
 
         RecipeRegistry::RecipeRef const rec_tc =
-            registry.by_name(kPure, names::kF16F32AccumTc).expect("the starter is present");
+            registry.by_name(grant_pure(), names::kF16F32AccumTc).expect("the starter is present");
         RecipeRegistry::RecipeRef const rec_strict =
-            registry.by_name(kPure, names::kF32Strict).expect("the starter is present");
+            registry.by_name(grant_pure(), names::kF32Strict).expect("the starter is present");
 
         ::foundation::core::with_arena_frame(arena, [&rec_tc, &rec_strict](auto& frame) noexcept {
             auto ops_run = crucible::make_op_run(alloc_cap(), frame, kOpsCount);
@@ -146,7 +145,7 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
         // Persistence time: the original process pins a recipe and takes
         // the region's content hash.
         const NumericalRecipe* recipe_orig =
-            &*registry.by_name(kPure, names::kBf16F32AccumTc).expect("the starter is present");
+            &*registry.by_name(grant_pure(), names::kBf16F32AccumTc).expect("the starter is present");
 
         ::foundation::core::with_arena_frame(arena, [&registry, recipe_orig](auto& frame) noexcept {
             auto ops_run = crucible::make_op_run(alloc_cap(), frame, kOpsCount);
@@ -165,7 +164,7 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
             // Recovery time.  This runs in the same process, but the call path
             // is the one a fresh recovery process takes.
             RecipeRegistry::RecipeRef const recovered =
-                registry.by_hash(kPure, persisted_recipe_hash).expect("the persisted hash resolves");
+                registry.by_hash(grant_pure(), persisted_recipe_hash).expect("the persisted hash resolves");
             // Recovery inside one process lands on the canonical pointer.
             CRUCIBLE_TEST_ASSERT(kTest, &*recovered == recipe_orig);
             CRUCIBLE_TEST_ASSERT(kTest, recovered->hash == persisted_recipe_hash);
@@ -190,7 +189,7 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
         RecipePool pool_a{::fixy::to(recipe_arena_a), init_cap()};
         RecipeRegistry reg_a{::fixy::to(pool_a), alloc_cap()};
         RecipeRegistry::RecipeRef const rec_a =
-            reg_a.by_name(kPure, names::kFp8E4m3F32AccumMxOrd).expect("the starter is present");
+            reg_a.by_name(grant_pure(), names::kFp8E4m3F32AccumMxOrd).expect("the starter is present");
 
         const ContentHash hash_in_proc_a =
             ::foundation::core::with_arena_frame(arena_a, [&rec_a](auto& frame) noexcept {
@@ -209,7 +208,7 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
         RecipePool pool_b{::fixy::to(recipe_arena_b), init_cap()};
         RecipeRegistry reg_b{::fixy::to(pool_b), alloc_cap()};
         RecipeRegistry::RecipeRef const rec_b =
-            reg_b.by_name(kPure, names::kFp8E4m3F32AccumMxOrd).expect("the starter is present");
+            reg_b.by_name(grant_pure(), names::kFp8E4m3F32AccumMxOrd).expect("the starter is present");
         // Different pointers, so the two pools really are independent.
         CRUCIBLE_TEST_ASSERT(kTest, !::fixy::same_object(rec_a, rec_b));
         // One hash, which is the identity that crosses them.
@@ -241,11 +240,11 @@ inline void mk_ops(::fixy::View<TraceEntry> run) noexcept {
         RecipeRegistry registry{::fixy::to(pool), alloc_cap()};
 
         RecipeRegistry::RecipeRef const rec_tc =
-            registry.by_name(kPure, names::kF16F32AccumTc).expect("the starter is present");
+            registry.by_name(grant_pure(), names::kF16F32AccumTc).expect("the starter is present");
         RecipeRegistry::RecipeRef const rec_ord =
-            registry.by_name(kPure, names::kF16F32AccumOrdered).expect("the starter is present");
+            registry.by_name(grant_pure(), names::kF16F32AccumOrdered).expect("the starter is present");
         RecipeRegistry::RecipeRef const rec_bf16_tc =
-            registry.by_name(kPure, names::kBf16F32AccumTc).expect("the starter is present");
+            registry.by_name(grant_pure(), names::kBf16F32AccumTc).expect("the starter is present");
 
         ::foundation::core::with_arena_frame(arena, [&rec_tc, &rec_ord, &rec_bf16_tc](auto& frame) noexcept {
             auto ops_run = crucible::make_op_run(alloc_cap(), frame, kOpsCount);

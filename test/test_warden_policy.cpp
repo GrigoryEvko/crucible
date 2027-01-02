@@ -55,7 +55,9 @@ int failures = 0;
 // The topology queries read sysfs and procfs, and a policy is startup
 // work, so the suite holds the startup load context, which owns Init,
 // IO and Block.
-constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
+[[nodiscard]] constexpr ::fixy::InitLoadCtx grant_startup() noexcept {
+    return ::fixy::InitLoadCtx{::foundation::effects::testing::init()};
+}
 
 // The policy with no warning for a skipped knob.  The host of a test grants
 // few of the knobs, so each apply of the suite drops the warnings.
@@ -115,7 +117,7 @@ template <class Owner>
 // wrote has no frame, and a page that a read only touched maps the shared
 // zero page, which has no node either.
 [[nodiscard]] std::size_t pages_with_no_frame(::fixy::View<std::byte const> bytes) noexcept {
-    return ::fixy::numa::census_page_nodes(kStartup, bytes)
+    return ::fixy::numa::census_page_nodes(grant_startup(), bytes)
         .expect("the kernel gives the node of each page")
         .pages_without_node();
 }
@@ -132,11 +134,11 @@ constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
     {
         auto mapping = map_fresh_pages(owner);
         ::fixy::View<std::byte const> const fresh = mapping.view<std::byte const>().expect("a mapping holds bytes");
-        is_populated =
-            ::fixy::pages::populate_pages(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::madvise>,
-                                          crucible::test::door_key_v<crucible::test::DoorCall::mincore>,
-                                          ::fixy::pages::storage_of(window_of(fresh, page_size(), page_size())))
-                .is_ok();
+        is_populated = ::fixy::pages::populate_pages(
+                           grant_startup(), crucible::test::door_key_v<crucible::test::DoorCall::madvise>,
+                           crucible::test::door_key_v<crucible::test::DoorCall::mincore>,
+                           ::fixy::pages::storage_of(window_of(fresh, page_size(), page_size())))
+                           .is_ok();
     }
     ::foundation::linear::drop(std::move(owner));
     return is_populated;
@@ -169,10 +171,11 @@ constexpr ::fixy::FixedArray<std::uint64_t, 4096> kReadOnlyWords = make_read_onl
 void test_topology_basic(crucible::warden::TopologyRef topology) {
     using namespace crucible::warden;
 
-    const std::size_t n = num_online_cpus(kStartup);
+    const std::size_t n = num_online_cpus(grant_startup());
     CHECK(n >= 1, "must see at least one online CPU");
 
-    const ::fixy::AffinityMask allowed = allowed_cpus(kStartup).expect("the test host has no CPU past the capacity");
+    const ::fixy::AffinityMask allowed =
+        allowed_cpus(grant_startup()).expect("the test host has no CPU past the capacity");
     CHECK(!allowed.is_empty(), "cpuset must grant at least one CPU");
     for (const ::fixy::CpuIndex c : allowed) {
         CHECK(c.raw() < n + 1024, "allowed CPU out of plausible range");
@@ -186,7 +189,7 @@ void test_topology_basic(crucible::warden::TopologyRef topology) {
     // The result is discarded: the claim is only that probing a
     // non-hybrid CPU is safe.
     for (const ::fixy::CpuIndex c : allowed) {
-        (void)is_p_core(kStartup, c);
+        (void)is_p_core(grant_startup(), c);
     }
 
     for (const ::fixy::CpuIndex c : allowed.first()) {
@@ -201,7 +204,8 @@ void test_allowed_cpus_reads_the_calling_thread() {
     using namespace crucible::warden;
 
 #ifdef __linux__
-    const ::fixy::AffinityMask allowed = allowed_cpus(kStartup).expect("the test host has no CPU past the capacity");
+    const ::fixy::AffinityMask allowed =
+        allowed_cpus(grant_startup()).expect("the test host has no CPU past the capacity");
     // With one CPU, the worker and the main thread have the same affinity.
     if (allowed.popcount() < 2) return;
 
@@ -212,7 +216,7 @@ void test_allowed_cpus_reads_the_calling_thread() {
     ::fixy::AffinityMask worker_allowed{};
     std::jthread worker{[&is_narrowed, &worker_allowed, chosen_cpu] {
         is_narrowed = ::fixy::sched::apply_affinity_to_cpu(
-                          kStartup, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
+                          grant_startup(), crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
                           crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, chosen_cpu)
                           .match(
                               [](::fixy::sched::PriorAffinity prior) noexcept {
@@ -220,15 +224,16 @@ void test_allowed_cpus_reads_the_calling_thread() {
                                   return true;
                               },
                               [](::foundation::os::Errno) noexcept { return false; });
-        worker_allowed = allowed_cpus(kStartup).expect("the test host has no CPU past the capacity");
+        worker_allowed = allowed_cpus(grant_startup()).expect("the test host has no CPU past the capacity");
     }};
     worker.join();
 
     CHECK(is_narrowed, "the worker narrows its own affinity");
     CHECK(worker_allowed.popcount() == 1 && worker_allowed.holds(chosen_cpu),
           "allowed_cpus gives the affinity of the calling thread");
-    CHECK(allowed_cpus(kStartup).is_ok_and(
-              [&allowed](::fixy::AffinityMask const& again) noexcept { return again == allowed; }),
+    CHECK(allowed_cpus(grant_startup()).is_ok_and([&allowed](::fixy::AffinityMask const& again) noexcept {
+        return again == allowed;
+    }),
           "the worker leaves the affinity of the main thread as it was");
 #endif
 }
@@ -246,13 +251,14 @@ struct TalkReader {
 // pin that it chooses can take each of them.
 void test_allowed_cpus_of_a_thread_with_a_place() {
     using crucible::warden::allowed_cpus;
-    static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(kStartup));
-    const ::fixy::AffinityMask allowed = allowed_cpus(kStartup).expect("the test host has no CPU past the capacity");
+    static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(grant_startup()));
+    const ::fixy::AffinityMask allowed =
+        allowed_cpus(grant_startup()).expect("the test host has no CPU past the capacity");
     const auto seen = ::fixy::thread::run_joined(
                           ::fixy::BgLoadCtx{::foundation::effects::testing::bg()}, ::fixy::thread::ThreadOptions{},
                           [end = TalkWriter{}]() noexcept {
                               static_cast<void>(end);
-                              return allowed_cpus(kStartup).expect("the test host has no CPU past the capacity");
+                              return allowed_cpus(grant_startup()).expect("the test host has no CPU past the capacity");
                           },
                           [end = TalkReader{}]() noexcept { static_cast<void>(end); })
                           .expect("the test starts two threads that talk");
@@ -389,7 +395,7 @@ void test_topology_refuses_a_node_past_the_capacity() {
 // The allowed CPUs of the calling thread on the test host, which has no CPU
 // past the capacity.
 [[nodiscard]] ::fixy::AffinityMask allowed_of_test_host() {
-    return crucible::warden::allowed_cpus(kStartup).expect("the test host has no CPU past the capacity");
+    return crucible::warden::allowed_cpus(grant_startup()).expect("the test host has no CPU past the capacity");
 }
 
 void test_core_selector(crucible::warden::TopologyRef topology) {
@@ -400,7 +406,7 @@ void test_core_selector(crucible::warden::TopologyRef topology) {
     sel.prefer_p_core = true;
     sel.avoid_smt_sibling = true;
 
-    const ::fixy::Option<::fixy::CpuIndex> pick = select_hot_cpu(kStartup, topology, sel);
+    const ::fixy::Option<::fixy::CpuIndex> pick = select_hot_cpu(grant_startup(), topology, sel);
     const ::fixy::AffinityMask allowed = allowed_of_test_host();
     CHECK(pick.is_some(), "select_hot_cpu must return something on a normal system");
     CHECK(pick.is_some_and([&allowed](::fixy::CpuIndex cpu) noexcept { return allowed.holds(cpu); }),
@@ -409,7 +415,7 @@ void test_core_selector(crucible::warden::TopologyRef topology) {
     for (const ::fixy::CpuIndex last : allowed.last()) {
         CoreSelector sel_explicit;
         sel_explicit.explicit_cpu = ::fixy::some(last);
-        CHECK(is_cpu(select_hot_cpu(kStartup, topology, sel_explicit), last.raw()),
+        CHECK(is_cpu(select_hot_cpu(grant_startup(), topology, sel_explicit), last.raw()),
               "explicit_cpu must be honored when allowed");
     }
 }
@@ -429,7 +435,7 @@ void test_core_selector_avoids_cpu0(crucible::warden::TopologyRef topology) {
     if (!have0 || allowed.popcount() < 2) return;
 
     CoreSelector sel;  // default: avoid_cpu0 = true
-    const ::fixy::Option<::fixy::CpuIndex> pick = select_hot_cpu(kStartup, topology, sel);
+    const ::fixy::Option<::fixy::CpuIndex> pick = select_hot_cpu(grant_startup(), topology, sel);
     CHECK(pick.is_some(), "select_hot_cpu returns something");
     CHECK(!is_cpu(pick, 0), "default selector avoids cpu0 when another CPU is available");
 
@@ -439,7 +445,8 @@ void test_core_selector_avoids_cpu0(crucible::warden::TopologyRef topology) {
     sel_legacy.avoid_cpu0 = false;
     sel_legacy.prefer_p_core = false;  // flatten any P/E signal
     sel_legacy.prefer_isolcpu = false;  // ignore isolcpus
-    CHECK(is_cpu(select_hot_cpu(kStartup, topology, sel_legacy), 0), "avoid_cpu0=false with flat scoring returns cpu0");
+    CHECK(is_cpu(select_hot_cpu(grant_startup(), topology, sel_legacy), 0),
+          "avoid_cpu0=false with flat scoring returns cpu0");
 }
 
 void test_core_selector_avoids_exclude(crucible::warden::TopologyRef topology) {
@@ -460,7 +467,7 @@ void test_core_selector_avoids_exclude(crucible::warden::TopologyRef topology) {
     const ::fixy::CpuIndex excluded = allowed.first().expect("the set holds two CPUs");
     const ::fixy::AffinityMask exclude =
         ::foundation::algebra::lattices::mask_of_cpu(excluded).expect("a CPU of a mask has a mask");
-    const ::fixy::Option<::fixy::CpuIndex> pick = select_hot_cpu(kStartup, topology, sel, exclude);
+    const ::fixy::Option<::fixy::CpuIndex> pick = select_hot_cpu(grant_startup(), topology, sel, exclude);
 
     CHECK(pick.is_some(), "select_hot_cpu must still return a CPU when one is excluded");
     CHECK(!is_cpu(pick, excluded.raw()), "select_hot_cpu must not return a CPU that was in the exclude list");
@@ -477,18 +484,19 @@ void test_warm_cpus_leave_out_the_hot_cpu(crucible::warden::TopologyRef topology
     const ::fixy::Option<::fixy::CpuIndex> hot_cpu = allowed.first();
     const std::size_t others = hot_cpu.is_some() ? allowed.popcount() - 1U : allowed.popcount();
 
-    const ::fixy::AffinityMask warm =
-        select_warm_cpus(kStartup, topology, hot_cpu, ::fixy::ElementCount{2}).expect("the test host allows a mask");
+    const ::fixy::AffinityMask warm = select_warm_cpus(grant_startup(), topology, hot_cpu, ::fixy::ElementCount{2})
+                                          .expect("the test host allows a mask");
     CHECK(hot_cpu.is_none_or([&warm](::fixy::CpuIndex cpu) noexcept { return !warm.holds(cpu); }),
           "the hot CPU is not a companion");
     CHECK(::fixy::AffinityLattice::meet(warm, allowed) == warm, "each companion is an allowed CPU");
     CHECK(warm.popcount() == (others < 2 ? others : 2), "the count of the companions is the count asked for");
 
-    CHECK(reads_as(select_warm_cpus(kStartup, topology, hot_cpu, ::fixy::ElementCount{0}), ::fixy::AffinityMask{}),
-          "a count of zero gives no companion");
     CHECK(
-        reads_as(select_warm_cpus(kStartup, topology, ::fixy::none, ::fixy::ElementCount{allowed.popcount()}), allowed),
-        "with no hot CPU, each allowed CPU can be a companion");
+        reads_as(select_warm_cpus(grant_startup(), topology, hot_cpu, ::fixy::ElementCount{0}), ::fixy::AffinityMask{}),
+        "a count of zero gives no companion");
+    CHECK(reads_as(select_warm_cpus(grant_startup(), topology, ::fixy::none, ::fixy::ElementCount{allowed.popcount()}),
+                   allowed),
+          "with no hot CPU, each allowed CPU can be a companion");
 }
 
 // The warden reads the NUMA node of a CPU from the topology that its owner
@@ -564,7 +572,7 @@ void test_policy_none_is_noop(crucible::warden::TopologyRef topology) {
     (void)::sched_getaffinity(0, sizeof(before), &before);
 #endif
 
-    auto g = mint_hardening(kStartup, topology, quietly(Policy::none()));
+    auto g = mint_hardening(grant_startup(), topology, quietly(Policy::none()));
     CHECK(!g.scheduler_applied(), "none() should not touch scheduler");
     CHECK(!g.affinity_applied(), "none() should not touch affinity");
     CHECK(g.regions_locked() == 0, "none() should lock nothing");
@@ -589,7 +597,7 @@ void test_policy_dev_quiet_pins_and_reverts(crucible::warden::TopologyRef topolo
 #endif
 
     {
-        auto g = mint_hardening(kStartup, topology, quietly(Policy::dev_quiet()));
+        auto g = mint_hardening(grant_startup(), topology, quietly(Policy::dev_quiet()));
         // This policy stays on SCHED_OTHER, so pinning is the only
         // change it can make, and declining to pin is also legal.
         CHECK(g.affinity_applied() || g.pinned_cpu().is_none(), "dev_quiet either pins or declines cleanly");
@@ -621,7 +629,7 @@ void test_revert_clears_observers(crucible::warden::TopologyRef topology) {
 #ifdef __linux__
     // Explicit early revert.
     {
-        auto g = mint_hardening(kStartup, topology, quietly(Policy::dev_quiet()));
+        auto g = mint_hardening(grant_startup(), topology, quietly(Policy::dev_quiet()));
         g.revert();
         CHECK(!g.scheduler_applied(), "scheduler_applied() must be false after revert");
         CHECK(!g.affinity_applied(), "affinity_applied() must be false after revert");
@@ -631,8 +639,8 @@ void test_revert_clears_observers(crucible::warden::TopologyRef topology) {
 
     // Move assignment.
     {
-        auto lhs = mint_hardening(kStartup, topology, quietly(Policy::dev_quiet()));
-        auto rhs = mint_hardening(kStartup, topology, quietly(Policy::dev_quiet()));
+        auto lhs = mint_hardening(grant_startup(), topology, quietly(Policy::dev_quiet()));
+        auto rhs = mint_hardening(grant_startup(), topology, quietly(Policy::dev_quiet()));
         lhs = std::move(rhs);
         // NOLINTNEXTLINE(bugprone-use-after-move) — reading the
         // moved-from object is the point: a disarmed one must report
@@ -654,7 +662,7 @@ void test_policy_production_degrades_gracefully(crucible::warden::TopologyRef to
     Policy p = quietly(Policy::production());
     p.on_missing_capability = OnMissingCap::DegradeAndWarn;
 
-    auto g = mint_hardening(kStartup, topology, p);
+    auto g = mint_hardening(grant_startup(), topology, p);
 
     CHECK(g.pinned_cpu().is_none() || g.affinity_applied(), "pinned_cpu is plausible after production()");
 }
@@ -755,7 +763,7 @@ void test_registry_applies_on_mint_hardening(crucible::warden::TopologyRef topol
     // This policy enables the region lock while staying on SCHED_OTHER,
     // so the walk runs without needing CAP_SYS_NICE.
     {
-        auto g = mint_hardening(kStartup, topology, quietly(Policy::dev_quiet()));
+        auto g = mint_hardening(grant_startup(), topology, quietly(Policy::dev_quiet()));
         // The count is nonzero only where CAP_IPC_LOCK or memlock
         // headroom exists, so it carries no claim here.
         (void)g.regions_locked();
@@ -853,7 +861,8 @@ void test_prefault_faults_in_each_page_of_the_range() {
     // A huge page would give a frame to the pages around the range, so the
     // process refuses huge pages in this case.
     ::fixy::pages::ThpSetting const first_thp =
-        ::fixy::pages::exchange_thp_setting(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>,
+        ::fixy::pages::exchange_thp_setting(grant_startup(),
+                                            crucible::test::door_key_v<crucible::test::DoorCall::prctl>,
                                             ::fixy::pages::ThpSetting::refused)
             .expect("the process refuses THP");
     std::size_t const page = page_size();
@@ -863,7 +872,7 @@ void test_prefault_faults_in_each_page_of_the_range() {
         ::fixy::View<std::byte const> const fresh = mapping.view<std::byte const>().expect("a mapping holds bytes");
         CHECK(pages_with_no_frame(window_of(fresh, page, 3 * page)) == 3, "no page of a new mapping has a frame");
 
-        CHECK(Hardening::prefault(kStartup, ::fixy::pages::storage_of(window_of(fresh, (2 * page) - 1, 2)),
+        CHECK(Hardening::prefault(grant_startup(), ::fixy::pages::storage_of(window_of(fresh, (2 * page) - 1, 2)),
                                   SkippedKnobReports::none),
               "the prefault of a writable range works");
         CHECK(pages_with_no_frame(window_of(fresh, page, 2 * page)) == 0,
@@ -872,11 +881,11 @@ void test_prefault_faults_in_each_page_of_the_range() {
     }
     ::foundation::linear::drop(std::move(owner));
 
-    CHECK(!Hardening::prefault(kStartup, ::fixy::pages::storage_of(::foundation::core::bytes(kReadOnlyWords)),
+    CHECK(!Hardening::prefault(grant_startup(), ::fixy::pages::storage_of(::foundation::core::bytes(kReadOnlyWords)),
                                SkippedKnobReports::none),
           "the prefault of a read-only range gives false");
     static_cast<void>(::fixy::pages::exchange_thp_setting(
-                          kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>, first_thp)
+                          grant_startup(), crucible::test::door_key_v<crucible::test::DoorCall::prctl>, first_thp)
                           .expect("the process puts back THP"));
 }
 
@@ -894,7 +903,8 @@ void test_apply_prefaults_each_registered_region(crucible::warden::TopologyRef t
         return;
     }
     ::fixy::pages::ThpSetting const first_thp =
-        ::fixy::pages::exchange_thp_setting(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>,
+        ::fixy::pages::exchange_thp_setting(grant_startup(),
+                                            crucible::test::door_key_v<crucible::test::DoorCall::prctl>,
                                             ::fixy::pages::ThpSetting::refused)
             .expect("the process refuses THP");
     std::size_t const page = page_size();
@@ -912,7 +922,7 @@ void test_apply_prefaults_each_registered_region(crucible::warden::TopologyRef t
         policy.thp_collapse_now = false;
         policy.prefault_hot_regions = false;
         {
-            AppliedPolicy const applied = mint_hardening(kStartup, topology, policy);
+            AppliedPolicy const applied = mint_hardening(grant_startup(), topology, policy);
             CHECK(applied.regions_locked() == 0, "the policy locks no region");
         }
         CHECK(pages_with_no_frame(window_of(bytes, page, 3 * page)) == 3,
@@ -920,7 +930,7 @@ void test_apply_prefaults_each_registered_region(crucible::warden::TopologyRef t
 
         policy.prefault_hot_regions = true;
         {
-            AppliedPolicy const applied = mint_hardening(kStartup, topology, policy);
+            AppliedPolicy const applied = mint_hardening(grant_startup(), topology, policy);
             CHECK(applied.regions_locked() == 0, "the policy locks no region");
         }
         CHECK(pages_with_no_frame(window_of(bytes, page, 2 * page)) == 0, "each page of the region has a frame");
@@ -930,7 +940,7 @@ void test_apply_prefaults_each_registered_region(crucible::warden::TopologyRef t
     }
     ::foundation::linear::drop(std::move(owner));
     static_cast<void>(::fixy::pages::exchange_thp_setting(
-                          kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>, first_thp)
+                          grant_startup(), crucible::test::door_key_v<crucible::test::DoorCall::prctl>, first_thp)
                           .expect("the process puts back THP"));
 }
 
@@ -940,7 +950,8 @@ void test_apply_prefaults_each_registered_region(crucible::warden::TopologyRef t
 void test_revert_keeps_a_prior_thp_refusal(crucible::warden::TopologyRef topology) {
     using namespace crucible::warden;
     ::foundation::core::Result<::fixy::pages::ThpSetting, ::foundation::os::Errno> const exchanged =
-        ::fixy::pages::exchange_thp_setting(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>,
+        ::fixy::pages::exchange_thp_setting(grant_startup(),
+                                            crucible::test::door_key_v<crucible::test::DoorCall::prctl>,
                                             ::fixy::pages::ThpSetting::refused);
     bool const is_refused_knob = exchanged.match(
         [](::fixy::pages::ThpSetting) noexcept { return false; },
@@ -957,12 +968,12 @@ void test_revert_keeps_a_prior_thp_refusal(crucible::warden::TopologyRef topolog
     {
         Policy policy = quietly(Policy::dev_quiet());
         policy.disable_thp_global = true;
-        AppliedPolicy const applied = mint_hardening(kStartup, topology, policy);
+        AppliedPolicy const applied = mint_hardening(grant_startup(), topology, policy);
         CHECK(applied.pinned_cpu().is_none() || applied.affinity_applied(), "the apply returns a handle");
     }
     const ::fixy::pages::ThpSetting after_revert =
-        ::fixy::pages::exchange_thp_setting(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>,
-                                            first)
+        ::fixy::pages::exchange_thp_setting(grant_startup(),
+                                            crucible::test::door_key_v<crucible::test::DoorCall::prctl>, first)
             .expect("the process puts back its first setting");
     CHECK(after_revert == ::fixy::pages::ThpSetting::refused,
           "the revert keeps the THP refusal that the process had before the apply");
@@ -973,7 +984,7 @@ void test_revert_keeps_a_prior_thp_refusal(crucible::warden::TopologyRef topolog
 int main() {
     // The suite is the owner of the warden: it loads the topology of the
     // host one time and lends it to each choice of a CPU.
-    ::fixy::topology::Topology const host = ::fixy::topology::Topology::load(kStartup);
+    ::fixy::topology::Topology const host = ::fixy::topology::Topology::load(grant_startup());
     crucible::warden::TopologyRef const topology = ::fixy::erase_brand(::fixy::to(host));
 
     test_topology_basic(topology);

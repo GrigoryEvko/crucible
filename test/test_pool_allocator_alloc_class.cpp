@@ -45,11 +45,6 @@ using ::fixy::AllocClassTag_v;
 using ::fixy::band_tier_v;
 using ::fixy::satisfies_v;
 
-// The pool is minted live on the thread that holds a Vigil's producer
-// claim.  These tests run the pool without a Vigil, so they take that
-// context from the test door.
-static constexpr crucible::VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<crucible::Vigil>();
-
 // A plan of a copy of the slots in the arena (test/plan_rig.h).
 static crucible::DagRef<MemoryPlan const> make_plan(::fixy::BumpArena<DagArena>& arena,
                                                     ::fixy::View<TensorSlot const> slots, uint64_t pool_bytes,

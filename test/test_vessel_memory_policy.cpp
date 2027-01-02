@@ -34,7 +34,9 @@ using ::crucible::test::prefer_first_node;
 using ::fixy::numa::ThreadPolicyKind;
 
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-constexpr ::fixy::BgLoadCtx kBg{::foundation::effects::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_bg() noexcept {
+    return ::fixy::BgLoadCtx{::foundation::effects::testing::bg()};
+}
 
 constexpr std::uint64_t kSchema = 0x5CA1E0001ULL;
 
@@ -94,7 +96,7 @@ void release_vigil(CrucibleHandle handle) noexcept {
 // Runs the body on a new thread, because a policy and a filter belong to their thread.
 template <class Body>
 void run_on_a_thread(Body body) {
-    ::fixy::thread::run_joined(kBg, ::fixy::thread::ThreadOptions{}, std::move(body))
+    ::fixy::thread::run_joined(grant_bg(), ::fixy::thread::ThreadOptions{}, std::move(body))
         .expect("the host starts the thread of the case");
 }
 

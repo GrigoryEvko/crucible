@@ -60,9 +60,8 @@ namespace eff = ::foundation::effects;
 // A capability is minted through one of the context types rather than
 // constructed directly.
 auto g_test = eff::testing::test();
-auto g_init = eff::testing::init();
 inline eff::Alloc alloc_cap() noexcept { return g_test.alloc; }
-inline eff::Init init_cap() noexcept { return g_init; }
+inline eff::Init init_cap() noexcept { return eff::testing::init(); }
 
 }  // namespace
 

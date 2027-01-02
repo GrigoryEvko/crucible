@@ -73,7 +73,7 @@ using pages::HelperCores;
 using pages::MemoryHelper;
 
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
-constexpr ::fixy::BgLoadCtx kSetter{eff::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_setter() noexcept { return ::fixy::BgLoadCtx{eff::testing::bg()}; }
 constexpr fp::WaitLimit kLongestCase{60000};
 
 // The CPU limit of the case, and the reads of it.
@@ -149,7 +149,7 @@ void wait_until(Condition const& condition) noexcept {
     constexpr std::uint32_t kMostWaits = 10000;
     for (std::uint32_t waits = 0; !condition(); ++waits) {
         CRUCIBLE_TEST_ASSERT(kTest, waits < kMostWaits && "the helper did not do its work");
-        static_cast<void>(::fixy::time::mint_bounded_sleep<kMillisecond>(kSetter).sleep_for(kMillisecond));
+        static_cast<void>(::fixy::time::mint_bounded_sleep<kMillisecond>(grant_setter()).sleep_for(kMillisecond));
     }
 }
 
@@ -162,7 +162,7 @@ void require_fresh_start(HelperCores expected) noexcept {
 constinit core::Atomic<std::uint32_t> has_case_ended{0};
 [[nodiscard]] ::fixy::thread::OwnedThread start_second_thread() noexcept {
     return ::fixy::thread::mint_owned_thread(
-               kSetter, ::fixy::thread::ThreadOptions{},
+               grant_setter(), ::fixy::thread::ThreadOptions{},
                [] noexcept { wait_until([] noexcept { return has_case_ended.load_acquire() != 0; }); })
         .expect("the host starts a second thread");
 }
@@ -198,7 +198,7 @@ void small_maps_have_no_helper() noexcept {
 // With the setting off, the first thread registers nothing.  A process with two threads then stays as it is, and the
 // same process registers when the second thread ended.
 void setting_off_registers_no_barrier() noexcept {
-    pages::set_memory_helper(kSetter, MemoryHelper::off);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::off);
     ::fixy::thread::OwnedThread second_thread = start_second_thread();
     CRUCIBLE_TEST_ASSERT(kTest, !os::has_process_barrier());
     os::register_process_barrier_of_one_thread();
@@ -249,9 +249,9 @@ void one_cpu_has_no_helper() noexcept {
 void one_cpu_has_the_helper_that_it_asks_for() noexcept {
     require_fresh_start(HelperCores::one);
     CRUCIBLE_TEST_ASSERT(kTest, !os::has_process_barrier());
-    pages::set_memory_helper(kSetter, MemoryHelper::on);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::on);
     CRUCIBLE_TEST_ASSERT(kTest, has_helper_after_a_take());
-    pages::set_memory_helper(kSetter, MemoryHelper::automatic);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::automatic);
     CRUCIBLE_TEST_ASSERT(kTest, !pages::has_memory_helper() && !has_helper_after_a_take());
 }
 
@@ -260,9 +260,9 @@ void two_cpus_have_a_helper() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, has_helper_after_a_take());
     wait_until([] noexcept { return cores() == HelperCores::two_or_more; });
     CRUCIBLE_TEST_ASSERT(kTest, pages::has_memory_helper());
-    pages::set_memory_helper(kSetter, MemoryHelper::off);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::off);
     CRUCIBLE_TEST_ASSERT(kTest, !has_helper_after_a_take());
-    pages::set_memory_helper(kSetter, MemoryHelper::automatic);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::automatic);
     CRUCIBLE_TEST_ASSERT(kTest, has_helper_after_a_take() && limit_reads.load_acquire() == 1);
 }
 
@@ -281,14 +281,15 @@ void a_small_limit_has_no_helper() noexcept {
 void a_small_limit_has_the_helper_that_it_asks_for() noexcept {
     require_fresh_start(HelperCores::unread);
     planted_limit.store_release(PlantedLimit::less_than_two_cpus);
-    pages::set_memory_helper(kSetter, MemoryHelper::on);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::on);
     CRUCIBLE_TEST_ASSERT(kTest, has_helper_after_a_take() && limit_reads.load_acquire() == 0);
 }
 
 // Gives the calling thread the first CPUs of its mask, for the rest of its process.  False when it has fewer.
 [[nodiscard]] bool can_take_cpus(std::uint32_t count) noexcept {
     AffinityMask const own =
-        ::fixy::sched::read_affinity(kSetter, ::fixy::mint_grant_key<sc::SyscallId::sched_getaffinity>(kSetter))
+        ::fixy::sched::read_affinity(grant_setter(),
+                                     ::fixy::mint_grant_key<sc::SyscallId::sched_getaffinity>(grant_setter()))
             .expect("the kernel gives the CPUs of the thread");
     AffinityMask taken{};
     for (::fixy::CpuIndex const cpu : own) {
@@ -297,8 +298,8 @@ void a_small_limit_has_the_helper_that_it_asks_for() noexcept {
             taken = ::foundation::algebra::lattices::AffinityLattice::join(taken, one);
     }
     if (taken.popcount() != count) return false;
-    ::fixy::sched::change_affinity_to_mask(kSetter, ::fixy::mint_grant_key<sc::SyscallId::sched_setaffinity>(kSetter),
-                                           taken)
+    ::fixy::sched::change_affinity_to_mask(
+        grant_setter(), ::fixy::mint_grant_key<sc::SyscallId::sched_setaffinity>(grant_setter()), taken)
         .expect("the thread can use the CPUs of its mask");
     return true;
 }
@@ -342,7 +343,7 @@ void child_of_a_process_with_no_helper() noexcept {
     require_clean_child([] noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, has_helper_after_a_take() && pages::memory_helper_counts().starts == 1);
         wait_until([] noexcept { return cores() == HelperCores::two_or_more; });
-        pages::set_memory_helper(kSetter, MemoryHelper::off);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::off);
         CRUCIBLE_TEST_ASSERT(kTest, !pages::has_memory_helper() && limit_reads.load_acquire() == 1);
     });
 #endif
@@ -353,7 +354,7 @@ void child_of_a_process_with_no_helper() noexcept {
 // leaves the child with one CPU, the setting automatic and a start that waits at the limit of on.
 void child_of_a_change_with_one_cpu() noexcept {
     require_fresh_start(HelperCores::one);
-    pages::set_memory_helper(kSetter, MemoryHelper::on);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::on);
     CRUCIBLE_TEST_ASSERT(kTest, !pages::has_memory_helper() && pages::memory_helper_counts().starts == 0);
     pages::detail::memory_helper_cell.setting.store_release(MemoryHelper::automatic);
     require_clean_child([] noexcept {
@@ -361,7 +362,7 @@ void child_of_a_change_with_one_cpu() noexcept {
         static_cast<void>(take_span(kSmallMap));
         CRUCIBLE_TEST_ASSERT(kTest, !pages::has_memory_helper() && pages::memory_helper_counts().starts == 0);
     });
-    pages::set_memory_helper(kSetter, MemoryHelper::automatic);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::automatic);
 }
 
 // ThreadSanitizer refuses a thread start in a child of a process with threads, so the case is empty there.
@@ -379,7 +380,7 @@ void child_that_maps_nothing_has_the_helper_that_it_asks_for() noexcept {}
 void child_that_maps_nothing_has_the_helper_that_it_asks_for() noexcept {
     constexpr ::fixy::FixedArray<std::uint32_t, 2> kNodes{0U, 1U};
     pages::set_memory_helper_decay(kTest, os::Nanoseconds{std::uint64_t{3600000000000}});
-    pages::set_memory_helper(kSetter, MemoryHelper::on);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::on);
     static_assert(kSmallMap > pages::kHelperStartBytes);
     // A take on the other node would use a free block with pages, so each block lives until each node has one.
     alloc::AddressWord const first = take_block(kSmallMap);
@@ -403,7 +404,7 @@ void child_that_maps_nothing_has_the_helper_that_it_asks_for() noexcept {
             CRUCIBLE_TEST_ASSERT(kTest, alloc::process_held_memory.held() == held);
             CRUCIBLE_TEST_ASSERT(kTest, pages::has_memory_helper() && pages::memory_helper_counts().starts == 1);
             give_block(again);
-            pages::set_memory_helper(kSetter, MemoryHelper::off);
+            pages::set_memory_helper(grant_setter(), MemoryHelper::off);
         });
     }
 }
@@ -508,7 +509,7 @@ void run_named_case(core::TextView name) noexcept {
         std::move(second_thread).join();
     }
     CRUCIBLE_TEST_ASSERT(kTest, has_run);
-    pages::set_memory_helper(kSetter, MemoryHelper::off);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::off);
 }
 
 // Starts this program again with the CPUs of the calling thread and the name of the case.

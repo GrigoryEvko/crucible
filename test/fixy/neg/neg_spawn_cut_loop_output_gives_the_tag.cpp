@@ -13,7 +13,7 @@ int main() {
     waits::Tally const tally{};
     static_cast<void>(waits::core::with_mut(waits::make_tagged(64), [&host, &tally](auto out) noexcept {
         auto const wait = [&tally](auto part) noexcept { waits::add_and_wait(tally, (*part.begin()).tag, 2); };
-        static_cast<void>(::fixy::spawn::for_each_cut(waits::kCtx, ::fixy::spawn::independent_parts(*host),
+        static_cast<void>(::fixy::spawn::for_each_cut(waits::grant_pool(), ::fixy::spawn::independent_parts(*host),
                                                       waits::kBudget, waits::kPlan, ::fixy::spawn::cuts(std::move(out)),
                                                       ::fixy::spawn::windows(), wait));
     }));

@@ -496,6 +496,56 @@ static_assert(
     && !std::is_constructible_v<BgBlockWitness, ctx_cap::Held<ctx_cap::OnThread<Bg, ChildBrand>, kLowLevel> const&>);
 static_assert(!std::is_constructible_v<ctx_cap::OnThread<Bg, ChildBrand>, Bg const&>);
 
+// No source of a context and no context over one proves one owner thread.  Each thread can hold
+// its own, so two threads with one each would write a cell of one proven value at the same time.
+// A key with one holder, the control, is such a proof.  Each source states no_static_storage{},
+// which says nothing about an owner thread, and no thread_bound{}.
+class[[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]] OneHolder final {
+    OneHolder() noexcept {}
+
+public:
+    OneHolder(OneHolder const&) = delete("a key names the one holder of a cell");
+    OneHolder& operator=(OneHolder const&) = delete("a key names the one holder of a cell");
+    ~OneHolder() = default;
+};
+template <class Proof>
+class[[= ::foundation::transfer::synchronized{}]] CellOfProof final {
+    int value_ = 0;
+
+public:
+    using proof_type = Proof;
+    CellOfProof() = default;
+    CellOfProof(CellOfProof const&) = delete("a cell of two threads does not copy");
+    CellOfProof& operator=(CellOfProof const&) = delete("a cell of two threads does not copy");
+    ~CellOfProof() = default;
+    void store(Proof const& /*proof*/, int value) noexcept { value_ = value; }
+};
+template <class Candidate>
+inline constexpr bool is_taken_as_a_proof_v =
+    ::foundation::transfer::detail::has_token_shape(std::meta::dealias(^^Candidate))
+    || ::foundation::transfer::detail::is_door_token(std::meta::dealias(^^Candidate))
+    || ::foundation::transfer::detail::is_proof_cell(^^CellOfProof<Candidate>)
+    || ::foundation::transfer::detail::states(std::meta::dealias(^^Candidate), ^^::foundation::transfer::thread_bound);
+static_assert(::foundation::transfer::detail::has_token_shape(^^OneHolder)
+              && ::foundation::transfer::detail::is_door_token(^^OneHolder)
+              && ::foundation::transfer::detail::is_proof_cell(^^CellOfProof<OneHolder>));
+template <class Source, class CtxT>
+inline constexpr bool is_source_of_each_thread_v =
+    std::is_same_v<cap_type_of_t<CtxT>, Source> && !is_taken_as_a_proof_v<Source> && !is_taken_as_a_proof_v<CtxT>
+    && ::foundation::transfer::detail::states(^^Source, ^^::foundation::transfer::no_static_storage)
+    && !::foundation::transfer::Sendable<Source> && !::foundation::transfer::Shareable<Source>
+    && !::foundation::transfer::SendableBeside<Source> && !::foundation::transfer::Synchronized<Source>;
+static_assert(is_source_of_each_thread_v<Bg, BgBlockWitness> && is_source_of_each_thread_v<Init, InitBlockWitness>
+              && is_source_of_each_thread_v<ctx_cap::Fg, FgWitness>
+              && is_source_of_each_thread_v<ctx_cap::BrandedFg<BrandWitness>, BrandedFgWitness>);
+static_assert(is_source_of_each_thread_v<ctx_cap::Held<Bg, kLowLevel>, HeldLow>
+              && is_source_of_each_thread_v<ctx_cap::Held<Init, kLowLevel>, held_context_t<InitBlockWitness, kLowLevel>>
+              && is_source_of_each_thread_v<ctx_cap::Held<ctx_cap::OnThread<Bg, main_thread>, kLowLevel>, HeldMain>);
+static_assert(
+    is_source_of_each_thread_v<ctx_cap::OnThread<Bg, main_thread>, MainBg>
+    && is_source_of_each_thread_v<ctx_cap::OnThread<Bg, ChildBrand>, MainChild>
+    && is_source_of_each_thread_v<ctx_cap::OnThread<Init, ChildBrand>, child_context_t<InitBlockWitness, ChildBrand>>);
+
 }  // namespace detail::ctx_witnesses
 
 }  // namespace foundation::effects

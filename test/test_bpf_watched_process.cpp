@@ -85,9 +85,9 @@ using crucible::perf::SenseHub;
 using crucible::perf::SystemCallForm;
 using crucible::test::count_over;
 using crucible::test::expect_made;
+using crucible::test::grant_startup;
 using crucible::test::has_form;
 using crucible::test::kMostEventsOfAWait;
-using crucible::test::kStartup;
 using crucible::test::kStormThreads;
 using crucible::test::kTest;
 using crucible::test::load_hub;
@@ -280,7 +280,7 @@ void make_event(Events events) noexcept {
         case Events::descriptors: {
             // The set opens its roots with openat2.
             crucible::test::TcpSocket const socket = crucible::test::open_tcp_socket(kTest);
-            ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(kStartup, ::fixy::fs::RootPlan{});
+            ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(grant_startup(), ::fixy::fs::RootPlan{});
             return;
         }
         case Events::samples:
@@ -326,13 +326,14 @@ void run_in_a_child(Work work) noexcept {
 // Loads the object of row, and holds its count to the events of this process and to the
 // ones of a child.
 void test_counts_its_process(ObjectCount const& row, perf::ObjectBytes bytes, perf::LoadFacts const& facts) noexcept {
-    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(kStartup, ::fixy::fs::RootPlan{});
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(grant_startup(), ::fixy::fs::RootPlan{});
     perf::LoadSpec const spec{.facade = row.function, .bytecode = bytes, .attach_advice = "no program attached"};
     perf::BpfObject<64> object{};
-    CRUCIBLE_TEST_ASSERT(kTest, object.load(kStartup, roots.ref(), facts, spec));
+    CRUCIBLE_TEST_ASSERT(kTest, object.load(grant_startup(), roots.ref(), facts, spec));
     CRUCIBLE_TEST_ASSERT(kTest, object.attach_failures().value() == 0);
     perf::ReadOnlyMapping<WatchedCountTag> const mapped =
-        perf::map_array<WatchedCountTag>(kStartup, object, spec, row.map, ::fixy::ByteCount{sizeof(std::uint64_t)})
+        perf::map_array<WatchedCountTag>(grant_startup(), object, spec, row.map,
+                                         ::fixy::ByteCount{sizeof(std::uint64_t)})
             .expect("the map of the count maps");
 
     std::uint64_t const made = count_of_events(row.events);
@@ -717,14 +718,14 @@ void test_a_window_holds_the_page_faults(SenseHub const& hub) noexcept {
 // out a program whose event the kernel lacks, and it gives the name of that program.
 void test_a_refused_attach_ends_the_load(perf::LoadFacts const& facts, SystemCallForm form) noexcept {
     ::fixy::HeapArray<std::uint8_t> const bytes = object_with_two_faults();
-    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(kStartup, ::fixy::fs::RootPlan{});
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(grant_startup(), ::fixy::fs::RootPlan{});
     perf::LoadSpec const spec{.facade = "the refused function",
                               .bytecode = bytes.view(),
                               .attach_advice = "no program attached",
                               .reports = crucible::perf::LoadReports::none,
                               .calls = form};
     perf::BpfObject<64> refused{};
-    CRUCIBLE_TEST_ASSERT(kTest, !refused.load(kStartup, roots.ref(), facts, spec));
+    CRUCIBLE_TEST_ASSERT(kTest, !refused.load(grant_startup(), roots.ref(), facts, spec));
     CRUCIBLE_TEST_ASSERT(kTest, refused.attach_failures().value() == 1);
     // The most programs of many functions of one form are the eight of the traced functions.
     CRUCIBLE_TEST_ASSERT(kTest, refused.attached().value() < 8);
@@ -776,7 +777,7 @@ int main() {
         ::fixy::report(::fixy::Sink::Out, "[skipped] the process lacks the rights of the load\n");
         return crucible::test::kSkippedExit;
     }
-    perf::with_load_facts(kStartup, [](perf::LoadFacts const& facts) noexcept {
+    perf::with_load_facts(grant_startup(), [](perf::LoadFacts const& facts) noexcept {
         std::size_t watching = 0;
         crucible::test::for_each_embedded_object([&](::fixy::TextView function, perf::ObjectBytes bytes) noexcept {
             if (crucible::test::model_of(function, bytes).watched_process.is_none()) return;

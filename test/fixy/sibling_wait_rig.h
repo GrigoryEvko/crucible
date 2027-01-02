@@ -25,7 +25,7 @@ namespace spawn = ::fixy::spawn;
 
 using Word = ::fixy::Atomic<int>;
 
-inline constexpr rig::PoolCtx kCtx{rig::eff::testing::bg()};
+[[nodiscard]] constexpr rig::PoolCtx grant_pool() noexcept { return rig::PoolCtx{rig::eff::testing::bg()}; }
 // The parallelism rule runs independent parts of this budget on the calling thread, one
 // after another.
 inline constexpr ::fixy::concurrent::WorkBudget kBudget{.read_bytes = 64};
@@ -111,7 +111,7 @@ template <class Parts>
         auto segments = core::mint_checked_segments(::fixy::View<Counted const>{elements.view()},
                                                     ::fixy::View<std::size_t const>{offsets.view()}, std::move(out))
                             .expect("the offsets fit the elements");
-        has_run = spawn::for_each_cut(kCtx, parts, kBudget, core::GrainPlan<1>{::fixy::ElementCount{4}},
+        has_run = spawn::for_each_cut(grant_pool(), parts, kBudget, core::GrainPlan<1>{::fixy::ElementCount{4}},
                                       spawn::cuts(std::move(segments)), spawn::windows(),
                                       [](auto part) noexcept {
                                           Word& reads = (*part.elements().begin()).reads;

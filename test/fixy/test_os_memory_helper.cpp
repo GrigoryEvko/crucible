@@ -88,7 +88,7 @@ using pages::has_memory_helper;
 using pages::MemoryHelper;
 
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
-constexpr ::fixy::BgLoadCtx kSetter{eff::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_setter() noexcept { return ::fixy::BgLoadCtx{eff::testing::bg()}; }
 
 constexpr std::uint64_t kMillisecond = 1000000;
 constexpr std::size_t kSpanBytes = std::size_t{4} << 20;
@@ -169,7 +169,7 @@ void tell_near_the_end() noexcept {
 
 template <class Condition>
 void wait_until(Condition const& condition) noexcept {
-    auto const sleeper = ::fixy::time::mint_bounded_sleep<kMillisecond>(kSetter);
+    auto const sleeper = ::fixy::time::mint_bounded_sleep<kMillisecond>(grant_setter());
     for (std::uint32_t waits = 0; !condition(); ++waits) {
         if (waits == kMostWaits) report_state("the wait is over");
         CRUCIBLE_TEST_ASSERT(kTest, waits < kMostWaits && "the helper did not do its work");
@@ -197,7 +197,7 @@ template <class Condition>
 
 void set_helper(MemoryHelper setting, std::uint64_t decay) noexcept {
     pages::set_memory_helper_decay(kTest, os::Nanoseconds{decay});
-    pages::set_memory_helper(kSetter, setting);
+    pages::set_memory_helper(grant_setter(), setting);
 }
 
 void require_clean_end(fp::Child child) noexcept {
@@ -304,7 +304,8 @@ void start_with_blocks() noexcept {
 void helper_returns_chunks_and_takes_no_slot() noexcept {
     std::uint32_t const slots = ::foundation::thread_slot_high_water();
     set_helper(MemoryHelper::on, kMillisecond);
-    ::fixy::thread::run_joined_raw_probe(kSetter, kTest, "the thread starts the helper of the process on purpose",
+    ::fixy::thread::run_joined_raw_probe(grant_setter(), kTest,
+                                         "the thread starts the helper of the process on purpose",
                                          ::fixy::thread::ThreadOptions{}, [] noexcept { start_with_blocks(); })
         .expect("the host starts the thread of the case");
     wait_until([] noexcept { return !has_memory_helper(); });
@@ -341,9 +342,9 @@ void setting_off_starts_none() noexcept {
     take_and_give(2 * kSpansPastTheLimit);
     CRUCIBLE_TEST_ASSERT(kTest, count_starts() == 0 && !has_memory_helper());
     // The spans are free, and the program at rest takes no more.
-    pages::set_memory_helper(kSetter, MemoryHelper::on);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::on);
     CRUCIBLE_TEST_ASSERT(kTest, count_starts() == 1);
-    pages::set_memory_helper(kSetter, MemoryHelper::off);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::off);
     CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper());
 }
 
@@ -357,7 +358,7 @@ void setting_off_wakes_the_helper() noexcept {
         read_proc_of_helper(kStatus, status);
         return ::fixy::find(status.view(), core::TextView{"\nState:\tS"}).is_some();
     });
-    pages::set_memory_helper(kSetter, MemoryHelper::off);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::off);
     CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper());
 }
 
@@ -404,8 +405,8 @@ void read_proc_of_started_helper(ThreadFile const& file, Spans& held, ProcText& 
 // looks.  The helper registers it after its first period, when the base did not do it before its first thread.  That thread
 // starts with the setting off here, so the base does not.
 void meet_the_registration_of_the_barrier(Spans& held) noexcept {
-    pages::set_memory_helper(kSetter, MemoryHelper::off);
-    ::fixy::thread::mint_owned_thread(kSetter, ::fixy::thread::ThreadOptions{}, [] noexcept {})
+    pages::set_memory_helper(grant_setter(), MemoryHelper::off);
+    ::fixy::thread::mint_owned_thread(grant_setter(), ::fixy::thread::ThreadOptions{}, [] noexcept {})
         .expect("the host starts a thread")
         .join();
     CRUCIBLE_TEST_ASSERT(kTest, !os::has_process_barrier());
@@ -457,16 +458,18 @@ void helper_opens_the_signals_of_a_fault() noexcept {
 
 [[nodiscard]] AffinityMask read_own_cpus() noexcept {
     namespace sc = ::fixy::atom::syscall;
-    return ::fixy::sched::read_affinity(kSetter, ::fixy::mint_grant_key<sc::SyscallId::sched_getaffinity>(kSetter))
+    return ::fixy::sched::read_affinity(grant_setter(),
+                                        ::fixy::mint_grant_key<sc::SyscallId::sched_getaffinity>(grant_setter()))
         .expect("the kernel gives the CPUs of the thread");
 }
 
 // Pins the calling thread to the CPU on which it runs, until the end of the case, which ends its process.
 ::fixy::CpuIndex pin_to_one_cpu() noexcept {
     namespace sc = ::fixy::atom::syscall;
-    ::fixy::CpuIndex const here = ::fixy::sched::read_current_cpu(kSetter).expect("the kernel gives the CPU");
-    ::fixy::sched::apply_affinity_to_cpu(kSetter, ::fixy::mint_grant_key<sc::SyscallId::sched_getaffinity>(kSetter),
-                                         ::fixy::mint_grant_key<sc::SyscallId::sched_setaffinity>(kSetter), here)
+    ::fixy::CpuIndex const here = ::fixy::sched::read_current_cpu(grant_setter()).expect("the kernel gives the CPU");
+    ::fixy::sched::apply_affinity_to_cpu(grant_setter(),
+                                         ::fixy::mint_grant_key<sc::SyscallId::sched_getaffinity>(grant_setter()),
+                                         ::fixy::mint_grant_key<sc::SyscallId::sched_setaffinity>(grant_setter()), here)
         .expect("the thread can use the CPU on which it runs")
         .keep();
     return here;
@@ -479,8 +482,8 @@ void require_cpus_of_helper(AffinityMask const& expected) noexcept {
     Spans held{};
     ProcText of_helper{};
     read_proc_of_started_helper(kStatus, held, of_helper);
-    ::fixy::sched::change_affinity_to_mask(kSetter, ::fixy::mint_grant_key<sc::SyscallId::sched_setaffinity>(kSetter),
-                                           expected)
+    ::fixy::sched::change_affinity_to_mask(
+        grant_setter(), ::fixy::mint_grant_key<sc::SyscallId::sched_setaffinity>(grant_setter()), expected)
         .expect("the thread can use the CPUs of its process");
     ProcText own{};
     read_proc(os::AbsoluteCText{"/proc/thread-self/status"}, own);
@@ -500,7 +503,7 @@ void helper_of_a_child_has_the_cpus_of_the_child() noexcept {
     static_cast<void>(pin_to_one_cpu());
     require_clean_child([] noexcept {
         require_cpus_of_helper(read_own_cpus());
-        pages::set_memory_helper(kSetter, MemoryHelper::off);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::off);
     });
 }
 
@@ -526,7 +529,7 @@ void a_start_adds_a_small_stack() noexcept {
     Spans held{};
     take_spans(held, kSpansPastTheLimit);
     ::fixy::ByteCount const before = address_space_of_process();
-    pages::set_memory_helper(kSetter, MemoryHelper::on);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::on);
     CRUCIBLE_TEST_ASSERT(kTest, has_memory_helper() && count_starts() == 1);
     [[maybe_unused]] std::size_t const added = address_space_of_process().raw() - before.raw();
 #if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
@@ -569,12 +572,14 @@ void helper_takes_the_policy_of_its_starter(int policy, core::TextView number) n
     Spans held{};
     take_spans(held, kSpansPastTheLimit - 1);
     ::fixy::thread::run_joined_raw_probe(
-        kSetter, kTest, "the thread starts the helper of the process on purpose", ::fixy::thread::ThreadOptions{},
+        grant_setter(), kTest, "the thread starts the helper of the process on purpose",
+        ::fixy::thread::ThreadOptions{},
         [policy] noexcept {
             os::KernelSchedAttr attributes{};
             attributes.policy = core::narrow<std::uint32_t>(policy).expect("a policy is a small number");
             ::fixy::sched::apply_sched_attributes(
-                kSetter, ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_setattr>(kSetter), attributes)
+                grant_setter(), ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_setattr>(grant_setter()),
+                attributes)
                 .expect("a thread can take a policy that is no real-time one");
             static_cast<void>(take_unread_span());
         })
@@ -613,7 +618,8 @@ void helper_has_the_shortest_slice_in_a_turn() noexcept {
     attributes.runtime_ns = 100000;
     bool const is_taken =
         ::fixy::sched::apply_sched_attributes(
-            kSetter, ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_setattr>(kSetter), attributes)
+            grant_setter(), ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_setattr>(grant_setter()),
+            attributes)
             .is_ok();
     ProcText own{};
     read_proc(os::AbsoluteCText{"/proc/thread-self/sched"}, own);
@@ -624,7 +630,7 @@ void helper_has_the_shortest_slice_in_a_turn() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, slice_of(before.view()) != kShortest);
     CRUCIBLE_TEST_ASSERT(kTest, slice_of(of_helper.view()) == slice_of(before.view()));
     // With a decay time of 1 us, the next helper spends much of its time in turns.
-    pages::set_memory_helper(kSetter, MemoryHelper::off);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::off);
     set_helper(MemoryHelper::on, 1000);
     wait_until([&of_helper, kShortest] noexcept {
         read_proc_of_helper(kSched, of_helper);
@@ -646,7 +652,8 @@ void helper_waits_for_a_purger_of_the_program() noexcept {
         });
         // These takes map memory far past the limit, and the helper lives through some refused claims.
         take_spans(spans, kMostSpans - kSpansPastTheLimit);
-        static_cast<void>(::fixy::time::mint_bounded_sleep<20 * kMillisecond>(kSetter).sleep_for(20 * kMillisecond));
+        static_cast<void>(
+            ::fixy::time::mint_bounded_sleep<20 * kMillisecond>(grant_setter()).sleep_for(20 * kMillisecond));
         while (spans.take_last().is_some()) {}
         CRUCIBLE_TEST_ASSERT(kTest, count_starts() == 1 && has_memory_helper());
     }
@@ -665,19 +672,19 @@ void settings_meet_takes() noexcept {
     };
     auto const change = [] noexcept {
         for (std::uint32_t round = 0; round < kRounds; ++round)
-            pages::set_memory_helper(kSetter, round % 2 == 0 ? MemoryHelper::off : MemoryHelper::on);
+            pages::set_memory_helper(grant_setter(), round % 2 == 0 ? MemoryHelper::off : MemoryHelper::on);
     };
     ::fixy::thread::run_joined_raw_probe(
-        kSetter, kTest, "the threads share the helper of the process on purpose", ::fixy::thread::ThreadOptions{},
-        [take] noexcept { take(); }, [take] noexcept { take(); }, [change] noexcept { change(); },
-        [change] noexcept { change(); })
+        grant_setter(), kTest, "the threads share the helper of the process on purpose",
+        ::fixy::thread::ThreadOptions{}, [take] noexcept { take(); }, [take] noexcept { take(); },
+        [change] noexcept { change(); }, [change] noexcept { change(); })
         .expect("the host starts the four threads of the case");
     // Each call ended, so each take past an armed limit has its answer.  A helper at its end can have the limit
     // armed for a moment, until its last look.
     wait_until([] noexcept { return !alloc::process_held_memory.is_past_limit(); });
-    pages::set_memory_helper(kSetter, MemoryHelper::on);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::on);
     wait_until([] noexcept { return is_memory_back() && !has_memory_helper(); });
-    pages::set_memory_helper(kSetter, MemoryHelper::off);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::off);
     CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper());
 }
 
@@ -730,14 +737,15 @@ void count_of_a_take_meets_a_refused_start() noexcept {
     Meeting meeting{2};
     ::fixy::Box<pages::HostChunkPurger> purger = own_the_purger();
     ::fixy::thread::run_joined_raw_probe(
-        kSetter, kTest, "the threads share the helper of the process on purpose", ::fixy::thread::ThreadOptions{},
+        grant_setter(), kTest, "the threads share the helper of the process on purpose",
+        ::fixy::thread::ThreadOptions{},
         [&meeting, &purger] noexcept {
             meeting.meet();
             // The other thread limits the threads here.
             meeting.meet();
             for (std::uint32_t round = 0; round < kRounds; ++round) {
                 static_cast<void>(purger->trim(kTest));
-                pages::set_memory_helper(kSetter, MemoryHelper::on);
+                pages::set_memory_helper(grant_setter(), MemoryHelper::on);
                 static_cast<void>(take_unread_span(kWideSpanBytes));
                 meeting.meet();
                 // The other thread looks at the limit here, and then it takes its bytes back.
@@ -791,7 +799,8 @@ void take_meets_a_refused_start() noexcept {
         }
     };
     ::fixy::thread::run_joined_raw_probe(
-        kSetter, kTest, "the threads share the helper of the process on purpose", ::fixy::thread::ThreadOptions{},
+        grant_setter(), kTest, "the threads share the helper of the process on purpose",
+        ::fixy::thread::ThreadOptions{},
         [&meeting, run_rounds] noexcept {
             std::uint32_t pauses = 0;
             run_rounds([&meeting, &pauses](std::uint32_t round) noexcept {
@@ -810,7 +819,7 @@ void take_meets_a_refused_start() noexcept {
                 meeting.meet();
                 CRUCIBLE_TEST_ASSERT(kTest, !alloc::process_held_memory.is_past_limit());
                 static_cast<void>(purger->trim(kTest));
-                pages::set_memory_helper(kSetter, MemoryHelper::on);
+                pages::set_memory_helper(grant_setter(), MemoryHelper::on);
                 meeting.meet();
             });
         })
@@ -833,14 +842,15 @@ void take_meets_the_join_of_off(Rounds rounds) noexcept {
         }
     };
     ::fixy::thread::run_joined_raw_probe(
-        kSetter, kTest, "the threads share the helper of the process on purpose", ::fixy::thread::ThreadOptions{},
+        grant_setter(), kTest, "the threads share the helper of the process on purpose",
+        ::fixy::thread::ThreadOptions{},
         [run_rounds] noexcept {
-            run_rounds([](std::uint32_t) noexcept { pages::set_memory_helper(kSetter, MemoryHelper::off); });
+            run_rounds([](std::uint32_t) noexcept { pages::set_memory_helper(grant_setter(), MemoryHelper::off); });
         },
         [run_rounds] noexcept {
             run_rounds([](std::uint32_t round) noexcept {
                 spin_for(round % 7);
-                pages::set_memory_helper(kSetter, MemoryHelper::on);
+                pages::set_memory_helper(grant_setter(), MemoryHelper::on);
             });
         },
         [&meeting, &purger, rounds] noexcept {
@@ -848,7 +858,7 @@ void take_meets_the_join_of_off(Rounds rounds) noexcept {
                 present_round.store_release(round);
                 // The helper of this round, and one free span whose take counts again.
                 static_cast<void>(purger->trim(kTest));
-                pages::set_memory_helper(kSetter, MemoryHelper::on);
+                pages::set_memory_helper(grant_setter(), MemoryHelper::on);
                 static_cast<void>(take_unread_span(kWideSpanBytes));
                 static_cast<void>(purger->trim(kTest));
                 meeting.meet();
@@ -868,7 +878,7 @@ template <class Body>
 void run_case(core::TextView name, Body body) noexcept {
     require_clean_child([body] noexcept {
         body();
-        pages::set_memory_helper(kSetter, MemoryHelper::off);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::off);
     });
     core::report(core::Sink::Out, "  {}: PASSED\n", name);
 }
@@ -888,7 +898,7 @@ void run_case_side_by_side(core::TextView name, Body body) noexcept {
                               .append(fp::spawn_child(kTest,
                                                       [body, rounds] noexcept {
                                                           body(rounds);
-                                                          pages::set_memory_helper(kSetter, MemoryHelper::off);
+                                                          pages::set_memory_helper(grant_setter(), MemoryHelper::off);
                                                       })
                                           .expect("the test starts a child"))
                               .expect("the list has room for each child"));
@@ -909,7 +919,7 @@ int main() {
     run_case("setting_off_waits_for_the_registration", [] noexcept {
         Spans held{};
         meet_the_registration_of_the_barrier(held);
-        pages::set_memory_helper(kSetter, MemoryHelper::off);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::off);
         CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper());
     });
 #if !defined(__SANITIZE_THREAD__)

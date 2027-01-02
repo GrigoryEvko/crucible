@@ -77,7 +77,9 @@ static_assert(WRITER_COUNT * WRITES_PER_WRITER <= crucible::SCHEMA_TABLE_CAP);
 
 // A mutable view asks for the context of a Vigil's producer claim.  The race
 // uses no Vigil, so it takes that context from the test door.
-constexpr crucible::VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<crucible::Vigil>();
+[[nodiscard]] constexpr crucible::VigilFgCtx grant_foreground() noexcept {
+    return ::foundation::effects::testing::foreground<crucible::Vigil>();
+}
 
 // The writes of one writer that returned true, one bit for each write: bit k
 // for write k.
@@ -266,7 +268,7 @@ template <typename Race>
         [&rounds](std::size_t position) noexcept {
             return rounds.get(position)
                 .expect("each round is an element of the rounds")
-                ->table.mint_mutable_view(kVigilForeground)
+                ->table.mint_mutable_view(grant_foreground())
                 .expect("a fresh table mints a mutable view");
         });
 }

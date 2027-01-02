@@ -30,8 +30,8 @@
 namespace {
 
 using crucible::perf::CountRange;
+using crucible::test::grant_startup;
 using crucible::test::kMostEventsOfAWait;
-using crucible::test::kStartup;
 using crucible::test::kStormThreads;
 using crucible::test::kTest;
 
@@ -63,16 +63,17 @@ void test_a_range_holds_a_storm(::fixy::TextView name, Sense const& sense, MakeE
 // A thread makes fewer than 200 system calls for its own start and its end.
 void test_the_ranges(perf::LoadFacts const& facts) noexcept {
     constexpr std::uint64_t kOfTheThreads = kStormThreads * 200;
-    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(kStartup, ::fixy::fs::RootPlan{});
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(grant_startup(), ::fixy::fs::RootPlan{});
     crucible::perf::LoadOptions const options{};
     crucible::perf::LockContention const locks =
-        perf::load_lock_contention_against(kStartup, roots.ref(), facts, options).expect("the lock sense loads");
+        perf::load_lock_contention_against(grant_startup(), roots.ref(), facts, options).expect("the lock sense loads");
     test_a_range_holds_a_storm("lock_contention", locks, []() noexcept { wait_one_time(); }, kMostEventsOfAWait);
     crucible::perf::SyscallLatency const calls =
-        perf::load_syscall_latency_against(kStartup, roots.ref(), facts, options).expect("the latency sense loads");
+        perf::load_syscall_latency_against(grant_startup(), roots.ref(), facts, options)
+            .expect("the latency sense loads");
     test_a_range_holds_a_storm("syscall_latency", calls, []() noexcept { make_one_call(); }, kOfTheThreads);
     crucible::perf::SyscallTpBtf const raw_calls =
-        perf::load_syscall_tp_btf_against(kStartup, facts, options).expect("the raw latency sense loads");
+        perf::load_syscall_tp_btf_against(grant_startup(), facts, options).expect("the raw latency sense loads");
     test_a_range_holds_a_storm("syscall_tp_btf", raw_calls, []() noexcept { make_one_call(); }, kOfTheThreads);
 }
 
@@ -84,7 +85,7 @@ int main() {
         ::fixy::report(::fixy::Sink::Out, "[skipped] the process lacks the rights of the load\n");
         return crucible::test::kSkippedExit;
     }
-    perf::with_load_facts(kStartup, [](perf::LoadFacts const& facts) noexcept { test_the_ranges(facts); });
+    perf::with_load_facts(grant_startup(), [](perf::LoadFacts const& facts) noexcept { test_the_ranges(facts); });
     ::fixy::check::pass(kTest, "test_bpf_ring_ranges: all PASSED\n");
     return 0;
 }

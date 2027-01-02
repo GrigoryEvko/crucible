@@ -49,7 +49,9 @@ constexpr auto kAlloc = ::foundation::effects::testing::test().alloc;
 
 // The tests of the switch run a context with no Vigil, so they take the context of
 // its producer claim from the test door.
-constexpr crucible::VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<crucible::Vigil>();
+[[nodiscard]] constexpr crucible::VigilFgCtx grant_foreground() noexcept {
+    return ::foundation::effects::testing::foreground<crucible::Vigil>();
+}
 
 using Bytes = ::fixy::Quantity<::fixy::unit::Byte, std::size_t>;
 
@@ -302,7 +304,7 @@ void with_two_regions(::fixy::View<ProgramOp const> old_program, ::fixy::View<Pr
             written += byte != 0 ? 1 : 0;
         return written;
     };
-    auto const backed = context.pool().mint_backed_view(kVigilForeground).expect("the switch backed the new pool");
+    auto const backed = context.pool().mint_backed_view(grant_foreground()).expect("the switch backed the new pool");
     const ::fixy::View<uint8_t const> pool = context.pool().bytes(backed);
     uint64_t live = 0;
     for (TensorSlot const& slot : plan_of(region).slots.view()) {
@@ -314,13 +316,13 @@ void with_two_regions(::fixy::View<ProgramOp const> old_program, ::fixy::View<Pr
 
 // The address of the first byte of the pool of the context.
 [[nodiscard]] auto address_of_pool(CrucibleContext const& context) noexcept {
-    auto const backed = context.pool().mint_backed_view(kVigilForeground).expect("the pool is backed");
+    auto const backed = context.pool().mint_backed_view(grant_foreground()).expect("the pool is backed");
     return ::foundation::core::address_of(context.pool().bytes(backed).get(0).expect("the pool has a byte"));
 }
 
 // Puts the calling thread beside the pool of the context, or gives false (foundation/near_memory.h).
 [[nodiscard]] bool stand_near_pool(CrucibleContext const& context) noexcept {
-    auto const backed = context.pool().mint_backed_view(kVigilForeground).expect("the pool is backed");
+    auto const backed = context.pool().mint_backed_view(grant_foreground()).expect("the pool is backed");
     return crucible::test::stand_near(context.pool().bytes(backed));
 }
 

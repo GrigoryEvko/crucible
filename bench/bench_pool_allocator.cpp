@@ -35,7 +35,9 @@ namespace {
 // The pool is minted live on the thread that holds a Vigil's producer
 // claim.  These benches run the pool without a Vigil, so they take that
 // context from the test door.
-constexpr crucible::VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<crucible::Vigil>();
+[[nodiscard]] constexpr crucible::VigilFgCtx grant_foreground() noexcept {
+    return ::foundation::effects::testing::foreground<crucible::Vigil>();
+}
 
 // The block size of each arena of the slots of a plan.
 constexpr ::fixy::Quantity<::fixy::unit::Byte, std::size_t> kSlotBlock{std::size_t{1} << 16};
@@ -348,7 +350,7 @@ int main() {
             PoolAllocator pool;
             pool.init(::foundation::effects::testing::test().alloc, plan_read)
                 .expect("the host gives the table of the slots");
-            auto const pv = pool.mint_planned_view(kVigilForeground);
+            auto const pv = pool.mint_planned_view(grant_foreground());
             auto const ext_run = ::fixy::take_window<size_t{N_EXT} * 256>(std::move(buffers), 0)
                                      .expect("the heap run holds each external buffer");
             r = bench::run("register_external(20 slots)", [&] {

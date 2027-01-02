@@ -19,8 +19,12 @@
 //
 // What stays open, because the walk reads the type of the body alone:
 //   - A loop that a body writes by hand around a load of an atomic takes no context.
-//   - A body can name a context of static storage duration, or mint a context of its own.
+//   - A body can mint a context of its own.  The rule owners of the quarantine plugin lists
+//     each function that does.
+//   - A body can name a context of thread storage duration.
 //   - A body can call a door that takes no context and waits inside of a source file.
+// A context of static storage duration does not compile, because the source of each context
+// states no_static_storage{} (foundation/TransferMarks.h).
 
 #include <foundation/core/Frame.h>
 #include <foundation/core/TypeParts.h>

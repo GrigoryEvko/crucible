@@ -16,8 +16,8 @@ int main() {
     static_cast<void>(waits::core::with_mut(waits::make_tagged(64), [&host, &tally, run](auto slots) noexcept {
         auto const wait = [&tally](auto range) noexcept { waits::add_and_wait(tally, (*range.run().begin()).tag, 2); };
         static_cast<void>(::fixy::spawn::for_each_grain_range<waits::core::GrainInputs::Run>(
-            waits::kCtx, ::fixy::spawn::independent_parts(*host), waits::kBudget, waits::kPlan, run, std::move(slots),
-            ::fixy::spawn::cuts(), wait));
+            waits::grant_pool(), ::fixy::spawn::independent_parts(*host), waits::kBudget, waits::kPlan, run,
+            std::move(slots), ::fixy::spawn::cuts(), wait));
     }));
     return 0;
 }

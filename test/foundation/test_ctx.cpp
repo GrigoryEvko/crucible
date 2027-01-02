@@ -48,46 +48,50 @@ static_assert(!fe::CtxOwnsAllOf<FgWitness, Effect::Bg>);
 // A context is two empty axes and one byte.
 static_assert(sizeof(fe::Ctx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet>>) == 1);
 
+template <class C, class R>
+concept CanClaim = requires(C const& c) { c.template in_row<R>(); };
+template <class C>
+concept LendsItsSource = requires(C const& c) { c.cap(); };
+
 // A promotion takes a real capability, and a row widens only from the
 // source itself.  The foreground context and the source both come from
 // the testing witnesses.  Production code takes the foreground context
 // from the producer claim, and promotes with the capability its own mint
 // returned.
-constexpr auto ctx0 = fe::testing::foreground();
-constexpr auto ctx1 = ctx0.with_cap(fe::testing::bg());
-static_assert(std::is_same_v<typename decltype(ctx1)::cap_type, fe::Bg>);
-static_assert(std::is_same_v<typename decltype(ctx1)::row_type, Row<>>);
+consteval bool promotes_and_narrows() {
+    auto const ctx0 = fe::testing::foreground();
+    auto const ctx1 = ctx0.with_cap(fe::testing::bg());
+    static_assert(std::is_same_v<typename decltype(ctx1)::cap_type, fe::Bg>);
+    static_assert(std::is_same_v<typename decltype(ctx1)::row_type, Row<>>);
 
-// A context built from the source claims what the source permits, and
-// it narrows its row twice.
-constexpr fe::Ctx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>> ctx2{
-    fe::testing::bg()};
-constexpr auto ctx3 = ctx2.in_row<Row<Effect::Bg, Effect::Alloc, Effect::IO>>();
-static_assert(std::is_same_v<typename decltype(ctx3)::row_type, Row<Effect::Bg, Effect::Alloc, Effect::IO>>);
-static_assert(std::is_same_v<typename decltype(ctx3)::cap_type, fe::Bg>);
+    // A context built from the source claims what the source permits, and
+    // it narrows its row twice.
+    fe::Ctx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>> const ctx2{
+        fe::testing::bg()};
+    auto const ctx3 = ctx2.in_row<Row<Effect::Bg, Effect::Alloc, Effect::IO>>();
+    static_assert(std::is_same_v<typename decltype(ctx3)::row_type, Row<Effect::Bg, Effect::Alloc, Effect::IO>>);
+    static_assert(std::is_same_v<typename decltype(ctx3)::cap_type, fe::Bg>);
 
-constexpr auto ctx4 = ctx3.in_row<Row<Effect::Bg, Effect::Alloc>>();
-static_assert(std::is_same_v<typename decltype(ctx4)::row_type, Row<Effect::Bg, Effect::Alloc>>);
+    auto const ctx4 = ctx3.in_row<Row<Effect::Bg, Effect::Alloc>>();
+    static_assert(std::is_same_v<typename decltype(ctx4)::row_type, Row<Effect::Bg, Effect::Alloc>>);
 
-// A narrowed context does not widen back.  The atom it dropped needs the
-// source as evidence, and the narrowed context does not lend its source.
-template <class C, class R>
-concept CanClaim = requires(C const& c) { c.template in_row<R>(); };
-template <class C>
-concept LendsItsSource = requires(C const& c) { c.cap(); };
-static_assert(!CanClaim<decltype(ctx4), Row<Effect::Bg, Effect::Alloc, Effect::IO>>);
-static_assert(!CanClaim<decltype(ctx1), Row<Effect::Bg>>);
-static_assert(LendsItsSource<decltype(ctx2)> && !LendsItsSource<decltype(ctx3)> && !LendsItsSource<decltype(ctx4)>);
+    // A narrowed context does not widen back.  The atom it dropped needs the
+    // source as evidence, and the narrowed context does not lend its source.
+    static_assert(!CanClaim<decltype(ctx4), Row<Effect::Bg, Effect::Alloc, Effect::IO>>);
+    static_assert(!CanClaim<decltype(ctx1), Row<Effect::Bg>>);
+    static_assert(LendsItsSource<decltype(ctx2)> && !LendsItsSource<decltype(ctx3)> && !LendsItsSource<decltype(ctx4)>);
 
-// Every link of the chain is still one byte.
-static_assert(sizeof(ctx0) == 1 && sizeof(ctx1) == 1 && sizeof(ctx2) == 1 && sizeof(ctx3) == 1 && sizeof(ctx4) == 1);
+    // Every link of the chain is still one byte.
+    return sizeof(ctx0) == 1 && sizeof(ctx1) == 1 && sizeof(ctx2) == 1 && sizeof(ctx3) == 1 && sizeof(ctx4) == 1;
+}
+static_assert(promotes_and_narrows());
 
 // Promoting the empty row to a background capability is admitted.
 // Moving a background row to an initialization capability is not, and
 // would have to narrow the row first.
-constexpr auto bg_promoted = fe::testing::foreground().with_cap(fe::testing::bg());
-static_assert(std::is_same_v<typename decltype(bg_promoted)::cap_type, fe::Bg>);
-static_assert(std::is_same_v<typename decltype(bg_promoted)::row_type, Row<>>);
+using PromotedToBg = decltype(fe::testing::foreground().with_cap(fe::testing::bg()));
+static_assert(std::is_same_v<PromotedToBg::cap_type, fe::Bg>);
+static_assert(std::is_same_v<PromotedToBg::row_type, Row<>>);
 
 template <class C>
 concept CanTakeInitCap = requires(C const& c) { c.with_cap(fe::testing::init()); };

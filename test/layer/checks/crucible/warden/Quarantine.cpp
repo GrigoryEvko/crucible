@@ -34,8 +34,12 @@ namespace detail::load_check {
 using State = QuarantineState;
 using Row = ::fixy::FixedArray<State, 6>;
 
-constexpr ::fixy::BgDrainCtx kBackground{::foundation::effects::testing::bg()};
-constexpr ::fixy::ColdInitCtx kInit{::foundation::effects::testing::init()};
+[[nodiscard]] constexpr ::fixy::BgDrainCtx grant_background() noexcept {
+    return ::fixy::BgDrainCtx{::foundation::effects::testing::bg()};
+}
+[[nodiscard]] constexpr ::fixy::ColdInitCtx grant_init() noexcept {
+    return ::fixy::ColdInitCtx{::foundation::effects::testing::init()};
+}
 
 // The time of the facts that build the first state, and of the news a little later.
 constexpr std::uint64_t kStart = 1000;
@@ -98,11 +102,12 @@ class OneCog {
         topology::HealthSnapshot snapshot{
             .cog_uuid = cog_.uuid, .state = state, .score = score, .sequence = ++sequence_};
         if (is_critical) snapshot.issues.set(topology::HealthIssue::ThermalCritical);
-        ::fixy::SequenceSource sequences = ::fixy::mint_sequence_source(kInit);
+        ::fixy::SequenceSource sequences = ::fixy::mint_sequence_source(grant_init());
         ::fixy::SequenceStamp const sampled = sequences.stamp();
         if (is_old) static_cast<void>(sequences.advance());
-        return policy_.on_health_event(
-            kBackground, cog_, ::fixy::Stale<topology::HealthSnapshot>::at(snapshot, sequences, sampled), now_ns);
+        return policy_.on_health_event(grant_background(), cog_,
+                                       ::fixy::Stale<topology::HealthSnapshot>::at(snapshot, sequences, sampled),
+                                       now_ns);
     }
 
     consteval bool probe(bool has_passed, std::uint64_t now_ns) {
@@ -110,11 +115,11 @@ class OneCog {
         outcome.failure =
             has_passed ? observe::SyntheticProbeFailureClass::None : observe::SyntheticProbeFailureClass::Timeout;
         outcome.sequence = ++sequence_;
-        return policy_.record_recovery_probe(kBackground, cog_, outcome, now_ns);
+        return policy_.record_recovery_probe(grant_background(), cog_, outcome, now_ns);
     }
 
     consteval bool find_failure(topology::FailureClass failure, std::uint64_t now_ns) {
-        return policy_.on_asymmetric_failure(kBackground, cog_, failure, now_ns, ++sequence_);
+        return policy_.on_asymmetric_failure(grant_background(), cog_, failure, now_ns, ++sequence_);
     }
 
     static consteval QuarantineConfig config() {
@@ -125,7 +130,7 @@ class OneCog {
 
 public:
     // A Cog in the state start, which each time gets there through the facts that lead to it.
-    explicit consteval OneCog(State start) : policy_{mint_quarantine_policy<1>(kInit, config())} {
+    explicit consteval OneCog(State start) : policy_{mint_quarantine_policy<1>(grant_init(), config())} {
         cog_.uuid = cog::Uuid{1, 2};
         bool is_taken = give(News::snapshot_without_data, kStart);
         if (start == State::Healthy) is_taken = give(News::good_snapshot, kStart) && is_taken;
@@ -133,8 +138,9 @@ public:
         if (start == State::Quarantined) is_taken = give(News::quarantined_snapshot, kStart) && is_taken;
         if (start == State::Recovered) is_taken = give(News::passed_probes, kStart) && is_taken;
         if (start == State::Permanent) {
-            auto authority = ::foundation::permissions::mint_permission_root<quarantine_tag::OperatorOverride>(kInit);
-            authority = policy_.operator_override(kInit, std::move(authority), cog_, start, kStart, ++sequence_);
+            auto authority =
+                ::foundation::permissions::mint_permission_root<quarantine_tag::OperatorOverride>(grant_init());
+            authority = policy_.operator_override(grant_init(), std::move(authority), cog_, start, kStart, ++sequence_);
             ::foundation::linear::drop(std::move(authority));
         }
         if (!is_taken || state(kStart) != start) ::fixy::fatal("the facts lead to another state");

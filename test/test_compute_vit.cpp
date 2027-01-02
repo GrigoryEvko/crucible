@@ -47,11 +47,6 @@
 using namespace crucible;
 using namespace test_compute_vit;
 
-// The views of the replay chain are minted on the thread that holds a
-// Vigil's producer claim.  This test drives the context without a Vigil,
-// so it takes that context from the test door.
-static constexpr VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<Vigil>();
-
 int main() {
     auto test = ::foundation::effects::testing::test();
     ::fixy::report(::fixy::Sink::Out, "test_compute_vit:\n");

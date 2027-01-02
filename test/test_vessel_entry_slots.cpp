@@ -1117,7 +1117,9 @@ static_assert(crucible::vessel::schema_hash_of_name("").value()
 
 // The context of a Vigil's producer claim, which a registration of a name
 // takes.
-constexpr crucible::VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<crucible::Vigil>();
+[[nodiscard]] constexpr crucible::VigilFgCtx grant_foreground() noexcept {
+    return ::foundation::effects::testing::foreground<crucible::Vigil>();
+}
 
 // A name whose fold is zero registers as an internal name, and the process
 // lives.  The test forces the fold zero through the door that the fallback
@@ -1127,7 +1129,7 @@ constexpr crucible::VigilFgCtx kVigilForeground = ::foundation::effects::testing
 // hash zero of a name of libtorch.
 void test_name_of_zero_fold_registers() {
     crucible::SchemaTable table;
-    const auto view = table.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto view = table.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     constexpr crucible::SchemaHash hash = crucible::vessel::schema_hash_of_fold(crucible::SchemaHash{0}).value();
     const bool is_registered =
         crucible::register_schema_name_in(table, kTest, view,

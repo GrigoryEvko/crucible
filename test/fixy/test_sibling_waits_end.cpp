@@ -34,7 +34,7 @@ void run_the_shard_loops() noexcept {
     ::fixy::HeapArray<float> items =
         ::fixy::with_region<waits::rig::Written>(waits::rig::make_items(), [&word](auto region) noexcept {
             return spawn::mint_parallel_for<2>(
-                waits::kCtx, spawn::waiting_parts(), waits::kBudget, std::move(region), spawn::reads(),
+                waits::grant_pool(), spawn::waiting_parts(), waits::kBudget, std::move(region), spawn::reads(),
                 [&word](auto, auto place) noexcept { waits::wait_or_signal(place.index().raw() == 0, word); });
         });
     waits::Signals signals{};
@@ -42,8 +42,8 @@ void run_the_shard_loops() noexcept {
         auto const wait = [&signals](auto, auto spot) noexcept {
             waits::wait_or_signal(spot.index() == 0, signals.started);
         };
-        return spawn::mint_parallel_for_n(waits::kCtx, spawn::waiting_parts(), waits::kBudget, std::move(region),
-                                          spawn::ShardCount{2}, spawn::reads(), wait);
+        return spawn::mint_parallel_for_n(waits::grant_pool(), spawn::waiting_parts(), waits::kBudget,
+                                          std::move(region), spawn::ShardCount{2}, spawn::reads(), wait);
     });
 }
 
@@ -55,7 +55,7 @@ void run_the_shard_loops() noexcept {
     static_cast<void>(core::with_mut(waits::rig::make_items(), [&word, run, &has_run](auto slots) noexcept {
         auto const wait = [&word](auto range) noexcept { waits::wait_or_signal(range.first().raw() == 0, word); };
         auto const result = spawn::for_each_grain_range<core::GrainInputs::Run>(
-            waits::kCtx, spawn::waiting_parts(kRanges), waits::kBudget, waits::kPlan, run, std::move(slots),
+            waits::grant_pool(), spawn::waiting_parts(kRanges), waits::kBudget, waits::kPlan, run, std::move(slots),
             spawn::cuts(), wait);
         has_run = result.is_ok();
     }));
@@ -81,8 +81,9 @@ void run_the_shard_loops() noexcept {
             static_cast<void>(::fixy::walk([&sum](float const& value) noexcept { sum += value; }, part));
             waits::wait_or_signal(!(sum > sum_of_first_half), word);
         };
-        auto const result = spawn::for_each_cut(waits::kCtx, spawn::waiting_parts<2>(), waits::kBudget, waits::kPlan,
-                                                spawn::cuts(std::move(out)), spawn::windows(window), wait);
+        auto const result =
+            spawn::for_each_cut(waits::grant_pool(), spawn::waiting_parts<2>(), waits::kBudget, waits::kPlan,
+                                spawn::cuts(std::move(out)), spawn::windows(window), wait);
         has_run = result.is_ok();
     }));
     return has_run;
@@ -106,8 +107,8 @@ void arrive_and_wait(waits::Word& arrived, int expected) noexcept {
 [[nodiscard]] bool gives_each_shard_a_thread() noexcept {
     waits::Word arrived{0};
     static_cast<void>(::fixy::with_region<waits::rig::Written>(make_ones(1), [&arrived](auto region) noexcept {
-        return spawn::mint_parallel_for<17>(waits::kCtx, spawn::waiting_parts(), waits::kBudget, std::move(region),
-                                            spawn::reads(),
+        return spawn::mint_parallel_for<17>(waits::grant_pool(), spawn::waiting_parts(), waits::kBudget,
+                                            std::move(region), spawn::reads(),
                                             [&arrived](auto, auto) noexcept { arrive_and_wait(arrived, 17); });
     }));
     return arrived.load_acquire() == 17;
@@ -127,7 +128,7 @@ void arrive_and_wait(waits::Word& arrived, int expected) noexcept {
         return left + right;
     };
     auto const reduce = [](::fixy::View<float const> part, auto const& combine) noexcept {
-        return cc::reduce_by_tree_in_parallel(waits::kCtx, spawn::waiting_parts<4>(),
+        return cc::reduce_by_tree_in_parallel(waits::grant_pool(), spawn::waiting_parts<4>(),
                                               waits::rig::eff::testing::test().alloc, part, combine);
     };
     bool const is_refused = reduce(half, wait_and_add).is_err_and([](core::GrainError const& error) noexcept {
@@ -148,7 +149,7 @@ template <class Element, class Combine>
     ::fixy::View<Element const> const run = elements.view();
     ::fixy::View<Element const> const half = run.window(0, cc::parallel_tree_grain * 2).expect("half of the run");
     auto const reduce = [&combine](::fixy::View<Element const> part) noexcept {
-        return cc::reduce_by_tree_in_parallel(waits::kCtx, spawn::waiting_parts<4>(),
+        return cc::reduce_by_tree_in_parallel(waits::grant_pool(), spawn::waiting_parts<4>(),
                                               waits::rig::eff::testing::test().alloc, part, combine)
             .is_ok();
     };
@@ -197,7 +198,7 @@ struct[[= ::foundation::transfer::sendable{}]] Linked {
     ::fixy::HeapArray<Linked> const elements = make(cc::parallel_tree_grain * grains);
     bool has_run = false;
     static_cast<void>(::fixy::with_region<waits::rig::Written>(make(grains), [&](auto partials) noexcept {
-        auto parts = cc::reduce_by_tree_in_parallel(waits::kCtx, spawn::waiting_parts<4>(),
+        auto parts = cc::reduce_by_tree_in_parallel(waits::grant_pool(), spawn::waiting_parts<4>(),
                                                     ::fixy::View<Linked const>{elements.view()}, std::move(partials),
                                                     [](Linked const& left, Linked const&) noexcept {
                                                         arrive_and_wait(left.word->raised, 4);
@@ -214,8 +215,9 @@ struct[[= ::foundation::transfer::sendable{}]] Linked {
 void wait_through_an_input() noexcept {
     ::fixy::HeapArray<waits::Flag> const flags = waits::make_flags();
     static_cast<void>(::fixy::with_region<waits::rig::Written>(make_ones(2), [&flags](auto region) noexcept {
-        return spawn::mint_parallel_for<2>(waits::kCtx, spawn::waiting_parts(), waits::kBudget, std::move(region),
-                                           spawn::reads(flags), [](auto, auto place, auto run) noexcept {
+        return spawn::mint_parallel_for<2>(waits::grant_pool(), spawn::waiting_parts(), waits::kBudget,
+                                           std::move(region), spawn::reads(flags),
+                                           [](auto, auto place, auto run) noexcept {
                                                for (waits::Flag const& flag : run)
                                                    waits::wait_or_signal(place.index().raw() == 0, flag.raised);
                                            });
@@ -230,7 +232,7 @@ void wait_through_an_input() noexcept {
     family::Shape<family::Flagged> const& shape = *arena.make<family::Flagged>(waits::rig::eff::testing::test().alloc);
     static_cast<void>(::fixy::with_region<waits::rig::Written>(make_ones(2), [&shape](auto region) noexcept {
         return spawn::mint_parallel_for<2>(
-            waits::kCtx, spawn::waiting_parts(), waits::kBudget, std::move(region), spawn::reads(),
+            waits::grant_pool(), spawn::waiting_parts(), waits::kBudget, std::move(region), spawn::reads(),
             [&shape](auto, auto place) noexcept {
                 waits::wait_or_signal(place.index().raw() == 0, core::expect_member<family::Flagged>(shape)->started);
             });

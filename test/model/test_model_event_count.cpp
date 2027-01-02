@@ -44,10 +44,7 @@ using model::is_part_run;
 using cc::operator""_us;
 using ParkAtOnce = cc::SpinFor<0_us>;
 
-[[nodiscard]] ::fixy::BgLoadCtx const& context() noexcept {
-    static constexpr ::fixy::BgLoadCtx ctx{eff::testing::bg()};
-    return ctx;
-}
+[[nodiscard]] ::fixy::BgLoadCtx context() noexcept { return ::fixy::BgLoadCtx{eff::testing::bg()}; }
 
 // A signal can end two sleeps of each thread.
 constexpr model::Limits kWithSignals{.interrupted_waits = 2};

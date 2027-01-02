@@ -407,7 +407,7 @@ int main() {
         ::fixy::report(::fixy::Sink::Out, "[skipped] the process lacks the rights of the load\n");
         return crucible::test::kSkippedExit;
     }
-    crucible::perf::detail::with_load_facts(crucible::test::kStartup, [](LoadFacts const& facts) noexcept {
+    crucible::perf::detail::with_load_facts(crucible::test::grant_startup(), [](LoadFacts const& facts) noexcept {
         for (SystemCallForm const form : ::fixy::FixedArray<SystemCallForm, 3>{
                  SystemCallForm::tracepoints, SystemCallForm::traced_functions, SystemCallForm::probed_functions}) {
             if (!crucible::test::has_form(facts, form)) continue;

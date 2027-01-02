@@ -101,7 +101,9 @@ using ::fixy::check::pass;
 using ::fixy::concurrent::operator""_us;
 
 // The context of a thread that waits.
-constexpr ::fixy::BgLoadCtx kBg{::foundation::effects::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_bg() noexcept {
+    return ::fixy::BgLoadCtx{::foundation::effects::testing::bg()};
+}
 
 // The allocation capability of the test, for each claim of a heap.
 [[nodiscard]] ::foundation::core::Alloc grant_alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
@@ -1363,7 +1365,7 @@ template <class WaitUntil, class Hold>
         wait_until(is_home);
         is_empty_after_wait = open_envelopes_of_thread() == 0;
     };
-    ::fixy::thread::run_joined_raw_probe(kBg, ::fixy::TestRunnerCtx{::foundation::effects::testing::test()},
+    ::fixy::thread::run_joined_raw_probe(grant_bg(), ::fixy::TestRunnerCtx{::foundation::effects::testing::test()},
                                          "the waiter frees blocks of the owner on purpose",
                                          ::fixy::thread::ThreadOptions{}, std::move(owner), std::move(waiter))
         .expect("the host starts the owner and the waiter");
@@ -1382,7 +1384,7 @@ void spin_until(core::Atomic<bool> const& is_home) noexcept {
 // A thread that joins a longer thread posts its open envelopes before it sleeps.
 void join_posts_each_open_envelope(TestRunnerCtx const& test) {
     auto const join = [](core::Atomic<bool> const& is_home) noexcept {
-        ::fixy::thread::run_joined(kBg, ::fixy::thread::ThreadOptions{}, [&is_home]() noexcept {
+        ::fixy::thread::run_joined(grant_bg(), ::fixy::thread::ThreadOptions{}, [&is_home]() noexcept {
             spin_until(is_home);
         }).expect("the host starts the thread that the joiner waits for");
     };
@@ -1400,14 +1402,14 @@ void start_report_wait_posts_each_open_envelope(TestRunnerCtx const& test) {
     auto const wait_for_the_start = [](core::Atomic<bool> const& is_home) noexcept {
         ::fixy::thread::StartReport const report{};
         auto tell = [&is_home, &report]() noexcept {
-            CRUCIBLE_FATAL_INVARIANT(report.keep_to_the_end(kBg));
+            CRUCIBLE_FATAL_INVARIANT(report.keep_to_the_end(grant_bg()));
             spin_until(is_home);
-            report.tell_started(kBg);
+            report.tell_started(grant_bg());
         };
         [[maybe_unused]] auto [ended, is_started] =
-            ::fixy::thread::run_beside(kBg, ::fixy::thread::ThreadOptions{}, std::move(tell), [&report]() noexcept {
-                return report.wait(kBg).is_ok();
-            }).expect("the host starts the thread that tells its start");
+            ::fixy::thread::run_beside(grant_bg(), ::fixy::thread::ThreadOptions{}, std::move(tell),
+                                       [&report]() noexcept { return report.wait(grant_bg()).is_ok(); })
+                .expect("the host starts the thread that tells its start");
         CRUCIBLE_FATAL_INVARIANT(is_started);
     };
     core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
@@ -1420,9 +1422,10 @@ void start_report_wait_posts_each_open_envelope(TestRunnerCtx const& test) {
 }
 
 // The context of a take of a lock, which owns neither IO nor Block.
-constexpr auto kLockCtx =
-    kBg.in_row<::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Alloc,
-                                          ::foundation::effects::Effect::Div>>();
+[[nodiscard]] constexpr auto grant_lock() noexcept {
+    using ::foundation::effects::Effect;
+    return grant_bg().in_row<::foundation::effects::Row<Effect::Bg, Effect::Alloc, Effect::Div>>();
+}
 
 // A thread whose wait sleeps by itself posts its open envelopes before the sleep: each of the
 // two polls of a session, a take of a lock, and a call of a gate whose body runs on another
@@ -1436,7 +1439,7 @@ void naps_post_each_open_envelope(TestRunnerCtx const& test) {
             [](core::Atomic<bool> const& is_home) noexcept {
                 watch::wait_scope wait{watch::endpoint_id{}};
                 while (!is_home.load_acquire())
-                    wait.poll(kBg);
+                    wait.poll(grant_bg());
             },
             kHoldsNothing);
         bool const is_flushed_by_poll_on = posts_before_it_sleeps(
@@ -1445,7 +1448,7 @@ void naps_post_each_open_envelope(TestRunnerCtx const& test) {
                 ::foundation::os::NapWord const word{};
                 watch::wait_scope wait{watch::endpoint_id{}};
                 while (!is_home.load_acquire())
-                    wait.poll_on(kBg, word);
+                    wait.poll_on(grant_bg(), word);
                 wait.end_on(word);
             },
             kHoldsNothing);
@@ -1453,18 +1456,19 @@ void naps_post_each_open_envelope(TestRunnerCtx const& test) {
         bool const is_flushed_by_lock = posts_before_it_sleeps(
             blocks,
             [&locked](core::Atomic<bool> const& /*is_home*/) noexcept {
-                locked.with(kLockCtx, [](std::uint64_t& count) noexcept { ++count; });
+                locked.with(grant_lock(), [](std::uint64_t& count) noexcept { ++count; });
             },
             [&locked](auto const& wait_for_the_blocks) noexcept {
-                locked.with(kLockCtx, [&wait_for_the_blocks](std::uint64_t& count) noexcept {
+                locked.with(grant_lock(), [&wait_for_the_blocks](std::uint64_t& count) noexcept {
                     wait_for_the_blocks();
                     ++count;
                 });
             });
         ::fixy::handle::Once gate{};
         bool const is_flushed_by_gate = posts_before_it_sleeps(
-            blocks, [&gate](core::Atomic<bool> const& /*is_home*/) noexcept { gate.call(kBg, []() noexcept {}); },
-            [&gate](auto const& wait_for_the_blocks) noexcept { gate.call(kBg, wait_for_the_blocks); });
+            blocks,
+            [&gate](core::Atomic<bool> const& /*is_home*/) noexcept { gate.call(grant_bg(), []() noexcept {}); },
+            [&gate](auto const& wait_for_the_blocks) noexcept { gate.call(grant_bg(), wait_for_the_blocks); });
         return is_flushed_by_poll && is_flushed_by_poll_on && is_flushed_by_lock && is_flushed_by_gate;
     });
     CRUCIBLE_TEST_ASSERT(test, is_flushed);

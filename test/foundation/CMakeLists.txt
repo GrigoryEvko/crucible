@@ -673,6 +673,16 @@ foundation_neg_compile_test(neg_ctx_in_row_widens_the_init_row
   "no matching function for call to .foundation::effects::Ctx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >::in_row<foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block> >\\(\\) const."
   "required for the satisfaction of .Subrow<NewRow, Row>. \\[with NewRow = foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block>; Row = foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO>\\]")
 
+# Each source of a context states no_static_storage{}, so no object of static
+# storage holds a context: not a const one at namespace scope, and not a static
+# local of a class with a member that is a context.
+foundation_neg_compile_test(neg_ctx_in_static_storage
+  "an object with static storage duration holds a value of a class that states .thread_bound. or .no_static_storage., so each thread reaches it: .anonymous namespace.::of_background"
+  "neg_ctx_in_static_storage\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_ctx_in_a_static_local
+  "an object with static storage duration holds a value of a class that states .thread_bound. or .no_static_storage., so each thread reaches it: .anonymous namespace.::count_rounds\\(\\)::driver"
+  "neg_ctx_in_a_static_local\\.cpp:[0-9]+:[0-9]+: error:")
+
 # The passkey constructor is the only one Permission declares, so a
 # translation unit that cannot make a key cannot make a token.  The
 # second regex proves the rejection is on Permission's own constructor

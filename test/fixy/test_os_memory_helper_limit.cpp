@@ -74,7 +74,7 @@ constexpr bool kHasWatch = true;
 #endif
 
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
-constexpr ::fixy::BgLoadCtx kSetter{eff::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_setter() noexcept { return ::fixy::BgLoadCtx{eff::testing::bg()}; }
 
 constexpr std::uint64_t kMicrosecond = 1000;
 constexpr std::uint64_t kMillisecond = 1000 * kMicrosecond;
@@ -104,7 +104,7 @@ constexpr std::uint64_t kBytesPastALimit = std::uint64_t{512} << 20;
 constexpr std::uint32_t kMostRounds = 20000;
 
 void sleep_for(std::uint64_t nanoseconds) noexcept {
-    static_cast<void>(::fixy::time::mint_bounded_sleep<kLongestSleep>(kSetter).sleep_for(nanoseconds));
+    static_cast<void>(::fixy::time::mint_bounded_sleep<kLongestSleep>(grant_setter()).sleep_for(nanoseconds));
 }
 
 // Waits for a state that another thread or the kernel makes.  False when it does not come.
@@ -145,7 +145,7 @@ struct Census final {
 // Starts and joins one thread, and waits until the kernel counts it no more.  The first thread of a process can bring
 // another one of the sanitizer, which stays.  So a census after this call holds only the threads that stay.
 void end_the_first_thread() noexcept {
-    auto const [thread] = ::fixy::thread::run_joined(kSetter, ::fixy::thread::ThreadOptions{}, []() noexcept {
+    auto const [thread] = ::fixy::thread::run_joined(grant_setter(), ::fixy::thread::ThreadOptions{}, []() noexcept {
                               return std::to_underlying(fp::current_thread(kTest));
                           }).expect("the host starts a thread");
     os::AbsolutePathText<48> folder{"/proc/self/task/"};
@@ -251,13 +251,13 @@ void stop_and_start(Shared& shared) noexcept {
         static_cast<void>(shared.stops.fetch_add_acq_rel(1));
         if (wait_for_a_stop(draws)) static_cast<void>(shared.stops_in_a_shortage.fetch_add_acq_rel(1));
         os::MonotonicStamp const start = os::monotonic_nanoseconds();
-        pages::set_memory_helper(kSetter, MemoryHelper::off);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::off);
         std::uint64_t const nanoseconds =
             os::nanoseconds_since(os::monotonic_nanoseconds(), start).value_or(os::Nanoseconds{std::uint64_t{0}}).raw();
         static_cast<void>(shared.time_of_stops.fetch_add_acq_rel(nanoseconds));
         shared.longest_stop.store_release(core::max(shared.longest_stop.load_acquire(), nanoseconds));
         CRUCIBLE_TEST_ASSERT(kTest, !pages::has_memory_helper() && !is_memory_short());
-        pages::set_memory_helper(kSetter, MemoryHelper::on);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::on);
     }
     // The last helper works for some periods with no stop.
     sleep_for(50 * kMillisecond);
@@ -266,7 +266,7 @@ void stop_and_start(Shared& shared) noexcept {
 
 void start_the_helper() noexcept {
     pages::set_memory_helper_decay(kTest, os::Nanoseconds{kMillisecond});
-    pages::set_memory_helper(kSetter, MemoryHelper::on);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::on);
 }
 
 // The stops beside the sleepers.  Only a build with a watch has the groups and the thread that takes memory.
@@ -282,8 +282,8 @@ void run_the_stops() noexcept {
         };
     };
     auto const joined = ::fixy::thread::run_joined(
-        kSetter, ::fixy::thread::ThreadOptions{}, make_sleeper(0), make_sleeper(1), make_sleeper(2), make_sleeper(3),
-        make_sleeper(4), make_sleeper(5), make_sleeper(6), make_sleeper(7),
+        grant_setter(), ::fixy::thread::ThreadOptions{}, make_sleeper(0), make_sleeper(1), make_sleeper(2),
+        make_sleeper(3), make_sleeper(4), make_sleeper(5), make_sleeper(6), make_sleeper(7),
         [&shared]() noexcept {
             wait_for_the_sleepers(shared);
             if constexpr (kHasWatch) {
@@ -298,7 +298,7 @@ void run_the_stops() noexcept {
             return std::uint32_t{0};
         });
     CRUCIBLE_TEST_ASSERT(kTest, joined.is_ok());
-    pages::set_memory_helper(kSetter, MemoryHelper::off);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::off);
     core::report(core::Sink::Err, "{} naps, {} starts, {} of {} stops in a shortage\n", shared.naps.load_acquire(),
                  pages::memory_helper_counts().starts, shared.stops_in_a_shortage.load_acquire(),
                  shared.stops.load_acquire());
@@ -356,7 +356,7 @@ void run_beside_automatic_helper(Prepare const& prepare, Body const& body,
         };
     };
     auto const joined = ::fixy::thread::run_joined(
-        kSetter, ::fixy::thread::ThreadOptions{}, make_sleeper(), make_sleeper(), make_sleeper(), make_sleeper(),
+        grant_setter(), ::fixy::thread::ThreadOptions{}, make_sleeper(), make_sleeper(), make_sleeper(), make_sleeper(),
         [&shared, &prepare, &body]() noexcept {
             while (shared.resting.load_acquire() < kThreads)
                 sleep_for(kMillisecond);
@@ -553,7 +553,7 @@ void process_ends_in_the_middle_of_an_answer() noexcept {
             return std::uint32_t{0};
         };
     };
-    auto const joined = ::fixy::thread::run_joined(kSetter, ::fixy::thread::ThreadOptions{}, make_leaver(),
+    auto const joined = ::fixy::thread::run_joined(grant_setter(), ::fixy::thread::ThreadOptions{}, make_leaver(),
                                                    make_leaver(), make_leaver(), make_leaver());
     CRUCIBLE_TEST_ASSERT(kTest, joined.is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, alloc::process_held_memory.held() > pages::kHelperStartBytes);

@@ -543,7 +543,7 @@ static void test_spsc_concurrent_integrity() {
 // row is not empty, or whose source permits an atom, fails to compile, in the
 // concept below and in the fixtures.
 
-constexpr ::fixy::HotFgCtx kPure = ::foundation::effects::testing::foreground();
+[[nodiscard]] constexpr ::fixy::HotFgCtx grant_pure() noexcept { return ::foundation::effects::testing::foreground(); }
 
 template <typename CtxT>
 concept AppendsPure =
@@ -561,7 +561,7 @@ static void test_try_append_pure() {
         crucible::test::OpenLog log{};
         TensorMeta m = crucible::test::synthetic_meta(SyntheticAddress{0xA0});
         const ::fixy::FixedArray<TensorMeta, 1> record{m};
-        auto idx = log.try_append_pure(kPure, mint_meta_run(record.view()));
+        auto idx = log.try_append_pure(grant_pure(), mint_meta_run(record.view()));
         CRUCIBLE_TEST_ASSERT(kTest, idx.is_valid());
         CRUCIBLE_TEST_ASSERT(kTest, idx.raw() == 0);
         CRUCIBLE_TEST_ASSERT(kTest, log.size().peek() == 1);
@@ -575,8 +575,8 @@ static void test_try_append_pure() {
         TensorMeta m2 = crucible::test::synthetic_meta(SyntheticAddress{0xC0});
         const ::fixy::FixedArray<TensorMeta, 1> first_record{m1};
         const ::fixy::FixedArray<TensorMeta, 1> second_record{m2};
-        auto idx1 = log.try_append_pure(kPure, mint_meta_run(first_record.view()));
-        auto idx2 = log.try_append_pure(kPure, mint_meta_run(second_record.view()));
+        auto idx1 = log.try_append_pure(grant_pure(), mint_meta_run(first_record.view()));
+        auto idx2 = log.try_append_pure(grant_pure(), mint_meta_run(second_record.view()));
         CRUCIBLE_TEST_ASSERT(kTest, idx1.is_valid() && idx2.is_valid());
         CRUCIBLE_TEST_ASSERT(kTest, idx1.raw() == 0);
         CRUCIBLE_TEST_ASSERT(kTest, idx2.raw() == 1);
@@ -591,9 +591,9 @@ static void test_try_append_pure() {
         TensorMeta m = crucible::test::synthetic_meta(SyntheticAddress{0xD0});
         const ::fixy::FixedArray<TensorMeta, 1> record{m};
         auto i0 = log.try_append(mint_meta_run(record.view()));  // index 0
-        auto i1 = log.try_append_pure(kPure, mint_meta_run(record.view()));  // index 1
+        auto i1 = log.try_append_pure(grant_pure(), mint_meta_run(record.view()));  // index 1
         auto i2 = log.try_append(mint_meta_run(record.view()));  // index 2
-        auto i3 = log.try_append_pure(kPure, mint_meta_run(record.view()));  // index 3
+        auto i3 = log.try_append_pure(grant_pure(), mint_meta_run(record.view()));  // index 3
         CRUCIBLE_TEST_ASSERT(kTest, i0.raw() == 0);
         CRUCIBLE_TEST_ASSERT(kTest, i1.raw() == 1);
         CRUCIBLE_TEST_ASSERT(kTest, i2.raw() == 2);
@@ -630,7 +630,7 @@ static void test_try_append_pure_concurrent() {
         for (uint32_t i = 0; i < N; /* advance only on success */) {
             TensorMeta m = crucible::test::synthetic_meta(SyntheticAddress{uint64_t{i + 1} << 16});
             const ::fixy::FixedArray<TensorMeta, 1> record{m};
-            auto idx = log.try_append_pure(kPure, mint_meta_run(record.view()));
+            auto idx = log.try_append_pure(grant_pure(), mint_meta_run(record.view()));
             if (idx.is_valid()) [[likely]] {
                 ++i;
             } else {

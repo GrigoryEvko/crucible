@@ -18,8 +18,8 @@ int main() {
             waits::add_and_wait(tally, tag, 2);
     };
     auto const run_loop = [&host, &tags, wait](auto region) noexcept {
-        return ::fixy::spawn::mint_parallel_for<2>(waits::kCtx, ::fixy::spawn::independent_parts(*host), waits::kBudget,
-                                                   std::move(region), ::fixy::spawn::reads(tags), wait);
+        return ::fixy::spawn::mint_parallel_for<2>(waits::grant_pool(), ::fixy::spawn::independent_parts(*host),
+                                                   waits::kBudget, std::move(region), ::fixy::spawn::reads(tags), wait);
     };
     static_cast<void>(::fixy::with_region<waits::rig::Written>(waits::rig::make_items(), run_loop));
     return 0;

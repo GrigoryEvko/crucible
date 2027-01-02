@@ -135,9 +135,9 @@ using ::fixy::thread::ThreadOptions;
 using ::foundation::core::Atomic;
 
 using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
-constexpr WorkerCtx kCtx{eff::testing::bg()};
+[[nodiscard]] constexpr WorkerCtx grant_worker() noexcept { return WorkerCtx{eff::testing::bg()}; }
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
-constexpr ::fixy::InitLoadCtx kInit{eff::testing::init()};
+[[nodiscard]] constexpr ::fixy::InitLoadCtx grant_init() noexcept { return ::fixy::InitLoadCtx{eff::testing::init()}; }
 constexpr fp::WaitLimit kChildLimit{60000};
 // A loaded host can stop a program for more than kKeptIdle.  So an owner whose thread a case
 // compares between two calls keeps it for ten minutes.
@@ -147,8 +147,8 @@ constexpr auto kGetAttr = crucible::test::door_key_v<crucible::test::DoorCall::s
 constexpr auto kSetAttr = crucible::test::door_key_v<crucible::test::DoorCall::sched_setattr>;
 
 void use_the_base() noexcept {
-    ::fixy::Box<std::uint64_t> const block =
-        ::fixy::mint_box<std::uint64_t>(eff::extract_bare_from_ctx<eff::Effect::Alloc>(kCtx), std::uint64_t{7});
+    ::fixy::Box<std::uint64_t> const block = ::fixy::mint_box<std::uint64_t>(
+        eff::extract_bare_from_ctx<eff::Effect::Alloc>(grant_worker()), std::uint64_t{7});
     CRUCIBLE_FATAL_INVARIANT(*block == 7);
     static_cast<void>(::foundation::current_thread_slot());
 }
@@ -159,7 +159,7 @@ template <class Case>
 void run_with_both(Case const& one) noexcept {
     ThreadOptions const options{};
     one(options);
-    auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{}, kLongKeep);
+    auto threads = mint_parked_threads<1>(grant_worker(), ThreadOptions{}, kLongKeep);
     one(threads);
 }
 
@@ -176,14 +176,14 @@ constexpr bool kKeepsTheEnd = true;
 void test_body_fork() noexcept {
     run_with_both([](auto& source) noexcept {
         Atomic<std::int32_t> child{0};
-        run_joined(kCtx, source, [&child]() noexcept {
+        run_joined(grant_worker(), source, [&child]() noexcept {
             std::int32_t const made = fork_process();
             if (made != 0) child.store_release(made);
         }).expect("the source gives the body a thread");
         int const end = end_of_child(child.load_acquire());
         CRUCIBLE_FATAL_INVARIANT(kKeepsTheEnd ? end == 0 : end != -1);
         // The thread of the parent goes on.
-        run_joined(kCtx, source, []() noexcept {}).expect("the source gives the body a thread");
+        run_joined(grant_worker(), source, []() noexcept {}).expect("the source gives the body a thread");
     });
 }
 
@@ -192,9 +192,9 @@ void test_body_fork() noexcept {
 // the owner waits for nobody.  The parent goes on with its thread.  ThreadSanitizer refuses the
 // start of a thread in such a child.
 [[nodiscard]] std::int32_t fork_beside_an_owner() noexcept {
-    auto threads = mint_parked_threads<1>(kCtx, ThreadOptions{}, kLongKeep);
+    auto threads = mint_parked_threads<1>(grant_worker(), ThreadOptions{}, kLongKeep);
     auto const run_one = [&threads]() noexcept {
-        auto [thread] = run_joined(kCtx, threads, []() noexcept {
+        auto [thread] = run_joined(grant_worker(), threads, []() noexcept {
                             return fp::current_thread(kTest);
                         }).expect("the owner gives the body a thread");
         return thread;
@@ -258,14 +258,15 @@ template <class Source>
 void fork_in_continuations(Source& source, ChildAct act) noexcept {
     ForkedContinuation one{};
     ::fixy::thread::run_beside(
-        kCtx, source, [&one]() noexcept { one.wait_for_the_end(); }, [&one, act]() noexcept { one.fork_here(act); })
+        grant_worker(), source, [&one]() noexcept { one.wait_for_the_end(); },
+        [&one, act]() noexcept { one.fork_here(act); })
         .expect("the source gives the body a thread");
     one.expect_end(act);
 
     ForkedContinuation each{};
     std::uint32_t const value =
         ::fixy::thread::run_beside_each(
-            kCtx, source, ::fixy::thread::BesideCount<1>::check(std::size_t{1}).expect("one thread"),
+            grant_worker(), source, ::fixy::thread::BesideCount<1>::check(std::size_t{1}).expect("one thread"),
             [&each](::fixy::thread::BesideIndex) noexcept { each.wait_for_the_end(); },
             [&each, act]() noexcept {
                 each.fork_here(act);
@@ -282,7 +283,7 @@ template <class Source>
 void fork_beside_no_thread(Source& source) noexcept {
     ForkedContinuation none{};
     ::fixy::thread::run_beside_each(
-        kCtx, source, ::fixy::thread::BesideCount<1>::check(std::size_t{0}).expect("no thread"),
+        grant_worker(), source, ::fixy::thread::BesideCount<1>::check(std::size_t{0}).expect("no thread"),
         [](::fixy::thread::BesideIndex) noexcept {}, [&none]() noexcept { none.fork_here(ChildAct::returns); })
         .expect("the source starts no thread");
     if (none.child.load_acquire() == 0) fp::exit_now(kTest, 7);
@@ -349,14 +350,14 @@ void test_continuation_fork() noexcept {
 // A join of the policy on a host with one node gives an answer, which the thread keeps.
 void test_policy_answer() noexcept {
     run_with_both([](auto& source) noexcept {
-        run_joined(kCtx, source, []() noexcept {
+        run_joined(grant_worker(), source, []() noexcept {
             CRUCIBLE_FATAL_INVARIANT(::fixy::thread::join_local_memory_policy(
-                                         kInit, ::fixy::thread::MemoryNodeCount{1U},
+                                         grant_init(), ::fixy::thread::MemoryNodeCount{1U},
                                          ::fixy::thread::MemoryPolicyUser::check(std::size_t{3}).expect("a user"))
                                      == ::fixy::thread::MemoryPolicyAnswer::one_node);
         }).expect("the source gives the body a thread");
         auto [answer] =
-            run_joined(kCtx, source, []() noexcept {
+            run_joined(grant_worker(), source, []() noexcept {
                 return ::fixy::thread::memory_policy_of(
                     ::fixy::thread::MemoryPolicyUser::check(std::size_t{5}).expect("a user below the bound"));
             }).expect("the source gives the body a thread");
@@ -375,7 +376,7 @@ constexpr bool kTakesALimit = true;
 
 void run_four(ParkedThreads<4>& threads, Atomic<std::uint32_t>& runs, bool is_refused) noexcept {
     auto const ended = ::fixy::thread::run_beside_each(
-        kCtx, threads, ::fixy::thread::BesideCount<4>::check(std::size_t{4}).expect("four threads"),
+        grant_worker(), threads, ::fixy::thread::BesideCount<4>::check(std::size_t{4}).expect("four threads"),
         [&runs](::fixy::thread::BesideIndex) noexcept { static_cast<void>(runs.fetch_add_acq_rel(1)); },
         []() noexcept {});
     CRUCIBLE_FATAL_INVARIANT(ended.is_err() == is_refused);
@@ -384,8 +385,8 @@ void run_four(ParkedThreads<4>& threads, Atomic<std::uint32_t>& runs, bool is_re
 // The life of an owner under the limit: the third start of each call fails, no body runs, and
 // the two threads stay.  With a wide limit the next calls run.
 void live_under_a_limit(fp::ForkedChild const& forked) noexcept {
-    auto threads =
-        mint_parked_threads<4>(kCtx, ThreadOptions{.stack_bytes = kLargeStack}, os::SleepMilliseconds::constant<1>());
+    auto threads = mint_parked_threads<4>(grant_worker(), ThreadOptions{.stack_bytes = kLargeStack},
+                                          os::SleepMilliseconds::constant<1>());
     Atomic<std::uint32_t> runs{0};
     fp::limit_address_space(kTest, forked, ::fixy::ByteCount{kLargeStack * 5 / 2}).expect("the child takes a limit");
     for (std::uint32_t round = 0; round < 20; ++round) {
@@ -418,28 +419,30 @@ void test_late_refusal() noexcept {
 // of the call.  It takes a heap and a slot again, and the thread gave both back too.
 void test_foreign_tail() noexcept {
     run_with_both([](auto& source) noexcept {
-        run_joined(kCtx, source, []() noexcept { use_the_base(); }).expect("the source gives the body a thread");
+        run_joined(grant_worker(), source, []() noexcept {
+            use_the_base();
+        }).expect("the source gives the body a thread");
         std::uint32_t const heaps = ::foundation::alloc::alloc_root_.live_heaps();
         std::uint32_t const slots = ::foundation::live_thread_slots();
         has_tail_ended.store_release(false);
-        run_joined(kCtx, source, []() noexcept {
+        run_joined(grant_worker(), source, []() noexcept {
             take_a_tail();
             end_calling_thread();
         }).expect("the source gives the body a thread");
         CRUCIBLE_FATAL_INVARIANT(has_tail_ended.load_acquire());
         CRUCIBLE_FATAL_INVARIANT(::foundation::alloc::alloc_root_.live_heaps() == heaps);
         CRUCIBLE_FATAL_INVARIANT(::foundation::live_thread_slots() == slots);
-        run_joined(kCtx, source, []() noexcept {}).expect("the source gives the body a thread");
+        run_joined(grant_worker(), source, []() noexcept {}).expect("the source gives the body a thread");
     });
 }
 
 void test_float_flags() noexcept {
     run_with_both([](auto& source) noexcept {
-        run_joined(kCtx, source, []() noexcept {
+        run_joined(grant_worker(), source, []() noexcept {
             round_two_quotients();
             CRUCIBLE_FATAL_INVARIANT(has_exception_flag());
         }).expect("the source gives the body a thread");
-        auto [has_flag] = run_joined(kCtx, source, []() noexcept {
+        auto [has_flag] = run_joined(grant_worker(), source, []() noexcept {
                               return has_exception_flag();
                           }).expect("the source gives a thread");
         CRUCIBLE_FATAL_INVARIANT(!has_flag);
@@ -450,11 +453,11 @@ void test_float_flags() noexcept {
 // the control of its caller.
 void test_float_control() noexcept {
     run_with_both([](auto& source) noexcept {
-        auto [changed] = run_joined(kCtx, source, []() noexcept {
+        auto [changed] = run_joined(grant_worker(), source, []() noexcept {
                              ::foreign_fp::write_from_outside(::foreign_fp::kSetFlush);
                              return fp::current_thread(kTest);
                          }).expect("the source gives the body a thread");
-        auto [next] = run_joined(kCtx, source, [caller = os::FpControlWord::read_control()]() noexcept {
+        auto [next] = run_joined(grant_worker(), source, [caller = os::FpControlWord::read_control()]() noexcept {
                           CRUCIBLE_FATAL_INVARIANT(os::FpControlWord::read().has_same_control(caller));
                           return fp::current_thread(kTest);
                       }).expect("the source gives the body a thread");
@@ -466,18 +469,18 @@ void test_float_control() noexcept {
 // program goes on, the kept thread stays, and the next body has the control of its caller.
 void test_third_float_control() noexcept {
     run_with_both([]<typename Source>(Source& source) noexcept {
-        auto [first] = run_joined(kCtx, source, []() noexcept {
+        auto [first] = run_joined(grant_worker(), source, []() noexcept {
                            return fp::current_thread(kTest);
                        }).expect("the source gives the body a thread");
         ::foreign_fp::write_from_outside(::foreign_fp::kSetFlush);
-        auto [second] = run_joined(kCtx, source, [caller = os::FpControlWord::read_control()]() noexcept {
+        auto [second] = run_joined(grant_worker(), source, [caller = os::FpControlWord::read_control()]() noexcept {
                             CRUCIBLE_FATAL_INVARIANT(os::FpControlWord::read().has_same_control(caller));
                             ::foreign_fp::write_from_outside(::foreign_fp::kSetRoundToZero);
                             CRUCIBLE_FATAL_INVARIANT(!os::FpControlWord::read().has_same_control(caller));
                             return fp::current_thread(kTest);
                         }).expect("the source gives the body a thread");
         ::foreign_fp::write_from_outside(::foreign_fp::kClearFlush);
-        auto [third] = run_joined(kCtx, source, [caller = os::FpControlWord::read_control()]() noexcept {
+        auto [third] = run_joined(grant_worker(), source, [caller = os::FpControlWord::read_control()]() noexcept {
                            CRUCIBLE_FATAL_INVARIANT(os::FpControlWord::read().has_same_control(caller));
                            return fp::current_thread(kTest);
                        }).expect("the source gives the body a thread");
@@ -511,13 +514,13 @@ constexpr std::uint32_t kActs = 6;
 constexpr std::size_t kSeats = 6;
 
 [[nodiscard]] std::uint32_t policy_now() noexcept {
-    return ::fixy::sched::read_sched_attributes(kCtx, kGetAttr).expect("a thread reads its policy").policy;
+    return ::fixy::sched::read_sched_attributes(grant_worker(), kGetAttr).expect("a thread reads its policy").policy;
 }
 
 void take_policy(int policy) noexcept {
     os::KernelSchedAttr attributes{};
     attributes.policy = ::fixy::wrapping_narrow<std::uint32_t>(policy);
-    ::fixy::sched::apply_sched_attributes(kCtx, kSetAttr, attributes).expect("a policy that needs no right");
+    ::fixy::sched::apply_sched_attributes(grant_worker(), kSetAttr, attributes).expect("a policy that needs no right");
 }
 
 using Cell = ::foundation::ThreadLocalRef<parked_edges_test::CellTag, std::uint32_t>;
@@ -544,7 +547,7 @@ void act_as(Act act) noexcept {
             Cell{}.store(std::uint32_t{91});
             return;
         case Act::start_threads:
-            run_joined(kCtx, ThreadOptions{}, []() noexcept {}).expect("a body starts a thread");
+            run_joined(grant_worker(), ThreadOptions{}, []() noexcept {}).expect("a body starts a thread");
             return;
         case Act::nothing:
         default:
@@ -574,7 +577,8 @@ void run_round(Source& threads, Numbers& numbers, std::uint32_t depth) noexcept 
     std::uint32_t const policy = policy_now();
     Round round{};
     ::fixy::thread::run_beside_each(
-        kCtx, threads, ::fixy::thread::BesideCount<kSeats>::check(std::size_t{count}).expect("a count of the seats"),
+        grant_worker(), threads,
+        ::fixy::thread::BesideCount<kSeats>::check(std::size_t{count}).expect("a count of the seats"),
         [&round, count, acts, policy](::fixy::thread::BesideIndex index) noexcept {
             auto const at = ::foundation::core::Index<kSeats>::check(std::size_t{index.raw()}).expect("a seat");
             round.runs.with_element(
@@ -634,7 +638,8 @@ void test_mix() noexcept {
     std::uint32_t const heaps = ::foundation::alloc::alloc_root_.live_heaps();
     for (std::uint32_t life = 0; life < 20; ++life) {
         if constexpr (kHasOwner) {
-            auto threads = mint_parked_threads<kSeats>(kCtx, ThreadOptions{}, os::SleepMilliseconds::constant<1>());
+            auto threads =
+                mint_parked_threads<kSeats>(grant_worker(), ThreadOptions{}, os::SleepMilliseconds::constant<1>());
             run_rounds<kEndsThreads>(threads, numbers);
         } else {
             ThreadOptions const options{};

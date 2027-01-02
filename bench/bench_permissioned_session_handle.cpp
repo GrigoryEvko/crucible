@@ -67,18 +67,21 @@ struct BenchRegion {
     using permission_row = ::foundation::effects::Row<>;
 };
 
-constexpr auto kForeground = ::foundation::effects::testing::foreground();
+[[nodiscard]] constexpr auto grant_foreground() noexcept { return ::foundation::effects::testing::foreground(); }
 
 // The brand of the thread of the bench.  A pin takes a context of a named
 // thread, so the pinned forms pin under the branded foreground context.
 struct BenchThread final {};
-constexpr auto kBenchThread = ::foundation::effects::testing::foreground<BenchThread>();
+[[nodiscard]] constexpr auto grant_bench_thread() noexcept {
+    return ::foundation::effects::testing::foreground<BenchThread>();
+}
 
 using SendLoop = s::Loop<s::Send<Item, s::Continue>>;
 
-using EmptySetLoopHandle = decltype(s::mint_session<SendLoop>(kForeground, std::declval<FakeChannel>()));
+using EmptySetLoopHandle = decltype(s::mint_session<SendLoop>(grant_foreground(), std::declval<FakeChannel>()));
 using PermittedLoopHandle = decltype(s::mint_permissioned_session<SendLoop>(
-    kForeground, std::declval<FakeChannel>(), s::mint_permission_hold(perm::mint_permission_root<BenchRegion>())));
+    grant_foreground(), std::declval<FakeChannel>(),
+    s::mint_permission_hold(perm::mint_permission_root<BenchRegion>())));
 
 static_assert(sizeof(PermittedLoopHandle) == sizeof(EmptySetLoopHandle),
               "a permission set must take no storage in the handle");
@@ -172,7 +175,7 @@ template <CallerForm Form, typename Handle>
         item = value;
         return Handle{std::move(local)};
     } else if constexpr (Form == CallerForm::PinnedHandle) {
-        return s::HandleFactory::pin(kBenchThread, std::move(handle), [&item](auto pinned) noexcept {
+        return s::HandleFactory::pin(grant_bench_thread(), std::move(handle), [&item](auto pinned) noexcept {
             Item value = item;
             for (std::uint32_t sent = 0; sent < kSendsPerBody; ++sent) {
                 ++value;
@@ -183,7 +186,8 @@ template <CallerForm Form, typename Handle>
             return pinned;
         });
     } else if constexpr (Form == CallerForm::PinAlone) {
-        return s::HandleFactory::pin(kBenchThread, std::move(handle), [](auto pinned) noexcept { return pinned; });
+        return s::HandleFactory::pin(grant_bench_thread(), std::move(handle),
+                                     [](auto pinned) noexcept { return pinned; });
     } else {
         Item value = item + 1;
         make_item_opaque(value);
@@ -203,49 +207,49 @@ template <CallerForm Form, typename Handle>
 
 [[nodiscard]] bench::Report empty_set_send_local() {
     return send_loop<CallerForm::LocalHandle>("send, empty permission set, local handle (64 sends a body)",
-                                              s::mint_session<SendLoop>(kForeground, FakeChannel{}));
+                                              s::mint_session<SendLoop>(grant_foreground(), FakeChannel{}));
 }
 
 [[nodiscard]] bench::Report permitted_send_local() {
     return send_loop<CallerForm::LocalHandle>(
         "send, one permission in the set, local handle (64 sends a body)",
-        s::mint_permissioned_session<SendLoop>(kForeground, FakeChannel{},
+        s::mint_permissioned_session<SendLoop>(grant_foreground(), FakeChannel{},
                                                s::mint_permission_hold(perm::mint_permission_root<BenchRegion>())));
 }
 
 [[nodiscard]] bench::Report empty_set_send_in_caller_memory() {
     return send_loop<CallerForm::CallerMemory>("send, empty permission set, handle in caller memory",
-                                               s::mint_session<SendLoop>(kForeground, FakeChannel{}));
+                                               s::mint_session<SendLoop>(grant_foreground(), FakeChannel{}));
 }
 
 [[nodiscard]] bench::Report permitted_send_in_caller_memory() {
     return send_loop<CallerForm::CallerMemory>(
         "send, one permission in the set, handle in caller memory",
-        s::mint_permissioned_session<SendLoop>(kForeground, FakeChannel{},
+        s::mint_permissioned_session<SendLoop>(grant_foreground(), FakeChannel{},
                                                s::mint_permission_hold(perm::mint_permission_root<BenchRegion>())));
 }
 
 [[nodiscard]] bench::Report empty_set_send_pinned() {
     return send_loop<CallerForm::PinnedHandle>("send, empty permission set, pinned handle (64 sends a body)",
-                                               s::mint_session<SendLoop>(kForeground, FakeChannel{}));
+                                               s::mint_session<SendLoop>(grant_foreground(), FakeChannel{}));
 }
 
 [[nodiscard]] bench::Report permitted_send_pinned() {
     return send_loop<CallerForm::PinnedHandle>(
         "send, one permission in the set, pinned handle (64 sends a body)",
-        s::mint_permissioned_session<SendLoop>(kForeground, FakeChannel{},
+        s::mint_permissioned_session<SendLoop>(grant_foreground(), FakeChannel{},
                                                s::mint_permission_hold(perm::mint_permission_root<BenchRegion>())));
 }
 
 [[nodiscard]] bench::Report empty_set_pin_alone() {
     return send_loop<CallerForm::PinAlone>("pin and turn back, empty permission set, no send",
-                                           s::mint_session<SendLoop>(kForeground, FakeChannel{}));
+                                           s::mint_session<SendLoop>(grant_foreground(), FakeChannel{}));
 }
 
 [[nodiscard]] bench::Report permitted_pin_alone() {
     return send_loop<CallerForm::PinAlone>(
         "pin and turn back, one permission in the set, no send",
-        s::mint_permissioned_session<SendLoop>(kForeground, FakeChannel{},
+        s::mint_permissioned_session<SendLoop>(grant_foreground(), FakeChannel{},
                                                s::mint_permission_hold(perm::mint_permission_root<BenchRegion>())));
 }
 
@@ -358,7 +362,7 @@ template <typename Handle>
 [[nodiscard]] bench::Report finite_chain() {
     Item item = 0;
     auto report = bench::run("chain of 16 sends, finite protocol (mint, 16 sends, close)", [&] [[gnu::always_inline]] {
-        auto at_end = send_each(s::mint_session<SendChain>(kForeground, FakeChannel{}), item);
+        auto at_end = send_each(s::mint_session<SendChain>(grant_foreground(), FakeChannel{}), item);
         FakeChannel const channel = std::move(at_end).close();
         bench::do_not_optimize(channel.last);
     });
@@ -368,7 +372,7 @@ template <typename Handle>
 [[nodiscard]] bench::Report looped_chain() {
     Item item = 0;
     auto report = bench::run("chain of 16 sends, looped protocol (mint, 16 sends, detach)", [&] [[gnu::always_inline]] {
-        auto handle = s::mint_session<SendLoop>(kForeground, FakeChannel{});
+        auto handle = s::mint_session<SendLoop>(grant_foreground(), FakeChannel{});
         for (std::uint32_t sent = 0; sent < kChainSends; ++sent) {
             ++item;
             make_item_opaque(item);

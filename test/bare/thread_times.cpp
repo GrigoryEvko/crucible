@@ -56,7 +56,7 @@ using ::foundation::algebra::lattices::AffinityMask;
 using WorkerCtx =
     eff::Ctx<eff::Bg,
              eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
-constexpr WorkerCtx kCtx{eff::testing::bg()};
+[[nodiscard]] constexpr WorkerCtx grant_worker() noexcept { return WorkerCtx{eff::testing::bg()}; }
 constexpr std::size_t kWarmup = 20;
 constexpr std::size_t kMostSamples = 1000;
 constexpr std::size_t kKeptCalls = 64;
@@ -84,8 +84,8 @@ struct Cpus final {
 }
 
 [[nodiscard]] std::uint64_t read_nanoseconds() noexcept {
-    eff::cap::Nondet const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(kCtx);
-    auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(kCtx);
+    eff::cap::Nondet const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(grant_worker());
+    auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(grant_worker());
     return clock.read(nondet).expect("the monotonic clock gives a reading").peek();
 }
 
@@ -99,7 +99,7 @@ CallTimes call_threads(ThreadOptions const& options) noexcept {
     ::fixy::Atomic<std::uint64_t> last_begin{0};
     std::uint64_t const began = read_nanoseconds();
     ::fixy::thread::run_beside_each(
-        kCtx, options, ::fixy::thread::BesideCount<Count>::check(Count).expect("the count of the row"),
+        grant_worker(), options, ::fixy::thread::BesideCount<Count>::check(Count).expect("the count of the row"),
         [&last_begin](::fixy::thread::BesideIndex) noexcept {
             static_cast<void>(last_begin.fetch_max_acq_rel(read_nanoseconds()));
         },
@@ -152,10 +152,11 @@ void print_kept_row(ThreadOptions const& options) noexcept {
     Times times{};
     std::size_t sample = 0;
     for (std::size_t round = 0; round < kKeptRounds; ++round) {
-        auto threads = ::fixy::thread::mint_parked_threads<Count>(kCtx, options);
+        auto threads = ::fixy::thread::mint_parked_threads<Count>(grant_worker(), options);
         auto const call = [&threads]() noexcept {
             ::fixy::thread::run_beside_each(
-                kCtx, threads, ::fixy::thread::BesideCount<Count>::check(Count).expect("the count of the row"),
+                grant_worker(), threads,
+                ::fixy::thread::BesideCount<Count>::check(Count).expect("the count of the row"),
                 [](::fixy::thread::BesideIndex) noexcept {}, []() noexcept {})
                 .expect("the owner gives each body a thread");
         };
@@ -231,7 +232,7 @@ void print_all(Cpus const& cpus) noexcept {
     print_memory<128>(before, each);
     print_rows("one CPU each", each);
     print_rows("shared mask", shared);
-    ::fixy::thread::run_joined(kCtx, ThreadOptions{.affinity = cpus.all}, [&each]() noexcept {
+    ::fixy::thread::run_joined(grant_worker(), ThreadOptions{.affinity = cpus.all}, [&each]() noexcept {
         print_rows("free caller", each);
     }).expect("the host starts the caller of the rows");
     print_kept_row<2>(each);
@@ -257,7 +258,7 @@ std::uint8_t crucible::test::bare::run_bare_program() noexcept {
         ::fixy::report(::fixy::Sink::Err, "[skipped] the process has one CPU\n");
         return 0;
     }
-    ::fixy::thread::run_joined(kCtx, ThreadOptions{.affinity = cpus.caller}, [&cpus]() noexcept {
+    ::fixy::thread::run_joined(grant_worker(), ThreadOptions{.affinity = cpus.caller}, [&cpus]() noexcept {
         print_all(cpus);
     }).expect("the host starts the caller of the rows");
     return 0;

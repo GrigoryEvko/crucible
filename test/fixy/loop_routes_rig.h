@@ -37,7 +37,7 @@ using Items = ::fixy::HeapArray<float>;
 using Run = ::fixy::View<float const>;
 
 inline constexpr ::fixy::TestRunnerCtx kTestRunner{rig::eff::testing::test()};
-inline constexpr rig::PoolCtx kCtx{rig::eff::testing::bg()};
+[[nodiscard]] constexpr rig::PoolCtx grant_pool() noexcept { return rig::PoolCtx{rig::eff::testing::bg()}; }
 inline constexpr std::size_t kParts = 8;
 inline constexpr std::size_t kUnits = 64;
 // A budget past each cache.  With the facts of a host of more than one CPU, the rule
@@ -120,13 +120,13 @@ inline void check_each_is(Items const& items, float expected) noexcept {
 void check_shard_loops(auto const& make_parts, auto const& held, float expected, auto const&... inputs) noexcept {
     Items const fixed =
         ::fixy::with_region<rig::Written>(rig::make_items(), [&make_parts, &held, &inputs...](auto region) noexcept {
-            return spawn::mint_parallel_for<kParts>(kCtx, make_parts(), kLargeBudget, std::move(region),
+            return spawn::mint_parallel_for<kParts>(grant_pool(), make_parts(), kLargeBudget, std::move(region),
                                                     spawn::reads(inputs...), ShardBody{held});
         });
     check_each_is(fixed, expected);
     Items const counted =
         ::fixy::with_region<rig::Written>(rig::make_items(), [&make_parts, &held, &inputs...](auto region) noexcept {
-            return spawn::mint_parallel_for_n(kCtx, make_parts(), kLargeBudget, std::move(region),
+            return spawn::mint_parallel_for_n(grant_pool(), make_parts(), kLargeBudget, std::move(region),
                                               spawn::ShardCount{kParts}, spawn::reads(inputs...), ShardBody{held});
         });
     check_each_is(counted, expected);
@@ -150,8 +150,8 @@ void check_shard_routes(auto const& make_parts, auto const& held) noexcept {
 
 void check_cut_loop(auto const& make_parts, auto const& held, float expected, auto const&... windows) noexcept {
     Items const written = core::with_mut(rig::make_items(), [&make_parts, &held, &windows...](auto out) noexcept {
-        auto const result = spawn::for_each_cut(kCtx, make_parts(), kLargeBudget, kPlan, spawn::cuts(std::move(out)),
-                                                spawn::windows(windows...), CutBody{held});
+        auto const result = spawn::for_each_cut(grant_pool(), make_parts(), kLargeBudget, kPlan,
+                                                spawn::cuts(std::move(out)), spawn::windows(windows...), CutBody{held});
         CRUCIBLE_FATAL_INVARIANT(result.is_ok());
     });
     check_each_is(written, expected);
@@ -160,7 +160,7 @@ void check_cut_loop(auto const& make_parts, auto const& held, float expected, au
 template <core::GrainInputs Inputs>
 void run_grain_loop(auto const& make_parts, auto const& held, Run run, auto slots, auto... outputs) noexcept {
     auto const result =
-        spawn::for_each_grain_range<Inputs>(kCtx, make_parts(), kLargeBudget, kPlan, run, std::move(slots),
+        spawn::for_each_grain_range<Inputs>(grant_pool(), make_parts(), kLargeBudget, kPlan, run, std::move(slots),
                                             spawn::cuts(std::move(outputs)...), GrainBody{held});
     CRUCIBLE_FATAL_INVARIANT(result.is_ok());
 }

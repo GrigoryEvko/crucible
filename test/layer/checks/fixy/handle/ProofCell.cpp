@@ -3,8 +3,10 @@
 #include <fixy/handle/ProofCell.h>
 
 #include <fixy/Core.h>
+#include <fixy/Ctx.h>
 #include <foundation/Brand.h>
 #include <foundation/core/BumpArena.h>
+#include <foundation/effects/Ctx.h>
 
 // A cell outside of the base with the shape and the marks of a ProofCell.  Nothing checks
 // its doors, so the member check of a class reads it as a class of its own.
@@ -45,6 +47,17 @@ using Cell = ProofCell<Counter, ProbeProof>;
 static_assert(ThreadProof<ProbeProof>);
 static_assert(!ThreadProof<PlainToken>);
 static_assert(!ThreadProof<int>);
+// Each thread can hold a source of a context and a context, so neither is the proof of a cell.
+namespace eff = ::foundation::effects;
+template <class CtxT>
+inline constexpr bool proves_a_cell_v = ThreadProof<CtxT> || ThreadProof<eff::cap_type_of_t<CtxT>>;
+struct ThreadBrand {};
+using NamedCtx = eff::child_context_t<::fixy::BgLoadCtx, ThreadBrand>;
+static_assert(!proves_a_cell_v<::fixy::BgLoadCtx> && !proves_a_cell_v<::fixy::InitLoadCtx>
+              && !proves_a_cell_v<::fixy::HotFgCtx> && !proves_a_cell_v<NamedCtx>
+              && !proves_a_cell_v<eff::Ctx<eff::ctx_cap::BrandedFg<ThreadBrand>, eff::Row<>>>
+              && !proves_a_cell_v<eff::held_context_t<::fixy::BgLoadCtx, ::foundation::GateLevel{1}>>
+              && !proves_a_cell_v<eff::held_context_t<NamedCtx, ::foundation::GateLevel{1}>>);
 static_assert(!std::is_copy_constructible_v<Cell>);
 static_assert(!std::is_move_constructible_v<Cell>);
 static_assert(sizeof(Cell) == sizeof(Counter));

@@ -29,7 +29,9 @@ namespace {
 // The views of the replay chain are minted on the thread that holds a
 // Vigil's producer claim.  These benches run the chain without a Vigil,
 // so they take that context from the test door.
-constexpr VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<Vigil>();
+[[nodiscard]] constexpr VigilFgCtx grant_foreground() noexcept {
+    return ::foundation::effects::testing::foreground<Vigil>();
+}
 
 // The bytes of each slot of a region.
 using SlotBytes = ::fixy::Quantity<::fixy::unit::Byte, uint64_t>;
@@ -121,7 +123,7 @@ private:
 // A walk that reads addresses takes the proof of the pool by value, as a kernel
 // holds it: through a reference, each op would load the pool from memory again.
 ReplayStatus walk_advance_only(ReplayEngine& engine, ::fixy::View<const TraceEntry> ops) {
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
     engine.reset(av);
     ReplayStatus last = ReplayStatus::MATCH;
     for (const TraceEntry& op : ops) {
@@ -132,7 +134,7 @@ ReplayStatus walk_advance_only(ReplayEngine& engine, ::fixy::View<const TraceEnt
 
 ::fixy::Option<::fixy::RunAddress> walk_advance_output(ReplayEngine& engine, PoolAllocator::BackedView pool,
                                                        ::fixy::View<const TraceEntry> ops) {
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
     engine.reset(av);
     ::fixy::Option<::fixy::RunAddress> last_ptr{::fixy::none};
     for (const TraceEntry& op : ops) {
@@ -146,7 +148,7 @@ ReplayStatus walk_advance_only(ReplayEngine& engine, ::fixy::View<const TraceEnt
 
 ::fixy::Option<::fixy::RunAddress> walk_advance_both(ReplayEngine& engine, PoolAllocator::BackedView pool,
                                                      ::fixy::View<const TraceEntry> ops) {
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
     engine.reset(av);
     ::fixy::Option<::fixy::RunAddress> last_ptr{::fixy::none};
     for (const TraceEntry& op : ops) {

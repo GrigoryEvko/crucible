@@ -51,6 +51,13 @@ struct by_arguments final {};
 struct names_one_object final {};
 struct refers_static final {};
 struct thread_bound final {};
+// A class that no object of static storage holds, because a body that captures nothing
+// reaches such an object.  Each source of a context states it (foundation/effects/Ctx.h).
+// Only the quarantine plugin reads the mark, as it reads thread_bound{} for this rule (the
+// thread-bound statics).  The mark says nothing about one owner thread: each thread can hold
+// a source of its own.  So a class with this mark alone is no token of a door, and a cell of
+// one proven value takes no proof of it (the proof of a door of foundation/Transfer.h).
+struct no_static_storage final {};
 struct payload_cell final {};
 // A plain cell that the protocol of its holder hands from one thread to
 // another, as a cell of a ring is.  Its steps are plain, so the class states no

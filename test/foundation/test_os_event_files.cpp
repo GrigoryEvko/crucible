@@ -56,7 +56,7 @@ namespace eff = ::foundation::effects;
 namespace os = ::foundation::os;
 
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
-constexpr ::fixy::BgLoadCtx kStarter{eff::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_starter() noexcept { return ::fixy::BgLoadCtx{eff::testing::bg()}; }
 constexpr eff::Test kTags = eff::testing::test();
 
 // The words of the door are the ones of the kernel.
@@ -171,7 +171,7 @@ void test_another_thread_wakes_the_sleeper(::fixy::Option<crucible::test::Filter
     auto read_beside_the_threads = [&shared, &refused, before](os::FileReads& reads) noexcept {
         SleeperThread sleeper{shared};
         WakerThread waker{shared, refused};
-        ::fixy::thread::run_joined_raw_probe(kStarter, kTest, "two threads share a waker on purpose",
+        ::fixy::thread::run_joined_raw_probe(grant_starter(), kTest, "two threads share a waker on purpose",
                                              ::fixy::thread::ThreadOptions{}, std::move(sleeper), std::move(waker))
             .expect("the host starts the two threads of the test");
         core::FixedText<16> text{};
@@ -264,7 +264,7 @@ struct GroupFreezer {
     if (!name_child(*group, parent) || !test_child_group::make_group(text_of((*group).folder.c_text()))) return false;
     GroupSleeper sleeper{group};
     GroupFreezer freezer{group};
-    ::fixy::thread::run_joined_raw_probe(kStarter, kTest, "two threads share the paths of a group on purpose",
+    ::fixy::thread::run_joined_raw_probe(grant_starter(), kTest, "two threads share the paths of a group on purpose",
                                          ::fixy::thread::ThreadOptions{}, std::move(sleeper), std::move(freezer))
         .expect("the host starts the two threads of the test");
     // The sleeper removed the group, unless the build gives no table of descriptors.
@@ -306,8 +306,8 @@ struct RefusedSleeper {
 };
 
 void test_a_refused_sleep_tells_no_time() {
-    ::fixy::thread::run_joined_raw_probe(kStarter, kTest, "one thread shares nothing", ::fixy::thread::ThreadOptions{},
-                                         RefusedSleeper{})
+    ::fixy::thread::run_joined_raw_probe(grant_starter(), kTest, "one thread shares nothing",
+                                         ::fixy::thread::ThreadOptions{}, RefusedSleeper{})
         .expect("the host starts the thread of the test");
 }
 
@@ -324,7 +324,7 @@ void test_a_start_leaves_the_requests_of_the_program() {
     auto const opened = test_program_files::open_queue_with_notice();
     for (test_program_files::QueueNumber const queue : opened) {
         CRUCIBLE_TEST_ASSERT(kTest, test_program_files::has_notice(queue));
-        ::fixy::thread::run_joined_raw_probe(kStarter, kTest, "one thread shares nothing",
+        ::fixy::thread::run_joined_raw_probe(grant_starter(), kTest, "one thread shares nothing",
                                              ::fixy::thread::ThreadOptions{}, StartingThread{})
             .expect("the host starts the thread of the test");
         CRUCIBLE_TEST_ASSERT(kTest, test_program_files::has_notice(queue));
@@ -358,8 +358,8 @@ struct NumberedThread {
 };
 
 void test_no_file_of_the_thread_takes_a_report() {
-    ::fixy::thread::run_joined_raw_probe(kStarter, kTest, "one thread shares nothing", ::fixy::thread::ThreadOptions{},
-                                         NumberedThread{})
+    ::fixy::thread::run_joined_raw_probe(grant_starter(), kTest, "one thread shares nothing",
+                                         ::fixy::thread::ThreadOptions{}, NumberedThread{})
         .expect("the host starts the thread of the test");
 }
 
@@ -382,7 +382,7 @@ struct ReportingThread {
 void test_a_report_finds_the_stream_of_the_process(test_program_files::StreamKind kind,
                                                    ::fixy::Option<crucible::test::FilteredSyscall> refused) {
     auto const text = test_program_files::read_reports_of(kind, [&refused]() noexcept {
-        ::fixy::thread::run_joined_raw_probe(kStarter, kTest, "one thread shares nothing",
+        ::fixy::thread::run_joined_raw_probe(grant_starter(), kTest, "one thread shares nothing",
                                              ::fixy::thread::ThreadOptions{}, ReportingThread{refused})
             .expect("the host starts the thread of the test");
     });

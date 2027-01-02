@@ -68,7 +68,7 @@ using pages::has_memory_helper;
 using pages::MemoryHelper;
 
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
-constexpr ::fixy::BgLoadCtx kSetter{eff::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_setter() noexcept { return ::fixy::BgLoadCtx{eff::testing::bg()}; }
 
 constexpr std::uint64_t kMillisecond = 1000000;
 constexpr std::size_t kSpanBytes = std::size_t{16} << 20;
@@ -108,7 +108,7 @@ constexpr std::uint32_t kExitRounds = kHasSanitizer ? 10 : 50;
 [[nodiscard]] std::uint64_t count_starts() noexcept { return pages::memory_helper_counts().starts; }
 
 void sleep_for_a_millisecond() noexcept {
-    static_cast<void>(::fixy::time::mint_bounded_sleep<kMillisecond>(kSetter).sleep_for(kMillisecond));
+    static_cast<void>(::fixy::time::mint_bounded_sleep<kMillisecond>(grant_setter()).sleep_for(kMillisecond));
 }
 
 template <class Condition>
@@ -127,7 +127,7 @@ void wait_until(Condition const& condition) noexcept {
 
 void set_helper(MemoryHelper setting, std::uint64_t decay) noexcept {
     pages::set_memory_helper_decay(kTest, os::Nanoseconds{decay});
-    pages::set_memory_helper(kSetter, setting);
+    pages::set_memory_helper(grant_setter(), setting);
 }
 
 template <class Body>
@@ -154,7 +154,7 @@ void use_a_helper_of_its_own() noexcept {
     }
     CRUCIBLE_TEST_ASSERT(kTest, count_starts() != 0);
     wait_until([held] noexcept { return alloc::process_held_memory.held().raw() + kSpanBytes <= held; });
-    pages::set_memory_helper(kSetter, MemoryHelper::off);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::off);
     CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper());
 }
 
@@ -168,7 +168,7 @@ void use_a_helper_of_its_own() noexcept {
             CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper() && count_starts() == 0);
             alloc::UnwrittenSpan const own = take_a_wide_span();
             CRUCIBLE_TEST_ASSERT(kTest, has_memory_helper() && count_starts() == 1);
-            pages::set_memory_helper(kSetter, MemoryHelper::off);
+            pages::set_memory_helper(grant_setter(), MemoryHelper::off);
             CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper());
         });
     }
@@ -179,11 +179,12 @@ void use_a_helper_of_its_own() noexcept {
 // the thread stays on that node.  It keeps its last CPU until the end of its process.
 [[maybe_unused]] void leave_the_node(os::NumaNodeId node) noexcept {
     namespace sc = ::fixy::atom::syscall;
-    auto const read_key = ::fixy::mint_grant_key<sc::SyscallId::sched_getaffinity>(kSetter);
-    auto const set_key = ::fixy::mint_grant_key<sc::SyscallId::sched_setaffinity>(kSetter);
-    auto const cpus = ::fixy::sched::read_affinity(kSetter, read_key).expect("the kernel gives the CPUs of the thread");
+    auto const read_key = ::fixy::mint_grant_key<sc::SyscallId::sched_getaffinity>(grant_setter());
+    auto const set_key = ::fixy::mint_grant_key<sc::SyscallId::sched_setaffinity>(grant_setter());
+    auto const cpus =
+        ::fixy::sched::read_affinity(grant_setter(), read_key).expect("the kernel gives the CPUs of the thread");
     for (::fixy::CpuIndex const cpu : cpus) {
-        ::fixy::sched::apply_affinity_to_cpu(kSetter, read_key, set_key, cpu)
+        ::fixy::sched::apply_affinity_to_cpu(grant_setter(), read_key, set_key, cpu)
             .expect("the thread can use each CPU of its mask")
             .keep();
         if (os::current_node().expect("the kernel gives the node of the thread") != node) return;
@@ -195,7 +196,7 @@ void use_a_helper_of_its_own() noexcept {
 // the child on another node.  So both takes name node 0, which each host has, and the child leaves that node.
 [[maybe_unused]] void child_that_maps_nothing_has_a_helper() noexcept {
     constexpr os::NumaNodeId kNodeZero = os::NumaNodeId::constant<0>();
-    pages::set_memory_helper(kSetter, MemoryHelper::on);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::on);
     core::Option<alloc::UnwrittenSpan> live = core::some(take_a_wide_span(os::Placement::on_node(kNodeZero)));
     require_clean_child(kLongestChild, [&live] noexcept {
         std::size_t const held = alloc::process_held_memory.held().raw();
@@ -205,7 +206,7 @@ void use_a_helper_of_its_own() noexcept {
         alloc::UnwrittenSpan const again = take_a_wide_span(os::Placement::on_node(kNodeZero));
         CRUCIBLE_TEST_ASSERT(kTest, alloc::process_held_memory.held().raw() == held);
         CRUCIBLE_TEST_ASSERT(kTest, has_memory_helper() && count_starts() == 1);
-        pages::set_memory_helper(kSetter, MemoryHelper::off);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::off);
     });
 }
 
@@ -225,8 +226,8 @@ void fork_beside(Moment const& has_come, First const& first_work, Second const& 
             work();
     };
     ::fixy::thread::run_joined_raw_probe(
-        kSetter, kTest, "the threads share the helper of the process on purpose", ::fixy::thread::ThreadOptions{},
-        [&repeat, &first_work] noexcept { repeat(first_work); },
+        grant_setter(), kTest, "the threads share the helper of the process on purpose",
+        ::fixy::thread::ThreadOptions{}, [&repeat, &first_work] noexcept { repeat(first_work); },
         [&repeat, &second_work] noexcept { repeat(second_work); },
         [&has_ended, &has_come, &body] noexcept {
             for (std::uint32_t fork = 0; fork < kForksAtAMoment; ++fork) {
@@ -244,15 +245,15 @@ void fork_beside(Moment const& has_come, First const& first_work, Second const& 
 [[maybe_unused]] void forks_meet_the_turn() noexcept {
     set_helper(MemoryHelper::on, kMillisecond / 10);
     auto const stop_and_start = [] noexcept {
-        pages::set_memory_helper(kSetter, MemoryHelper::off);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::off);
         static_cast<void>(take_a_wide_span());
-        pages::set_memory_helper(kSetter, MemoryHelper::on);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::on);
     };
     auto const is_stopping = [] noexcept {
         return pages::detail::memory_helper_cell.thread.run() == pages::MemoryHelperRun::stops;
     };
     fork_beside(is_stopping, stop_and_start, stop_and_start, [] noexcept {
-        pages::set_memory_helper(kSetter, MemoryHelper::on);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::on);
         use_a_helper_of_its_own();
     });
 }
@@ -290,12 +291,12 @@ constinit core::Atomic<std::uint32_t> has_last_fork{0};
     static_assert(kLiveBytes < pages::kHelperStartBytes.raw() && kLargeBytes >= pages::kAutomaticStartBytes.raw());
     alloc::UnwrittenSpan const live = take_a_span(kLiveBytes);
     ::fixy::thread::OwnedThread setter =
-        ::fixy::thread::mint_owned_thread(kSetter, ::fixy::thread::ThreadOptions{}, [] noexcept {
+        ::fixy::thread::mint_owned_thread(grant_setter(), ::fixy::thread::ThreadOptions{}, [] noexcept {
             while (has_last_fork.load_acquire() == 0) {
-                pages::set_memory_helper(kSetter, MemoryHelper::on);
-                pages::set_memory_helper(kSetter, MemoryHelper::automatic);
-                pages::set_memory_helper(kSetter, MemoryHelper::off);
-                pages::set_memory_helper(kSetter, MemoryHelper::automatic);
+                pages::set_memory_helper(grant_setter(), MemoryHelper::on);
+                pages::set_memory_helper(grant_setter(), MemoryHelper::automatic);
+                pages::set_memory_helper(grant_setter(), MemoryHelper::off);
+                pages::set_memory_helper(grant_setter(), MemoryHelper::automatic);
             }
         }).expect("the host starts the thread that changes the setting");
     // The first start of a child takes the blocks of this thread, so the count stays the same from then on.
@@ -315,7 +316,7 @@ constinit core::Atomic<std::uint32_t> has_last_fork{0};
                               }
                               alloc::UnwrittenSpan const large = take_a_span(kLargeBytes);
                               CRUCIBLE_TEST_ASSERT(kTest, has_memory_helper() && "a large map started no helper");
-                              pages::set_memory_helper(kSetter, MemoryHelper::off);
+                              pages::set_memory_helper(grant_setter(), MemoryHelper::off);
                           }).expect("the test starts a child");
         fp::ChildReport const report =
             fp::wait_within(std::move(child), kLongestChild).expect("the test waits for its child");
@@ -332,23 +333,23 @@ constinit core::Atomic<std::uint32_t> has_last_fork{0};
 // The same with no race: the case writes the setting alone, as the first step of set_memory_helper does, and forks
 // before the second step changes the start.
 [[maybe_unused]] void fork_between_the_setting_and_its_start() noexcept {
-    ::fixy::thread::mint_owned_thread(kSetter, ::fixy::thread::ThreadOptions{}, [] noexcept {})
+    ::fixy::thread::mint_owned_thread(grant_setter(), ::fixy::thread::ThreadOptions{}, [] noexcept {})
         .expect("the host starts a thread")
         .join();
     // The start of MemoryHelper::on waits for its limit, and the setting is automatic then.
-    pages::set_memory_helper(kSetter, MemoryHelper::on);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::on);
     pages::detail::memory_helper_cell.setting.store_release(MemoryHelper::automatic);
     require_clean_child(kLongestChild, [] noexcept {
         static_cast<void>(take_a_wide_span());
         CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper() && count_starts() == 0 && "a small map started a helper");
     });
     // No start is there, and the setting is automatic then.
-    pages::set_memory_helper(kSetter, MemoryHelper::off);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::off);
     pages::detail::memory_helper_cell.setting.store_release(MemoryHelper::automatic);
     require_clean_child(kLongestChild, [] noexcept {
         alloc::UnwrittenSpan const large = take_a_span(std::size_t{512} << 20);
         CRUCIBLE_TEST_ASSERT(kTest, has_memory_helper() && "a large map started no helper");
-        pages::set_memory_helper(kSetter, MemoryHelper::off);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::off);
     });
 }
 
@@ -365,14 +366,14 @@ void change_to_on_beside_large_maps_has_a_helper() noexcept {
             alloc::process_held_memory.look_at_large_map();
     };
     ::fixy::thread::run_joined_raw_probe(
-        kSetter, kTest, "the threads share the helper of the process on purpose", ::fixy::thread::ThreadOptions{},
-        [&look] noexcept { look(); }, [&look] noexcept { look(); }, [&look] noexcept { look(); },
-        [&look] noexcept { look(); },
+        grant_setter(), kTest, "the threads share the helper of the process on purpose",
+        ::fixy::thread::ThreadOptions{}, [&look] noexcept { look(); }, [&look] noexcept { look(); },
+        [&look] noexcept { look(); }, [&look] noexcept { look(); },
         [&has_ended, &lost_starts] noexcept {
             for (std::uint32_t round = 0; round < kRounds; ++round) {
-                pages::set_memory_helper(kSetter, MemoryHelper::off);
-                pages::set_memory_helper(kSetter, MemoryHelper::automatic);
-                pages::set_memory_helper(kSetter, MemoryHelper::on);
+                pages::set_memory_helper(grant_setter(), MemoryHelper::off);
+                pages::set_memory_helper(grant_setter(), MemoryHelper::automatic);
+                pages::set_memory_helper(grant_setter(), MemoryHelper::on);
                 // No take comes, so nothing but the change can start the helper.
                 for (std::uint32_t waits = 0; waits < 20 && !has_memory_helper(); ++waits)
                     sleep_for_a_millisecond();
@@ -394,7 +395,7 @@ void change_to_on_beside_large_maps_has_a_helper() noexcept {
 [[maybe_unused]] void child_of_a_child_has_a_helper(MemoryHelper setting) noexcept {
     alloc::UnwrittenSpan const live = take_a_span(std::size_t{512} << 20);
     pages::set_memory_helper_decay(kTest, os::Nanoseconds{kMillisecond});
-    pages::set_memory_helper(kSetter, MemoryHelper::off);
+    pages::set_memory_helper(grant_setter(), MemoryHelper::off);
     auto const start_own_helper = [setting] noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper() && count_starts() == 0);
         // A free span of the parent can serve the take, and only a map runs the start of the large maps.
@@ -403,25 +404,25 @@ void change_to_on_beside_large_maps_has_a_helper() noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, has_memory_helper() && count_starts() == 1);
     };
     // The base starts a thread, so the automatic helper is not the first one of the process.
-    ::fixy::thread::mint_owned_thread(kSetter, ::fixy::thread::ThreadOptions{}, [] noexcept {})
+    ::fixy::thread::mint_owned_thread(grant_setter(), ::fixy::thread::ThreadOptions{}, [] noexcept {})
         .expect("the host starts a thread")
         .join();
     // The change to on would start the helper here, because the process holds more than its limit.  So the parent makes
     // the change in the first child of a case with on, and it makes it here with automatic.
-    if (setting == MemoryHelper::automatic) pages::set_memory_helper(kSetter, setting);
+    if (setting == MemoryHelper::automatic) pages::set_memory_helper(grant_setter(), setting);
     auto const fork_two_times = [&start_own_helper, setting] noexcept {
         require_clean_child(kLongestChild, [&start_own_helper, setting] noexcept {
             if (setting == MemoryHelper::on) {
-                pages::set_memory_helper(kSetter, setting);
+                pages::set_memory_helper(grant_setter(), setting);
                 CRUCIBLE_TEST_ASSERT(kTest, has_memory_helper());
                 require_clean_child(kLongestChild, [&start_own_helper] noexcept { start_own_helper(); });
-                pages::set_memory_helper(kSetter, MemoryHelper::off);
+                pages::set_memory_helper(grant_setter(), MemoryHelper::off);
                 return;
             }
             require_clean_child(kLongestChild, [&start_own_helper] noexcept { start_own_helper(); });
             start_own_helper();
             require_clean_child(kLongestChild, [&start_own_helper] noexcept { start_own_helper(); });
-            pages::set_memory_helper(kSetter, MemoryHelper::off);
+            pages::set_memory_helper(grant_setter(), MemoryHelper::off);
             CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper());
         });
     };
@@ -444,13 +445,13 @@ void settings_work_after_a_race_of_changes() noexcept {
             state = state * 1664525U + 1013904223U;
             switch ((state >> 16) % 6) {
                 case 0:
-                    pages::set_memory_helper(kSetter, MemoryHelper::off);
+                    pages::set_memory_helper(grant_setter(), MemoryHelper::off);
                     break;
                 case 1:
-                    pages::set_memory_helper(kSetter, MemoryHelper::on);
+                    pages::set_memory_helper(grant_setter(), MemoryHelper::on);
                     break;
                 case 2:
-                    pages::set_memory_helper(kSetter, MemoryHelper::automatic);
+                    pages::set_memory_helper(grant_setter(), MemoryHelper::automatic);
                     break;
                 case 3:
                     static_cast<void>(take_a_wide_span());
@@ -463,17 +464,17 @@ void settings_work_after_a_race_of_changes() noexcept {
     };
     for (std::uint32_t number = 0; number < kRaces; ++number) {
         ::fixy::thread::run_joined_raw_probe(
-            kSetter, kTest, "the threads share the helper of the process on purpose", ::fixy::thread::ThreadOptions{},
-            [&race, number] noexcept { race(3 * number + 1); }, [&race, number] noexcept { race(3 * number + 2); },
-            [&race, number] noexcept { race(3 * number + 3); })
+            grant_setter(), kTest, "the threads share the helper of the process on purpose",
+            ::fixy::thread::ThreadOptions{}, [&race, number] noexcept { race(3 * number + 1); },
+            [&race, number] noexcept { race(3 * number + 2); }, [&race, number] noexcept { race(3 * number + 3); })
             .expect("the host starts the threads of the case");
-        pages::set_memory_helper(kSetter, MemoryHelper::off);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::off);
         CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper());
-        pages::set_memory_helper(kSetter, MemoryHelper::on);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::on);
         CRUCIBLE_TEST_ASSERT(kTest, has_memory_helper());
-        pages::set_memory_helper(kSetter, MemoryHelper::off);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::off);
         CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper());
-        pages::set_memory_helper(kSetter, MemoryHelper::automatic);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::automatic);
         CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper());
         alloc::process_held_memory.look_at_large_map();
         CRUCIBLE_TEST_ASSERT(kTest, has_memory_helper());
@@ -491,7 +492,8 @@ void settings_work_after_a_race_of_changes() noexcept {
     core::Atomic<std::uint32_t> has_purger{0};
     core::Atomic<std::uint32_t> has_ended{0};
     ::fixy::thread::run_joined_raw_probe(
-        kSetter, kTest, "the threads share the purger of the process on purpose", ::fixy::thread::ThreadOptions{},
+        grant_setter(), kTest, "the threads share the purger of the process on purpose",
+        ::fixy::thread::ThreadOptions{},
         [&has_purger, &has_ended] noexcept {
             ::fixy::Box<pages::HostChunkPurger> const purger = own_the_purger();
             has_purger.store_release(1);
@@ -534,7 +536,7 @@ void setting_off_leaves_one_thread() noexcept {
     for (std::uint32_t round = 0; round < kOffRounds; ++round) {
         set_helper(MemoryHelper::on, kMillisecond / 100);
         static_cast<void>(take_a_wide_span());
-        pages::set_memory_helper(kSetter, MemoryHelper::off);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::off);
         CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper());
 #if !defined(__SANITIZE_THREAD__)
         if (count_threads_of_kernel() != 1) ++late;
@@ -617,7 +619,7 @@ template <class Body>
 void run_case(core::TextView name, Body body) noexcept {
     require_clean_child(kLongestCase, [body] noexcept {
         body();
-        pages::set_memory_helper(kSetter, MemoryHelper::off);
+        pages::set_memory_helper(grant_setter(), MemoryHelper::off);
     });
     core::report(core::Sink::Out, "  {}: PASSED\n", name);
 }

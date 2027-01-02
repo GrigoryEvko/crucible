@@ -29,8 +29,7 @@
 
 using namespace crucible;
 
-static const auto BG = ::foundation::effects::testing::bg();
-static constexpr auto A = BG.alloc;
+static constexpr auto A = ::foundation::effects::testing::bg().alloc;
 
 // The block size of each arena of the bench.
 static constexpr ::fixy::Quantity<::fixy::unit::Byte, size_t> kArenaBlock{size_t{1} << 18};

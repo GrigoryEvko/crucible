@@ -46,8 +46,12 @@ using ::fixy::thread::MemoryPolicyUser;
 using ::foundation::os::Errno;
 
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-constexpr ::fixy::InitLoadCtx kInit{::foundation::effects::testing::init()};
-constexpr ::fixy::BgLoadCtx kBg{::foundation::effects::testing::bg()};
+[[nodiscard]] constexpr ::fixy::InitLoadCtx grant_init() noexcept {
+    return ::fixy::InitLoadCtx{::foundation::effects::testing::init()};
+}
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_bg() noexcept {
+    return ::fixy::BgLoadCtx{::foundation::effects::testing::bg()};
+}
 constexpr fp::WaitLimit kChildLimit{30000};
 
 [[nodiscard]] MemoryPolicyUser user_of(std::size_t number) noexcept {
@@ -56,13 +60,13 @@ constexpr fp::WaitLimit kChildLimit{30000};
 
 // A join on a host with two memory nodes.
 [[nodiscard]] MemoryPolicyAnswer join(MemoryPolicyUser user) noexcept {
-    return ::fixy::thread::join_local_memory_policy(kInit, MemoryNodeCount{2U}, user);
+    return ::fixy::thread::join_local_memory_policy(grant_init(), MemoryNodeCount{2U}, user);
 }
 
 // Runs the body on a new thread, which has the default policy of the main thread.
 template <class Body>
 void run_on_a_thread(Body body) {
-    ::fixy::thread::run_joined(kBg, ::fixy::thread::ThreadOptions{}, std::move(body))
+    ::fixy::thread::run_joined(grant_bg(), ::fixy::thread::ThreadOptions{}, std::move(body))
         .expect("the host starts the thread of the case");
 }
 
@@ -202,7 +206,7 @@ void no_call_without_a_need() {
     run_on_a_thread([]() noexcept {
         if (!forbid_policy_calls()) return;
         MemoryPolicyUser const user = user_of(5);
-        CRUCIBLE_FATAL_INVARIANT(::fixy::thread::join_local_memory_policy(kInit, MemoryNodeCount{1U}, user)
+        CRUCIBLE_FATAL_INVARIANT(::fixy::thread::join_local_memory_policy(grant_init(), MemoryNodeCount{1U}, user)
                                  == MemoryPolicyAnswer::one_node);
         CRUCIBLE_FATAL_INVARIANT(memory_policy_of(user) == MemoryPolicyAnswer::one_node);
         leave_local_memory_policy(user);

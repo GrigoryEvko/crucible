@@ -41,14 +41,13 @@ using ::fixy::ToleranceLattice;
 namespace names = crucible::recipe_names;
 
 auto g_test = ::foundation::effects::testing::test();
-auto g_init = ::foundation::effects::testing::init();
 inline ::foundation::effects::Alloc alloc_cap() noexcept { return g_test.alloc; }
-inline ::foundation::effects::Init init_cap() noexcept { return g_init; }
+inline ::foundation::effects::Init init_cap() noexcept { return ::foundation::effects::testing::init(); }
 
 // A context whose row is empty, which each read of the registry admits.
-constexpr ::fixy::HotFgCtx kPure = ::foundation::effects::testing::foreground();
+[[nodiscard]] constexpr ::fixy::HotFgCtx grant_pure() noexcept { return ::foundation::effects::testing::foreground(); }
 
-[[nodiscard]] inline auto entries_view(const RecipeRegistry& reg) noexcept { return reg.entries(kPure).value(); }
+[[nodiscard]] inline auto entries_view(const RecipeRegistry& reg) noexcept { return reg.entries(grant_pure()).value(); }
 
 using RecipeRef = RecipeRegistry::RecipeRef;
 
@@ -135,7 +134,7 @@ template <class Found>
     RecipeRegistry reg{::fixy::to(pool), alloc_cap()};
 
     {
-        auto pinned = reg.by_name_pinned<Tolerance::BITEXACT>(kPure, names::kF32Strict);
+        auto pinned = reg.by_name_pinned<Tolerance::BITEXACT>(grant_pure(), names::kF32Strict);
         static_assert(std::is_same_v<decltype(pinned), PinnedLookup<Tolerance::BITEXACT>>);
         auto const tier = hit(std::move(pinned));
         CRUCIBLE_TEST_ASSERT(kTest, tier.peek()->determinism == ReductionDeterminism::BITEXACT_STRICT);
@@ -143,7 +142,7 @@ template <class Found>
 
     // A recipe admits at any pin weaker than its own class.
     {
-        auto pinned = reg.by_name_pinned<Tolerance::RELAXED>(kPure, names::kF32Strict);
+        auto pinned = reg.by_name_pinned<Tolerance::RELAXED>(grant_pure(), names::kF32Strict);
         CRUCIBLE_TEST_ASSERT(kTest, pinned.is_ok());
         static_assert(std::is_same_v<decltype(pinned), PinnedLookup<Tolerance::RELAXED>>);
     }
@@ -152,7 +151,7 @@ template <class Found>
     // recipe, several ULP wide, reaching a consumer that was written
     // against bit-exact results.
     {
-        CRUCIBLE_TEST_ASSERT(kTest, miss(reg.by_name_pinned<Tolerance::BITEXACT>(kPure, names::kF32Ordered))
+        CRUCIBLE_TEST_ASSERT(kTest, miss(reg.by_name_pinned<Tolerance::BITEXACT>(grant_pure(), names::kF32Ordered))
                                         == RecipeError::ToleranceMismatch);
     }
 
@@ -161,15 +160,15 @@ template <class Found>
     // pin strength.  Pinning only adds a gate, it never changes what
     // the unpinned lookup would have reported.
     {
-        CRUCIBLE_TEST_ASSERT(kTest, miss(reg.by_name_pinned<Tolerance::RELAXED>(kPure, "nonexistent_recipe"))
+        CRUCIBLE_TEST_ASSERT(kTest, miss(reg.by_name_pinned<Tolerance::RELAXED>(grant_pure(), "nonexistent_recipe"))
                                         == RecipeError::NameNotFound);
-        CRUCIBLE_TEST_ASSERT(kTest, miss(reg.by_name_pinned<Tolerance::BITEXACT>(kPure, "does_not_exist"))
+        CRUCIBLE_TEST_ASSERT(kTest, miss(reg.by_name_pinned<Tolerance::BITEXACT>(grant_pure(), "does_not_exist"))
                                         == RecipeError::NameNotFound);
     }
 
     {
-        const RecipeHash hash = hit(reg.by_name(kPure, names::kF32Strict))->hash;
-        auto const tier = hit(reg.by_hash_pinned<Tolerance::BITEXACT>(kPure, hash));
+        const RecipeHash hash = hit(reg.by_name(grant_pure(), names::kF32Strict))->hash;
+        auto const tier = hit(reg.by_hash_pinned<Tolerance::BITEXACT>(grant_pure(), hash));
         CRUCIBLE_TEST_ASSERT(kTest, tier.peek()->hash == hash);
     }
 
@@ -177,8 +176,8 @@ template <class Found>
     // one its half-precision storage would suggest.  A half-precision
     // pin is therefore up the lattice and rejects.
     {
-        const RecipeHash hash = hit(reg.by_name(kPure, names::kF16F32AccumOrdered))->hash;
-        CRUCIBLE_TEST_ASSERT(kTest, miss(reg.by_hash_pinned<Tolerance::ULP_FP16>(kPure, hash))
+        const RecipeHash hash = hit(reg.by_name(grant_pure(), names::kF16F32AccumOrdered))->hash;
+        CRUCIBLE_TEST_ASSERT(kTest, miss(reg.by_hash_pinned<Tolerance::ULP_FP16>(grant_pure(), hash))
                                         == RecipeError::ToleranceMismatch);
     }
 
@@ -186,20 +185,20 @@ template <class Found>
     // tolerance mismatch: there is no recipe to compare a class against.
     {
         const RecipeHash bogus{0xDEADBEEFCAFEBABEULL};
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             miss(reg.by_hash_pinned<Tolerance::RELAXED>(kPure, bogus)) == RecipeError::HashNotFound);
+        CRUCIBLE_TEST_ASSERT(kTest, miss(reg.by_hash_pinned<Tolerance::RELAXED>(grant_pure(), bogus))
+                                        == RecipeError::HashNotFound);
     }
 
     {
         for (const auto& entry : entries_view(reg)) {
             // RELAXED is the bottom of the lattice, so every recipe
             // satisfies it.
-            auto relaxed_pin = reg.by_name_pinned<Tolerance::RELAXED>(kPure, entry.name);
+            auto relaxed_pin = reg.by_name_pinned<Tolerance::RELAXED>(grant_pure(), entry.name);
             CRUCIBLE_TEST_ASSERT(kTest, relaxed_pin.is_ok());
 
             // BITEXACT is the top, so only a strictly bit-exact recipe
             // satisfies it.
-            auto bitexact_pin = reg.by_name_pinned<Tolerance::BITEXACT>(kPure, entry.name);
+            auto bitexact_pin = reg.by_name_pinned<Tolerance::BITEXACT>(grant_pure(), entry.name);
             const bool is_strict = entry.recipe->determinism == ReductionDeterminism::BITEXACT_STRICT;
             CRUCIBLE_TEST_ASSERT(kTest, bitexact_pin.is_ok() == is_strict);
         }
@@ -208,7 +207,7 @@ template <class Found>
     {
         int admits = 0;
         for (const auto& entry : entries_view(reg)) {
-            auto pinned = reg.by_name_pinned<Tolerance::RELAXED>(kPure, entry.name);
+            auto pinned = reg.by_name_pinned<Tolerance::RELAXED>(grant_pure(), entry.name);
             if (pinned.is_ok()) ++admits;
         }
         CRUCIBLE_TEST_ASSERT(kTest, admits == int{RecipeRegistry::STARTER_COUNT});
@@ -219,7 +218,7 @@ template <class Found>
     {
         int strict_admits = 0;
         for (const auto& entry : entries_view(reg)) {
-            auto pinned = reg.by_name_pinned<Tolerance::BITEXACT>(kPure, entry.name);
+            auto pinned = reg.by_name_pinned<Tolerance::BITEXACT>(grant_pure(), entry.name);
             if (pinned.is_ok()) ++strict_admits;
         }
         CRUCIBLE_TEST_ASSERT(kTest, strict_admits == 1);
@@ -235,9 +234,9 @@ template <class Found>
     }
 
     {
-        RecipeRef const expected_ref = hit(reg.by_name(kPure, names::kF32Strict));
+        RecipeRef const expected_ref = hit(reg.by_name(grant_pure(), names::kF32Strict));
 
-        auto pinned = hit(reg.by_name_pinned<Tolerance::BITEXACT>(kPure, names::kF32Strict));
+        auto pinned = hit(reg.by_name_pinned<Tolerance::BITEXACT>(grant_pure(), names::kF32Strict));
         CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_object(pinned.peek(), expected_ref));
 
         RecipeRef const moved = std::move(pinned).consume();
@@ -310,11 +309,11 @@ template <class Found>
     // recipe.  Resolving one recipe both ways and comparing closes
     // that.
     {
-        RecipeRef const base = hit(reg.by_name(kPure, names::kF32Strict));
+        RecipeRef const base = hit(reg.by_name(grant_pure(), names::kF32Strict));
         const RecipeHash hash = base->hash;
 
-        auto by_name_pin = reg.by_name_pinned<Tolerance::BITEXACT>(kPure, names::kF32Strict);
-        auto by_hash_pin = reg.by_hash_pinned<Tolerance::BITEXACT>(kPure, hash);
+        auto by_name_pin = reg.by_name_pinned<Tolerance::BITEXACT>(grant_pure(), names::kF32Strict);
+        auto by_hash_pin = reg.by_hash_pinned<Tolerance::BITEXACT>(grant_pure(), hash);
         static_assert(std::is_same_v<decltype(by_name_pin), decltype(by_hash_pin)>);
         auto const name_tier = hit(std::move(by_name_pin));
         auto const hash_tier = hit(std::move(by_hash_pin));
@@ -419,19 +418,19 @@ template <class Found>
     // same address.  Two identical lookups that disagree would mean the
     // pinned path carries state of its own.
     {
-        auto const pin1 = hit(reg.by_name_pinned<Tolerance::BITEXACT>(kPure, names::kF32Strict));
-        auto const pin2 = hit(reg.by_name_pinned<Tolerance::BITEXACT>(kPure, names::kF32Strict));
+        auto const pin1 = hit(reg.by_name_pinned<Tolerance::BITEXACT>(grant_pure(), names::kF32Strict));
+        auto const pin2 = hit(reg.by_name_pinned<Tolerance::BITEXACT>(grant_pure(), names::kF32Strict));
         CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_object(pin1.peek(), pin2.peek()));
 
-        auto const pin3 = hit(reg.by_name_pinned<Tolerance::ULP_FP32>(kPure, names::kF32Strict));
+        auto const pin3 = hit(reg.by_name_pinned<Tolerance::ULP_FP32>(grant_pure(), names::kF32Strict));
         CRUCIBLE_TEST_ASSERT(kTest, ::fixy::same_object(pin3.peek(), pin1.peek()));
         static_assert(!std::is_same_v<decltype(pin1), decltype(pin3)>);
 
         // The rejecting path is stateless too, so a repeat rejects again
         // rather than returning a wrapper left over from an earlier call.
-        CRUCIBLE_TEST_ASSERT(kTest, miss(reg.by_name_pinned<Tolerance::BITEXACT>(kPure, names::kF32Ordered))
+        CRUCIBLE_TEST_ASSERT(kTest, miss(reg.by_name_pinned<Tolerance::BITEXACT>(grant_pure(), names::kF32Ordered))
                                         == RecipeError::ToleranceMismatch);
-        CRUCIBLE_TEST_ASSERT(kTest, miss(reg.by_name_pinned<Tolerance::BITEXACT>(kPure, names::kF32Ordered))
+        CRUCIBLE_TEST_ASSERT(kTest, miss(reg.by_name_pinned<Tolerance::BITEXACT>(grant_pure(), names::kF32Ordered))
                                         == RecipeError::ToleranceMismatch);
     }
 

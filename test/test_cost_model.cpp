@@ -26,7 +26,7 @@ namespace eff = ::foundation::effects;
 
 // The cost model admits a context that claims no effect.  The test runs on
 // the foreground context, whose row is empty.
-static constexpr auto pure_ctx = eff::testing::foreground();
+[[nodiscard]] static constexpr auto grant_pure() noexcept { return eff::testing::foreground(); }
 
 [[nodiscard]] static constexpr ValidRegsPerThread regs(uint16_t count) {
     return ::fixy::mint_refined<valid_regs_per_thread>(count);
@@ -134,10 +134,10 @@ static void test_peak_of_each_other_type() {
 static void test_evaluate_cost() {
     auto const hw = blackwell_b200();
     KernelConfig const cfg{};
-    CostBreakdown const cost = evaluate_cost(pure_ctx, FlopCount{1024}, ::fixy::ByteCount{2048},
+    CostBreakdown const cost = evaluate_cost(grant_pure(), FlopCount{1024}, ::fixy::ByteCount{2048},
                                              ::fixy::ElementCount{4096}, ScalarType::Float, cfg, hw);
     double const occupancy = static_cast<double>(
-        sm_occupancy(pure_ctx, cfg.regs_per_thread, cfg.smem_bytes, cfg.warps_per_block, hw).value());
+        sm_occupancy(grant_pure(), cfg.regs_per_thread, cfg.smem_bytes, cfg.warps_per_block, hw).value());
     double const memory = 350.0 + 2048.0 / 8000.0;
     double const compute = 1024.0 / ((90000.0 * 1.0) * occupancy);
     CRUCIBLE_FATAL_INVARIANT(bits_of_number(cost.memory_ns.raw()) == bits_of_number(memory));
@@ -148,7 +148,7 @@ static void test_evaluate_cost() {
     CRUCIBLE_FATAL_INVARIANT(cost.bottleneck == CostBreakdown::Bottleneck::LAUNCH);
 
     // No bytes give the intensity 0, and a part with no rate gives no time.
-    CostBreakdown const empty = evaluate_cost(pure_ctx, FlopCount{1024}, ::fixy::ByteCount{0},
+    CostBreakdown const empty = evaluate_cost(grant_pure(), FlopCount{1024}, ::fixy::ByteCount{0},
                                               ::fixy::ElementCount{4096}, ScalarType::Float, cfg, HardwareProfile{});
     CRUCIBLE_FATAL_INVARIANT(::fixy::equal(empty.arithmetic_intensity, FlopsPerByte{0.0}));
     CRUCIBLE_FATAL_INVARIANT(::fixy::equal(empty.compute_ns, Nanoseconds{0.0})
@@ -164,11 +164,11 @@ static void test_wave_efficiency() {
     // The return is a refined float, so building it already checks the
     // [0, 1] bound.  A formula that leaves that range aborts on
     // construction, before any assertion below is reached.
-    CRUCIBLE_TEST_ASSERT(kTest, approx(wave_efficiency(pure_ctx, 0, hw).value(), 0.0f));
-    CRUCIBLE_TEST_ASSERT(kTest, approx(wave_efficiency(pure_ctx, tpw, hw).value(), 1.0f));
-    CRUCIBLE_TEST_ASSERT(kTest, approx(wave_efficiency(pure_ctx, tpw / 2, hw).value(), 0.5f));
+    CRUCIBLE_TEST_ASSERT(kTest, approx(wave_efficiency(grant_pure(), 0, hw).value(), 0.0f));
+    CRUCIBLE_TEST_ASSERT(kTest, approx(wave_efficiency(grant_pure(), tpw, hw).value(), 1.0f));
+    CRUCIBLE_TEST_ASSERT(kTest, approx(wave_efficiency(grant_pure(), tpw / 2, hw).value(), 0.5f));
     const float expect = static_cast<float>(tpw + 1) / static_cast<float>(2 * tpw);
-    CRUCIBLE_TEST_ASSERT(kTest, approx(wave_efficiency(pure_ctx, tpw + 1, hw).value(), expect));
+    CRUCIBLE_TEST_ASSERT(kTest, approx(wave_efficiency(grant_pure(), tpw + 1, hw).value(), expect));
     ::fixy::check::pass(kTest, "  test_wave_efficiency:           PASSED\n");
 }
 
@@ -180,15 +180,15 @@ static void test_sm_occupancy() {
     // travelling on as a plausible-looking ratio.
     //
     // 32 regs/thread → 65536 / 32 = 2048 threads = full occupancy.
-    CRUCIBLE_TEST_ASSERT(kTest, approx(sm_occupancy(pure_ctx, regs(32), 0, 8, hw).value(), 1.0f));
+    CRUCIBLE_TEST_ASSERT(kTest, approx(sm_occupancy(grant_pure(), regs(32), 0, 8, hw).value(), 1.0f));
     // 64 regs/thread → 1024 threads = 50% occupancy.
-    CRUCIBLE_TEST_ASSERT(kTest, approx(sm_occupancy(pure_ctx, regs(64), 0, 8, hw).value(), 0.5f));
+    CRUCIBLE_TEST_ASSERT(kTest, approx(sm_occupancy(grant_pure(), regs(64), 0, 8, hw).value(), 0.5f));
     // 128 regs/thread → 512 threads = 25% occupancy.
-    CRUCIBLE_TEST_ASSERT(kTest, approx(sm_occupancy(pure_ctx, regs(128), 0, 8, hw).value(), 0.25f));
+    CRUCIBLE_TEST_ASSERT(kTest, approx(sm_occupancy(grant_pure(), regs(128), 0, 8, hw).value(), 0.25f));
     // 255 is the type's ceiling: 65536 / 255 = 257.0…, rounded down to 256
     // threads at warp granularity.  The matrix stops here because a higher
     // register count cannot be constructed at all.
-    CRUCIBLE_TEST_ASSERT(kTest, approx(sm_occupancy(pure_ctx, regs(255), 0, 8, hw).value(), 0.125f));
+    CRUCIBLE_TEST_ASSERT(kTest, approx(sm_occupancy(grant_pure(), regs(255), 0, 8, hw).value(), 0.125f));
 
     ::fixy::check::pass(kTest, "  test_sm_occupancy:              PASSED\n");
 }
@@ -235,7 +235,7 @@ static void test_validate_config() {
 static void test_fusion_benefit() {
     // Two kernels of 5 µs each fuse into one of 6 µs once the round trip
     // through memory between them is gone: 4 µs saved, 10/6 speedup.
-    auto fb = compute_fusion_benefit(pure_ctx,
+    auto fb = compute_fusion_benefit(grant_pure(),
                                      /*unfused_ns=*/10000.0,
                                      /*fused_ns=*/6000.0,
                                      /*saved_bytes=*/1024000,
@@ -277,9 +277,9 @@ using BgIoCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, 
 using AllocOnlyCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Alloc>>;
 using NarrowedBgCtx = eff::Ctx<eff::Bg, eff::Row<>>;
 
-static_assert(CtxFitsCostModel<std::remove_cvref_t<decltype(pure_ctx)>> && CtxFitsCostModel<NarrowedBgCtx>);
+static_assert(CtxFitsCostModel<std::remove_cvref_t<decltype(grant_pure())>> && CtxFitsCostModel<NarrowedBgCtx>);
 static_assert(!CtxFitsCostModel<BgIoCtx> && !CtxFitsCostModel<AllocOnlyCtx> && !CtxFitsCostModel<int>);
-static_assert(TakesEveryEvaluator<std::remove_cvref_t<decltype(pure_ctx)>> && TakesEveryEvaluator<NarrowedBgCtx>);
+static_assert(TakesEveryEvaluator<std::remove_cvref_t<decltype(grant_pure())>> && TakesEveryEvaluator<NarrowedBgCtx>);
 static_assert(!TakesAnyEvaluator<BgIoCtx> && !TakesAnyEvaluator<AllocOnlyCtx>);
 
 static void test_pure_context_gate() {

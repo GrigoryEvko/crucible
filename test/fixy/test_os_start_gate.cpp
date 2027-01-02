@@ -32,7 +32,9 @@ using ::foundation::core::ByteCount;
 using ::foundation::os::Errno;
 
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-constexpr ::fixy::BgLoadCtx kBg{::foundation::effects::testing::bg()};
+[[nodiscard]] constexpr ::fixy::BgLoadCtx grant_bg() noexcept {
+    return ::fixy::BgLoadCtx{::foundation::effects::testing::bg()};
+}
 
 // The door that the test holds.  The main thread writes the first two fields before the starter begins, and it reads
 // the others after the join of the starter, which writes them.
@@ -78,7 +80,7 @@ struct HeldDoor final {
 [[nodiscard]] std::uint32_t run_held_call(::fixy::Option<Errno> refusal) noexcept {
     HeldDoor::of_process() = HeldDoor{.main_thread = ::fixy::process::current_thread(kTest), .refusal = refusal};
     ::fixy::Atomic<std::uint32_t> runs{0};
-    ::fixy::thread::run_joined(kBg, ThreadOptions{}, [&runs](auto const& ctx) noexcept {
+    ::fixy::thread::run_joined(grant_bg(), ThreadOptions{}, [&runs](auto const& ctx) noexcept {
         HeldDoor& held = HeldDoor::of_process();
         held.starter = ::fixy::process::current_thread(kTest);
         held.is_filtered = filter::run_before_protects<&hold_the_door>();

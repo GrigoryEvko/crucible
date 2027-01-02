@@ -40,7 +40,7 @@ namespace {
 // pure gates admit.  The gates read the row and the source of the context, so
 // a context that holds Test, Alloc, IO, Block or Nondet does not pass, and a
 // test or background context narrowed to the empty row does not pass either.
-constexpr ::fixy::HotFgCtx kPure = ::foundation::effects::testing::foreground();
+[[nodiscard]] constexpr ::fixy::HotFgCtx grant_pure() noexcept { return ::foundation::effects::testing::foreground(); }
 using NarrowedTestCtx = ::foundation::effects::Ctx<::foundation::effects::Test, ::foundation::effects::Row<>>;
 using NarrowedBgCtx = ::foundation::effects::Ctx<::foundation::effects::Bg, ::foundation::effects::Row<>>;
 
@@ -302,12 +302,14 @@ void pure_facade_cases() {
     boxed = ::fixy::with_mut(std::move(boxed), [](crucible::test::OpenRing& ring) noexcept {
         crucible::TraceRing::Entry e1{};
         e1.schema_hash = SchemaHash{0xCAFE0001};
-        CRUCIBLE_TEST_ASSERT(kTest, ring.try_append_pure(kPure, e1, MetaIndex{1}, ScopeHash{0xC1}, CallsiteHash{0xD1}));
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             ring.try_append_pure(grant_pure(), e1, MetaIndex{1}, ScopeHash{0xC1}, CallsiteHash{0xD1}));
         CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 1);
 
         crucible::TraceRing::Entry e2{};
         e2.schema_hash = SchemaHash{0xCAFE0002};
-        CRUCIBLE_TEST_ASSERT(kTest, ring.try_append_pure(kPure, e2, MetaIndex{2}, ScopeHash{0xC2}, CallsiteHash{0xD2}));
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             ring.try_append_pure(grant_pure(), e2, MetaIndex{2}, ScopeHash{0xC2}, CallsiteHash{0xD2}));
         CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 2);
 
         crucible::TraceRing::Entry e3{};
@@ -315,7 +317,8 @@ void pure_facade_cases() {
         CRUCIBLE_TEST_ASSERT(kTest, ring.try_append(e3, MetaIndex{3}, ScopeHash{0xC3}, CallsiteHash{0xD3}));
         crucible::TraceRing::Entry e4{};
         e4.schema_hash = SchemaHash{0xCAFE0004};
-        CRUCIBLE_TEST_ASSERT(kTest, ring.try_append_pure(kPure, e4, MetaIndex{4}, ScopeHash{0xC4}, CallsiteHash{0xD4}));
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             ring.try_append_pure(grant_pure(), e4, MetaIndex{4}, ScopeHash{0xC4}, CallsiteHash{0xD4}));
         CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 4);
 
         {
@@ -327,8 +330,8 @@ void pure_facade_cases() {
                 return batch_meta.with_mut([&](auto meta_run) noexcept {
                     return batch_scope.with_mut([&](auto scope_run) noexcept {
                         return batch_csite.with_mut([&](auto csite_run) noexcept {
-                            return ring.drain_pure(kPure, std::move(out_run), std::move(meta_run), std::move(scope_run),
-                                                   std::move(csite_run));
+                            return ring.drain_pure(grant_pure(), std::move(out_run), std::move(meta_run),
+                                                   std::move(scope_run), std::move(csite_run));
                         });
                     });
                 });
@@ -350,7 +353,7 @@ void pure_facade_cases() {
         {
             auto const [zero_drained, empty_out] =
                 ::fixy::build_fixed_array<crucible::TraceRing::Entry, 1>([&ring](auto run) noexcept {
-                    return ring.drain_pure(kPure,
+                    return ring.drain_pure(grant_pure(),
                                            ::fixy::take_window(std::move(run), 0, 0).expect("an empty window fits"));
                 });
             CRUCIBLE_TEST_ASSERT(kTest, zero_drained == 0);
@@ -359,14 +362,15 @@ void pure_facade_cases() {
         {
             crucible::TraceRing::Entry e5{};
             e5.schema_hash = SchemaHash{0xCAFE0005};
-            CRUCIBLE_TEST_ASSERT(kTest, ring.try_append_pure(kPure, e5));
+            CRUCIBLE_TEST_ASSERT(kTest, ring.try_append_pure(grant_pure(), e5));
 
             crucible::TraceRing::Entry e6{};
             e6.schema_hash = SchemaHash{0xCAFE0006};
             CRUCIBLE_TEST_ASSERT(kTest, ring.try_append(e6));
 
             auto one = ::fixy::mint_keyed(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 1>);
-            uint32_t g1 = one.with_mut([&ring](auto run) noexcept { return ring.drain_pure(kPure, std::move(run)); });
+            uint32_t g1 =
+                one.with_mut([&ring](auto run) noexcept { return ring.drain_pure(grant_pure(), std::move(run)); });
             CRUCIBLE_TEST_ASSERT(kTest, g1 == 1);
             CRUCIBLE_TEST_ASSERT(kTest, one.read(index<0>()).schema_hash == SchemaHash{0xCAFE0005});
 
@@ -404,7 +408,7 @@ void concurrent_pure_case() {
                 crucible::TraceRing::Entry entry{};
                 entry.schema_hash = SchemaHash{i + 7};
                 entry.shape_hash = ShapeHash{~uint64_t{i} + 7};
-                if (ring.try_append_pure(kPure, entry, MetaIndex{i + 1}, ScopeHash{0xE0000000ull | i},
+                if (ring.try_append_pure(grant_pure(), entry, MetaIndex{i + 1}, ScopeHash{0xE0000000ull | i},
                                          CallsiteHash{0xF0000000ull | i})) [[likely]] {
                     ++i;
                 } else {
@@ -428,7 +432,7 @@ void concurrent_pure_case() {
                     return pure_meta.with_mut([&](auto meta_run) noexcept {
                         return pure_scope.with_mut([&](auto scope_run) noexcept {
                             return pure_csite.with_mut([&](auto csite_run) noexcept {
-                                return ring.drain_pure(kPure, std::move(out_run), std::move(meta_run),
+                                return ring.drain_pure(grant_pure(), std::move(out_run), std::move(meta_run),
                                                        std::move(scope_run), std::move(csite_run));
                             });
                         });
@@ -482,11 +486,11 @@ void pure_edge_cases() {
         {
             crucible::TraceRing::Entry e_bare{};
             e_bare.schema_hash = SchemaHash{0xA0AA};
-            CRUCIBLE_TEST_ASSERT(kTest, ring.try_append_pure(kPure, e_bare));
+            CRUCIBLE_TEST_ASSERT(kTest, ring.try_append_pure(grant_pure(), e_bare));
             CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 1);
 
             auto const [got_a, one_a] = ::fixy::build_fixed_array<crucible::TraceRing::Entry, 1>(
-                [&ring](auto run) noexcept { return ring.drain_pure(kPure, std::move(run)); });
+                [&ring](auto run) noexcept { return ring.drain_pure(grant_pure(), std::move(run)); });
             CRUCIBLE_TEST_ASSERT(kTest, got_a == 1);
             CRUCIBLE_TEST_ASSERT(kTest, one_a.at(index<0>()).schema_hash == SchemaHash{0xA0AA});
             CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 0);
@@ -499,7 +503,7 @@ void pure_edge_cases() {
             for (uint32_t i = 0; i < CAP; ++i) {
                 crucible::TraceRing::Entry full_e{};
                 full_e.schema_hash = SchemaHash{0xB0000000u | i};
-                bool ok = ring.try_append_pure(kPure, full_e);
+                bool ok = ring.try_append_pure(grant_pure(), full_e);
                 CRUCIBLE_TEST_ASSERT(kTest, ok && "ring should accept CAPACITY entries");
             }
             CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == CAP);
@@ -510,7 +514,7 @@ void pure_edge_cases() {
 
             crucible::TraceRing::Entry overflow_e{};
             overflow_e.schema_hash = SchemaHash{0xDEADBEEF};
-            bool ok_overflow = ring.try_append_pure(kPure, overflow_e);
+            bool ok_overflow = ring.try_append_pure(grant_pure(), overflow_e);
             CRUCIBLE_TEST_ASSERT(kTest, !ok_overflow);
             CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == CAP);
             // The ring counts the entry that it refused.
@@ -518,7 +522,7 @@ void pure_edge_cases() {
             // The refused entry leaves a gap before the next entry.  An earlier entry of
             // its block can answer true too, and no later entry does.  A second refusal
             // at the same position is the same gap.
-            CRUCIBLE_TEST_ASSERT(kTest, !ring.try_append_pure(kPure, overflow_e));
+            CRUCIBLE_TEST_ASSERT(kTest, !ring.try_append_pure(grant_pure(), overflow_e));
             CRUCIBLE_TEST_ASSERT(kTest, ring.has_gap_from(crucible::TracePosition{gap}));
             for (uint64_t position = 0; position < CAP; ++position)
                 CRUCIBLE_TEST_ASSERT(kTest, !ring.has_gap_from(crucible::TracePosition{gap + 1 + position}));
@@ -531,8 +535,8 @@ void pure_edge_cases() {
             auto full_drain =
                 ::fixy::mint_keyed(::fixy::fixed_heap_array_owner<crucible::TraceRing::Entry, CAP>,
                                    ::foundation::effects::testing::test().alloc, crucible::TraceRing::Entry{});
-            uint32_t got_b =
-                full_drain.with_mut([&ring](auto run) noexcept { return ring.drain_pure(kPure, std::move(run)); });
+            uint32_t got_b = full_drain.with_mut(
+                [&ring](auto run) noexcept { return ring.drain_pure(grant_pure(), std::move(run)); });
             CRUCIBLE_TEST_ASSERT(kTest, got_b == CAP);
             for (uint32_t i = 0; i < CAP; ++i) {
                 CRUCIBLE_TEST_ASSERT(
@@ -554,19 +558,19 @@ void pure_edge_cases() {
             for (uint32_t i = 0; i < CAP - 100; ++i) {
                 crucible::TraceRing::Entry pad_e{};
                 pad_e.schema_hash = SchemaHash{0xC0000000u | i};
-                CRUCIBLE_TEST_ASSERT(kTest, ring.try_append_pure(kPure, pad_e));
+                CRUCIBLE_TEST_ASSERT(kTest, ring.try_append_pure(grant_pure(), pad_e));
             }
             auto pad_drain =
                 ::fixy::mint_keyed(::fixy::fixed_heap_array_owner<crucible::TraceRing::Entry, CAP>,
                                    ::foundation::effects::testing::test().alloc, crucible::TraceRing::Entry{});
-            uint32_t got_pad =
-                pad_drain.with_mut([&ring](auto run) noexcept { return ring.drain_pure(kPure, std::move(run)); });
+            uint32_t got_pad = pad_drain.with_mut(
+                [&ring](auto run) noexcept { return ring.drain_pure(grant_pure(), std::move(run)); });
             CRUCIBLE_TEST_ASSERT(kTest, got_pad == CAP - 100);
 
             for (uint32_t i = 0; i < 200; ++i) {
                 crucible::TraceRing::Entry wrap_e{};
                 wrap_e.schema_hash = SchemaHash{0xCAFE0000u | i};
-                CRUCIBLE_TEST_ASSERT(kTest, ring.try_append_pure(kPure, wrap_e));
+                CRUCIBLE_TEST_ASSERT(kTest, ring.try_append_pure(grant_pure(), wrap_e));
             }
 
             auto wrap_drain =
@@ -582,8 +586,8 @@ void pure_edge_cases() {
                 return wrap_meta.with_mut([&](auto meta_run) noexcept {
                     return wrap_scope.with_mut([&](auto scope_run) noexcept {
                         return wrap_csite.with_mut([&](auto csite_run) noexcept {
-                            return ring.drain_pure(kPure, std::move(out_run), std::move(meta_run), std::move(scope_run),
-                                                   std::move(csite_run));
+                            return ring.drain_pure(grant_pure(), std::move(out_run), std::move(meta_run),
+                                                   std::move(scope_run), std::move(csite_run));
                         });
                     });
                 });
@@ -612,14 +616,14 @@ void pure_edge_cases() {
         {
             crucible::TraceRing::Entry mix_e{};
             mix_e.schema_hash = SchemaHash{0xD0D0};
-            CRUCIBLE_TEST_ASSERT(
-                kTest, ring.try_append_pure(kPure, mix_e, MetaIndex{42}, ScopeHash{0xDEAD}, CallsiteHash{0xBEEF}));
+            CRUCIBLE_TEST_ASSERT(kTest, ring.try_append_pure(grant_pure(), mix_e, MetaIndex{42}, ScopeHash{0xDEAD},
+                                                             CallsiteHash{0xBEEF}));
 
             auto mix_out = ::fixy::mint_keyed(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 1>);
             auto mix_meta = ::fixy::mint_keyed(::fixy::fixed_array_owner<MetaIndex, 1>);
             uint32_t got_mix = mix_out.with_mut([&](auto out_run) noexcept {
                 return mix_meta.with_mut([&](auto meta_run) noexcept {
-                    return ring.drain_pure(kPure, std::move(out_run), std::move(meta_run));
+                    return ring.drain_pure(grant_pure(), std::move(out_run), std::move(meta_run));
                 });
             });
             CRUCIBLE_TEST_ASSERT(kTest, got_mix == 1);
@@ -628,8 +632,8 @@ void pure_edge_cases() {
 
             crucible::TraceRing::Entry mix_e2{};
             mix_e2.schema_hash = SchemaHash{0xD2D2};
-            CRUCIBLE_TEST_ASSERT(
-                kTest, ring.try_append_pure(kPure, mix_e2, MetaIndex{99}, ScopeHash{0xCAFE}, CallsiteHash{0xF00D}));
+            CRUCIBLE_TEST_ASSERT(kTest, ring.try_append_pure(grant_pure(), mix_e2, MetaIndex{99}, ScopeHash{0xCAFE},
+                                                             CallsiteHash{0xF00D}));
 
             auto mix_out2 = ::fixy::mint_keyed(::fixy::fixed_array_owner<crucible::TraceRing::Entry, 1>);
             auto mix_meta2 = ::fixy::mint_keyed(::fixy::fixed_array_owner<MetaIndex, 1>);
@@ -637,7 +641,8 @@ void pure_edge_cases() {
             uint32_t got_mix2 = mix_out2.with_mut([&](auto out_run) noexcept {
                 return mix_meta2.with_mut([&](auto meta_run) noexcept {
                     return mix_scope2.with_mut([&](auto scope_run) noexcept {
-                        return ring.drain_pure(kPure, std::move(out_run), std::move(meta_run), std::move(scope_run));
+                        return ring.drain_pure(grant_pure(), std::move(out_run), std::move(meta_run),
+                                               std::move(scope_run));
                     });
                 });
             });

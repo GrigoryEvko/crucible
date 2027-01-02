@@ -20,8 +20,8 @@ int main() {
             CRUCIBLE_SPIN_PAUSE;
     };
     auto const run_loop = [&host, wait](auto region) noexcept {
-        return ::fixy::spawn::mint_parallel_for<2>(waits::kCtx, ::fixy::spawn::independent_parts(*host), waits::kBudget,
-                                                   std::move(region), ::fixy::spawn::reads(), wait);
+        return ::fixy::spawn::mint_parallel_for<2>(waits::grant_pool(), ::fixy::spawn::independent_parts(*host),
+                                                   waits::kBudget, std::move(region), ::fixy::spawn::reads(), wait);
     };
     static_cast<void>(::fixy::with_region<waits::rig::Written>(waits::make_signals(), run_loop));
     return 0;

@@ -12,7 +12,7 @@ int main() {
     ::fixy::View<float const> const run = items.view();
     static_cast<void>(::fixy::build_fixed_array<float, 3>([run](auto slots) noexcept {
         static_cast<void>(::fixy::spawn::for_each_grain_range<waits::core::GrainInputs::Run>(
-            waits::kCtx, ::fixy::spawn::waiting_parts<4>(), waits::kBudget,
+            waits::grant_pool(), ::fixy::spawn::waiting_parts<4>(), waits::kBudget,
             waits::core::GrainPlan<1>{::fixy::ElementCount{3}}, run, std::move(slots), ::fixy::spawn::cuts(),
             [](auto range) noexcept { static_cast<void>(range); }));
     }));

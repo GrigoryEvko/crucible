@@ -26,7 +26,7 @@ namespace spawn = ::fixy::spawn;
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 using Count = std::uint64_t;
 using LoopCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block>>;
-constexpr LoopCtx kCtx{eff::testing::bg()};
+[[nodiscard]] constexpr LoopCtx grant_loop() noexcept { return LoopCtx{eff::testing::bg()}; }
 // No L3 cache holds the set, so the parallelism rule gives the loop more than one range.
 constexpr ::fixy::concurrent::WorkBudget kBudget{.read_bytes = std::size_t{1} << 40U};
 
@@ -58,10 +58,11 @@ template <std::size_t PartCount, class Host>
             ::fixy::with_region<Parts>(make_zeros(PartCount), [&host](auto region) noexcept {
                 auto const run_joins = [&host](auto shard, auto) noexcept {
                     for (Count& element : shard)
-                        element = host.run(
-                            kCtx, [](typename Host::Worker& worker) noexcept { return count_leaves(worker, kDepth); });
+                        element = host.run(grant_loop(), [](typename Host::Worker& worker) noexcept {
+                            return count_leaves(worker, kDepth);
+                        });
                 };
-                return spawn::mint_parallel_for<PartCount>(kCtx, spawn::independent_parts(host), kBudget,
+                return spawn::mint_parallel_for<PartCount>(grant_loop(), spawn::independent_parts(host), kBudget,
                                                            std::move(region), spawn::reads(), run_joins);
             });
         for (Count const count : leaves)

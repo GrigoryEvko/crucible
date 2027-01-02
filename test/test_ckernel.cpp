@@ -40,7 +40,9 @@ using ExtHash = ::fixy::Tagged<crucible::SchemaHash, ::fixy::tags::source::Exter
 
 // A mutable view asks for the context of a Vigil's producer claim.  These
 // tests use no Vigil, so they take that context from the test door.
-static constexpr crucible::VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<crucible::Vigil>();
+[[nodiscard]] static constexpr crucible::VigilFgCtx grant_foreground() noexcept {
+    return ::foundation::effects::testing::foreground<crucible::Vigil>();
+}
 
 // Registers one schema in table through a write section of its own, or gives
 // false when the claim gives no section, because the table is sealed.
@@ -68,7 +70,7 @@ static void take_section_away(crucible::WriteSection<crucible::CKernelTable>& se
 // expect_dies.
 static void register_through_a_moved_section() noexcept {
     crucible::CKernelTable table;
-    const auto view = table.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    const auto view = table.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
     static_cast<void>(table.try_enter_write_section(kTest).match(
         [&table, &view](crucible::WriteSection<crucible::CKernelTable> section) noexcept {
             take_section_away(section);
@@ -95,7 +97,7 @@ int main() {
 
     // Each registration below reaches an unsealed table, so each one lands.
     const auto register_or_fail = [&test](ExtHash schema_hash, CKernelId id) {
-        const bool was_registered = register_schema_hash(kVigilForeground, schema_hash, id);
+        const bool was_registered = register_schema_hash(grant_foreground(), schema_hash, id);
         CRUCIBLE_TEST_ASSERT(test, was_registered);
     };
     register_or_fail(external_hash(HASH_LINEAR), CKernelId::GEMM_LINEAR);
@@ -116,8 +118,8 @@ int main() {
 
     // The validator of a hash from outside refuses zero, the sentinel of no
     // schema, so the sentinel classifies to no kernel after the call too.
-    CRUCIBLE_TEST_ASSERT(test,
-                         !register_schema_hash(kVigilForeground, external_hash(SchemaHash{0ULL}), CKernelId::GEMM_MM));
+    CRUCIBLE_TEST_ASSERT(
+        test, !register_schema_hash(grant_foreground(), external_hash(SchemaHash{0ULL}), CKernelId::GEMM_MM));
     CRUCIBLE_TEST_ASSERT(test, classify_kernel(SchemaHash{0ULL}) == CKernelId::OPAQUE);
 
     // Lookup is a binary search, so the two values that fall outside the
@@ -180,7 +182,7 @@ int main() {
     {
         CKernelTable t;
         CRUCIBLE_TEST_ASSERT(test, !t.is_sealed());
-        const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+        const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
 
         const bool was_registered = register_in_section(t, mv, SchemaHash{0x1}, CKernelId::GEMM_MM);
         CRUCIBLE_TEST_ASSERT(test, was_registered);
@@ -193,7 +195,7 @@ int main() {
         CRUCIBLE_TEST_ASSERT(test, t.is_sealed());
 
         // A sealed table mints no mutable view, in every build mode.
-        CRUCIBLE_TEST_ASSERT(test, t.mint_mutable_view(kVigilForeground).is_none());
+        CRUCIBLE_TEST_ASSERT(test, t.mint_mutable_view(grant_foreground()).is_none());
 
         // A view minted before the seal proves only that the table was open
         // then.  Its write after the seal is refused and changes nothing.
@@ -210,7 +212,7 @@ int main() {
         CRUCIBLE_TEST_ASSERT(test, !t.is_sealed());
         CRUCIBLE_TEST_ASSERT(test, t.count() == 0);
 
-        const auto mv_after_clear = t.mint_mutable_view(kVigilForeground).expect("a cleared table is open");
+        const auto mv_after_clear = t.mint_mutable_view(grant_foreground()).expect("a cleared table is open");
         const bool was_registered_after_clear =
             register_in_section(t, mv_after_clear, SchemaHash{0x2}, CKernelId::SDPA);
         CRUCIBLE_TEST_ASSERT(test, was_registered_after_clear);
@@ -219,7 +221,7 @@ int main() {
 
     {
         CKernelTable t;
-        const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+        const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
         const bool was_registered = register_in_section(t, mv, SchemaHash{0x42}, CKernelId::CONV2D);
         CRUCIBLE_TEST_ASSERT(test, was_registered);
         CRUCIBLE_TEST_ASSERT(test, t.classify(SchemaHash{0x42}) == CKernelId::CONV2D);
@@ -229,7 +231,7 @@ int main() {
     // must keep working once the table is sealed.
     {
         CKernelTable t;
-        const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+        const auto mv = t.mint_mutable_view(grant_foreground()).expect("an open table mints a mutable view");
         const bool was_mm_registered = register_in_section(t, mv, SchemaHash{0x111}, CKernelId::GEMM_MM);
         CRUCIBLE_TEST_ASSERT(test, was_mm_registered);
         const bool was_norm_registered = register_in_section(t, mv, SchemaHash{0x222}, CKernelId::LAYER_NORM);
@@ -255,7 +257,7 @@ int main() {
     // A registration after the seal is refused and changes nothing.
     global_ckernel_table.seal(kTest);
     const bool was_registered_after_seal =
-        register_schema_hash(kVigilForeground, external_hash(HASH_UNKNOWN), CKernelId::SDPA);
+        register_schema_hash(grant_foreground(), external_hash(HASH_UNKNOWN), CKernelId::SDPA);
     CRUCIBLE_TEST_ASSERT(test, !was_registered_after_seal);
     CRUCIBLE_TEST_ASSERT(test, classify_kernel(HASH_UNKNOWN) == CKernelId::OPAQUE);
 

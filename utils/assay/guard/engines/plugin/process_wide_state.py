@@ -27,8 +27,9 @@ Rule
                                is not inline, and it has no unique symbol
       marker-without-object    a marked declaration that holds no object
       thread-bound-static      an object with static storage duration whose
-                               type holds a class that states thread_bound,
-                               also a const one, in each file of the family.
+                               type holds a class that states thread_bound
+                               or no_static_storage, also a const one, in
+                               each file of the family.
                                It is a compile error in each build and each
                                mode, and no ledger row admits it
       loan-key-static          an object with static or thread storage
@@ -72,18 +73,19 @@ ACTIONS = {
     "has no unique symbol.  Make the holder inline",
     "marker-without-object": "carries CRUCIBLE_PROCESS_WIDE and holds no object with static storage duration that "
     "can change.  Remove the marker",
-    "thread-bound-static": "has static storage duration and holds a value of a class that states thread_bound, so "
-    "each thread reaches it.  Keep the value in an object of automatic storage duration, or make the object "
-    "thread_local",
+    "thread-bound-static": "has static storage duration and holds a value of a class that states thread_bound or "
+    "no_static_storage, so each thread reaches it.  Keep the value in an object of automatic storage duration, or make "
+    "the object thread_local",
     "loan-key-static": "has static or thread storage duration and reaches a LoanKey, a keyed owner or an owner of the "
     "base with an end through a path that is not const, so a body with no capture reaches it.  Keep the key and the "
     "owner in objects of automatic storage duration, or make the path const",
 }
 
-# The kinds of an object with static storage duration that holds a thread_bound class, and of an object with static
-# or thread storage duration that reaches a loan key, a keyed owner or an owner of the base, are compile errors in
-# each build and each mode (the thread-bound statics, the loan-key statics and the owner statics of
-# utils/tools/quarantine/declaration.cpp), and no ledger row admits them: the kinds of the mode each_mode of kinds.def.
+# The kinds of an object with static storage duration that holds a class with the mark thread_bound or
+# no_static_storage, and of an object with static or thread storage duration that reaches a loan key, a keyed owner or
+# an owner of the base, are compile errors in each build and each mode (the thread-bound statics, the loan-key statics
+# and the owner statics of utils/tools/quarantine/declaration.cpp), and no ledger row admits them: the kinds of the
+# mode each_mode of kinds.def.
 REFUSED_KINDS = frozenset(plugin_kinds.tree_table().kinds_of(RULE, (plugin_kinds.EACH_MODE,)))
 
 

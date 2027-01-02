@@ -24,7 +24,7 @@ using ::crucible::test::ThreadsAtRest;
 
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
-constexpr WorkerCtx kCtx{eff::testing::bg()};
+[[nodiscard]] constexpr WorkerCtx grant_worker() noexcept { return WorkerCtx{eff::testing::bg()}; }
 
 // Each thread of this test waits until the count of its kind gets to one.
 constinit ::fixy::Atomic<std::uint32_t> ends_early_one{0};
@@ -33,7 +33,7 @@ constinit ::fixy::Atomic<std::uint32_t> ends_late_one{0};
 template <auto& Cell>
 [[nodiscard]] auto start_a_waiting_thread() noexcept {
     return ::fixy::thread::mint_owned_thread(
-               kCtx, ::fixy::thread::ThreadOptions{},
+               grant_worker(), ::fixy::thread::ThreadOptions{},
                [] noexcept {
                    bounded_wait::wait_for("the test ends its thread", [] noexcept { return Cell.load_acquire() != 0; });
                })

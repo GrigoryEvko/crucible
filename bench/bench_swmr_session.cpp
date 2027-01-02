@@ -76,7 +76,7 @@ public:
     }
 };
 
-constexpr auto kForeground = ::foundation::effects::testing::foreground();
+[[nodiscard]] constexpr auto grant_foreground() noexcept { return ::foundation::effects::testing::foreground(); }
 
 // The context of each reader: the lend of a reader share and each read take
 // Nondet, and the foreground context holds no atom.
@@ -129,10 +129,11 @@ template <typename Body>
     ses::with_writer(swmr, writer_root(), [&seq, &report](auto writer) noexcept {
         auto [measured, session] = bench::measure_with(
             run_of("SwmrSession session send"),
-            ::foundation::core::mint_seat(ses::mint_writer_runtime_session<Swmr>(kForeground, std::move(writer))),
+            ::foundation::core::mint_seat(
+                ses::mint_writer_runtime_session<Swmr>(grant_foreground(), std::move(writer))),
             [&seq](auto& seat) noexcept {
                 Payload const next = payload_at(++seq);
-                seat.step([&next](auto&& held) noexcept { return std::move(held).send(kForeground, next); });
+                seat.step([&next](auto&& held) noexcept { return std::move(held).send(grant_foreground(), next); });
                 bench::mark_changed(seq);
             });
         std::move(session).take().detach(s::detach_reason::InfiniteLoopProtocol{});

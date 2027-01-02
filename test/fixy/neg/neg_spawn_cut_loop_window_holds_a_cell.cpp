@@ -25,7 +25,7 @@ int main() {
             static_cast<void>(
                 ::fixy::walk([](waits::Flag const& flag) noexcept { waits::wait_or_signal(true, flag.raised); }, part));
         };
-        static_cast<void>(::fixy::spawn::for_each_cut(waits::kCtx, ::fixy::spawn::independent_parts(*host),
+        static_cast<void>(::fixy::spawn::for_each_cut(waits::grant_pool(), ::fixy::spawn::independent_parts(*host),
                                                       waits::kBudget, waits::kPlan, ::fixy::spawn::cuts(std::move(out)),
                                                       ::fixy::spawn::windows(window), wait));
     }));

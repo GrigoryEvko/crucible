@@ -60,7 +60,7 @@ namespace eff = ::foundation::effects;
 namespace perm = ::foundation::permissions;
 
 using ForkCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
-constexpr ForkCtx kCtx{eff::testing::bg()};
+[[nodiscard]] constexpr ForkCtx grant_fork() noexcept { return ForkCtx{eff::testing::bg()}; }
 
 constexpr std::size_t kMostThreads = 8;
 constexpr std::size_t kSamples = 1000;
@@ -156,20 +156,20 @@ struct EmptyChild {
 template <std::size_t Count, typename... Threads, std::size_t... Is>
 void call_fork(std::index_sequence<Is...> /*order*/, Threads&... threads) noexcept {
     auto forked = ::fixy::concurrent::mint_permission_fork<Part<Count, Is>...>(
-        kCtx, threads..., perm::mint_permission_root<Whole<Count>>(), EmptyChild<Is>{}...);
+        grant_fork(), threads..., perm::mint_permission_root<Whole<Count>>(), EmptyChild<Is>{}...);
     ::foundation::linear::drop(std::move(forked).expect("the bench starts each child"));
 }
 
 template <typename Threads, std::size_t... Is>
 void call_joined(Threads& threads, std::index_sequence<Is...> /*order*/) noexcept {
-    ::fixy::thread::run_joined(kCtx, threads, [index = Is]() noexcept { static_cast<void>(index); }...)
+    ::fixy::thread::run_joined(grant_fork(), threads, [index = Is]() noexcept { static_cast<void>(index); }...)
         .expect("the bench starts each body");
 }
 
 template <std::size_t Count, typename Threads>
 void call_beside(Threads& threads) noexcept {
     ::fixy::thread::run_beside_each(
-        kCtx, threads, ::fixy::thread::BesideCount<Count>::check(Count).expect("the count of the row"),
+        grant_fork(), threads, ::fixy::thread::BesideCount<Count>::check(Count).expect("the count of the row"),
         [](::fixy::thread::BesideIndex) noexcept {}, []() noexcept {})
         .expect("the bench starts each thread");
 }
@@ -180,34 +180,32 @@ using Reports = ::fixy::FixedList<bench::Report, 80>;
 template <std::size_t Count>
 void add_owner_rows(Reports& reports, ::fixy::thread::ThreadOptions const& options) noexcept {
     constexpr std::make_index_sequence<Count> order{};
-    ::fixy::HeapArray<double> ends =
-        ::fixy::mint_heap_array_with<double>(eff::testing::test().alloc, ::fixy::HeapCount<double>::constant<kOwners>(),
-                                             [&options, order](std::size_t) noexcept {
-                                                 std::uint64_t began = 0;
-                                                 {
-                                                     auto threads =
-                                                         ::fixy::thread::mint_parked_threads<Count>(kCtx, options);
-                                                     call_joined(threads, order);
-                                                     take_rest(Rest::Short);
-                                                     began = bench::detail::read_monotonic_ns();
-                                                 }
-                                                 return static_cast<double>(bench::detail::read_monotonic_ns() - began);
-                                             });
+    ::fixy::HeapArray<double> ends = ::fixy::mint_heap_array_with<double>(
+        eff::testing::test().alloc, ::fixy::HeapCount<double>::constant<kOwners>(),
+        [&options, order](std::size_t) noexcept {
+            std::uint64_t began = 0;
+            {
+                auto threads = ::fixy::thread::mint_parked_threads<Count>(grant_fork(), options);
+                call_joined(threads, order);
+                take_rest(Rest::Short);
+                began = bench::detail::read_monotonic_ns();
+            }
+            return static_cast<double>(bench::detail::read_monotonic_ns() - began);
+        });
     ::fixy::HeapArray<double> firsts = ::fixy::mint_heap_array_with<double>(
         eff::testing::test().alloc, ::fixy::HeapCount<double>::constant<kOwners>(),
         [&options, order](std::size_t) noexcept {
-            auto threads = ::fixy::thread::mint_parked_threads<Count>(kCtx, options);
+            auto threads = ::fixy::thread::mint_parked_threads<Count>(grant_fork(), options);
             return time_of([&threads, order]() noexcept { call_joined(threads, order); });
         });
-    ::fixy::HeapArray<double> alone =
-        ::fixy::mint_heap_array_with<double>(eff::testing::test().alloc, ::fixy::HeapCount<double>::constant<kOwners>(),
-                                             [&options, order](std::size_t) noexcept {
-                                                 return time_of([&options, order]() noexcept {
-                                                     auto threads =
-                                                         ::fixy::thread::mint_parked_threads<Count>(kCtx, options);
-                                                     call_joined(threads, order);
-                                                 });
-                                             });
+    ::fixy::HeapArray<double> alone = ::fixy::mint_heap_array_with<double>(
+        eff::testing::test().alloc, ::fixy::HeapCount<double>::constant<kOwners>(),
+        [&options, order](std::size_t) noexcept {
+            return time_of([&options, order]() noexcept {
+                auto threads = ::fixy::thread::mint_parked_threads<Count>(grant_fork(), options);
+                call_joined(threads, order);
+            });
+        });
     bench::add_report(reports, bench::report_of_samples(bench::format_name("one kept call {}", Count),
                                                         ::fixy::ElementCount{1}, alone));
     bench::add_report(
@@ -220,7 +218,7 @@ template <std::size_t Count>
 void add_rows(Reports& reports, bench::Spread const& spread) noexcept {
     constexpr std::make_index_sequence<Count> order{};
     ::fixy::thread::ThreadOptions const options = options_of(spread, Count);
-    auto kept = ::fixy::thread::mint_parked_threads<Count>(kCtx, options);
+    auto kept = ::fixy::thread::mint_parked_threads<Count>(grant_fork(), options);
     for (Rest const rest : ::fixy::FixedArray<Rest, 3>{Rest::None, Rest::Short, Rest::Long}) {
         auto const add = [&reports, rest](::fixy::TextView door, auto const& call) noexcept {
             bench::add_report(reports, measure_calls(door, Count, rest, call));
@@ -303,13 +301,15 @@ void print_memory_of_a_call() noexcept {
     bench::print("{} threads, bodies of {} KiB:\n", kIsKept ? ::fixy::TextView{"kept"} : ::fixy::TextView{"new"},
                  Kibibytes);
     if constexpr (kIsKept) {
-        auto threads = ::fixy::thread::mint_parked_threads<8>(kCtx, options);
-        ::fixy::thread::run_beside_each(kCtx, threads, count, body, []() noexcept {}).expect("the threads start");
+        auto threads = ::fixy::thread::mint_parked_threads<8>(grant_fork(), options);
+        ::fixy::thread::run_beside_each(grant_fork(), threads, count, body, []() noexcept {
+        }).expect("the threads start");
         print_held("right after the call", before);
         static_cast<void>(pause.sleep_for(2000000000));
         print_held("2 s later", before);
     } else {
-        ::fixy::thread::run_beside_each(kCtx, options, count, body, []() noexcept {}).expect("the threads start");
+        ::fixy::thread::run_beside_each(grant_fork(), options, count, body, []() noexcept {
+        }).expect("the threads start");
         print_held("right after the call", before);
         static_cast<void>(pause.sleep_for(2000000000));
         print_held("2 s later", before);

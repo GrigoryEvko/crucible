@@ -223,6 +223,13 @@
 //     global either.  A variable of a type that depends on a template
 //     parameter is read in no instance.
 //
+//     A class that states no_static_storage{} counts as one that states
+//     thread_bound{} here, and the rule is the only reader of that mark.  Each
+//     thread can hold an object of such a class, as a source of a context, so the
+//     class is no proof of one thread.  A body that captures nothing reaches a
+//     static object, and the door that reads the captures of the body does not
+//     see it.
+//
 // Loan-key statics (the rule process-wide-state)
 //     A loan key of foundation/core/Frame.h opens the frames of the keyed
 //     owners of its brand one at a time, because the gate of each keyed door
@@ -3341,6 +3348,7 @@ bool has_shallow_const(tree type) {
 // holds_static_mark.  An incomplete class is read in no part.
 bool reaches_static_mark(tree type, StaticWalk kind, ReachWalk& walk, int depth) {
     static tree const thread_bound = get_identifier("thread_bound");
+    static tree const no_static_storage = get_identifier("no_static_storage");
     static tree const transfer = get_identifier("transfer");
     static tree const loan_key_mark = get_identifier("loan_key_mark");
     static tree const core = get_identifier("core");
@@ -3384,7 +3392,8 @@ bool reaches_static_mark(tree type, StaticWalk kind, ReachWalk& walk, int depth)
     bool is_held = false;
     switch (kind) {
         case StaticWalk::thread_bound:
-            is_held = carries_base_annotation(TYPE_ATTRIBUTES(type), thread_bound, transfer);
+            is_held = carries_base_annotation(TYPE_ATTRIBUTES(type), thread_bound, transfer)
+                   || carries_base_annotation(TYPE_ATTRIBUTES(type), no_static_storage, transfer);
             break;
         case StaticWalk::loan_key:
             is_held = carries_base_annotation(TYPE_ATTRIBUTES(type), loan_key_mark, core);
@@ -5266,8 +5275,8 @@ void report_static_reach(const Finding& finding) {
         return;
     }
     error_at(finding.spelling,
-             "an object with static storage duration holds a value of a class that states %<thread_bound%>, so each "
-             "thread reaches it: %s",
+             "an object with static storage duration holds a value of a class that states %<thread_bound%> or "
+             "%<no_static_storage%>, so each thread reaches it: %s",
              finding.entity.c_str());
     inform(finding.spelling,
            "one thread can park a value of one owner thread in the object, and a different thread can take it out "

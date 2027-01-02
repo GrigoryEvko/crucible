@@ -51,7 +51,7 @@ namespace cc = ::fixy::concurrent;
 using PoolCtx =
     eff::Ctx<eff::Bg,
              eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
-constexpr PoolCtx kPoolCtx{eff::testing::bg()};
+[[nodiscard]] constexpr PoolCtx grant_pool() noexcept { return PoolCtx{eff::testing::bg()}; }
 
 using Worker = cc::PoolWorker<2, 0>;
 
@@ -95,7 +95,7 @@ template <std::size_t Births, class Birth>
 // The time of the first act of a new thread on the far core.
 [[nodiscard]] std::uint64_t start_a_thread(::fixy::CpuIndex far) noexcept {
     ::fixy::Atomic<std::uint64_t> first_ns{0};
-    ::fixy::thread::run_joined(kPoolCtx, options_on(far), [&first_ns]() noexcept {
+    ::fixy::thread::run_joined(grant_pool(), options_on(far), [&first_ns]() noexcept {
         first_ns.store_release(bench::detail::read_monotonic_ns());
     }).expect("the bench starts the thread of the far core");
     return first_ns.load_acquire();
@@ -104,7 +104,7 @@ template <std::size_t Births, class Birth>
 // The time of the first grain of worker 1 of a new pool, with worker 1 on the far core.
 [[nodiscard]] std::uint64_t start_a_pool(::fixy::CpuIndex far) noexcept {
     return cc::run_worker_pool<2>(
-               kPoolCtx, options_on(far), cc::WorkerPlan<2>::flat(cc::WorkerCount{std::uint32_t{2}}),
+               grant_pool(), options_on(far), cc::WorkerPlan<2>::flat(cc::WorkerCount{std::uint32_t{2}}),
                [](Worker& caller) noexcept {
                    auto const start_of_grain = [](::foundation::core::GrainId grain) noexcept {
                        std::uint64_t const now = bench::detail::read_monotonic_ns();

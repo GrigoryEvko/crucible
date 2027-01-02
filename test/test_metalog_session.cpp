@@ -45,7 +45,7 @@ constexpr ::foundation::effects::cap::Nondet kSnapshot = ::foundation::effects::
 
 // The pure context of each append of the producer endpoint, whose gate reads
 // the row and the source of the context of the caller.
-constexpr FgCtx kPure = ::foundation::effects::testing::foreground();
+[[nodiscard]] constexpr FgCtx grant_pure() noexcept { return ::foundation::effects::testing::foreground(); }
 
 // A scope brand that the checks name.  No frame door gives a handle on it, and
 // each check below reads a frame handle of the log on it.
@@ -202,7 +202,7 @@ void test_single_append_drain() {
     // The release door gives each role and its token back.
     auto [producer_back, consumer_back] = cc::with_ends(
         log, std::move(producer_token), std::move(consumer_token), [&source](auto producer, auto consumer) noexcept {
-            CRUCIBLE_TEST_ASSERT(kTest, producer.try_append_one_pure(kPure, source));
+            CRUCIBLE_TEST_ASSERT(kTest, producer.try_append_one_pure(grant_pure(), source));
 
             auto drained = consumer.try_drain_one();
             CRUCIBLE_TEST_ASSERT(kTest, drained.is_some());
@@ -216,7 +216,7 @@ void test_single_append_drain() {
     // Each token opens a new handle of its role with no second claim.
     cc::with_ends(log, std::move(producer_back), std::move(consumer_back),
                   [&source](auto second_producer, auto second_consumer) noexcept {
-                      CRUCIBLE_TEST_ASSERT(kTest, second_producer.try_append_one_pure(kPure, source));
+                      CRUCIBLE_TEST_ASSERT(kTest, second_producer.try_append_one_pure(grant_pure(), source));
                       CRUCIBLE_TEST_ASSERT(kTest, second_consumer.size_approx(kSnapshot) == 1);
                       ::foundation::linear::drop(std::move(second_producer).release());
                       ::foundation::linear::drop(std::move(second_consumer).release());
@@ -234,7 +234,7 @@ void test_partial_drain() {
     };
     cc::with_ends(
         log, std::move(producer_token), std::move(consumer_token), [&source](auto producer, auto consumer) noexcept {
-            const ::crucible::MetaIndex start = producer.try_append_pure(kPure, source.view());
+            const ::crucible::MetaIndex start = producer.try_append_pure(grant_pure(), source.view());
             CRUCIBLE_TEST_ASSERT(kTest, start.is_valid());
             CRUCIBLE_TEST_ASSERT(kTest, start.raw() == 0);
 
@@ -282,11 +282,11 @@ void test_metaindex_propagates() {
 
     cc::with_ends(log, std::move(producer_token), std::move(consumer_token),
                   [&first, &second](auto producer, auto consumer) noexcept {
-                      const ::crucible::MetaIndex idx_first = producer.try_append_pure(kPure, first.view());
+                      const ::crucible::MetaIndex idx_first = producer.try_append_pure(grant_pure(), first.view());
                       CRUCIBLE_TEST_ASSERT(kTest, idx_first.is_valid());
                       CRUCIBLE_TEST_ASSERT(kTest, idx_first.raw() == 0);
 
-                      const ::crucible::MetaIndex idx_second = producer.try_append_pure(kPure, second.view());
+                      const ::crucible::MetaIndex idx_second = producer.try_append_pure(grant_pure(), second.view());
                       CRUCIBLE_TEST_ASSERT(kTest, idx_second.is_valid());
                       CRUCIBLE_TEST_ASSERT(kTest, idx_second.raw() == first.size());
 
@@ -437,7 +437,7 @@ void log_producer() {
     auto [producer_token, consumer_token] = mint_halves();
     cc::with_ends(log, std::move(producer_token), std::move(consumer_token), [](auto producer, auto consumer) noexcept {
         auto moved = std::move(producer);
-        (void)opaque_ref(producer).try_append_one_pure(kPure, make_meta(1));
+        (void)opaque_ref(producer).try_append_one_pure(grant_pure(), make_meta(1));
         ::foundation::linear::drop(std::move(moved).release());
         ::foundation::linear::drop(std::move(consumer).release());
     });
@@ -495,8 +495,8 @@ void copy_of_a_released_record() {
     auto [producer_token, consumer_token] = mint_halves();
     cc::with_ends(log, std::move(producer_token), std::move(consumer_token), [](auto producer, auto consumer) noexcept {
         const ::crucible::TensorMeta record = make_meta(1);
-        CRUCIBLE_FATAL_INVARIANT(producer.try_append_one_pure(kPure, record)
-                                 && producer.try_append_one_pure(kPure, record));
+        CRUCIBLE_FATAL_INVARIANT(producer.try_append_one_pure(grant_pure(), record)
+                                 && producer.try_append_one_pure(grant_pure(), record));
         CRUCIBLE_FATAL_INVARIANT(consumer.drain([](const ::crucible::TensorMeta&) noexcept {}, 1) == 1);
         (void)consumer.copy_at(::crucible::MetaIndex{0});
         ::foundation::linear::drop(std::move(producer).release());

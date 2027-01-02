@@ -47,7 +47,9 @@ using crucible::warden::watchdog_verdict_name;
 // Each watchdog below comes from the mint, with a startup context from
 // the test door.  So each block also instantiates the mint at run time.
 // Each poll runs under a test context from the same door.
-const ::fixy::ColdInitCtx startup{::foundation::effects::testing::init()};
+[[nodiscard]] ::fixy::ColdInitCtx grant_startup() noexcept {
+    return ::fixy::ColdInitCtx{::foundation::effects::testing::init()};
+}
 const ::fixy::TestRunnerCtx runner{::foundation::effects::testing::test()};
 
 static_assert(static_cast<int>(WatchdogVerdict::NoData) == 0,
@@ -551,7 +553,7 @@ void test_no_count_is_no_data() {
     gone.take(id_of_an_ended_thread());
     Policy const policy = Policy::production();
 
-    DeadlineWatchdog idle = mint_deadline_watchdog(startup, open_counter(), policy);
+    DeadlineWatchdog idle = mint_deadline_watchdog(grant_startup(), open_counter(), policy);
     TimedVerdict const no_recorder = idle.observe(runner, nobody);
     CRUCIBLE_TEST_ASSERT(kTest,
                          no_recorder.verdict_when_observed() == WatchdogVerdict::NoData && no_recorder.is_observed());
@@ -560,7 +562,7 @@ void test_no_count_is_no_data() {
     TimedVerdict const ended = idle.observe(runner, gone);
     CRUCIBLE_TEST_ASSERT(kTest, ended.verdict_when_observed() == WatchdogVerdict::NoData && ended.is_observed());
 
-    DeadlineWatchdog blind = mint_deadline_watchdog(startup, PreemptionCounter{}, policy);
+    DeadlineWatchdog blind = mint_deadline_watchdog(grant_startup(), PreemptionCounter{}, policy);
     for (int turn = 0; turn < 5; ++turn) {
         CRUCIBLE_TEST_ASSERT(kTest, blind.observe(runner, self).verdict_when_observed() == WatchdogVerdict::NoData);
     }
@@ -571,7 +573,7 @@ void test_no_count_is_no_data() {
     Policy no_window = policy;
     no_window.watchdog_window_sec = 0;
     for (Policy const& off : ::fixy::FixedArray<Policy, 2>{no_budget, no_window}) {
-        DeadlineWatchdog watchdog = mint_deadline_watchdog(startup, open_counter(), off);
+        DeadlineWatchdog watchdog = mint_deadline_watchdog(grant_startup(), open_counter(), off);
         CRUCIBLE_TEST_ASSERT(kTest, watchdog.observe(runner, self) == TimedVerdict{});
         CRUCIBLE_TEST_ASSERT(kTest, has_no_window(watchdog.window()));
     }
@@ -589,7 +591,8 @@ void test_a_claim_opens_a_window() {
         RecordingClaimCell recorder{};
         recorder.take(thread);
         PlantedThreadCounts const planted{};
-        DeadlineWatchdog watchdog = mint_deadline_watchdog(startup, open_planted(planted), Policy::production());
+        DeadlineWatchdog watchdog =
+            mint_deadline_watchdog(grant_startup(), open_planted(planted), Policy::production());
         planted.plant(thread, 0);
         CRUCIBLE_TEST_ASSERT(kTest, watchdog.observe(runner, recorder).verdict_when_observed()
                                         == WatchdogVerdict::InsufficientData);
@@ -639,7 +642,7 @@ void test_demotes_one_step() {
 
 void test_takes_the_policy() {
     Policy const policy = Policy::production();
-    DeadlineWatchdog const watchdog = mint_deadline_watchdog(startup, PreemptionCounter{}, policy);
+    DeadlineWatchdog const watchdog = mint_deadline_watchdog(grant_startup(), PreemptionCounter{}, policy);
     MissLimit const limit = watchdog.window().limit();
     CRUCIBLE_TEST_ASSERT(kTest, limit.budget == policy.deadline_miss_budget);
     CRUCIBLE_TEST_ASSERT(kTest, limit.window.raw() == std::uint64_t{policy.watchdog_window_sec} * 1000000000);

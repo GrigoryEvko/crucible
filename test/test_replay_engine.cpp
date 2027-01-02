@@ -29,7 +29,9 @@ using crucible::DagArena;
 // The views of the replay chain are minted on the thread that holds a
 // Vigil's producer claim.  These tests run the chain without a Vigil, so
 // they take that context from the test door.
-static constexpr crucible::VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<crucible::Vigil>();
+[[nodiscard]] static constexpr crucible::VigilFgCtx grant_foreground() noexcept {
+    return ::foundation::effects::testing::foreground<crucible::Vigil>();
+}
 
 using crucible::CrucibleContext;
 using crucible::ReplayEngine;
@@ -173,7 +175,7 @@ static void test_linear_match() {
     const PoolAllocator::BackedView pool = crucible::test::back_pool(ctx);
 
     ReplayEngine& engine = ctx.engine(test);
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
 
     CRUCIBLE_TEST_ASSERT(kTest, engine.is_initialized());
     CRUCIBLE_TEST_ASSERT(kTest, engine.num_ops() == 3);
@@ -233,7 +235,7 @@ static void test_schema_divergence() {
     CrucibleContext ctx{test.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
     ReplayEngine& engine = ctx.engine(test);
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{100}, ShapeHash{200}, av).status() == ReplayStatus::MATCH);
 
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{999}, ShapeHash{200}, av).status() == ReplayStatus::DIVERGED);
@@ -271,7 +273,7 @@ static void test_shape_divergence() {
     CrucibleContext ctx{test.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
     ReplayEngine& engine = ctx.engine(test);
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{100}, ShapeHash{200}, av).status() == ReplayStatus::MATCH);
 
     // The schema still matches here, so only the shape can be the cause
@@ -305,7 +307,7 @@ static void test_reset() {
     CrucibleContext ctx{test.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
     ReplayEngine& engine = ctx.engine(test);
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{10}, ShapeHash{20}, av).status() == ReplayStatus::MATCH);
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{11}, ShapeHash{21}, av).status() == ReplayStatus::COMPLETE);
     CRUCIBLE_TEST_ASSERT(kTest, engine.ops_matched() == 0);
@@ -357,7 +359,7 @@ static void test_input_ptr() {
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
     const PoolAllocator::BackedView pool = crucible::test::back_pool(ctx);
     ReplayEngine& engine = ctx.engine(test);
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{50}, ShapeHash{60}, av).status() == ReplayStatus::MATCH);
     CRUCIBLE_TEST_ASSERT(kTest, engine.resolve_slot_address(OutputPosition{0}, pool, av).expect("op 0 has an output")
                                     == pool.carrier().slot_ptr(SlotId{0}, pool));
@@ -406,7 +408,7 @@ static void test_invalid_slot() {
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
     const PoolAllocator::BackedView pool = crucible::test::back_pool(ctx);
     ReplayEngine& engine = ctx.engine(test);
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{77}, ShapeHash{88}, av).status() == ReplayStatus::COMPLETE);
 
     CRUCIBLE_TEST_ASSERT(
@@ -439,7 +441,7 @@ static void test_current_entry() {
     CrucibleContext ctx{test.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
     ReplayEngine& engine = ctx.engine(test);
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
     for (uint32_t i = 0; i < 3; i++) {
         const ReplayStep step = engine.advance(SchemaHash{300 + i}, ShapeHash{400 + i}, av);
         CRUCIBLE_TEST_ASSERT(kTest, step.status() == (i < 2 ? ReplayStatus::MATCH : ReplayStatus::COMPLETE));
@@ -474,7 +476,7 @@ static void test_matched_index_after_reset() {
     CrucibleContext ctx{test.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
     ReplayEngine& engine = ctx.engine(test);
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
     for (uint32_t i = 0; i < 3; i++) {
         static_cast<void>(engine.advance(SchemaHash{500 + i}, ShapeHash{600 + i}, av));
     }
@@ -519,7 +521,7 @@ static void test_matched_index_follows_the_cursor() {
     CrucibleContext ctx{test.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
     ReplayEngine& engine = ctx.engine(test);
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
     for (uint32_t round = 0; round < 2; round++) {
         for (uint32_t i = 0; i < 3; i++) {
             const ReplayStep step = engine.advance(SchemaHash{700 + i}, ShapeHash{800 + i}, av);
@@ -563,7 +565,7 @@ static void test_rewind_in_the_middle_drops_the_matched_op() {
     CrucibleContext ctx{source.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
     ReplayEngine& engine = ctx.engine(source);
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
     CRUCIBLE_FATAL_INVARIANT(engine.advance(SchemaHash{700}, ShapeHash{800}, av).status() == ReplayStatus::MATCH);
     engine.reset(av);
     CRUCIBLE_FATAL_INVARIANT(engine.ops_matched() == 0);
@@ -604,7 +606,7 @@ static void test_diverged_step_has_no_matched_position() {
     CrucibleContext ctx{source.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
     ReplayEngine& engine = ctx.engine(source);
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
     const ReplayStep diverged = engine.advance(SchemaHash{999}, ShapeHash{910}, av);
     CRUCIBLE_FATAL_INVARIANT(diverged.status() == ReplayStatus::DIVERGED);
     CRUCIBLE_TEST_ASSERT(kTest, diverged.matched().is_none());
@@ -632,7 +634,7 @@ static void test_advance_after_the_end_guards_the_first_op() {
     CrucibleContext ctx{source.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
     ReplayEngine& engine = ctx.engine(source);
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
     CRUCIBLE_FATAL_INVARIANT(engine.advance(SchemaHash{70}, ShapeHash{71}, av).status() == ReplayStatus::COMPLETE);
     // A hash that differs from the first op diverges at the first op.
     CRUCIBLE_FATAL_INVARIANT(engine.advance(SchemaHash{999}, ShapeHash{999}, av).status() == ReplayStatus::DIVERGED);
@@ -764,7 +766,7 @@ static void test_integration_with_pool() {
     const PoolAllocator::BackedView pool = crucible::test::back_pool(ctx);
 
     ReplayEngine& engine = ctx.engine(test);
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
     CRUCIBLE_TEST_ASSERT(kTest,
                          engine.advance(SchemaHash{0xAAAA}, ShapeHash{0xBBBB}, av).status() == ReplayStatus::MATCH);
     CRUCIBLE_TEST_ASSERT(kTest, engine.resolve_slot_address(OutputPosition{0}, pool, av).expect("op 0 has an output")
@@ -835,7 +837,7 @@ static void test_matched_op_token(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
     const PoolAllocator::BackedView pool = crucible::test::back_pool(ctx);
     ReplayEngine& engine = ctx.engine(source);
-    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
+    auto av = engine.mint_active_view(grant_foreground()).expect("a region binds the engine");
 
     CRUCIBLE_TEST_ASSERT(kTest, engine.matched_op(engine.advance(SchemaHash{99}, ShapeHash{60}, av), av).is_none());
     engine.reset(av);
