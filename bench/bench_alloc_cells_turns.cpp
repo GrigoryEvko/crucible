@@ -223,15 +223,10 @@ constexpr std::size_t kMixRoundsOfPart = 64;
     return cell.pattern == Pattern::mix_work ? 2 + kMixParts : 2 * kPhases;
 }
 
-// The blocks that a worker keeps, in rows of the largest slot (kRowsOfTable).  A row is a
-// block of the allocator that stands from before the base to the end of the worker.
+// The blocks that a worker keeps, in rows of 1 MiB.  A row is a block of the allocator
+// that stands from before the base to the end of the worker.
 class WorkerSlots final {
 public:
-    WorkerSlots() noexcept {
-        for (RowIndex const row : ::fixy::IndexRange<kRowsOfTable>{})
-            rows_.set(row, make_row_());
-    }
-
     void keep(std::size_t position, Block block) noexcept {
         if (exchange_(position, ::fixy::some(std::move(block))).is_some())
             ::fixy::fatal("a worker keeps a block only in an empty slot");
@@ -244,8 +239,9 @@ private:
     using Slots = ::fixy::HeapArray<::fixy::Option<Block>>;
     using Row = ::fixy::Option<Slots>;
 
-    static constexpr std::size_t kRowSlots = kMostHeld / kRowsOfTable;
-    using RowIndex = ::fixy::Index<kRowsOfTable>;
+    static constexpr std::size_t kRows = 4;
+    static constexpr std::size_t kRowSlots = kMostHeld / kRows;
+    using RowIndex = ::fixy::Index<kRows>;
 
     [[nodiscard]] static Row make_row_() noexcept {
         return Row::some(::fixy::mint_heap_array_with<::fixy::Option<Block>>(
@@ -264,7 +260,7 @@ private:
         return before;
     }
 
-    ::fixy::FixedArray<Row, kRowsOfTable> rows_{};
+    ::fixy::FixedArray<Row, kRows> rows_{make_row_(), make_row_(), make_row_(), make_row_()};
 };
 
 // The slots of a worker, and the takes and the gives of its turn.
