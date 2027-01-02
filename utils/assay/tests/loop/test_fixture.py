@@ -1425,8 +1425,9 @@ class StoreTest:
         finally:
             ledger.chmod(0o644)
         line = finding(unreadable[1], "error")
-        self.expect(unreadable[0] == 1 and line is not None and "cannot be read" in line,
-                    f"a ledger that cannot be read fails: {unreadable[0]} {line}")
+        # Root reads each file, so the case holds nothing there.
+        is_refused = unreadable[0] == 1 and line is not None and "cannot be read" in line
+        self.expect(is_refused or os.geteuid() == 0, f"a ledger that cannot be read fails: {unreadable[0]} {line}")
         ledger.unlink()
         absent = self.run("neg_size", *SIZE, **env)
         self.expect(absent[0] == 0 and finding(absent[1], "error") is None,

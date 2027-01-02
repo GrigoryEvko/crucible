@@ -1273,8 +1273,9 @@ def update_cases(expect: testing.Expect, work: Path, root: Path) -> None:
     """Hold the update of a work tree: an error gives a warning, and a different branch gets no update.
 
     The first case calls only the constructors and the method land() of the batch.  It then also runs on an earlier
-    copy of the module.
+    copy of the module.  Root writes a read-only file too, so the two cases of an error hold nothing there.
     """
+    is_root = os.geteuid() == 0
     head = git.head(root)
     patch = work / "read-only.patch"
     (root / "shared.txt").write_text("alpha\nepsilon\n", encoding="utf-8")
@@ -1302,14 +1303,14 @@ def update_cases(expect: testing.Expect, work: Path, root: Path) -> None:
         and 1 in decisions
         and decisions[1].status == 0
         and git.parent(root, "HEAD") == head
-        and "stops" in printed,
+        and (is_root or "stops" in printed),
     )
     update = decisions[1].update
     warnings = land.updated_tree(root, land.branch_of(root), request, update) if update is not None else []
     expect(
         "after a landing, an error of a file of the update of the process gives a warning that the commit is on the "
         "branch",
-        len(warnings) == 1 and "stops" in warnings[0] and "on the branch" in warnings[0],
+        is_root or (len(warnings) == 1 and "stops" in warnings[0] and "on the branch" in warnings[0]),
     )
     elsewhere = land.updated_tree(root, "refs/heads/elsewhere", request, update) if update is not None else []
     expect(
