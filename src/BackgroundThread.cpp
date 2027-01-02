@@ -801,7 +801,7 @@ private:
 
 // The rows of the messages are constants, so a type of a message that loses its bound stops the build
 // here.
-::fixy::FixedArray<BackgroundThread::PartRow, 11>
+::fixy::FixedArray<BackgroundThread::PartRow, 13>
 BackgroundThread::list_bounded_parts(::fixy::ByteCount log_budget, PipelineLimits const& limits) noexcept {
     using ::foundation::alloc::bound_part;
     using ::foundation::alloc::PartBound;
@@ -853,7 +853,17 @@ BackgroundThread::list_bounded_parts(::fixy::ByteCount log_budget, PipelineLimit
         .contents = regions_kept,
         .memory = ::foundation::alloc::MemoryBound{.heap = RegionStore::most_block_bytes(limits.region_store)}
                 + of_region.times(regions_kept)};
-    return ::fixy::FixedArray<PartRow, 11>{PartRow{.part = MessagePart::trace_ring, .bound = ring},
+    // The map of a build doubles when half of its slots hold a storage, and the records of the log bound
+    // the storages (MAX_PTR_MAP_CAP).  The old half stands beside the new map while its entries move.
+    size_t const map_slots =
+        ::fixy::max(::fixy::strict_mul(size_t{MetaLog::capacity_of(log_budget)}, size_t{2}), size_t{MIN_PTR_MAP_CAP});
+    const auto map_bytes = [](size_t slots) noexcept {
+        return ::foundation::alloc::block_bytes(::fixy::ByteCount{::fixy::strict_mul(slots, sizeof(PtrSlot))}).raw();
+    };
+    PartBound const storages{
+        .contents = ::fixy::ElementCount{map_slots},
+        .memory = {.heap = ::fixy::ByteCount{::fixy::strict_add(map_bytes(map_slots), map_bytes(map_slots / 2))}}};
+    return ::fixy::FixedArray<PartRow, 13>{PartRow{.part = MessagePart::trace_ring, .bound = ring},
                                            PartRow{.part = MessagePart::trace_batches, .bound = batches},
                                            PartRow{.part = MessagePart::build_works, .bound = works},
                                            PartRow{.part = MessagePart::gathered_ops, .bound = gathered},
@@ -863,7 +873,9 @@ BackgroundThread::list_bounded_parts(::fixy::ByteCount log_budget, PipelineLimit
                                            PartRow{.part = MessagePart::op_history, .bound = history},
                                            PartRow{.part = MessagePart::window_table, .bound = windows},
                                            PartRow{.part = MessagePart::metadata_log, .bound = log},
-                                           PartRow{.part = MessagePart::stored_regions, .bound = stored}};
+                                           PartRow{.part = MessagePart::stored_regions, .bound = stored},
+                                           PartRow{.part = MessagePart::build_scratch, .bound = bound_build_scratch_()},
+                                           PartRow{.part = MessagePart::storage_map, .bound = storages}};
 }
 
 namespace {

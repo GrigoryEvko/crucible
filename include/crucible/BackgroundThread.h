@@ -2055,6 +2055,10 @@ public:
         metadata_log = 9,
         // The published regions in the region store, which PipelineLimits::region_store bounds.
         stored_regions = 10,
+        // The bytes of the epoch of one build, which the budget of its arena bounds.
+        build_scratch = 11,
+        // The storages of one build in its map, at most one for each record of the log.
+        storage_map = 12,
     };
     // The most messages of a part, and the most memory of them (bound_part of
     // foundation/alloc/Demand.h).
@@ -2065,17 +2069,22 @@ public:
     // The parts of the pipeline whose contents have a bound, in the order of the enumerators, for a
     // program with this budget of its metadata log and these limits.  The compiler makes each number
     // from the types of the channel, of the message and of what the two stages have in hand.  The
-    // log, the packed region and the region store take their sizes from the two arguments.  All rows
-    // can be full at one time, so their sum is a bound too.
+    // log, the packed region, the region store and the map of a build take their sizes from the two
+    // arguments.  All rows can be full at one time, so their sum is a bound too.
     //
     // A region holds the records of its iteration, and the log bounds these.  The row of the regions
     // that wait states the bound for a log of the largest budget.  With the log of the default budget,
-    // they hold at most RegionRowLimit::kSharedRows rows.  These stand in no row, because no type
-    // states their most bytes: the scratch of the build, the arrays of the packing and the tensor pool.
-    [[nodiscard]] static ::fixy::FixedArray<PartRow, 11> list_bounded_parts(::fixy::ByteCount log_budget,
+    // they hold at most RegionRowLimit::kSharedRows rows.  The arrays of the packing stand in no row,
+    // because no type states their most bytes.  The tensor pool is no part of the pipeline
+    // (PoolAllocator::most_memory_of).
+    [[nodiscard]] static ::fixy::FixedArray<PartRow, 13> list_bounded_parts(::fixy::ByteCount log_budget,
                                                                             PipelineLimits const& limits) noexcept;
 
 private:
+    // The bound of the arena of a build.  The body stands beside the budget of the arena, in
+    // src/BackgroundThreadTraceBuild.cpp.
+    [[nodiscard]] static ::foundation::alloc::PartBound bound_build_scratch_() noexcept;
+
     // The build stage is the one writer of the two.
     ::fixy::AtomicMonotonic<uint64_t> works_built_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
     ::fixy::AtomicMonotonic<uint64_t> works_repeated_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);

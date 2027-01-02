@@ -15,6 +15,7 @@
 #include <crucible/TraceRing.h>
 #include <crucible/Types.h>
 #include <fixy/Core.h>
+#include <foundation/alloc/Demand.h>
 
 #include "EntryFacts.h"
 #include "TraceBuildMap.h"
@@ -99,6 +100,12 @@ consteval ::fixy::ByteCount TraceScratch::Arena::epoch_budget() noexcept {
     total = ::fixy::strict_add(total, ::fixy::strict_add(slots, nest));
     total = ::fixy::strict_add(total, ::fixy::strict_add(graph, ::fixy::strict_mul(std::size_t{2}, direction)));
     return ::fixy::ByteCount{total};
+}
+
+::foundation::alloc::PartBound BackgroundThread::bound_build_scratch_() noexcept {
+    static constexpr ::foundation::alloc::PartBound bound =
+        ::foundation::alloc::bound_part<::fixy::EpochArena<TraceScratch::Arena>>();
+    return bound;
 }
 
 TraceScratch::TraceScratch(::fixy::ArenaBlockSize first_step) noexcept

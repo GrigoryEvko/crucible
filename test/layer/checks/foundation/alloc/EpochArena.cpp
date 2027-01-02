@@ -405,8 +405,25 @@ static_assert(!has_brand_of_tag<EpochArena<Member>, Member> && !has_brand_of_tag
 // The closed surface of an epoch arena.
 inline constexpr core::TextView epoch_arena_names{"EpochArena with_epoch retained_bytes committed_bytes "
                                                   "reserved_bytes refused_decommits set_retained_limit "
-                                                  "retained_limit default_retained_bytes_limit brand_type"};
+                                                  "retained_limit default_retained_bytes_limit brand_type "
+                                                  "value_type place_facts no_loss most_memory"};
 CRUCIBLE_CLOSED_SURFACE(epoch_arena_names, EpochArena<Member>);
+
+// The facts of an arena as a part that holds bytes: the budget of its tag, which one end of an epoch ends
+// whole.  The memory is the reservation, rounded up to the largest page of a host.
+static_assert(StatesPlaces<EpochArena<Member>>);
+static_assert(EpochArena<Member>::place_facts()
+              == PlaceFacts{.places = core::ElementCount{std::size_t{1} << 20}, .order = EndOrder::together});
+static_assert(EpochArena<Member>::most_memory() == MemoryBound{.own_pages = core::ByteCount{std::size_t{1} << 20}});
+struct SmallOwner {
+    struct[[= ::foundation::brand::arena_member_brand{}]] Member final {
+        static consteval core::ByteCount epoch_budget() noexcept { return core::ByteCount{std::size_t{4097}}; }
+    };
+    EpochArena<Member> arena = mint_epoch_arena<Member>(Bytes{4096});
+};
+static_assert(EpochArena<SmallOwner::Member>::place_facts().places.raw() == 4097
+              && EpochArena<SmallOwner::Member>::most_memory().own_pages
+                     == whole_pages(core::ByteCount{std::size_t{4097}}));
 
 // The doors of an epoch.  An epoch states keeps_own_borrows{}, so the store
 // check of a frame body reads no member of it.  That holds because each door

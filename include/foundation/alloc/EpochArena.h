@@ -160,6 +160,8 @@
 #include <foundation/Brand.h>
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/ArenaTag.h>
 #include <foundation/core/BumpArena.h>
@@ -989,6 +991,23 @@ public:
     // The bytes that can hold a frame when an epoch ends, until
     // set_retained_limit sets a different limit.
     static constexpr std::size_t default_retained_bytes_limit = detail::EpochCore::default_retained_bytes_limit;
+
+    // The facts of the arena as a part that holds bytes (foundation/alloc/PlaceFacts.h).  A place is a
+    // byte of the budget of the tag, and the end of an epoch ends each byte that it gave out.  A run past
+    // the budget takes no byte, and its caller gets EpochFull.
+    using value_type = std::uint8_t;
+    [[nodiscard]] static consteval PlaceFacts place_facts() noexcept {
+        return PlaceFacts{
+            .places = core::ElementCount{detail::budget_bytes_of_<Tag>()},
+            .order = EndOrder::together,
+            .when_full = FullAnswer::refuses,
+        };
+    }
+    static constexpr NoLoss no_loss = NoLoss::starter_keeps_content;
+    // The pages of the reservation (foundation/alloc/Demand.h).
+    [[nodiscard]] static consteval MemoryBound most_memory() noexcept {
+        return MemoryBound{.own_pages = whole_pages(core::ByteCount{detail::budget_bytes_of_<Tag>()})};
+    }
 
     EpochArena(EpochArena const&) = delete("an EpochArena owns its reservation alone: a copy would unmap it two "
                                            "times");
