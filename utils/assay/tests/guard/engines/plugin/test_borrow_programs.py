@@ -31,7 +31,8 @@ Guessed programs
 
 Root
     The program root_witness of each file is right, and its answer depends on the annotation of clear().  So the test
-    fails when the headers leave the root of the plugin (the root of programs/frame.py).
+    fails when the headers leave the root of the plugin (the root of programs/frame.py).  The program loop_witness is
+    right too, and its answer depends on the annotation of the cursor of an Option.
 
 Regions
     A second file of each seed holds REGION_PROGRAMS functions with two regions and two Views.  A region holds the right
@@ -198,6 +199,14 @@ ROOT_WITNESS = (
     "seen.clear();",
     "one = make<O>();",
     "sink += static_cast<std::uint32_t>(seen.size());",
+)
+# The lines of the program loop_witness (the root).  A loop over an Option has at most one turn, so no read comes after
+# the new value of the owner, for a temporary and for an Option with a name.
+LOOP_WITNESS = (
+    "one = make<O>();",
+    "for (View const seen : ::fixy::some(view_of(one))) { sink += sum_of(seen); one = make<O>(); }",
+    "auto const held = ::fixy::some(view_of(one));",
+    "for (View const seen : held) { sink += sum_of(seen); one = make<O>(); }",
 )
 
 PRELUDE = """// Random programs with owners, homes and Views.
@@ -1371,7 +1380,7 @@ def file_with_regions(seed: int) -> frame.Batch:
 
 
 def file_with_owners(seed: int) -> frame.Batch:
-    """Return the file of the programs with owners of one seed, with root_witness as the last one (the root).
+    """Return the file of the programs with owners of one seed, with the two witnesses at its end (the root).
 
     The owner of an even seed is an array, and the one of an odd seed is a class with an array.
     """
@@ -1380,7 +1389,7 @@ def file_with_owners(seed: int) -> frame.Batch:
         write_program(draws.Draws(source), is_guessed=number >= PROGRAMS)
         for number in range(PROGRAMS + GUESSED_PROGRAMS)
     ]
-    programs.append(frame.Program(code_with_owners(ROOT_WITNESS), is_stale=False))
+    programs += [frame.Program(code_with_owners(lines), is_stale=False) for lines in (ROOT_WITNESS, LOOP_WITNESS)]
     owner = "Held" if seed % 2 else "Items"
     return frame.Batch(f"seed {seed}", f"{PRELUDE}using O = {owner};\n\n", tuple(programs))
 
@@ -1391,7 +1400,7 @@ def written_again(writer: str, source: draws.Draws) -> frame.Program:
 
 
 def smaller_forms(program: frame.Program) -> Iterator[frame.Program]:
-    """Give the program of each smaller list of draws, by the writer of `program`.  root_witness has no draws."""
+    """Give the program of each smaller list of draws, by the writer of `program`.  The witnesses have no draws."""
     return (written_again(program.writer, draws.Draws(given=given)) for given in draws.smaller_lists(program.draws))
 
 
