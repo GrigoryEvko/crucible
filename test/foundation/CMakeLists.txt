@@ -5418,7 +5418,8 @@ foundation_neg_compile_test(neg_core_shared_arena_make_mutable_part
   "use of deleted function .void foundation::core::SharedArena<Tag>::make\\(Marker, Args&& ...\\) .with T = const .anonymous.::Counted. "
   "each owner of a share can use the object on its own thread")
 # A Ref of a share is read after the share ends or changes, a Ref of a slot after the arena of the
-# slot, and a Ref of a word after its table.
+# slot, and a Ref of a word after its table.  A View and a reference to one word that came through a
+# temporary Ref end at the same points.
 foundation_neg_compile_test(neg_core_arena_kept_ref_after_an_assignment
   "neg_core_arena_kept_ref_after_an_assignment\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of held in old"
   "after an assignment of held")
@@ -5437,8 +5438,14 @@ foundation_neg_compile_test(neg_core_arena_kept_view_past_an_assignment
 foundation_neg_compile_test(neg_core_arena_kept_view_past_a_call
   "neg_core_arena_kept_view_past_a_call\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of last in words"
   "after a call of .*end_share with last")
+foundation_neg_compile_test(neg_core_arena_kept_word_past_an_assignment
+  "neg_core_arena_kept_word_past_an_assignment\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of last in word"
+  "after an assignment of last")
 foundation_neg_compile_test(neg_core_kept_slot_ref_after_its_arena
   "neg_core_kept_slot_ref_after_its_arena\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of nodes in late"
+  "after the end of the scope of nodes")
+foundation_neg_compile_test(neg_core_kept_slot_view_after_its_arena
+  "neg_core_kept_slot_view_after_its_arena\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of nodes in late"
   "after the end of the scope of nodes")
 foundation_neg_compile_test(neg_core_kept_word_ref_after_its_table
   "neg_core_kept_word_ref_after_its_table\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of table.word in late"
