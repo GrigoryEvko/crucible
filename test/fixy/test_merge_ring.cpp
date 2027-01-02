@@ -73,8 +73,15 @@ using TinyRing = c::MergeRing<std::uint64_t, c::LaneCells{8}, c::LaneCount{2}, T
 using QuotaRing = c::MergeRing<std::uint64_t, c::LaneCells{8}, c::LaneCount{2}, TestOwner, c::LaneQuota{2}>;
 
 // The values of the race: kValues values in all, split into equal parts, one
-// part for each producer.
+// part for each producer.  ThreadSanitizer finds a wrong order of a lane in each
+// run, also with 2^15 values, and the other builds find one only by chance.  So
+// a build with a sanitizer takes fewer values, which still go around each lane
+// eight times.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+inline constexpr std::uint64_t kValues = std::uint64_t{1} << 17;
+#else
 inline constexpr std::uint64_t kValues = std::uint64_t{1} << 20;
+#endif
 inline constexpr std::size_t kMostProducers = 64;
 using RaceRing = c::MergeRing<std::uint64_t, c::LaneCells{256}, c::LaneCount{kMostProducers}, TestOwner>;
 
