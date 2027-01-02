@@ -1,0 +1,125 @@
+// A callee moves the array of the caller into an object of a different parameter, and it ends the array
+// there.  The caller reads a View of the array after the call.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Pair {
+    Items first;
+    Items second;
+};
+
+struct Shelf {
+    Items items;
+};
+
+static void keep_and_end(Pair& pair, Items&& items) noexcept {
+    pair.first = std::move(items);
+    pair.first = Items{};
+}
+
+static void keep_through_a_local(Pair& pair, Items&& items) noexcept {
+    Items local{std::move(items)};
+    pair.first = std::move(local);
+    pair.first = Items{};
+}
+
+static void keep_a_value(Pair& pair, Items items) noexcept {
+    pair.first = std::move(items);
+    pair.first = Items{};
+}
+
+static void exchange_and_end(Pair& pair, Items&& items) noexcept {
+    static_cast<void>(std::exchange(pair.first, std::move(items)));
+    pair.first = Items{};
+}
+
+static void keep_and_end_the_whole(Pair& pair, Items&& items) noexcept {
+    pair.first = std::move(items);
+    pair = Pair{};
+}
+
+static void clear(Shelf& shelf) noexcept { shelf.items = Items{}; }
+
+static void keep_and_clear(Shelf& shelf, Items&& items) noexcept {
+    shelf.items = std::move(items);
+    clear(shelf);
+}
+
+static void keep_and_take_out(Shelf& shelf, Items&& items) noexcept {
+    shelf.items = std::move(items);
+    [[maybe_unused]] Items const taken = std::move(shelf.items);
+}
+
+unsigned long end_in_the_keeper() noexcept {
+    Pair pair{};
+    Items items{};
+    View const view = items.view();
+    keep_and_end(pair, std::move(items));
+    return view.size();
+}
+
+unsigned long end_after_a_local() noexcept {
+    Pair pair{};
+    Items items{};
+    View const view = items.view();
+    keep_through_a_local(pair, std::move(items));
+    return view.size();
+}
+
+unsigned long end_of_a_value() noexcept {
+    Pair pair{};
+    Items items{};
+    View const view = items.view();
+    keep_a_value(pair, std::move(items));
+    return view.size();
+}
+
+unsigned long end_after_an_exchange() noexcept {
+    Pair pair{};
+    Items items{};
+    View const view = items.view();
+    exchange_and_end(pair, std::move(items));
+    return view.size();
+}
+
+unsigned long end_with_the_whole_keeper() noexcept {
+    Pair pair{};
+    Items items{};
+    View const view = items.view();
+    keep_and_end_the_whole(pair, std::move(items));
+    return view.size();
+}
+
+unsigned long end_by_a_second_callee() noexcept {
+    Shelf shelf{};
+    Items items{};
+    View const view = items.view();
+    keep_and_clear(shelf, std::move(items));
+    return view.size();
+}
+
+unsigned long end_with_a_local_of_the_callee() noexcept {
+    Shelf shelf{};
+    Items items{};
+    View const view = items.view();
+    keep_and_take_out(shelf, std::move(items));
+    return view.size();
+}
+
+unsigned long end_in_the_keeper_of_a_caller(Pair& pair) noexcept {
+    Items items{};
+    View const view = items.view();
+    keep_and_end(pair, std::move(items));
+    return view.size();
+}
+
+}  // namespace planted

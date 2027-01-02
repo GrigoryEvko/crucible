@@ -28,6 +28,8 @@ Guessed programs
       * one part leaves a named object, and the object ends with the other one
       * an owner leaves a place whose end the walk takes as the end of the owner (GUESSED_PLACES)
     So the plugin can refuse such a program when it is right, and it can never accept it when it is stale.
+    One form of the other functions has this price too: a callee puts an owner into the scratch holder, and an exchange
+    takes it out of the member.  The plugin knows that the owner is in the holder, and it does not know in which member.
 
 Root
     The program root_witness of each file is right, and its answer depends on the annotation of clear().  So the test
@@ -153,6 +155,7 @@ STEPS = (
     "end in a named Box",
     "end in one of two homes",
     "back from one of two homes",
+    "call that fills a holder",
     "step that changes a holder",
     "move into a holder",
     "closure with the owner and a View",
@@ -380,6 +383,23 @@ template <class Owner>
     } else {
         two = std::move(given);
     }
+}
+// The body puts the owner into the keeper.  Then it ends the owner there, or it ends the old one of the keeper first.
+template <class Owner>
+[[maybe_unused]] void put_and_end(Wrap<Owner>& keeper, Owner&& given) noexcept {
+    keeper.owner = std::move(given);
+    keeper.owner = Owner{};
+}
+template <class Owner>
+[[maybe_unused]] void put_by_a_local_and_end(Wrap<Owner>& keeper, Owner given) noexcept {
+    Owner local{std::move(given)};
+    keeper.owner = std::move(local);
+    keeper = Wrap<Owner>{};
+}
+template <class Owner>
+[[maybe_unused]] void end_and_put(Wrap<Owner>& keeper, Owner&& given) noexcept {
+    keeper.owner = Owner{};
+    keeper.owner = std::move(given);
 }
 template <class Owner>
 [[maybe_unused, nodiscard]] std::uint32_t read_and_end(View view, Owner& owner) noexcept {
@@ -720,6 +740,9 @@ class Writer:
         self.lines: list[str] = []
         self.used: list[str] = []
         self.has_holders = False
+        # A callee put the owner of the scratch holder there, and an exchange took such an owner out.
+        self.is_filled_by_callee = False
+        self.has_price = False
         for name in ("one", "two"):
             self.model.make(name)
             self.lines.append(f"{name} = make<O>();")
@@ -955,6 +978,7 @@ class Writer:
                         f"{name} = std::move(first); }}"
                     ),
                 ),
+                ("call that fills a holder", lambda: self.fill_holder(name)),
                 ("step that changes a holder", lambda: self.run_step(name)),
                 ("move into a holder", lambda: self.stash(name)),
                 ("closure with the owner and a View", lambda: self.closure(name, view)),
@@ -1074,6 +1098,17 @@ class Writer:
             )
         )
         self.end(name, f"{{ {declared} static_cast<void>(kept); take(std::move({name})); }}")
+
+    def fill_holder(self, name: str) -> None:
+        """Give the owner to a callee that puts it into the scratch holder, and that can end it there."""
+        door = self.source.choice(("put_and_end", "put_by_a_local_and_end", "end_and_put"))
+        self.lines.append(f"{door}(scratch, std::move({name}));")
+        self.is_filled_by_callee = door == "end_and_put"
+        if door == "end_and_put":
+            self.model.move(name, "scratch")
+        else:
+            self.model.end("scratch")
+            self.model.end(name)
 
     def exchange(self, name: str, other: str) -> None:
         """Let two owners take turns."""
@@ -1256,11 +1291,13 @@ class Writer:
     def run_step(self, name: str) -> None:
         """Give the owner to a step that ends the scratch owner and gives the owner back."""
         self.lines.append(f"{name} = run_step(scratch, std::move({name}));")
+        self.is_filled_by_callee = False
         self.model.make("scratch")
 
     def stash(self, name: str) -> None:
         """Move the owner into the scratch owner."""
         self.lines.append(f"scratch.owner = std::move({name});")
+        self.is_filled_by_callee = False
         self.model.move(name, "scratch")
 
     def end_scratch(self) -> None:
@@ -1271,6 +1308,7 @@ class Writer:
     def unstash(self, name: str) -> None:
         """Take the scratch owner out by an exchange."""
         self.lines.append(f"{name} = std::exchange(scratch.owner, O{{}});")
+        self.has_price = self.has_price or self.is_filled_by_callee
         self.model.move("scratch", name)
 
     def append(self, name: str) -> None:
@@ -1463,7 +1501,7 @@ def write_program(source: draws.Draws, is_guessed: bool = False) -> frame.Progra
     return frame.Program(
         code_with_owners(writer.lines),
         writer.model.is_stale,
-        may_refuse=is_guessed and not writer.model.is_stale,
+        may_refuse=(is_guessed or writer.has_price) and not writer.model.is_stale,
         steps=tuple(writer.used),
         draws=source.made,
         writer=GUESSED_OWNERS if is_guessed else OWNERS,

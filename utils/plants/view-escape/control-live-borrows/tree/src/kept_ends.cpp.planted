@@ -1,0 +1,94 @@
+// A callee moves the array of the caller into an object of a different parameter, and the array lives on
+// there.  The callee ends the old array of the object first, or it ends a different member, or it gives the
+// array on to a second object.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Pair {
+    Items first;
+    Items second;
+};
+
+struct Shelf {
+    Items items;
+};
+
+static void end_and_keep(Pair& pair, Items&& items) noexcept {
+    pair.first = Items{};
+    pair.first = std::move(items);
+}
+
+static void keep_and_end_the_other(Pair& pair, Items&& items) noexcept {
+    pair.first = std::move(items);
+    pair.second = Items{};
+}
+
+static void keep_and_move_on(Shelf& shelf, Shelf& next, Items&& items) noexcept {
+    shelf.items = std::move(items);
+    next.items = std::move(shelf.items);
+    shelf.items = Items{};
+}
+
+static unsigned long count(Shelf& shelf) noexcept { return shelf.items.size(); }
+
+static unsigned long keep_and_count(Shelf& shelf, Items&& items) noexcept {
+    shelf.items = std::move(items);
+    return count(shelf);
+}
+
+static Items keep_and_give_back(Shelf& shelf, Items&& items) noexcept {
+    shelf.items = std::move(items);
+    return std::move(shelf.items);
+}
+
+unsigned long old_array_ends_first() noexcept {
+    Pair pair{};
+    Items items{};
+    View const view = items.view();
+    end_and_keep(pair, std::move(items));
+    return view.size();
+}
+
+unsigned long different_member_ends() noexcept {
+    Pair pair{};
+    Items items{};
+    View const view = items.view();
+    keep_and_end_the_other(pair, std::move(items));
+    return view.size();
+}
+
+unsigned long array_goes_on_to_a_second_object() noexcept {
+    Shelf shelf{};
+    Shelf next{};
+    Items items{};
+    View const view = items.view();
+    keep_and_move_on(shelf, next, std::move(items));
+    return view.size();
+}
+
+unsigned long second_callee_only_reads() noexcept {
+    Shelf shelf{};
+    Items items{};
+    View const view = items.view();
+    unsigned long const size = keep_and_count(shelf, std::move(items));
+    return size + view.size();
+}
+
+unsigned long array_comes_back() noexcept {
+    Shelf shelf{};
+    Items items{};
+    View const view = items.view();
+    Items const back = keep_and_give_back(shelf, std::move(items));
+    return back.size() + view.size();
+}
+
+}  // namespace planted

@@ -392,6 +392,11 @@
 //     walk only guesses its home, so both homes must have an end (has_paths).
 //     A callee with an answer that the walk knows at once, as std::exchange, needs no split
 //     (one_home).  A loan with kMostHomes questions gets no further home (fail open).
+//     A body can also end an owner in its new home.  So the walk of the body keeps the owner of
+//     one parameter as a guest in the object of the other one (take_guests).  An end of the
+//     place of a guest is an end of its parameter, and a call that gets the object counts for
+//     the guest when the object has one owner of its class.  With two such owners, only an end
+//     in the body itself tells which one ends (fail open).
 //     Two forms can also stand on two paths that join, as after a loop with one pass or with two.
 //     An end in one of them is enough there (are_of_two_paths).
 //     The units owner_homes of the plant plant-stale-borrows and of the control
@@ -2311,6 +2316,8 @@ struct FlowState {
     std::map<int, std::vector<int>> members;
     std::map<int, std::vector<int>> ended;  // the ends of each loan
     std::map<int, std::vector<HeldOwner>> held;  // the owners of the caller in each local
+    // The owners of one parameter that live at a place of a different one (the guests).
+    std::map<int, std::vector<HeldOwner>> guests;
     // The parameters whose owner each local has when a callee answers the question with yes, and
     // the calls that got the whole object of a parameter on each path (the homes of an owner).
     std::map<int, std::set<std::pair<int, HomeCall>>> sent;
@@ -5965,6 +5972,9 @@ private:
     // does not end there.
     void note_ended(int place, const TypeSet& owners) {
         if (!owners.empty()) {
+            for (const HeldOwner& guest : take_guests(place, owners)) {
+                note_dropped(guest.place, guest.type);
+            }
             bool const is_inner = !is_taken_out(place);
             visit_effects(place, [&](Effect& effect) {
                 add_types(effect.all.ended, owners);
@@ -6063,6 +6073,7 @@ private:
     // The call of TAKING takes the object at PLACE.  With GIVES_INNER, its result can
     // get an owner inside the object.
     void note_taking(int place, const Taking& taking, bool gives_inner = false) {
+        note_guests_taken(place, taking);
         bool const is_inner = !is_taken_out(place);
         Taking inner = taking;
         inner.is_inner = gives_inner;
@@ -6072,6 +6083,30 @@ private:
                 effect.inner.takings.insert(inner);
             }
         });
+    }
+
+    // The call of TAKING gets the object at PLACE, where owners of other parameters can live (the guests).  Its
+    // body can end such an owner, when the object has one owner of the class.  With two, no type tells which one
+    // ends (fail open).  Complexity: linear in the guests of the path.
+    void note_guests_taken(int place, const Taking& taking) {
+        if (place == kNoPlace || state_.guests.empty()) {
+            return;
+        }
+        tree const object = object_type(places_.type(place));
+        std::vector<int> owners;
+        for (const auto& [home, guests] : state_.guests) {
+            for (const HeldOwner& guest : guests) {
+                if (places_.overlaps(place, home) && count_owner_parts(object, guest.type) == 1) {
+                    owners.push_back(guest.place);
+                }
+            }
+        }
+        for (int const owner : owners) {
+            visit_effects(owner, [&](Effect& effect) {
+                effect.all.takings.insert(taking);
+                effect.inner.takings.insert(taking);
+            });
+        }
     }
 
     // True for a parameter that the caller gives by a move.
@@ -6101,12 +6136,57 @@ private:
 
     Homes& homes_of(int index) { return reading_.effects[parameter_key(function_, index)].homes; }
 
+    // The owners of other parameters that live at PLACE, an object of the caller (the guests).  They leave it
+    // here, because their owner ends there or goes on.  A guest whose home is only a larger object counts when that
+    // object has one owner of its class.  ENDED holds the classes that end, and a null ENDED stands for each class.
+    // Complexity: linear in the guests of the path.
+    std::vector<HeldOwner> take_guests(int place, const TypeSet& ended) {
+        std::vector<HeldOwner> found;
+        if (place == kNoPlace) {
+            return found;
+        }
+        for (auto home = state_.guests.begin(); home != state_.guests.end();) {
+            std::vector<HeldOwner>& guests = home->second;
+            auto const leaves = [&](const HeldOwner& guest) {
+                bool const is_there = places_.holds(place, home->first)
+                                   || (places_.holds(home->first, place)
+                                       && count_owner_parts(object_type(places_.type(home->first)), guest.type) == 1);
+                return is_there && have_common_type(ended, ended_parts(guest.type));
+            };
+            std::copy_if(guests.begin(), guests.end(), std::back_inserter(found), leaves);
+            guests.erase(std::remove_if(guests.begin(), guests.end(), leaves), guests.end());
+            home = guests.empty() ? state_.guests.erase(home) : std::next(home);
+        }
+        return found;
+    }
+
+    // The owner at PLACE lives at HOME, an object of a different parameter (the guests).
+    void add_guests(int home, int place) {
+        std::vector<HeldOwner> moved;
+        if (parameter_index(place) >= 0) {
+            tree const type = object_type(places_.type(place));
+            if (type != NULL_TREE) {
+                moved = take_guests(place, ended_parts(type));
+                moved.push_back(HeldOwner{place, type});
+            }
+        } else if (place != kNoPlace) {
+            auto const held = state_.held.find(root_id(place));
+            moved = held != state_.held.end() ? held->second : moved;
+        }
+        for (const HeldOwner& guest : moved) {
+            if (parameter_index(guest.place) != parameter_index(home)) {
+                state_.guests[home].push_back(guest);
+            }
+        }
+    }
+
     // The owner at PLACE goes into the object of the caller at HOME.
     void note_home(int home, int place) {
         int const target = parameter_index(home);
         if (target < 0) {
             return;
         }
+        add_guests(home, place);
         for (int const index : owner_parameters(place)) {
             if (index != target) {
                 homes_of(index).direct.insert(target);
@@ -6279,13 +6359,20 @@ private:
             return;
         }
         state_.taken_out.insert(place);
-        std::vector<HeldOwner>& held = state_.held[root_id(root)];
-        for (const HeldOwner& known : held) {
-            if (known.place == place) {
-                return;
+        std::vector<HeldOwner> moved = take_guests(place, ended_parts(type));
+        moved.push_back(HeldOwner{place, type});
+        add_owners(state_.held[root_id(root)], moved);
+    }
+
+    // Adds each owner of ADDED that KNOWN does not have.
+    static void add_owners(std::vector<HeldOwner>& known, const std::vector<HeldOwner>& added) {
+        for (const HeldOwner& owner : added) {
+            bool const is_known =
+                std::any_of(known.begin(), known.end(), [&](const HeldOwner& one) { return one.place == owner.place; });
+            if (!is_known) {
+                known.push_back(owner);
             }
         }
-        held.push_back(HeldOwner{place, type});
     }
 
     int root_id(int place) const { return static_cast<int>(DECL_UID(places_.root_decl(place))); }
@@ -8551,14 +8638,10 @@ private:
             name = is_same ? std::next(name) : into.names.erase(name);
         }
         for (const auto& [local, held] : other.held) {
-            for (const HeldOwner& owner : held) {
-                auto& known = into.held[local];
-                bool const is_known = std::any_of(known.begin(), known.end(),
-                                                  [&](const HeldOwner& one) { return one.place == owner.place; });
-                if (!is_known) {
-                    known.push_back(owner);
-                }
-            }
+            add_owners(into.held[local], held);
+        }
+        for (const auto& [home, guests] : other.guests) {
+            add_owners(into.guests[home], guests);
         }
         for (const auto& [local, calls] : other.sent) {
             into.sent[local].insert(calls.begin(), calls.end());

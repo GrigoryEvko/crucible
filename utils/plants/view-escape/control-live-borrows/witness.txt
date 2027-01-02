@@ -604,6 +604,13 @@ compile owner_homes src/owner_homes.cpp must-consume=on
 flag owner_homes -freflection
 exit owner_homes pass
 
+# In the unit kept_ends a callee moves the array of a View into an object of a different parameter, and the array
+# lives there.  The callee ends the old array first, or a different member of the object, or it only reads the
+# object.  The array also goes on to a second object, or back to the caller.
+compile kept_ends src/kept_ends.cpp must-consume=on
+flag kept_ends -freflection
+exit kept_ends pass
+
 # In the unit closure_orders the body of a closure reads its View before the end of the owner, or
 # the owner that ends is no owner of the View.
 compile closure_orders src/closure_orders.cpp must-consume=on

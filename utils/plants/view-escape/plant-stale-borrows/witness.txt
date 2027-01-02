@@ -1740,6 +1740,30 @@ error handed_regions src/handed_regions.cpp:66 | this use reads a borrow of run 
 error handed_regions src/handed_regions.cpp:73 | this use reads a borrow of run in view after a call of planted::hand_on_job with a temporary, which reaches a function with no body in this unit
 error handed_regions src/handed_regions.cpp:79 | this use reads a borrow of job.run in view after a call of planted::hand_on_job with a temporary, which reaches a function with no body in this unit
 
+# In the unit kept_ends a callee moves the array of a View into an object of a different parameter and ends it there:
+# directly (67), after a local of the callee (75), for an array by value (83), after an exchange (91), with the whole
+# object (99), by a second callee (107), and with a local that takes the array out again (115).  The object can also
+# be one of the caller of the caller (122).
+compile kept_ends src/kept_ends.cpp must-consume=on
+flag kept_ends -freflection
+exit kept_ends fail
+finding kept_ends view-escape stale-borrow src/kept_ends.cpp:67:12 | borrow of items in view after a call of planted::keep_and_end with items
+finding kept_ends view-escape stale-borrow src/kept_ends.cpp:75:12 | borrow of items in view after a call of planted::keep_through_a_local with items
+finding kept_ends view-escape stale-borrow src/kept_ends.cpp:83:12 | borrow of items in view after a call of planted::keep_a_value with a temporary
+finding kept_ends view-escape stale-borrow src/kept_ends.cpp:91:12 | borrow of items in view after a call of planted::exchange_and_end with items
+finding kept_ends view-escape stale-borrow src/kept_ends.cpp:99:12 | borrow of items in view after a call of planted::keep_and_end_the_whole with items
+finding kept_ends view-escape stale-borrow src/kept_ends.cpp:107:12 | borrow of items in view after a call of planted::keep_and_clear with items
+finding kept_ends view-escape stale-borrow src/kept_ends.cpp:115:12 | borrow of items in view after a call of planted::keep_and_take_out with items
+finding kept_ends view-escape stale-borrow src/kept_ends.cpp:122:12 | borrow of items in view after a call of planted::keep_and_end with items
+error kept_ends src/kept_ends.cpp:67 | this use reads a borrow of items in view after a call of planted::keep_and_end with items
+error kept_ends src/kept_ends.cpp:75 | this use reads a borrow of items in view after a call of planted::keep_through_a_local with items
+error kept_ends src/kept_ends.cpp:83 | this use reads a borrow of items in view after a call of planted::keep_a_value with a temporary
+error kept_ends src/kept_ends.cpp:91 | this use reads a borrow of items in view after a call of planted::exchange_and_end with items
+error kept_ends src/kept_ends.cpp:99 | this use reads a borrow of items in view after a call of planted::keep_and_end_the_whole with items
+error kept_ends src/kept_ends.cpp:107 | this use reads a borrow of items in view after a call of planted::keep_and_clear with items
+error kept_ends src/kept_ends.cpp:115 | this use reads a borrow of items in view after a call of planted::keep_and_take_out with items
+error kept_ends src/kept_ends.cpp:122 | this use reads a borrow of items in view after a call of planted::keep_and_end with items
+
 # In the unit owner_homes a call gives an owner one of two homes, and the home that got it
 # ends: the result of a step (35) and a new value over it (44), the slot of a trade (53), the
 # old value of an exchange (60), an element and then its list (70), and the result on one of
