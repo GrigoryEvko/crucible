@@ -25,6 +25,7 @@
 #include "cipher_regions.h"
 #include "cipher_store_files.h"
 #include "scratch_dir.h"
+#include "test_part.h"
 
 #include <crucible/Cipher.h>
 #include <fixy/Core.h>
@@ -335,8 +336,19 @@ void lose_the_power(fs::TemporaryDirectory const& scratch, RegionCommits const& 
 }  // namespace
 
 int main() {
+    // The groups, each with the name of its part, which is the count of its regions.
+    struct Group {
+        ::fixy::TextView part;
+        std::uint32_t regions = 0;
+    };
+    constexpr ::fixy::FixedArray<Group, 4> kGroups{Group{.part = "1", .regions = 1}, Group{.part = "2", .regions = 2},
+                                                   Group{.part = "63", .regions = 63},
+                                                   Group{.part = "64", .regions = 64}};
+    crucible::test::TestPart part{};
     bool can_trace = true;
-    for (const std::uint32_t group : ::fixy::FixedArray<std::uint32_t, 4>{1U, 2U, 63U, 64U}) {
+    for (Group const& one : kGroups.view()) {
+        if (!part.runs(one.part)) continue;
+        const std::uint32_t group = one.regions;
         // Each group has its own directory, which ends with it.
         auto made = crucible::test::make_scratch_directory(kTest);
         if (made.is_err()) {
@@ -350,6 +362,7 @@ int main() {
         lose_the_power(scratch, commits);
         can_trace = can_trace && stop_the_owner_at_the_calls(scratch, commits);
     }
+    part.expect_some();
     if (!can_trace) ::fixy::report(::fixy::Sink::Err, "[skipped] the host refuses the trace of a child\n");
     return 0;
 }

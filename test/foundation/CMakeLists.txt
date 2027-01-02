@@ -17,18 +17,16 @@ function(foundation_program name)
   endif()
 endfunction()
 
+# foundation_test(<name> [<source>...] [PARTS <part>...])
 function(foundation_test name)
-  if(ARGN)
-    set(_sources ${ARGN})
+  cmake_parse_arguments(PARSE_ARGV 1 _test "" "" "PARTS")
+  if(_test_UNPARSED_ARGUMENTS)
+    set(_sources ${_test_UNPARSED_ARGUMENTS})
   else()
     set(_sources ${name}.cpp)
   endif()
   foundation_program(${name} ${_sources})
-  add_test(NAME ${name} COMMAND ${name})
-  set_tests_properties(${name} PROPERTIES LABELS "foundation")
-  if(CRUCIBLE_TSAN)
-    set_tests_properties(${name} PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1")
-  endif()
+  crucible_register_test(${name} "foundation" ${_test_PARTS})
 endfunction()
 
 # Counts the calls that a test makes to the allocation door of
@@ -4840,8 +4838,9 @@ target_link_libraries(test_alloc_large_runs PRIVATE fixy)
 # class, the second step gives back each page that only free blocks used, a live
 # block keeps its bytes, a refused page goes back later, and the steps change no
 # address that a later take gives.  A heap runs one step for each flip of the purge
-# epoch, from its next tick or from the end of a task on.
-foundation_test(test_alloc_page_return)
+# epoch, from its next tick or from the end of a task on.  The parts are the steps
+# of a heap, the boxes of a heap beside a purger, and the pace of both.
+foundation_test(test_alloc_page_return PARTS steps boxes paces)
 target_link_libraries(test_alloc_page_return PRIVATE fixy)
 # The visits of the purger to the heaps whose thread sleeps (foundation/alloc/HeapState.h):
 # the free pages of a sleeping thread and of an ended one go back, a later take gets the

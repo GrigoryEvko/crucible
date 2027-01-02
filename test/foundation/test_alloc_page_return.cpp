@@ -112,6 +112,7 @@
 
 #include "../door_keys.h"
 #include "../filtered_call.h"
+#include "../test_part.h"
 #include "chunk_frames.h"
 #include "test_purger.h"
 #include "this_cpu.h"
@@ -3621,14 +3622,11 @@ void pages_go_back_as_soon_as_with_own_calls(TestRunnerCtx const& test) {
     pass(test, "  pages_go_back_as_soon_as_with_own_calls: PASSED\n");
 }
 
-}  // namespace
-
-int main() {
-    TestRunnerCtx const test = test_ctx();
-    // The first test wants the chunk 0, and it gives that one chunk back.  Then come
-    // the addresses.  Each heap of that test takes its chunks in the order of their
-    // addresses: from the fresh window, or from the one batch of the heap before it.
-    // The chunks of a different test could break that order.
+// The steps of a heap.  The first case wants the chunk 0, and it gives that one chunk back.
+// Then come the addresses.  Each heap of that case takes its chunks in the order of their
+// addresses: from the fresh window, or from the one batch of the heap before it.  The chunks
+// of a different case could break that order.
+void test_steps(TestRunnerCtx const& test) {
     rest_in_the_first_chunk_goes_on(test);
     steps_change_no_address(test);
     free_pages_of_each_class_go_back(test);
@@ -3660,14 +3658,15 @@ int main() {
     open_scope_keeps_its_heap_over_a_step(test);
     ended_phase_goes_back_in_three_flips(test);
     heaps_give_pages_of_one_extent_back(test);
+}
+
+// The boxes of a heap beside a purger.
+void test_boxes(TestRunnerCtx const& test) {
     purger_gives_the_runs_of_the_boxes_back(test);
     one_free_box_takes_the_next_runs(test);
     no_page_lies_in_two_boxes(test);
     look_tells_of_each_of_its_boxes(test);
-    busy_heap_beside_a_purger_makes_its_own_calls(test);
-    heap_with_no_answer_makes_its_own_calls(test);
     answer_starts_the_wait_again(test);
-    burst_before_a_sleep_gives_the_pages_back(test);
     takes_of_each_page_empty_the_box(test);
     takes_of_each_page_empty_both_boxes(test);
     take_settles_the_box(test);
@@ -3693,10 +3692,28 @@ int main() {
     heap_reads_the_answer_of_each_box(test);
     each_box_of_a_call_gets_its_answer(test);
     heaps_beside_a_purger_keep_their_bytes(test);
+}
+
+// The pace of a heap and of its purger: who makes the calls, and how soon the pages go back.
+void test_paces(TestRunnerCtx const& test) {
+    busy_heap_beside_a_purger_makes_its_own_calls(test);
+    heap_with_no_answer_makes_its_own_calls(test);
+    burst_before_a_sleep_gives_the_pages_back(test);
     purger_looks_after_a_flip_only_for_a_due_page(test);
     late_page_of_a_long_step_waits_for_one_flip(test);
     pages_go_back_as_soon_as_with_own_calls(test);
     slices_with_no_call_for_ranges_have_few_runs(test);
+}
+
+}  // namespace
+
+int main() {
+    TestRunnerCtx const test = test_ctx();
+    ::crucible::test::TestPart part{};
+    if (part.runs("steps")) test_steps(test);
+    if (part.runs("boxes")) test_boxes(test);
+    if (part.runs("paces")) test_paces(test);
+    part.expect_some();
     pass(test, "test_alloc_page_return: PASSED\n");
     return 0;
 }

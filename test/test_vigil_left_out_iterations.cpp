@@ -26,6 +26,7 @@
 #include <foundation/effects/Effect.h>
 
 #include "test_harness.h"
+#include "test_part.h"
 #include "vigil_harness.h"
 
 #include <cstdint>
@@ -319,16 +320,20 @@ void test_a_vigil_that_can_pause_leaves_nothing_out() {
 }  // namespace
 
 int main() {
-    test_a_stopped_pipeline_gets_whole_iterations(Marks::forward, 0);
-    test_a_stopped_pipeline_gets_whole_iterations(Marks::forward, 8);
-    test_a_stopped_pipeline_gets_whole_iterations(Marks::step, 0);
-    test_a_fast_program_loses_no_op();
-    test_an_idle_pipeline_takes_a_large_iteration();
-    test_an_idle_pipeline_with_a_full_log_takes_the_iteration();
-    test_a_vigil_that_can_pause_leaves_nothing_out();
-    test_no_region_holds_a_part_of_a_step(PartInRing::last_forward);
-    test_no_region_holds_a_part_of_a_step(PartInRing::first_forwards);
-    test_an_evaluation_after_a_step_that_stays_out_comes_in();
+    crucible::test::TestPart part{};
+    if (part.runs("other_cases")) {
+        test_a_stopped_pipeline_gets_whole_iterations(Marks::forward, 0);
+        test_a_stopped_pipeline_gets_whole_iterations(Marks::forward, 8);
+        test_a_stopped_pipeline_gets_whole_iterations(Marks::step, 0);
+        test_a_fast_program_loses_no_op();
+        test_an_idle_pipeline_takes_a_large_iteration();
+        test_an_idle_pipeline_with_a_full_log_takes_the_iteration();
+        test_a_vigil_that_can_pause_leaves_nothing_out();
+        test_an_evaluation_after_a_step_that_stays_out_comes_in();
+    }
+    if (part.runs("last_forward")) test_no_region_holds_a_part_of_a_step(PartInRing::last_forward);
+    if (part.runs("first_forwards")) test_no_region_holds_a_part_of_a_step(PartInRing::first_forwards);
+    part.expect_some();
     ::fixy::check::pass(kTest, "test_vigil_left_out_iterations: all tests passed\n");
     return 0;
 }

@@ -102,10 +102,37 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE)
   )
 endif()
 
+# Registers the tests of the program of a target with the label, or with no label
+# for an empty one.  Each further argument names a part of the program
+# (test/test_part.h), and CTest runs each part as the test ${name}_PART, beside
+# the others.  With no part, the one test has the name of the program.
+function(crucible_register_test name label)
+  set(_tests "")
+  foreach(_part IN LISTS ARGN)
+    crucible_part_test(${name}_${_part} ${name} ${_part})
+    list(APPEND _tests ${name}_${_part})
+  endforeach()
+  if(NOT ARGN)
+    add_test(NAME ${name} COMMAND ${name})
+    set(_tests ${name})
+  endif()
+  if(label)
+    set_tests_properties(${_tests} PROPERTIES LABELS "${label}")
+  endif()
+
+  # A race report of ThreadSanitizer ends the test.  The tree has no
+  # suppression file: each race is a defect to repair at its cause.
+  if(CRUCIBLE_TSAN)
+    set_tests_properties(${_tests} PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1")
+  endif()
+endfunction()
+
 # ── Test target factory ──────────────────────────────────────
+# crucible_test(<name> [<source>...] [PARTS <part>...])
 function(crucible_test name)
-  if(ARGN)
-    set(CRUCIBLE_TEST_SOURCES ${ARGN})
+  cmake_parse_arguments(PARSE_ARGV 1 _test "" "" "PARTS")
+  if(_test_UNPARSED_ARGUMENTS)
+    set(CRUCIBLE_TEST_SOURCES ${_test_UNPARSED_ARGUMENTS})
   else()
     set(CRUCIBLE_TEST_SOURCES ${name}.cpp)
   endif()
@@ -146,13 +173,7 @@ function(crucible_test name)
     target_link_options(${name} PRIVATE ${CRUCIBLE_SAN_LINK_FLAGS})
   endif()
 
-  add_test(NAME ${name} COMMAND ${name})
-
-  # A race report of ThreadSanitizer ends the test.  The tree has no
-  # suppression file: each race is a defect to repair at its cause.
-  if(CRUCIBLE_TSAN)
-    set_tests_properties(${name} PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1")
-  endif()
+  crucible_register_test(${name} "" ${_test_PARTS})
 
   # Asm dump (gitignored, opt-in via -DCRUCIBLE_DUMP_ASM=ON).
   crucible_dump_asm(${name})
@@ -472,7 +493,7 @@ crucible_test(test_record_pause)
 set_tests_properties(test_record_pause PROPERTIES TIMEOUT 120)
 # A Vigil that permits no pause leaves out whole iterations while its buffers have no
 # room for one.
-crucible_test(test_vigil_left_out_iterations)
+crucible_test(test_vigil_left_out_iterations PARTS last_forward first_forwards other_cases)
 # The detect stage pairs each tail of the log with its op, and a tail out of
 # order ends the process.
 crucible_test(test_background_thread_scalar_tails)
@@ -682,9 +703,9 @@ crucible_test(test_cipher_durable)
 crucible_test(test_cipher_root)
 crucible_test(test_cipher_sync_dirs)
 # The commit of many regions in one call: the store that it gives, each place where it stops, and a stop of
-# the owner before each system call of it.
+# the owner before each system call of it.  A part is the count of the regions of the call.
 crucible_test(test_cipher_commit_regions)
-crucible_test(test_cipher_cut_commit)
+crucible_test(test_cipher_cut_commit PARTS 1 2 63 64)
 # A store on a model of a disk that keeps only what a sync covered.  CRUCIBLE_DISK_MODEL gives the count of
 # the seeds of its random calls.
 crucible_test(test_cipher_lost_sync test_cipher_lost_sync.cpp state_tree.cpp)
