@@ -241,6 +241,7 @@ using crucible::vessel::push_list;
 using crucible::vessel::push_number;
 using crucible::vessel::push_opaque;
 using crucible::vessel::push_text;
+using crucible::vessel::record_without_seat;
 using crucible::vessel::result_type_of;
 using crucible::vessel::ScalarArgs;
 using crucible::vessel::scalar_result_meta;
@@ -711,9 +712,21 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // brand of its window, so the record is one instance for the two paths.  A
 // slot of a frame holds the record of an earlier operation until the
 // extraction writes it, and each reader reads only the slots that the
-// extraction wrote.
+// extraction wrote.  nest is the open nest of the operation, for a tensor that
+// finds no slot (record_without_seat of record_kernel.h).
 template <class Brand>
-using MetaSlots = ::fixy::ViewMut<crucible::TensorMeta, Brand, MAX_INLINE_METAS>;
+struct MetaSlots final {
+    ::fixy::ViewMut<crucible::TensorMeta, Brand, MAX_INLINE_METAS> slots;
+    ::fixy::Ref<crucible::VigilOpNest const> nest;
+};
+
+// The slots of a window for the operation of a nest, with the brand of the window erased.
+template <class Brand>
+[[nodiscard]] static MetaSlots<::foundation::brand::DefaultBrand>
+slots_for(::fixy::ViewMut<crucible::TensorMeta, Brand, MAX_INLINE_METAS>&& window,
+          crucible::VigilOpNest const& nest) noexcept {
+    return {.slots = ::fixy::erase_brand(std::move(window)), .nest = ::fixy::erase_brand(::fixy::to(nest))};
+}
 
 // The slots of the cold path, on the stack of its call.
 using InlineMetas = ::foundation::core::WindowStack<crucible::TensorMeta, MAX_INLINE_METAS>;
@@ -724,7 +737,8 @@ using InlineMetas = ::foundation::core::WindowStack<crucible::TensorMeta, MAX_IN
 template <class Brand, class Body>
 static decltype(auto) with_inline_slot(MetaSlots<Brand>& metas, uint32_t position, Body&& body) noexcept {
     return crucible::vessel::with_frame_slot(
-        metas, ::fixy::Index<MAX_INLINE_METAS>::check(position).expect("a count below MAX_INLINE_METAS names a slot"),
+        metas.slots,
+        ::fixy::Index<MAX_INLINE_METAS>::check(position).expect("a count below MAX_INLINE_METAS names a slot"),
         static_cast<Body&&>(body));
 }
 
@@ -733,38 +747,48 @@ static decltype(auto) with_inline_slot(MetaSlots<Brand>& metas, uint32_t positio
 template <class Brand>
 [[nodiscard]] static ::fixy::View<const crucible::TensorMeta> first_records(MetaSlots<Brand> const& metas,
                                                                             uint32_t count) noexcept {
-    return ::fixy::View<const crucible::TensorMeta>{metas.view()}.window(0, count).expect(
+    return ::fixy::View<const crucible::TensorMeta>{metas.slots.view()}.window(0, count).expect(
         "the extraction keeps each count at most MAX_INLINE_METAS");
 }
 
 struct ExtractionResult {
-    // The counts of the records, and the tensors past MAX_INLINE_METAS.
+    // The counts of the records in the slots, and the tensors past the ports of an op.
     RecordSeats<MAX_INLINE_METAS, true> seats;
     ScalarArgs<true> scalars;
-    // False when fill_meta refuses a tensor: its rank or an extent is past the
+    // refused when fill_meta refuses a tensor: its rank or an extent is past the
     // bound of a meta, or an enumeration names no crucible enumerator.  The
-    // fallback then records nothing.
-    bool is_each_tensor_described = true;
+    // fallback then records nothing.  wide when the run of the operation holds
+    // the records.
+    TensorDescription description = TensorDescription::described;
 
     // Writes the meta of a tensor into the slot at position.
     template <class Brand, DescribedTensor Tensor>
     void describe_at(uint32_t position, Tensor const& tensor, MetaSlots<Brand>& metas) noexcept {
         if (!with_inline_slot(metas, position,
                               [&tensor](crucible::TensorMeta& slot) noexcept { return fill_meta(slot, tensor); })) {
-            is_each_tensor_described = false;
+            description = TensorDescription::refused;
         }
     }
 
-    // One defined input tensor: a meta of the slots while they have room, and
-    // a fold of the overflow digest after that.
+    // Records a tensor that finds no slot, as the unboxed path does
+    // (Recording::add_without_seat).
+    template <class Brand, DescribedTensor Tensor>
+    CRUCIBLE_NOINLINE void add_without_seat(crucible::RecordSide side, Tensor const& tensor,
+                                            MetaSlots<Brand> const& metas) noexcept {
+        crucible::TensorMeta meta{};
+        if (!fill_meta(meta, tensor)) {
+            description = TensorDescription::refused;
+            return;
+        }
+        record_without_seat(*metas.nest, seats, metas.slots.view(), side, meta, description);
+    }
+
+    // One defined input tensor.
     template <class Brand, DescribedTensor Tensor>
     void add_input(Tensor const& tensor, MetaSlots<Brand>& metas) {
-        seats.seat_input([this, &tensor, &metas](uint32_t position) noexcept { describe_at(position, tensor, metas); },
-                         [this, &tensor] noexcept {
-                             crucible::TensorMeta meta{};
-                             if (!fill_meta(meta, tensor)) is_each_tensor_described = false;
-                             return meta;
-                         });
+        seats.seat_input(
+            [this, &tensor, &metas](uint32_t position) noexcept { describe_at(position, tensor, metas); },
+            [this, &tensor, &metas] noexcept { add_without_seat(crucible::RecordSide::input, tensor, metas); });
     }
 
     // The tensor argument at position: an input, with the value of a wrapped
@@ -773,11 +797,8 @@ struct ExtractionResult {
     void add_tensor(Tensor const& tensor, uint32_t position, MetaSlots<Brand>& metas) {
         if (!is_defined(tensor)) return push_absent(scalars, position);
         add_input(tensor, metas);
-        if (is_wrapped_number(tensor)) [[unlikely]] {
-            TensorDescription description = TensorDescription::described;
+        if (is_wrapped_number(tensor)) [[unlikely]]
             push_wrapped_number(scalars, description, tensor);
-            if (description == TensorDescription::refused) is_each_tensor_described = false;
-        }
     }
 
     // One element of a list of tensors: an input, or an absent slot at its
@@ -816,7 +837,8 @@ struct ExtractionResult {
     void add_output(Tensor const& tensor, MetaSlots<Brand>& metas) {
         if (!is_defined(tensor)) return;
         seats.seat_result(
-            [this, &tensor, &metas](uint32_t position) noexcept { describe_at(position, tensor, metas); });
+            [this, &tensor, &metas](uint32_t position) noexcept { describe_at(position, tensor, metas); },
+            [this, &tensor, &metas] noexcept { add_without_seat(crucible::RecordSide::output, tensor, metas); });
     }
 
     template <class List, class Brand>
@@ -830,10 +852,16 @@ struct ExtractionResult {
     template <class Brand>
     void add_scalar_output(NumberKind kind, MetaSlots<Brand>& metas) noexcept {
         for (const crucible::ScalarType dtype : result_type_of(kind)) {
-            seats.seat_result([dtype, &metas](uint32_t position) noexcept {
-                with_inline_slot(metas, position,
-                                 [dtype](crucible::TensorMeta& slot) noexcept { slot = scalar_result_meta(dtype); });
-            });
+            seats.seat_result(
+                [dtype, &metas](uint32_t position) noexcept {
+                    with_inline_slot(metas, position, [dtype](crucible::TensorMeta& slot) noexcept {
+                        slot = scalar_result_meta(dtype);
+                    });
+                },
+                [this, dtype, &metas] noexcept {
+                    record_without_seat(*metas.nest, seats, metas.slots.view(), crucible::RecordSide::output,
+                                        scalar_result_meta(dtype), description);
+                });
         }
     }
 };
@@ -880,6 +908,28 @@ boxed_entry_of(crucible::SchemaHash schema_hash, crucible::OpFlags flags, Extrac
     built.shape_hash =
         compute_shape_hash(first_records(metas, counts.inputs), built, depth, marks, extracted.scalars.lists);
     return built;
+}
+
+// The entry of an operation whose slots do not hold each of its records: none for a
+// refused one, and the one of append_wide_entry for a wide one.
+CRUCIBLE_COLD static void append_rare_boxed_entry(ExtractionResult const& extracted, crucible::SchemaHash schema_hash,
+                                                  crucible::OpFlags flags, crucible::VigilOpNest const& nest,
+                                                  crucible::ScopeHash scope_hash) noexcept {
+    if (extracted.description == TensorDescription::wide)
+        crucible::vessel::append_wide_entry(schema_hash, flags, extracted.scalars, extracted.seats.overflow(), nest,
+                                            scope_hash);
+}
+
+// Gives the operation to the Vigil, as append_built_entry_ of record_dispatch.h
+// does: its tail just before its dispatch, and the read of the eager word after
+// it, when the operation enters a region.  A usual operation has no tail.
+CRUCIBLE_INLINE static void dispatch_boxed_op(crucible::VigilOpNest const& nest, ExtractionResult const& extracted,
+                                              crucible::ValidatedOp const& certified, crucible::ScopeHash scope_hash) {
+    if (crucible::vessel::gives_tail(extracted.scalars, extracted.seats.overflow())) [[unlikely]]
+        crucible::vessel::give_scalar_tail(nest.record_stack(), extracted.scalars, extracted.seats.overflow());
+    const crucible::DispatchResult result = crucible::Vigil::dispatch_nested_op(nest, certified, scope_hash);
+    if (result.enters_region()) [[unlikely]]
+        crucible::vessel::observe_eager_numerics(*nest.vigil(), nest.context());
 }
 
 // The readers of the boxed stack of PyTorch, in an ABI region.  Each one asks a
@@ -1027,11 +1077,6 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
     // -- Extract output tensor metadata -------------------------------
     extract_outputs(stack, schema.returns().size(), metas, extracted);
 
-    // A tensor that fill_meta refuses has no meta, so the operation stays out
-    // of the ring.  It already ran eagerly above.
-    if (!extracted.is_each_tensor_described) [[unlikely]]
-        return;
-
     // -- Build TraceRing::Entry ---------------------------------------
     //
     // The flags of the op: five fields of per-op context (op_flags_of).
@@ -1041,6 +1086,15 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
                             .is_grad_enabled = c10::GradMode::is_enabled(),
                             .is_mutable = is_mutable,
                             .has_torch_function = dispatch_keys.has(c10::DispatchKey::Python)});
+
+    // -- Scope hash from TLS (set by Python module hooks) -------------
+    const auto scope_hash = crucible::ScopeHash{state.scope_hash()};
+
+    // A tensor that fill_meta refuses has no meta, so the operation stays out
+    // of the ring.  It already ran eagerly above.  The slots do not hold each
+    // record of a wide operation, so it has an entry of its own.
+    if (extracted.description != TensorDescription::described) [[unlikely]]
+        return append_rare_boxed_entry(extracted, schema_hash, flags, nest, scope_hash);
 
     // The marks of the front end go to the first op that reaches the Vigil
     // after them.  The ops that the redispatch ran reached the Vigil before
@@ -1055,9 +1109,6 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
     const crucible::TraceRing::SealedEntry entry{
         ::fixy::build_sealed,
         [&]() noexcept { return boxed_entry_of(schema_hash, flags, extracted, metas, nest.depth(), marks); }};
-
-    // -- Scope hash from TLS (set by Python module hooks) -------------
-    const auto scope_hash = crucible::ScopeHash{state.scope_hash()};
 
     // -- Dispatch to Vigil --------------------------------------------
     //
@@ -1078,22 +1129,10 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
     // The extraction keeps each count at most MAX_INLINE_METAS.
     crucible::vessel::validate_ffi_op(
         crucible::mint_ffi_entry(entry),
-        ::foundation::core::take_prefix_up_to(std::move(metas), extracted.seats.counts().total()))
-        .match(
-            [&] [[gnu::always_inline]] (crucible::ValidatedOp certified) {
-                // The tail of the op goes to the Vigil just before its
-                // dispatch, as in append_built_entry_ of record_kernel.h.
-                if (crucible::vessel::gives_tail(extracted.scalars, extracted.seats.overflow())) [[unlikely]]
-                    crucible::vessel::give_scalar_tail(nest.record_stack(), extracted.scalars,
-                                                       extracted.seats.overflow());
-                const crucible::DispatchResult result =
-                    crucible::Vigil::dispatch_nested_op(nest, certified, scope_hash);
-                // The read of the eager word at a region entry, as in
-                // append_trace_entry of record_kernel.h.
-                if (result.enters_region()) [[unlikely]]
-                    crucible::vessel::observe_eager_numerics(vigil, nest.context());
-            },
-            [] noexcept {});
+        ::foundation::core::take_prefix_up_to(std::move(metas.slots), extracted.seats.counts().total()))
+        .match([&] [[gnu::always_inline]] (
+                   crucible::ValidatedOp certified) { dispatch_boxed_op(nest, extracted, certified, scope_hash); },
+               [] noexcept {});
 }
 
 // Records one operation through a list on the stack of this call.  The
@@ -1111,7 +1150,7 @@ CRUCIBLE_COLD static void record_boxed_op_on_stack(const c10::OperatorHandle& op
     InlineMetas slots{};
     slots.with_foreign_window<MAX_INLINE_METAS>(
         [&](auto window) {
-            record_boxed_op(op, dispatch_keys, stack, state, nest, ::fixy::erase_brand(std::move(window)));
+            record_boxed_op(op, dispatch_keys, stack, state, nest, slots_for(std::move(window), nest));
         },
         [] { ::fixy::unreachable(); });
 }
@@ -1204,7 +1243,7 @@ void crucibleFallback(const c10::OperatorHandle& op, c10::DispatchKeySet dispatc
             recorder.with_foreign_op_nest([&] [[gnu::always_inline]] (crucible::VigilOpNest const& nest) {
                 nest.record_stack().with_foreign_frame<MAX_INLINE_METAS>(
                     [&](auto slots) {
-                        record_boxed_op(op, dispatch_keys, *stack, state, nest, ::fixy::erase_brand(std::move(slots)));
+                        record_boxed_op(op, dispatch_keys, *stack, state, nest, slots_for(std::move(slots), nest));
                     },
                     [&] { record_boxed_op_on_stack(op, dispatch_keys, *stack, state, nest); });
             });
@@ -1371,8 +1410,36 @@ namespace crucible::vessel {
 CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::FixedArray<::fixy::Atomic<uint64_t>, kTensorKindCount>
     tensor_refusal_counts{};
 
-// The two cold doors that the kernels of register.cpp call.  This unit includes
+// The doors that the kernels of register.cpp call.  This unit includes
 // the whole Vigil and the handle table for its own work, so no shard compiles them.
+crucible::WideRecords::Added keep_wide_record(crucible::VigilOpNest const& nest, crucible::RecordSide side,
+                                              crucible::TensorMeta const& meta,
+                                              ::fixy::View<const crucible::TensorMeta> held,
+                                              crucible::OpRecordCounts counts) noexcept {
+    return nest.vigil()->add_wide_record(nest.context(), nest.depth(), side, meta, held, counts);
+}
+
+void append_wide_entry(crucible::SchemaHash schema_hash, crucible::OpFlags op_flags, ScalarArgs<true> const& scalars,
+                       TensorOverflow const& overflow, crucible::VigilOpNest const& nest,
+                       crucible::ScopeHash scope_hash) noexcept {
+    // The steps of append_built_entry_ of record_dispatch.h, with the records of the run.
+    crucible::Vigil& vigil = *nest.vigil();
+    CRUCIBLE_LET_ELSE(marks, vigil.take_entry_marks(nest.context()));
+    crucible::OpRecordStack& stack = nest.record_stack();
+    const crucible::OpRecordCounts counts = stack.wide_records().counts(nest.depth());
+    crucible::TraceRing::Entry built{};
+    built.schema_hash = schema_hash;
+    built.num_inputs = counts.inputs;
+    built.num_outputs = counts.outputs;
+    built.op_flags = op_flags;
+    write_scalar_slots(built, scalars, overflow);
+    built.shape_hash =
+        compute_shape_hash(stack.wide_records().inputs(nest.depth()), built, nest.depth(), marks, scalars.lists);
+    if (gives_tail(scalars, overflow)) give_scalar_tail(stack, scalars, overflow);
+    const crucible::DispatchResult result = vigil.dispatch_wide_op(nest.context(), built, scope_hash, nest.depth());
+    if (result.enters_region()) observe_eager_numerics(vigil, nest.context());
+}
+
 void register_recorded_name(crucible::VigilRecorder& recorder, crucible::InternalSchemaName const& name) {
     recorder.vigil()->register_schema_name(name);
 }

@@ -146,7 +146,7 @@ public:
     // Asks the drain stage for the ops of the ring, and waits until it took them.  After
     // a wait that found no end, a call waits no more.
     void wait_for_drain() noexcept {
-        bt_->ask_drain_at_gap();
+        bt_->ask_drain_for_producer();
         for (std::uint32_t look = 0; !is_stuck_ && rig_->ring_size().peek() != 0; ++look) {
             pause_a_moment();
             is_stuck_ = look == kMostLooks;

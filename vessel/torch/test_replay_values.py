@@ -135,9 +135,9 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         index whose list starts with None.  The storage of an
                         argument in a list ends with its last name in the program
     many tensors        an op with 14 tensors, an op with eight results, the op
-                        of an encoder layer, and an op that fills a record.  An
-                        op with more tensors has some with no record, so the
-                        prepare refuses it with HIDDEN_TENSOR
+                        of an encoder layer, and an op with 32 tensors.  A plan
+                        takes no op with more tensors, so the prepare refuses it
+                        with HIDDEN_TENSOR
     attention           an attention with a dropout of 0 has the tag of a random
                         op and draws nothing, so it replays, also with a mask
     kinds of tensors    a sparse and a quantized argument give BINDING, and a
@@ -1646,19 +1646,19 @@ def join_columns(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
 
 
 def join_to_the_limit(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
-    """Join 31 tensors, which fill each place of a record with the result."""
+    """Join 31 tensors, which are with the result the most tensors of an op of a plan."""
     whole = lin(source)
     return torch.cat([whole] * 16 + [source] * 15, dim=1)
 
 
 def join_past_the_limit(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
-    """Join 32 tensors, so the result has no record."""
+    """Join 32 tensors, so the op has with the result one tensor more than an op of a plan."""
     whole = lin(source)
     return torch.cat([whole] * 16 + [source] * 16, dim=1)
 
 
 def split_past_the_limit(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
-    """Split a tensor into 40 pieces, of which the last nine have no record, and read the first one."""
+    """Split a tensor into 40 pieces, which are more tensors than an op of a plan has, and read the first one."""
     pieces = lin(source).repeat(1, 5).split(1, dim=1)
     return pieces[0] * 2.0
 
@@ -2016,8 +2016,8 @@ CASES = {
     "list that starts with None": Case(put_at_places),
     "many tensors": Case(join_columns),
     "most tensors of a record": Case(join_to_the_limit),
-    "result with no record": Case(join_past_the_limit, prepare=ReplayOutcome.HIDDEN_TENSOR),
-    "pieces with no record": Case(split_past_the_limit, prepare=ReplayOutcome.HIDDEN_TENSOR),
+    "one tensor past a plan": Case(join_past_the_limit, prepare=ReplayOutcome.HIDDEN_TENSOR),
+    "pieces past a plan": Case(split_past_the_limit, prepare=ReplayOutcome.HIDDEN_TENSOR),
     "encoder layer": Case(encode, (8, WIDTH)),
     "attention": Case(attend, (8, WIDTH)),
     "attention, zeros": Case(attend, (8, WIDTH), make_zero_warm),

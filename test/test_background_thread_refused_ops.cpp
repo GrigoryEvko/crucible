@@ -310,7 +310,7 @@ void check_an_ask_at_a_gap(TraceRig& rig, BackgroundThread const& bt, Stopped st
 
     fill_tail_ring(rig, 2 * kOps);
     CRUCIBLE_TEST_ASSERT(kTest, !record_tailed(rig, kSchemaBase));
-    bt.ask_drain_at_gap();
+    bt.ask_drain_for_producer();
     const auto pause = ::fixy::time::mint_bounded_sleep<kPollNanos>(kTest);
     while (rig.log_total_released() != rig.log_total_produced())
         (void)pause.sleep_for(kPollNanos);

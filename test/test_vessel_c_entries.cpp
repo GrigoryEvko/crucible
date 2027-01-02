@@ -256,6 +256,13 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[case-calls-entries]: the case calls the C ent
     return record;
 }
 
+// The action of one call of crucible_dispatch_op with an array of the records.
+template <std::size_t Count>
+[[nodiscard]] uint8_t action_of_op(CrucibleHandle handle, uint16_t inputs, uint16_t outputs,
+                                   ::fixy::FixedArray<CrucibleMeta, Count> const& records) noexcept {
+    return crucible_dispatch_op(handle, kScaleSchema, inputs, outputs, &records.at(::fixy::index<0>()), Count).action;
+}
+
 // The place of the array of a caller in its bytes: the first byte, which has
 // the alignment of the element, or one byte past it, which does not.
 enum class Place : uint8_t {
@@ -304,12 +311,15 @@ constexpr CrucibleConfiguration kDefaultConfiguration{
     return crucible_create(0, &kDefaultConfiguration, &handle) == CRUCIBLE_HANDLE_LIVE ? handle : 0;
 }
 
+// The status of the destroy of a handle.
+[[nodiscard]] uint32_t destroy_vigil(CrucibleHandle handle) noexcept { return crucible_destroy(handle); }
+
 // One create with the record, and the destroy of the handle that it wrote.
 // The destroy of the handle 0 of a refused create ends no Vigil.
 [[nodiscard]] CreateOutcome create_of(CrucibleConfiguration const* record) noexcept {
     CrucibleHandle handle = 0;
     uint32_t const status = crucible_create(0, record, &handle);
-    return CreateOutcome{.status = status, .handle = handle, .destroyed = crucible_destroy(handle)};
+    return CreateOutcome{.status = status, .handle = handle, .destroyed = destroy_vigil(handle)};
 }
 
 // One create with the record of the case (record_cases).
@@ -522,22 +532,22 @@ void test_dispatch_pairs(CrucibleHandle handle) {
     EXPECT(flags_action(uint8_t{0x80}) == CRUCIBLE_ACTION_REFUSED,
            "the high bit of the tag of slot 4 in the flags of the caller is refused");
 
-    // The records past the 32 that the native paths keep: the inputs past
-    // them fold into the overflow digest, and a broken one is refused.
+    // More records than a frame of a native path has slots: each one is a
+    // record of the op, and a broken one refuses the op.
     ::fixy::FixedArray<CrucibleMeta, 40> wide{};
     for (::fixy::Index<40> position : ::fixy::FixedArray<CrucibleMeta, 40>::indices())
         wide.set(position, record_at(crucible::SyntheticAddress{0x100000 + 0x1000 * position.raw()}));
     EXPECT(dispatch_ex(handle, kScaleSchema, 39, 1, &wide.at(::fixy::index<0>()), 40, nullptr, nullptr, nullptr, 0, 0)
                    .action
                == CRUCIBLE_ACTION_RECORD,
-           "an op of 39 inputs and one output records its first 32 inputs and the digest of the others");
+           "an op of 39 inputs and one output records");
     CrucibleMeta broken = record_at(crucible::SyntheticAddress{0x200000});
     broken.requires_grad = 2;
     wide.set(::fixy::index<36>(), broken);
     EXPECT(dispatch_ex(handle, kScaleSchema, 39, 1, &wide.at(::fixy::index<0>()), 40, nullptr, nullptr, nullptr, 0, 0)
                    .action
                == CRUCIBLE_ACTION_REFUSED,
-           "an input past the kept records that the decode refuses is refused");
+           "an op with an input that the decode refuses is refused");
 }
 
 // The pairs of the two entries that write into an array of the caller, with
@@ -797,7 +807,7 @@ void test_pairs_with_no_region() {
     test_schema_plans(handle);
     test_out_pairs(handle, RegionPhase::NoRegion);
     test_export_folds_the_status(handle, RegionPhase::NoRegion);
-    EXPECT(crucible_destroy(handle) == CRUCIBLE_HANDLE_LIVE, "the holder destroys its Vigil");
+    EXPECT(destroy_vigil(handle) == CRUCIBLE_HANDLE_LIVE, "the holder destroys its Vigil");
 }
 
 // The handle is outside data, so each entry checks it and gives a status.  A
@@ -827,7 +837,7 @@ void test_stale_handles() {
                && status.metalog_populate_refusals == 0 && status.ring_drops == 0
                && status.last_forward == CRUCIBLE_FORWARD_WHOLE,
            "a new Vigil holds a log of the default budget, and the block counts no refusal and no drop");
-    EXPECT(crucible_destroy(handle) == CRUCIBLE_HANDLE_LIVE, "the first destroy ends the Vigil");
+    EXPECT(destroy_vigil(handle) == CRUCIBLE_HANDLE_LIVE, "the first destroy ends the Vigil");
 
     const CrucibleHandle forged = handle + (uint64_t{1} << 32);
     for (const CrucibleHandle stale : ::fixy::FixedArray<CrucibleHandle, 3>{handle, CrucibleHandle{0}, forged}) {
@@ -835,7 +845,7 @@ void test_stale_handles() {
         CrucibleStatus stale_status{};
         stale_status.diverged_count = 7;
         stale_status.is_compiled = 7;
-        EXPECT(crucible_destroy(stale) == CRUCIBLE_HANDLE_STALE, "a destroy of a stale handle frees nothing");
+        EXPECT(destroy_vigil(stale) == CRUCIBLE_HANDLE_STALE, "a destroy of a stale handle frees nothing");
         EXPECT(crucible_release_claim(stale) == CRUCIBLE_HANDLE_STALE, "a release of a stale handle is stale");
         EXPECT(crucible_read_status(stale, &stale_status) == CRUCIBLE_HANDLE_STALE && stale_status.is_compiled == 7
                    && stale_status.diverged_count == 7,
@@ -876,10 +886,38 @@ void test_pairs_with_a_region() {
     if (is_compiled) test_out_pairs(handle, RegionPhase::Active);
     if (is_compiled) test_export_folds_the_status(handle, RegionPhase::Active);
     if (is_compiled) test_export_writes_only_names_that_the_loader_takes(handle);
-    EXPECT(crucible_destroy(handle) == CRUCIBLE_HANDLE_LIVE, "the holder destroys its Vigil");
+    EXPECT(destroy_vigil(handle) == CRUCIBLE_HANDLE_LIVE, "the holder destroys its Vigil");
 }
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+// Count records of their own addresses.
+template <std::size_t Count>
+[[nodiscard]] ::fixy::FixedArray<CrucibleMeta, Count> records_of_many() noexcept {
+    ::fixy::FixedArray<CrucibleMeta, Count> records{};
+    for (::fixy::Index<Count> position : ::fixy::FixedArray<CrucibleMeta, Count>::indices())
+        records.set(position, record_at(crucible::SyntheticAddress{0x300000 + 0x1000 * position.raw()}));
+    return records;
+}
+
+// An op with more records than the record stack has slots.  The counts of the
+// caller must add up to its records.  Counts that name more of them than the array
+// holds read none past it: each array has its exact size, so AddressSanitizer
+// reports such a read.
+void test_counts_past_the_record_stack() {
+    constexpr uint16_t kPastTheStack = crucible::kStackRecords + 1;
+    const CrucibleHandle handle = create_vigil();
+    const auto many = records_of_many<kPastTheStack>();
+    EXPECT(action_of_op(handle, kPastTheStack - 1, 1, many) == CRUCIBLE_ACTION_RECORD,
+           "an op with one record more than the record stack records");
+    EXPECT(action_of_op(handle, kPastTheStack, 1, many) == CRUCIBLE_ACTION_REFUSED,
+           "counts that name one record more than the array holds are refused");
+    EXPECT(action_of_op(handle, 2, 1, many) == CRUCIBLE_ACTION_REFUSED,
+           "counts that name fewer records than the array holds are refused");
+    EXPECT(action_of_op(handle, 200, 1, records_of_many<2>()) == CRUCIBLE_ACTION_REFUSED,
+           "counts of many records beside an array of two are refused");
+    EXPECT(destroy_vigil(handle) == CRUCIBLE_HANDLE_LIVE, "the holder destroys its Vigil");
+}
 
 // The create takes the record of the configuration of the Vigil, and it
 // refuses a null record and each record that breaks its rule
@@ -899,6 +937,7 @@ void test_create_takes_the_record_of_the_configuration() {
 
 int main() {
     test_create_takes_the_record_of_the_configuration();
+    test_counts_past_the_record_stack();
     test_pairs_with_no_region();
     test_stale_handles();
     test_pairs_with_a_region();

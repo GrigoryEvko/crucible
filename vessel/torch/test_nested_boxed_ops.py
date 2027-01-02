@@ -18,8 +18,8 @@ as a .crtrace file, and reads the file back:
                     tensors
     unwind          crucible_nest::fail raises in its kernel.  The unwind
                     closes the frame of the fallback.  Then a C caller can
-                    still decode the most records of one operation into the
-                    stack: no call gives the action REFUSED, and the region
+                    still decode as many records as the stack has slots into
+                    it: no call gives the action REFUSED, and the region
                     holds that operation
     deep nest       crucible_deep::level_0 runs a chain of DEPTH nested
                     operations.  The frames of the first four fill the stack,
@@ -74,7 +74,7 @@ MAX_ITERATIONS = 60
 FAILURES = 8
 
 # The inputs and the outputs of an operation that needs each slot of the record
-# stack (kMostLiveRecords of crucible/ValidatedOp.h).
+# stack (kStackRecords of crucible/ValidatedOp.h).
 MAX_OP_INPUTS = 64
 MAX_OP_OUTPUTS = 64
 

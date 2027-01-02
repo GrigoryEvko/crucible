@@ -631,10 +631,11 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // of the caller that its records do not show.  An op whose count of inputs is
 // more than its records gives the word of the records that it has, and the
 // trust ladder then refuses the op.
-[[nodiscard]] static crucible::ShapeHash guard_word_of(crucible::TraceRing::Entry const& entry,
-                                                       ::fixy::View<const crucible::TensorMeta> records,
-                                                       crucible::OpDepth depth, crucible::EntryMarks marks,
-                                                       crucible::vessel::ListShape const& lists) noexcept {
+//
+// Always inline, as the word is a part of the record of each op of the two entries.
+[[nodiscard]] CRUCIBLE_INLINE static crucible::ShapeHash
+guard_word_of(crucible::TraceRing::Entry const& entry, ::fixy::View<const crucible::TensorMeta> records,
+              crucible::OpDepth depth, crucible::EntryMarks marks, crucible::vessel::ListShape const& lists) noexcept {
     const size_t input_count = ::fixy::min(size_t{entry.num_inputs}, records.size());
     return crucible::vessel::compute_shape_hash(
         records.window(0, input_count).expect("the count of the inputs is at most the count of the records"), entry,
@@ -670,6 +671,54 @@ template <class Body>
         [](crucible::vessel::HandleRefusal refused) noexcept { return refused_dispatch_result(refused); });
 }
 
+// The records of a C caller that the entry of its op keeps: the first counts.inputs
+// inputs, and the first counts.outputs records after skipped_inputs more inputs.
+struct KeptRecords {
+    crucible::OpRecordCounts counts{};
+    uint32_t skipped_inputs = 0;
+};
+
+// The meta of the record of a C caller at a position, or none when the decode
+// refuses it.  The door of the records checked the pointer, and the caller gives a
+// position below the count of the records.
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fold-reads-records]: the fold reads the records of a C caller past the kept records")
+[[nodiscard]] static ::fixy::Option<crucible::TensorMeta> decode_record_at(crucible::vessel::TypedMeta metas,
+                                                                           uint32_t position) noexcept {
+    return crucible::vessel::decode_ffi_meta(crucible::vessel::metas_from_typed(metas)[position]);
+}
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+// The door of an op with more records than the whole record stack.  They go into
+// a run of the Vigil, as the ones of a native path do (crucible/OpRecords.h).  The
+// other steps are the ones of dispatch_records.  A refused op leaves its run to
+// the opaque op in its place, which ends it (give_refused_op).  Cold: few ops have
+// so many tensors.  Linear in the records.
+template <class Fill, class GiveTail>
+[[nodiscard]] CRUCIBLE_COLD static CrucibleDispatchResult
+dispatch_past_the_stack(crucible::Vigil& vigil, Fill const& fill, GiveTail const& give_tail,
+                        crucible::vessel::TypedMeta metas_typed, KeptRecords kept, crucible::EntryMarks marks,
+                        crucible::vessel::ListShape const& lists) noexcept {
+    const crucible::VigilFgCtx fg = vigil.mint_producer_context();
+    const crucible::OpDepth depth = vigil.op_record_stack(fg).depth();
+    for (uint32_t position = 0; position < kept.counts.total(); ++position) {
+        const bool is_input = position < kept.counts.inputs;
+        CRUCIBLE_LET_ELSE(meta, decode_record_at(metas_typed, is_input ? position : position + kept.skipped_inputs),
+                          refused_dispatch_result());
+        if (vigil.add_wide_record(fg, depth, is_input ? crucible::RecordSide::input : crucible::RecordSide::output,
+                                  meta, {}, {})
+            != crucible::WideRecords::Added::kept)
+            return refused_dispatch_result();
+    }
+    crucible::TraceRing::Entry built{};
+    fill(built);
+    if (!crucible::entry_is_well_formed(built)) return refused_dispatch_result();
+    crucible::OpRecordStack& record_stack = vigil.op_record_stack(fg);
+    built.shape_hash =
+        crucible::vessel::compute_shape_hash(record_stack.wide_records().inputs(depth), built, depth, marks, lists);
+    give_tail(record_stack);
+    return encode_dispatch_result(vigil.dispatch_wide_op(fg, built, crucible::ScopeHash{}, depth));
+}
+
 // The trust ladder of the two entries of a dispatch.  Every field of the
 // entry comes from a caller this process does not control, so the Entry
 // starts at the first tag and reaches the second only by passing the checks.
@@ -683,8 +732,9 @@ template <class Body>
 // The op borrows its records, so the thunk opens a frame of n_metas slots on
 // the record stack of the Vigil and decodes the records of the caller into
 // it.  The decode and the mint take the one writer of the slots by move, so
-// no code writes the records after the mint.  A count that does not fit the
-// free slots, or a record that the decode refuses, records nothing.
+// no code writes the records after the mint.  An op with more records than the
+// whole stack goes through dispatch_past_the_stack.  A count that does not fit
+// the free slots, or a record that the decode refuses, records nothing.
 //
 // The arm builds the entry in the storage of its seal: fill writes the fields
 // of the caller, and the arm writes the guard word from the decoded records.
@@ -702,10 +752,11 @@ template <class Body>
 // give_tail gives the tail of the op to the record stack just before the
 // dispatch (give_scalar_tail of entry_slots.h), so a refused op gives no tail.
 // lists holds the lengths of the list arguments, which the guard word folds.
-template <class Fill, class GiveTail>
+// kept_of gives the KeptRecords, which only an op with no frame needs.
+template <class Fill, class GiveTail, class KeptOf>
 [[nodiscard]] CRUCIBLE_INLINE static CrucibleDispatchResult
 dispatch_records(crucible::Vigil& vigil, Fill const& fill, GiveTail const& give_tail,
-                 crucible::vessel::TypedMeta metas_typed, ::foundation::core::WindowCount count,
+                 crucible::vessel::TypedMeta metas_typed, uint32_t count, KeptOf const& kept_of,
                  crucible::vessel::ListShape const& lists) noexcept {
     const crucible::VigilFgCtx fg = vigil.mint_producer_context();
     crucible::OpRecordStack& record_stack = vigil.op_record_stack(fg);
@@ -716,35 +767,55 @@ dispatch_records(crucible::Vigil& vigil, Fill const& fill, GiveTail const& give_
     // recorded op.
     CRUCIBLE_LET_ELSE(op_entry_marks, vigil.take_entry_marks(fg),
                       encode_dispatch_result(crucible::DispatchResult::record()));
+    // The answer for an op that gets no frame.
+    bool has_frame = true;
+    const auto refuse_frame = [&has_frame] [[gnu::always_inline]] () noexcept {
+        has_frame = false;
+        return refused_dispatch_result();
+    };
     // The arm dispatches to the Vigil, which the store check of a frame door
     // refuses as a capture, so the frame is a foreign frame of the C entry.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[frame-entry-lends]: the frame of a C entry lends its slots to the decode and the dispatch")
-    return record_stack.with_foreign_frame(
-        count,
-        [&] [[gnu::always_inline]] (auto slots) noexcept {
-            return crucible::vessel::decode_ffi_records(metas_typed, std::move(slots))
-                .match(
-                    [&] [[gnu::always_inline]] (auto records) noexcept {
-                        const crucible::TraceRing::SealedEntry sealed{
-                            ::fixy::build_sealed, [&]() noexcept {
-                                crucible::TraceRing::Entry built{};
-                                fill(built);
-                                built.shape_hash = guard_word_of(built, records.view(), depth, op_entry_marks, lists);
-                                return built;
-                            }};
-                        return crucible::vessel::validate_ffi_op(crucible::mint_ffi_entry(sealed), std::move(records))
-                            .match(
-                                [&] [[gnu::always_inline]] (crucible::ValidatedOp op) noexcept {
-                                    give_tail(record_stack);
-                                    return encode_dispatch_result(vigil.dispatch_op_pure(
-                                        fg, op, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth));
-                                },
-                                [] noexcept { return refused_dispatch_result(); });
-                    },
-                    [] noexcept { return refused_dispatch_result(); });
-        },
-        [] noexcept { return refused_dispatch_result(); });
-    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    const auto dispatch_in_frame = [&] [[gnu::always_inline]] () noexcept {
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[frame-entry-lends]: the frame of a C entry lends its slots to the decode and the dispatch")
+        return record_stack.with_foreign_frame(
+            ::foundation::core::WindowCount{count},
+            [&] [[gnu::always_inline]] (auto slots) noexcept {
+                return crucible::vessel::decode_ffi_records(metas_typed, std::move(slots))
+                    .match(
+                        [&] [[gnu::always_inline]] (auto records) noexcept {
+                            const crucible::TraceRing::SealedEntry sealed{
+                                ::fixy::build_sealed, [&]() noexcept {
+                                    crucible::TraceRing::Entry built{};
+                                    fill(built);
+                                    built.shape_hash =
+                                        guard_word_of(built, records.view(), depth, op_entry_marks, lists);
+                                    return built;
+                                }};
+                            return crucible::vessel::validate_ffi_op(crucible::mint_ffi_entry(sealed),
+                                                                     std::move(records))
+                                .match(
+                                    [&] [[gnu::always_inline]] (crucible::ValidatedOp op) noexcept {
+                                        give_tail(record_stack);
+                                        return encode_dispatch_result(vigil.dispatch_op_pure(
+                                            fg, op, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth));
+                                    },
+                                    [] noexcept { return refused_dispatch_result(); });
+                        },
+                        [] noexcept { return refused_dispatch_result(); });
+            },
+            refuse_frame);
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    };
+    const CrucibleDispatchResult result = dispatch_in_frame();
+    // An op with more records than the stack has slots.  Its counts must name the
+    // records of the caller, so no read passes their array.  Only the arm with no
+    // frame comes here, so a usual op keeps nothing alive for this call.
+    if (!has_frame) [[unlikely]] {
+        const KeptRecords kept = kept_of();
+        if (count > crucible::kStackRecords && count == kept.counts.total())
+            return dispatch_past_the_stack(vigil, fill, give_tail, metas_typed, kept, op_entry_marks, lists);
+    }
+    return result;
 }
 
 // The scalars of a caller of crucible_dispatch_op_ex, folded as the native
@@ -796,42 +867,21 @@ static void fold_ffi_lists(crucible::vessel::TypedArray<const uint64_t> lengths,
         lists.fold(length);
 }
 
-// The seats of the records that an entry keeps, as the native recording paths
-// keep them.
-using FfiSeats = crucible::vessel::RecordSeats<crucible::vessel::MAX_INLINE_METAS, true>;
-
-// The meta of the input record of a C caller at a position, for the overflow
-// digest.  A record that the decode refuses gives the zero meta and sets
-// is_refused.  An op with more inputs than the kept records is rare, so the
-// decode is cold.  The door of the records checked the pointer, and the caller
-// gives a position below the count of the records.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fold-reads-records]: the fold reads the records of a C caller past the kept records")
-[[nodiscard]] CRUCIBLE_COLD static crucible::TensorMeta
-decode_left_out_input(crucible::vessel::TypedMeta metas, uint32_t position, bool& is_refused) noexcept {
-    ::fixy::Option<crucible::TensorMeta> decoded =
-        crucible::vessel::decode_ffi_meta(crucible::vessel::metas_from_typed(metas)[position]);
-    if (decoded.is_none()) is_refused = true;
-    return std::move(decoded).value_or(crucible::TensorMeta{});
-}
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-
-// The seats of the records of a caller of crucible_dispatch_op_ex: each input
-// while there is room, then each output while there is room, so the kept
-// records are the first records of the caller.  No value when the decode
-// refuses an input with no free seat.  The decode of the kept records comes
-// later, in the frame of the op.  O(num_inputs + num_outputs).
-[[nodiscard]] static ::fixy::Option<FfiSeats> seat_ffi_records(crucible::vessel::TypedMeta metas, uint16_t num_inputs,
-                                                               uint16_t num_outputs) noexcept {
-    FfiSeats seats{};
-    bool is_refused = false;
-    for (uint32_t position = 0; position < num_inputs; ++position)
-        seats.seat_input([](uint32_t) noexcept {},
-                         [&] noexcept { return decode_left_out_input(metas, position, is_refused); });
-    for (uint32_t position = 0; position < num_outputs; ++position)
-        seats.seat_result([](uint32_t) noexcept {});
-    if (is_refused) [[unlikely]]
-        return ::fixy::none;
-    return ::fixy::Option<FfiSeats>::some(seats);
+// The tensors of a caller of crucible_dispatch_op_ex past the ports of an op,
+// which get no record, as on the native recording paths.  No value when the
+// decode refuses such an input.  The counts of the caller add up to its records.
+// Cold: no operator of PyTorch has so many tensors in a usual program.
+// O(num_inputs + num_outputs).
+[[nodiscard]] CRUCIBLE_COLD static ::fixy::Option<crucible::vessel::TensorOverflow>
+fold_ffi_overflow(crucible::vessel::TypedMeta metas, uint16_t num_inputs, uint16_t num_outputs) noexcept {
+    crucible::vessel::RecordSeats<0, true> seats{};
+    for (uint32_t position = crucible::kMaxOpInputs; position < num_inputs; ++position) {
+        CRUCIBLE_LET_ELSE(meta, decode_record_at(metas, position), ::fixy::none);
+        seats.leave_out(crucible::RecordSide::input, meta);
+    }
+    for (uint32_t position = crucible::kMaxOpOutputs; position < num_outputs; ++position)
+        seats.leave_out(crucible::RecordSide::output, crucible::TensorMeta{});
+    return ::fixy::Option<crucible::vessel::TensorOverflow>::some(seats.overflow());
 }
 
 namespace {
@@ -958,7 +1008,8 @@ CrucibleDispatchResult crucible_dispatch_op(CrucibleHandle handle, uint64_t sche
                 entry.num_inputs = num_inputs;
                 entry.num_outputs = num_outputs;
             },
-            [](crucible::OpRecordStack&) noexcept {}, checked_metas, ::foundation::core::WindowCount{n_metas},
+            [](crucible::OpRecordStack&) noexcept {}, checked_metas, n_metas,
+            [&]() noexcept { return KeptRecords{.counts = {.inputs = num_inputs, .outputs = num_outputs}}; },
             crucible::vessel::ListShape{});
     });
 }
@@ -1006,9 +1057,14 @@ dispatch_block_fields(CrucibleHandle handle, uint64_t schema_hash, uint16_t num_
 
         // The entry keeps the records of the native paths (extract_inputs and
         // extract_outputs of crucible_fallback.cpp).
-        CRUCIBLE_LET_ELSE(seats, seat_ffi_records(metas_typed, num_inputs, num_outputs), refused_dispatch_result());
-        const crucible::vessel::TensorOverflow overflow = seats.overflow();
-        const crucible::OpRecordCounts kept = seats.counts();
+        const crucible::OpRecordCounts kept{.inputs = ::fixy::min(num_inputs, crucible::kMaxOpInputs),
+                                            .outputs = ::fixy::min(num_outputs, crucible::kMaxOpOutputs)};
+        crucible::vessel::TensorOverflow overflow{};
+        if (kept.total() != n_metas) [[unlikely]] {
+            CRUCIBLE_LET_ELSE(past_the_ports, fold_ffi_overflow(metas_typed, num_inputs, num_outputs),
+                              refused_dispatch_result());
+            overflow = past_the_ports;
+        }
 
         // The trust ladder of crucible_dispatch_op (dispatch_records).  The
         // fill holds the small values by value.
@@ -1030,7 +1086,11 @@ dispatch_block_fields(CrucibleHandle handle, uint64_t schema_hash, uint16_t num_
                 if (crucible::vessel::gives_tail(scalars, overflow)) [[unlikely]]
                     crucible::vessel::give_scalar_tail(stack, scalars, overflow);
             },
-            metas_typed, ::foundation::core::WindowCount{kept.total()}, scalars.lists);
+            metas_typed, kept.total(),
+            [&]() noexcept {
+                return KeptRecords{.counts = kept, .skipped_inputs = uint32_t{num_inputs} - kept.inputs};
+            },
+            scalars.lists);
     });
 }
 

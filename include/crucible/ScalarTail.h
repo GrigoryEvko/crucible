@@ -22,9 +22,9 @@
 //     folds each length (ListShape of vessel/torch/entry_slots.h), so the
 //     tail keeps the lengths for a reader that splits the slots.
 //   - LEFT_OUT: the count of the tensors of the op that have no record.  An
-//     entry has room for a fixed count of records (MAX_INLINE_METAS of
-//     vessel/torch/entry_slots.h), and an op such as a split into many pieces
-//     has more tensors.  A reader that needs each tensor then refuses the op.
+//     entry has a record for at most kMaxOpInputs inputs and kMaxOpOutputs
+//     outputs (crucible/OpRecords.h), and an argument such as a storage can hold
+//     a tensor with none.  A reader that needs each tensor then refuses the op.
 //     The plan of a region keeps each slot born before the op alive until it,
 //     because the op can read a storage that its records do not name.
 //

@@ -735,7 +735,7 @@ class ReplayOutcome(enum.IntEnum):
     UNPROVEN = 15
     # The process holds the most plans that it can hold.
     NO_PLACE = 16
-    # An op of the region has a tensor that no record names: more tensors than a record holds, or an argument that can
+    # An op of the region has more tensors than an op of a plan, or a tensor that no record names: an argument that can
     # hold a tensor, such as a storage.
     HIDDEN_TENSOR = 17
     # Python gives no event for a change of a class that the forward reads.
@@ -783,8 +783,8 @@ REFUSED_OP_REASONS: dict[ReplayOutcome, str] = {
     ReplayOutcome.RANDOM: "draws random numbers",
     ReplayOutcome.DYNAMIC_SHAPE: "gives a result whose sizes depend on the values of its input, and the forward can "
                                  "read such a size as a number",
-    ReplayOutcome.HIDDEN_TENSOR: "has more than 32 inputs and results, or an argument that can hold a tensor, such as a "
-                                 "storage, so the record does not name each of its tensors",
+    ReplayOutcome.HIDDEN_TENSOR: "has more than 32 inputs and results, which a replay does not take, or an argument that "
+                                 "can hold a tensor that the record does not name, such as a storage",
     ReplayOutcome.MISSING_KERNEL: "has no kernel and no fallback at a key of the dispatcher where PyTorch gives each op "
                                   "one, so a replay cannot see a kernel that a library registers there",
 }

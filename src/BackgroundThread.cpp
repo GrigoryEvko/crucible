@@ -246,14 +246,16 @@ inline constexpr uint64_t kOpAgeLimitNanos = 1000000;
 
 // The ops for which a drain that takes ops parks.  When a record misses the park,
 // the ops up to the next record that ends it wait too.  This count of ops that all
-// hold the most tensors fills at most half of the smallest metadata log, so the log
-// keeps room for the ops of a missed park.  Ops of a usual size fill less than one
+// fill their frame, and the wide ops up to the next ask (Vigil::note_wide_records_), fill
+// at most three quarters of the smallest metadata log, so the log keeps room for
+// the ops of a missed park.  Ops of a usual size fill less than one
 // segment of it.  A larger count saves no wake at a pace of 2 microseconds an op or
 // more, because the age limit ends the wait first, and a fast program gets its
 // regions later, because the stages start later.
 inline constexpr uint32_t kWaitOps = 512;
-static_assert(uint64_t{kWaitOps} * kMostLiveRecords <= MetaLog::MIN_CAPACITY / 2,
-              "the ops of one wait of the drain fill at most half of the smallest metadata log");
+static_assert(uint64_t{kWaitOps} * kStackRecords + BackgroundThread::kRecordsOfAnAsk + kMaxOpRecords
+                  <= uint64_t{MetaLog::MIN_CAPACITY} / 4 * 3,
+              "the ops of one wait of the drain fill at most three quarters of the smallest metadata log");
 
 // The ops of a pop that is not a small one, and the rest after a small one.  A drain with a CPU
 // of its own rests after it took fewer ops, and then it takes each op that came.  A region needs

@@ -23,16 +23,19 @@
 
 namespace crucible::vessel {
 
+// The functions of this file take the parts of a Recording (RecordedParts of
+// record_kernel.h), which hold everything but the nest.
+
 // The scalar slots of an entry, from the Recording of its operation.
 template <uint32_t Capacity, class Home>
 void write_recorded_scalars(crucible::TraceRing::Entry& entry,
-                            const Recording<Capacity, false, Home>& recording) noexcept {
+                            const RecordedParts<Capacity, false, Home>& recording) noexcept {
     write_scalar_slots(entry, recording.scalars);
 }
 
 template <uint32_t Capacity, class Home>
 void write_recorded_scalars(crucible::TraceRing::Entry& entry,
-                            const Recording<Capacity, true, Home>& recording) noexcept {
+                            const RecordedParts<Capacity, true, Home>& recording) noexcept {
     write_scalar_slots(entry, recording.scalars, recording.seats.overflow());
 }
 
@@ -42,11 +45,11 @@ void write_recorded_scalars(crucible::TraceRing::Entry& entry,
 // operation.
 template <uint32_t Capacity, class Home>
 CRUCIBLE_INLINE void give_recorded_tail(crucible::OpRecordStack& /*stack*/,
-                                        const Recording<Capacity, false, Home>& /*recording*/) noexcept {}
+                                        const RecordedParts<Capacity, false, Home>& /*recording*/) noexcept {}
 
 template <uint32_t Capacity, class Home>
 CRUCIBLE_INLINE void give_recorded_tail(crucible::OpRecordStack& stack,
-                                        const Recording<Capacity, true, Home>& recording) noexcept {
+                                        const RecordedParts<Capacity, true, Home>& recording) noexcept {
     if (gives_tail(recording.scalars, recording.seats.overflow())) [[unlikely]]
         give_scalar_tail(stack, recording.scalars, recording.seats.overflow());
 }
@@ -57,7 +60,7 @@ CRUCIBLE_INLINE void give_recorded_tail(crucible::OpRecordStack& stack,
 // not realign the stack.  The test of the refused description stays out of
 // this frame.  Never inlined, for the reason of append_trace_entry.
 template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, class Home>
-[[gnu::noinline]] void append_built_entry_(Recording<Capacity, MayOverflow, Home>& recording,
+[[gnu::noinline]] void append_built_entry_(RecordedParts<Capacity, MayOverflow, Home>& recording,
                                            crucible::SchemaHash schema_hash, EntryDispatchKeys dispatch_keys,
                                            crucible::VigilOpNest const& nest, crucible::ScopeHash scope_hash) {
     crucible::Vigil& vigil = *nest.vigil();
@@ -85,9 +88,10 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
     // constant, because one copy of this function serves each kernel of its
     // family. The door ends the process for a schema hash of zero, in each
     // build.
-    // The build reads the Recording and writes no capture, so it captures
-    // each part by value or by const reference.  The source keeps the build,
-    // and a body of a lap that reaches it then reaches no writer.
+    // The build reads the parts of the Recording and writes no capture, so it
+    // captures each part by value or by const reference.  The nest of the
+    // Recording names the Vigil, and it is no such part.  The source keeps the
+    // build, and a body of a lap that reaches it then reaches no writer.
     //
     // The marks of the front end go to the first op that reaches the Vigil
     // after them.  The op ran before this point, so each op that it ran
@@ -126,19 +130,33 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
         });
 }
 
+// The entry of a Recording whose slots do not hold each record of its operation:
+// none for a refused operation, and the one of append_wide_entry for a wide one.
+//
+// A tensor that fill_meta refuses has no meta, so the operation stays out
+// of the ring, as an operation that the trust ladder refuses.  This is the
+// rank part and the enumerator part of the ladder on this path.
+template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, class Home>
+CRUCIBLE_COLD void append_rare_entry_(RecordedParts<Capacity, MayOverflow, Home> const& recording,
+                                      crucible::SchemaHash schema_hash, EntryDispatchKeys dispatch_keys,
+                                      crucible::VigilOpNest const& nest, crucible::ScopeHash scope_hash) noexcept {
+    if constexpr (MayOverflow) {
+        if (recording.each_tensor_description == TensorDescription::wide)
+            append_wide_entry(schema_hash, entry_op_flags<IsMutable, IsForeach>(dispatch_keys), recording.scalars,
+                              recording.seats.overflow(), nest, scope_hash);
+    }
+}
+
 // The body of the function that record_kernel.h declares.  It holds only the test
-// of the refused description, and the build goes to append_built_entry_ as a tail
+// of the description, and the build goes to append_built_entry_ as a tail
 // call with the same arguments.  So the refused operation returns with no frame,
 // and the frame of the dispatch is the frame of the build alone.
 template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, class Home>
-void append_trace_entry(Recording<Capacity, MayOverflow, Home>& recording, crucible::SchemaHash schema_hash,
+void append_trace_entry(RecordedParts<Capacity, MayOverflow, Home>& recording, crucible::SchemaHash schema_hash,
                         EntryDispatchKeys dispatch_keys, crucible::VigilOpNest const& nest,
                         crucible::ScopeHash scope_hash) noexcept {
-    // A tensor that fill_meta refuses has no meta, so the operation stays out
-    // of the ring, as an operation that the trust ladder refuses.  This is the
-    // rank part and the enumerator part of the ladder on this path.
-    if (recording.each_tensor_description == TensorDescription::refused) [[unlikely]]
-        return;
+    if (recording.each_tensor_description != TensorDescription::described) [[unlikely]]
+        return append_rare_entry_<IsMutable, IsForeach>(recording, schema_hash, dispatch_keys, nest, scope_hash);
     append_built_entry_<IsMutable, IsForeach>(recording, schema_hash, dispatch_keys, nest, scope_hash);
 }
 

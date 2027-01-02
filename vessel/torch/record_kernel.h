@@ -138,11 +138,15 @@ namespace crucible::vessel {
 // read takes the plain path of c10::TensorImpl, so it is in an ABI region.
 // =====================================================================
 
-// Whether each meta of a record describes its tensor, or fill_meta refused
-// one of the tensors.
+// Whether each meta of a record describes its tensor.
 enum class TensorDescription : unsigned char {
     described,
+    // fill_meta refused one of the tensors, or the host gave no memory for the
+    // records of a wide op.  The operation then stays out of the trace.
     refused,
+    // A tensor found no seat in the frame, so the run of the operation holds
+    // each of its records (crucible/OpRecords.h).
+    wide,
 };
 
 // The answer of fill_meta for a tensor that a meta cannot describe: the zero
@@ -1159,9 +1163,9 @@ inline constexpr bool call_agrees_with_codegen_v = std::is_same_v<call_signature
 // both bounds are exact the Recording has their sum of slots, so `mm` carries
 // three slots rather than thirty-two.
 //
-// The bound is never smaller than what the operation can produce, so
-// truncation behaviour is unchanged: where the bound is exact, neither path
-// truncates, and where it is not, both stop at MAX_INLINE_METAS.
+// Where the bound is exact, each tensor has a slot.  Where it is not, an
+// operation with more than MAX_INLINE_METAS tensors keeps its records in a run
+// of the heap (keep_wide_record).
 //
 // Where the bound is exact, the kernel puts the slots on its own stack, and
 // the operation writes almost each slot.  Where it is not, a list of
@@ -1194,10 +1198,10 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // =====================================================================
 
 // MayOverflow is true when the operation can carry more scalars than the
-// inline slots or more input tensors than Capacity.  Then the Recording
-// folds each scalar and each input tensor past Capacity into the overflow
-// digest of entry_slots.h.  An operation that cannot overflow keeps the
-// state and the code of a Recording with no digest.
+// inline slots or more tensors than Capacity.  Then the Recording folds each
+// scalar into the overflow digest of entry_slots.h, and a tensor past Capacity
+// goes to the run of the operation (add_without_seat).  An operation that
+// cannot overflow keeps the state and the code of a Recording with neither.
 //
 // The Recording writes the records into slots that its caller gives: a list
 // on the stack of the caller, or a frame of the record stack of the Vigil.  A
@@ -1218,6 +1222,56 @@ template <class Brand>
 struct SlotsLent final {
     template <uint32_t Count>
     using storage = ::fixy::ViewMut<crucible::TensorMeta, Brand, Count>;
+};
+
+// Keeps the record of a tensor that finds no seat in the frame of its
+// operation, in the run of the operation (Vigil::add_wide_record).  held are
+// the records of the frame, and counts their counts.  The operation is the one
+// of the nest.  crucible_fallback.cpp holds the body.
+[[nodiscard, gnu::visibility("hidden")]] CRUCIBLE_NOINLINE crucible::WideRecords::Added
+keep_wide_record(crucible::VigilOpNest const& nest, crucible::RecordSide side, crucible::TensorMeta const& meta,
+                 ::fixy::View<const crucible::TensorMeta> held, crucible::OpRecordCounts counts) noexcept;
+
+// Records a described tensor that found no seat.  slots are the ones of the
+// frame.  A tensor past the ports of an op counts in the overflow of the seats.
+// A refused operation keeps no record.  O(1) amortized.
+template <uint32_t Capacity>
+void record_without_seat(crucible::VigilOpNest const& nest, RecordSeats<Capacity, true>& seats,
+                         ::fixy::View<const crucible::TensorMeta> slots, crucible::RecordSide side,
+                         crucible::TensorMeta const& meta, TensorDescription& description) noexcept {
+    if (description == TensorDescription::refused) return;
+    // Most tensors of a wide operation find its run with room.
+    if (nest.record_stack().wide_records().try_add_in_room(nest.depth(), side, meta)) return;
+    const crucible::OpRecordCounts counts = seats.counts();
+    const ::fixy::View<const crucible::TensorMeta> held =
+        slots.window(0, counts.total()).expect("each seat is a slot of the frame");
+    switch (keep_wide_record(nest, side, meta, held, counts)) {
+        case crucible::WideRecords::Added::kept:
+            description = TensorDescription::wide;
+            return;
+        case crucible::WideRecords::Added::past_the_ports:
+            seats.leave_out(side, meta);
+            return;
+        case crucible::WideRecords::Added::refused:
+            description = TensorDescription::refused;
+            return;
+        default:
+            ::fixy::unreachable();
+    }
+}
+
+// The nest of an operation that can have more tensors than its frame has slots.
+// An operation that cannot has no use for it, so its Recording holds nothing.
+template <bool MayOverflow>
+struct NestOfRecording final {
+    explicit NestOfRecording(crucible::VigilOpNest const& open) noexcept
+        : nest{::fixy::erase_brand(::fixy::to(open))} {}
+
+    ::fixy::Ref<crucible::VigilOpNest const> nest;
+};
+template <>
+struct NestOfRecording<false> final {
+    explicit NestOfRecording(crucible::VigilOpNest const& /*open*/) noexcept {}
 };
 
 // Lends the slot at a proven index of the run of a frame to body in place,
@@ -1338,8 +1392,13 @@ template <class T>
 concept IsTuple = requires { std::tuple_size<T>::value; };
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
+// What a Recording holds apart from its nest.  The build of its entry keeps one
+// borrow of these parts (append_built_entry_ of record_dispatch.h), and no part
+// names the Vigil.  They are the first part of the Recording, so the borrow has
+// its address.  The slots stand before the counts.  With the counts at the start,
+// GCC aligns the frame of each kernel of a list to 64 bytes for one store of them.
 template <uint32_t Capacity, bool MayOverflow, class Home>
-struct Recording {
+struct RecordedParts {
     static_assert(Capacity <= MAX_INLINE_METAS, "a Recording must not admit more metadata than either path records");
 
     // An array of the base holds at least one element, so an operation with
@@ -1351,7 +1410,7 @@ struct Recording {
     // lends.
     using Storage = typename Home::template storage<kSlots>;
 
-    explicit Recording(Storage&& slots) noexcept : metas{std::move(slots)} {}
+    explicit RecordedParts(Storage&& slots) noexcept : metas{std::move(slots)} {}
 
     Storage metas;
     // The counts of the records, and the tensors with no record.
@@ -1359,8 +1418,29 @@ struct Recording {
     ScalarArgs<MayOverflow> scalars{};
     // refused when fill_meta refuses a recorded tensor: its rank or an extent
     // is past the bound of a meta, or an enumeration names no crucible
-    // enumerator.  append_trace_entry then records nothing.
+    // enumerator.  append_trace_entry then records nothing.  wide when the run
+    // of the operation holds the records, and the slots then hold the first ones.
     TensorDescription each_tensor_description = TensorDescription::described;
+
+    // The slots of the records: the inputs and then the outputs.  The
+    // Recording gives up its one writer of the slots, so the door of the
+    // record takes it, and no code writes the records after the door.
+    [[nodiscard]] CRUCIBLE_INLINE Storage take_slots() noexcept { return std::move(metas); }
+};
+
+template <uint32_t Capacity, bool MayOverflow, class Home>
+struct Recording : RecordedParts<Capacity, MayOverflow, Home> {
+    using Parts = RecordedParts<Capacity, MayOverflow, Home>;
+    using Parts::each_tensor_description;
+    using Parts::kSlots;
+    using Parts::metas;
+    using Parts::scalars;
+    using Parts::seats;
+    using Storage = typename Parts::Storage;
+
+    Recording(Storage&& slots, crucible::VigilOpNest const& nest) noexcept : Parts{std::move(slots)}, open{nest} {}
+
+    [[no_unique_address]] NestOfRecording<MayOverflow> open;
 
     // The three helpers below are always inline, so the optimizer sees each
     // read of the counts, and each check of an index or a window folds.
@@ -1374,11 +1454,6 @@ struct Recording {
             ::fixy::Index<kSlots>::check(position).expect("a count below Capacity names a slot");
         with_frame_slot(metas, slot, [&meta](crucible::TensorMeta& held) noexcept { held = meta; });
     }
-
-    // The slots of the records: the inputs and then the outputs.  The
-    // Recording gives up its one writer of the slots, so the door of the
-    // record takes it, and no code writes the records after the door.
-    [[nodiscard]] CRUCIBLE_INLINE Storage take_slots() noexcept { return std::move(metas); }
 
     // The slot at a position below Capacity.  Each caller tests the position
     // against Capacity first, so the optimizer removes the check.
@@ -1404,16 +1479,23 @@ struct Recording {
         // The bodies inline, so the seat costs a kernel one compare.
         seats.seat_input(
             [this, &tensor] [[gnu::always_inline]] (uint32_t position) noexcept { describe_at(position, tensor); },
-            [this, &tensor] noexcept { return describe_left_out(tensor); });
+            [this, &tensor] noexcept { add_without_seat(crucible::RecordSide::input, tensor); });
     }
 
-    // The meta of an input with no free seat, which the overflow digest folds.
-    // fill_meta must describe it, as it must describe an inline input.
+    // Records a tensor with no free seat.  fill_meta must describe it, as it
+    // must describe a tensor with a seat.
     template <DescribedTensor Tensor>
-    [[nodiscard, gnu::noinline]] crucible::TensorMeta describe_left_out(Tensor const& tensor) noexcept {
+    CRUCIBLE_NOINLINE void add_without_seat(crucible::RecordSide side, Tensor const& tensor) noexcept {
         crucible::TensorMeta meta{};
-        if (!fill_meta(meta, tensor)) each_tensor_description = TensorDescription::refused;
-        return meta;
+        if (!fill_meta(meta, tensor)) {
+            each_tensor_description = TensorDescription::refused;
+            return;
+        }
+        add_meta_without_seat(side, meta);
+    }
+    void add_meta_without_seat(crucible::RecordSide side, crucible::TensorMeta const& meta) noexcept {
+        if constexpr (MayOverflow)
+            record_without_seat(*open.nest, seats, metas.view(), side, meta, each_tensor_description);
     }
 
     // A tensor among the outputs.  An undefined one gives no record.  Outputs
@@ -1423,7 +1505,15 @@ struct Recording {
     void add_output(Tensor const& tensor) {
         if (!is_defined(tensor)) return;
         seats.seat_result(
-            [this, &tensor] [[gnu::always_inline]] (uint32_t position) noexcept { describe_at(position, tensor); });
+            [this, &tensor] [[gnu::always_inline]] (uint32_t position) noexcept { describe_at(position, tensor); },
+            [this] [[gnu::always_inline]] () noexcept { count_unseated_result(); });
+    }
+
+    // A result with no free seat.  A call in the loop over the results would
+    // cost each result of a usual operation, so the loop only counts, and
+    // record_each_result records the counted ones after it.
+    CRUCIBLE_INLINE void count_unseated_result() noexcept {
+        if constexpr (MayOverflow) seats.count_unseated_result();
     }
 
     // An undefined tensor, or a None in a list of tensors, at its place.  An
@@ -1442,9 +1532,31 @@ struct Recording {
 
     // A result that is one scalar, as the meta of scalar_result_meta.
     void add_scalar_output(crucible::ScalarType dtype) {
-        seats.seat_result([this, dtype] [[gnu::always_inline]] (uint32_t position) noexcept {
-            set_slot(position, scalar_result_meta(dtype));
-        });
+        seats.seat_result([this, dtype] [[gnu::always_inline]] (
+                              uint32_t position) noexcept { set_slot(position, scalar_result_meta(dtype)); },
+                          [this] [[gnu::always_inline]] () noexcept { count_unseated_result(); });
+    }
+};
+
+// A second walk over the results of an operation (record_result), which leaves out the
+// first ones and gives each later one to add.  add takes a tensor, or the element type of
+// a result that is one scalar.
+template <class Add>
+struct LaterResults final {
+    Add add;
+    uint32_t left_to_skip = 0;
+
+    template <DescribedTensor Tensor>
+    void add_output(Tensor const& tensor) noexcept {
+        if (is_defined(tensor)) add_next_(tensor);
+    }
+    void add_scalar_output(crucible::ScalarType dtype) noexcept { add_next_(dtype); }
+
+private:
+    template <class Result>
+    void add_next_(Result const& result) noexcept {
+        if (left_to_skip == 0) return add(result);
+        --left_to_skip;
     }
 };
 
@@ -1528,9 +1640,10 @@ void record_argument(Recording<Capacity, MayOverflow, Home>& recording, const T&
 
 // A result that is one scalar.  The boxed fallback reads it off the stack as
 // an IValue whose tag gives the element type of its meta (result_type_of).  A
-// symbolic number gives no meta.
-template <uint32_t Capacity, bool MayOverflow, class Home, class T>
-void record_scalar_result(Recording<Capacity, MayOverflow, Home>& recording, const T& value) {
+// symbolic number gives no meta.  recording is a Recording, or the LaterResults
+// of a second walk.
+template <class Recorder, class T>
+void record_scalar_result(Recorder& recording, const T& value) {
     constexpr ArgumentKind kind = argument_kind_of<T>();
     if constexpr (kind == ArgumentKind::Bool) {
         recording.add_scalar_output(crucible::ScalarType::Bool);
@@ -1553,8 +1666,8 @@ void record_scalar_result(Recording<Capacity, MayOverflow, Home>& recording, con
 // destructuring the tuple reaches the same elements in the same order. A
 // result that is neither a tensor, a scalar nor a list of tensors
 // contributes nothing, which is what the fallback does with one.
-template <uint32_t Capacity, bool MayOverflow, class Home, class T>
-void record_result(Recording<Capacity, MayOverflow, Home>& recording, const T& result) {
+template <class Recorder, class T>
+void record_result(Recorder& recording, const T& result) {
     using Result = std::remove_cvref_t<T>;
     if constexpr (argument_kind_of<Result>() == ArgumentKind::Tensor) {
         recording.add_output(result);
@@ -1568,6 +1681,33 @@ void record_result(Recording<Capacity, MayOverflow, Home>& recording, const T& r
     } else {
         for (const auto& tensor : result)
             recording.add_output(tensor);
+    }
+}
+
+// Records the results of an operation that found no seat in the walk of
+// record_result, in their order, into the run of the operation.  Linear in the
+// results.
+template <uint32_t Capacity, class Home, class T>
+CRUCIBLE_COLD void record_counted_results(Recording<Capacity, true, Home>& recording, const T& result) {
+    static_cast<void>(recording.seats.take_unseated_results());
+    const auto add = [&recording]<class Result>(Result const& later) noexcept {
+        if constexpr (std::same_as<Result, crucible::ScalarType>)
+            recording.add_meta_without_seat(crucible::RecordSide::output, scalar_result_meta(later));
+        else
+            recording.add_without_seat(crucible::RecordSide::output, later);
+    };
+    LaterResults later_results{.add = add, .left_to_skip = recording.seats.counts().outputs};
+    record_result(later_results, result);
+}
+
+// Records each result of an operation: the walk of record_result, and then the results
+// with no seat.  A usual operation has none of them, and pays one compare.
+template <uint32_t Capacity, bool MayOverflow, class Home, class T>
+CRUCIBLE_INLINE void record_each_result(Recording<Capacity, MayOverflow, Home>& recording, const T& result) {
+    record_result(recording, result);
+    if constexpr (MayOverflow) {
+        if (recording.seats.overflow().results() != 0) [[unlikely]]
+            record_counted_results(recording, result);
     }
 }
 
@@ -1661,9 +1801,10 @@ struct EntryDispatchKeys {
 // were compared over the 3765 aten schemas the fork registers. The same split
 // holds for the fused-kernel question the phase derivation asks: a template
 // parameter here, a cached name search on the boxed path, one operator name
-// behind both.
+// behind both.  Always inline, because the rare entry of a wide operation calls it
+// too, and a copy out of line would cost each usual operation the call.
 template <bool IsMutable, bool IsForeach>
-[[nodiscard]] crucible::OpFlags entry_op_flags(EntryDispatchKeys dispatch_keys) noexcept {
+[[nodiscard, gnu::always_inline]] inline crucible::OpFlags entry_op_flags(EntryDispatchKeys dispatch_keys) noexcept {
     // One read, shared with the phase derivation below rather than repeated
     // inside it.
     const bool grad_enabled = c10::GradMode::is_enabled();
@@ -1711,9 +1852,17 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // declaration, so they stand here.
 template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, class Home>
 [[gnu::noinline, gnu::used, gnu::visibility("hidden")]] void
-append_trace_entry(Recording<Capacity, MayOverflow, Home>& recording, crucible::SchemaHash schema_hash,
+append_trace_entry(RecordedParts<Capacity, MayOverflow, Home>& recording, crucible::SchemaHash schema_hash,
                    EntryDispatchKeys dispatch_keys, crucible::VigilOpNest const& nest,
                    crucible::ScopeHash scope_hash) noexcept;
+
+// Builds the entry of an operation whose run holds its records, and hands it to
+// the Vigil.  Each recording path of the dispatch library calls it after the
+// operation ran.  O(the records).  crucible_fallback.cpp holds the body.
+[[gnu::visibility("hidden")]] CRUCIBLE_COLD void
+append_wide_entry(crucible::SchemaHash schema_hash, crucible::OpFlags op_flags, ScalarArgs<true> const& scalars,
+                  TensorOverflow const& overflow, crucible::VigilOpNest const& nest,
+                  crucible::ScopeHash scope_hash) noexcept;
 
 // Registers the name of a recorded operator with the schema tables, from the
 // thread that holds the producer claim of the recorder.  Cold: a kernel calls it
@@ -2008,7 +2157,7 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
     CRUCIBLE_INLINE static Ret record_in_slots(crucible::VigilOpNest const& nest, c10::DispatchKeySet dispatch_keys,
                                                ::fixy::ViewMut<crucible::TensorMeta, Brand, kSlots> metas,
                                                Args... args) {
-        Recording<kCapacity, kMayOverflow, SlotsLent<Brand>> recording{std::move(metas)};
+        Recording<kCapacity, kMayOverflow, SlotsLent<Brand>> recording{std::move(metas), nest};
         return record_operation(nest, dispatch_keys, recording, args...);
     }
 
@@ -2045,13 +2194,13 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
             // arguments include a temporary, and every operator here takes a
             // DispatchKeySet by value.
             auto* result = &Op::redispatch(dispatch_keys & kAfterCrucibleKeyset, args...);
-            record_result(recording, *result);
+            record_each_result(recording, *result);
             append_trace_entry<kIsMutable, kIsForeach>(recording, kSchemaHash, EntryDispatchKeys{dispatch_keys}, nest,
                                                        scope_hash);
             return *result;
         } else {
             Ret result = Op::redispatch(dispatch_keys & kAfterCrucibleKeyset, args...);
-            record_result(recording, result);
+            record_each_result(recording, result);
             append_trace_entry<kIsMutable, kIsForeach>(recording, kSchemaHash, EntryDispatchKeys{dispatch_keys}, nest,
                                                        scope_hash);
             return result;

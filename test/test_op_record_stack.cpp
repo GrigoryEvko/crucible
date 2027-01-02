@@ -120,18 +120,18 @@ void test_a_closed_frame_gives_its_slots_back() {
 void test_a_frame_that_does_not_fit_holds_no_slot() {
     crucible::OpRecordStack stack{};
     const bool is_refused = stack.with_frame(
-        WindowCount{crucible::kMostLiveRecords + 1}, [](auto) noexcept { return false; }, [] noexcept { return true; });
+        WindowCount{crucible::kStackRecords + 1}, [](auto) noexcept { return false; }, [] noexcept { return true; });
     CRUCIBLE_TEST_ASSERT(kTest, is_refused && "a frame past the slots of the stack does not open");
     CRUCIBLE_TEST_ASSERT(kTest, stack.held() == 0 && "a frame that is not open holds no slot");
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[arm-full-frame]: the arm of a full frame reaches the record stack, as in the vessel")
-    const bool is_whole = stack.with_foreign_frame<crucible::kMostLiveRecords>(
+    const bool is_whole = stack.with_foreign_frame<crucible::kStackRecords>(
         [&stack](auto whole) noexcept {
             const bool is_one_refused =
                 stack.with_frame(WindowCount{1}, [](auto) noexcept { return false; }, [] noexcept { return true; });
             const bool is_empty_open = stack.with_frame(
                 WindowCount{0}, [](auto empty) noexcept { return empty.size() == 0; }, [] noexcept { return false; });
-            return whole.size() == crucible::kMostLiveRecords && is_one_refused && is_empty_open
-                && stack.held() == crucible::kMostLiveRecords;
+            return whole.size() == crucible::kStackRecords && is_one_refused && is_empty_open
+                && stack.held() == crucible::kStackRecords;
         },
         [] noexcept { return false; });
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

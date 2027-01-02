@@ -85,9 +85,9 @@ OPAQUE_OP_SCHEMA = 0xB984E8AE07060156
 # large.
 HUGE_EXTENT = 2**60
 
-# The records of one operation that an entry holds inline (MAX_INLINE_METAS
-# of vessel/torch/entry_slots.h).  A list of one more tensor puts the last
-# tensor past the inline records.
+# The records of one operation that its frame holds (MAX_INLINE_METAS of
+# vessel/torch/entry_slots.h).  A list of one more tensor puts the last tensor
+# into a run of the Vigil (crucible/OpRecords.h).
 INLINE_RECORDS = 32
 
 # The two views of B7: one storage of 15 elements, and two shapes that differ

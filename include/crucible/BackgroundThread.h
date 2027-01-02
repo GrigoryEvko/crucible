@@ -2574,8 +2574,12 @@ public:
     // The most records of an iteration that gives a region, for a log of this capacity
     // (DetectState::most_held_records).
     [[nodiscard]] static constexpr uint64_t most_records_of_an_iteration(uint64_t log_capacity) noexcept {
-        return ::fixy::saturating_sub(log_capacity, uint64_t{kMostLiveRecords});
+        return ::fixy::saturating_sub(log_capacity, uint64_t{kMaxOpRecords});
     }
+
+    // The records of wide ops after which the producer asks the drain stage for the ops of the
+    // ring (Vigil::note_wide_records_): an eighth of the smallest log.
+    static constexpr uint64_t kRecordsOfAnAsk = MetaLog::MIN_CAPACITY / 8;
 
     // What the producer gave to the three buffers of the recording, or what one iteration needs
     // of them.
@@ -2879,12 +2883,18 @@ public:
     // a later op, the count covers each forward before that op.
     [[nodiscard]] uint64_t lost_forwards() const noexcept { return reset_.lost_forwards(); }
 
-    // Asks the drain stage after an op that a full tail ring refused, when the trace
-    // ring holds no op.  The detect stage holds the ops before the gap, and their records
-    // stay in the metadata log until the stage reads the gap (IterationDetector::note_gap).
-    // With no op in the trace ring, no later batch brings the gap there.  The ask costs one
-    // futex wake when the drain stage parks.
-    void ask_drain_at_gap() const noexcept { ask_drain_(); }
+    // Asks the drain stage from the producer thread, in two cases.  The ask costs one futex
+    // wake when the drain stage parks.
+    //   - An op that a full tail ring refused, when the trace ring holds no op.  The detect
+    //     stage holds the ops before the gap, and their records stay in the metadata log
+    //     until the stage reads the gap (IterationDetector::note_gap).  With no op in the
+    //     trace ring, no later batch brings the gap there.
+    //   - Wide ops with kRecordsOfAnAsk records together.
+    void ask_drain_for_producer() const noexcept { ask_drain_(); }
+
+    // The asks that the drain stage got: one for each flush that waits, for each exit of a forward
+    // that can give a region, for each wait for room, and for each ask of the producer above.
+    [[nodiscard]] uint64_t drain_asks() const noexcept { return drain_asks_.load_acquire(); }
 
     [[nodiscard]] StreamPoint requested_reset() const noexcept { return reset_.requested(); }
 

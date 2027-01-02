@@ -12,6 +12,8 @@
 //   - A create that opens a store gives an error for each refused request of the open, and never a Vigil with no store.
 //   - A store that opens past a damage gives the same error for each refused request, and it keeps each whole record.
 //   - The refused creates leave no mapped bytes and no thread behind.
+//   - An op with more tensors than its frame keeps its records in a block that grows (crucible/OpRecords.h).  A refusal of
+//     any growth ends the run of that op, and the op around it keeps its run.
 //   - A Vigil that a mint gives in place cannot give a refusal, so that mint ends the process with its text.  So does the
 //     mint with a watchdog for the box of the watchdog.
 //
@@ -24,6 +26,7 @@
 #include "threads_at_rest.h"
 
 #include <crucible/Cipher.h>
+#include <crucible/OpRecords.h>
 #include <crucible/Vigil.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -399,6 +402,50 @@ void a_refused_open_past_a_damage_keeps_each_record() {
     return pages * ::foundation::os::host_page_bytes().raw();
 }
 
+// The count of the records that a run of crucible/OpRecords.h keeps, up to the most inputs of an op, while the host refuses
+// a request of its growth and each later one.  The run is inside of another one, which keeps its records.
+[[nodiscard]] std::uint32_t count_kept_records(std::uint32_t refused) noexcept {
+    constexpr std::uint32_t kAround = 40;
+    crucible::WideRecords wide{};
+    auto const add = [&wide](crucible::OpDepth depth, std::uint32_t number) noexcept {
+        crucible::TensorMeta meta{};
+        meta.storage_offset = std::int64_t{number} + 1;
+        return wide.add(kTest.cap().alloc, depth, crucible::RecordSide::input, meta, {}, {})
+            == crucible::WideRecords::Added::kept;
+    };
+    for (std::uint32_t number = 0; number < kAround; ++number)
+        CRUCIBLE_TEST_ASSERT(kTest, add(crucible::OpDepth{}, number));
+    crucible::OpDepth const inside = crucible::OpDepth{}.nested();
+    start_counting(refused, Refuses::the_rest);
+    std::uint32_t kept = 0;
+    while (kept < crucible::kMaxOpInputs && add(inside, kept))
+        ++kept;
+    counts_requests = false;
+    CRUCIBLE_TEST_ASSERT(kTest, wide.has_run(inside) == (kept == crucible::kMaxOpInputs));
+    wide.end_runs(inside);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         wide.with_last_run(crucible::OpDepth{}, [](crucible::OpRecordBlock const& records) noexcept {
+                             std::int64_t next = 0;
+                             for (crucible::TensorMeta const& meta : records.view())
+                                 if (meta.storage_offset != ++next) return false;
+                             return next == kAround;
+                         }));
+    return kept;
+}
+
+void a_refused_growth_ends_the_run_of_an_op() {
+    CRUCIBLE_TEST_ASSERT(kTest, count_kept_records(0) == crucible::kMaxOpInputs);
+    std::uint32_t const growths = requests_of_the_create;
+    CRUCIBLE_TEST_ASSERT(kTest, growths >= 5 && "a run of 4,096 records grows its block some times");
+    std::uint32_t before = 0;
+    for (std::uint32_t refused = 1; refused <= growths; ++refused) {
+        std::uint32_t const kept = count_kept_records(refused);
+        CRUCIBLE_TEST_ASSERT(kTest, kept >= before && kept < crucible::kMaxOpInputs);
+        before = kept;
+    }
+    ::fixy::check::pass(kTest, "  a_refused_growth_ends_the_run_of_an_op: PASSED for {} growths\n", growths);
+}
+
 void refused_creates_leave_nothing_behind(crucible::test::ThreadsAtRest const& at_rest) {
     constexpr std::uint32_t kRounds = 5;
     at_rest.wait_until_reached();
@@ -480,6 +527,7 @@ int main() {
     a_refused_store_gives_no_memory();
     a_refused_open_past_a_damage_keeps_each_record();
     refused_creates_leave_nothing_behind(at_rest);
+    a_refused_growth_ends_the_run_of_an_op();
     a_mint_in_place_ends_the_process();
     a_refused_watchdog_ends_the_process_with_its_text();
     ::fixy::check::pass(kTest, "test_vigil_refused_memory: PASSED\n");

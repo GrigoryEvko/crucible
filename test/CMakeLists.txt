@@ -534,6 +534,8 @@ foreach(_door
   target_link_options(test_intake_refused_memory PRIVATE "-Wl,--wrap=${_door}")
   target_link_options(test_refused_held_ops PRIVATE "-Wl,--wrap=${_door}")
 endforeach()
+# The records of an op with more tensors than a frame.
+crucible_test(test_wide_op_records)
 crucible_test(test_region_hash_wiring)
 crucible_test(test_build_address_reuse)
 crucible_test(test_op_record_stack)
@@ -5427,9 +5429,9 @@ crucible_neg_compile_test(neg_validated_entry_door_member
 crucible_neg_compile_test(neg_validated_entry_ceiling_past_ladder
   "no matching function for call to .validate_entry_within_ceiling<[^>]+>\\(crucible::TraceRing::FromPytorchEntry\\)."
   "satisfaction of .LadderCeiling<Capacity>. \\[with Capacity = 4097\\]")
-# The records of an op have no writer while the op lives.  The three
-# fixtures give the mint a View, a named ViewMut and a temporary Sealed list,
-# and each deleted twin gives its reason.
+# The records of an op have no writer while the op lives.  The four
+# fixtures give the mint a View, a named ViewMut, a temporary Sealed list and a
+# temporary block, and each deleted twin gives its reason.
 crucible_neg_compile_test(neg_validated_op_records_view
   "use of deleted function .void crucible::mint_validated_op\\(TraceRing::ValidatedEntry, foundation::core::View<const TensorMeta"
   "a View has no proof that no code writes its records after the mint")
@@ -5439,10 +5441,16 @@ crucible_neg_compile_test(neg_validated_op_records_named_writer
 crucible_neg_compile_test(neg_validated_op_sealed_temporary
   "use of deleted function .void crucible::mint_validated_op\\(TraceRing::ValidatedEntry, SealedRecords<N>&&\\)"
   "the op keeps a View of the sealed list, and a temporary list ends at the end of the full expression")
-# An op names its sealed list and its sealed entry.  So no op leaves the function that holds one of them as
-# a local.
+crucible_neg_compile_test(neg_validated_op_block_temporary
+  "use of deleted function .void crucible::mint_validated_op\\(TraceRing::ValidatedEntry, const OpRecordBlock&&\\)"
+  "the op keeps a View of the block, and a temporary block ends at the end of the full expression")
+# An op names its sealed list or its block, and its sealed entry.  So no op leaves the function that holds one of
+# them as a local.
 crucible_neg_compile_test(neg_validated_op_past_its_list
   "neg_validated_op_past_its_list\\.cpp:[0-9]+:[0-9]+: error: this function gives back a borrow of the local records"
+  "that object ends with the frame of the function")
+crucible_neg_compile_test(neg_validated_op_past_its_block
+  "neg_validated_op_past_its_block\\.cpp:[0-9]+:[0-9]+: error: this function gives back a borrow of the local records"
   "that object ends with the frame of the function")
 crucible_neg_compile_test(neg_validated_op_past_its_entry
   "neg_validated_op_past_its_entry\\.cpp:[0-9]+:[0-9]+: error: this function gives back a borrow of the local entry"

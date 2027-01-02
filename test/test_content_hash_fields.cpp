@@ -283,11 +283,10 @@ template <class Change>
         .raw();
 }
 
-// The digest of one input past the limit of the records.
+// The digest of one input past the ports of an op.
 [[nodiscard]] uint64_t digest_of(TensorMeta const& input) {
     crucible::vessel::RecordSeats<0, true> seats{};
-    seats.seat_input([](uint32_t position) noexcept { CRUCIBLE_FATAL_INVARIANT(position == UINT32_MAX); },
-                     [&input] noexcept { return TensorMeta{input}; });
+    seats.leave_out(crucible::RecordSide::input, input);
     return seats.overflow().digest();
 }
 

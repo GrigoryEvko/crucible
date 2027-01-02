@@ -205,8 +205,9 @@ template <class Element>
 // enumerations, and decode refuses a pointer.  So a thunk opens a frame on
 // the record stack of the Vigil (Vigil::op_record_stack), decodes each record
 // into a slot of the frame, and the View borrows the slots.  The
-// stack holds the most records of a live op (kMostLiveRecords of
-// crucible/ValidatedOp.h), and a frame for more does not open.
+// stack has kStackRecords slots (crucible/ValidatedOp.h), and a frame for more
+// does not open.  The records of a wider op go into a run of the Vigil
+// (Vigil::add_wide_record).
 
 // The TensorMeta of one record of a C caller, or no value.  The function reads
 // each field through CrucibleMeta, the type that the caller wrote, and gives

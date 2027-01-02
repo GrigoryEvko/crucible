@@ -19,6 +19,7 @@
 // from a source that has no writer for the life of the op: the one writer of
 // the run of a frame, which the mint takes by move, or a Sealed list.
 
+#include <crucible/OpRecords.h>
 #include <crucible/ScalarTail.h>
 #include <crucible/TensorMeta.h>
 #include <crucible/TraceRing.h>
@@ -36,19 +37,10 @@
 
 namespace crucible {
 
-// The most inputs and the most outputs of one op: each port that a source and an
-// edge can name (StorageSource::MOST_PORTS of crucible/Types.h).  The trust ladder
-// refuses an entry with more of either (entry_is_well_formed), and so do the build of
-// a region and the load of an image.
-inline constexpr uint16_t kMaxOpInputs = StorageSource::MOST_PORTS;
-inline constexpr uint16_t kMaxOpOutputs = StorageSource::MOST_PORTS;
-inline constexpr uint32_t kMaxOpRecords = uint32_t{kMaxOpInputs} + uint32_t{kMaxOpOutputs};
-
-// The most records of an op that the record path of a Vigil takes: the slots of its
-// record stack (OpRecordStack).  A frame for more records does not open, and a sealed
-// list holds no more (OpRecordExtent), so no live op has more.  Only an op of a trace
-// file or of an image can.
-inline constexpr uint32_t kMostLiveRecords = 128;
+// The slots of the record stack of a Vigil (OpRecordStack).  A frame for more records
+// does not open, and a sealed list holds no more (OpRecordExtent).  An op with more
+// tensors than its frame takes a run of crucible/OpRecords.h.
+inline constexpr uint32_t kStackRecords = 128;
 
 // The one validator of an entry from outside the process.  Each door that
 // makes an entry from outside values calls it: the C entries and the boxed
@@ -156,7 +148,7 @@ validate_entry_within_ceiling(TraceRing::FromPytorchEntry raw) noexcept {
 }
 
 // The slots of an OpRecordStack.
-using OpRecordSlots = ::foundation::core::WindowStack<TensorMeta, kMostLiveRecords>;
+using OpRecordSlots = ::foundation::core::WindowStack<TensorMeta, kStackRecords>;
 
 // The slots into which an adapter writes the records of the ops that run on
 // the producer thread.  An op can run other ops before its records are
@@ -337,6 +329,12 @@ public:
         requires std::is_invocable_v<Body&&, OpDepth>
     decltype(auto) with_nest(Body&& body) &;
 
+    // The runs of the open ops that have more tensors than a frame holds
+    // (crucible/OpRecords.h).  Only cold code and the code of a wide op reach them.
+    [[nodiscard]] WideRecords& wide_records() & noexcept { return wide_records_; }
+    [[nodiscard]] WideRecords const& wide_records() const& noexcept { return wide_records_; }
+    void wide_records() && = delete("the runs are a part of the stack, and a temporary stack ends first");
+
 private:
     friend class OpNest;
 
@@ -363,6 +361,8 @@ private:
     uint64_t given_ = 0;
     // The count of note_folded_data_scalars.
     uint64_t folded_data_scalars_ = 0;
+    // The last member, so each field that a usual op reads keeps its place.
+    WideRecords wide_records_{};
 };
 
 // The nest of the record of one op on an OpRecordStack.  The constructor
@@ -474,11 +474,11 @@ template <std::size_t N>
 using SealedRecords = ::fixy::Sealed<::fixy::FixedList<TensorMeta, N>>;
 
 // The extent of a sealed list that the mint takes: at least one slot, and no
-// more slots than the records of one live op.
+// more slots than the record stack.
 template <std::size_t N>
-concept OpRecordExtent = N > 0 && N <= kMostLiveRecords;
+concept OpRecordExtent = N > 0 && N <= kStackRecords;
 
-// The three doors to a ValidatedOp.  Each one gives no op when the count of
+// The four doors to a ValidatedOp.  Each one gives no op when the count of
 // the records is not the input count plus the output count of the entry.
 // Each one puts the Ref of the sealed entry of the tag into the op.
 //
@@ -496,6 +496,10 @@ concept OpRecordExtent = N > 0 && N <= kMostLiveRecords;
 //                       view-escape refuses an op that leaves a function past
 //                       a local list or a local entry, as a result or in an
 //                       object of the caller
+//   mint_validated_op(entry, block)
+//                       the records of a wide op, in an OpRecordBlock of
+//                       crucible/OpRecords.h.  The op keeps a View of the block,
+//                       as of a sealed list
 //   mint_validated_op(entry)
 //                       an op with no records
 //
@@ -508,16 +512,9 @@ template <std::size_t N>
     requires OpRecordExtent<N>
 [[nodiscard]] constexpr ::fixy::Option<ValidatedOp>
 mint_validated_op(TraceRing::ValidatedEntry entry, SealedRecords<N> const& records CRUCIBLE_LIFETIMEBOUND) noexcept;
+[[nodiscard]] inline ::fixy::Option<ValidatedOp>
+mint_validated_op(TraceRing::ValidatedEntry entry, OpRecordBlock const& records CRUCIBLE_LIFETIMEBOUND) noexcept;
 [[nodiscard]] constexpr ::fixy::Option<ValidatedOp> mint_validated_op(TraceRing::ValidatedEntry entry) noexcept;
-
-// The counts of the records of one op: its inputs, and its outputs after
-// them in the run of its records.
-struct OpRecordCounts {
-    uint16_t inputs = 0;
-    uint16_t outputs = 0;
-
-    [[nodiscard]] constexpr uint32_t total() const noexcept { return uint32_t{inputs} + outputs; }
-};
 
 // The build of the other fields of the entry of a recorded op: it takes the
 // entry, with its two counts already written, and the records of its inputs.
@@ -586,7 +583,7 @@ CRUCIBLE_INLINE decltype(auto) with_recorded_source(::fixy::ViewMut<TensorMeta, 
 namespace detail {
 
 // The key of the private constructor of ValidatedOp.  Its two members are
-// private.  The three doors of mint_validated_op are the friends of mint_.
+// private.  The four doors of mint_validated_op are the friends of mint_.
 // The return type of a mint names an Option of a ValidatedOp, and that Option
 // needs a complete class.  So the class itself cannot name a mint as its
 // friend.
@@ -623,6 +620,8 @@ class ValidatedOpDoor {
         requires OpRecordExtent<N>
     friend constexpr ::fixy::Option<ValidatedOp> crucible::mint_validated_op(TraceRing::ValidatedEntry entry,
                                                                              SealedRecords<N> const& records) noexcept;
+    friend ::fixy::Option<ValidatedOp> crucible::mint_validated_op(TraceRing::ValidatedEntry entry,
+                                                                   OpRecordBlock const& records) noexcept;
     friend constexpr ::fixy::Option<ValidatedOp> crucible::mint_validated_op(TraceRing::ValidatedEntry entry) noexcept;
 };
 
@@ -640,6 +639,11 @@ template <std::size_t N>
 [[nodiscard]] constexpr ::fixy::Option<ValidatedOp>
 mint_validated_op(TraceRing::ValidatedEntry entry, SealedRecords<N> const& records CRUCIBLE_LIFETIMEBOUND) noexcept {
     return detail::ValidatedOpDoor::mint_(entry.value(), records->view());
+}
+
+[[nodiscard]] inline ::fixy::Option<ValidatedOp>
+mint_validated_op(TraceRing::ValidatedEntry entry, OpRecordBlock const& records CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return detail::ValidatedOpDoor::mint_(entry.value(), records.view());
 }
 
 [[nodiscard]] constexpr ::fixy::Option<ValidatedOp> mint_validated_op(TraceRing::ValidatedEntry entry) noexcept {
@@ -868,6 +872,9 @@ template <std::size_t N>
 void mint_validated_op(TraceRing::ValidatedEntry, SealedRecords<N> const&&) =
     delete("the op keeps a View of the sealed list, and a temporary list ends at the end of the full expression: "
            "seal the records under a name");
+void mint_validated_op(TraceRing::ValidatedEntry, OpRecordBlock const&&) = delete(
+    "the op keeps a View of the block, and a temporary block ends at the end of the full expression: "
+    "give the block a name");
 void mint_validated_op(TraceRing::ValidatedEntry, ::fixy::View<const TensorMeta>) = delete(
     "a View has no proof that no code writes its records after the mint: give the ViewMut of a frame by move, "
     "or a Sealed list (SealedRecords)");

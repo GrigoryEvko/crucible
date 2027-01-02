@@ -11,8 +11,9 @@ region, exports the region as a .crtrace file, and reads the file back:
                     control flow of the caller
     overflow        a fused update with 40 tensors and 40 step sizes gives an
                     entry whose scalar slots differ when only the last step
-                    size differs, or when only the shape of the last tensor
-                    differs.  The content hash of a region folds these slots
+                    size differs, and whose records differ when only the shape
+                    of the last tensor differs.  The content hash of a region
+                    folds the slots and the records
     large storage   a view of one element of a host storage one page past
                     4 GiB keeps the storage size, which 32 bits cannot hold
     data pointers   each meta of the file holds zero in place of the address
@@ -55,8 +56,8 @@ torch.set_num_interop_threads(1)
 # two periods of the loop.
 MAX_ITERATIONS = 60
 
-# The tensors and the step sizes of the fused update: more than the 32 metas
-# and the 5 scalars that one entry holds inline.
+# The tensors and the step sizes of the fused update: more than the 32 slots
+# of a frame and the 5 scalars that one entry holds inline.
 UPDATE_WIDTH = 40
 
 HEADER = struct.Struct("<4sIII")
@@ -297,28 +298,29 @@ def check_path_parts(directory: Path) -> list[str]:
     return problems
 
 
-def update_slots(ops: list[TraceOp]) -> tuple[int, ...]:
-    """Return the scalar slots of the fused update of a region."""
+def update_parts(ops: list[TraceOp]) -> tuple[tuple[int, ...], tuple[bytes, ...]]:
+    """Return the scalar slots and the records of the fused update of a region."""
     wanted = schema_hash("aten::_foreach_add_.ScalarList")
     for op in ops:
         if op.schema_hash == wanted:
-            return op.scalars
+            return op.scalars, op.metas
     raise RuntimeError("the region holds no aten::_foreach_add_.ScalarList")
 
 
 def check_overflow(directory: Path) -> list[str]:
-    """Return one line for each pair of updates that the scalar slots do not tell apart."""
-    base = update_slots(record(update_step(0.25, 64), directory, "base"))
-    again = update_slots(record(update_step(0.25, 64), directory, "again"))
-    step_size = update_slots(record(update_step(0.75, 64), directory, "step_size"))
-    extent = update_slots(record(update_step(0.25, 65), directory, "extent"))
+    """Return one line for each pair of updates that the slots and the records do not tell apart."""
+    base = update_parts(record(update_step(0.25, 64), directory, "base"))
+    again = update_parts(record(update_step(0.25, 64), directory, "again"))
+    step_size = update_parts(record(update_step(0.75, 64), directory, "step_size"))
+    extent = update_parts(record(update_step(0.25, 65), directory, "extent"))
     problems = []
     if base != again:
-        problems.append("one update recorded two times gives two different scalar slots")
-    if base == step_size:
+        problems.append("one update recorded two times gives two different entries")
+    if base[0] == step_size[0]:
         problems.append("two updates that differ only in the last step size give the same scalar slots")
-    if base == extent:
-        problems.append("two updates that differ only in the shape of the last tensor give the same scalar slots")
+    if len(base[1]) != UPDATE_WIDTH or base[1] == extent[1]:
+        problems.append(f"the records of an update of {UPDATE_WIDTH} tensors hold {len(base[1])} of them, or they do "
+                        f"not change with the shape of the last one")
     return problems
 
 

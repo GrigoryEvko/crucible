@@ -69,7 +69,7 @@ constexpr fp::WaitLimit kLimit{std::uint32_t{20000}};
 // The smallest log.
 constexpr ::fixy::ByteCount kSmallBudget{MetaLog::MIN_CAPACITY * sizeof(TensorMeta)};
 
-using MostRecords = ::fixy::FixedArray<TensorMeta, crucible::kMostLiveRecords>;
+using MostRecords = ::fixy::FixedArray<TensorMeta, crucible::kStackRecords>;
 
 // Records of one shape with no data address.
 [[nodiscard]] MostRecords make_records() noexcept {
@@ -106,10 +106,10 @@ constexpr Program kFillsTheRing{
     .fills = FullBuffer::trace_ring, .ops_of_iteration = 4096, .iterations = 5 * TraceRing::CAPACITY / 4096};
 // Two laps of the smallest log.
 constexpr Program kFillsTheRecords{.fills = FullBuffer::log_records,
-                                   .inputs = crucible::kMostLiveRecords / 2,
-                                   .outputs = crucible::kMostLiveRecords / 2,
+                                   .inputs = crucible::kStackRecords / 2,
+                                   .outputs = crucible::kStackRecords / 2,
                                    .ops_of_iteration = 64,
-                                   .iterations = 2 * MetaLog::MIN_CAPACITY / crucible::kMostLiveRecords / 64};
+                                   .iterations = 2 * MetaLog::MIN_CAPACITY / crucible::kStackRecords / 64};
 // Two laps of the tails.  The drain stage takes the ops, and only the publish stage gives the tails back.
 constexpr Program kFillsTheTails{.fills = FullBuffer::log_tails,
                                  .has_tails = true,
@@ -254,11 +254,11 @@ void test_no_forward_is_lost() {
 
 // An iteration of the most records for each op.  The smallest log holds three of them and not four.
 constexpr Program kThirdOfTheLog{.fills = FullBuffer::log_records,
-                                 .inputs = crucible::kMostLiveRecords / 2,
-                                 .outputs = crucible::kMostLiveRecords / 2,
+                                 .inputs = crucible::kStackRecords / 2,
+                                 .outputs = crucible::kStackRecords / 2,
                                  .ops_of_iteration = 300,
                                  .iterations = 16};
-constexpr uint64_t kRecordsOfAThird = uint64_t{kThirdOfTheLog.ops_of_iteration} * crucible::kMostLiveRecords;
+constexpr uint64_t kRecordsOfAThird = uint64_t{kThirdOfTheLog.ops_of_iteration} * crucible::kStackRecords;
 constexpr BackgroundThread::BufferUse kSizeOfAThird{.ops = kThirdOfTheLog.ops_of_iteration,
                                                     .records = kRecordsOfAThird};
 static_assert(3 * kRecordsOfAThird <= MetaLog::MIN_CAPACITY && 4 * kRecordsOfAThird > MetaLog::MIN_CAPACITY);
@@ -560,26 +560,39 @@ void test_the_figures_of_the_pauses() {
 }
 
 // A Vigil whose program is faster than its pipeline records each op.  The ops never occur again, so the
-// detect stage holds as many of them as the log can spare, and the program meets the full log at any speed
-// that a host gives.  The longest pause is the largest number, which a user can give to turn the limit
+// detect stage holds as many of them as the log can spare.  It keeps room for one op with the most records, and
+// each op of the program has so many.  So the stage lets ops go only after one fills the log, and the program
+// meets the full log at any speed that a host gives.  The longest pause is the largest number, which a user can give to turn the limit
 // off.  The deadline then lies past the last time of the clock, and the figures must still hold the time that
 // the program slept.
 void test_a_vigil_records_each_op() {
-    constexpr uint32_t kOps = 3 * MetaLog::MIN_CAPACITY / crucible::kMostLiveRecords;
+    constexpr uint32_t kOps = 3 * MetaLog::MIN_CAPACITY / crucible::kMaxOpRecords;
     constexpr uint64_t kOneHour = uint64_t{3600} * 1000000000;
     Vigil::Config config{};
     config.meta_log_budget = kSmallBudget;
     config.longest_pause = RecordPauses::Time{~uint64_t{0}};
     Vigil vigil = crucible::mint_vigil(startup(), std::move(config));
-    const MostRecords records = make_records();
-    for (uint32_t place = 0; place < kOps; ++place)
-        CRUCIBLE_TEST_ASSERT(kTest, with_op(kFillsTheRecords, records, place,
-                                            [&vigil](ValidatedOp const& op) noexcept { return vigil.record_op(op); }));
+    const crucible::OpRecordBlock records{
+        ::fixy::mint_heap_array<TensorMeta>(::foundation::effects::testing::test().alloc,
+                                            ::fixy::HeapCount<TensorMeta>::constant<crucible::kMaxOpRecords>(),
+                                            TensorMeta{}),
+        0, crucible::kMaxOpRecords};
+    for (uint32_t place = 0; place < kOps; ++place) {
+        TraceRing::Entry entry{};
+        entry.schema_hash = crucible::SchemaHash{0x100000 + uint64_t{place}};
+        entry.shape_hash = crucible::ShapeHash{0x470};
+        entry.num_inputs = crucible::kMaxOpInputs;
+        entry.num_outputs = crucible::kMaxOpOutputs;
+        auto const sealed = crucible::test::seal_entry(entry);
+        const ValidatedOp op = crucible::mint_validated_op(crucible::test::certify_synthetic_entry(sealed), records)
+                                   .expect("the entry counts the records of the block");
+        CRUCIBLE_TEST_ASSERT(kTest, vigil.record_op(op));
+    }
     CRUCIBLE_TEST_ASSERT(kTest, vigil.ring_drops() == 0 && vigil.meta_log_figures().refused_ops == 0);
     const RecordPauses::Figures pauses = vigil.record_pauses();
     CRUCIBLE_TEST_ASSERT(kTest, pauses.count > 0 && pauses.limited == 0);
     CRUCIBLE_TEST_ASSERT(kTest, pauses.longest.raw() <= pauses.total.raw() && pauses.total.raw() < kOneHour);
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.meta_log_total_produced().raw() == uint64_t{kOps} * crucible::kMostLiveRecords);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.meta_log_total_produced().raw() == uint64_t{kOps} * crucible::kMaxOpRecords);
     ::fixy::check::pass(kTest, "  test_a_vigil_records_each_op: PASSED ({} pauses)\n", vigil.record_pauses().count);
 }
 

@@ -37,8 +37,8 @@ static_assert(MetaLog::capacity_of(::fixy::ByteCount{MetaLog::DEFAULT_BUDGET.raw
 static_assert(MetaLog::capacity_of(::fixy::ByteCount{0}) == MetaLog::MIN_CAPACITY);
 static_assert(MetaLog::capacity_of(::fixy::ByteCount{uint64_t{1} << 62}) == MetaLog::MAX_CAPACITY);
 static_assert(MetaLog::SEGMENT_RECORDS * sizeof(TensorMeta) % 4096 == 0);
-// The records of one live op fit one segment, so they cross at most one border.
-static_assert(kMostLiveRecords <= MetaLog::SEGMENT_RECORDS);
+// The records of a frame fit one segment, so they cross at most one border.
+static_assert(kStackRecords <= MetaLog::SEGMENT_RECORDS);
 // The smallest log has a segment for each step of its start and of a producer
 // that appends.
 static_assert(MetaLog::MIN_CAPACITY >= MetaLog::START_READY * MetaLog::SEGMENT_RECORDS);

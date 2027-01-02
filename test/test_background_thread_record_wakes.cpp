@@ -266,10 +266,10 @@ void test_an_ask_gets_more_than_one_batch() {
 }
 
 // The ops that wait for a full batch hold at most half of the smallest metadata
-// log, also when each op holds the most tensors that an op can hold.  So no wait
+// log, also when each op fills a whole record stack.  So no wait
 // fills a log.
 void test_a_full_batch_of_large_ops_fits_the_log() {
-    constexpr uint32_t kRecords = crucible::kMostLiveRecords;
+    constexpr uint32_t kRecords = crucible::kStackRecords;
     TraceRig rig{};
     ::fixy::FixedList<crucible::TensorMeta, kRecords> records{};
     for (uint32_t record = 0; record < kRecords; ++record)

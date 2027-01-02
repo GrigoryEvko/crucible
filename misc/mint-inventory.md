@@ -57,7 +57,7 @@ that the axis does not apply to the row.
 | `mint_checked_meta_run` | `include/crucible/MetaLog.h` | Y | Y | Y | Y | token | · | HS14: 5 |
 | `mint_compared_tensors` | `include/crucible/CrucibleContext.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_dag_node` | `include/crucible/MerkleDag.h` | Y | - | Y | Y | token | · | HS14: 12 |
-| `mint_ffi_entry` | `include/crucible/TraceRing.h` | Y | Y | Y | · | token | · | HS14: 19 |
+| `mint_ffi_entry` | `include/crucible/TraceRing.h` | Y | Y | Y | · | token | · | HS14: 21 |
 | `mint_meta_run` | `include/crucible/MetaLog.h` | Y | Y | Y | Y | token | · | HS14: 12 |
 | `mint_metalog_consumer_session` | `include/crucible/MetaLogSession.h` | Y | Y | Y | Y | ctx | Y | HS14: 4 |
 | `mint_metalog_producer_session` | `include/crucible/MetaLogSession.h` | Y | Y | Y | Y | ctx | Y | HS14: 4 |
@@ -65,9 +65,10 @@ that the axis does not apply to the row.
 | `mint_published_run` | `include/crucible/MetaLog.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_synthetic_data_ptr` | `include/crucible/TensorMeta.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_tensor_shape` | `include/crucible/TensorMeta.h` | Y | Y | Y | Y | token | · | HS14: 2 |
-| `mint_validated_op(crucible::TraceRing::ValidatedEntry)` | `include/crucible/ValidatedOp.h` | Y | Y | Y | · | token | · | HS14: 17 |
-| `mint_validated_op(crucible::TraceRing::ValidatedEntry, crucible::SealedRecords<T0_0>&)` | `include/crucible/ValidatedOp.h` | Y | Y | Y | Y | token | · | HS14: 17 |
-| `mint_validated_op(crucible::TraceRing::ValidatedEntry, foundation::core::ViewMut<crucible::TensorMeta, T0_0, T0_1>&&)` | `include/crucible/ValidatedOp.h` | Y | Y | Y | Y | token | · | HS14: 17 |
+| `mint_validated_op(crucible::TraceRing::ValidatedEntry)` | `include/crucible/ValidatedOp.h` | Y | Y | Y | · | token | · | HS14: 19 |
+| `mint_validated_op(crucible::TraceRing::ValidatedEntry, const crucible::OpRecordBlock&)` | `include/crucible/ValidatedOp.h` | Y | - | Y | · | token | · | HS14: 19 |
+| `mint_validated_op(crucible::TraceRing::ValidatedEntry, crucible::SealedRecords<T0_0>&)` | `include/crucible/ValidatedOp.h` | Y | Y | Y | Y | token | · | HS14: 19 |
+| `mint_validated_op(crucible::TraceRing::ValidatedEntry, foundation::core::ViewMut<crucible::TensorMeta, T0_0, T0_1>&&)` | `include/crucible/ValidatedOp.h` | Y | Y | Y | Y | token | · | HS14: 19 |
 | `mint_vigil` | `include/crucible/Vigil.h` | Y | - | Y | Y | ctx | Y | HS14: 15 |
 | `mint_vigil_with_deadline_watchdog(const T0_0&, crucible::Vigil::Config&&, const foundation::os::RootSetRef&, crucible::warden::Policy)` | `include/crucible/Vigil.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
 | `mint_vigil_with_deadline_watchdog(const T0_0&, crucible::Vigil::Config&&, const foundation::os::RootSetRef&, crucible::warden::Policy, const crucible::warden::ThreadFolder&)` | `include/crucible/Vigil.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
@@ -542,5 +543,5 @@ that the axis does not apply to the row.
 
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
-| crucible (`include/crucible/`) | 91 | 51 | 30 | 10 | 0 | 0 |
+| crucible (`include/crucible/`) | 92 | 51 | 31 | 10 | 0 | 0 |
 | substrate (`include/foundation/`, `include/fixy/`) | 288 | 119 | 164 | 5 | 0 | 0 |

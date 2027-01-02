@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The plan of a region keeps each tensor alive until an op that can read it, also when the record of the op hides it.
 
-An entry holds the records of at most 32 tensors, and some arguments hold a
+An entry holds the records of at most 4,096 inputs, and some arguments hold a
 tensor that no record names.  The op then tells in its tail that a tensor has
 no record (TailRole::LEFT_OUT of crucible/ScalarTail.h), or the vessel refuses
 the op and the Vigil gets the opaque op in its place.  The plan of the region
@@ -12,12 +12,14 @@ checks:
 
     few tensors      aten::cat of 20 tensors has a record for each one, and
                      each tensor lives until it
-    many tensors     aten::cat of 40 tensors has no record for the last 8
+    wide op          aten::cat of 40 tensors has a record for each one too
+                     (test_wide_ops.py holds the records of such ops)
+    many tensors     aten::cat of 4,104 tensors has no record for the last 8
     list of lists    crucible_hidden::take_groups takes a Tensor[][], which no
                      record path reads
     storage          aten::set_ takes the storage of a tensor of the program.
                      Its result is that storage, so its slot is external
-    python mode      the two loops of 40 tensors and of a list of lists under
+    python mode      the two loops of 4,104 tensors and of a list of lists under
                      CrucibleMode, whose C entry reads the same marks
     refused op       aten::to_sparse under CrucibleMode.  The C entry refuses
                      the record of a sparse tensor, and the region holds the
@@ -52,7 +54,7 @@ from crucible_native import CrucibleNative, RegionSlot  # noqa: E402
 # The elements of each made tensor.  The result of the reader has another count.
 ELEMENTS = 48
 MADE_BYTES = 4 * ELEMENTS
-FEW, MANY = 20, 40
+FEW, WIDE, MANY = 20, 40, 4104
 
 
 def take_groups(source: torch.Tensor, groups: list[list[torch.Tensor]]) -> torch.Tensor:
@@ -81,6 +83,11 @@ def make(count: int) -> list[torch.Tensor]:
 def join_few() -> None:
     """Join FEW tensors."""
     torch.relu(torch.cat(make(FEW)))
+
+
+def join_wide() -> None:
+    """Join WIDE tensors."""
+    torch.relu(torch.cat(make(WIDE)))
 
 
 def join_many() -> None:
@@ -161,6 +168,7 @@ def judge_refused() -> list[str]:
 def main() -> int:
     """Run each check, and return 0 when no check has a problem."""
     problems = judge_lives("few tensors", slots_of(join_few, is_mode=False), FEW)
+    problems += judge_lives("wide op", slots_of(join_wide, is_mode=False), WIDE)
     problems += judge_lives("many tensors", slots_of(join_many, is_mode=False), MANY)
     problems += judge_lives("list of lists", slots_of(group, is_mode=False), 4)
     problems += judge_alias()
@@ -171,7 +179,7 @@ def main() -> int:
         print(f"  FAIL: {problem}")
     if problems:
         return 1
-    print("test_hidden_tensors: each of the 7 checks passed")
+    print("test_hidden_tensors: each of the 8 checks passed")
     return 0
 
 

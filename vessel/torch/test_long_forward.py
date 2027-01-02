@@ -18,9 +18,12 @@ A region holds at most about 262,000 ops, and the detector keeps the newest
                        program pauses for room, so the recording loses no op.
                        But the log cannot hold one whole forward.  Each one
                        runs eagerly, and replay_refusals counts the reason
-    refused ops        the same forwards in a session that permits no pause.
-                       The log refuses the last ops of each one, which runs
-                       eagerly, and replay_refusals counts the reason
+    no pause           the same forwards in a session that permits no pause.
+                       The detect stage lets the first ops of each one go while
+                       the log still has room for 8,192 records, so the log
+                       refuses an op only when the program is faster than the
+                       pipeline for so long.  Each forward runs eagerly, and
+                       replay_refusals counts one of the two reasons for it
     the reason         a model whose calls are all too long says so in the log,
                        one time
     two branches       a forward with two branches after one prefix, whose
@@ -209,12 +212,12 @@ def judge_past_the_tails() -> list[str]:
     return problems
 
 
-def run_past_the_log(problems: list[str], reason: str) -> CrucibleStatus:
+def run_past_the_log(problems: list[str], reasons: set[str]) -> CrucibleStatus:
     """Run some forwards with more records than the metadata log holds, and look for the reason of each one.
 
     Args:
         problems: The texts of the problems, which the run adds to
-        reason: The name of the reason that replay_refusals must count for each call
+        reasons: The names of the reasons of which replay_refusals must count one for each call
 
     Returns:
         The status of the Vigil after the last forward
@@ -232,7 +235,7 @@ def run_past_the_log(problems: list[str], reason: str) -> CrucibleStatus:
         if ctx.is_compiled() or ctx.diverged_count() != 0:
             problems.append("a forward that is past the log got a region")
         status = ctx.status()
-    if counts != {reason: calls}:
+    if sum(counts.values()) != calls or not counts.keys() <= reasons:
         problems.append(f"replay_refusals counts {counts}")
     return status
 
@@ -240,7 +243,7 @@ def run_past_the_log(problems: list[str], reason: str) -> CrucibleStatus:
 def judge_past_the_log() -> list[str]:
     """Run some forwards that the log cannot hold, in a session that pauses for room, so it loses no op."""
     problems: list[str] = []
-    status = run_past_the_log(problems, "past the log")
+    status = run_past_the_log(problems, {"past the log"})
     lost = status.metalog_refused_ops + status.metalog_refused_tails + status.ring_drops
     if lost != 0:
         problems.append(f"the recording lost {lost} ops")
@@ -249,16 +252,16 @@ def judge_past_the_log() -> list[str]:
     return problems
 
 
-def judge_refused_ops() -> list[str]:
-    """Run some forwards whose last ops find a full metadata log, in a session that permits no pause."""
+def judge_no_pause() -> list[str]:
+    """Run the same forwards in a session that permits no pause, so the program never waits for room."""
     problems: list[str] = []
     os.environ[RECORDING_PAUSE_VARIABLE] = "0"
     try:
-        status = run_past_the_log(problems, "refused ops")
+        status = run_past_the_log(problems, {"past the log", "refused ops"})
     finally:
         del os.environ[RECORDING_PAUSE_VARIABLE]
-    if status.metalog_refused_ops == 0:
-        problems.append(f"{PAST_THE_LOG} concatenations did not fill the metadata log")
+    if status.metalog_refused_ops == 0 and status.iterations_past_log == 0:
+        problems.append("the status counts no iteration past the log and no refused op")
     if status.recording_pauses != 0:
         problems.append(f"the recording paused {status.recording_pauses} times")
     return problems
@@ -326,7 +329,7 @@ def main() -> int:
         "past a region": judge_past_a_region,
         "past the tails": judge_past_the_tails,
         "past the log": judge_past_the_log,
-        "refused ops": judge_refused_ops,
+        "no pause": judge_no_pause,
         "the reason": judge_the_reason,
         "two branches": judge_two_branches,
         "the memory": judge_the_memory,

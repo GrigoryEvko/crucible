@@ -46,15 +46,15 @@ struct Program final {
 };
 
 // The largest op, so a small count of ops fills the log.
-constexpr Program kLargeOps{.inputs = crucible::kMostLiveRecords / 2, .outputs = crucible::kMostLiveRecords / 2};
+constexpr Program kLargeOps{.inputs = crucible::kStackRecords / 2, .outputs = crucible::kStackRecords / 2};
 // An op of a usual size, for a log of the default size.
 constexpr Program kUsualOps{.inputs = 3, .outputs = 1};
 
 // The smallest log.
 constexpr ::fixy::ByteCount kSmallBudget{MetaLog::MIN_CAPACITY * sizeof(TensorMeta)};
-constexpr uint32_t kOpsOfSmallLog = MetaLog::MIN_CAPACITY / crucible::kMostLiveRecords;
+constexpr uint32_t kOpsOfSmallLog = MetaLog::MIN_CAPACITY / crucible::kStackRecords;
 
-using MostRecords = ::fixy::FixedArray<TensorMeta, crucible::kMostLiveRecords>;
+using MostRecords = ::fixy::FixedArray<TensorMeta, crucible::kStackRecords>;
 
 // Records of one shape with no data address, so an op gets no slot of a plan.
 [[nodiscard]] MostRecords make_records() noexcept {
@@ -86,7 +86,7 @@ public:
         const ::fixy::View<const TensorMeta> records =
             records_.view()
                 .window(0, uint32_t{program_.inputs} + uint32_t{program_.outputs})
-                .expect("an op holds at most kMostLiveRecords");
+                .expect("an op holds at most kStackRecords");
         for (uint32_t op = 0; op < ops; ++op) {
             MetaIndex start = rig_->append_metas(records);
             if (!start.is_valid() || !rig_->has_room()) flush();
@@ -99,6 +99,21 @@ public:
             entry.num_outputs = program_.outputs;
             CRUCIBLE_TEST_ASSERT(kTest, rig_->append_entry(entry, start));
         }
+    }
+
+    // Records one op with the most records of an op.  The log must have room for them at once.
+    void run_widest_op() noexcept {
+        const TensorMeta record = *records_.view().get(0).expect("the list holds a record");
+        const ::fixy::HeapArray<TensorMeta> records =
+            ::fixy::mint_heap_array(kAlloc, ::fixy::HeapCount<TensorMeta>::constant<crucible::kMaxOpRecords>(), record);
+        const MetaIndex start = rig_->append_metas(records.view());
+        CRUCIBLE_TEST_ASSERT(kTest, start.is_valid() && "the stage held the records up to the room of the widest op");
+        TraceRing::Entry entry{};
+        entry.schema_hash = crucible::SchemaHash{0x900000};
+        entry.shape_hash = crucible::ShapeHash{0x470};
+        entry.num_inputs = crucible::kMaxOpInputs;
+        entry.num_outputs = crucible::kMaxOpOutputs;
+        CRUCIBLE_TEST_ASSERT(kTest, rig_->append_entry(entry, start));
     }
 
     // An iteration of a training loop, with its mark.
@@ -148,6 +163,19 @@ void test_a_long_stretch_leaves_room_for_the_next_op() {
         CRUCIBLE_TEST_ASSERT(kTest, bt.works_built() == 0);
     });
     ::fixy::check::pass(kTest, "  test_a_long_stretch_leaves_room_for_the_next_op: PASSED\n");
+}
+
+// Ops of one iteration that leave half of the room of the widest op in the log.  The stage
+// lets go of some of them, so the widest op finds its room with no other op before it.
+void test_a_long_stretch_leaves_room_for_the_widest_op() {
+    constexpr uint32_t kOps = (MetaLog::MIN_CAPACITY - crucible::kMaxOpRecords / 2) / crucible::kStackRecords;
+    run_pipeline(kLargeOps, kSmallBudget, [](Recorder& recorder, BackgroundThread const& /*bt*/) noexcept {
+        recorder.run_iteration(0, kOps);
+        recorder.flush();
+        recorder.run_widest_op();
+        recorder.flush();
+    });
+    ::fixy::check::pass(kTest, "  test_a_long_stretch_leaves_room_for_the_widest_op: PASSED\n");
 }
 
 // Two equal iterations fit in the log one at a time, and not together.  The stage lets go of
@@ -231,6 +259,7 @@ void test_an_iteration_past_the_log_gives_no_region() {
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_background_thread_held_records:\n");
     test_a_long_stretch_leaves_room_for_the_next_op();
+    test_a_long_stretch_leaves_room_for_the_widest_op();
     test_a_full_log_keeps_the_newest_iteration();
     test_a_stream_with_no_mark_keeps_its_last_iteration();
     test_a_cut_in_the_first_iteration_is_no_iteration_past_the_log();

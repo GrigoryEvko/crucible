@@ -13,10 +13,13 @@ check runs through the two entries:
     broken record   a record with the gradient byte 2 gives REFUSED
     many inputs     100 inputs and one output give RECORD, because their records
                     fit the record stack of the Vigil
-    too many        more records than the record stack of the Vigil holds gives
-                    REFUSED from crucible_dispatch_op.  crucible_dispatch_op_ex
-                    keeps the first 32 records, as the native paths do, so it
-                    gives RECORD
+    wide            more records than the record stack of the Vigil holds give
+                    RECORD, up to 4,096 inputs and 4,096 outputs.  A record
+                    with the gradient byte 2 at the end of them gives REFUSED
+    too many        one input or one output more gives REFUSED from
+                    crucible_dispatch_op.  crucible_dispatch_op_ex keeps the
+                    first 4,096 of each side, as the native paths do, so it
+                    gives RECORD, and REFUSED for such a record past them
     again           an op with one input and one output after the refused ops
                     gives RECORD
 
@@ -61,9 +64,12 @@ torch.set_num_interop_threads(1)
 Meta = crucible_native.CrucibleMeta
 DispatchResult = crucible_native.CrucibleDispatchResult
 
-# The slots of the record stack of a Vigil (kMostLiveRecords of
+# The slots of the record stack of a Vigil (kStackRecords of
 # crucible/ValidatedOp.h).
-MAX_OP_RECORDS = 128
+STACK_RECORDS = 128
+# The most inputs and the most outputs of an entry (kMaxOpInputs and
+# kMaxOpOutputs of crucible/OpRecords.h).
+MAX_OP_PORTS = 4096
 
 # The crucible ordinal of float32.
 FLOAT = 6
@@ -141,15 +147,14 @@ def check(problems: list[str], entry: str, case: str, result: DispatchResult, ex
 def run_entry(entry: str, call, handle: int, too_many_action: DispatchAction) -> list[str]:
     """Run each case through call, which takes (handle, inputs, outputs, metas, count), and return the problems.
 
-    too_many_action is the action of the entry for more records than the
-    record stack holds.
+    too_many_action is the action of the entry for more inputs or more outputs
+    than MAX_OP_PORTS.
     """
     problems: list[str] = []
     pair = records(2)
     broken = records(2)
     broken[1].requires_grad = 2
     three = records(3)
-    too_many = records(MAX_OP_RECORDS + 1)
 
     recorded = call(handle, 1, 1, pair, 2)
     check(problems, entry, "an op with one input and one output", recorded, DispatchAction.RECORD)
@@ -161,9 +166,21 @@ def run_entry(entry: str, call, handle: int, too_many_action: DispatchAction) ->
     check(problems, entry, "three records for one input and one output", call(handle, 1, 1, three, 3),
           DispatchAction.REFUSED)
     check(problems, entry, "a record with the gradient byte 2", call(handle, 1, 1, broken, 2), DispatchAction.REFUSED)
-    check(problems, entry, "100 inputs and one output", call(handle, 100, 1, records(101), 101), DispatchAction.RECORD)
-    check(problems, entry, f"{MAX_OP_RECORDS + 1} records", call(handle, 64, 65, too_many, MAX_OP_RECORDS + 1),
-          too_many_action)
+    most = MAX_OP_PORTS
+    for inputs, outputs, expected in ((100, 1, DispatchAction.RECORD),
+                                      (64, STACK_RECORDS - 64, DispatchAction.RECORD),
+                                      (64, STACK_RECORDS - 63, DispatchAction.RECORD),
+                                      (most, 0, DispatchAction.RECORD), (0, most, DispatchAction.RECORD),
+                                      (most, most, DispatchAction.RECORD), (most + 1, 1, too_many_action),
+                                      (1, most + 1, too_many_action)):
+        count = inputs + outputs
+        metas = records(count)
+        check(problems, entry, f"{inputs} inputs and {outputs} outputs", call(handle, inputs, outputs, metas, count),
+              expected)
+        # The entry decodes each input, and each output that gets a record.
+        metas[inputs - 1 if inputs else count - 1].requires_grad = 2
+        check(problems, entry, f"{inputs} inputs and {outputs} outputs with a broken record",
+              call(handle, inputs, outputs, metas, count), DispatchAction.REFUSED)
     check(problems, entry, "an op with one input and one output after the refused ops", call(handle, 1, 1, pair, 2),
           DispatchAction.RECORD)
     return problems

@@ -73,7 +73,7 @@ inline constexpr std::size_t kMaxRecordsOfAnOp = 8;
 // with one past each of the last two.  A count byte from kFirstWideCount on names one of
 // them, and the op takes the records of the input again and again.
 inline constexpr ::fixy::FixedArray<std::uint16_t, 8> kWideCounts{
-    33, 65, kMostLiveRecords, kMostLiveRecords + 1, kMaxOpInputs, kMaxOpInputs + 1, kMaxOpRecords, kMaxOpRecords + 1};
+    33, 65, kStackRecords, kStackRecords + 1, kMaxOpInputs, kMaxOpInputs + 1, kMaxOpRecords, kMaxOpRecords + 1};
 inline constexpr std::uint8_t kFirstWideCount = 0xF0;
 
 // The longest name of a command, past the bound of the door, so the fuzzer

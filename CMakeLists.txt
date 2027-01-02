@@ -1022,9 +1022,10 @@ target_link_libraries(crucible PUBLIC crucible_perf)
 # The pipeline, the trace graph build and the memory plan are three units,
 # so each compiles beside the others and stays below the limit of one
 # compile of the rule step-cost.  The dispatch library of the vessel needs
-# only the marks of a forward, the opaque op of a recorder, the switch of
-# region, the list of the external reads and the list of the data slots, so
-# src/VigilForwards.cpp, src/VigilRecorder.cpp, src/CrucibleContext.cpp and
+# only the marks of a forward, the opaque op and the wide op of a recorder,
+# the runs of wide ops, the switch of region, the list of the external reads
+# and the list of the data slots, so src/VigilForwards.cpp,
+# src/VigilRecorder.cpp, src/OpRecords.cpp, src/CrucibleContext.cpp and
 # src/VigilDataSlots.cpp hold no other body.
 #
 # These bodies are a library of their own, and libcrucible.a does not hold
@@ -1051,6 +1052,7 @@ add_library(crucible_vigil STATIC
   src/HeldRegions.cpp
   src/IterationHistory.cpp
   src/MetaLog.cpp
+  src/OpRecords.cpp
   src/PendingOps.cpp
   src/PlanCells.cpp
   src/ResultStorages.cpp

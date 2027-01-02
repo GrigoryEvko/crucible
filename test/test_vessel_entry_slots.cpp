@@ -96,15 +96,14 @@ template <std::size_t Slot>
     return meta;
 }
 
-// The overflow of an operation with no seat for a record: each of the inputs,
-// and results results.
+// The overflow of an operation whose tensors all get no record: each of the
+// inputs, and results results.
 template <std::same_as<crucible::TensorMeta>... Metas>
 [[nodiscard]] TensorOverflow overflow_of(uint32_t results, Metas const&... inputs) {
     crucible::vessel::RecordSeats<0, true> seats{};
-    const auto refuse_seat = [](uint32_t position) noexcept { CRUCIBLE_FATAL_INVARIANT(position == UINT32_MAX); };
-    (seats.seat_input(refuse_seat, [&inputs] noexcept { return crucible::TensorMeta{inputs}; }), ...);
+    (seats.leave_out(crucible::RecordSide::input, inputs), ...);
     for (uint32_t result = 0; result < results; ++result)
-        seats.seat_result(refuse_seat);
+        seats.leave_out(crucible::RecordSide::output, crucible::TensorMeta{});
     return seats.overflow();
 }
 
@@ -1030,22 +1029,29 @@ void test_tail_counts_the_tensors_with_no_record() {
     CRUCIBLE_FATAL_INVARIANT(full.size() == crucible::kScalarTailCapacity && left_out_of(full) == 9);
 }
 
-// The seats of an entry of three records: two inputs and three results take the
-// three seats in order, and the two results past them count in the overflow.
-void test_seats_count_each_tensor_with_no_record() {
+// The seats of a frame of three records: two inputs and three results take the
+// three seats in order, and the path gets the two results past them.  Each
+// tensor that the path leaves out counts on its side of the overflow.
+void test_seats_give_each_tensor_with_no_seat_to_the_path() {
     crucible::vessel::RecordSeats<3, true> seats{};
     uint32_t next = 0;
+    uint32_t without_seat = 0;
     const auto take_seat = [&next](uint32_t position) noexcept {
         CRUCIBLE_FATAL_INVARIANT(position == next);
         ++next;
     };
-    for (int64_t input = 1; input < 3; ++input)
-        seats.seat_input(take_seat, [input] noexcept { return vector_meta(input); });
+    const auto count_full = [&without_seat] noexcept { ++without_seat; };
+    for (uint32_t input = 0; input < 2; ++input)
+        seats.seat_input(take_seat, count_full);
     for (uint32_t result = 0; result < 3; ++result)
-        seats.seat_result(take_seat);
+        seats.seat_result(take_seat, count_full);
     CRUCIBLE_TEST_ASSERT(kTest, next == 3 && seats.counts().inputs == 2 && seats.counts().outputs == 1);
-    CRUCIBLE_TEST_ASSERT(kTest, seats.overflow().inputs() == 0 && seats.overflow().results() == 2);
-    CRUCIBLE_TEST_ASSERT(kTest, seats.overflow().left_out() == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, without_seat == 2 && seats.overflow().left_out() == 0);
+    seats.leave_out(crucible::RecordSide::input, vector_meta(1));
+    seats.leave_out(crucible::RecordSide::output, vector_meta(2));
+    seats.leave_out(crucible::RecordSide::output, vector_meta(3));
+    CRUCIBLE_TEST_ASSERT(kTest, seats.overflow().inputs() == 1 && seats.overflow().results() == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, seats.overflow().left_out() == 3);
 }
 
 // An opaque argument of a kind that can hold a tensor gives a tail with the
@@ -1276,7 +1282,7 @@ int main() {
     test_overflow_keeps_the_first_data_slots();
     test_tail_holds_the_list_lengths();
     test_tail_counts_the_tensors_with_no_record();
-    test_seats_count_each_tensor_with_no_record();
+    test_seats_give_each_tensor_with_no_seat_to_the_path();
     test_argument_that_hides_a_tensor_reaches_the_tail();
     test_is_structural_scalar_reads_each_row();
     test_name_of_zero_fold_registers();

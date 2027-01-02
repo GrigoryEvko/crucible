@@ -310,7 +310,7 @@ void test_element_type_bytes() {
 // placement word with the storage offset.
 void test_overflow_placement_word() {
     crucible::vessel::RecordSeats<0, true> seats{};
-    seats.seat_input([](uint32_t) noexcept {}, [] noexcept { return device_matrix(); });
+    seats.leave_out(crucible::RecordSide::input, device_matrix());
     const crucible::vessel::TensorOverflow overflow = seats.overflow();
     const uint64_t offset_word = uint64_t{5} * crucible::detail::kStorageOffsetMix;
     uint64_t expected = combine_ids(crucible::vessel::kOverflowSeed, 2);

@@ -460,7 +460,7 @@ No side of them waits, so they add no wait edge and no cycle to `marked_system_o
 | Thread that ends | Its live blocks end by their deleter on another thread |
 | Container with a limit | `admit` fails for the pool. There is no pool, and the heap serves. The limit is read at the start and when a pool grows |
 | Model that changes | Another print, or another row of takes. The cursor stops, the heap serves, and the row learns again |
-| Foreach optimizer | One op has 444 inputs (M). The recorder keeps 32 records of an op, so its forms know no output past them. The row of the takes knows each one |
+| Foreach optimizer | One op has 444 inputs (M). The recorder keeps a record of each of them, up to 4,096 inputs and 4,096 outputs. So the forms of the op know each output |
 | Region that is evicted | The forms live in the learner and not in the region. A row goes only when 8 newer ones came |
 | Wrong guess | It opens only `settle`: one fault for each page that left too early |
 

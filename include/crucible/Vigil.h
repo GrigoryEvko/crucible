@@ -487,6 +487,24 @@ public:
         return nest.vigil()->dispatch_held_(nest.context(), op, scope_hash, callsite_hash, nest.depth());
     }
 
+    // Keeps the record of a tensor that finds no slot in the frame of its op, at
+    // the depth of the op (WideRecords::add of crucible/OpRecords.h).  held are
+    // the records of its frame, and held_counts their counts.  Refused means that
+    // the op has no records any more.  Its adapter then gives no op, and the
+    // opaque op of that depth stands in its place.  The body is in
+    // src/VigilRecorder.cpp.
+    [[nodiscard]] CRUCIBLE_NOINLINE WideRecords::Added add_wide_record(VigilFgCtx const& fg, OpDepth depth,
+                                                                       RecordSide side, TensorMeta const& meta,
+                                                                       ::fixy::View<TensorMeta const> held,
+                                                                       OpRecordCounts held_counts) noexcept;
+
+    // The dispatch of the op of a depth whose records stand in its run.  fields is
+    // its entry, which the trust ladder admits (entry_is_well_formed), with the
+    // counts of the run.  The run ends with the call.  The records of an op that
+    // the replay does not take count for the drain stage (note_wide_records_).
+    [[nodiscard]] CRUCIBLE_COLD DispatchResult dispatch_wide_op(VigilFgCtx const& fg, TraceRing::Entry const& fields,
+                                                                ScopeHash scope_hash, OpDepth depth) noexcept;
+
 private:
     // The body of dispatch_op after the check of the thread, with the context
     // that the check minted.
@@ -1365,6 +1383,8 @@ public:
     [[nodiscard]] RecordPauses::Figures record_pauses() const noexcept { return pauses_.figures(); }
 
     [[nodiscard]] uint32_t bg_iterations_completed() const { return bg_.shared().iterations_completed.get(); }
+    // The asks that the drain stage got (BackgroundThread::drain_asks).
+    [[nodiscard]] uint64_t drain_asks() const noexcept { return bg_.shared().drain_asks(); }
     // The count of the boundaries that one source of the iteration detector
     // gave (BackgroundThread::boundary_sources), with an acquire read.
     [[nodiscard]] uint32_t bg_boundaries_from(IterationDetector::BoundarySource source) const {
@@ -1618,8 +1638,19 @@ private:
                                     RefusedRecord{.depth = depth, .full = full_buffer_of_(answer)}, tail);
     }
 
+    // Counts the records of a wide op, and asks the drain stage after each
+    // BackgroundThread::kRecordsOfAnAsk of them.  The stage can wait for more ops before it
+    // takes the ones of the ring, and it expects ops that fit a frame.  So without the ask,
+    // wide ops could fill the log in one wait.
+    void note_wide_records_(uint64_t records) noexcept {
+        wide_records_ += records;
+        if (wide_records_ < BackgroundThread::kRecordsOfAnAsk) return;
+        wide_records_ = 0;
+        bg_.shared().ask_drain_for_producer();
+    }
+
     // Asks the drain stage after a refused op, when no op of the ring brings the gap to
-    // the detect stage (BackgroundThread::ask_drain_at_gap).  The refused ops of one
+    // the detect stage (BackgroundThread::ask_drain_for_producer).  The refused ops of one
     // gap ask one time, so the asks are at most as many as the recorded ops.
     //
     // The store of the gap and the look at the size of the ring can pass each other,
@@ -1629,7 +1660,7 @@ private:
         const uint64_t gap = ring_total_produced();
         if (gap == asked_gap_ || ring_size().peek() != 0) return;
         asked_gap_ = gap;
-        bg_.shared().ask_drain_at_gap();
+        bg_.shared().ask_drain_for_producer();
     }
 
     // Records an op with its live tail, or an op with none, and ends the tail.  The record
@@ -1659,7 +1690,7 @@ private:
     // cold.
     [[nodiscard]] CRUCIBLE_NOINLINE DispatchResult dispatch_marked_(VigilFgCtx const& fg, ValidatedOp op,
                                                                     ScopeHash scope_hash, CallsiteHash callsite_hash,
-                                                                    OpDepth depth) {
+                                                                    OpDepth depth) noexcept {
         const SchemaHash schema_hash = op.entry().schema_hash;
         const ShapeHash shape_hash = op.entry().shape_hash;
         // The replay and the record read the tail in its slot, and each other path takes a copy.
@@ -3159,6 +3190,8 @@ private:
     // The gap of the last ask (ask_drain_at_gap_), as the count of the ops before it.
     // A gap needs a full buffer, so no gap has the count zero.
     uint64_t asked_gap_ = 0;
+    // The records of wide ops since the last ask (note_wide_records_).
+    uint64_t wide_records_ = 0;
     // The pauses of the producer thread at a full buffer, with the longest pause of the Config.
     RecordPauses pauses_{cfg_.longest_pause};
     // The eager word of the front end that the regions record under.  The

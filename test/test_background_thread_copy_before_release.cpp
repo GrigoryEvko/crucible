@@ -69,9 +69,9 @@ using crucible::MetaLog;
 using crucible::TensorMeta;
 using crucible::TraceRing;
 
-// Each op holds the most records of a live op, half of them inputs, so the run
+// Each op fills a whole record stack, half of it inputs, so the run
 // passes the capacity of the log with few ops.
-constexpr uint32_t kRecordsPerOp = crucible::kMostLiveRecords;
+constexpr uint32_t kRecordsPerOp = crucible::kStackRecords;
 constexpr uint16_t kInputsPerOp = kRecordsPerOp / 2;
 constexpr uint16_t kOutputsPerOp = kRecordsPerOp / 2;
 

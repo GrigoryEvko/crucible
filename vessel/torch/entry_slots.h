@@ -3,7 +3,8 @@
 // The scalar slots of a trace entry, and the digest of what does not fit.
 //
 // A trace entry holds five scalars inline (TraceRing::Entry::scalar_values),
-// and each recording path keeps the metadata of MAX_INLINE_METAS tensors.
+// and it has a record for at most kMaxOpInputs inputs and kMaxOpOutputs outputs
+// (crucible/OpRecords.h).
 // The content hash of a region folds the scalars and the input metadata that
 // the entry carries, so a scalar or an input tensor past those limits would
 // stay out of the hash.  A fused optimizer step carries one step size for
@@ -30,6 +31,7 @@
 // holds no PyTorch type, so a test of each build can drive it.
 
 #include <crucible/MerkleDag.h>
+#include <crucible/OpRecords.h>
 #include <crucible/ScalarTail.h>
 #include <crucible/TensorMeta.h>
 #include <crucible/TraceRing.h>
@@ -42,9 +44,9 @@
 
 namespace crucible::vessel {
 
-// The metadata slots of one entry.  Both recording paths stop here, so an
-// operation with more tensors records its first MAX_INLINE_METAS, identically
-// on either path.
+// The slots of the frame of one op on each recording path.  An op with more
+// tensors keeps its records in a run of the heap (crucible/OpRecords.h), and its
+// entry is the same on each path.
 inline constexpr uint32_t MAX_INLINE_METAS = 32;
 
 // The inline scalar slots of a trace entry.
@@ -780,14 +782,15 @@ private:
     }
 };
 
-// The tensors of an operation past the metadata limit, which have no record.
-// Each input folds the fields that the content hash reads of an inline input:
+// The tensors of an operation past the ports of an op (kMaxOpInputs and
+// kMaxOpOutputs of crucible/OpRecords.h), which have no record.
+// Each input folds the fields that the content hash reads of a recorded input:
 // the rank, each extent, each stride, the element type, the device, the layout,
 // the negative and conjugate bits and the storage offset.  O(ndim) for each
 // fold.  A result follows from the operation and its inputs, so it only counts.
 // The tail of the operation holds the count of the two (append_left_out).
 //
-// Only RecordSeats counts a tensor here, when it finds no free seat for it.
+// Only RecordSeats counts a tensor here (leave_out).
 template <uint32_t Capacity, bool MayOverflow>
 class RecordSeats;
 
@@ -848,41 +851,71 @@ struct tensor_overflow_of<false> {
     using type = NoTensorOverflow;
 };
 
-// The seats of the tensors of one operation among the Capacity records of its
-// entry: the inputs first, then the outputs.  A recording path asks here for
+// The seats of the tensors of one operation among the Capacity slots of its
+// frame: the inputs first, then the outputs.  A recording path asks here for
 // the seat of each tensor, and nothing else writes the counts.  When no seat is
-// free, the class counts the tensor in the overflow of the operation, and the
-// tail of the operation then tells it (append_left_out).  So no recording path
-// drops a tensor with no sign.
+// free, the path keeps the record in the run of a wide op (keep_wide_record of
+// record_kernel.h).  A tensor past the ports of an op gets no record at all.
+// leave_out counts it in the overflow of the operation, and the tail of the
+// operation then tells it (append_left_out).  So no recording path drops a
+// tensor with no sign.
 //
 // An operation that cannot overflow has a seat for each tensor of its
 // signature (family_of_row of record_kernel.h), so it has no overflow.
 template <uint32_t Capacity, bool MayOverflow>
 class RecordSeats {
 public:
-    // Gives the position of the record of the next input to on_seat.  An input
-    // with no free seat gives its meta through meta_of, and the overflow
-    // digest folds it.  O(1), and the cost of the body that runs.
-    template <class OnSeat, class MetaOf>
-    CRUCIBLE_INLINE void seat_input(OnSeat&& on_seat, MetaOf&& meta_of) noexcept {
+    // Gives the position of the record of the next input to on_seat, or runs
+    // on_full when no seat is free.  O(1), and the cost of the body that runs.
+    template <class OnSeat, class OnFull>
+    CRUCIBLE_INLINE void seat_input(OnSeat&& on_seat, OnFull&& on_full) noexcept {
         if (counts_.inputs < Capacity) {
             on_seat(uint32_t{counts_.inputs});
             ++counts_.inputs;
         } else if constexpr (MayOverflow) {
-            overflow_.fold_input_(meta_of());
+            on_full();
         }
     }
 
-    // Gives the position of the record of the next result to on_seat.  A
-    // result with no free seat only counts.  O(1), and the cost of on_seat.
-    template <class OnSeat>
-    CRUCIBLE_INLINE void seat_result(OnSeat&& on_seat) noexcept {
+    // Gives the position of the record of the next result to on_seat, or runs
+    // on_full when no seat is free.  O(1), and the cost of the body that runs.
+    template <class OnSeat, class OnFull>
+    CRUCIBLE_INLINE void seat_result(OnSeat&& on_seat, OnFull&& on_full) noexcept {
         if (counts_.total() < Capacity) {
             on_seat(counts_.total());
             ++counts_.outputs;
         } else if constexpr (MayOverflow) {
-            overflow_.count_result_();
+            on_full();
         }
+    }
+
+    // Counts a result with no free seat, for a loop over results that makes no
+    // call.  The path takes the count back after the last result
+    // (take_unseated_results), so it never reaches the overflow.  O(1).
+    CRUCIBLE_INLINE void count_unseated_result() noexcept
+        requires MayOverflow
+    {
+        overflow_.count_result_();
+    }
+
+    // The results that count_unseated_result counted, and then none.  O(1).
+    [[nodiscard]] uint32_t take_unseated_results() noexcept
+        requires MayOverflow
+    {
+        const uint32_t unseated = overflow_.results_;
+        overflow_.results_ = 0;
+        return unseated;
+    }
+
+    // Counts a tensor that gets no record.  The overflow digest folds the meta
+    // of an input.  O(ndim).
+    void leave_out(crucible::RecordSide side, crucible::TensorMeta const& meta) noexcept
+        requires MayOverflow
+    {
+        if (side == crucible::RecordSide::input)
+            overflow_.fold_input_(meta);
+        else
+            overflow_.count_result_();
     }
 
     // The counts of the records, at most Capacity in all.
@@ -1172,10 +1205,12 @@ using GuardHeader = ::fixy::PackedWord<
 // The store and a trace file hold this word.  A change of it needs a new
 // GUARD_WORD_VERSION (crucible/GuardWordVersion.h), and
 // test_guard_word_version is red until then.
-[[nodiscard]] inline crucible::ShapeHash compute_shape_hash(::fixy::View<const crucible::TensorMeta> inputs,
-                                                            crucible::TraceRing::Entry const& entry,
-                                                            crucible::OpDepth depth, crucible::EntryMarks marks,
-                                                            ListShape const& lists) noexcept {
+//
+// Always inline: a file with a rare caller beside the usual one, such as the one of a
+// wide op, would else get one copy out of line, and each usual op would pay the call.
+[[nodiscard, gnu::always_inline]] inline crucible::ShapeHash
+compute_shape_hash(::fixy::View<const crucible::TensorMeta> inputs, crucible::TraceRing::Entry const& entry,
+                   crucible::OpDepth depth, crucible::EntryMarks marks, ListShape const& lists) noexcept {
     const uint32_t stored = ::fixy::min(uint32_t{entry.num_scalar_args}, uint32_t{kInlineScalars});
     const uint32_t data_bits = uint32_t{entry.data_slot_bits} & ((uint32_t{1} << stored) - 1);
     const uint64_t header = guard_header_of(entry, depth, marks).bits();

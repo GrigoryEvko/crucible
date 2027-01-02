@@ -7,8 +7,8 @@ the Vigil, and it holds them while the operator runs.  A kernel with an exact
 bound puts its records on its own stack.  The checks:
 
     frame held      a TorchDispatchMode runs below the Crucible key.  Inside
-                    aten::cat, crucible_dispatch_op with the most records of
-                    one operation gives the action REFUSED, because the frame
+                    aten::cat, crucible_dispatch_op with as many records as the
+                    stack has slots gives the action REFUSED, because the frame
                     of aten::cat holds 32 of the 128 slots of the stack
     no frame        inside aten::mm, which has an exact bound, the same call
                     gives the action RECORD
@@ -55,7 +55,7 @@ from test_record_coverage import MAX_ITERATIONS, TraceOp, read_trace, schema_has
 Meta = CrucibleMeta
 
 # The inputs and the outputs of an operation that needs each slot of the record
-# stack (kMostLiveRecords of crucible/ValidatedOp.h).
+# stack (kStackRecords of crucible/ValidatedOp.h).
 MAX_OP_INPUTS = 64
 MAX_OP_OUTPUTS = 64
 

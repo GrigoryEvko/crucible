@@ -41,8 +41,8 @@
 namespace crucible::vessel::replay {
 
 // The most tensors of an op that a replay copies, the inputs and the outputs
-// together, which is the most of a record.  The tail of an op with more tensors
-// counts the ones with no record, and take_scalars refuses it.
+// together.  A record can hold more of them, and the copy refuses such an op
+// (head_of).
 inline constexpr uint32_t kReplayMaxTensors = MAX_INLINE_METAS;
 
 // The checked position of a tensor of an op.
@@ -67,7 +67,8 @@ using BoundScalarView = ::fixy::View<const crucible::Vigil::BoundScalar>;
 // is_refused is 1 for an op that a copy cannot hold: more tensors or scalars
 // than a copy holds, a tail that can miss a scalar, or the saturated mark of
 // the lengths.  Such an op has no tensor and no scalar here.  hides_tensor is 1
-// for a refused op with a tensor that no record names (TailRole::LEFT_OUT).
+// for a refused op with a tensor that the copy does not name: more tensors than a
+// copy holds, or a tensor with no record (TailRole::LEFT_OUT).
 // index is the index of the op among the ops of the region (RefusedOp).
 // is_grad_enabled is 1 for an op that ran with grad mode on.
 struct OpHead {
@@ -213,6 +214,7 @@ template <class Put>
                 .index = ::fixy::narrow<uint32_t>(index).expect("a region holds fewer ops"),
                 .is_grad_enabled = op.grad_enabled ? uint8_t{1} : uint8_t{0}};
     const bool has_room = uint32_t{op.num_inputs()} + uint32_t{op.num_outputs()} <= kReplayMaxTensors;
+    if (!has_room) head.hides_tensor = 1;
     if (!has_room || !take_scalars(op, head, [](uint32_t, int64_t, uint8_t) noexcept {})) {
         return OpHead{
             .schema_hash = head.schema_hash, .index = head.index, .is_refused = 1, .hides_tensor = head.hides_tensor};

@@ -263,7 +263,8 @@ void require_same_op(RecordedOp const& copied, bool has_plan, bool has_bound) no
     const OpCase own = case_of(op);
     CRUCIBLE_TEST_ASSERT(kTest, copied.schema_hash == crucible::SchemaHash{0x100 + op});
     CRUCIBLE_TEST_ASSERT(kTest, (copied.is_refused != 0) == own.is_refused());
-    CRUCIBLE_TEST_ASSERT(kTest, (copied.hides_tensor != 0) == (own.refusal == Refusal::left_out));
+    const bool hides_tensor = own.refusal == Refusal::left_out || own.refusal == Refusal::many_tensors;
+    CRUCIBLE_TEST_ASSERT(kTest, (copied.hides_tensor != 0) == hides_tensor);
     CRUCIBLE_TEST_ASSERT(kTest, copied.num_tensors() == own.num_tensors() && copied.num_scalars == own.num_scalars());
     CRUCIBLE_TEST_ASSERT(kTest, copied.metas.size() == own.num_tensors() && copied.slots.size() == own.num_tensors()
                                     && copied.external.size() == own.num_tensors());

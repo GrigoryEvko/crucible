@@ -189,11 +189,15 @@ typedef struct {
 // A result with all bytes zero is a refused op, so no result claims a record
 // that the Vigil did not take.
 enum {
-    // The thunk refused the op before the Vigil saw it: a count that the
-    // records do not hold, a record that the decode refuses, or more records
-    // than the free slots of the record stack.  The Vigil holds no record of
-    // the op.  The caller runs the op eagerly.  The status and the op index
-    // are zero.
+    // The thunk refused the op before the Vigil saw it:
+    //   - a count that the records do not hold
+    //   - a record that the decode refuses
+    //   - at most 128 records, and fewer free slots in the record stack, which
+    //     happens only in a call inside of recorded ops
+    //   - more records, and a host with no memory for them
+    //   - more tensors than the ports of an op (crucible_dispatch_op alone).
+    // The Vigil holds no record of the op.  The caller runs the op eagerly.
+    // The status and the op index are zero.
     CRUCIBLE_ACTION_REFUSED = 0,
     // The Vigil recorded the op.  The caller runs the op eagerly.  The status
     // and the op index are zero.
@@ -623,8 +627,8 @@ enum {
     // replay_api.h).  The end of a plan gives its place back, so a later
     // prepare can build one.
     CRUCIBLE_REPLAY_NO_PLACE = 16,
-    // An op of the region has a tensor that no record names: it has more
-    // tensors than an entry holds (MAX_INLINE_METAS of entry_slots.h), or an
+    // An op of the region has a tensor that a replay cannot name: it has more
+    // tensors than a replay copies (kReplayMaxTensors of copied_region.h), or an
     // argument that can hold a tensor, such as a storage.  So no replay can
     // give the op each of its tensors.  The prepare gives the op.
     CRUCIBLE_REPLAY_HIDDEN_TENSOR = 17,
@@ -644,11 +648,12 @@ enum {
 // action REFUSED with the handle status REFUSED.
 //
 // metas holds n_metas records: num_inputs inputs, then num_outputs outputs.
-// The entry keeps the first 32 records (MAX_INLINE_METAS of entry_slots.h):
-// each input while there is room, then each output while there is room.  The
-// inputs past them fold into the overflow digest, and the outputs past them
-// have no record, as on the native paths.  n_metas other than num_inputs plus
-// num_outputs, or a record that the decode refuses, gives the action REFUSED.
+// The entry keeps the records of the first 4,096 inputs and of the first 4,096
+// outputs, the ports of an op (crucible/OpRecords.h).  The inputs past them
+// fold into the overflow digest, and the outputs past them have no record, as
+// on the native paths.  n_metas other than num_inputs plus num_outputs, a
+// record that the decode refuses, or a host with no memory for more records
+// than the record stack holds, gives the action REFUSED.
 //
 // The op gives each of its scalars, in the order of the schema, as three
 // arrays of num_scalars entries:
