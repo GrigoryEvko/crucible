@@ -80,6 +80,7 @@ REGISTRY = (
     "rule quarantine engine=plugin scope=tracked ledger=count kinds=std-object doc=XXII | a finding | remove it\n"
     "rule heavy-include engine=plugin scope=include/ ledger=count kinds=heavy-include doc=XV | a header | remove it\n"
     "rule narrowing-cast engine=plugin scope=tracked ledger=count kinds=width-cut doc=VI | a cast | use a door\n"
+    "rule owners engine=plugin scope=tracked ledger=count kinds=door-use,lifetime-start doc=L0 | a use | use a door\n"
     "rule syscalls engine=plugin scope=tracked ledger=count kinds=claim doc=XXII | a call | remove it\n"
     "rule home engine=plugin scope=tracked ledger=count kinds=open-read doc=XVI | a read | close the gate\n"
 )
@@ -2360,12 +2361,8 @@ def built_touch_cases(expect: testing.Expect) -> None:
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
 
 
-# The registry, the ledger and the path of the ledger of the rule owners of the cases of the ratchet rows.  The module
-# of the rule owners of this tree gives its refused kinds, such as lifetime-start.
-RATCHET_REGISTRY = (
-    f"{REGISTRY}rule owners engine=plugin scope=tracked ledger=count kinds=door-use,lifetime-start doc=L0 | a use | "
-    f"use the door\n"
-)
+# The ledger and the path of the ledger of the rule owners of the cases of the ratchet rows.  The module of the rule
+# owners of this tree gives its refused kinds, such as lifetime-start.
 OWNERS_PATH = "utils/ledgers/owners.txt"
 OWNERS_LEDGER = "format 1\nrule owners\nsrc/old.cpp | door-use | 1 | a: z | a reviewed use\n"
 
@@ -2376,7 +2373,7 @@ def ratchet_cases(expect: testing.Expect) -> None:
         work = Path(work_text)
         root = work / "repo"
         ledgers = {DOOR_PATH: COUNTED_DOORS, OWNERS_PATH: OWNERS_LEDGER}
-        head = planted_repository(root, {rule_registry.REGISTRY_PATH: RATCHET_REGISTRY, **ledgers})
+        head = planted_repository(root, ledgers)
         commit = commit_change(root, "src/a.cpp", "int a;\n", "Add a use of a door")
         candidate = gate.Candidate(head, commit, ("src/a.cpp",))
         tree = work / "land" / gate.TREE
@@ -4154,7 +4151,7 @@ def vessel_check_cases(expect: testing.Expect) -> None:
         build = tree / vessel.build
         expect(
             "the vessel step checks each plugin rule with no ledger, and no counted rule out of VESSEL_COUNTED_RULES",
-            gate.vessel_rules(root) == ("door-unit", "lifetime-twin", "narrowing-cast", "quarantine"),
+            gate.vessel_rules(root) == ("door-unit", "lifetime-twin", "narrowing-cast", "owners", "quarantine"),
         )
         counted_root = work / "counted"
         planted_repository(counted_root, {rule_registry.REGISTRY_PATH: VESSEL_COUNTED_REGISTRY})
@@ -4162,7 +4159,7 @@ def vessel_check_cases(expect: testing.Expect) -> None:
             "the vessel step also checks a counted rule of VESSEL_COUNTED_RULES, and not a counted rule that needs "
             f"the target all: {gate.vessel_rules(counted_root)}",
             gate.vessel_rules(counted_root)
-            == ("door-unit", "lifetime-twin", "narrowing-cast", "process-wide-state", "quarantine"),
+            == ("door-unit", "lifetime-twin", "narrowing-cast", "owners", "process-wide-state", "quarantine"),
         )
 
         def checked(mode: str) -> tuple[gate.Verdict, str]:
@@ -4192,13 +4189,14 @@ def vessel_check_cases(expect: testing.Expect) -> None:
             f"door-unit {targets}",
             f"lifetime-twin {targets}",
             f"narrowing-cast {targets}",
+            f"owners {targets}",
             f"quarantine {targets}",
             f"static-tls {targets}",
         ]
         label = (
             f"a clean vessel build, which makes no other library of all, passes the check of lifetime-twin, of the "
-            f"counted rules door-unit, narrowing-cast and quarantine, and of the two rules of the libraries, each over "
-            f"the vessel targets: {read!r}, {clean.problems}"
+            f"counted rules door-unit, narrowing-cast, owners and quarantine, and of the two rules of the libraries, "
+            f"each over the vessel targets: {read!r}, {clean.problems}"
         )
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
         found, printed = checked("vessel-finding")
