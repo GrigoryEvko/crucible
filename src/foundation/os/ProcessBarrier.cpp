@@ -1,8 +1,8 @@
 // The door file of the barrier of the process (foundation/os/ProcessBarrier.h): the
 // registration, one time for the process, the count of the threads before it, and the barrier,
 // through the raw primitive of foundation/os/Syscall.h.  The words come from
-// foundation/os/MembarrierWords.h and foundation/os/MapWords.h, so this file includes no header
-// of the kernel and no header of the C library.
+// foundation/os/MembarrierWords.h, foundation/os/SchedWords.h and foundation/os/MapWords.h, so
+// this file includes no header of the kernel and no header of the C library.
 
 #include <foundation/os/ProcessBarrier.h>
 
@@ -13,6 +13,7 @@
 #include <foundation/core/Fatal.h>
 #include <foundation/os/MapWords.h>
 #include <foundation/os/MembarrierWords.h>
+#include <foundation/os/SchedWords.h>
 #include <foundation/os/Syscall.h>
 
 #include <cstdint>
@@ -21,7 +22,7 @@ namespace foundation::os {
 
 namespace detail {
 
-// The source of the keys of the two calls of this file (SyscallKey of
+// The source of the keys of the three calls of this file (SyscallKey of
 // foundation/os/Syscall.h).  A recall in the allocator runs with no context, so no mint takes
 // a key from one.  The class is defined only in this file, so only this file makes the keys.
 // No object of the class exists.
@@ -29,6 +30,9 @@ class ProcessBarrierKey final : ::foundation::NoObject<ProcessBarrierKey> {
 public:
     [[nodiscard]] static constexpr SyscallKey<Syscall::membarrier> make_() noexcept {
         return SyscallKey<Syscall::membarrier>{};
+    }
+    [[nodiscard]] static constexpr SyscallKey<Syscall::unshare> unshare_() noexcept {
+        return SyscallKey<Syscall::unshare>{};
     }
     [[nodiscard]] static constexpr SyscallKey<Syscall::statx> statx_() noexcept { return SyscallKey<Syscall::statx>{}; }
 };
@@ -59,6 +63,14 @@ namespace {
 
 // True when the kernel tells that the process has one thread (the process with one thread).
 [[nodiscard]] bool has_one_thread() noexcept {
+    using Told = core::Option<bool>;
+    Told const told =
+        unit_of(raw_syscall(detail::ProcessBarrierKey::unshare_(), kUnshareThread))
+            .match([](core::Unit) noexcept { return Told::some(true); },
+                   [](Errno error) noexcept { return error == Errno::einval ? Told::some(false) : Told{}; });
+    for (bool const has_one : told)
+        return has_one;
+    // A filter refused the question.  The links of the folder of the threads answer it.
     constexpr std::uint32_t kLinksOfOneThread = 3;
     // The path is absolute, so the kernel reads no folder in the first word.
     constexpr std::int32_t kNoFolder = -1;

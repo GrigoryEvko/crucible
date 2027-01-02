@@ -4618,9 +4618,12 @@ foundation_neg_compile_test(neg_sleeper_word_change_to_a_waited_state
 foundation_neg_compile_test(neg_sleeper_word_change_to_a_number_with_no_name
   "no matching function for call to .foundation::os::SleeperWord<.*DoorState>::change_to<.*DoorState.7>"
   "the expression .foundation::os::detail::is_state.kState. .with kState = .*DoorState.7.. evaluated to .false.")
-# The barrier of foundation/os/ProcessBarrier.h: two registrations, and a child
-# of a fork that runs the barrier with the registration of its parent.
+# The barrier of foundation/os/ProcessBarrier.h: two registrations, a child of a
+# fork that runs the barrier with the registration of its parent, and the question
+# for one thread behind filters that refuse it.  Such a child reads the folder of
+# its threads, and it is not dumpable, so the far host gets no path of that read.
 foundation_test(test_os_process_barrier)
+crucible_near_target(test_os_process_barrier)
 target_link_libraries(test_os_process_barrier PRIVATE fixy)
 # The claim registry of foundation/os/ClaimRegistry.h: claims and finds on one
 # thread, four racers on eight keys, a waiter that parks on a claim in the

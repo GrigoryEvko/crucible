@@ -271,6 +271,10 @@ enum class Syscall : std::uint8_t {
     epoll_create1,
     epoll_ctl,
     epoll_pwait,
+    // The question if the process has one thread, which the barrier of the process of
+    // foundation/os/ProcessBarrier.h asks before its registration.  Its one word is
+    // kUnshareThread of foundation/os/SchedWords.h, with which the call changes nothing.
+    unshare,
 };
 
 // True when the call can wait for a long time: for another thread or process

@@ -4,7 +4,8 @@
 // fixy/os/CpuPinned.h: the numbers of the scheduler policies, the target of
 // setpriority and the layout of struct sched_attr.  It also holds the words of
 // the limit door of the child door (foundation/os/ChildProcess.h): the
-// resource of the address space and the layout of struct rlimit.
+// resource of the address space and the layout of struct rlimit.  The barrier of
+// the process (foundation/os/ProcessBarrier.h) takes the flag of unshare from it.
 //
 // The values are the values of <linux/sched.h> and <linux/resource.h>, and
 // the layout of KernelSchedAttr is the layout of the first published struct
@@ -39,6 +40,10 @@ inline constexpr int kPriorityOfThread = 0;
 // thread without it.  An unprivileged thread can set the flag and cannot clear
 // it.
 inline constexpr std::uint64_t kSchedFlagResetOnFork = 1;
+
+// The flag of unshare that the kernel takes only from a process with one thread, where it has
+// no effect (CLONE_THREAD).
+inline constexpr std::uint32_t kUnshareThread = 0x10000;
 
 // The size of the first published struct sched_attr (SCHED_ATTR_SIZE_VER0).
 // The kernel reads that many bytes when the field size holds this value.

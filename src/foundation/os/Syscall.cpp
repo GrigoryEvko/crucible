@@ -291,6 +291,7 @@ static_assert(kSchedIdle == SCHED_IDLE, "kSchedIdle is not SCHED_IDLE of <linux/
 static_assert(kSchedDeadline == SCHED_DEADLINE, "kSchedDeadline is not SCHED_DEADLINE of <linux/sched.h>");
 static_assert(kSchedFlagResetOnFork == SCHED_FLAG_RESET_ON_FORK,
               "kSchedFlagResetOnFork is not SCHED_FLAG_RESET_ON_FORK of <linux/sched.h>");
+static_assert(kUnshareThread == CLONE_THREAD, "kUnshareThread is not CLONE_THREAD of <linux/sched.h>");
 static_assert(kPriorityOfThread == PRIO_PROCESS, "kPriorityOfThread is not PRIO_PROCESS of <linux/resource.h>");
 static_assert(kLimitOfAddressSpace == RLIMIT_AS, "kLimitOfAddressSpace is not RLIMIT_AS of <linux/resource.h>");
 static_assert(kLimitOfOpenFiles == RLIMIT_NOFILE, "kLimitOfOpenFiles is not RLIMIT_NOFILE of <linux/resource.h>");
@@ -580,6 +581,8 @@ constexpr long kNoCall = -1;
             return __NR_epoll_ctl;
         case Syscall::epoll_pwait:
             return __NR_epoll_pwait;
+        case Syscall::unshare:
+            return __NR_unshare;
         default:
             return kNoCall;
     }
@@ -807,7 +810,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // The release in which a call came to the architecture of the build, with the
 // operations that the doors give it: the later of the first release of the
 // architecture and the release that added the call.  openat, renameat,
-// unlinkat, mkdirat and newfstatat came in 2.6.16.  mbind, get_mempolicy and
+// unlinkat, mkdirat, newfstatat and unshare came in 2.6.16.  mbind, get_mempolicy and
 // set_mempolicy came in 2.6.7, and the memory policy door uses
 // MPOL_MF_MOVE, which came in 2.6.16.  move_pages came in 2.6.18, and pipe2
 // and dup3 came in 2.6.27.  socketpair came before 2.6.0, and the pair door
@@ -844,6 +847,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
         case Syscall::mkdirat:
         case Syscall::newfstatat:
         case Syscall::mbind:
+        case Syscall::unshare:
             added = KernelVersion{2, 6, 16};
             break;
         case Syscall::get_mempolicy:

@@ -606,7 +606,7 @@ void set_memory_helper_(MemoryHelper setting, ::foundation::effects::cap::Nondet
 // nothing.  The body stands in src/fixy/os/FirstThreadBarrier.cpp, which names no part of the start step, so the thread
 // door does not bring the step into such a program.  The test door of fixy/os/ThreadBlock.h does not call it, because the
 // model checker of test/model/ compiles that door with no helper.  Complexity: one load after the first start of a
-// thread, and else at most two system calls.
+// thread, and else at most two system calls, or three where a filter refuses the question for one thread.
 void prepare_first_thread_() noexcept;
 
 // The start step memory_helper of foundation/StartOrder.h (the setting).  The attribute stands on this first

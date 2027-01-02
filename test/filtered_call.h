@@ -100,6 +100,8 @@ enum class FilteredSyscall : std::uint8_t {
     prctl,
     process_madvise,
     set_mempolicy,
+    statx,
+    unshare,
     write,
 };
 
@@ -257,6 +259,10 @@ namespace crucible::test {
             return SYS_process_madvise;
         case FilteredSyscall::set_mempolicy:
             return SYS_set_mempolicy;
+        case FilteredSyscall::statx:
+            return SYS_statx;
+        case FilteredSyscall::unshare:
+            return SYS_unshare;
         case FilteredSyscall::write:
             return SYS_write;
         default:

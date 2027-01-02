@@ -129,6 +129,8 @@ endfunction()
 #   a new file          an open there that can make a file outside of TMPDIR gets
 #                       an error (utils/assay/loop/far_guard.py)
 #   a ring of io_uring  the setup of a ring gets an error there (the same file)
+#   a hidden path       the launcher there cannot read a path in the memory of a child
+#                       that is not dumpable (the same file)
 #   a fixture           the setup test of FIXTURES_REQUIRED ran here
 function(crucible_near_target target)
   if(CMAKE_TEST_LAUNCHER)

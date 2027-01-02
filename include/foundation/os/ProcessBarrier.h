@@ -44,10 +44,21 @@
 //   the first thread of a process registers before it.
 //
 // Process with one thread
-//   The folder /proc/self/task has one link for each thread and two more, so its links tell the
-//   count of the threads.  The read of them takes about 20 us in a young process.  When the
-//   kernel, a filter or a missing /proc refuses the read, the count is unknown, and nothing
-//   registers.  A thread that other code starts between the read and the registration does no
+//   The call unshare with the flag CLONE_THREAD alone tells it, and it changes nothing.  The one
+//   reader of that flag in the kernel is check_unshare_flags() of kernel/fork.c, which refuses it
+//   with einval unless thread_group_empty() holds.  The kernel can split no thread from its
+//   process, so behind that check no step of the call acts on the flag.
+//     no error     one thread
+//     einval       more threads
+//     other error  a filter refused the call, as the one of a container with eperm or enosys.
+//                  Then the folder /proc/self/task answers, which has one link for each thread
+//                  and two more.  The read of them takes about 20 us in a young process.  When it
+//                  fails too, the count is unknown, and nothing registers.
+//   The call names no path, so a tracer that follows the paths of a process does not stop it.
+//   Only a thread of the process starts another one in it, and the one thread is in this call.  So
+//   no thread can start beside the answer "one thread".  Where another thread could start one at
+//   that moment, the process has that other thread already, and the answer is "more threads".  A
+//   handler of a signal can start a thread between the answer and the registration.  It does no
 //   harm: the registration then only waits as it does in each process with more threads.
 //
 // Kernel floor
@@ -119,7 +130,8 @@ private:
 
 // Registers the process when it has one thread, so the kernel waits for nothing.  A process with
 // more threads, or with a count that the kernel does not tell, stays as it is (the process with
-// one thread).  Complexity: one load after a registration, and else one or two system calls.
+// one thread).  Complexity: one load after a registration, and else one or two system calls, and
+// one more where a filter refuses the question.
 void register_process_barrier_of_one_thread() noexcept;
 
 // True when the process registered, also before its fork.  Complexity: one load.
