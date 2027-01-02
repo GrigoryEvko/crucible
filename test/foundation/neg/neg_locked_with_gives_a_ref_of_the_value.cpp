@@ -17,7 +17,7 @@
 namespace eff = ::foundation::effects;
 
 namespace {
-using SpinnerCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Div>>;
+using SpinnerCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::Div>>;
 }  // namespace
 
 int main() {

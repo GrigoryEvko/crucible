@@ -682,12 +682,12 @@ template <typename Position, typename Peer, typename Sender, typename Read, type
 }
 
 // One poll of a wait for the peer.  A crash of the peer notifies no word, so the thread
-// dozes when the context of the mint lets it sleep (the polls of wait_scope of
-// fixy/session/Watch.h), and it pauses else.
+// dozes when the context of the mint owns Div (WaitsInSleeps of
+// fixy/session/Transport.h), and it pauses else.
 template <typename Ctx>
 [[gnu::always_inline]] inline void poll_for_the_peer([[maybe_unused]] Ctx const& ctx,
                                                      watch::wait_scope& wait) noexcept {
-    if constexpr (watch::CtxMaySleepInWait<Ctx>) {
+    if constexpr (WaitsInSleeps<Ctx>) {
         wait.poll(ctx);
     } else {
         wait.poll();

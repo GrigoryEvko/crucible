@@ -52,8 +52,8 @@ namespace eff = ::foundation::effects;
 namespace os = ::foundation::os;
 
 // The context of the counts of a cache: the row of the test context narrowed
-// to Test and Div, so it may spin on the lock of the cache.
-constexpr auto kSpin = kTest.in_row<eff::Row<eff::Effect::Test, eff::Effect::Div>>();
+// to Test, Alloc and Div, so it may wait for the lock of the cache.
+constexpr auto kSpin = kTest.in_row<eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::Div>>();
 
 // The page source reads the clock with a raw call and the word of the kernel.
 // The clock door of fixy compares its id of the monotonic clock with

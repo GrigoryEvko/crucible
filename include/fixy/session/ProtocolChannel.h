@@ -42,9 +42,8 @@
 //   once, until they come early again (Doze of foundation/os/WaitEngine.h).  Only a side whose
 //   context owns Effect::Div naps, and each other one spins until its peer moves (the polls
 //   of wait_scope of fixy/session/Watch.h).  So the thread of the program never sleeps
-//   here, and a fork whose sides can wait long names Div in its context.  A side cannot
-//   post the open envelopes of its heap before a nap, because its context can own no Alloc
-//   (foundation/alloc/Outbox.h).
+//   here, and a fork whose sides can wait long names Div and Alloc in its context.  A side
+//   posts the open envelopes of its heap before each nap (foundation/alloc/Outbox.h).
 //
 //   A side has one word for a message.  A side that sends a stream has a second one for room.
 //   The other side notifies the first word after each send, and the second one after each

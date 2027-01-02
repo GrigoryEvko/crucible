@@ -10,7 +10,8 @@
 #include "../stored_borrow_rig.h"
 
 namespace rig = stored_borrow_rig;
-using WaitCtx = rig::eff::Ctx<rig::eff::Bg, rig::eff::Row<rig::eff::Effect::Bg, rig::eff::Effect::Div>>;
+using WaitCtx =
+    rig::eff::Ctx<rig::eff::Bg, rig::eff::Row<rig::eff::Effect::Bg, rig::eff::Effect::Alloc, rig::eff::Effect::Div>>;
 
 int main() {
     return rig::read_after_pool([](rig::Worker& caller, rig::Cell&) noexcept {

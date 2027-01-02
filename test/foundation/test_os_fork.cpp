@@ -277,17 +277,18 @@ void refused_fork_runs_the_parent_hooks() noexcept {
 void forks_take_turns_at_the_span_cache() noexcept {
     constexpr std::uint32_t kForks = 40;
     // The call links the cache, whose start step registered its hooks.
-    constexpr auto spin = kTest.in_row<eff::Row<eff::Effect::Test, eff::Effect::Div>>();
+    constexpr auto spin = kTest.in_row<eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::Div>>();
     static_cast<void>(::foundation::alloc::released_span_counts(spin));
     std::uint64_t const epoch = os::current_fork_epoch().raw();
     auto const fork_many_times = [epoch] noexcept {
         for (std::uint32_t turn = 0; turn < kForks; ++turn) {
-            CRUCIBLE_TEST_ASSERT(kTest, is_clean_child([epoch] noexcept {
-                                     CRUCIBLE_TEST_ASSERT(kTest, os::current_fork_epoch().raw() == epoch + 1);
-                                     constexpr auto child_spin =
-                                         kTest.in_row<eff::Row<eff::Effect::Test, eff::Effect::Div>>();
-                                     static_cast<void>(::foundation::alloc::released_span_counts(child_spin));
-                                 }));
+            CRUCIBLE_TEST_ASSERT(
+                kTest, is_clean_child([epoch] noexcept {
+                    CRUCIBLE_TEST_ASSERT(kTest, os::current_fork_epoch().raw() == epoch + 1);
+                    constexpr auto child_spin =
+                        kTest.in_row<eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::Div>>();
+                    static_cast<void>(::foundation::alloc::released_span_counts(child_spin));
+                }));
         }
     };
     ::fixy::thread::run_joined_raw_probe(

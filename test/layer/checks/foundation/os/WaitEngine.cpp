@@ -114,17 +114,36 @@ static_assert(WaitsUnasked<Test<View>, Park<View>>);
 // No object of the engine or of its counter exists.
 static_assert(!std::is_default_constructible_v<WaitEngine> && !std::is_default_constructible_v<EngineCounter>);
 
-// A back-off takes no progress or one, and the progress throws nothing and stores no borrow
-// outside its call.
-template <class... Progress>
-inline constexpr bool backs_off_beside_v = requires(BackOffTurns backoff, Test<int> test, Progress... progress) {
-    WaitEngine::back_off_until(SpinSite::once_wait, backoff, test, progress...);
+// A back-off takes no body of a long part, or its progress and then its answer for the
+// outbox.  The two throw nothing and store no borrow outside their call.
+template <class... LongWait>
+inline constexpr bool backs_off_beside_v = requires(BackOffTurns backoff, Test<int> test, LongWait... long_wait) {
+    WaitEngine::back_off_until(SpinSite::once_wait, backoff, test, long_wait...);
 };
 template <class Kept>
 using Progress = Body<Kept, std::uint64_t>;
-static_assert(backs_off_beside_v<> && backs_off_beside_v<Progress<int>>);
-static_assert(!backs_off_beside_v<Progress<View>> && !backs_off_beside_v<MayThrow>
-              && !backs_off_beside_v<Progress<int>, Progress<int>>);
+template <class Kept>
+struct Answer final {
+    ::foundation::core::Option<Kept>& kept;
+    KeepsOutbox operator()() const noexcept { return KeepsOutbox{"the check frees nothing"}; }
+};
+static_assert(backs_off_beside_v<> && backs_off_beside_v<Progress<int>, Answer<int>>);
+static_assert(!backs_off_beside_v<Progress<View>, Answer<int>> && !backs_off_beside_v<Progress<int>, Answer<View>>
+              && !backs_off_beside_v<MayThrow, Answer<int>>);
+// A progress alone could sleep with no answer, so it fits no back-off.
+static_assert(!backs_off_beside_v<Progress<int>> && !backs_off_beside_v<Progress<int>, Progress<int>>
+              && !backs_off_beside_v<Answer<int>, Progress<int>>);
+
+// Each step of a doze that can sleep takes a body that answers for the outbox: the proof of a
+// flush, or the reason why there is none.  A body that gives nothing fits no step.
+template <class Given>
+concept DozesAfter = requires(Doze doze, NapWord const& word, Given (*before_sleep)() noexcept) {
+    doze.step(before_sleep);
+    doze.step_on(word, before_sleep);
+    doze.sleep(kLongestDoze, before_sleep);
+};
+static_assert(DozesAfter<::foundation::alloc::OutboxFlushed> && DozesAfter<KeepsOutbox>);
+static_assert(!DozesAfter<void> && !DozesAfter<bool> && !DozesAfter<ParkOutcome>);
 
 // The counts of the signs: a shard is one cache line of eight counts of 8
 // bytes, so SpinSite holds at most eight kinds, and each kind is a cell of

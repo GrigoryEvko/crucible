@@ -370,10 +370,13 @@ void test_a_signal_ends_a_nap_that_counts_no_pause() {
         constexpr std::uint32_t kNaps = 10;
         constexpr std::uint32_t kMostNaps = 10000;
         waiter_thread.store_release(calling_thread());
+        auto const keep = []() noexcept {
+            return ::foundation::os::KeepsOutbox{"this thread of the test freed nothing"};
+        };
         ::foundation::os::Doze doze{};
         while (uncounted_naps.load_acquire() < kNaps && word.count_naps() < kMostNaps) {
             std::uint32_t const naps = word.count_naps();
-            bool const has_pauses = doze.step_on(word).raw() != 0;
+            bool const has_pauses = doze.step_on(word, keep).raw() != 0;
             if (word.count_naps() != naps && !has_pauses) static_cast<void>(uncounted_naps.fetch_add_acq_rel(1));
         }
         // The thread lives until the last signal, so each signal has a thread.

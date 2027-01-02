@@ -18,7 +18,7 @@
 // budget, or at the sign of a lost core.  Then the thread sleeps on the word until its
 // state ends the waits.  before_sleep() answers for the outbox of the thread before each
 // sleep: it gives the proof of a flush, or the reason why the thread keeps its open
-// envelopes (the sleep of foundation/os/SleeperWord.h).
+// envelopes (foundation/os/OutboxAnswer.h).
 //
 // A wait with a named spin reads the facts of the process (foundation/os/WaitBudget.h).
 // They change only the time of the spin, so such a wait takes no tag of Nondet, as the
@@ -28,6 +28,7 @@
 
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
+#include <foundation/os/OutboxAnswer.h>
 #include <foundation/os/SleeperWord.h>
 #include <foundation/os/WaitBudget.h>
 #include <foundation/os/WaitEngine.h>
@@ -55,15 +56,6 @@ namespace detail {
 }
 
 }  // namespace detail
-
-// A body that answers for the outbox of its thread before a sleep.  The wait calls it
-// before each sleep, so it holds no linear value by value (LentCall of
-// foundation/Linear.h).
-template <class BeforeSleep>
-concept AnswersForTheOutbox =
-    ::foundation::linear::LentNothrowCall<BeforeSleep const&> && requires(BeforeSleep const& before_sleep) {
-        { before_sleep() } noexcept -> OutboxAnswer;
-    };
 
 // Waits until the word holds a state that ends the waits.  Complexity: the spin of the
 // budget, and then one system call for each sleep.

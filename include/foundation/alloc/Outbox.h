@@ -24,12 +24,23 @@
 // Cost
 //   The heap counts its open envelopes, so a flush with none open is one call,
 //   the read of the cell of the thread, one load, and the read of the purge epoch.
-//   A flush with open envelopes posts each one with one exchange.  No path takes a
-//   lock or waits.  A thread on the sentinel heap holds no envelope.
+//   A flush with open envelopes posts each one with one exchange.  A thread on the
+//   sentinel heap holds no envelope.
 //   The first flush after a flip of the epoch also runs one slice of the page step
 //   of the heap, which calls the kernel at most one time (the page steps of
 //   foundation/alloc/HeapState.h).  The purger of the process flips the epoch once
 //   for each decay time.
+//
+// Waits
+//   A flush takes no Locked (foundation/Locked.h) and sleeps on no word of another
+//   thread.  It can wait for three things: a visit of the purger to this heap, a call
+//   of the purger for a box of this heap, and the repair that another thread makes
+//   in the child of a fork.  The thread that makes one of them runs code of the heap and
+//   calls of the kernel.  It waits for no lock and for no code of a caller, so each
+//   of the three ends with no help of the thread that flushes.  So a wait of any door
+//   can flush before it sleeps, also while its thread holds a lock.
+//   This holds as long as no code that a flush or the purger reaches takes a Locked,
+//   because a thread that waits for a Locked flushes.
 //
 // Capability
 //   A flush gives the blocks of other heaps back to their owners, so it is an

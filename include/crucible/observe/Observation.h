@@ -10,8 +10,7 @@
 #include <foundation/Pinned.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
-#include <foundation/effects/Ctx.h>
-#include <foundation/effects/Effect.h>
+#include <foundation/effects/DozeRight.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -116,10 +115,10 @@ public:
         return Writer{*this, ::foundation::BindingKey<ObservationSinks>{}};
     }
 
-    // The last observation of the cell at index.  The read spins with no exit
-    // while a write is in flight, so the context owns Div (AtomicSnapshot::load).
-    template <class Ctx>
-        requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
+    // The last observation of the cell at index.  The read waits with no exit
+    // while a write is in flight, so the context has the right to doze
+    // (AtomicSnapshot::load).
+    template <::foundation::effects::CtxMayDoze Ctx>
     [[nodiscard]] Observation load(Ctx const& ctx, ::fixy::Index<Count> index) const noexcept {
         return cells_.at(index).load(ctx);
     }

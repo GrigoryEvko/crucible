@@ -172,7 +172,7 @@ fixy/session/Witnessed.cpp | 0.2 | ::fixy::session::combinators, ::foundation::p
 foundation/AlignedBytes.cpp | 0.7 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/ChannelBinding.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/Closure.cpp | 5.7 | ::foundation::transfer::door_probe_contexts, unknown
-foundation/Locked.cpp | unmeasured | unknown
+foundation/Locked.cpp | unmeasured | ::foundation::effects::cap, unknown
 foundation/Platform.cpp | 51.2 | ::, unknown
 foundation/RegionMoves.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/Transfer.cpp | 10.9 | ::foundation::transfer::door_probe_contexts, unknown

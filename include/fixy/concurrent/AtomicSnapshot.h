@@ -53,10 +53,12 @@
 #include <foundation/Platform.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/ByteWord.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/effects/DozeRight.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/WaitEngine.h>
 
@@ -176,8 +178,9 @@ public:
     // end.  A write takes some nanoseconds, so a reader that waits longer than the
     // default spin has a writer that lost its core, and it sleeps between two reads
     // (long back-off of foundation/os/WaitEngine.h).
-    // A wait with no exit carries Div (foundation/effects/Effect.h), so
-    // the load takes the context of the caller, and the context owns Div.
+    // A wait with no exit carries Div (foundation/effects/Effect.h), and the
+    // thread posts its outbox before each sleep.  So the load takes the context of
+    // the caller, and the context owns Div and Alloc (foundation/effects/DozeRight.h).
     // The context of the hot path owns no atom.  try_load is the read with no
     // wait.
     //
@@ -194,16 +197,17 @@ public:
     // reading fresh and possibly torn words.  Each word load is an
     // acquire load, so the second counter load cannot move before it, and
     // the copy is bracketed on both sides.
-    template <class Ctx>
-        requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
-    [[nodiscard]] T load(Ctx const& /*ctx*/) const noexcept {
+    template <::foundation::effects::CtxMayDoze Ctx>
+    [[nodiscard]] T load(Ctx const& ctx) const noexcept {
         const std::uint64_t pre = seq_.load_acquire();
         if ((pre & 1u) != 0u) [[unlikely]] {
-            return load_after_a_wait_();
+            return load_after_a_wait_(
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
         }
         ReadWords const words = read_words_(word_indices_{});
         if (seq_.load_acquire() != pre) [[unlikely]] {
-            return load_after_a_wait_();
+            return load_after_a_wait_(
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
         }
         return words;
     }
@@ -246,15 +250,17 @@ private:
     // off and count each sign of a lost core for SpinSite::snapshot_read.
     // Each copy is the copy of try_load, so the wait holds no buffer of its
     // own.  A copy that finds a write in flight or that a write tore takes
-    // one pause before the next read.
-    [[nodiscard]] CRUCIBLE_COLD T load_after_a_wait_() const noexcept {
+    // one pause before the next read.  The tag is for the post of the outbox
+    // before a sleep.
+    [[nodiscard]] CRUCIBLE_COLD T load_after_a_wait_(::foundation::effects::cap::Alloc alloc) const noexcept {
         ::foundation::os::BackOffTurns backoff = ::foundation::os::BackOffTurns::first();
         auto const is_even = [this]() noexcept { return (seq_.load_acquire() & 1u) == 0u; };
         // The progress of the wait: each write changes the sequence.
         auto const sequence = [this]() noexcept { return seq_.load_acquire(); };
+        auto const before_sleep = [alloc]() noexcept { return ::foundation::alloc::flush_thread_outbox(alloc); };
         for (;;) {
             ::foundation::os::WaitEngine::back_off_until(::foundation::os::SpinSite::snapshot_read, backoff, is_even,
-                                                         sequence);
+                                                         sequence, before_sleep);
             ::fixy::Option<T> copy = try_load();
             if (copy.is_some()) return std::move(copy).expect("a copy that try_load gives holds a value");
             CRUCIBLE_SPIN_PAUSE;

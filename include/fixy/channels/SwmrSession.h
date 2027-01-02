@@ -56,6 +56,7 @@
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/ScopeMint.h>
+#include <foundation/effects/DozeRight.h>
 #include <foundation/permissions/Permission.h>
 #include <foundation/permissions/SharedPermission.h>
 
@@ -364,12 +365,12 @@ public:
         constexpr ReaderEnd(ReaderEnd&&) noexcept = default;
         ReaderEnd& operator=(ReaderEnd&&) = delete("SwmrSession::ReaderEnd share lifetime is fixed at construction");
 
-        // The load spins with no exit while a write is in flight, so the
-        // context owns Div (AtomicSnapshot::load).  The value of a load is the
-        // last publish before it, and the schedule of the writer decides which
+        // The load waits with no exit while a write is in flight, so the
+        // context has the right to doze (AtomicSnapshot::load).  The value of a load is
+        // the last publish before it, and the schedule of the writer decides which
         // publish that is.  So the context also owns Nondet.
         template <class Ctx>
-            requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
+            requires ::foundation::effects::CtxMayDoze<Ctx>
                   && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>
         [[nodiscard]] T load(Ctx const& ctx) const noexcept {
             return session_->snapshot_.load(ctx);

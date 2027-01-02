@@ -167,6 +167,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/ThreadSlot.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
@@ -175,6 +176,7 @@
 #include <foundation/core/Text.h>
 #include <foundation/core/StaticText.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/effects/DozeRight.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/ThreadExit.h>
 #include <foundation/os/WaitEngine.h>
@@ -1139,17 +1141,14 @@ template <::foundation::effects::IsCtx Ctx>
     return detail::install_hooks_();
 }
 
-// A context whose thread can sleep in the wait of a session: one that owns Effect::Div
-// (foundation/effects/Effect.h).  The foreground thread that records, a kernel and a replay
+// The reason of the refused twin of each poll that can sleep.  The thread of a wait of a
+// session can sleep when its context has the right to doze (CtxMayDoze of
+// foundation/effects/DozeRight.h).  The foreground thread that records, a kernel and a replay
 // own no Div, so their waits only spin, and the call that sleeps does not compile for them.
-template <class Ctx>
-concept CtxMaySleepInWait = ::foundation::effects::IsCtx<Ctx>
-                         && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>;
-
-// The reason of the refused twin of each poll that can sleep.
-#define CRUCIBLE_WAIT_SLEEP_REFUSAL                                                                             \
-    "[Wait_Sleeps_Without_Div] this poll can sleep in the kernel, so it takes a context that owns Effect::Div " \
-    "(CtxMaySleepInWait).  The foreground thread owns no Div, and it calls poll() with no argument, which spins."
+#define CRUCIBLE_WAIT_SLEEP_REFUSAL                                                                                \
+    "[Wait_Sleeps_Without_Right] this poll can sleep in the kernel, so it takes a context that owns Effect::Div "  \
+    "and Effect::Alloc (CtxMayDoze).  The wait has no bound, and the thread posts its outbox before each sleep.  " \
+    "The foreground thread owns no Div, and it calls poll() with no argument, which spins."
 
 // The wait of one thread on one endpoint.  A handle opens it before a
 // declared blocking call of its transport, and when a polling or trying
@@ -1158,7 +1157,7 @@ concept CtxMaySleepInWait = ::foundation::effects::IsCtx<Ctx>
 //
 // Three polls differ in what the thread does:
 //   poll()             pauses once, for a thread with each context
-//   poll(ctx)          dozes for a context that owns Div (Doze of
+//   poll(ctx)          dozes for a context that owns Div and Alloc (Doze of
 //                      foundation/os/WaitEngine.h): one turn of a spin for kDozeSpin, and
 //                      then one short sleep
 //   poll_on(ctx, word) the same for a Resource whose peer notifies the word, which ends
@@ -1194,6 +1193,13 @@ class wait_scope {
     // The epoch of this wait on its thread, which names the suspect that
     // its traces write.  Zero for a scope of no endpoint.
     std::uint64_t wait_epoch_ = 0;
+
+    // Posts the open envelopes of the heap of the thread before a sleep.
+    template <::foundation::effects::CtxMayDoze Ctx>
+    [[nodiscard]] static ::foundation::alloc::OutboxFlushed post_outbox_(Ctx const& ctx) noexcept {
+        return ::foundation::alloc::flush_thread_outbox(
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
+    }
 
     // Adds the pauses of one poll of a tracked scope.
     void count_pauses_(::foundation::os::SpinPauses pauses) noexcept {
@@ -1260,11 +1266,12 @@ public:
         count_pauses_(::foundation::os::SpinPauses{std::uint32_t{1}});
     }
 
-    /// Pauses once, or sleeps once after the spin of the wait.  Only a sleep counts
-    /// for the trace points, as the pauses that it stands for.
-    template <CtxMaySleepInWait Ctx>
-    void poll(Ctx const& /*sleeps*/) noexcept {
-        count_pauses_(doze_.step());
+    /// Pauses once, or sleeps once after the spin of the wait.  The thread posts its outbox
+    /// before each sleep (foundation/alloc/Outbox.h).  Only a sleep counts for the trace
+    /// points, as the pauses that it stands for.
+    template <::foundation::effects::CtxMayDoze Ctx>
+    void poll(Ctx const& sleeps) noexcept {
+        count_pauses_(doze_.step([&sleeps]() noexcept { return post_outbox_(sleeps); }));
     }
 
     /// The same for a wait whose peer notifies the word after each step that can
@@ -1273,9 +1280,9 @@ public:
     /// as a stop test or the report of a crash, reaches the waiting side at the end
     /// of a nap, which takes at most 16 milliseconds (Nap::longest()) and the delay
     /// of the kernel.  The caller calls end_on when its wait ends.
-    template <CtxMaySleepInWait Ctx>
-    void poll_on(Ctx const& /*sleeps*/, ::foundation::os::NapWord const& word) noexcept {
-        count_pauses_(doze_.step_on(word));
+    template <::foundation::effects::CtxMayDoze Ctx>
+    void poll_on(Ctx const& sleeps, ::foundation::os::NapWord const& word) noexcept {
+        count_pauses_(doze_.step_on(word, [&sleeps]() noexcept { return post_outbox_(sleeps); }));
     }
 
     /// Ends a wait whose polls were on the word: takes the mark of the word back, and notes
@@ -1283,10 +1290,10 @@ public:
     void end_on(::foundation::os::NapWord const& word) noexcept { doze_.end_on(word); }
 
     template <::foundation::effects::IsCtx Ctx>
-        requires(!CtxMaySleepInWait<Ctx>)
+        requires(!::foundation::effects::CtxMayDoze<Ctx>)
     void poll(Ctx const&) noexcept = delete(CRUCIBLE_WAIT_SLEEP_REFUSAL);
     template <::foundation::effects::IsCtx Ctx>
-        requires(!CtxMaySleepInWait<Ctx>)
+        requires(!::foundation::effects::CtxMayDoze<Ctx>)
     void poll_on(Ctx const&, ::foundation::os::NapWord const&) noexcept = delete(CRUCIBLE_WAIT_SLEEP_REFUSAL);
 
     /// The sleeps of this wait whose whole time passed, for a test.

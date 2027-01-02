@@ -133,7 +133,7 @@ SpinPauses Doze::note_end_(Nap nap, NapEnd end, std::int8_t least, std::int8_t m
     return SpinPauses{std::uint32_t{0}};
 }
 
-SpinPauses Doze::sleep(Nap longest) noexcept {
+SpinPauses Doze::sleep_at_most_(Nap longest) noexcept {
     // The first sleep takes 50 microseconds, and five doublings pass kLongestDoze.
     constexpr std::uint32_t kFirstMicroseconds = 50;
     constexpr std::int8_t kMostDoublings = 5;

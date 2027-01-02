@@ -3229,14 +3229,18 @@ fixy_test(test_session_pole_words)
 # the same channel with sides that are late on purpose, and counts the wakes of each side.
 fixy_test(test_session_protocol_channel)
 fixy_test(test_session_protocol_waits)
-# A wait of a session sleeps only in a context that owns Div.  The foreground thread and a
-# drain own none, so the two polls that sleep do not compile for them.
+# A wait of a session sleeps only in a context that owns Div and Alloc.  The foreground
+# thread and a drain own no Div, so the two polls that sleep do not compile for them.  A
+# thread whose context has Div alone could not post its outbox before a sleep.
 fixy_neg_compile_test(neg_sess_wait_sleeps_on_the_foreground
   "use of deleted function .void fixy::session::watch::wait_scope::poll\\(const Ctx&\\) .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg"
-  "\\[Wait_Sleeps_Without_Div\\] this poll can sleep in the kernel")
+  "\\[Wait_Sleeps_Without_Right\\] this poll can sleep in the kernel")
 fixy_neg_compile_test(neg_sess_wait_naps_in_a_drain
   "use of deleted function .void fixy::session::watch::wait_scope::poll_on\\(const Ctx&, const foundation::os::NapWord&\\)"
-  "\\[Wait_Sleeps_Without_Div\\] this poll can sleep in the kernel")
+  "\\[Wait_Sleeps_Without_Right\\] this poll can sleep in the kernel")
+fixy_neg_compile_test(neg_sess_wait_sleeps_with_its_outbox
+  "use of deleted function .void fixy::session::watch::wait_scope::poll\\(const Ctx&\\) .with Ctx = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Div> >"
+  "the thread posts its outbox before each sleep")
 fixy_neg_compile_test(neg_sess_recv_stop_declared_read
   "use of deleted function .*recv.*Transport_Shape. a receive with a stop test takes a polling read"
   "neg_sess_recv_stop_declared_read\\.cpp")
@@ -9233,22 +9237,22 @@ fixy_neg_compile_test(neg_handle_lazy_of_a_linear_value
 fixy_neg_compile_test(neg_core_handoff_slot_of_a_linear_value
   "static assertion failed: HandoffSlot: a full slot ends its value with no consume, so a linear value would be lost"
   "In instantiation of .*foundation::core::HandoffSlot<T, Owner, Role>::fill")
-# A loser of Once::call and a load of AtomicSnapshot spin with no exit, so
-# each takes a context that owns Div.  The first fixture of each pair names
-# no context, which the old forms took.  The second gives the foreground
-# context of the hot path, which owns no atom.
+# A loser of Once::call and a load of AtomicSnapshot can wait with no bound in
+# short sleeps, so each takes a context with the right to doze, which is Div and
+# Alloc.  The first fixture of each pair names no context.  The second gives the
+# foreground context of the hot path, which owns no atom.
 fixy_neg_compile_test(neg_handle_once_call_no_context
   "no matching function for call to .fixy::handle::Once::call\\(main\\(\\)::<lambda\\(\\)>\\)."
   "neg_handle_once_call_no_context.cpp:17")
 fixy_neg_compile_test(neg_handle_once_call_no_div
   "no matching function for call to .fixy::handle::Once::call\\(const fixy::HotFgCtx&, "
-  "satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Div>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
+  "satisfaction of .CtxMayDoze<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
 fixy_neg_compile_test(neg_atomic_snapshot_load_no_context
   "no matching function for call to .fixy::concurrent::AtomicSnapshot<long unsigned int, foundation::SoleWriterProof<SnapshotOwner, PublishRole> >::load\\(\\) const."
   "neg_atomic_snapshot_load_no_context.cpp:23")
 fixy_neg_compile_test(neg_atomic_snapshot_load_no_div
   "no matching function for call to .fixy::concurrent::AtomicSnapshot<long unsigned int, foundation::SoleWriterProof<SnapshotOwner, PublishRole> >::load\\(const fixy::HotFgCtx&\\) const."
-  "satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Div>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
+  "satisfaction of .CtxMayDoze<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
 # A snapshot names its one writer in its type, so a publish takes the proof
 # of that writer.
 fixy_neg_compile_test(neg_atomic_snapshot_publish_without_proof

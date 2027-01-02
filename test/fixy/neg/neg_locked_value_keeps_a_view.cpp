@@ -22,8 +22,8 @@ namespace eff = ::foundation::effects;
 
 int main() {
     ::foundation::Locked<Holder> value{};
-    auto const ctx =
-        ::fixy::TestRunnerCtx{eff::testing::test()}.in_row<eff::Row<eff::Effect::Test, eff::Effect::Div>>();
+    auto const ctx = ::fixy::TestRunnerCtx{eff::testing::test()}
+                         .in_row<eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::Div>>();
     value.with(ctx, [](Holder&) noexcept {});
     return 0;
 }

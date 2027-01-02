@@ -25,7 +25,9 @@
 //   with waits until the holder gives the lock back, a wait with no bound.  So
 //   its context owns Div (foundation/effects/Effect.h), and it owns neither
 //   IO nor Block: either one lets the holder make a system call or block in
-//   the section while each waiter waits.  try_with does not wait.  with_turns
+//   the section while each waiter waits.  The context owns Alloc too, because a
+//   long wait sleeps, and the thread then posts its outbox first
+//   (foundation/effects/DozeRight.h).  try_with does not wait.  with_turns
 //   waits at most its turns and reads no clock, so it takes no context.  A
 //   caller with no context, such as the release of a span at the end of an
 //   owner of pages, takes the lock through it.  Its turns are a stated
@@ -90,6 +92,7 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
@@ -97,7 +100,9 @@
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Record.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/effects/DozeRight.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/OutboxAnswer.h>
 #include <foundation/os/WaitEngine.h>
 
 #include <cstdint>
@@ -112,13 +117,18 @@ struct SpinTurnDomain final {};
 // CRUCIBLE_SPIN_PAUSE.
 using SpinTurns = core::CountOf<SpinTurnDomain, std::uint32_t>;
 
-// A context that may wait in with: it owns Div, because the wait
+// A context that may wait in hold_for_fork: it owns Div, because the wait
 // has no exit until the release, and it owns neither IO nor Block.  A context
 // that owns one of the two narrows its row first (in_row of
 // foundation/effects/Ctx.h).
 template <class CtxT>
 concept SpinWaitCtx = effects::IsCtx<CtxT> && effects::CtxOwnsCapability<CtxT, effects::Effect::Div>
                    && !effects::CtxOwnsAnyOf<CtxT, effects::Effect::IO, effects::Effect::Block>;
+
+// A context that may wait in with: the same, and it owns Alloc too, because a long wait
+// sleeps, and the thread posts its outbox before each sleep (foundation/effects/DozeRight.h).
+template <class CtxT>
+concept LockWaitCtx = SpinWaitCtx<CtxT> && effects::CtxMayDoze<CtxT>;
 
 // A result that leaves the lock: void, or a value that borrows only from calls
 // (BorrowsOnlyFromCalls of foundation/core/Choice.h) and fits a Record.  A borrow
@@ -195,12 +205,14 @@ class Locked final : Pinned<Locked<T>> {
     // next read, and for about 200 us while the waiter sleeps (back-off and long
     // back-off of foundation/os/WaitEngine.h).  A caller with a bound on the
     // latency of a handoff takes the lock through with_turns, which reads the
-    // claim after each pause.  The progress of the wait is the holder.
-    void claim_with_no_bound_() noexcept {
+    // claim after each pause.  The progress of the wait is the holder, and before_sleep
+    // answers for the outbox of the thread before each sleep.
+    template <os::AnswersForTheOutbox BeforeSleep>
+    void claim_with_no_bound_(BeforeSleep const& before_sleep) noexcept {
         auto const try_claim = [this]() noexcept { return holder_.try_claim_by_caller(); };
         auto const is_free = [this]() noexcept { return holder_.load_acquire() == core::ThreadIdentity::no_thread; };
         auto const holder = [this]() noexcept { return static_cast<std::uint64_t>(holder_.load_acquire()); };
-        os::WaitEngine::claim_with_back_off(os::SpinSite::locked_claim, try_claim, is_free, holder);
+        os::WaitEngine::claim_with_back_off(os::SpinSite::locked_claim, try_claim, is_free, holder, before_sleep);
     }
 
 public:
@@ -262,15 +274,16 @@ public:
     }
 
     // Takes the lock after a wait with no bound, runs body on the value, and
-    // gives the lock back.  The result of body.  The context owns Div
-    // (SpinWaitCtx).  Complexity: the wait for each earlier holder, and the
+    // gives the lock back.  The result of body.  The context owns Div and
+    // Alloc (LockWaitCtx).  Complexity: the wait for each earlier holder, and the
     // cost of body.
-    template <SpinWaitCtx CtxT, class Body>
+    template <LockWaitCtx CtxT, class Body>
         requires LockBody<Body, T>
     given_t<Body> with(CtxT const& ctx, Body&& body) noexcept {
-        static_cast<void>(ctx);
         refuse_holder_();
-        claim_with_no_bound_();
+        claim_with_no_bound_([&ctx]() noexcept {
+            return alloc::flush_thread_outbox(effects::extract_bare_from_ctx<effects::Effect::Alloc>(ctx));
+        });
         if constexpr (std::is_void_v<given_t<Body>>) {
             ::foundation::linear::call_lent(static_cast<Body&&>(body), value_);
             holder_.release_by_caller();
@@ -284,13 +297,17 @@ public:
     // Takes the lock for a fork, with no body, and keeps it past the return
     // (the fork).  The prepare hook of the owner of the lock calls it, so no
     // section is open at the fork.  The wait has no bound, so the context owns
-    // Div, and the wait lasts at most the longest section of a holder.
-    // Complexity: the wait for each earlier holder.
+    // Div, and the wait lasts at most the longest section of a holder.  A sleep of
+    // the wait keeps the outbox of the thread.  A flush takes no lock today (the waits of
+    // foundation/alloc/Outbox.h), but the hooks of a fork hold locks past their return, so
+    // a hook does no work of the heap.  Complexity: the wait for each earlier holder.
     template <SpinWaitCtx CtxT>
     void hold_for_fork(CtxT const& ctx, detail::LockedForkKey /*key*/) noexcept {
         static_cast<void>(ctx);
         refuse_holder_();
-        claim_with_no_bound_();
+        claim_with_no_bound_([]() noexcept {
+            return os::KeepsOutbox{"the hooks of a fork hold locks, so a hook does no work of the heap"};
+        });
     }
 
     // Gives back the lock that hold_for_fork took (the fork): the parent hook

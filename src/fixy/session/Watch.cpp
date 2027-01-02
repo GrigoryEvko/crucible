@@ -125,9 +125,12 @@ void forget_records_in_child() noexcept {
 void report_deadlock(wait_chain const& chain, std::uint64_t self) noexcept {
     if (g_registry.is_reporting.exchange_acq_rel(1) != 0) {
         // Another thread on the cycle reports it and ends the process.
+        auto const keep = []() noexcept {
+            return ::foundation::os::KeepsOutbox{"another thread reports the deadlock and ends the process"};
+        };
         ::foundation::os::Doze doze{};
         for (;;)
-            static_cast<void>(doze.step());
+            static_cast<void>(doze.step(keep));
     }
     core::report(core::Sink::Err,
                  "\n"

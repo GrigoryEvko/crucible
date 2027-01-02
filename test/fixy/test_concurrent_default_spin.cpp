@@ -82,7 +82,8 @@ void test_the_first_setting_wins() {
         word.keep_guess(word.guess().after(os::CauseCame::after_the_spin));
     os::WaitGuess const all_late = word.guess();
     os::Doze doze{};
-    static_cast<void>(doze.step_on(word));
+    static_cast<void>(
+        doze.step_on(word, []() noexcept { return os::KeepsOutbox{"the test frees nothing before this step"}; }));
     CRUCIBLE_TEST_ASSERT(kTest, !all_late.should_spin() && !word.is_marked());
     doze.end_on(word);
     CRUCIBLE_TEST_ASSERT(kTest, word.guess() == all_late);

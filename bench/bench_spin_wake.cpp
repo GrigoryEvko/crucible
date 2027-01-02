@@ -81,6 +81,7 @@
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
 #include <foundation/Platform.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Sort.h>
 #include <foundation/effects/Ctx.h>
@@ -289,12 +290,14 @@ struct FutexWait final {
     }
 };
 
-// The wait of a waiter whose writer wakes nobody: pauses first, and then short sleeps.
+// The wait of a waiter whose writer wakes nobody: pauses first, and then short sleeps, each
+// after a flush of the outbox of the thread.
 struct DozeWait final {
     [[gnu::noinline, gnu::aligned(64)]] void wait(Line const& line, Round round) const noexcept {
+        auto const before_sleep = []() noexcept { return ::foundation::alloc::flush_thread_outbox(kAlloc); };
         os::Doze doze{};
         while (line.word.load_acquire() != round.raw()) {
-            static_cast<void>(doze.step());
+            static_cast<void>(doze.step(before_sleep));
         }
     }
 };

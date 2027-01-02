@@ -12,6 +12,7 @@
 #include <fixy/concurrent/AtomicSnapshot.h>
 #include <foundation/Brand.h>
 #include <foundation/effects/Computation.h>
+#include <foundation/effects/DozeRight.h>
 #include <foundation/effects/Row.h>
 #include <foundation/permissions/Permission.h>
 
@@ -78,11 +79,11 @@ public:
     RuntimeMetricsRoleReader&
     operator=(RuntimeMetricsRoleReader&&) = delete("the share lifetime is fixed at construction");
 
-    // The load spins with no exit while the writer publishes, so the context
-    // owns Div (AtomicSnapshot::load).  The schedule of the writer decides
+    // The load waits with no exit while the writer publishes, so the context
+    // has the right to doze (AtomicSnapshot::load).  The schedule of the writer decides
     // which sample the load gives, so the context also owns Nondet.
     template <class Ctx>
-        requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
+        requires ::foundation::effects::CtxMayDoze<Ctx>
               && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>
     [[nodiscard]] RuntimeMetricsSample load(Ctx const& ctx) const noexcept {
         return handle_.load(ctx);

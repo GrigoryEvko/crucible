@@ -25,9 +25,10 @@ constexpr std::uint64_t kLateRounds = 20;
 
 // Lets some milliseconds pass, so the other side ends its spin and naps.
 void be_late() noexcept {
+    auto const keep = []() noexcept { return ::foundation::os::KeepsOutbox{"a side of the test frees nothing"}; };
     ::foundation::os::Doze doze{};
     while (doze.count_sleeps() < 6)
-        static_cast<void>(doze.step());
+        static_cast<void>(doze.step(keep));
 }
 
 // The words on which the side of the handle naps while it waits for a message, and for room.

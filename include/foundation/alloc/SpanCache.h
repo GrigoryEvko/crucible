@@ -432,9 +432,9 @@ public:
 
     // Lends body the counts at the call, under the lock of the cache, and
     // gives the result of body.  The spin of the lock has no bound, so the
-    // context owns Div (SpinWaitCtx of foundation/Locked.h).  A test holds the
+    // context owns Div and Alloc (LockWaitCtx of foundation/Locked.h).  A test holds the
     // lock through it while another thread takes or releases.
-    template <::foundation::SpinWaitCtx CtxT, class Body>
+    template <::foundation::LockWaitCtx CtxT, class Body>
         requires ::foundation::LockBody<Body, SpanCacheCounts const>
     auto with_counts(CtxT const& ctx, Body&& body) noexcept {
         core::Tally const& fallbacks = fallbacks_;
@@ -449,7 +449,7 @@ public:
     }
 
     // The counts at the call.
-    template <::foundation::SpinWaitCtx CtxT>
+    template <::foundation::LockWaitCtx CtxT>
     [[nodiscard]] SpanCacheCounts counts(CtxT const& ctx) noexcept {
         return with_counts(ctx, [](SpanCacheCounts const& read) noexcept { return read; });
     }
@@ -538,9 +538,9 @@ inline void release_span(ResidentSpan&& span) noexcept {
     detail::process_spans_().release(static_cast<ResidentSpan&&>(span), os::monotonic_nanoseconds());
 }
 
-// The counts of the cache of the process at the call.  The context owns Div
-// (SpinWaitCtx of foundation/Locked.h).
-template <::foundation::SpinWaitCtx CtxT>
+// The counts of the cache of the process at the call.  The context owns Div and Alloc
+// (LockWaitCtx of foundation/Locked.h).
+template <::foundation::LockWaitCtx CtxT>
 [[nodiscard]] SpanCacheCounts released_span_counts(CtxT const& ctx) noexcept {
     return detail::process_spans_().counts(ctx);
 }

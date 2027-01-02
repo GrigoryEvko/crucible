@@ -11,9 +11,14 @@ namespace foundation::detail::locked_checks {
 
 namespace eff = ::foundation::effects;
 
-// The spin of with takes a context that owns Div and owns neither IO nor
-// Block.
+// The wait of hold_for_fork takes a context that owns Div and owns neither IO nor
+// Block.  The wait of with asks for Alloc too, for the post of the outbox before a sleep.
 using SpinnerCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Div>>;
+using WaiterCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::Div>>;
+using IoWaiterCtx =
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Div>>;
+static_assert(LockWaitCtx<WaiterCtx> && SpinWaitCtx<WaiterCtx>);
+static_assert(!LockWaitCtx<SpinnerCtx> && !LockWaitCtx<IoWaiterCtx> && !LockWaitCtx<int>);
 using ForegroundCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test>>;
 using IoSpinnerCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Div>>;
 using BlockSpinnerCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Block, eff::Effect::Div>>;
@@ -53,11 +58,12 @@ static_assert(std::is_same_v<decltype(std::declval<Held&>().try_with(Gives{})), 
 static_assert(std::is_same_v<decltype(std::declval<Held&>().with_turns(SpinTurns{1U}, GivesNothing{})),
                              core::Option<core::Unit>>);
 static_assert(
-    std::is_same_v<decltype(std::declval<Held&>().with(std::declval<SpinnerCtx const&>(), Gives{})), std::uint32_t>);
+    std::is_same_v<decltype(std::declval<Held&>().with(std::declval<WaiterCtx const&>(), Gives{})), std::uint32_t>);
 
 template <class Lock, class CtxT>
-concept spins_with = requires(Lock& lock, CtxT const& ctx) { lock.with(ctx, Gives{}); };
-static_assert(spins_with<Held, SpinnerCtx> && !spins_with<Held, ForegroundCtx> && !spins_with<Held, IoSpinnerCtx>);
+concept waits_with = requires(Lock& lock, CtxT const& ctx) { lock.with(ctx, Gives{}); };
+static_assert(waits_with<Held, WaiterCtx> && !waits_with<Held, SpinnerCtx> && !waits_with<Held, ForegroundCtx>
+              && !waits_with<Held, IoWaiterCtx>);
 
 // A const Locked lends nothing.
 template <class Lock>

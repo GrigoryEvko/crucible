@@ -1539,6 +1539,11 @@ foundation_neg_compile_test(neg_os_wait_engine_predicate_stores_a_view_in_a_capt
 foundation_neg_compile_test(neg_os_wait_engine_back_off_stores_a_view_in_a_capture
   "use of deleted function .static void foundation::os::WaitEngine::back_off_until\\("
   "a body of a wait keeps no borrow of its own local past the call")
+# A step of a doze can sleep, so its body answers for the outbox of the thread
+# (foundation/os/OutboxAnswer.h).
+foundation_neg_compile_test(neg_os_doze_gives_no_answer
+  "neg_os_doze_gives_no_answer\\.cpp:19:[0-9]+: error: no matching function for call to .foundation::os::Doze::step\\("
+  "required for the satisfaction of .AnswersForTheOutbox<BeforeSleep>")
 # The body owns an rvalue argument that can keep a borrow.  So the argument moves with no
 # throw, and the result of the body borrows no part of it (BorrowsNoRvalueArgument of
 # foundation/core/Choice.h).  test_moved_argument of test/fixy gives such an argument to

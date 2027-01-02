@@ -11,13 +11,16 @@ namespace eff = ::foundation::effects;
 static_assert(SpanCache::section_visits == 4U * SpanCache::max_held * SpanCache::max_held);
 static_assert(SpanCache::turns.raw() == 64U * SpanCache::section_visits && SpanCache::turns.raw() == 65536U);
 
-// The counts spin with no bound, so they take a context that owns Div and
+// The counts wait with no bound, so they take a context that owns Div and Alloc and
 // owns neither IO nor Block.
-using SpinnerCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Div>>;
+using WaiterCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::Div>>;
+using DivAloneCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Div>>;
 using ForegroundCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test>>;
-using IoSpinnerCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Div>>;
+using IoWaiterCtx =
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Div>>;
 template <class CtxT>
 concept counts_with = requires(SpanCache& cache, CtxT const& ctx) { cache.counts(ctx); };
-static_assert(counts_with<SpinnerCtx> && !counts_with<ForegroundCtx> && !counts_with<IoSpinnerCtx>);
+static_assert(counts_with<WaiterCtx> && !counts_with<DivAloneCtx> && !counts_with<ForegroundCtx>
+              && !counts_with<IoWaiterCtx>);
 
 }  // namespace foundation::alloc::detail::span_cache_checks

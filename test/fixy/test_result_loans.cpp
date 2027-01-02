@@ -100,9 +100,11 @@ static_assert(!core::BoxFrameCallable<GivesLentReference, int> && !core::BoxFram
 static_assert(!core::BoxWordCallable<GivesLentReference, int> && !core::BoxWordCallable<GivesView, int>);
 static_assert(!core::GivesPlainValue<GivesLentReference, int> && !core::GivesPlainValue<GivesView, int>);
 
-// The context of a spin: the row of the test context narrowed to Test and Div.
+// The context of a wait for a lock: the row of the test context narrowed to Test, Alloc and
+// Div.
 [[nodiscard]] auto spin_ctx() noexcept {
-    return TestRunnerCtx{eff::testing::test()}.in_row<eff::Row<eff::Effect::Test, eff::Effect::Div>>();
+    return TestRunnerCtx{eff::testing::test()}
+        .in_row<eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::Div>>();
 }
 
 [[nodiscard]] core::Alloc allocation() noexcept { return eff::testing::test().alloc; }

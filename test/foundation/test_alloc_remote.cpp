@@ -50,6 +50,8 @@
 //     before they can park.
 //   - The join of a thread and the wait for the report of a started thread post
 //     each open envelope before they sleep.
+//   - So do the waits that sleep by themselves: the two polls of a session, a take of
+//     foundation/Locked.h and a call of fixy/handle/Once.h.
 
 #include "../bounded_wait.h"
 #include "test_purger.h"
@@ -71,14 +73,18 @@
 #include <fixy/concurrent/PairLatch.h>
 #include <fixy/concurrent/ParkWord.h>
 #include <fixy/concurrent/SleepRoster.h>
+#include <fixy/handle/Once.h>
 #include <fixy/os/Futex.h>
 #include <fixy/os/SpinLock.h>
 #include <fixy/os/StartReport.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
+#include <fixy/session/Watch.h>
+#include <foundation/Locked.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/WakeWord.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -1329,20 +1335,25 @@ void parks_post_each_open_envelope(TestRunnerCtx const& test) {
 // wait_until(is_home).  That call waits for a thread that acts only when the owner
 // holds each block again.  So the blocks come home while the waiter waits, and not
 // after the wait.  A wait with no post leaves the owner at the failure bound of its
-// own wait.
-template <class WaitUntil>
-[[nodiscard]] bool posts_before_it_sleeps(Blocks& blocks, WaitUntil const& wait_until) noexcept {
+// own wait.  The owner waits for its blocks inside of hold, so the waiter can wait for a
+// lock or a gate that the owner holds.
+template <class WaitUntil, class Hold>
+[[nodiscard]] bool posts_before_it_sleeps(Blocks& blocks, WaitUntil const& wait_until, Hold const& hold) noexcept {
     core::Atomic<bool> has_blocks{false};
     core::Atomic<bool> is_home{false};
     bool is_empty_after_wait = false;
-    auto owner = [&blocks, &has_blocks, &is_home]() noexcept {
+    auto owner = [&blocks, &has_blocks, &is_home, &hold]() noexcept {
         alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
         for (std::size_t position = 0; position < kOpenBlocks; ++position) {
             blocks.words.set(block_at(position), allocate_raw(heap, class_at(position)));
         }
         heap.flush_bins();
-        has_blocks.store_release(true);
-        bounded_wait::wait_for("the blocks that a waiter freed", [&heap]() noexcept { return holds_each_block(heap); });
+        // The heap is the one of this thread, so no lock keeps a borrow of it.
+        hold([&has_blocks]() noexcept {
+            has_blocks.store_release(true);
+            bounded_wait::wait_for("the blocks that a waiter freed",
+                                   []() noexcept { return holds_each_block(alloc::current_heap()); });
+        });
         is_home.store_release(true);
     };
     auto waiter = [&blocks, &has_blocks, &is_home, &is_empty_after_wait, &wait_until]() noexcept {
@@ -1359,6 +1370,9 @@ template <class WaitUntil>
     return is_empty_after_wait;
 }
 
+// An owner that holds nothing while it waits for its blocks.
+constexpr auto kHoldsNothing = [](auto const& wait_for_the_blocks) noexcept { wait_for_the_blocks(); };
+
 // Waits for the owner of the blocks (the posts of a wait).
 void spin_until(core::Atomic<bool> const& is_home) noexcept {
     while (!is_home.load_acquire())
@@ -1373,8 +1387,9 @@ void join_posts_each_open_envelope(TestRunnerCtx const& test) {
         }).expect("the host starts the thread that the joiner waits for");
     };
     core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
-    [[maybe_unused]] auto [is_flushed, scratch] = core::with_mut(
-        std::move(held), [&join](Blocks& blocks) noexcept { return posts_before_it_sleeps(blocks, join); });
+    [[maybe_unused]] auto [is_flushed, scratch] = core::with_mut(std::move(held), [&join](Blocks& blocks) noexcept {
+        return posts_before_it_sleeps(blocks, join, kHoldsNothing);
+    });
     CRUCIBLE_TEST_ASSERT(test, is_flushed);
     pass(test, "  join_posts_each_open_envelope: PASSED\n");
 }
@@ -1398,10 +1413,62 @@ void start_report_wait_posts_each_open_envelope(TestRunnerCtx const& test) {
     core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
     [[maybe_unused]] auto [is_flushed, scratch] =
         core::with_mut(std::move(held), [&wait_for_the_start](Blocks& blocks) noexcept {
-            return posts_before_it_sleeps(blocks, wait_for_the_start);
+            return posts_before_it_sleeps(blocks, wait_for_the_start, kHoldsNothing);
         });
     CRUCIBLE_TEST_ASSERT(test, is_flushed);
     pass(test, "  start_report_wait_posts_each_open_envelope: PASSED\n");
+}
+
+// The context of a take of a lock, which owns neither IO nor Block.
+constexpr auto kLockCtx =
+    kBg.in_row<::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Alloc,
+                                          ::foundation::effects::Effect::Div>>();
+
+// A thread whose wait sleeps by itself posts its open envelopes before the sleep: each of the
+// two polls of a session, a take of a lock, and a call of a gate whose body runs on another
+// thread.  Nobody wakes these waits, so a wait with no post keeps the blocks to its end.
+void naps_post_each_open_envelope(TestRunnerCtx const& test) {
+    namespace watch = ::fixy::session::watch;
+    core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+    [[maybe_unused]] auto [is_flushed, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+        bool const is_flushed_by_poll = posts_before_it_sleeps(
+            blocks,
+            [](core::Atomic<bool> const& is_home) noexcept {
+                watch::wait_scope wait{watch::endpoint_id{}};
+                while (!is_home.load_acquire())
+                    wait.poll(kBg);
+            },
+            kHoldsNothing);
+        bool const is_flushed_by_poll_on = posts_before_it_sleeps(
+            blocks,
+            [](core::Atomic<bool> const& is_home) noexcept {
+                ::foundation::os::NapWord const word{};
+                watch::wait_scope wait{watch::endpoint_id{}};
+                while (!is_home.load_acquire())
+                    wait.poll_on(kBg, word);
+                wait.end_on(word);
+            },
+            kHoldsNothing);
+        ::foundation::Locked<std::uint64_t> locked{};
+        bool const is_flushed_by_lock = posts_before_it_sleeps(
+            blocks,
+            [&locked](core::Atomic<bool> const& /*is_home*/) noexcept {
+                locked.with(kLockCtx, [](std::uint64_t& count) noexcept { ++count; });
+            },
+            [&locked](auto const& wait_for_the_blocks) noexcept {
+                locked.with(kLockCtx, [&wait_for_the_blocks](std::uint64_t& count) noexcept {
+                    wait_for_the_blocks();
+                    ++count;
+                });
+            });
+        ::fixy::handle::Once gate{};
+        bool const is_flushed_by_gate = posts_before_it_sleeps(
+            blocks, [&gate](core::Atomic<bool> const& /*is_home*/) noexcept { gate.call(kBg, []() noexcept {}); },
+            [&gate](auto const& wait_for_the_blocks) noexcept { gate.call(kBg, wait_for_the_blocks); });
+        return is_flushed_by_poll && is_flushed_by_poll_on && is_flushed_by_lock && is_flushed_by_gate;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_flushed);
+    pass(test, "  naps_post_each_open_envelope: PASSED\n");
 }
 
 // An address outside the window of the heap, such as an address of the C
@@ -1456,6 +1523,7 @@ int main() {
     parks_post_each_open_envelope(test);
     join_posts_each_open_envelope(test);
     start_report_wait_posts_each_open_envelope(test);
+    naps_post_each_open_envelope(test);
     pass(test, "test_alloc_remote: PASSED\n");
     return 0;
 }

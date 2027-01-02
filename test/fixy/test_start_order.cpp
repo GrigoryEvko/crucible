@@ -44,7 +44,7 @@ ReadAtStart const read_at_start{};
 int main() {
     CRUCIBLE_TEST_ASSERT(kTest, read_at_start.rate == os::tick_rate_of_process(nondet()));
     CRUCIBLE_TEST_ASSERT(kTest, read_at_start.is_span_cache_filled);
-    constexpr auto spin = kTest.in_row<eff::Row<eff::Effect::Test, eff::Effect::Div>>();
+    constexpr auto spin = kTest.in_row<eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::Div>>();
     static_cast<void>(::foundation::alloc::released_span_counts(spin));
     ::fixy::check::pass(kTest, "test_start_order: PASSED\n");
     return 0;

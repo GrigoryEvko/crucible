@@ -8,7 +8,7 @@
 // that takes a lock that it holds ends the process, in a child.  A fork while
 // a second thread writes in its section waits for the section through the
 // fork hooks of the lock, and the child sees a whole value and takes the
-// lock.
+// lock.  The wait of that hook keeps the open envelopes of its thread.
 
 #include <foundation/Locked.h>
 
@@ -17,8 +17,11 @@
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
+#include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/Layout.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/heap/RawHeap.h>
 #include <foundation/os/Fork.h>
 
 #include <cstdint>
@@ -27,16 +30,19 @@
 namespace {
 
 using ::fixy::TestRunnerCtx;
+using ::foundation::heap::RawHeap;
+namespace alloc = ::foundation::alloc;
 namespace core = ::foundation::core;
 namespace eff = ::foundation::effects;
 namespace os = ::foundation::os;
 
 using Count = ::foundation::Locked<std::uint64_t>;
 
-// The context of a spin: the row of the test context narrowed to Test and
-// Div.
+// The context of a wait for the lock: the row of the test context narrowed to Test,
+// Alloc and Div.
 [[nodiscard]] auto spin_ctx() noexcept {
-    return TestRunnerCtx{eff::testing::test()}.in_row<eff::Row<eff::Effect::Test, eff::Effect::Div>>();
+    return TestRunnerCtx{eff::testing::test()}
+        .in_row<eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::Div>>();
 }
 
 void test_a_free_lock_runs_each_body(TestRunnerCtx const& test) {
@@ -158,7 +164,20 @@ constinit ::foundation::Locked<Pair> forked_lock{};
 constinit core::Atomic<std::uint32_t> is_in_section{0U};
 constinit core::Atomic<std::uint32_t> may_leave_section{0U};
 
-void hold_forked_lock() noexcept { forked_lock.hold_for_fork(spin_ctx(), ::foundation::detail::LockedForkKey{}); }
+// The open envelopes of the heap of the forking thread, right before and right after the wait
+// of the prepare hook of the lock.
+constinit core::Atomic<std::uint64_t> open_before_the_hold{0U};
+constinit core::Atomic<std::uint64_t> open_after_the_hold{0U};
+
+[[nodiscard]] std::uint64_t count_open_envelopes() noexcept {
+    return ::foundation::alloc::current_heap().census().open_envelopes().raw();
+}
+
+void hold_forked_lock() noexcept {
+    open_before_the_hold.store_release(count_open_envelopes());
+    forked_lock.hold_for_fork(spin_ctx(), ::foundation::detail::LockedForkKey{});
+    open_after_the_hold.store_release(count_open_envelopes());
+}
 
 void give_forked_lock() noexcept { forked_lock.give_after_fork(::foundation::detail::LockedForkKey{}); }
 
@@ -174,6 +193,12 @@ void let_writer_leave() noexcept { may_leave_section.store_release(1U); }
 // the thread of the child holds, so the child takes the lock.  A child with
 // no hooks would see the second word zero, and its take would fail on the
 // claim of a thread that the child lacks.
+//
+// The section goes on for some milliseconds after the fork starts, so the wait of the hook
+// sleeps.  The thread of the fork frees a block of another heap first, so its outbox has an
+// open envelope.  A hook does no work of the heap, so the envelope is still open after the
+// wait.  The block comes from the heap itself, because a build with a sanitizer takes the
+// block of a Box from the allocator of the sanitizer, and its end opens no envelope.
 void test_a_fork_waits_for_a_section(TestRunnerCtx const& test) {
     os::register_fork_hooks(
         os::ForkHooks{.prepare = &hold_forked_lock, .parent = &give_forked_lock, .child = &give_forked_lock})
@@ -193,7 +218,13 @@ void test_a_fork_waits_for_a_section(TestRunnerCtx const& test) {
             pair.second = 7;
         });
     };
-    auto forker = [] noexcept {
+    alloc::SizeClass const block_class =
+        alloc::SizeClass::check(std::uint8_t{1}).expect("the class 1 is a class of the heap");
+    alloc::AddressWord const block_of_this_heap =
+        RawHeap::allocate(test.cap(), alloc::claim_thread_heap(test.cap().alloc), block_class);
+    auto forker = [block_class, block_of_this_heap]() noexcept {
+        eff::Test const freeing = eff::testing::test();
+        RawHeap::release_any(freeing, alloc::claim_thread_heap(freeing.alloc), block_class, block_of_this_heap);
         while (is_in_section.load_acquire() == 0U) {
             CRUCIBLE_SPIN_PAUSE;
         }
@@ -213,6 +244,8 @@ void test_a_fork_waits_for_a_section(TestRunnerCtx const& test) {
         .expect("the thread door starts the writer and the forker");
     CRUCIBLE_TEST_ASSERT(test, forked_lock.try_with([](Pair& pair) noexcept { return pair.second; })
                                    .is_some_and([](std::uint64_t second) noexcept { return second == 7; }));
+    CRUCIBLE_TEST_ASSERT(test, open_before_the_hold.load_acquire() == 1U);
+    CRUCIBLE_TEST_ASSERT(test, open_after_the_hold.load_acquire() == 1U);
 }
 
 }  // namespace

@@ -67,7 +67,7 @@
 //   A thread that sleeps posts the open envelopes of its heap first, so no block
 //   of another heap waits in its outbox (foundation/alloc/Outbox.h).  Each sleep
 //   takes the proof of that, by value, so no free runs between the two.  A thread
-//   with no such proof says why in its place (KeepsOutbox).
+//   with no such proof says why in its place (foundation/os/OutboxAnswer.h).
 //
 // Last touch
 //   A changer that ends the waits can be the last user of the word for its
@@ -102,10 +102,9 @@
 
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
-#include <foundation/alloc/Outbox.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
-#include <foundation/core/StaticText.h>
+#include <foundation/os/OutboxAnswer.h>
 #include <foundation/os/WordWait.h>
 #include <foundation/reflect/Annotation.h>
 
@@ -241,15 +240,6 @@ template <auto kState>
 concept EndsWaits = KnownState<kState> && !detail::is_waited_on(kState);
 template <auto kState>
 concept IsWaitedOn = KnownState<kState> && detail::is_waited_on(kState);
-
-// The reason why a thread sleeps with open envelopes in its outbox (the sleep).
-struct KeepsOutbox final {
-    ::foundation::core::StaticText reason;
-};
-
-// What a thread did with its outbox before its sleep.
-template <class Outbox>
-concept OutboxAnswer = std::same_as<Outbox, ::foundation::alloc::OutboxFlushed> || std::same_as<Outbox, KeepsOutbox>;
 
 // The word (the protocol).  It does not copy or move, because the kernel keys its
 // waiters by its address.

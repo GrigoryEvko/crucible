@@ -39,10 +39,14 @@ static_assert(pauses_per_trace_point != 0
                          < ~std::uint32_t{0} - pauses_per_trace_point,
               "the pauses of one sleep and of one trace point fit their count");
 // The foreground thread, a drain and a start with no Div only spin in a wait of a session.
-static_assert(!CtxMaySleepInWait<::fixy::HotFgCtx> && !CtxMaySleepInWait<::fixy::BgDrainCtx>
-                  && !CtxMaySleepInWait<::fixy::ColdInitCtx>,
-              "a wait sleeps only in a context that owns Div");
-static_assert(CtxMaySleepInWait<::fixy::BgLoadCtx> && CtxMaySleepInWait<::fixy::TestRunnerCtx>);
+// A context with Div and no Alloc has no poll that sleeps, because its thread could not post
+// its outbox.
+namespace eff = ::foundation::effects;
+using DivAlone = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Div>>;
+static_assert(!eff::CtxMayDoze<::fixy::HotFgCtx> && !eff::CtxMayDoze<::fixy::BgDrainCtx>
+                  && !eff::CtxMayDoze<::fixy::ColdInitCtx> && !eff::CtxMayDoze<DivAlone>,
+              "a wait sleeps only in a context that owns Div and Alloc");
+static_assert(eff::CtxMayDoze<::fixy::BgLoadCtx> && eff::CtxMayDoze<::fixy::TestRunnerCtx>);
 
 // A wait traces first at suspect_after_trace_points, and then each
 // confirm_after_trace_points.  A confirm of zero traces at each trace point.

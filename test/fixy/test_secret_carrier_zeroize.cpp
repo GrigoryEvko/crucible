@@ -253,7 +253,8 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // The context of the build of a lazy value and of the counts of the cache.
 constexpr auto kTest =
     ::fixy::TestRunnerCtx{::foundation::effects::testing::test()}
-        .in_row<::foundation::effects::Row<::foundation::effects::Effect::Test, ::foundation::effects::Effect::Div>>();
+        .in_row<::foundation::effects::Row<::foundation::effects::Effect::Test, ::foundation::effects::Effect::Alloc,
+                                           ::foundation::effects::Effect::Div>>();
 
 // The holders that keep a Secret in raw bytes, each with a fill.  The one
 // filler of the slot is the class itself.

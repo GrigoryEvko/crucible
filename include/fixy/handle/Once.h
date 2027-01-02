@@ -19,6 +19,7 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
@@ -27,6 +28,7 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Report.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/effects/DozeRight.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/ClaimRegistry.h>
 #include <foundation/os/WaitEngine.h>
@@ -90,10 +92,10 @@ namespace fixy::handle {
 // foundation/os/WaitEngine.h), and a call after the end of the body reads no
 // counter of the core.  A long body, such as the load of the facts of a host, takes
 // milliseconds, and the losers then sleep between two reads (long back-off of that
-// header).  A wait with no exit carries
-// Div (foundation/effects/Effect.h), so call and get_or_init take the context
-// of the caller, and the context owns Div.  The context of the hot path owns
-// no atom.
+// header).  A wait with no exit carries Div (foundation/effects/Effect.h), and a
+// loser posts its outbox before each sleep.  So call and get_or_init take the
+// context of the caller, and the context owns Div and Alloc
+// (foundation/effects/DozeRight.h).  The context of the hot path owns no atom.
 //
 // The word of a gate holds the states of a claim of foundation/os/ClaimRegistry.h:
 // free before the body, a claim with the mark of the process while the body runs,
@@ -140,9 +142,10 @@ class Once : ::foundation::Pinned<Once> {
     // ends.  The wait is a function of its own, so its locals are not in the
     // scope of the call of the body.  A body that can throw then needs no
     // cleanup of them in a caller with noexcept, which under ThreadSanitizer
-    // would call __cxa_call_terminate of libstdc++.
+    // would call __cxa_call_terminate of libstdc++.  The tag is for the post of the
+    // outbox before a sleep.
     template <bool OfALazy>
-    void wait_for_the_body_() const noexcept {
+    void wait_for_the_body_(::foundation::effects::cap::Alloc alloc) const noexcept {
         auto const has_run = [this]() noexcept {
             std::uint32_t const seen = state_.load_acquire();
             if constexpr (OfALazy) {
@@ -157,7 +160,9 @@ class Once : ::foundation::Pinned<Once> {
         auto const state = [this]() noexcept {
             return ::foundation::core::widen<std::uint64_t>(state_.load_acquire());
         };
-        ::foundation::os::WaitEngine::back_off_until(::foundation::os::SpinSite::once_wait, backoff, has_run, state);
+        auto const before_sleep = [alloc]() noexcept { return ::foundation::alloc::flush_thread_outbox(alloc); };
+        ::foundation::os::WaitEngine::back_off_until(::foundation::os::SpinSite::once_wait, backoff, has_run, state,
+                                                     before_sleep);
     }
 
     // True when the calling thread claimed the body, and false after the end of the
@@ -165,7 +170,7 @@ class Once : ::foundation::Pinned<Once> {
     // thread this process lacks, so the call takes it over.  Only the end of a Lazy
     // closes a gate, so only the call of a Lazy tests the closed state.
     template <bool OfALazy>
-    [[nodiscard, gnu::cold, gnu::noinline]] bool claim_or_wait_() noexcept {
+    [[nodiscard, gnu::cold, gnu::noinline]] bool claim_or_wait_(::foundation::effects::cap::Alloc alloc) noexcept {
         std::uint32_t const mark = ::foundation::os::detail::claim_mark_after_arm();
         for (;;) {
             std::uint32_t const seen = state_.load_acquire();
@@ -176,7 +181,7 @@ class Once : ::foundation::Pinned<Once> {
                 }
             }
             if (::foundation::os::detail::is_claim_of(seen, mark)) {
-                wait_for_the_body_<OfALazy>();
+                wait_for_the_body_<OfALazy>(alloc);
                 return false;
             }
             if (state_.cas_acq_rel(seen, ::foundation::os::detail::claiming_word(mark)).is_ok()) return true;
@@ -184,12 +189,13 @@ class Once : ::foundation::Pinned<Once> {
     }
 
     // The body of call.  A call after the end of the body is one load.
-    template <bool OfALazy, typename F>
-    void run_once_(F&& f) noexcept(noexcept(std::forward<F>(f)())) {
+    template <bool OfALazy, ::foundation::effects::CtxMayDoze Ctx, typename F>
+    void run_once_(Ctx const& ctx, F&& f) noexcept(noexcept(std::forward<F>(f)())) {
         if (done()) [[likely]] {
             return;
         }
-        if (claim_or_wait_<OfALazy>()) {
+        if (claim_or_wait_<OfALazy>(
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx))) {
             ::foundation::linear::call_lent(std::forward<F>(f));
             state_.store_release(::foundation::os::detail::kClaimPublished);
         }
@@ -210,27 +216,24 @@ public:
     // (parks_its_caller of foundation/Transfer.h): a join in f could help with a
     // job that calls the same gate, and that call would wait for its own thread.
     template <typename Ctx, typename F>
-        requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
-              && ::foundation::linear::LentCall<F> && ::foundation::linear::HoldsNoLinearValue<F>
-              && ::foundation::transfer::ReachesNoParkingDoor<F>
-    void call(Ctx const& /*ctx*/, F&& f) noexcept(noexcept(std::forward<F>(f)())) {
-        run_once_<false>(std::forward<F>(f));
+        requires ::foundation::effects::CtxMayDoze<Ctx> && ::foundation::linear::LentCall<F>
+              && ::foundation::linear::HoldsNoLinearValue<F> && ::foundation::transfer::ReachesNoParkingDoor<F>
+    void call(Ctx const& ctx, F&& f) noexcept(noexcept(std::forward<F>(f)())) {
+        run_once_<false>(ctx, std::forward<F>(f));
     }
 
     // An f that holds a linear value by value binds to this overload, so the
     // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
     // The overload tests no call, as the twin of call_lent does.
     template <typename Ctx, typename F>
-        requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
-                  && ::foundation::core::LinearBody<F>
+        requires ::foundation::effects::CtxMayDoze<Ctx> && ::foundation::core::LinearBody<F>
     void call(Ctx const& ctx, F&& f) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // An f that reaches a door that parks its caller binds to this overload, so the
     // refusal gives its reason.
     template <typename Ctx, typename F>
-        requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
-                  && ::foundation::linear::LentCall<F> && ::foundation::linear::HoldsNoLinearValue<F>
-                  && (!::foundation::transfer::ReachesNoParkingDoor<F>)
+        requires ::foundation::effects::CtxMayDoze<Ctx> && ::foundation::linear::LentCall<F>
+                  && ::foundation::linear::HoldsNoLinearValue<F> && (!::foundation::transfer::ReachesNoParkingDoor<F>)
     void call(Ctx const& ctx, F&& f) = delete(CRUCIBLE_PARKING_BUILD_REFUSAL);
 
     [[nodiscard]] bool done() const noexcept {
@@ -307,11 +310,10 @@ public:
     // worker and no host of a pool, as at the gate (Once::call).
     template <class... Refused, typename Ctx, typename F, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
         requires(sizeof...(Refused) == 0)
-             && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
-             && ::foundation::linear::LentCallTo<T, F> && ::foundation::linear::HoldsNoLinearValue<F>
-             && ::foundation::transfer::ReachesNoParkingDoor<F>
+             && ::foundation::effects::CtxMayDoze<Ctx> && ::foundation::linear::LentCallTo<T, F>
+             && ::foundation::linear::HoldsNoLinearValue<F> && ::foundation::transfer::ReachesNoParkingDoor<F>
     [[nodiscard]] ::foundation::core::Ref<T, ::foundation::core::carrier_brand_t<T, Fresh>>
-    get_or_init(Ctx const& /*ctx*/, F&& f) noexcept {
+    get_or_init(Ctx const& ctx, F&& f) noexcept {
         static_assert(::foundation::linear::HoldsNoLinearValue<T>,
                       "Lazy: the gate lends its value and never gives it out, so a linear value would be lost at its "
                       "end: keep the value in an owner that consumes it");
@@ -320,7 +322,7 @@ public:
         // A derived one reads false for a lambda whose call operator is
         // not itself declared noexcept, and the warning that infers
         // from the body then flags the mismatch.
-        once_.template run_once_<true>([&]() noexcept {
+        once_.template run_once_<true>(ctx, [&]() noexcept {
             ::new(static_cast<void*>(storage_)) T(::foundation::linear::call_lent(std::forward<F>(f)));
         });
         return ::foundation::core::LazyRefDoor::lend_<::foundation::core::carrier_brand_t<T, Fresh>>(*storage_ptr_());
@@ -330,18 +332,15 @@ public:
     // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
     // The overload tests no call, as the twin of call_lent does.
     template <class... Refused, typename Ctx, typename F>
-        requires(sizeof...(Refused) == 0)
-                 && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
-                 && ::foundation::core::LinearBody<F>
+        requires(sizeof...(Refused) == 0) && ::foundation::effects::CtxMayDoze<Ctx> && ::foundation::core::LinearBody<F>
     void get_or_init(Ctx const& ctx, F&& f) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // An f that reaches a door that parks its caller binds to this overload, so the
     // refusal gives its reason.
     template <class... Refused, typename Ctx, typename F>
         requires(sizeof...(Refused) == 0)
-                 && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
-                 && ::foundation::linear::LentCallTo<T, F> && ::foundation::linear::HoldsNoLinearValue<F>
-                 && (!::foundation::transfer::ReachesNoParkingDoor<F>)
+                 && ::foundation::effects::CtxMayDoze<Ctx> && ::foundation::linear::LentCallTo<T, F>
+                 && ::foundation::linear::HoldsNoLinearValue<F> && (!::foundation::transfer::ReachesNoParkingDoor<F>)
     void get_or_init(Ctx const& ctx, F&& f) = delete(CRUCIBLE_PARKING_BUILD_REFUSAL);
 
     // The value as a Ref, or none before the end of the build.  Another

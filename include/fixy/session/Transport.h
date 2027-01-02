@@ -59,7 +59,9 @@ namespace fixy::session {
 // not see it, so each operation refuses it with [Transport_Shape].
 //
 // A wait of the handle sleeps after a short spin when the context of the step
-// owns Effect::Div, and it only spins else (the polls of wait_scope).  The step
+// owns Effect::Div, and it only spins else (the polls of wait_scope).  Such a
+// context owns Effect::Alloc too, because the thread posts its outbox before
+// each sleep.  The step
 // over a transport of the caller names no context, so it spins.  A declared call
 // whose thread can sleep gives a context of its own to poll(ctx).
 //
@@ -338,13 +340,19 @@ concept WakesItsWriter = ChannelPole<std::remove_const_t<Resource>> && HasPoleTa
                              } noexcept -> std::same_as<WaitWordRef>;
                          };
 
+// A step whose thread sleeps in a long wait: its context owns Div.  A poll that sleeps asks
+// for Alloc too (CtxMayDoze of foundation/effects/DozeRight.h).  So a context with Div and no
+// Alloc meets the refused twin of that poll, and it gets no spin with no end in its place.
+template <typename Ctx>
+concept WaitsInSleeps = ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>;
+
 // One poll of a wait on the Resource, in the context of the step: a pause, a doze, or a
 // sleep that the peer ends when it notifies the word of the cause.  The type of the context
 // decides if the thread can sleep.
 template <WaitsFor Cause, typename Ctx, typename Resource>
 [[gnu::always_inline]] inline void poll_wait([[maybe_unused]] Ctx const& ctx, watch::wait_scope& wait,
                                              [[maybe_unused]] Resource const& resource) noexcept {
-    if constexpr (!watch::CtxMaySleepInWait<Ctx>) {
+    if constexpr (!WaitsInSleeps<Ctx>) {
         wait.poll();
     } else if constexpr (Cause == WaitsFor::message && WakesItsReader<Resource>) {
         wait.poll_on(ctx, *pole_table_t<Resource>::wait_word(resource));
@@ -361,9 +369,9 @@ template <WaitsFor Cause, typename Ctx, typename Resource>
 template <WaitsFor Cause, typename Ctx, typename Resource>
 [[gnu::always_inline]] inline void end_wait([[maybe_unused]] watch::wait_scope& wait,
                                             [[maybe_unused]] Resource const& resource) noexcept {
-    if constexpr (watch::CtxMaySleepInWait<Ctx> && Cause == WaitsFor::message && WakesItsReader<Resource>) {
+    if constexpr (WaitsInSleeps<Ctx> && Cause == WaitsFor::message && WakesItsReader<Resource>) {
         wait.end_on(*pole_table_t<Resource>::wait_word(resource));
-    } else if constexpr (watch::CtxMaySleepInWait<Ctx> && Cause == WaitsFor::room && WakesItsWriter<Resource>) {
+    } else if constexpr (WaitsInSleeps<Ctx> && Cause == WaitsFor::room && WakesItsWriter<Resource>) {
         wait.end_on(*pole_table_t<Resource>::room_word(resource));
     }
 }

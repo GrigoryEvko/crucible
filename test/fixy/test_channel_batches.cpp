@@ -370,8 +370,11 @@ template <InBody Act>
         bool is_right = end.try_push_batch(first) == before;
         static_cast<void>(steps.filled.fetch_add_acq_rel(1));
         steps.events.notify_all(bg);
+        auto const keep = []() noexcept {
+            return ::foundation::os::KeepsOutbox{"a producer of the test frees nothing"};
+        };
         for (::foundation::os::Doze doze{}; !steps.is_in_body.load_acquire();)
-            static_cast<void>(doze.step());
+            static_cast<void>(doze.step(keep));
 
         std::size_t const pushed = end.try_push_batch(rest);
         if constexpr (Act == InBody::meets_a_full_lane) {

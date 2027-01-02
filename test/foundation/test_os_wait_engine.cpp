@@ -346,8 +346,24 @@ void test_a_gap_of_a_back_off_counts_one_sign(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, os::spin_signs_of(nondet, os::SpinSite::once_wait).raw() == before_other.raw());
 }
 
+// The answer of a thread for its outbox, which counts the sleeps that ask for it.
+class CountsSleeps final {
+public:
+    explicit CountsSleeps(std::uint32_t& sleeps) noexcept : sleeps_{sleeps} {}
+
+    [[nodiscard]] os::KeepsOutbox operator()() const noexcept {
+        ++sleeps_;
+        return os::KeepsOutbox{"this thread of the test freed nothing"};
+    }
+
+private:
+    std::uint32_t& sleeps_;
+};
+constexpr auto kKeep = []() noexcept { return os::KeepsOutbox{"this thread of the test freed nothing"}; };
+
 // The reads of the counter of one back-off whose predicate holds at the call holds_at.  The
-// progress is none, or the calls of the predicate divided by calls_of_a_step.
+// progress is none, or the calls of the predicate divided by calls_of_a_step.  The sleeps are
+// the calls of the answer for the outbox.
 [[nodiscard]] std::uint64_t count_reads_of_a_back_off(TestCounter counter, std::uint64_t holds_at) noexcept {
     std::uint64_t calls = 0;
     auto const holds = [&calls, holds_at]() noexcept { return ++calls == holds_at; };
@@ -355,15 +371,25 @@ void test_a_gap_of_a_back_off_counts_one_sign(TestRunnerCtx const& test) {
     os::WaitEngine::back_off_until_with_counter(counter, budget_with_gap(500), os::SpinSite::spin_gate, backoff, holds);
     return counter.reads();
 }
-[[nodiscard]] std::uint64_t count_reads_beside_a_progress(TestCounter counter, std::uint64_t holds_at,
-                                                          std::uint64_t calls_of_a_step) noexcept {
+struct LongBackOff final {
+    std::uint64_t reads = 0;
+    std::uint32_t sleeps = 0;
+};
+[[nodiscard]] LongBackOff run_beside_a_progress(TestCounter counter, std::uint64_t holds_at,
+                                                std::uint64_t calls_of_a_step) noexcept {
     std::uint64_t calls = 0;
+    std::uint32_t sleeps = 0;
     auto const holds = [&calls, holds_at]() noexcept { return ++calls == holds_at; };
     auto const progress = [&calls, calls_of_a_step]() noexcept { return calls / calls_of_a_step; };
+    CountsSleeps const before_sleep{sleeps};
     os::BackOffTurns backoff = os::BackOffTurns::first();
     os::WaitEngine::back_off_until_with_counter(counter, budget_with_gap(500), os::SpinSite::locked_claim, backoff,
-                                                holds, progress);
-    return counter.reads();
+                                                holds, progress, before_sleep);
+    return LongBackOff{.reads = counter.reads(), .sleeps = sleeps};
+}
+[[nodiscard]] std::uint64_t count_reads_beside_a_progress(TestCounter counter, std::uint64_t holds_at,
+                                                          std::uint64_t calls_of_a_step) noexcept {
+    return run_beside_a_progress(counter, holds_at, calls_of_a_step).reads;
 }
 
 // A back-off whose progress stands still takes one sleep after its spin, and then it spins
@@ -385,6 +411,12 @@ void test_a_long_back_off_sleeps(TestRunnerCtx const& test) {
     // the first call after it reads the predicate after the sleep.
     CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(loses_the_core, 5 + kLook, kStandsStill) == 2);
     CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(loses_the_core, 6 + kLook, kStandsStill) == 3);
+    // Each sleep asks for the answer one time, and a wait that ends in its last look sleeps
+    // one time less.
+    CRUCIBLE_TEST_ASSERT(test, run_beside_a_progress(steps, 14 + kLook, kStandsStill).sleeps == 0);
+    CRUCIBLE_TEST_ASSERT(test, run_beside_a_progress(steps, 15 + kLook, kStandsStill).sleeps == 1);
+    CRUCIBLE_TEST_ASSERT(test, run_beside_a_progress(steps, 2 * (14 + kLook), kStandsStill).sleeps == 1);
+    CRUCIBLE_TEST_ASSERT(test, run_beside_a_progress(steps, 2 * (14 + kLook) + 1, kStandsStill).sleeps == 2);
     // The back-off reads the counter after 1023 turns in the first line, and after 31 turns
     // in the second one.
     CRUCIBLE_TEST_ASSERT(test, count_reads_of_a_back_off(steps, 15) == 128);
@@ -557,27 +589,30 @@ void test_the_lent_wait(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, held.reads == 1 && held.parks == 0);
 }
 
-// A doze spins for kDozeSpin, and a turn counts no pause.  Then each step is a sleep, and it
-// stands for the pauses of its time: 50 microseconds first, and twice the time up to one
-// millisecond.
+// A doze spins for kDozeSpin, and a turn counts no pause and asks for no answer.  Then each
+// step asks for the answer for the outbox and sleeps.  The sleep stands for the pauses of its
+// time: 50 microseconds first, and twice the time up to one millisecond.
 void test_a_doze_spins_and_then_sleeps(TestRunnerCtx const& test) {
+    std::uint32_t answers = 0;
+    CountsSleeps const before_sleep{answers};
     os::Doze doze{};
-    os::SpinPauses step = doze.step();
+    os::SpinPauses step = doze.step(before_sleep);
     CRUCIBLE_TEST_ASSERT(test, doze.count_sleeps() == 0);
     while (doze.count_sleeps() == 0) {
-        CRUCIBLE_TEST_ASSERT(test, step.raw() == 0);
-        step = doze.step();
+        CRUCIBLE_TEST_ASSERT(test, step.raw() == 0 && answers == 0);
+        step = doze.step(before_sleep);
     }
     std::uint32_t microseconds = 50;
     for (std::uint32_t sleeps = 1; sleeps <= 7; ++sleeps) {
-        CRUCIBLE_TEST_ASSERT(test, doze.count_sleeps() == sleeps);
+        CRUCIBLE_TEST_ASSERT(test, doze.count_sleeps() == sleeps && answers == sleeps);
         CRUCIBLE_TEST_ASSERT(test, step.raw() == microseconds * 1000 / os::kDozePauseNanos);
         microseconds = ::foundation::core::min(2 * microseconds, os::kLongestDoze.microseconds());
-        step = doze.step();
+        step = doze.step(before_sleep);
     }
     // A new wait spins again.
     os::Doze next{};
-    CRUCIBLE_TEST_ASSERT(test, next.step().raw() == 0 && next.count_sleeps() == 0);
+    answers = 0;
+    CRUCIBLE_TEST_ASSERT(test, next.step(before_sleep).raw() == 0 && next.count_sleeps() == 0 && answers == 0);
 }
 
 // A doze on a word marks the word after its spin, and makes the pauses of about one
@@ -588,19 +623,24 @@ void test_a_doze_on_a_word_naps_after_its_mark(TestRunnerCtx const& test) {
     os::NapWord const word{};
     word.notify();
     CRUCIBLE_TEST_ASSERT(test, word.count_wakes() == 0);
+    std::uint32_t answers = 0;
+    CountsSleeps const before_sleep{answers};
     os::Doze doze{};
     while (!word.is_marked()) {
-        CRUCIBLE_TEST_ASSERT(test, doze.step_on(word).raw() == 0 && doze.count_sleeps() == 0);
+        CRUCIBLE_TEST_ASSERT(test, doze.step_on(word, before_sleep).raw() == 0 && doze.count_sleeps() == 0);
     }
     word.notify();
     CRUCIBLE_TEST_ASSERT(test, word.count_wakes() == 0 && !word.is_marked());
     // A notifier can also take the mark right before the nap, and then no nap begins.
     CRUCIBLE_TEST_ASSERT(test, word.nap(os::Nap::longest()) == os::NapEnd::refused && word.count_naps() == 0);
+    // The pauses before the nap ask for no answer, and the nap asks for one.
+    CRUCIBLE_TEST_ASSERT(test, answers == 0);
     std::uint32_t pauses = 0;
     while (doze.count_sleeps() == 0) {
-        static_cast<void>(doze.step_on(word));
+        static_cast<void>(doze.step_on(word, before_sleep));
         ++pauses;
     }
+    CRUCIBLE_TEST_ASSERT(test, answers == 1);
     // The rest of the pauses after the first mark, those after the second one, and the nap.
     std::uint32_t const check = os::doze_budget_of_process(test.cap().nondet).check_pauses().raw();
     CRUCIBLE_TEST_ASSERT(test, pauses == 2 * check);
@@ -631,7 +671,7 @@ void test_a_doze_on_a_word_naps_after_its_mark(TestRunnerCtx const& test) {
 void test_a_doze_learns_when_its_cause_comes(TestRunnerCtx const& test) {
     os::NapWord const word{};
     os::Doze spins{};
-    static_cast<void>(spins.step_on(word));
+    static_cast<void>(spins.step_on(word, kKeep));
     CRUCIBLE_TEST_ASSERT(test, !word.is_marked());
     spins.end_on(word);
     CRUCIBLE_TEST_ASSERT(test, word.guess() == os::WaitGuess{});
@@ -639,7 +679,7 @@ void test_a_doze_learns_when_its_cause_comes(TestRunnerCtx const& test) {
     os::WaitGuess const some_late = guess_after_late_waits(5);
     word.keep_guess(some_late);
     os::Doze ends_in_its_spin{};
-    static_cast<void>(ends_in_its_spin.step_on(word));
+    static_cast<void>(ends_in_its_spin.step_on(word, kKeep));
     ends_in_its_spin.end_on(word);
     CRUCIBLE_TEST_ASSERT(test, word.guess() == some_late.after(os::CauseCame::inside_the_spin));
 
@@ -648,13 +688,13 @@ void test_a_doze_learns_when_its_cause_comes(TestRunnerCtx const& test) {
     os::Doze{}.end_on(word);
     CRUCIBLE_TEST_ASSERT(test, word.guess() == all_late);
     os::Doze naps_at_once{};
-    static_cast<void>(naps_at_once.step_on(word));
+    static_cast<void>(naps_at_once.step_on(word, kKeep));
     CRUCIBLE_TEST_ASSERT(test, word.is_marked());
     auto const takes_the_nap = [&word, &naps_at_once](os::Nap nap) noexcept {
         std::uint32_t const sleeps = naps_at_once.count_sleeps();
         std::uint32_t pauses = 0;
         while (naps_at_once.count_sleeps() == sleeps) {
-            pauses = naps_at_once.step_on(word).raw();
+            pauses = naps_at_once.step_on(word, kKeep).raw();
         }
         return pauses == nap.microseconds() * 1000 / os::kDozePauseNanos;
     };
@@ -672,7 +712,7 @@ void test_a_doze_learns_when_its_cause_comes(TestRunnerCtx const& test) {
     auto waiter = [&word, &value]() noexcept {
         os::Doze doze{};
         while (value.load_acquire() == 0) {
-            static_cast<void>(doze.step_on(word));
+            static_cast<void>(doze.step_on(word, kKeep));
         }
         doze.end_on(word);
     };

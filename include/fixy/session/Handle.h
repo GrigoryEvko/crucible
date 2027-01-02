@@ -4159,7 +4159,7 @@ class SessionMintDoor final : ::foundation::NoObject<SessionMintDoor> {
         using Forked = ForkedChannelResult<Parent, Brand>;
         // A side that can sleep dozes while it waits, and the spin of a doze follows the CPU
         // allowance of the process.
-        if constexpr (watch::CtxMaySleepInWait<Ctx>) ::fixy::time::detail::settle_cpu_allowance_();
+        if constexpr (detail::WaitsInSleeps<Ctx>) ::fixy::time::detail::settle_cpu_allowance_();
         return ::fixy::concurrent::mint_permission_fork<SelfTag, PeerTag>(ctx, std::move(parent), std::move(self_side),
                                                                           std::move(peer_side))
             .match(
