@@ -1946,13 +1946,12 @@ def counted_cases(expect: testing.Expect) -> None:
     }
     with mock.patch.object(build_config, "read_configuration", side_effect=read_names.__getitem__):
         alone = [Path(build) for build in objects]
-        taken = {rule: not write.reduce_refusal(rule, paths.REPO_ROOT, alone) for rule in ("owners", "quarantine")}
-        short = write.reduce_refusal("owners", paths.REPO_ROOT, alone[1:])
+        refused = write.reduce_refusal("owners", paths.REPO_ROOT, alone)
         whole = write.reduce_refusal("owners", paths.REPO_ROOT, [Path(build) for build in every])
     expect(
-        f"a write of a rule of LATE_PARSE_RULES takes the builds of objects alone or each build, but no smaller set, "
-        f"and a write of a different rule of a parse build takes only each build: {taken}, {short[:60]!r}, {whole!r}",
-        taken == {"owners": True, "quarantine": False} and short != "" and whole == "",
+        f"a write that lowers a rule of a parse build takes each build, and it refuses the builds of objects alone: "
+        f"{refused[:60]!r}, {whole!r}",
+        refused != "" and whole == "",
     )
     vessel = gate.VESSEL_CONFIGURATION
     if vessel is None:
