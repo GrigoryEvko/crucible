@@ -441,16 +441,14 @@ private:
     static constexpr uint32_t GAP_BLOCKS = 2 * CAPACITY / GAP_BLOCK_OPS;
     using GapBlock = ::fixy::Index<GAP_BLOCKS>;
     [[nodiscard]] static GapBlock gap_block_of_(uint64_t position) noexcept {
-        return GapBlock::check(position / GAP_BLOCK_OPS % GAP_BLOCKS)
-            .expect("a block modulo GAP_BLOCKS is below GAP_BLOCKS");
+        return GapBlock::mask(position / GAP_BLOCK_OPS);
     }
     alignas(64)::fixy::FixedArray<::fixy::Atomic<uint64_t>, GAP_BLOCKS> gap_ends_{};
 
-    // The slot of a counter of the ring: its low bits.  The mask keeps the
-    // slot below CAPACITY, so the optimizer removes the check.
+    // The slot of a counter of the ring: its low bits.
     using RingSlot = ::fixy::Index<CAPACITY>;
     [[nodiscard]] CRUCIBLE_INLINE static RingSlot mask_slot_(uint64_t counter) noexcept {
-        return RingSlot::check(counter & MASK).expect("a masked counter of the ring is below CAPACITY");
+        return RingSlot::mask(counter);
     }
 
 public:

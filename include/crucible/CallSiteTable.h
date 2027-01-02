@@ -153,10 +153,9 @@ struct CallSiteTable {
     [[nodiscard]] uint32_t size() const { return static_cast<uint32_t>(entries.size()); }
 
 private:
-    // The slot of a probe position.  The mask keeps the slot below SET_CAP,
-    // so the optimizer removes the check.
+    // The slot of a probe position: its low bits.
     [[nodiscard]] static ::fixy::Index<SET_CAP> slot_of_(uint32_t position) noexcept {
-        return ::fixy::Index<SET_CAP>::check(position & SET_MASK).expect("the mask keeps a slot below SET_CAP");
+        return ::fixy::Index<SET_CAP>::mask(position);
     }
 };
 

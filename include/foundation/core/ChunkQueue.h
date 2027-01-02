@@ -191,7 +191,7 @@ class [[nodiscard]] ChunkQueue final {
 
     // The place of a row in its chunk.
     [[nodiscard]] CRUCIBLE_INLINE static constexpr Index<N> place_of_(std::uint64_t position) noexcept {
-        return Index<N>::check(position & (N - 1)).expect("a mask of the low bits is below a power of two");
+        return Index<N>::mask(position);
     }
 
     // The end of the process at a held row with no chunk, which no door of the

@@ -299,8 +299,7 @@ struct IterationDetector {
         // The held mark that is age marks older than the newest one.
         [[nodiscard]] uint64_t at_age(uint32_t age) const noexcept {
             CRUCIBLE_PRE(age < count_);
-            return marks_.at(Slot::check((next_ + MARKS_HELD - 1 - age) % MARKS_HELD)
-                                 .expect("a slot modulo MARKS_HELD is below MARKS_HELD"));
+            return marks_.at(Slot::mask(next_ + MARKS_HELD - 1 - age));
         }
 
         [[nodiscard]] uint32_t count() const noexcept { return count_; }
@@ -364,8 +363,7 @@ struct IterationDetector {
         // The held forward that is age forwards older than the newest one.
         [[nodiscard]] Forward at_age(uint32_t age) const noexcept {
             CRUCIBLE_PRE(age < count_);
-            return forwards_.at(Slot::check((next_ + FORWARDS_HELD - 1 - age) % FORWARDS_HELD)
-                                    .expect("a slot modulo FORWARDS_HELD is below FORWARDS_HELD"));
+            return forwards_.at(Slot::mask(next_ + FORWARDS_HELD - 1 - age));
         }
 
         [[nodiscard]] uint32_t count() const noexcept { return count_; }

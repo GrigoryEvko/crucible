@@ -156,7 +156,7 @@ private:
             return RowOfBlock::check(row).expect(kInside);
         }
         [[nodiscard]] static constexpr ::fixy::Index<kLaneCount> lane_of_(uint32_t node) noexcept {
-            return ::fixy::Index<kLaneCount>::check(node % kLaneCount).expect(kInside);
+            return ::fixy::Index<kLaneCount>::mask(node);
         }
 
         // True when a life can hold a whole group, so it needs the level of the groups.

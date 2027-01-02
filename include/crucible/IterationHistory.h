@@ -482,8 +482,7 @@ private:
     // bucket that holds fewer slots than it has places.
     static void put_(Bucket& bucket, uint64_t hash, IterationWindowSlot slot) noexcept {
         const auto place_of = [hash](uint64_t probe) noexcept {
-            return ::fixy::Index<BUCKET_SLOTS>::check(((hash >> 32) + probe) % BUCKET_SLOTS)
-                .expect("a slot of a bucket");
+            return ::fixy::Index<BUCKET_SLOTS>::mask((hash >> 32) + probe);
         };
         uint64_t probe = 0;
         while (!bucket.at(place_of(probe)).is_empty())
