@@ -2,7 +2,6 @@
 
 #include <fixy/os/SpinLock.h>
 
-#include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Ref.h>
 
@@ -197,21 +196,12 @@ static_assert(
     && std::is_same_v<detail::gate_body_args_t<TakesData, HeldProbe, LockedData>, detail::BodyArgs<LockedData&>>);
 static_assert(GateBody<TakesHeld, detail::BodyArgs<HeldProbe const&, LockedData&>>
               && GateBody<TakesData, detail::BodyArgs<LockedData&>>);
-static_assert(ReachesNoGateContext<KeepsNarrowContext> && !ReachesNoGateContext<KeepsContext>
-              && !ReachesNoGateContext<KeepsHeldContext>);
+static_assert(eff::ReachesNoWaitContext<KeepsNarrowContext> && !eff::ReachesNoWaitContext<KeepsContext>
+              && !eff::ReachesNoWaitContext<KeepsHeldContext>);
 static_assert(!GateBody<KeepsContext, detail::BodyArgs<LockedData&>>
               && GateContextBody<KeepsContext, detail::BodyArgs<LockedData&>>
               && GateBody<KeepsNarrowContext, detail::BodyArgs<LockedData&>>);
-// A source by value builds a context of any row, so it is a hit too, and an
-// erased object hides what it names.
-struct KeepsSource {
-    eff::Bg source;
-};
-struct KeepsErased {
-    ::foundation::core::ErasedAddress erased;
-};
-static_assert(!ReachesNoGateContext<KeepsSource> && !ReachesNoGateContext<KeepsErased>);
-static_assert(ReachesNoGateContext<LockedData> && ReachesNoGateContext<LockHold<UnwitnessedBlockingLock>>);
+static_assert(eff::ReachesNoWaitContext<LockedData> && eff::ReachesNoWaitContext<LockHold<UnwitnessedBlockingLock>>);
 
 // The door with no context of a Locked has one friend: the owner that the
 // mark of the tag names.  A tag that names a class with no mark, and a tag

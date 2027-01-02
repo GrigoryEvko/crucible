@@ -351,7 +351,8 @@ public:
 
 // The body of write_content: it takes the sink by reference, and it gives void or a ContentEnd.
 // It keeps no borrow and reaches no end of the loop, because a second content inside of this one
-// would mix the parts of the two.
+// would mix the parts of the two.  It can wait, for example for a file: it holds an empty chunk,
+// and the reader never waits for a place.
 template <class Body, class Loop, class Sink>
 concept ContentBody = ::foundation::core::FrameGates<Body> && ::foundation::linear::LentNothrowCall<Body&, Sink&>
                    && (std::is_void_v<::foundation::linear::lent_result_t<Body&, Sink&>>

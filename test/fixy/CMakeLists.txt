@@ -6350,6 +6350,9 @@ fixy_neg_compile_test(neg_stream_ring_visit_body_holds_the_position
 fixy_neg_compile_test(neg_spsc_ring_visit_body_holds_the_position
   "no matching function for call to .fixy::concurrent::SpscRing<long unsigned int, 64, .anonymous.::Owner>::try_visit_deferred_proven\\("
   "the expression .\\(ReachesNoWriterOf<typename std::remove_cvref<_Tp>::type, Positions> && \\.\\.\\.\\) .*::DeferredPosition}\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_spsc_ring_visit_body_can_sleep
+  "no matching function for call to .fixy::concurrent::SpscRing<long unsigned int, 64, .anonymous.::Owner>::try_visit_deferred_proven\\("
+  "required for the satisfaction of .ReachesNoWaitContext<Body>")
 fixy_neg_compile_test(neg_stream_ring_visit_body_holds_an_erased_object
   "no matching function for call to .fixy::concurrent::StreamRing<long unsigned int, 64, .anonymous.::Owner>::try_visit_proven\\("
   "required for the satisfaction of .ReachesNoErasedObject<Body>")
@@ -6737,6 +6740,9 @@ fixy_neg_compile_test(neg_channel_batch_body_reaches_its_consumer
 fixy_neg_compile_test(neg_channel_batch_body_holds_an_erased_object
   "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, "
   "required for the satisfaction of .ReachesNoErasedObject<Body>")
+fixy_neg_compile_test(neg_channel_batch_body_can_spin
+  "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, "
+  "required for the satisfaction of .ReachesNoWaitContext<Body>")
 fixy_neg_compile_test(neg_channel_batch_of_a_box_word
   "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, "
   "required for the satisfaction of .RingLendValue<")

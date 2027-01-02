@@ -322,6 +322,7 @@
 #include <foundation/core/RingCells.h>
 #include <foundation/core/TypeWalk.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/effects/WaitReach.h>
 #include <foundation/os/WaitBudget.h>
 
 #include <bit>
@@ -370,6 +371,9 @@ namespace detail {
 // It reaches no writer of the ring and no writer of a position of its consumer.
 // It also reaches no erased object, such as a pointer to void or a CallRef,
 // because no gate sees what stands behind it (foundation/core/Frame.h).
+// It reaches no context that can wait (foundation/effects/WaitReach.h): the consumer
+// holds the places of the items until the body returns, so a body that waits for the
+// producer can wait for a thread that waits for these places.
 // Positions are the types of the positions with which a consumer pops.  A ring
 // that holds the position of its consumer, such as a MergeRing, names none.  The
 // concept judges the body alone, and the value of the ring passes RingLendValue
@@ -378,7 +382,7 @@ template <class Body, class T, class Ring, class... Positions>
 concept SpscRunBody =
     ::foundation::core::CellRunBody<Body, T> && ::foundation::core::ReachesNoWriterOf<std::remove_cvref_t<Body>, Ring>
     && (::foundation::core::ReachesNoWriterOf<std::remove_cvref_t<Body>, Positions> && ...)
-    && ::foundation::core::ReachesNoErasedObject<Body>;
+    && ::foundation::core::ReachesNoErasedObject<Body> && ::foundation::effects::ReachesNoWaitContext<Body>;
 
 // The bytes after the cells of a ring to the end of their last line, so the
 // ring holds no padding byte.

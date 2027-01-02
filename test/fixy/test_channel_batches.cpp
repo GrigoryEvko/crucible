@@ -26,7 +26,9 @@
 //     last item.
 //
 // A thread that waits for another parks on an event count, so a thread whose
-// peer does not run sleeps in the kernel.
+// peer does not run sleeps in the kernel.  A body of a receive reaches no context
+// that can wait (foundation/effects/WaitReach.h), so it sends no wake.  The
+// producers that wait for the body doze, and the body reads its flag in a loop.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -38,6 +40,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/WaitEngine.h>
 #include <foundation/permissions/Permission.h>
 
 #include <cstddef>
@@ -340,7 +343,8 @@ enum class InBody : std::uint8_t {
     pushes_and_closes,
 };
 
-// The steps of the producers and of the consumer.  Each change notifies events.
+// The steps of the producers and of the consumer.  Each change outside of a body notifies
+// events.
 struct Steps {
     ::fixy::Atomic<std::uint64_t> filled{0};
     ::fixy::Atomic<bool> is_in_body{false};
@@ -366,7 +370,8 @@ template <InBody Act>
         bool is_right = end.try_push_batch(first) == before;
         static_cast<void>(steps.filled.fetch_add_acq_rel(1));
         steps.events.notify_all(bg);
-        cc::wait_for<WaitPolicy>(bg, steps.events, [&steps]() noexcept { return steps.is_in_body.load_acquire(); });
+        for (::foundation::os::Doze doze{}; !steps.is_in_body.load_acquire();)
+            static_cast<void>(doze.step());
 
         std::size_t const pushed = end.try_push_batch(rest);
         if constexpr (Act == InBody::meets_a_full_lane) {
@@ -397,18 +402,16 @@ template <InBody Act>
                                  [&steps]() noexcept { return steps.filled.load_acquire() == producers; });
         Seen<producers> seen{};
         while (!seen.is_closed) {
-            // The first body waits until each producer acted.
-            receive_next(bg, steps.events, consumer, seen,
-                         [&steps, &bg, &seen](::fixy::View<Item const> items) noexcept {
-                             if (!steps.is_in_body.load_acquire()) {
-                                 steps.is_in_body.store_release(true);
-                                 steps.events.notify_all(bg);
-                                 cc::wait_for<WaitPolicy>(bg, steps.events, [&steps]() noexcept {
-                                     return steps.acted.load_acquire() == producers;
-                                 });
-                             }
-                             seen.take(items);
-                         });
+            // The first body runs until each producer acted.  A producer acts with no wait for
+            // room, so the loop ends.
+            receive_next(bg, steps.events, consumer, seen, [&steps, &seen](::fixy::View<Item const> items) noexcept {
+                if (!steps.is_in_body.load_acquire()) {
+                    steps.is_in_body.store_release(true);
+                    while (steps.acted.load_acquire() != producers)
+                        CRUCIBLE_SPIN_PAUSE;
+                }
+                seen.take(items);
+            });
             steps.events.notify_all(bg);
         }
         return seen.is_in_order && seen.received == producers * (before + during);

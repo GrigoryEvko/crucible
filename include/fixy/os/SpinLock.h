@@ -91,13 +91,14 @@
 //     wait on each other in a cycle.  A body that takes two arguments gets
 //     the held context and the data, and a body that takes the data alone
 //     gets no context.  A body reaches no context that can take a gate
-//     (ReachesNoGateContext), so the next gate in a body reads the held
-//     context and its level.  What stays open: a body that names a context
-//     of static storage duration, such as the context of a test file, or that
-//     mints a context of its own, takes a gate with no level.  A second take
-//     of the gate that the thread holds then never ends, because no door
-//     compares the holder with the caller: the compare would add about a
-//     third to an uncontended pair.  foundation/Locked.h has that compare.
+//     (ReachesNoWaitContext of foundation/effects/WaitReach.h), so the next
+//     gate in a body reads the held context and its level.  What stays open:
+//     a body that names a context of static storage duration, such as the
+//     context of a test file, or that mints a context of its own, takes a
+//     gate with no level.  A second take of the gate that the thread holds
+//     then never ends, because no door compares the holder with the caller:
+//     the compare would add about a third to an uncontended pair.
+//     foundation/Locked.h has that compare.
 //     Code that ships mints a context that can take a gate only through
 //     foundation::effects::host::InitOwner and BackgroundOwner.  The rule
 //     owners refuses a use of the two doors outside the entry points that
@@ -119,17 +120,15 @@
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Record.h>
-#include <foundation/core/TypeWalk.h>
 #include <foundation/diag/RowHash.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/effects/WaitReach.h>
 #include <foundation/os/WaitBudget.h>
 #include <foundation/os/WaitEngine.h>
 #include <foundation/permissions/Permission.h>
-#include <foundation/reflect/Members.h>
 
 #include <cstdint>
-#include <meta>
 #include <type_traits>
 
 // The claims the carriers in this header make that no lattice grades.
@@ -495,113 +494,6 @@ concept CtxTakesOutOfOrder = CtxMayAcquire<CtxT, Strategy> && !eff::CtxHoldsBelo
 
 namespace detail {
 
-// The predicate "a value of the root reaches a context that can take a gate"
-// (design note 8), on the walk engine of foundation/core/TypeWalk.h.
-//
-// A hit is a context whose row holds Block or Div, a rostered source or a held
-// source by value or behind a reference, a pointer or a borrow, and an erased
-// object.  A context whose row holds neither atom is no hit, and the walk does
-// not read its source: it lends no source (cap() of foundation/effects/Ctx.h)
-// and takes no gate.  A source by value is a hit, because a context of any row
-// builds from it.  A pointer to void hides what it names, so it is a hit, as
-// in the walk of an erased object (foundation/core/Frame.h), apart from the
-// own pointers of a class of the base that states names_data_bytes{}.
-//
-// What a node lists: a pointer gives its target, an array its element, and a
-// class each base and each member, and a member by reference its referent.  A
-// class that is not plain gives each type argument too, because it can hold a
-// value of an argument in bytes of its own.  A plain class can hold a context
-// by value, so the walk reads its members as well.
-struct ReachesGateContext {
-    static constexpr ::foundation::core::detail::WalkRegion reached = ::foundation::core::detail::WalkRegion::first;
-
-    // True for an execution context, whose row tells if it can take a gate.
-    [[nodiscard]] static consteval bool is_ctx_type_(std::meta::info type) {
-        return std::meta::has_template_arguments(type) && std::meta::template_of(type) == ^^eff::Ctx;
-    }
-
-    // True for a source of a context that can take a gate.
-    [[nodiscard]] static consteval bool is_gate_source_(std::meta::info type) {
-        return eff::is_rostered_context(type) || eff::is_held_source(type);
-    }
-
-    // True for a context whose row holds Block or Div.
-    [[nodiscard]] static consteval bool can_wait_(std::meta::info context) {
-        std::meta::info const row = std::meta::dealias(
-            ::foundation::reflect::member_named_in(context, std::meta::access_context::current(), "row_type"));
-        return eff::row_contains(row, eff::Effect::Block) || eff::row_contains(row, eff::Effect::Div);
-    }
-
-    // A class with no part reaches nothing, unless it is a context or a
-    // source itself.
-    [[nodiscard]] consteval bool is_free(::foundation::core::detail::WalkNode const& node) const {
-        return ::foundation::core::detail::is_class_or_union_(node.type) && node.may_read && !is_ctx_type_(node.type)
-            && !is_gate_source_(node.type)
-            && std::meta::is_convertible_type(std::meta::add_pointer(node.type),
-                                              ^^::foundation::core::detail::NoPartTest);
-    }
-
-    [[nodiscard]] consteval bool visit(::foundation::core::detail::TypeWalk& walk,
-                                       ::foundation::core::detail::WalkNode const& node) const {
-        namespace core = ::foundation::core::detail;
-        std::meta::info const type = node.type;
-        if (std::meta::is_pointer_type(type)) {
-            std::meta::info const target = std::meta::remove_pointer(type);
-            if (std::meta::is_void_type(target)) return true;
-            if (!std::meta::is_function_type(target)) walk.push_reached(target, reached);
-            return false;
-        }
-        if (std::meta::is_array_type(type)) {
-            walk.push_reached(std::meta::remove_all_extents(type), reached);
-            return false;
-        }
-        if (!core::is_class_or_union_(type)) return false;
-        if (is_ctx_type_(type)) return can_wait_(type);
-        if (is_gate_source_(type)) return true;
-        bool const is_closure = core::is_closure_class_(type);
-        if (!is_closure && !(node.may_read && core::is_plain_class_(type))) {
-            core::TypeParts const parts = walk.open(node);
-            if (walk.is_stopped()) return true;
-            core::PartRun const run = parts.run();
-            for (std::size_t index = 0; index < parts.argument_count; ++index) {
-                core::TypePart const part = run[index];
-                if (!std::meta::is_function_type(part.type)) walk.push_reached(part.type, reached);
-            }
-        }
-        core::HeldRun const held = walk.held_parts(node);
-        if (walk.is_stopped()) return true;
-        bool has_own_void_pointer = false;
-        for (std::size_t index = 0; index < held.size(); ++index) {
-            core::TypePart const part = held[index];
-            if (part.has(core::PartFact::was_reference)) {
-                walk.push_reached(part.type, reached);
-                continue;
-            }
-            if (std::meta::is_pointer_type(part.type)
-                && std::meta::is_void_type(std::meta::remove_pointer(part.type))) {
-                has_own_void_pointer = true;
-            } else {
-                walk.push_held(part, reached);
-            }
-        }
-        if (!has_own_void_pointer) return false;
-        return is_closure || !std::meta::is_convertible_type(std::meta::add_pointer(type), ^^core::DataBytesTest);
-    }
-};
-
-}  // namespace detail
-
-// True when no value of Root reaches a context that can take a gate (design
-// note 8).  A gate door asks it of its body, and Locked asks it of its data.
-// The concept takes the type alone, so the compiler keeps one answer for each
-// body type.  Complexity: linear in the distinct types that Root reaches, at
-// compile time only.
-template <class Root>
-concept ReachesNoGateContext = ::foundation::core::detail::is_clear_named_root_<detail::ReachesGateContext>(
-    ^^std::remove_cvref_t<Root>, ::foundation::core::detail::WalkRegion::first);
-
-namespace detail {
-
 // The arguments that a gate door gives its body.
 template <class... Args>
 struct BodyArgs final {};
@@ -710,7 +602,7 @@ template <class Body, class Args>
 concept GateBody =
     detail::gate_body_call<Body, Args>::keeps_no_borrow && detail::gate_body_call<Body, Args>::is_lent_nothrow_call
     && LeavesTheGate<gate_body_result_t<Body, Args>> && ::foundation::core::FrameGates<Body>
-    && ReachesNoGateContext<Body>;
+    && eff::ReachesNoWaitContext<Body>;
 
 // A body of a gate door whose result holds a borrow that is no loan of a call: the
 // refused twin of the door binds to it.  A body that also holds a linear value binds
@@ -744,7 +636,7 @@ template <class Body, class Args>
 concept GateContextBody = ::foundation::core::FrameGates<Body> && detail::gate_body_call<Body, Args>::is_lent_call
                        && (std::is_void_v<gate_body_result_t<Body, Args>>
                            || ::foundation::core::BorrowsOnlyFromCalls<gate_body_result_t<Body, Args>>)
-                       && !ReachesNoGateContext<Body>;
+                       && !eff::ReachesNoWaitContext<Body>;
 
 // The gate that guards no data (design notes 1 and 6).  Its doors take a
 // context, a Permission of the tag, and a body, which gets the held context
@@ -934,9 +826,10 @@ class alignas(64) Locked {
     static_assert(perm::PermissionTag<Tag>, "fixy::spin::Locked<T, Tag, Strategy, Level>: Tag must satisfy the "
                                             "PermissionTag concept, that is an empty non-union class type, such as "
                                             "an empty struct nested in the owning class.");
-    static_assert(ReachesNoGateContext<T>, "fixy::spin::Locked<T, Tag, Strategy, Level>: the data reaches a context "
-                                           "that can take a gate, so a body would take the next gate with no level "
-                                           "of this lock: keep the context outside the data");
+    static_assert(eff::ReachesNoWaitContext<T>,
+                  "fixy::spin::Locked<T, Tag, Strategy, Level>: the data reaches a context "
+                  "that can take a gate, so a body would take the next gate with no level "
+                  "of this lock: keep the context outside the data");
 
     using substrate_t = typename detail::gate_substrate<Strategy>::type;
 
@@ -1097,7 +990,7 @@ private:
     // only the named owner is a friend.
     //
     // The body gets the data alone, and it reaches no context that can take a
-    // gate (ReachesNoGateContext), so it takes no gate through a context: the
+    // gate (ReachesNoWaitContext), so it takes no gate through a context: the
     // gate is a leaf.  The door holds no level, so two residuals stay open.  A
     // body that calls a function with no context that runs a door with no
     // context of the same owner locks the gate a second time, and two such

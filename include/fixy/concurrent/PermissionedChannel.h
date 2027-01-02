@@ -233,6 +233,7 @@
 #include <foundation/core/RingCells.h>
 #include <foundation/core/ScopeMint.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/effects/WaitReach.h>
 #include <foundation/permissions/Permission.h>
 #include <foundation/permissions/SharedPermission.h>
 
@@ -735,10 +736,13 @@ class consumer_pops;
 // over a value that a ring lends.  The consumer end is linear, so the gate of a
 // lent run refuses a body that borrows it, and the last gate refuses a body that
 // holds it behind an erased object.  The ring also refuses a body that reaches a
-// writer of the ring or of the position of its consumer (SpscRunBody).
+// writer of the ring or of the position of its consumer (SpscRunBody).  The body holds
+// the places of the items until it returns, so it reaches no context that can wait
+// (foundation/effects/WaitReach.h).
 template <class Body, class T>
-concept BatchBody = ::foundation::core::RingLendValue<T> && ::foundation::core::CellRunBody<Body, T>
-                 && ::foundation::core::ReachesNoErasedObject<Body>;
+concept BatchBody =
+    ::foundation::core::RingLendValue<T> && ::foundation::core::CellRunBody<Body, T>
+    && ::foundation::core::ReachesNoErasedObject<Body> && ::foundation::effects::ReachesNoWaitContext<Body>;
 
 template <typename T, typename Handle>
 class consumer_pops<ChannelForm::wire, T, Handle> {

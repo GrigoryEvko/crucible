@@ -57,7 +57,7 @@ static_assert(!::foundation::core::StoresNoBorrowOutside<TakesTheWorkerAndAView>
 
 // A joiner can sleep and can help with a job of another caller.  So no body under a lock and
 // no kernel reaches a worker, also not behind a second class.  The gates of
-// fixy/os/SpinLock.h refuse it with the contexts of its pool.
+// fixy/os/SpinLock.h and the visits of a ring refuse it with the contexts of its pool.
 struct HoldsTheTaker final {
     TakesTheWorker& taker;
 };
@@ -73,7 +73,8 @@ static_assert(!::foundation::transfer::ReachesNoParkingDoor<TakesTheWorker>);
 static_assert(!::foundation::transfer::ReachesNoParkingDoor<HoldsTheTaker>);
 static_assert(::foundation::transfer::ReachesNoParkingDoor<PlainSection, int>);
 static_assert(::foundation::LockBody<PlainSection, int> && !::foundation::LockBody<Section, int>);
-static_assert(::fixy::spin::ReachesNoGateContext<PlainSection> && !::fixy::spin::ReachesNoGateContext<Section>);
+static_assert(::foundation::effects::ReachesNoWaitContext<PlainSection>
+              && !::foundation::effects::ReachesNoWaitContext<Section>);
 
 }  // namespace detail::worker_pool_self_test
 
