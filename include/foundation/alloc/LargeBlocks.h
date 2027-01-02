@@ -65,7 +65,7 @@
 //   nothing.  It calls the kernel only for the pages that a slot does not keep.
 //   When such a program begins to fill its blocks, the pages of each dying slot move to the end of the space.  One call of
 //   the kernel does it with no copy, and it counts as a move (the frames for a chunk).  When two mappings hold the slot, a
-//   first part of the pages moves, and the others go back to the kernel.
+//   first move takes the pages before the border, and a second one takes the pages behind it.
 //   A zeroed block in a slot can have old bytes in each of its pages.  The kernel takes the pages behind the written part
 //   back, which is faster than a clear of them, and the program gets no frame that it does not use.
 //
