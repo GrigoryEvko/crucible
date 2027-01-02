@@ -29,6 +29,7 @@
 //
 // CRUCIBLE_DISK_MODEL_SEEDS gives the count of the seeds.  A preset of the nightly takes many.
 
+#include "../src/CipherObjects.h"
 #include "cipher_regions.h"
 #include "cipher_session_log.h"
 #include "cipher_store_files.h"
@@ -73,6 +74,7 @@ using crucible::test::PhiloxStream;
 using crucible::test::RegionArena;
 using crucible::test::RegionCommits;
 using crucible::test::StatesLooked;
+using crucible::test::StateTree;
 using crucible::test::store_path;
 using crucible::test::SyncedDisk;
 using ::foundation::os::Errno;
@@ -147,9 +149,17 @@ struct Answer {
     return way == Way::one_call ? commit_in_one_call(cipher, commits) : commit_in_turn(cipher, commits);
 }
 
-// The reason that the store at state is wrong after promised answered commits of asked, or no text.
-[[nodiscard]] ::fixy::TextView fault_of_state(fs::TemporaryDirectory const& scratch, AskedList const& asked,
-                                              std::size_t promised) {
+// The file of the object of a hash, from the root of its store.
+[[nodiscard]] auto object_file_of(ContentHash hash) noexcept {
+    return ::foundation::os::join_path<32>(::fixy::TextLiteral{"objects/"},
+                                           crucible::detail_store::object_shard_(hash.raw()), ::fixy::TextLiteral{"/"},
+                                           crucible::detail_store::object_leaf_(hash.raw()));
+}
+
+// The reason that the store at state is wrong after promised answered commits of asked, or no text.  The load of an
+// object depends on its file alone, so each file is loaded one time for the states in a row that have the same bytes.
+[[nodiscard]] ::fixy::TextView fault_of_state(fs::TemporaryDirectory const& scratch, StateTree& tree,
+                                              AskedList const& asked, std::size_t promised) {
     auto opened = open_result(scratch, "state");
     if (opened.is_err()) return ::fixy::TextView{"the open refuses the store"};
     const Cipher store = std::move(opened).expect("the test for a refusal returned");
@@ -163,10 +173,13 @@ struct Answer {
         ++held;
         if (store.hash_at_step(view, ::fixy::session::StepId{commit.step}) != commit.hash)
             return ::fixy::TextView{"a step has a wrong region"};
+        const auto file = object_file_of(commit.hash);
+        if (tree.was_read(file.c_text().view())) continue;
         if (store.load_content_addressed(kTest, view, kTest.cap().alloc, commit.hash, arena).is_err()) {
             return held <= promised ? ::fixy::TextView{"an answered commit has no object"}
                                     : ::fixy::TextView{"the log names a region with no object"};
         }
+        tree.note_read(file.c_text().view());
     }
     if (held < promised) return ::fixy::TextView{"an answered commit is not there"};
     if (store.log_loss().skipped_records != 0) return ::fixy::TextView{"the open skipped a record"};
@@ -202,9 +215,10 @@ public:
 
     // Opens the kept states.  Each of them must hold each answered commit.
     void look() {
-        const auto path = store_path(scratch_, "state");
-        const StatesLooked looked = SyncedDisk::of_process().look_at_states(
-            path.c_text().view(), [this](std::size_t promised) { return fault_of_state(scratch_, asked_, promised); });
+        const StatesLooked looked =
+            SyncedDisk::of_process().look_at_states(scratch_, "state", [this](StateTree& tree, std::size_t promised) {
+                return fault_of_state(scratch_, tree, asked_, promised);
+            });
         states_ += looked.states;
         wrong_ += looked.wrong;
     }
@@ -368,11 +382,11 @@ template <std::size_t Count>
     disk.stop();
     disk.promised = is_open ? 1 : 0;
     disk.keep_states();
-    const auto path = store_path(scratch, "state");
-    const StatesLooked looked = disk.look_at_states(path.c_text().view(), [&scratch](std::size_t promised) {
+    const auto find_root = [&scratch](StateTree const& /*tree*/, std::size_t promised) {
         const bool has_root = fs::has_entry_at(kTest, scratch.ref(), "state/store").value_or(false);
         return promised == 0 || has_root ? ::fixy::TextView{} : ::fixy::TextView{"the root of an open store is lost"};
-    });
+    };
+    const StatesLooked looked = disk.look_at_states(scratch, "state", find_root);
     return looked.wrong == 0;
 }
 
@@ -409,11 +423,11 @@ template <std::size_t Count>
     // The fsyncs of the root and of the directory of the sessions come before the one behind the name of a batch.
     const bool is_lost = persist(1, one_fault(DiskFault{.site = FaultSite::fsync, .nth = 3}));
     const bool is_again = persist(1, DiskFaults{});
-    const auto path = store_path(scratch, "state");
-    const StatesLooked looked = disk.look_at_states(path.c_text().view(), [&scratch](std::size_t promised) {
+    const auto count_batches = [&scratch](StateTree const& /*tree*/, std::size_t promised) {
         return count_events(scratch) >= promised * kBatch ? ::fixy::TextView{}
                                                           : ::fixy::TextView{"an answered batch is not there"};
-    });
+    };
+    const StatesLooked looked = disk.look_at_states(scratch, "state", count_batches);
     return is_first && !is_lost && is_again && looked.states != 0 && looked.wrong == 0;
 }
 

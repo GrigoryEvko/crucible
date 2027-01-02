@@ -10,9 +10,10 @@
 //   disk.stop()                  from here on, a trapped call reaches the kernel alone
 //   disk.promised                the count of the commits that the store answered.  Each state keeps it.
 //   disk.keep_states()           keeps the states that a loss of the power can leave now
-//   disk.look_at_states(path, look)
-//                                makes the tree of each kept state at path, one after the other, and calls
-//                                look(promised), which gives the reason that the state is wrong or no text
+//   disk.look_at_states(scratch, name, look)
+//                                makes the tree of each kept state at name under scratch, one after the other
+//                                (test/state_tree.h), and calls look(tree, promised), which gives the reason that the
+//                                state is wrong or no text
 //
 // Two views
 //   The model has two views of each file and of each directory: what the calls wrote, and what a sync that
@@ -38,6 +39,7 @@
 
 #include "filtered_call.h"
 #include "foundation/philox_stream.h"
+#include "state_tree.h"
 
 #include <fixy/Core.h>
 #include <foundation/Quarantine.h>
@@ -164,13 +166,15 @@ public:
 
     // Reports the first wrong state of the look, and drops the states.
     template <class Look>
-    [[nodiscard]] StatesLooked look_at_states(::fixy::TextView path, Look const& look) {
+    [[nodiscard]] StatesLooked look_at_states(::fixy::fs::TemporaryDirectory const& scratch, ::fixy::CText name,
+                                              Look const& look) {
         StatesLooked looked{};
-        std::string const place = string_of(path);
-        for (State const& state : std::exchange(states_, {})) {
-            write_state_(state, place);
-            ::fixy::TextView const reason = look(state.promised);
-            remove_tree_(place);
+        // The tree borrows the texts of a state until the next one, so it ends before the states.
+        std::vector<State> const states = std::exchange(states_, {});
+        StateTree tree{scratch, name};
+        for (State const& state : states) {
+            tree.turn_to(entries_of_(state));
+            ::fixy::TextView const reason = look(tree, state.promised);
             ++looked.states;
             if (reason.size() == 0) continue;
             if (looked.wrong++ == 0) {
@@ -178,6 +182,7 @@ public:
                                name_of_(state.part), state.call, state.promised, reason);
             }
         }
+        tree.remove();
         return looked;
     }
 
@@ -769,7 +774,7 @@ private:
                                            .filter = filter.data()});
     }
 
-    // --- the trees of the states ---
+    // --- the entries of a directory and of a state ---
 
     // The names in the directory at path.
     [[nodiscard]] static std::vector<std::string> names_at_(std::string const& path) {
@@ -784,33 +789,25 @@ private:
         return names;
     }
 
-    // Makes the tree of state at path, which does not exist.
-    static void write_state_(State const& state, std::string const& path) {
-        ::mkdir(path.c_str(), 0755);
-        for (auto const& [name, bytes] : state.files) {
-            std::string const place = path + "/" + name;
-            if (bytes == nullptr) {
-                ::mkdir(place.c_str(), 0755);
-                continue;
-            }
-            std::FILE* const file = std::fopen(place.c_str(), "wb");
-            if (file == nullptr || std::fwrite(bytes->data(), 1, bytes->size(), file) != bytes->size())
-                end_model("a state does not write");
-            std::fclose(file);
-        }
+    // The entries of a state, which borrow its names and its bytes.  The map has them in the byte order of their names.
+    [[nodiscard]] static StateEntries entries_of_(State const& state CRUCIBLE_LIFETIMEBOUND) {
+        auto file = state.files.begin();
+        return ::fixy::mint_heap_array_with<StateEntry>(
+            ::foundation::effects::testing::test().alloc,
+            ::fixy::HeapCount<StateEntry>::check(state.files.size()).expect("a state has few files"),
+            [&file](std::size_t /*place*/) noexcept {
+                auto const& [name, bytes] = *file;
+                ++file;
+                return StateEntry{.name = text_of_(name),
+                                  .bytes = bytes == nullptr ? ::fixy::TextView{} : text_of_(*bytes)};
+            });
     }
+    static void entries_of_(State const&& state) = delete("the entries borrow the state");
 
-    static void remove_tree_(std::string const& path) {
-        struct stat status{};
-        if (::lstat(path.c_str(), &status) != 0) return;
-        if (!S_ISDIR(status.st_mode)) {
-            ::unlink(path.c_str());
-            return;
-        }
-        for (std::string const& name : names_at_(path))
-            remove_tree_(path + "/" + name);
-        ::rmdir(path.c_str());
+    [[nodiscard]] static ::fixy::TextView text_of_(std::string const& text CRUCIBLE_LIFETIMEBOUND) {
+        return ::fixy::mint_foreign_text(text.data(), ::fixy::ElementCount{text.size()}).characters();
     }
+    static void text_of_(std::string const&& text) = delete("the text borrows the string");
 
     PhiloxStream random_{0};
     std::map<NodeId, Node> nodes_{};
