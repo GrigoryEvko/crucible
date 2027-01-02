@@ -105,7 +105,8 @@ def compared(
 
 def compare_cases(expect: testing.Expect) -> None:
     """Hold the refusal of a slower row, and each reason to pass."""
-    step, most, good, bad = speed.STEP, speed.ORDERS, ExitCode.OK, ExitCode.FINDINGS
+    step, good, bad = speed.STEP, ExitCode.OK, ExitCode.FINDINGS
+    look, most = speed.ORDERS, speed.LOOKS * speed.ORDERS
     expect(
         "equal programs pass after the first groups",
         compared([100.0]) == (step, [], good),
@@ -129,11 +130,41 @@ def compare_cases(expect: testing.Expect) -> None:
     )
     expect(
         "a row whose slow and fast runs mix with the ones of main passes",
-        compared([112.0, 111.0, 97.0, 113.0, 98.0, 112.0, 96.0, 111.0, 112.0], NOISY) == (most, [], good),
+        compared([112.0, 111.0, 97.0, 113.0, 98.0, 112.0, 96.0, 111.0, 112.0], NOISY) == (look, [], good),
     )
     expect(
         "a row that is slower only in the first groups passes after the next ones",
-        compared([120.0] * step + [99.0]) == (most, [], good),
+        compared([120.0] * step + [99.0]) == (look, [], good),
+    )
+    ran: list[tuple[str, int]] = []
+
+    def by_look(slow_look: int) -> RunOne:
+        """Return a runner whose build is 12 % slower in one look, and as fast as main in the other one."""
+        ran.clear()
+
+        def run_one(side: str, order: int) -> bench_record.RunRecord:
+            """Give the planted record of one side, and keep the run."""
+            number = sum(place == side for place, _order in ran)
+            ran.append((side, order))
+            is_slow = side == speed.BUILD and number // look == slow_look
+            return record_of(side, order, 112.0 if is_slow else 100.0)
+
+        return run_one
+
+    found = judged(by_look(0))
+    expect(
+        f"a row that is slower only in the first look passes after the second one: {found}",
+        found == (most, [], good),
+    )
+    first, second = ran[: 2 * look], ran[2 * look :]
+    expect(
+        "the second look runs each order of each side one time, and the two sides in the other turn",
+        sorted(first) == sorted(second) and [side for side, _ in first] == [side for side, _ in second][::-1],
+    )
+    found = judged(by_look(1))
+    expect(
+        f"a row that is as fast as main in the first groups gets no second look: {found}",
+        found == (step, [], good),
     )
 
 
@@ -152,7 +183,7 @@ def step_cases(expect: testing.Expect) -> None:
         groups, slower, status = judged(run_one)
         return groups, [kind for kind, _beside in slower], status
 
-    step, most, good, bad = speed.STEP, speed.ORDERS, ExitCode.OK, ExitCode.FINDINGS
+    step, most, good, bad = speed.STEP, speed.LOOKS * speed.ORDERS, ExitCode.OK, ExitCode.FINDINGS
     expect(
         "a p50 one step of the clock above main passes, also when the step is 7.5 %",
         with_step(8.151, 8.763, 0.612) == (step, [], good),
@@ -215,7 +246,7 @@ def dropping(side: str, orders: Sequence[int], build: float = 100.0) -> RunOne:
 
 def unmeasured_cases(expect: testing.Expect) -> None:
     """Hold each row that has too few clean pairs, and each row that only one side has."""
-    skipped, most = ExitCode.SKIPPED, speed.ORDERS
+    skipped, look = ExitCode.SKIPPED, speed.ORDERS
     expect(
         f"the smallest count of pairs that can refuse is 7: {speed.NEEDED}",
         speed.NEEDED == 7,
@@ -223,7 +254,7 @@ def unmeasured_cases(expect: testing.Expect) -> None:
     found = judged(dropping(speed.MAIN, (3, 5, 7), 1000.0))
     expect(
         f"a row that is ten times slower with six clean pairs is not decided: {found}",
-        found == (most, [], skipped),
+        found == (look, [], skipped),
     )
     found = judged(dropping(speed.MAIN, range(1, 10)))
     expect(
@@ -231,7 +262,7 @@ def unmeasured_cases(expect: testing.Expect) -> None:
         found == (speed.STEP, [], skipped),
     )
     found = judged(dropping(speed.BUILD, range(1, 10)))
-    refused = (most, [("p50", speed.MAIN)], ExitCode.FINDINGS)
+    refused = (speed.LOOKS * look, [("p50", speed.MAIN)], ExitCode.FINDINGS)
     expect(
         f"a row that only the build cannot measure any more is refused one time: {found}",
         found == refused,
@@ -250,7 +281,7 @@ def earlier_cases(expect: testing.Expect) -> None:
     found = judged(run_of(times), speed.SETS)
     expect(
         f"a loss of 4 % beside main that makes 12 % beside the older main is refused: {found}",
-        found == (speed.ORDERS, [("p50", speed.EARLIER)], ExitCode.FINDINGS),
+        found == (speed.LOOKS * speed.ORDERS, [("p50", speed.EARLIER)], ExitCode.FINDINGS),
     )
     ran: list[str] = []
 

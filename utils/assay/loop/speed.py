@@ -14,11 +14,15 @@ The compare
     to pair.  After STEP pairs, the bench passes when no median of a row is
     past its limit of LIMITS_PCT, 5 % for the p50 and 10 % for the p99, and no
     row lacks clean runs more on the side of the build.  Else more pairs run,
-    up to ORDERS pairs.  Then a row refuses the build when both hold:
+    up to ORDERS pairs.  Then a row is slower when both hold:
       - Its median is past the limit.
       - The runs of the build are slower than the ones of main by more than the
         noise.  The rank test of Mann and Whitney gives the chance of such an
         order of the runs for two equal programs, and CHANCE bounds it.
+    A landing compares more than a hundred numbers, so one of them can look
+    slower by chance.  So when a row is slower after ORDERS pairs, each order runs
+    a second time, with the two sides in the other turn.  A row refuses the build
+    when it is slower over all LOOKS times ORDERS pairs.
     The clock moves in steps, such as 10 ns on a host whose TSC counts from a
     clock of 100 MHz.  A sample of 16 calls of 8 ns then moves in steps of 7.5 %, and
     two medians one step apart can come from two almost equal times.  So one step
@@ -26,9 +30,10 @@ The compare
     A row also refuses the build when the runs of main are clean and the ones of
     the build are not, with a chance below CHANCE too.  A body that sleeps now
     gives such runs.
-    With a noise of 4 %, the test finds a loss of 10 % in 9 of 10 cases, and
-    a loss of 6 % in about 4 of 10.  The p99.9 and the longest pause change too
-    much from run to run, so no limit holds them.
+    With a noise of 4 %, the test finds a loss of 10 % of a p50 in 8 of 10
+    cases, and a loss of 6 % in 2 of 10.  Two equal programs get a refusal in 2 of
+    100,000 cases, and with one look they would get 28.  The p99.9 and the longest
+    pause change too much from run to run, so no limit holds them.
 
     Some small losses in a row pass, each below the limit.  So each bench also
     runs beside an older main, of at most EARLIER_DAYS days, with the limits
@@ -158,9 +163,11 @@ ERROR_LINES = 60
 VERDICTS = "speed-verdicts"
 # The variable that the gate gives to the tests of a landing.
 LANDING_VARIABLE = "CRUCIBLE_LANDING"
-# The links of each bench, each with another order of its sections, and the pairs between two looks (the compare).
+# The links of each bench, each with another order of its sections, and the pairs between two checks (the compare).
 ORDERS = 9
 STEP = 3
+# The most times that a compare runs each order (the compare).
+LOOKS = 2
 # The most that two equal programs refuse a row by chance (the compare).
 CHANCE = 0.001
 # The fewest clean pairs of a row that can refuse a build: the clearest order of fewer runs has a larger chance.
@@ -214,7 +221,7 @@ def orders_of(wrong: int, main: int, build: int) -> int:
     """Return the count of the orders of the runs of two sides in which exactly `wrong` pairs of a run of main and a run
     of the build have the slower run on the side of main.
 
-    Complexity: one entry for each value of the three counts, at most ORDERS**4.
+    Complexity: one entry for each value of the three counts, at most (LOOKS * ORDERS)**4.
     """
     if wrong < 0:
         return 0
@@ -460,9 +467,11 @@ def compare(
     limit_of: Callable[[Row], float],
     mains: Sequence[str] = (MAIN,),
 ) -> Compared:
-    """Run groups until no median is past its limit and no row loses clean runs, or ORDERS groups ran (the compare).
+    """Run groups until no median is past its limit and no row loses clean runs, or no row is slower after each order
+    ran (the compare).
 
-    A group is one run of the build and one of each main of `mains`, and the next group runs in the turned order.
+    A row that is slower then gets a second look: each order runs again, at most LOOKS times in total.  A group is one
+    run of the build and one of each main of `mains`, and the next group runs in the turned order.
     `run_one` runs one side one time with an order of the sections.  A run that gives no reports ends the compare,
     because each further run would end the same way.
 
@@ -473,9 +482,10 @@ def compare(
     groups: list[Group] = []
     rows: list[Row] = []
     sides = (mains[0], BUILD, *mains[1:])
-    while len(groups) < ORDERS:
-        for order in range(len(groups) + 1, len(groups) + STEP + 1):
-            records = {side: run_one(side, order) for side in (sides if order % 2 else sides[::-1])}
+    while len(groups) < LOOKS * ORDERS:
+        for number in range(len(groups), len(groups) + STEP):
+            order = number % ORDERS + 1
+            records = {side: run_one(side, order) for side in (sides[::-1] if number % 2 else sides)}
             for side, record in records.items():
                 if bench_record.is_final(record):
                     problem = f"the run {record.run} of {side} gives no rows: {'; '.join(record.reasons)}"
@@ -489,6 +499,8 @@ def compare(
             break
         names = [f"{row.name} ({row.kind} {row.change_pct():+.1f} % beside {row.beside})" for row in past]
         check_report.write_line(f"{VOICE}: open after {len(groups)} groups: {', '.join([*names, *doubtful])}")
+        if len(groups) % ORDERS == 0 and not any(row.is_slower(limit_of(row)) for row in rows):
+            break
     lost = {side: tuple(sorted(names_of(groups, side) - names_of(groups, BUILD))) for side in mains}
     return Compared(tuple(rows), {side: names for side, names in lost.items() if names}, limit_of)
 
