@@ -79,12 +79,14 @@ using StartFunction = void (*)(int, char**, char**);
 // The functions of the assembly below, which hold no canary:
 //   crucible_issue_bare                one system call, with its raw answer
 //   crucible_take_thread_pointer       the change of the thread pointer, with the answer of the kernel or zero
-//   crucible_read_at_thread_pointer    a word behind the thread pointer
+//   crucible_read_at_thread_pointer    a word behind the thread pointer, on x86-64
 //   crucible_call_bare                 the call of a function at an address, whose answer has a meaning only when
 //                                      that function gives one
 long crucible_issue_bare(long number, std::uint64_t first, std::uint64_t second, std::uint64_t third) noexcept;
 long crucible_take_thread_pointer(std::uint64_t address) noexcept;
+#if defined(__x86_64__)
 std::uint64_t crucible_read_at_thread_pointer(std::uint64_t offset) noexcept;
+#endif
 std::uint64_t crucible_call_bare(std::uint64_t function, std::uint64_t first, std::uint64_t second,
                                  std::uint64_t third) noexcept;
 
@@ -181,13 +183,6 @@ asm(".text\n"
     "  mov x0, xzr\n"
     "  ret\n"
     ".size crucible_take_thread_pointer, . - crucible_take_thread_pointer\n"
-    ".type crucible_read_at_thread_pointer, %function\n"
-    "crucible_read_at_thread_pointer:\n"
-    "  hint 34\n"
-    "  mrs x1, tpidr_el0\n"
-    "  ldr x0, [x1, x0]\n"
-    "  ret\n"
-    ".size crucible_read_at_thread_pointer, . - crucible_read_at_thread_pointer\n"
     ".type crucible_call_bare, %function\n"
     "crucible_call_bare:\n"
     "  hint 34\n"
@@ -208,9 +203,11 @@ namespace {
     return crucible_issue_bare(number, first, second, third);
 }
 [[nodiscard]] long take_thread_pointer(std::uint64_t address) noexcept { return crucible_take_thread_pointer(address); }
+#if defined(__x86_64__)
 [[nodiscard]] std::uint64_t read_at_thread_pointer(std::uint64_t offset) noexcept {
     return crucible_read_at_thread_pointer(offset);
 }
+#endif
 [[nodiscard]] std::uint64_t call_function(std::uint64_t function, std::uint64_t first, std::uint64_t second,
                                           std::uint64_t third) noexcept {
     return crucible_call_bare(function, first, second, third);
@@ -453,7 +450,7 @@ struct BlockPlaces final {
     std::uint64_t storage = 0;
     std::uint64_t pointer = 0;
 };
-[[nodiscard]] constexpr BlockPlaces places_of(std::uint64_t bytes, std::uint64_t alignment) noexcept {
+[[nodiscard]] constexpr BlockPlaces places_of([[maybe_unused]] std::uint64_t bytes, std::uint64_t alignment) noexcept {
 #if defined(__x86_64__)
     // The storage ends at the thread pointer, and the record begins there.
     std::uint64_t const size = round_up(bytes, alignment);

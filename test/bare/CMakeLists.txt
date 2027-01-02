@@ -1,8 +1,11 @@
 # Programs of the base with no C library (test/bare/BareLibrary.h).
 #
 # The runtime of a sanitizer and the one of a profile need a C library.  AddressSanitizer and ThreadSanitizer act
-# only in a Debug build, so these programs exist only in a Release build with no strict UBSan and no profile.
-if(NOT CMAKE_BUILD_TYPE STREQUAL "Release" OR CRUCIBLE_UBSAN_STRICT OR NOT CRUCIBLE_PGO STREQUAL "off")
+# only in a Debug build, so these programs exist only in a Release build with no strict UBSan and no profile.  A parse
+# links nothing, so both parse presets read the units too, and the one for aarch64 is the only preset that reads the
+# arms of that architecture.
+if(NOT CRUCIBLE_SYNTAX_ONLY
+   AND (NOT CMAKE_BUILD_TYPE STREQUAL "Release" OR CRUCIBLE_UBSAN_STRICT OR NOT CRUCIBLE_PGO STREQUAL "off"))
   return()
 endif()
 
