@@ -62,6 +62,10 @@ struct KernelSchedAttr {
 // limit fails with ENOMEM.
 inline constexpr unsigned kLimitOfAddressSpace = 9;
 
+// The resource of getrlimit and setrlimit that bounds the private bytes that
+// a process can write, touched or not (RLIMIT_DATA).
+inline constexpr unsigned kLimitOfData = 2;
+
 // The resource of getrlimit that bounds the descriptors of the process
 // (RLIMIT_NOFILE).  Each descriptor of the process is below its soft limit.
 inline constexpr unsigned kLimitOfOpenFiles = 7;

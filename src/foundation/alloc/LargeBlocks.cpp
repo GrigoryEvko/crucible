@@ -197,8 +197,15 @@ FreePlace LargeBlocks::grow_(std::uint32_t index, std::uint32_t count) noexcept 
     LargeSpace& space = spaces_[index];
     if (!space.is_started() && !start_space_(index, count)) return FreePlace{};
     TopPlace const found = space.find_top(count);
-    if (found.is_empty() || (found.end() > space.open_end() && !open_more_(index, found.end()))) return FreePlace{};
-    return space.take_top(found);
+    if (found.is_empty()) return FreePlace{};
+    if (found.end() <= space.open_end() || open_more_(index, found.end())) return space.take_top(found);
+    if (!space.end_rooms()) return FreePlace{};
+    FreePlace place = space.take(count);
+    if (!place.is_empty()) return place;
+    TopPlace const shorter = space.find_top(count);
+    if (shorter.is_empty() || (shorter.end() > space.open_end() && !open_more_(index, shorter.end())))
+        return FreePlace{};
+    return space.take_top(shorter);
 }
 
 bool LargeBlocks::open_range_() noexcept {
@@ -257,6 +264,10 @@ void LargeBlocks::ask_habit_(LargeSpace& space, GranuleRun run) noexcept {
         std::uint64_t const granule = run.first + granule_of_place(place, run.count);
         return range.holds_frame(committed_part(range, granule * kGranuleBytes, 4096));
     });
+    if (!answer.habit.fills_blocks() && space.length_of_rooms() == RoomLength::unknown)
+        space.set_length_of_rooms(os::read_process_commit() == os::HostCommit::has_no_limit
+                                      ? RoomLength::of_each_block
+                                      : RoomLength::of_first_block);
     space.note_answer(run.count, answer);
 }
 
@@ -295,7 +306,8 @@ bool LargeBlocks::open_more_(std::uint32_t index, std::uint32_t end) noexcept {
     // limit of all commits the kernel can refuse that, and the call for the one room comes then.
     std::uint32_t const more =
         first + core::min(to - first + kRoomsOfGrowth * (end - space.top()), kSpaceGranules - kTableGranules);
-    if (space.has_rooms() && open_granules_(index, from, more)) {
+    bool const has_long_rooms = space.has_rooms() && space.length_of_rooms() == RoomLength::of_each_block;
+    if (has_long_rooms && open_granules_(index, from, more)) {
         space.raise_open_end(more);
         return true;
     }
@@ -504,7 +516,7 @@ LargeSpace::Census LargeSpace::census() const noexcept {
         }
         ++records;
         is_pass_at_a_run = is_pass_at_a_run || slot == pass_;
-        if (state == RunState::slot || (own.frames & RunFrames::kInSlot) != 0) {
+        if (state == RunState::slot || (own.frames & (RunFrames::kInSlot | RunFrames::kStartsSlot)) != 0) {
             ++(state == RunState::slot ? sum.slots : state == RunState::returned ? sum.returned : sum.blocks);
             sum.framed_granules += own.list;
             before = slot;

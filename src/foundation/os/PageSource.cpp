@@ -920,12 +920,11 @@ core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {
 
 namespace {
 
-// False when a limit of the address space can refuse to map a place again whose map the kernel just ended.
-[[nodiscard]] bool can_map_an_ended_place() noexcept {
+// True when the process has no limit for the resource.  A refused question counts as a limit.
+[[nodiscard]] bool has_no_process_limit(unsigned resource) noexcept {
     KernelLimit limit{};
     bool const is_told =
-        unit_of(raw_syscall(key_of<Syscall::getrlimit>(), kLimitOfAddressSpace, static_cast<void const*>(&limit)))
-            .is_ok();
+        unit_of(raw_syscall(key_of<Syscall::getrlimit>(), resource, static_cast<void const*>(&limit))).is_ok();
     return is_told && limit.soft == ~std::uint64_t{0};
 }
 
@@ -952,13 +951,19 @@ HostCommit read_host_commit() noexcept {
     return has_no_limit ? HostCommit::has_no_limit : HostCommit::limited;
 }
 
+HostCommit read_process_commit() noexcept {
+    return has_no_process_limit(kLimitOfData) ? read_host_commit() : HostCommit::limited;
+}
+
 core::Result<core::Unit, Errno> Reservation::move_pages_from(Reservation const& source, CommittedRange const& from,
                                                              CommittedRange const& to, HostCommit host) noexcept {
     std::uint8_t* const taken = source.first_of_(from);
     std::uint8_t* const place = first_of_(to);
     std::size_t const bytes = to.size().raw();
     CRUCIBLE_FATAL_INVARIANT(from.size() == to.size());
-    if (host != HostCommit::has_no_limit || !can_map_an_ended_place()) return core::err(Errno::enomem);
+    // A limit of the address space can refuse to map a place again whose map the kernel just ended.
+    if (host != HostCommit::has_no_limit || !has_no_process_limit(kLimitOfAddressSpace))
+        return core::err(Errno::enomem);
     // This advice only makes one page the first one that the kernel would swap, and the kernel refuses it for a locked map.
     CRUCIBLE_TRY(is_unlocked, unit_of(raw_syscall(key_of<Syscall::madvise>(), taken, page_bytes_, kAdviseCold)));
     static_cast<void>(is_unlocked);

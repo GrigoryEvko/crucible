@@ -35,6 +35,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/os/PageSource.h>
 
+#include "large_space_table.h"
 #include "philox_stream.h"
 
 #include <cstddef>
@@ -48,6 +49,8 @@ namespace core = ::foundation::core;
 namespace os = ::foundation::os;
 
 using ::crucible::test::PhiloxStream;
+using ::crucible::test::take_granules;
+using Table = ::crucible::test::SpaceTableMemory;
 using ::fixy::TestRunnerCtx;
 using ::fixy::check::pass;
 using alloc::GranuleRun;
@@ -64,35 +67,6 @@ constexpr std::uint32_t kUnit = alloc::kFewestGranules;
     return GranuleRun{first * kUnit, count * kUnit};
 }
 
-// The table of one space: the words, and the records behind them.
-class Table final {
-public:
-    [[nodiscard]] alloc::SpaceTable place() const noexcept {
-        return alloc::SpaceTable{.middle = memory_.address_of(memory_.whole()) + kWordBytes};
-    }
-
-private:
-    static constexpr std::uint64_t kRecordBytes =
-        std::uint64_t{2 * (alloc::kSpaceGranules / alloc::kFewestGranules) + 4} * sizeof(alloc::RunRecord);
-    static constexpr std::uint64_t kWordBytes =
-        alloc::kSpaceGranules / alloc::kGranulesOfWord * sizeof(alloc::GranuleWord);
-
-    os::Reservation memory_ =
-        os::reserve_read_write(core::ByteCount{kWordBytes + kRecordBytes}, os::ReserveAlignment::huge_page)
-            .expect("the host maps the table of a space");
-};
-
-// The place of a block as the large blocks of the process pick it, with the frames of its granules.
-[[nodiscard]] GranuleRun take_granules(LargeSpace& space, std::uint32_t count) noexcept {
-    alloc::FreePlace place = space.take(count);
-    if (place.is_empty()) {
-        alloc::TopPlace const top = space.find_top(count);
-        if (top.is_empty()) return GranuleRun{};
-        place = space.take_top(top);
-    }
-    alloc::NoOldRuns old{};
-    return space.note_frames(std::move(place), old).run;
-}
 [[nodiscard]] GranuleRun take(LargeSpace& space, std::uint32_t count) noexcept {
     return take_granules(space, count * kUnit);
 }

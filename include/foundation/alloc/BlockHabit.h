@@ -5,6 +5,8 @@
 //   BlockHabit                  the habit for the blocks of one power of two of the size
 //     habit.fills_blocks()      true when the program writes more than three quarters of a block, and for an unknown habit
 //     habit.written_part(count) the granules of a block of the count that the program writes, at most
+//     BlockHabit::of_full_blocks()
+//                               the known habit of a program that fills its blocks
 //     habit.is_known()          true after the first answers
 //     habit.has_turned_full()   true when the habit of emptier blocks changed to full ones
 //     habit.without_turn()      the habit of a program that never had another one
@@ -86,6 +88,7 @@ public:
 
     // An unknown habit, whose word is zero.
     constexpr BlockHabit() noexcept = default;
+    [[nodiscard]] static constexpr BlockHabit of_full_blocks() noexcept { return BlockHabit{0, 0, kKnown}; }
 
     [[nodiscard]] CRUCIBLE_INLINE constexpr bool is_known() const noexcept { return (word_ & kKnown) != 0; }
     [[nodiscard]] CRUCIBLE_INLINE constexpr bool fills_blocks() const noexcept { return emptiness() == 0; }
@@ -157,7 +160,7 @@ constexpr HabitAnswer BlockHabit::ask(IsWritten&& is_written) const noexcept {
     if (!is_known()) {
         std::uint32_t const seen = search_(is_written);
         std::uint32_t const fullest = answers == 0 ? seen : ::foundation::core::min(empty, seen);
-        if (fullest == 0) return HabitAnswer{BlockHabit{0, 0, kKnown}, HabitChange::fills};
+        if (fullest == 0) return HabitAnswer{of_full_blocks(), HabitChange::fills};
         bool const is_last = answers + 1 == kFirstAnswers;
         return HabitAnswer{BlockHabit{fullest, is_last ? 0 : answers + 1, is_last ? kKnown : 0}, HabitChange::learns};
     }

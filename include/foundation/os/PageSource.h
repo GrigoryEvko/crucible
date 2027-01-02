@@ -396,6 +396,9 @@ enum class HostCommit : std::uint8_t {
 };
 // The state of the host now.  A host that does not tell it counts as one with the limit.  Complexity: three calls.
 [[nodiscard, gnu::cold]] HostCommit read_host_commit() noexcept;
+// The same for this process, which can also have a limit of its own for the bytes that it can write (RLIMIT_DATA).  Both
+// limits count an open page with no frame.  Complexity: at most four calls.
+[[nodiscard, gnu::cold]] HostCommit read_process_commit() noexcept;
 
 // The release of the pages of a committed range (the calls).
 enum class PurgeKind : std::uint8_t {

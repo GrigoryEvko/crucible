@@ -200,6 +200,16 @@ enum class RunState : std::uint16_t {
     slot = 4,
 };
 
+// The room of a slot (the slots).
+enum class RoomLength : std::uint8_t {
+    unknown,
+    // Each block fits into nearly each slot.  The granules behind a block have no frame, but a limit of the commits counts
+    // them.
+    of_each_block,
+    // The room of the first block alone, for a process with such a limit.
+    of_first_block,
+};
+
 // What a run tells about the frames of its granules (the frames).  Two joined runs have the facts that both of them have.
 struct RunFrames final {
     // Each granule has a frame and is not aged.
@@ -546,7 +556,8 @@ public:
             std::uint32_t const left = limit_ - top();
             if (count > left) return TopPlace{};
             // The first three quarters of the space are for whole rooms.
-            bool const has_room = left > kSpaceGranules / 4 && left > room_;
+            bool const has_room = left > kSpaceGranules / 4 && left > room_
+                               && length_of_rooms_.load_acquire() == RoomLength::of_each_block;
             return TopPlace{GranuleRun{top(), has_room ? ::foundation::core::max(count, room_) : count}, count};
         }
         RunRecord const& last = run_(run_(RunSlot::end).below);
@@ -864,8 +875,24 @@ public:
         block.written = kept;
         if ((block.frames & RunFrames::kInSlot) == 0) block.frames |= RunFrames::kStartsSlot;
     }
-    // True after a take asked for a slot.
-    [[nodiscard]] bool has_rooms() const noexcept { return room_ != 0; }
+    // The length of the rooms, which is unknown until the first habit of emptier blocks.  Any thread calls these.
+    [[nodiscard]] RoomLength length_of_rooms() const noexcept { return length_of_rooms_.load_acquire(); }
+    void set_length_of_rooms(RoomLength length) noexcept { length_of_rooms_.store_release(length); }
+    // True after a take asked for a slot, until the rooms end.  For the thread with the turn.
+    [[nodiscard]] bool has_rooms() const noexcept { return room_ != 0 && !are_rooms_ended_.load_acquire(); }
+    // Makes a hole of each free slot with its whole room, and gives each later block an exact place.  A limit of all commits
+    // counts the open granules of a room, so a refused growth calls it.  False when there is no room to end.  Complexity:
+    // O(n) for n free slots.
+    [[nodiscard, gnu::cold, gnu::noinline]] bool end_rooms() noexcept {
+        if (!has_rooms()) return false;
+        are_rooms_ended_.store_release(true);
+        for (::foundation::core::Atomic<BlockHabit>& habit : habits_)
+            habit.store_release(BlockHabit::of_full_blocks());
+        for (std::uint32_t list = 0; list < kSlotListCount; ++list)
+            while (slot_heads_.at(SlotListIndex::mask(list)) != RunSlot::none)
+                end_slot_(slot_heads_.at(SlotListIndex::mask(list)));
+        return true;
+    }
     // True when a slot can have frames for the exact cut.  For the thread with the turn.
     [[nodiscard]] bool has_full_slots() const noexcept { return has_full_slots_; }
     // Keeps the block of a take for the question of the next one, and gives the block of the take before it, or none.
@@ -885,7 +912,11 @@ public:
     void note_answer(std::uint32_t count, HabitAnswer answer) noexcept {
         // A fuller block before the first answer that agrees corrects the first answers, and the program did not change.
         QuestionWait const before = question_.load_acquire();
-        habits_[octave_of(count)].store_release(before.has_agreed() ? answer.habit : answer.habit.without_turn());
+        ::foundation::core::Atomic<BlockHabit>& own = habits_[octave_of(count)];
+        static_cast<void>(own.exchange_acq_rel(before.has_agreed() ? answer.habit : answer.habit.without_turn()));
+        // The exchange reads the habit of end_rooms on another thread, so this load sees the end of the rooms too.
+        if (are_rooms_ended_.load_acquire()) [[unlikely]]
+            own.store_release(BlockHabit::of_full_blocks());
         bool is_full = true;
         for (::foundation::core::Atomic<BlockHabit> const& habit : habits_)
             is_full = is_full && habit.load_acquire().fills_blocks();
@@ -1161,11 +1192,13 @@ private:
         RunRecord& block = run_(slot);
         if ((block.frames & RunFrames::kInSlot) != 0) [[likely]] {
             block.run.count = static_cast<std::uint32_t>(block.before);
-        } else if ((block.frames & RunFrames::kStartsSlot) != 0) {
-            drop_bits_(GranuleRun{run.first + block.list, run.count - block.list});
         } else {
-            block.list = ::foundation::core::wrapping_narrow<std::uint16_t>(run.count);
-            block.written = written_part_(run.count);
+            // The record of a slot tells its frames, so no granule of it has a bit.
+            drop_bits_(run);
+            if ((block.frames & RunFrames::kStartsSlot) == 0) {
+                block.list = ::foundation::core::wrapping_narrow<std::uint16_t>(run.count);
+                block.written = written_part_(run.count);
+            }
         }
         if (habit.fills_blocks() && block.list != 0) [[unlikely]]
             return split_slot_(slot);
@@ -1207,6 +1240,13 @@ private:
         RunRecord& one = run_(slot);
         GranuleRun const used{one.run.first, one.list};
         std::uint32_t const rest = one.run.count - used.count;
+        NoOldRuns old{};
+        if (rest != 0 && are_rooms_ended_.load_acquire()) {
+            static_cast<void>(set_frames_(used, old));
+            one.before = RunSlot::none;
+            static_cast<void>(free_run_(slot, one.run, RunFrames::kWritten));
+            return;
+        }
         if (rest != 0) {
             RunSlot const gap = take_record_();
             put_beside_(records_, gap, slot, one.above);
@@ -1217,7 +1257,6 @@ private:
             link_slot_(gap);
             one.run = used;
         }
-        NoOldRuns old{};
         static_cast<void>(set_frames_(used, old));
         one.before = RunSlot::none;
         static_cast<void>(free_run_(slot, used, RunFrames::kWarm | RunFrames::kWritten));
@@ -1605,8 +1644,10 @@ private:
     ::foundation::core::FixedArray<RunSlot, kSlotListCount> slot_heads_{};
     // True after a give made a slot, until the exact cut looked at all of them.
     bool has_full_slots_ = false;
-    // The granules of the room of the next slot.
+    // The granules of the room of the next slot, and true after the kernel refused to open one.
     std::uint32_t room_ = 0;
+    ::foundation::core::Atomic<bool> are_rooms_ended_{false};
+    ::foundation::core::Atomic<RoomLength> length_of_rooms_{RoomLength::unknown};
 };
 
 }  // namespace foundation::alloc

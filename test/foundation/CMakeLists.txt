@@ -4983,6 +4983,9 @@ target_link_libraries(test_alloc_block_habit PRIVATE fixy)
 # purge and a full space.
 foundation_test(test_alloc_large_space)
 target_link_libraries(test_alloc_large_space PRIVATE fixy)
+# The slots of such a space: the starts, the frames that a slot keeps, a change of the program, and a random program.
+foundation_test(test_alloc_large_slots)
+target_link_libraries(test_alloc_large_slots PRIVATE fixy)
 # The large blocks of the process: the pages of a block and their purge, a refused reservation, a busy
 # space, and a fork in the middle of the start, of a purge step and of the calls of four threads.
 foundation_test(test_alloc_large_blocks)
