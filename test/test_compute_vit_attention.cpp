@@ -26,7 +26,7 @@ namespace test_compute_vit {
 namespace {
 
 // The op of a matrix product of [B*S, D] with [D, D].
-void run_square_mm(CompiledScope& scope, MatchedOp const& op) {
+void run_square_mm(cpu::KernelOps const& scope, MatchedOp const& op) {
     write_output(kTest, scope,
                  [left = read_input(scope, op, InputPosition{0}),
                   right = read_input(scope, op, InputPosition{1})](auto out) noexcept {
@@ -37,7 +37,7 @@ void run_square_mm(CompiledScope& scope, MatchedOp const& op) {
 
 }  // namespace
 
-void run_attention_ops(CompiledScope& scope) {
+void run_attention_ops(cpu::KernelOps const& scope) {
     const MatchedOp ln1 = cpu::advance_op(kTest, scope, H_LN1, S_LN1, ReplayStatus::MATCH);
     write_output(kTest, scope,
                  [input = read_input(scope, ln1, InputPosition{0}), scale = read_input(scope, ln1, InputPosition{1}),

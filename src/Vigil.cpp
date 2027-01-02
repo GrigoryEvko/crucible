@@ -42,7 +42,7 @@ Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, Parts parts, ::fixy
       meta_log_{::fixy::concurrent::mint_held_spsc_split<MetaLog, VigilLogSides>(std::move(parts.log))},
       tx_log_{},
       held_regions_{startup.cap().alloc, refused_takes_},
-      replay_{startup.cap().alloc, held_regions_, compute_numerics_hash(cfg_.numerics, cfg_.eager)},
+      replay_{startup.cap().alloc, held_regions_, compute_numerics_hash(cfg_.numerics, cfg_.eager), cfg_.replay_use},
       allocation_{startup.cap().alloc},
       region_ready_{BackgroundThread::RegionReadyCall::bind<&Vigil::on_region_ready>(*this)},
       region_marks_{BackgroundThread::RegionMarksCall::bind<&Vigil::read_region_marks_>(*this)},

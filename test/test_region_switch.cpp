@@ -208,7 +208,9 @@ void plan_of(RegionNode const&&) = delete("the reference names the plan of a reg
 // region of program, and gives the result of the last one.
 [[nodiscard]] Values replay_ops(CrucibleContext& context, ::fixy::View<ProgramOp const> program, uint32_t first,
                                 uint32_t end) {
-    const auto replay = [program, first, end](crucible::CompiledScope& scope) noexcept {
+    const auto replay = [program, first, end](crucible::KernelScope& kernels) noexcept {
+        const crucible::ComparedTensors compared = crucible::mint_compared_tensors(kernels);
+        const crucible::cpu::KernelOps scope = crucible::cpu::join_kernel_ops(kernels.compiled(), compared);
         Values result{};
         for (uint32_t position = first; position < end; ++position) {
             const ProgramOp op = op_at(program, position);
@@ -232,7 +234,7 @@ void plan_of(RegionNode const&&) = delete("the reference names the plan of a reg
         }
         return result;
     };
-    return context.with_compiled(replay).expect("the context replays a region");
+    return context.with_kernels(replay).expect("the context replays a region and computes");
 }
 
 [[nodiscard]] bool has_equal_bits(Values const& first, Values const& second) noexcept {
@@ -276,7 +278,7 @@ void with_two_regions(::fixy::View<ProgramOp const> old_program, ::fixy::View<Pr
     cache.insert(rig.held, fresh);
     const crucible::RegionCache::Slot entry =
         cache.find(new_region->content_hash).expect("the cache holds the new region");
-    CrucibleContext context{kAlloc, rig.held};
+    CrucibleContext context{kAlloc, rig.held, crucible::ReplayUse::compute};
     CRUCIBLE_TEST_ASSERT(kTest, context.activate(rig.source()).is_ok());
     if (plans.pool == PoolOfOldRegion::backed) static_cast<void>(crucible::test::back_pool(context));
     body(context, cache, entry, *old_region, *new_region);

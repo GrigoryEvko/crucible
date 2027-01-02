@@ -66,12 +66,15 @@ constexpr auto kFillOutputs = [](auto& views) noexcept {
 // the output has the count of bytes.
 [[nodiscard]] bool fill_prefix_output(CrucibleContext& context, std::size_t bytes) {
     static_cast<void>(crucible::test::back_pool(context));
-    const auto is_filled = [bytes](crucible::CompiledScope& scope) noexcept {
+    const auto is_filled = [bytes](crucible::KernelScope& kernels) noexcept {
+        crucible::CompiledScope& scope = kernels.compiled();
         return scope.advance(SchemaHash{100}, ShapeHash{200}).status() == crucible::ReplayStatus::MATCH
-            && scope.with_output_views<std::uint8_t>(crucible::test::backed_pool_of(scope), kFillOutputs)
+            && scope
+                   .with_output_views<std::uint8_t>(crucible::test::backed_pool_of(scope),
+                                                    crucible::mint_compared_tensors(kernels), kFillOutputs)
                    .is_ok_and([bytes](std::size_t const& count) noexcept { return count == bytes; });
     };
-    return context.with_compiled(is_filled).value_or(false);
+    return context.with_kernels(is_filled).value_or(false);
 }
 
 // Every slot is internal and kSlotBytes wide, so slot i sits at offset
@@ -179,7 +182,7 @@ bool switch_to_plan(std::uint32_t new_count, std::uint32_t new_slot) {
     cache.insert(rig.held, fresh);
     const crucible::RegionCache::Slot entry =
         cache.find(new_region->content_hash).expect("the cache holds the new region");
-    CrucibleContext context{::foundation::effects::testing::test().alloc, rig.held};
+    CrucibleContext context{::foundation::effects::testing::test().alloc, rig.held, crucible::ReplayUse::compute};
     CRUCIBLE_TEST_ASSERT(kTest, context.activate(rig.source()).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, fill_prefix_output(context, kSlotBytes));
     if (context.switch_region(cache, entry, 1).is_err()) return false;
@@ -245,7 +248,7 @@ void test_smaller_new_slot_takes_its_own_size() {
     cache.insert(rig.held, fresh);
     const crucible::RegionCache::Slot entry =
         cache.find(new_region->content_hash).expect("the cache holds the new region");
-    CrucibleContext context{::foundation::effects::testing::test().alloc, rig.held};
+    CrucibleContext context{::foundation::effects::testing::test().alloc, rig.held, crucible::ReplayUse::compute};
     CRUCIBLE_TEST_ASSERT(kTest, context.activate(rig.source()).is_ok());
     // The output of the first op holds each byte of the old slot.
     CRUCIBLE_TEST_ASSERT(kTest, fill_prefix_output(context, 2 * kSlotBytes));
@@ -259,11 +262,14 @@ void test_smaller_new_slot_takes_its_own_size() {
     }
     // The scope after the switch holds the plan of the new region, so the
     // output of the op of the shared prefix has the size of its new slot.
-    const auto has_new_window = [](crucible::CompiledScope& scope) noexcept {
-        return scope.with_output_views<std::uint8_t>(crucible::test::backed_pool_of(scope), kFillOutputs)
+    const auto has_new_window = [](crucible::KernelScope& kernels) noexcept {
+        crucible::CompiledScope& scope = kernels.compiled();
+        return scope
+            .with_output_views<std::uint8_t>(crucible::test::backed_pool_of(scope),
+                                             crucible::mint_compared_tensors(kernels), kFillOutputs)
             .is_ok_and([](std::size_t const& count) noexcept { return count == kSlotBytes; });
     };
-    CRUCIBLE_TEST_ASSERT(kTest, context.with_compiled(has_new_window) == ::fixy::some(true));
+    CRUCIBLE_TEST_ASSERT(kTest, context.with_kernels(has_new_window) == ::fixy::some(true));
     ::fixy::check::pass(kTest, "  test_smaller_new_slot_takes_its_own_size: PASSED\n");
 }
 

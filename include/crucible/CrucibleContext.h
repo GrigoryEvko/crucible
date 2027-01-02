@@ -5,6 +5,7 @@
 #include <crucible/PoolAllocator.h>
 #include <crucible/RegionCache.h>
 #include <crucible/ReplayEngine.h>
+#include <crucible/ResultStorages.h>
 #include <crucible/TensorMeta.h>
 #include <crucible/Types.h>
 #include <crucible/ValidatedOp.h>
@@ -28,6 +29,17 @@ namespace crucible {
 enum class ContextMode : uint8_t {
     RECORD,  // record the operation and execute it eagerly
     COMPILED,  // replay the operation into preallocated outputs
+};
+
+// What a replay is for.  The constructor of a context states it for the life of the context.
+enum class ReplayUse : uint8_t {
+    // The front end runs each op, and the replay follows it.  The replay compares the storages
+    // of the external slots (crucible/ExternalStorages.h).
+    follow,
+    // Kernels compute from the plan of the region.  The replay also compares the storages of
+    // the results (crucible/ResultStorages.h).  Only such a context lends the scope whose
+    // proof opens the bytes of the slots (the scope of the kernels).
+    compute,
 };
 
 // What the Vigil did with one op: it recorded the op, or it replayed the op of
@@ -245,6 +257,7 @@ enum class ActivationRefusal : std::uint8_t {
 
 struct CrucibleContext;
 class CompiledScope;
+class KernelScope;
 
 // The body of with_compiled (the compiled scope), for the brand of the key of a
 // context: it takes the scope with no throw, its result borrows only from calls
@@ -269,6 +282,18 @@ using CompiledResult = ::foundation::core::body_value_t<std::invoke_result_t<Bod
 // of body.
 template <class Body>
 using CompiledAnswer = ::fixy::Option<CompiledResult<Body>>;
+
+// The body of with_kernels (the scope of the kernels), with the rules of CompiledBody.
+template <class Body, class Brand>
+concept KernelBody = std::is_nothrow_invocable_v<Body&&, KernelScope&>
+                  && (std::is_void_v<std::invoke_result_t<Body&&, KernelScope&>>
+                      || ::foundation::core::BorrowsOnlyFromCalls<std::invoke_result_t<Body&&, KernelScope&>>)
+                  && ::foundation::core::ReachesNoLoanKey<Body, Brand> && ::foundation::core::FrameGates<Body>;
+
+// The answer of with_kernels: no value while the context records and for a context that only
+// follows, or the result of body.
+template <class Body>
+using KernelAnswer = ::fixy::Option<::foundation::core::body_value_t<std::invoke_result_t<Body&&, KernelScope&>>>;
 
 // The body of a scope of external slots: the body of the scope of its context
 // (CompiledBody), for the brand of the key of the context.
@@ -317,11 +342,17 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
     // gives the context the loan of the table, so a use of the context after
     // the end of the table in the same body does not compile.  A temporary
     // table binds to the deleted twin.
-    explicit CrucibleContext(::foundation::effects::Alloc allocation, HeldRegions& held CRUCIBLE_LIFETIMEBOUND) noexcept
-        : table_{::fixy::erase_brand(::fixy::to(held))}, allocation_{allocation} {}
-    CrucibleContext(::foundation::effects::Alloc allocation, HeldRegions&& held) = delete(
-        "a context keeps a Ref of its table of leases, and a temporary table ends at the end of the statement: give "
-        "a table that outlives the context");
+    explicit CrucibleContext(::foundation::effects::Alloc allocation, HeldRegions& held CRUCIBLE_LIFETIMEBOUND,
+                             ReplayUse use = ReplayUse::follow) noexcept
+        : table_{::fixy::erase_brand(::fixy::to(held))}, use_{use}, allocation_{allocation} {
+        place_read_cursor_(0, OpIndex::none(), OpIndex::none());
+    }
+    CrucibleContext(::foundation::effects::Alloc allocation, HeldRegions&& held, ReplayUse use = ReplayUse::follow) =
+        delete("a context keeps a Ref of its table of leases, and a temporary table ends at the end of the statement: "
+               "give a table that outlives the context");
+
+    // What the replay of this context is for.
+    [[nodiscard]] ReplayUse use() const noexcept { return use_; }
 
     CrucibleContext(const CrucibleContext&) = delete("owns PoolAllocator with interior pointers");
     CrucibleContext& operator=(const CrucibleContext&) = delete("owns PoolAllocator with interior pointers");
@@ -470,6 +501,25 @@ public:
                "scope: capture no context and no object that holds one, and read the context through scope.context()");
     template <class Body>
     void with_compiled(Body&& body) && =
+        delete("a temporary context releases its pool at the end of the statement. Use a context that has a name");
+
+    // Lends the scope of the kernels to body while the context replays a region, and gives the
+    // result of body.  A context that only follows gives no value, and body does not run
+    // (ReplayUse).  The other overloads give the reasons of with_compiled.  Complexity: two
+    // tests, and the cost of body.
+    template <class Body>
+        requires KernelBody<Body, key_brand> && ::foundation::core::ReachesNoErasedObject<Body>
+    [[nodiscard]] KernelAnswer<Body> with_kernels(Body&& body) & noexcept;
+    template <class Body>
+        requires KernelBody<Body, key_brand> && (!::foundation::core::ReachesNoErasedObject<Body>)
+    void with_kernels(Body&& body) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
+    template <class Body>
+        requires(!::foundation::core::ReachesNoLoanKey<Body, key_brand>)
+    void with_kernels(Body&& body) & =
+        delete("a body of with_kernels reaches a context, so it could change the mode of the context or open a second "
+               "scope: capture no context and no object that holds one, and read the context through the scope");
+    template <class Body>
+    void with_kernels(Body&& body) && =
         delete("a temporary context releases its pool at the end of the statement. Use a context that has a name");
 
     // The address of the slot of an output or an input of the matched op
@@ -838,34 +888,64 @@ private:
                              });
     }
 
-    // Binds the listed reads of the op at matched to the live op, and passes
-    // the reads of the earlier ops.  The cursor stops at the first read of a
-    // later op, and at the end of the list.  The window of one read at the
-    // cursor is the test of the end, and its View is never the empty value of
-    // its Option, so the read has no second test.  False at the first read that
-    // does not agree with the region, and the cursor stays there.
-    [[nodiscard, gnu::noinline]] bool bind_reads_up_to_(OpIndex matched, const ValidatedOp& live) {
-        enum class ReadStep : uint8_t {
-            Stop,
-            Next,
-            Differ,
-        };
-        const ::fixy::View<const ExternalRead> reads = external_reads_.view();
-        for (;;) {
-            const ReadStep step =
-                reads.window<1>(next_external_read_)
-                    .match(
-                        [this, matched, &live](::fixy::View<const ExternalRead, 1> at) noexcept {
-                            const ExternalRead& read = at.at(::fixy::index<0>());
-                            if (read.op.raw() > matched.raw()) return ReadStep::Stop;
-                            if (read.op.raw() == matched.raw() && !bind_external_read_(live, read)) [[unlikely]]
-                                return ReadStep::Differ;
-                            ++next_external_read_;
-                            return ReadStep::Next;
-                        },
-                        [] noexcept { return ReadStep::Stop; });
-            if (step != ReadStep::Next) return step == ReadStep::Stop;
+    // Takes the tensors of the op at matched: each external read, and for a context that
+    // computes each tensor that it compares.  False at the first tensor that does not agree
+    // with the region.
+    //
+    // For a context that computes, each tensor of most ops agrees at one compare.  The other
+    // tensors, the external reads and a context that follows go on in a function of their own,
+    // as the last call, so this one keeps few registers.  The test of the use stands here and
+    // not in the caller, because two calls there make the replay of an op with no read slower.
+    [[nodiscard, gnu::noinline]] bool take_tensors_up_to_(OpIndex matched, const ValidatedOp& live) {
+        if (use_ == ReplayUse::follow) return follow_reads_up_to_(matched, live);
+        if (matched.raw() == 0) [[unlikely]] {
+            results_.start_iteration();
+            next_read_op_ = op_of_read_(external_reads_.view(), 0);
         }
+        if (!results_.compare_each(matched, live.metas())) [[unlikely]]
+            return finish_tensors_(matched, live);
+        if (next_read_op_.raw() > matched.raw()) return true;
+        return bind_compared_reads_(matched, live);
+    }
+    [[nodiscard, gnu::noinline]] bool finish_tensors_(OpIndex matched, const ValidatedOp& live) {
+        if (!results_.agrees_from_cursor(matched, live.metas(), live.input_records())) return false;
+        return next_read_op_.raw() > matched.raw() || bind_compared_reads_(matched, live);
+    }
+    // The reads of a context that computes.  The word of the cursor goes to its own member, and
+    // the next op is an op to look at again.
+    [[nodiscard, gnu::noinline]] bool bind_compared_reads_(OpIndex matched, const ValidatedOp& live) {
+        const bool is_agreed = follow_reads_up_to_(matched, live);
+        next_read_op_ = next_tensor_op_;
+        next_tensor_op_ = OpIndex{0};
+        if (!is_agreed) [[unlikely]]
+            results_.stop();
+        return is_agreed;
+    }
+
+    // Binds the listed reads of the op at matched to the live op, and passes
+    // the reads of the earlier ops.  The caller found that the word of the cursor names
+    // matched or an earlier op, so the cursor has a read, and the process ends if it has none.
+    // The cursor stops at the first read of a later op, and at the end of the list.  False at the
+    // first read that does not agree with the region, and the cursor stays there.  Each exit
+    // writes the op of the read at the cursor to next_tensor_op_.
+    [[nodiscard, gnu::noinline]] bool follow_reads_up_to_(OpIndex matched, const ValidatedOp& live) {
+        const ::fixy::View<const ExternalRead> reads = external_reads_.view();
+        CRUCIBLE_FATAL_INVARIANT(next_external_read_ < reads.size());
+        OpIndex next = OpIndex::none();
+        for (const ExternalRead& read : reads.window(next_external_read_, reads.size() - next_external_read_)
+                                            .expect("the cursor is at a read of the list")) {
+            if (read.op.raw() > matched.raw()) {
+                next = read.op;
+                break;
+            }
+            if (read.op.raw() == matched.raw() && !bind_external_read_(live, read)) [[unlikely]] {
+                next_tensor_op_ = read.op;
+                return false;
+            }
+            ++next_external_read_;
+        }
+        next_tensor_op_ = next;
+        return true;
     }
 
     // Binds one external slot to the storage of one input of the live op.  A
@@ -888,7 +968,9 @@ private:
                 [this, &read](::fixy::View<const TensorMeta, 1> input) noexcept {
                     const TensorMeta& meta = input.at(::fixy::index<0>());
                     const StorageKey key = storage_key(meta);
-                    if (external_storages_.holds(read.slot.slot(), key)) return true;
+                    // Most reads are of a parameter that keeps its storage.
+                    if (external_storages_.holds(read.slot.slot(), key)) [[likely]]
+                        return true;
                     return take_storage_(read, meta, key);
                 },
                 [this, &read] noexcept {
@@ -906,7 +988,7 @@ private:
     // slot, as an input that the live op does not have.  So the slot keeps no address
     // of an earlier op, whose storage the program can have given back.
     [[nodiscard]] CRUCIBLE_INLINE bool take_storage_(const ExternalRead& read, const TensorMeta& live,
-                                                     StorageKey const& key) noexcept {
+                                                     StorageKey key) noexcept {
         return storage_address(live).match(
             [this, &read, &key](TensorData data) noexcept {
                 const ExternalStorages::Taken taken = external_storages_.take(
@@ -931,7 +1013,28 @@ private:
     void drop_external_reads_() noexcept {
         external_reads_ = ::fixy::HeapArray<ExternalRead>{};
         external_storages_.clear();
-        next_external_read_ = 0;
+        place_read_cursor_(0, OpIndex::none(), OpIndex::none());
+        results_.clear();
+    }
+
+    // The op of the read at a position of the list, or no op past the last one.
+    [[nodiscard]] CRUCIBLE_INLINE static OpIndex op_of_read_(::fixy::View<const ExternalRead> reads,
+                                                             uint32_t position) noexcept {
+        return reads.get(position).match([](auto read) noexcept { return read->op; },
+                                         [] noexcept { return OpIndex::none(); });
+    }
+
+    // Moves the cursor of the external reads to a position after each change of the list, and
+    // sets each word of the cursor.  next is the op of the read there, and first is the op of
+    // the first read.  A context that computes looks at each op, so the word that the advance
+    // compares is the first op, from the constructor on.  Thus an op of a region with no list
+    // finds no end of its entries and ends the process, and it never passes with no compare.
+    void place_read_cursor_(uint32_t position, OpIndex next, OpIndex first) noexcept {
+        const bool looks_at_each_op = use_ == ReplayUse::compute;
+        next_external_read_ = position;
+        next_read_op_ = next;
+        next_tensor_op_ = looks_at_each_op ? OpIndex{0} : next;
+        first_tensor_op_ = looks_at_each_op ? OpIndex{0} : first;
     }
 
     // The active region.  A compiled context has one, and the lease of its
@@ -1126,11 +1229,11 @@ private:
     // records, and from a change of the active region to the next list.
     ::fixy::HeapArray<ExternalRead, ::fixy::UntilReplaced> external_reads_{};  // 16 bytes, offset 72
     uint32_t next_external_read_ = 0;  // offset 88
-    // True while the replay of the region of the guard stands between two
-    // iterations (pause).  The context then holds no plan, so each reader of
-    // the mode sees a context that records.
-    bool is_paused_ = false;  // offset 92
-    [[maybe_unused]] ::fixy::FixedArray<uint8_t, 3> cursor_pad_{};
+    // The one word that the advance of each op compares: the next op with a tensor that the
+    // replay binds or compares, or no op.  For a context that follows it is the op of the read
+    // at next_external_read_.  For a context that computes it is always the first op, because
+    // almost each op has a result, and next_read_op_ then has the op of that read.
+    OpIndex next_tensor_op_ = OpIndex::none();  // offset 92
     // The storage of each external slot.  Its rows come first, so they stand on the
     // line of the cursor of the reads, and a read whose slot keeps its storage
     // touches no other line of this object.
@@ -1163,6 +1266,20 @@ private:
     // (refuse_storage_), with the type of the count of iterations.  It is
     // cold, as the count of divergences is.
     ::fixy::WideMonotonic<1> storage_refusals_ = ::fixy::mint_wide_monotonic<1>();  // offset 272
+    // The storages of the results.  A context that only follows starts no list in it, so it
+    // takes no memory there, and no advance of an op reads it.
+    ResultStorages results_{};  // 120 bytes, offset 280
+    // The op of the read at next_external_read_ for a context that computes, or no op.  A
+    // context that follows steps only next_tensor_op_.
+    OpIndex next_read_op_ = OpIndex::none();  // offset 400
+    // The value of next_tensor_op_ at the first op of an iteration.
+    OpIndex first_tensor_op_ = OpIndex::none();  // offset 404
+    ReplayUse use_ = ReplayUse::follow;  // offset 408
+    // True while the replay of the region of the guard stands between two
+    // iterations (pause).  The context then holds no plan, so each reader of
+    // the mode sees a context that records.
+    bool is_paused_ = false;  // offset 409
+    [[maybe_unused]] ::fixy::FixedArray<uint8_t, 6> use_pad_{};
     // The allocation capability that the constructor received.  The pool of
     // each activated region allocates only through it.  The tag is empty, so
     // it adds no storage.  It has no initializer, because the one
@@ -1189,6 +1306,11 @@ private:
 //   (backed_view) and gives it to the doors of each op.  So a kernel pays no test
 //   for an op, and a body that never asks for the proof cannot read a slot.
 //
+//   The bytes of a slot also need the proof that the replay compares the results
+//   (ComparedTensors).  A kernel reads the slot that the region names, and the live
+//   program can read another result of the same sizes.  Only the scope of the kernels
+//   gives the proof, and only a context that computes lends it.
+//
 //   The gate of with_compiled refuses a body that reaches a context (the key
 //   of a context), and the scope gives its context only by a reference to
 //   const.  So no body changes the mode of a context while a scope lives, and
@@ -1197,6 +1319,34 @@ private:
 //   body.  So no proof of the compiled mode outlives the mode, and no door of
 //   the scope tests the mode.  The scope holds its context and the plan that
 //   the context replays, and the plan is the proof of the mode.
+
+// The proof that the replay of a context compares each tensor of a live op with its region
+// (crucible/ResultStorages.h).  mint_compared_tensors makes it, and only from the scope of the
+// kernels.  It does not copy and does not move, so it stays in the body of that scope.
+template <class Scope>
+concept ComparingScope = std::is_same_v<Scope, KernelScope>;
+class [[nodiscard]] ComparedTensors final {
+public:
+    ComparedTensors(ComparedTensors const&) = delete("the proof stays in the body of the scope that gave it");
+    ComparedTensors&
+    operator=(ComparedTensors const&) = delete("the proof stays in the body of the scope that gave it");
+    ComparedTensors(ComparedTensors&&) = delete("the proof stays in the body of the scope that gave it");
+    ComparedTensors& operator=(ComparedTensors&&) = delete("the proof stays in the body of the scope that gave it");
+    ~ComparedTensors() = default;
+
+private:
+    template <class Scope>
+        requires ComparingScope<Scope>
+    friend constexpr auto mint_compared_tensors(Scope const& scope) noexcept -> ComparedTensors;
+
+    constexpr ComparedTensors() noexcept = default;
+};
+template <class Scope>
+    requires ComparingScope<Scope>
+[[nodiscard]] constexpr auto mint_compared_tensors(Scope const& /*scope*/) noexcept -> ComparedTensors {
+    return ComparedTensors{};
+}
+
 class [[nodiscard]] CompiledScope final {
 public:
     CompiledScope(CompiledScope const&) = delete("a compiled scope lives for the call of the body of with_compiled");
@@ -1215,11 +1365,13 @@ public:
     }
 
     // The same over a live op, whose external reads the scope binds between the guard
-    // and the step of the cursor (bind_external_reads).  An op that reads a storage
-    // that the region does not read there gives a DIVERGED step, and the engine stays
-    // at the op.  The first op of an iteration takes the cursor of the reads back, and
-    // it runs start, which takes the cursors of the caller back.  So one test of the
-    // position serves them all.  Complexity: O(the external reads of the op).
+    // and the step of the cursor (bind_external_reads).  A context that computes also
+    // compares each tensor of the op there, and an advance with no live op compares
+    // nothing: its caller has no other program than the region.  An op that reads a
+    // storage that the region does not read there gives a DIVERGED step, and the engine
+    // stays at the op.  The first op of an iteration takes the cursor of the reads back,
+    // and it runs start, which takes the cursors of the caller back.  So one test of the
+    // position serves them all.  Complexity: O(the listed tensors of the op).
     template <class Start>
         requires ::foundation::linear::LentNothrowCall<Start&>
     [[nodiscard, gnu::flatten]] CRUCIBLE_HOT ReplayStep advance_over(SchemaHash schema_hash, ShapeHash shape_hash,
@@ -1316,32 +1468,37 @@ public:
     // the list gives none.  The storages of the recording belong to tensors that
     // the program can have given back.  So the slot of a read before resume_op
     // holds no storage until an op binds it.
-    // Complexity: O(the inputs of the region).  The body is in
-    // src/CrucibleContext.cpp, because it runs once for each start of a region.
+    // For a context that computes, the call also starts the list of the tensors that the
+    // replay compares (ResultStorages::start).
+    // Complexity: O(the inputs of the region), and O(its tensors) for a context that computes.
+    // The body is in src/CrucibleContext.cpp, because it runs once for each start of a region.
     void list_external_reads(OpIndex resume_op) & noexcept;
 
     // Takes the cursor of bind_external_reads back to the first read, for the
     // first op of an iteration.  After the last op the cursor stays at the end of
     // the list, so read_external_data gives the storages of the whole iteration
     // until the next one starts.
-    CRUCIBLE_INLINE void rewind_external_reads() & noexcept { context_->next_external_read_ = 0; }
+    // For a context that computes, the first op also takes the words of its own lists back
+    // (take_tensors_up_to_), so a context that follows pays no test for them.
+    CRUCIBLE_INLINE void rewind_external_reads() & noexcept {
+        CrucibleContext& context = *context_;
+        context.next_external_read_ = 0;
+        context.next_tensor_op_ = context.first_tensor_op_;
+    }
 
     // Binds each external slot that the op at matched reads to the storage of
-    // that input of the live op.  The replay of each op calls the door once,
-    // in the order of the ops.  An op that reads no external costs two
-    // compares, and an op that reads one costs one call for all its reads.
-    // The list holds only external slots of the active plan
+    // that input of the live op.  A context that computes also compares each
+    // tensor of the op with the region (ResultStorages::agrees).  The replay of
+    // each op calls the door once, in the order of the ops.  An op with no such
+    // tensor costs one compare, and another op costs one call for all its
+    // tensors.  The list holds only external slots of the active plan
     // (list_external_reads), so the door reads no plan, and it writes no
     // pooled slot.  False for an op that reads another storage than the region
     // does (crucible/ExternalStorages.h): the live op is an op of another
-    // program.  Complexity: O(the reads of the op), amortized.
+    // program.  Complexity: O(the listed tensors of the op), amortized.
     [[nodiscard]] CRUCIBLE_INLINE bool bind_external_reads(OpIndex matched, const ValidatedOp& live) & {
         CrucibleContext& context = *context_;
-        const bool has_read =
-            context.external_reads_.view()
-                .get(context.next_external_read_)
-                .is_some_and([matched](auto const& next) noexcept { return next->op.raw() <= matched.raw(); });
-        return !has_read || context.bind_reads_up_to_(matched, live);
+        return context.next_tensor_op_.raw() > matched.raw() || context.take_tensors_up_to_(matched, live);
     }
 
     // The bytes of an input of the matched op as a read-only View of T, for a
@@ -1354,7 +1511,8 @@ public:
     // Complexity: O(outputs of the op).
     template <class T>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && ::fixy::BitValid<T>
-    [[nodiscard]] InputView<T> input_view(InputPosition position, PoolAllocator::BackedView const& backed) const& {
+    [[nodiscard]] InputView<T> input_view(InputPosition position, PoolAllocator::BackedView const& backed,
+                                          ComparedTensors const& /*compared*/) const& {
         CrucibleContext const& context = *context_;
         CRUCIBLE_TRY(op, context.engine_.last_matched_op().ok_or(AddressRefusal::NoMatchedOp));
         CRUCIBLE_TRY(sid, ReplayEngine::slot_at_(op.entry().input_slot_ids(), position.raw()));
@@ -1370,7 +1528,8 @@ public:
     template <class T>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && ::fixy::BitValid<T>
     [[nodiscard]] ::fixy::Option<::fixy::View<T const>> input_view(MatchedOp const& op, InputPosition position,
-                                                                   PoolAllocator::BackedView const& backed) const& {
+                                                                   PoolAllocator::BackedView const& backed,
+                                                                   ComparedTensors const& /*compared*/) const& {
         const ::fixy::View<const SlotId> inputs = op.entry().input_slot_ids();
         CRUCIBLE_PRE(position.raw() < inputs.size());
         const SlotId sid = inputs.window<1>(position.raw())
@@ -1404,7 +1563,8 @@ public:
     // each other order, and the cost of body.
     template <class T, class Body>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && ::fixy::BitValid<T>
-    [[nodiscard]] auto with_output_views(PoolAllocator::BackedView const& /*backed*/, Body&& body) & {
+    [[nodiscard]] auto with_output_views(PoolAllocator::BackedView const& /*backed*/,
+                                         ComparedTensors const& /*compared*/, Body&& body) & {
         CrucibleContext& context = *context_;
         auto lend_windows = [&context, &body](CrucibleContext::OutputWindows windows) noexcept {
             PoolAllocator& pool = context.pool_;
@@ -1564,6 +1724,49 @@ CRUCIBLE_INLINE CompiledAnswer<Body> CrucibleContext::with_compiled(Body&& body)
     CRUCIBLE_LET_ELSE(plan, ::fixy::Option<DagRef<MemoryPlan const>>{plan_}, Answer{::fixy::none});
     CompiledScope scope{*this, plan};
     if constexpr (std::is_void_v<std::invoke_result_t<Body&&, CompiledScope&>>) {
+        static_cast<Body&&>(body)(scope);
+        return Answer::some(::fixy::Unit{});
+    } else {
+        return Answer::some(static_cast<Body&&>(body)(scope));
+    }
+}
+
+// Scope of the kernels
+//   with_kernels(body) of a CrucibleContext lends a KernelScope to body while the context
+//   replays a region, and only for a context that computes (ReplayUse).  The scope gives the
+//   compiled scope, whose doors run the replay, and mint_compared_tensors gives the proof for
+//   the doors of the bytes.  So a body of a context that only follows gets no proof, and no
+//   kernel computes from tensors that nobody compared.  The gate of with_kernels is the gate of
+//   with_compiled.
+class [[nodiscard]] KernelScope final {
+public:
+    KernelScope(KernelScope const&) = delete("a scope of kernels lives for the call of the body of with_kernels");
+    KernelScope&
+    operator=(KernelScope const&) = delete("a scope of kernels lives for the call of the body of with_kernels");
+    KernelScope(KernelScope&&) = delete("a scope of kernels lives for the call of the body of with_kernels");
+    KernelScope& operator=(KernelScope&&) = delete("a scope of kernels lives for the call of the body of with_kernels");
+    ~KernelScope() = default;
+
+    // The compiled scope of the replay.
+    [[nodiscard]] CompiledScope& compiled() & noexcept { return *compiled_; }
+
+private:
+    friend struct CrucibleContext;
+
+    explicit KernelScope(CompiledScope& compiled) noexcept : compiled_{::fixy::erase_brand(::fixy::to(compiled))} {}
+
+    ::fixy::Ref<CompiledScope> compiled_;
+};
+
+template <class Body>
+    requires KernelBody<Body, CrucibleContext::key_brand> && ::foundation::core::ReachesNoErasedObject<Body>
+KernelAnswer<Body> CrucibleContext::with_kernels(Body&& body) & noexcept {
+    using Answer = KernelAnswer<Body>;
+    CRUCIBLE_LET_ELSE(plan, ::fixy::Option<DagRef<MemoryPlan const>>{plan_}, Answer{::fixy::none});
+    if (use_ != ReplayUse::compute) return Answer{::fixy::none};
+    CompiledScope compiled{*this, plan};
+    KernelScope scope{compiled};
+    if constexpr (std::is_void_v<std::invoke_result_t<Body&&, KernelScope&>>) {
         static_cast<Body&&>(body)(scope);
         return Answer::some(::fixy::Unit{});
     } else {

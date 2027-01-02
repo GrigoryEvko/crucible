@@ -114,7 +114,7 @@ static constexpr uint32_t N_OPS = 4;
 // View of its inputs and the ViewMut of its output.  The kernel takes the Views
 // of the inputs by value, read before the frame of the output.  The trailing
 // names say which slot each index reaches, which the index alone does not.
-static void run_iteration(CompiledScope& scope) {
+static void run_iteration(cpu::KernelOps const& scope) {
     const MatchedOp mm1 = cpu::advance_op(kTest, scope, H_MM1, S_MM1, ReplayStatus::MATCH);
     write_output(kTest, scope,
                  [left = read_input(scope, mm1, InputPosition{0}),  // X
@@ -314,7 +314,7 @@ int main() {
                    static_cast<unsigned long>(plan.pool_bytes), plan.num_slots(), plan.num_external);
 
     crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region};
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
+    CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held, crucible::ReplayUse::compute};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()).is_ok());
     static_cast<void>(crucible::test::back_pool(ctx));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
@@ -330,7 +330,8 @@ int main() {
     ::fixy::FixedArray<::fixy::Option<::fixy::RunAddress>, 3> const addresses{
         ::fixy::mint_run_address(x_block.view(), 0), ::fixy::mint_run_address(w1_block.view(), 0),
         ::fixy::mint_run_address(w2_block.view(), 0)};
-    const auto replay_iterations = [&windows, &addresses](CompiledScope& scoped) noexcept {
+    const auto replay_iterations = [&windows, &addresses](CompiledScope& scoped,
+                                                          crucible::ComparedTensors const& compared) noexcept {
         // A read-only view, so that even these checks reach the pool the way
         // the hot path does.
         PoolAllocator const& pool = scoped.context().pool();
@@ -338,8 +339,9 @@ int main() {
         for (auto const index : windows.indices()) {
             CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(windows.at(index).slot, pv) == addresses.at(index));
         }
+        const cpu::KernelOps ops = cpu::join_kernel_ops(scoped, compared);
         for (int iter = 0; iter < 100; iter++)
-            run_iteration(scoped);
+            run_iteration(ops);
     };
     using HeldBlock = ::fixy::Option<::crucible::ExternalBlock>;
     ExternalBlocks blocks{
@@ -351,8 +353,11 @@ int main() {
         .windows = ::fixy::mint_heap_array_copy<ExternalWindow>(test.alloc, windows.view())};
     // The scope gives the blocks back into their list, and the body gives the
     // answer alone: a result of a body of the scope holds no owner of bytes.
-    const auto replayed = ctx.with_compiled([&blocks, &replay_iterations](CompiledScope& scope) noexcept {
-        auto [answer, held] = scope.with_external_blocks(std::move(blocks), replay_iterations);
+    const auto replayed = ctx.with_kernels([&blocks, &replay_iterations](crucible::KernelScope& kernels) noexcept {
+        const crucible::ComparedTensors compared = crucible::mint_compared_tensors(kernels);
+        auto [answer, held] = kernels.compiled().with_external_blocks(
+            std::move(blocks),
+            [&replay_iterations, &compared](CompiledScope& scoped) noexcept { replay_iterations(scoped, compared); });
         blocks = std::move(held);
         return answer.is_ok();
     });

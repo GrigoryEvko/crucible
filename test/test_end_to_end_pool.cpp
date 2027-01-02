@@ -28,17 +28,19 @@ constexpr std::size_t kTensorBytes = 4096;
 void check_data_flow(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*bt*/, NewestRegion const& /*newest*/,
                      DagRef<const RegionNode> region) noexcept {
     crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region};
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
+    CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held, crucible::ReplayUse::compute};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()).is_ok());
     static_cast<void>(crucible::test::back_pool(ctx));
-    const auto replayed = ctx.with_compiled([](CompiledScope& scope) noexcept {
+    const auto replayed = ctx.with_kernels([](crucible::KernelScope& kernels) noexcept {
+        CompiledScope& scope = kernels.compiled();
+        const crucible::ComparedTensors compared = crucible::mint_compared_tensors(kernels);
         // The byte that the next write of an output writes, and that the next
         // read of an input expects.
         std::uint8_t pattern = 0x11;
         // Writes pattern into each byte of the output of the matched op.
-        const auto is_output_written = [&scope, &pattern]() noexcept {
+        const auto is_output_written = [&scope, &compared, &pattern]() noexcept {
             return scope
-                .with_output_views<std::uint8_t>(crucible::test::backed_pool_of(scope),
+                .with_output_views<std::uint8_t>(crucible::test::backed_pool_of(scope), compared,
                                                  [&pattern](auto& views) noexcept {
                                                      std::size_t count = 0;
                                                      std::move(views).drain([&pattern, &count](auto view) noexcept {
@@ -52,8 +54,8 @@ void check_data_flow(crucible::test::TraceRig& /*rig*/, BackgroundThread const& 
                 .is_ok_and([](std::size_t const& count) noexcept { return count == kTensorBytes; });
         };
         // True when each byte of the input of the matched op holds pattern.
-        const auto is_input_pattern = [&scope, &pattern]() noexcept {
-            return scope.input_view<std::uint8_t>(InputPosition{0}, crucible::test::backed_pool_of(scope))
+        const auto is_input_pattern = [&scope, &compared, &pattern]() noexcept {
+            return scope.input_view<std::uint8_t>(InputPosition{0}, crucible::test::backed_pool_of(scope), compared)
                 .expect("the matched op has an input")
                 .is_some_and([&pattern](::fixy::View<std::uint8_t const> const& bytes) noexcept {
                     return bytes.size() == kTensorBytes
@@ -90,7 +92,7 @@ void check_data_flow(crucible::test::TraceRig& /*rig*/, BackgroundThread const& 
 void check_pool_bounds(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*bt*/,
                        NewestRegion const& /*newest*/, DagRef<const RegionNode> region) noexcept {
     crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region};
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
+    CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held, crucible::ReplayUse::compute};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().block_bytes() == 0);
     {
@@ -99,12 +101,14 @@ void check_pool_bounds(crucible::test::TraceRig& /*rig*/, BackgroundThread const
     }
     CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().block_bytes() > 0);
 
-    const auto replayed = ctx.with_compiled([](CompiledScope& scope) noexcept {
+    const auto replayed = ctx.with_kernels([](crucible::KernelScope& kernels) noexcept {
+        CompiledScope& scope = kernels.compiled();
+        const crucible::ComparedTensors compared = crucible::mint_compared_tensors(kernels);
         // True when the door lends the output of the matched op, with the
         // tensor bytes.
-        const auto is_output_inside = [&scope]() noexcept {
+        const auto is_output_inside = [&scope, &compared]() noexcept {
             return scope
-                .with_output_views<std::uint8_t>(crucible::test::backed_pool_of(scope),
+                .with_output_views<std::uint8_t>(crucible::test::backed_pool_of(scope), compared,
                                                  [](auto& views) noexcept {
                                                      std::size_t count = 0;
                                                      for (auto const& view : views) {
@@ -129,11 +133,12 @@ void check_pool_bounds(crucible::test::TraceRig& /*rig*/, BackgroundThread const
             static_cast<void>(scope.advance(SCHEMA[i], SHAPE[i]));
             if (i > 0) {
                 CRUCIBLE_TEST_ASSERT(
-                    kTest, scope.input_view<std::uint8_t>(InputPosition{0}, crucible::test::backed_pool_of(scope))
-                               .expect("each op after the first has an input")
-                               .is_some_and([](::fixy::View<std::uint8_t const> const& bytes) noexcept {
-                                   return bytes.size() == kTensorBytes;
-                               }));
+                    kTest,
+                    scope.input_view<std::uint8_t>(InputPosition{0}, crucible::test::backed_pool_of(scope), compared)
+                        .expect("each op after the first has an input")
+                        .is_some_and([](::fixy::View<std::uint8_t const> const& bytes) noexcept {
+                            return bytes.size() == kTensorBytes;
+                        }));
             }
         }
     });

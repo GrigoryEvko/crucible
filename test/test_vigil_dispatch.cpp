@@ -130,6 +130,7 @@ int main() {
     test_dispatch_pool_bounds();
     test_dispatch_pure_matches_dispatch_op();
     test_dispatch_built_matches_dispatch_op();
+    test_dispatch_built_compares_the_tensors();
     test_dispatch_pure_divergence_and_recovery();
     test_dispatch_binds_each_data_scalar();
     test_an_alignment_keeps_the_scalars_of_the_ops_that_it_matched();

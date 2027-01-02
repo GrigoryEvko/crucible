@@ -87,8 +87,7 @@ uint32_t ExternalStorages::first_of_(uint32_t bucket) const noexcept {
     return *buckets_.view().get(bucket).expect("the mask keeps the bucket below the count");
 }
 
-ExternalStorages::Taken ExternalStorages::take_with_search_(SlotId slot, StorageKey const& live,
-                                                            ReadPlace place) noexcept {
+ExternalStorages::Taken ExternalStorages::take_with_search_(SlotId slot, StorageKey live, ReadPlace place) noexcept {
     Row row = row_of_(slot);
     if (row.has_storage && !place.is_first) {
         const bool is_one_storage =

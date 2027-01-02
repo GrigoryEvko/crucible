@@ -443,6 +443,7 @@ void CompiledScope::list_external_reads(OpIndex resume_op) & noexcept {
     CrucibleContext& context = *context_;
     const RegionNode& region = context.active_region_node_();
     const ::fixy::View<const TensorSlot> plan_slots = plan_->slots.view();
+    if (context.use_ == ReplayUse::compute) context.results_.start(context.allocation_, region, plan_slots, resume_op);
     // Calls on_read with each input of an external slot.
     const auto each_external_read = [&region, plan_slots](auto&& on_read) noexcept {
         for (uint32_t i = 0; i < region.num_ops(); i++) {
@@ -458,12 +459,13 @@ void CompiledScope::list_external_reads(OpIndex resume_op) & noexcept {
     uint32_t count = 0;
     each_external_read([&count](const ExternalRead& /*read*/) noexcept { ++count; });
     uint32_t filled = 0;
-    context.next_external_read_ = count;
+    // The position of the first read of resume_op or of a later op, or the count for no such
+    // read.
+    uint32_t next_read = count;
     // The lease writes each read once, in order, so a read needs no
     // default value.  The second pass gives the reads that the first
     // pass counted.  The writer captures only the parts that it reads and
     // writes, so it reaches no other member of the context.
-    uint32_t& next_read = context.next_external_read_;
     // The rows start empty, so the first read of each slot takes its storage.
     ExternalStorages& storages = context.external_storages_;
     storages.start(context.allocation_,
@@ -482,6 +484,9 @@ void CompiledScope::list_external_reads(OpIndex resume_op) & noexcept {
                 ++filled;
             });
         });
+    const ::fixy::View<const ExternalRead> reads = context.external_reads_.view();
+    context.place_read_cursor_(next_read, CrucibleContext::op_of_read_(reads, next_read),
+                               CrucibleContext::op_of_read_(reads, 0));
     if (!writes_an_external(region, plan_slots)) return;
     storages.start_writes(context.allocation_, count_externals(plan_slots));
     each_external_write(region, plan_slots, [&storages](SlotId slot) noexcept { storages.note_write(slot); });

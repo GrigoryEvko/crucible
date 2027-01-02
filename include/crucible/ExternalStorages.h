@@ -142,7 +142,7 @@ public:
     // Gives the slot the storage of a live input at a place of the list (the rows).
     // The caller asked holds() first.  Complexity: O(1) with no chain, and O(1) expected
     // with chains.
-    [[nodiscard]] CRUCIBLE_INLINE Taken take(SlotId slot, StorageKey const& live, ReadPlace place) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE Taken take(SlotId slot, StorageKey live, ReadPlace place) noexcept {
         if (place.is_first && !has_writes_()) [[likely]] {
             rows_.set(slot.raw(), Row::of(live));
             return Taken::takes;
@@ -197,8 +197,9 @@ private:
 
     [[nodiscard]] CRUCIBLE_INLINE bool has_writes_() const noexcept { return buckets_.size() != 0; }
 
-    // The part of take for a region with a write, and for a later read of a slot.
-    [[nodiscard]] Taken take_with_search_(SlotId slot, StorageKey const& live, ReadPlace place) noexcept;
+    // The part of take for a region with a write, and for a later read of a slot.  The key comes
+    // by value, so the usual part of take keeps it in registers.
+    [[nodiscard]] Taken take_with_search_(SlotId slot, StorageKey live, ReadPlace place) noexcept;
     // False when another slot of an earlier read of the iteration holds the storage, and
     // the region writes one of the two.  Empties each other row of the storage that breaks
     // the rule.

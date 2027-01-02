@@ -675,6 +675,7 @@ crucible_test(test_reflect)
 crucible_test(test_pool_allocator)
 crucible_test(test_replay_engine)
 crucible_test(test_external_storages)
+crucible_test(test_result_storages)
 crucible_test(test_vigil_storage_switch)
 crucible_test(test_crucible_context)
 crucible_test(test_crucible_context_migration)
@@ -698,6 +699,7 @@ crucible_test(test_contract_message)
 # link.
 crucible_test(test_vigil_dispatch)
 crucible_test(test_vigil_dispatch_tails)
+crucible_test(test_vigil_computes)
 target_link_options(test_vigil_dispatch_tails PRIVATE
   "-Wl,--wrap=_ZN8crucible17build_trace_graphEN10foundation4core5AllocERNS0_5alloc5EpochINS3_7EpochOfINS_12TraceScratch5ArenaEEEEENS3_9EpochSlotINS_10TraceGraphES8_EENS_15TraceGraphShapeENS1_4ViewIKNS_4EdgeELm18446744073709551615EEE")
 # The run of each model test is in several source files: the op packets,
@@ -5808,7 +5810,7 @@ crucible_neg_compile_test(neg_crucible_context_used_past_the_end_of_its_table
   "neg_crucible_context_used_past_the_end_of_its_table\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of table in ctx"
   "after an assignment of table")
 crucible_neg_compile_test(neg_crucible_context_of_a_temporary_table
-  "use of deleted function .crucible::CrucibleContext::CrucibleContext\\(foundation::effects::Alloc, crucible::HeldRegions&&\\)."
+  "use of deleted function .crucible::CrucibleContext::CrucibleContext\\(foundation::effects::Alloc, crucible::HeldRegions&&, crucible::ReplayUse\\)."
   "a temporary table ends at the end of the statement")
 crucible_neg_compile_test(neg_crucible_context_of_static_storage
   "neg_crucible_context_of_static_storage\\.cpp:[0-9]+:[0-9]+: error: a member arena tag does not name exactly one member"
@@ -5821,6 +5823,37 @@ crucible_neg_compile_test(neg_crucible_context_nested_output_views
   "no matching function for call to .foundation::core::Paired<foundation::AnyAlignedBytes<256>, crucible::PoolSlots>::with_storage_mut\\("
   "no matching function for call to .foundation::core::Result<foundation::core::FixedList<foundation::ByteWindow, 8>, crucible::OutputRefusal>::and_then\\("
   "required for the satisfaction of .StoresNoBorrowOutside<Body>.")
+
+# The bytes of a slot need the proof that the replay compares its tensors
+# (ComparedTensors), and only the scope of the kernels gives it.
+#   * neg_crucible_context_input_view_without_compare and
+#     neg_crucible_context_output_views_without_compare: the doors of the bytes
+#     take the proof.
+#   * neg_crucible_context_compared_tensors_of_a_follower,
+#     neg_crucible_context_compared_tensors_of_a_context and
+#     neg_crucible_context_compared_tensors_built_outside: the scope that each
+#     context lends gives no proof, a context gives none, and no other code makes
+#     one.
+#   * neg_crucible_context_kernels_body_reaches_its_context: the body of the scope
+#     of the kernels reaches no context.
+crucible_neg_compile_test(neg_crucible_context_input_view_without_compare
+  "no matching function for call to .crucible::CompiledScope::input_view<float>\\("
+  "const crucible::PoolAllocator::BackedView&, const crucible::ComparedTensors&\\) const &")
+crucible_neg_compile_test(neg_crucible_context_output_views_without_compare
+  "no matching function for call to .crucible::CompiledScope::with_output_views<float>\\("
+  "const crucible::PoolAllocator::BackedView&, const crucible::ComparedTensors&, Body&&\\) &")
+crucible_neg_compile_test(neg_crucible_context_compared_tensors_of_a_follower
+  "no matching function for call to .mint_compared_tensors\\(crucible::CompiledScope&\\)."
+  "required for the satisfaction of .ComparingScope<Scope>.")
+crucible_neg_compile_test(neg_crucible_context_compared_tensors_of_a_context
+  "no matching function for call to .mint_compared_tensors\\(const crucible::CrucibleContext&\\)."
+  "required for the satisfaction of .ComparingScope<Scope>.")
+crucible_neg_compile_test(neg_crucible_context_compared_tensors_built_outside
+  "crucible::ComparedTensors::ComparedTensors\\(\\). is private within this context"
+  "neg_crucible_context_compared_tensors_built_outside\\.cpp:11:")
+crucible_neg_compile_test(neg_crucible_context_kernels_body_reaches_its_context
+  "use of deleted function .void crucible::CrucibleContext::with_kernels\\(Body&&\\) &"
+  "a body of with_kernels reaches a context")
 
 # A caller registers the address of an external slot only through the door
 # that reads the plan of the active region, and it reads the result.

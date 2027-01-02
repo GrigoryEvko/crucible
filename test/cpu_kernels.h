@@ -592,6 +592,19 @@ void transpose_2d(::fixy::TestRunnerCtx const& test, ::fixy::View<float const> X
 // value, read before the frame of the output, and it gets the ViewMut of the
 // output for the time of the call.
 
+// What a kernel of a test needs to reach the bytes of a slot: the compiled scope, and the
+// proof that the replay compares the tensors (the scope of the kernels of
+// crucible/CrucibleContext.h).  The scope is the one of the kernels, or the inner scope of its
+// external blocks.
+struct KernelOps {
+    ::fixy::Ref<CompiledScope> scope;
+    ::fixy::Ref<ComparedTensors const> compared;
+};
+[[nodiscard]] inline KernelOps join_kernel_ops(CompiledScope& scope, ComparedTensors const& compared) noexcept {
+    return KernelOps{.scope = ::fixy::erase_brand(::fixy::to(scope)),
+                     .compared = ::fixy::erase_brand(::fixy::to(compared))};
+}
+
 // Advances the replay over the op of the two hashes, checks the status of the
 // step, and gives the proof of the matched op.  A step with another status
 // fails the test, and a DIVERGED step ends the process at the proof.
@@ -601,13 +614,18 @@ void transpose_2d(::fixy::TestRunnerCtx const& test, ::fixy::View<float const> X
     CRUCIBLE_TEST_ASSERT(test, step.status() == expected);
     return scope.matched_op(step).expect("a step that matched names its op");
 }
+[[nodiscard]] inline MatchedOp advance_op(::fixy::TestRunnerCtx const& test, KernelOps const& ops,
+                                          SchemaHash schema_hash, ShapeHash shape_hash, ReplayStatus expected) {
+    return advance_op(test, *ops.scope, schema_hash, shape_hash, expected);
+}
 
 // The input at a position of the op that the token names, as floats.  A
 // position that the op does not have, and an input that the scope gives no
 // View of floats, end the process.
-[[nodiscard]] inline ::fixy::View<float const> read_input(CompiledScope const& scope, MatchedOp const& op,
+[[nodiscard]] inline ::fixy::View<float const> read_input(KernelOps const& ops, MatchedOp const& op,
                                                           InputPosition position) {
-    return scope.input_view<float>(op, position, test::backed_pool_of(scope))
+    CompiledScope const& scope = *ops.scope;
+    return scope.input_view<float>(op, position, test::backed_pool_of(scope), *ops.compared)
         .expect("each input of a reference op is a slot of floats");
 }
 
@@ -615,10 +633,11 @@ void transpose_2d(::fixy::TestRunnerCtx const& test, ::fixy::View<float const> X
 // of the outputs, or an op with a count of outputs other than one, fails the
 // test.
 template <class Kernel>
-void write_output(::fixy::TestRunnerCtx const& test, CompiledScope& scope, Kernel const& kernel) {
+void write_output(::fixy::TestRunnerCtx const& test, KernelOps const& ops, Kernel const& kernel) {
     std::size_t outputs = 0;
-    const auto written =
-        scope.with_output_views<float>(test::backed_pool_of(scope), [&kernel, &outputs](auto& views) noexcept {
+    CompiledScope& scope = *ops.scope;
+    const auto written = scope.with_output_views<float>(
+        test::backed_pool_of(scope), *ops.compared, [&kernel, &outputs](auto& views) noexcept {
             std::move(views).drain([&kernel, &outputs](auto view) noexcept {
                 kernel(std::move(view));
                 ++outputs;

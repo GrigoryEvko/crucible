@@ -201,7 +201,7 @@ int main() {
                    static_cast<unsigned long>(plan.pool_bytes), plan.num_slots(), plan.num_external);
 
     crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region};
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
+    CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held, crucible::ReplayUse::compute};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()).is_ok());
     static_cast<void>(crucible::test::back_pool(ctx));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
@@ -235,16 +235,18 @@ int main() {
                                      test.alloc, ::fixy::HeapCount<HeldBlock>::constant<12>(), take_block),
                                  .windows = ::fixy::mint_heap_array_with<ExternalWindow>(
                                      test.alloc, ::fixy::HeapCount<ExternalWindow>::constant<12>(), make_window)};
-    const auto replay_iterations = [](CompiledScope& scoped) noexcept {
-        for (int iter = 0; iter < 50; iter++) {
-            run_attention_ops(scoped);
-            run_ffn_and_head_ops(scoped);
-        }
-    };
     // The body gives the answer alone: a result of a body of the scope holds no
     // owner of bytes, so the blocks end in the body after the scope.
-    const auto replayed = ctx.with_compiled([&weight_blocks, &replay_iterations](CompiledScope& scope) noexcept {
-        auto [answer, held] = scope.with_external_blocks(std::move(weight_blocks), replay_iterations);
+    const auto replayed = ctx.with_kernels([&weight_blocks](crucible::KernelScope& kernels) noexcept {
+        const crucible::ComparedTensors compared = crucible::mint_compared_tensors(kernels);
+        const auto replay_iterations = [&compared](CompiledScope& scoped) noexcept {
+            const crucible::cpu::KernelOps ops = crucible::cpu::join_kernel_ops(scoped, compared);
+            for (int iter = 0; iter < 50; iter++) {
+                run_attention_ops(ops);
+                run_ffn_and_head_ops(ops);
+            }
+        };
+        auto [answer, held] = kernels.compiled().with_external_blocks(std::move(weight_blocks), replay_iterations);
         return answer.is_ok() && held.blocks.size() == 12;
     });
     CRUCIBLE_TEST_ASSERT(kTest, replayed == ::fixy::some(true));

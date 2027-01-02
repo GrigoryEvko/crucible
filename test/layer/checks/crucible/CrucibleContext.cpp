@@ -32,9 +32,10 @@ static_assert(sizeof(ExternalBlock) == 16);
 static_assert(sizeof(::fixy::Option<ExternalBlock>) == sizeof(ExternalBlock));
 
 static_assert(
-    sizeof(CrucibleContext) == 280,
+    sizeof(CrucibleContext) == 416,
     "CrucibleContext: 56 engine + 16 mode and iterations + 24 external reads + 48 external storages + 8 table + "
-    "8 region + 88 pool + 16 guard + 8 divergences + 8 storage refusals = 280");
+    "8 region + 88 pool + 16 guard + 8 divergences + 8 storage refusals + 120 result storages + 8 ops of the reads + "
+    "8 use and pause = 416");
 
 // The two doors of an activation give the reason of a refusal, and no bool.
 static_assert(
@@ -50,6 +51,8 @@ static_assert(std::is_same_v<std::underlying_type_t<ActivationRefusal>, std::uin
 static_assert(std::is_constructible_v<CrucibleContext, ::foundation::effects::Alloc, HeldRegions&>);
 static_assert(!std::is_constructible_v<CrucibleContext, ::foundation::effects::Alloc, HeldRegions&&>);
 static_assert(!std::is_constructible_v<CrucibleContext, ::foundation::effects::Alloc>);
+static_assert(std::is_constructible_v<CrucibleContext, ::foundation::effects::Alloc, HeldRegions&, ReplayUse>);
+static_assert(!std::is_constructible_v<CrucibleContext, ::foundation::effects::Alloc, HeldRegions&&, ReplayUse>);
 
 // A view must not outlive the frame that minted it, so storing one in a field
 // would let it escape.
@@ -117,6 +120,35 @@ struct ErasedBody {
 static_assert(OpensScope<EmptyBody> && OpensScope<CountBody> && OpensScope<KeyBody>);
 static_assert(!OpensScope<ContextBody>, "a body that reaches a context could change its mode or open a second scope");
 static_assert(!OpensScope<ErasedBody>, "an erased object hides a context from the walk of the gate");
+
+// The gate of the scope of the kernels has the same rules for its body.
+template <class Body>
+concept OpensKernels = requires(CrucibleContext& context, Body&& body) {
+    sizeof(decltype(context.with_kernels(static_cast<Body&&>(body)))*);
+};
+using EmptyKernels = decltype([](KernelScope&) noexcept {});
+using ThrowingKernels = decltype([](KernelScope&) {});
+using ProofOfKernels = decltype([](KernelScope& kernels) noexcept { return kernels.compiled().backed_view(); });
+struct ContextKernels {
+    CrucibleContext const& context;
+    void operator()(KernelScope& /*scope*/) const noexcept {}
+};
+struct ErasedKernels {
+    ::foundation::core::ErasedAddress hidden{};
+    void operator()(KernelScope& /*scope*/) const noexcept {}
+};
+static_assert(OpensKernels<EmptyKernels>);
+static_assert(!OpensKernels<ThrowingKernels>, "a body of a scope must not throw past the drop of its slots");
+static_assert(!OpensKernels<ProofOfKernels>, "the proof of a backed pool stays in its scope");
+static_assert(!OpensKernels<ContextKernels>, "a body that reaches a context could change its mode");
+static_assert(!OpensKernels<ErasedKernels>, "an erased object hides a context from the walk of the gate");
+
+// The proof of the compared tensors comes only from the scope of the kernels, it stays in the
+// body of the scope, and it costs no byte.
+static_assert(ComparingScope<KernelScope> && !ComparingScope<CompiledScope> && !ComparingScope<KernelScope const>);
+static_assert(!std::is_default_constructible_v<ComparedTensors> && !std::is_copy_constructible_v<ComparedTensors>
+              && !std::is_move_constructible_v<ComparedTensors> && std::is_empty_v<ComparedTensors>);
+static_assert(!std::is_copy_constructible_v<KernelScope> && !std::is_move_constructible_v<KernelScope>);
 
 // Only a mutable name of a context reads an address of a slot.
 template <class Context>

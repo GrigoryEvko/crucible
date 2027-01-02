@@ -1053,6 +1053,7 @@ add_library(crucible_vigil STATIC
   src/MetaLog.cpp
   src/PendingOps.cpp
   src/PlanCells.cpp
+  src/ResultStorages.cpp
   src/TraceGraph.cpp
   src/TraceRing.cpp
   src/Vigil.cpp

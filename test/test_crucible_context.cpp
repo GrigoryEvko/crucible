@@ -496,11 +496,16 @@ static ::fixy::BlockBytes<crucible::kExternalBlockAlignment> make_external_bytes
 using HeldBlock = ::fixy::Option<::crucible::ExternalBlock>;
 
 // A region of two ops and two slots.  Op 0 reads slot 1 and writes slot 0,
-// and op 1 writes slot 0.  The plan marks slot 1 external, or puts it in the
-// pool.
+// and op 1 writes slot 0.  With both_ops, op 1 reads slot 1 too.  The plan
+// marks slot 1 external, or puts it in the pool.
+enum class SlotOneReads : uint8_t {
+    first_op,
+    both_ops,
+};
 static crucible::DagRef<RegionNode> make_region_reading_slot_one(::fixy::BumpArena<DagArena>& arena, bool is_external,
-                                                                 SchemaHash last_schema) {
-    return build_region(g_test.alloc, arena, 2, [is_external, last_schema](auto& frame, auto& ops_run) noexcept {
+                                                                 SchemaHash last_schema,
+                                                                 SlotOneReads reads = SlotOneReads::first_op) {
+    return build_region(g_test.alloc, arena, 2, [is_external, last_schema, reads](auto& frame, auto& ops_run) noexcept {
         // A plain View of an arena run: the View carries no brand of its arena.
         ::fixy::View<TraceEntry, 2> const ops = ops_run.view().template window<2>(0).expect("the run holds two ops");
         TraceEntry& first = ops.at(::foundation::core::index<0>());
@@ -511,6 +516,8 @@ static crucible::DagRef<RegionNode> make_region_reading_slot_one(::fixy::BumpAre
         TraceEntry& last = ops.at(::foundation::core::index<1>());
         last.schema_hash = last_schema;
         last.shape_hash = ShapeHash{61};
+        if (reads == SlotOneReads::both_ops)
+            set_input_slots(frame, ops_run, 1, ::fixy::check::run_of(kTest, g_test.alloc, frame, SlotId{1}));
         set_output_slots(frame, ops_run, 1, ::fixy::check::run_of(kTest, g_test.alloc, frame, SlotId{0}));
 
         auto slots_run = frame.array(g_test.alloc, std::size_t{2}, TensorSlot{});
@@ -737,6 +744,96 @@ static void test_external_reads_follow_the_region() {
     ::fixy::check::pass(kTest, "  test_external_reads_follow_the_region: PASSED\n");
 }
 
+// A context that computes binds each external read at its op too, also in the next iteration.
+// A later read of an external slot in another storage is another program.  The iteration ends
+// there, so another try of the same op ends the process.
+static void test_a_computing_context_binds_the_external_reads() {
+    ::crucible::ExternalBlock owner = ::foundation::mint_aligned_bytes_zeroed(g_test.alloc, make_external_bytes());
+    const auto data_at = [&owner](std::size_t offset) noexcept {
+        return ::fixy::mint_run_address(owner.view(), offset).expect("the block holds 64 bytes");
+    };
+    const ::fixy::RunAddress first_data = data_at(0);
+    const ::fixy::RunAddress second_data = data_at(16);
+    // The records of an op that reads the data and writes the result.
+    const auto records_of = [result = data_at(32)](::fixy::RunAddress data) noexcept {
+        ::fixy::FixedArray<crucible::TensorMeta, 2> metas{};
+        metas.update(::fixy::index<0>(), [data](crucible::TensorMeta& record) noexcept {
+            record.data_ptr = crucible::external_data_ptr(::foundation::core::foreign_pointer(data));
+        });
+        metas.update(::fixy::index<1>(), [result](crucible::TensorMeta& record) noexcept {
+            record.data_ptr = crucible::external_data_ptr(::foundation::core::foreign_pointer(result));
+        });
+        return metas;
+    };
+    const crucible::SealedRecords<2> first_records{crucible::test::record_list_of(records_of(first_data), 2)};
+    const crucible::SealedRecords<2> second_records{crucible::test::record_list_of(records_of(second_data), 2)};
+    crucible::TraceRing::Entry entry{};
+    entry.schema_hash = SchemaHash{51};
+    entry.num_inputs = 1;
+    entry.num_outputs = 1;
+    auto const sealed_entry = crucible::test::seal_entry(entry);
+    const crucible::ValidatedOp first_op = crucible::test::certify_synthetic_op(sealed_entry, first_records);
+    const crucible::ValidatedOp second_op = crucible::test::certify_synthetic_op(sealed_entry, second_records);
+
+    ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
+    crucible::test::LeaseRig rig{g_test.alloc,
+                                 make_region_reading_slot_one(arena, true, SchemaHash{51}, SlotOneReads::both_ops)};
+    CrucibleContext ctx{g_test.alloc, rig.held, crucible::ReplayUse::compute};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
+    static_cast<void>(crucible::test::back_pool(ctx));
+    const auto replayed =
+        ctx.with_compiled([&first_op, &second_op, first_data, second_data](crucible::CompiledScope& scope) noexcept {
+            CrucibleContext const& context = scope.context();
+            const auto backed = crucible::test::backed_pool_of(scope);
+            const auto held = [&context, &backed] noexcept { return context.pool().slot_ptr(SlotId{1}, backed); };
+            scope.list_external_reads(OpIndex{0});
+            CRUCIBLE_TEST_ASSERT(kTest, scope.bind_external_reads(OpIndex{0}, first_op));
+            CRUCIBLE_TEST_ASSERT(kTest, held() == ::fixy::some(first_data));
+            CRUCIBLE_TEST_ASSERT(kTest, scope.bind_external_reads(OpIndex{1}, first_op));
+            scope.rewind_external_reads();
+            CRUCIBLE_TEST_ASSERT(kTest, scope.bind_external_reads(OpIndex{0}, second_op));
+            CRUCIBLE_TEST_ASSERT(kTest, held() == ::fixy::some(second_data));
+            CRUCIBLE_TEST_ASSERT(kTest, !scope.bind_external_reads(OpIndex{1}, first_op));
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, replayed.is_some());
+    ::fixy::check::expect_dies(
+        kTest,
+        [&ctx, &second_op] noexcept {
+            static_cast<void>(ctx.with_compiled([&second_op](crucible::CompiledScope& scope) noexcept {
+                return scope.bind_external_reads(OpIndex{1}, second_op);
+            }));
+        },
+        ::fixy::TextView{"the entries of an op are in the list"});
+    ::fixy::check::pass(kTest, "  test_a_computing_context_binds_the_external_reads: PASSED\n");
+}
+
+// A context that computes looks at each op.  A region with no list of its tensors has no end
+// for the entries of an op, so the first op ends the process and does not pass with no compare.
+// A context that follows passes the op, because it has no read to bind.
+static void test_a_computing_region_with_no_list_ends_the_process() {
+    const auto pass_first_op = [](crucible::ReplayUse use) noexcept {
+        ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
+        const crucible::DagRef<RegionNode> region = make_region_reading_slot_one(arena, true, SchemaHash{51});
+        crucible::test::LeaseRig rig{g_test.alloc, region};
+        CrucibleContext ctx{g_test.alloc, rig.held, use};
+        CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
+        crucible::TraceRing::Entry entry{};
+        entry.schema_hash = SchemaHash{51};
+        entry.num_inputs = 1;
+        const crucible::SealedRecords<1> records{
+            crucible::test::record_list_of(::fixy::FixedArray<crucible::TensorMeta, 1>{}, 1)};
+        auto const sealed_entry = crucible::test::seal_entry(entry);
+        const crucible::ValidatedOp live = crucible::test::certify_synthetic_op(sealed_entry, records);
+        return ctx.with_compiled(
+            [&live](crucible::CompiledScope& scope) noexcept { return scope.bind_external_reads(OpIndex{0}, live); });
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, pass_first_op(crucible::ReplayUse::follow) == ::fixy::some(true));
+    ::fixy::check::expect_dies(
+        kTest, [&pass_first_op] noexcept { static_cast<void>(pass_first_op(crucible::ReplayUse::compute)); },
+        ::fixy::TextView{"each op of the region has an end"});
+    ::fixy::check::pass(kTest, "  test_a_computing_region_with_no_list_ends_the_process: PASSED\n");
+}
+
 // The plan here comes from the real planner rather than the
 // fixed-stride helper above, so the offsets are whatever the planner
 // chooses and the assertions never name one.
@@ -953,7 +1050,7 @@ template <class Body>
     return std::move(answer);
 }
 
-static void check_slot_views_in(CrucibleContext const& ctx, crucible::CompiledScope& scope,
+static void check_slot_views_in(CrucibleContext const& ctx, crucible::KernelScope& kernels,
                                 ::crucible::ExternalBlock& input) noexcept;
 
 // The doors of the views of an op.  with_external_blocks checks a window
@@ -1019,7 +1116,7 @@ static void test_slot_views() {
         });
 
     crucible::test::LeaseRig rig{::foundation::effects::testing::test().alloc, region};
-    CrucibleContext ctx{::foundation::effects::testing::test().alloc, rig.held};
+    CrucibleContext ctx{::foundation::effects::testing::test().alloc, rig.held, crucible::ReplayUse::compute};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
 
     // Each byte of the external input holds 0x3f, so each float of it has
@@ -1034,9 +1131,9 @@ static void test_slot_views() {
     // The context stays compiled for each check of the views, so one compiled
     // scope holds them.  The pool gets its block one time, before the scope.
     static_cast<void>(crucible::test::back_pool(ctx));
-    const auto checked = ctx.with_compiled([&input, address_data](crucible::CompiledScope& scope) noexcept {
-        scope.register_external(SlotId{4}, address_data).expect("the plan marks slot 4 external");
-        check_slot_views_in(scope.context(), scope, input);
+    const auto checked = ctx.with_kernels([&input, address_data](crucible::KernelScope& kernels) noexcept {
+        kernels.compiled().register_external(SlotId{4}, address_data).expect("the plan marks slot 4 external");
+        check_slot_views_in(kernels.compiled().context(), kernels, input);
     });
     CRUCIBLE_TEST_ASSERT(kTest, checked.is_some());
 
@@ -1044,18 +1141,20 @@ static void test_slot_views() {
 }
 
 // The checks of test_slot_views in one compiled scope of its context.
-static void check_slot_views_in(CrucibleContext const& ctx, crucible::CompiledScope& scope,
+static void check_slot_views_in(CrucibleContext const& ctx, crucible::KernelScope& kernels,
                                 ::crucible::ExternalBlock& input) noexcept {
     using crucible::InputPosition;
     using crucible::OutputRefusal;
     using crucible::ViewRefusal;
+    crucible::CompiledScope& scope = kernels.compiled();
+    const crucible::ComparedTensors compared = crucible::mint_compared_tensors(kernels);
     const auto backed = crucible::test::backed_pool_of(scope);
     // Before the first advance, no op matched, so the doors of the matched op
     // give NoMatchedOp and run no body.
-    CRUCIBLE_TEST_ASSERT(kTest, scope.input_view<std::uint8_t>(InputPosition{0}, backed)
+    CRUCIBLE_TEST_ASSERT(kTest, scope.input_view<std::uint8_t>(InputPosition{0}, backed, compared)
                                     .err()
                                     .is_some_and(is_refusal(crucible::AddressRefusal::NoMatchedOp)));
-    CRUCIBLE_TEST_ASSERT(kTest, scope.with_output_views<float>(backed, [](auto&) noexcept {}).err()
+    CRUCIBLE_TEST_ASSERT(kTest, scope.with_output_views<float>(backed, compared, [](auto&) noexcept {}).err()
                                     == ::fixy::some(OutputRefusal::NoMatchedOp));
     CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{700}, ShapeHash{800}).status() == ReplayStatus::MATCH);
 
@@ -1075,7 +1174,8 @@ static void check_slot_views_in(CrucibleContext const& ctx, crucible::CompiledSc
     CRUCIBLE_TEST_ASSERT(kTest, window_refusal_of(SlotId{2}, ~std::size_t{0}) == ViewRefusal::TooSmall);
     CRUCIBLE_TEST_ASSERT(kTest, window_refusal_of(SlotId{2}, 2) == ViewRefusal::Misaligned);
     CRUCIBLE_TEST_ASSERT(
-        kTest, scope.input_view<std::uint8_t>(InputPosition{0}, backed).expect("op 0 has an input").is_none());
+        kTest,
+        scope.input_view<std::uint8_t>(InputPosition{0}, backed, compared).expect("op 0 has an input").is_none());
     CRUCIBLE_TEST_ASSERT(kTest, input.size() == 64);
 
     // The window of nine floats at an offset of 4 bytes is off the alignment
@@ -1088,11 +1188,11 @@ static void check_slot_views_in(CrucibleContext const& ctx, crucible::CompiledSc
             return ::fixy::bit_cast<std::uint32_t>(value) == 0x3f3f3f3fu;
         });
     };
-    const auto reads_floats_alone = [&is_input_value](crucible::CompiledScope const& scoped) noexcept {
-        return scoped.input_view<double>(InputPosition{0}, crucible::test::backed_pool_of(scoped))
+    const auto reads_floats_alone = [&is_input_value, &compared](crucible::CompiledScope const& scoped) noexcept {
+        return scoped.input_view<double>(InputPosition{0}, crucible::test::backed_pool_of(scoped), compared)
                    .expect("op 0 has an input")
                    .is_none()
-            && scoped.input_view<float>(InputPosition{0}, crucible::test::backed_pool_of(scoped))
+            && scoped.input_view<float>(InputPosition{0}, crucible::test::backed_pool_of(scoped), compared)
                    .expect("op 0 has an input")
                    .is_some_and(is_input_value);
     };
@@ -1102,11 +1202,11 @@ static void check_slot_views_in(CrucibleContext const& ctx, crucible::CompiledSc
             kTest, in_block_scope(scope, make_window(SlotId{2}, ::fixy::ByteCount{offset}), input, reads_floats_alone)
                        .is_ok_and(is_true));
     }
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         scope.input_view<float>(InputPosition{0}, backed).expect("op 0 has an input").is_none());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, scope.input_view<float>(InputPosition{0}, backed, compared).expect("op 0 has an input").is_none());
 
     // The two outputs of op 0 get one ViewMut each, in their order.
-    const auto written = scope.with_output_views<float>(backed, [](auto& views) noexcept {
+    const auto written = scope.with_output_views<float>(backed, compared, [](auto& views) noexcept {
         float value = 1.5f;
         std::size_t count = 0;
         std::move(views).drain([&value, &count](auto view) noexcept {
@@ -1125,25 +1225,26 @@ static void check_slot_views_in(CrucibleContext const& ctx, crucible::CompiledSc
     // input of slot 4 has an address and no bytes.
     CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{701}, ShapeHash{801}).status() == ReplayStatus::MATCH);
     CRUCIBLE_TEST_ASSERT(
-        kTest, scope.input_view<float>(InputPosition{0}, backed)
+        kTest, scope.input_view<float>(InputPosition{0}, backed, compared)
                    .expect("op 1 has three inputs")
                    .is_some_and([](::fixy::View<float const> const& values) noexcept {
                        return values.size() == 64 && values.walk().all_of([](float const& value) noexcept {
                            return ::fixy::bit_cast<std::uint32_t>(value) == ::fixy::bit_cast<std::uint32_t>(1.5f);
                        });
                    }));
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         scope.input_view<float>(InputPosition{1}, backed).expect("op 1 has three inputs").is_none());
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         scope.input_view<float>(InputPosition{2}, backed).expect("op 1 has three inputs").is_none());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, scope.input_view<float>(InputPosition{1}, backed, compared).expect("op 1 has three inputs").is_none());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, scope.input_view<float>(InputPosition{2}, backed, compared).expect("op 1 has three inputs").is_none());
     // A position past the inputs of the op gives its refusal, and the scope
     // goes on.
     const auto is_no_position = is_refusal(crucible::AddressRefusal::NoPosition);
-    CRUCIBLE_TEST_ASSERT(kTest, scope.input_view<float>(InputPosition{3}, backed).err().is_some_and(is_no_position));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         scope.input_view<float>(InputPosition{3}, backed, compared).err().is_some_and(is_no_position));
     CRUCIBLE_TEST_ASSERT(kTest, scope.resolve_slot_address(InputPosition{3}, backed).err().is_some_and(is_no_position));
     CRUCIBLE_TEST_ASSERT(
         kTest, scope.resolve_slot_address(crucible::OutputPosition{1}, backed).err().is_some_and(is_no_position));
-    const auto in_place = scope.with_output_views<float>(backed, [](auto& views) noexcept {
+    const auto in_place = scope.with_output_views<float>(backed, compared, [](auto& views) noexcept {
         std::size_t matched = 0;
         std::move(views).drain([&matched](auto view) noexcept {
             for (float& element : view) {
@@ -1159,10 +1260,10 @@ static void check_slot_views_in(CrucibleContext const& ctx, crucible::CompiledSc
     // block of the pool is in the frame, and the pool holds its block again
     // after the call.
     const uint64_t block_bytes = ctx.pool().block_bytes();
-    const ::fixy::View<float const> input_floats = scope.input_view<float>(InputPosition{0}, backed)
+    const ::fixy::View<float const> input_floats = scope.input_view<float>(InputPosition{0}, backed, compared)
                                                        .expect("op 1 has three inputs")
                                                        .expect("op 1 reads slot 0 as floats");
-    const auto read = scope.with_output_views<float>(backed, [input_floats](auto& views) noexcept {
+    const auto read = scope.with_output_views<float>(backed, compared, [input_floats](auto& views) noexcept {
         return views.size() > 0 && input_floats.size() == 64
             && ::fixy::bit_cast<std::uint32_t>(*input_floats.get(0).expect("the input holds 64 floats"))
                    == ::fixy::bit_cast<std::uint32_t>(1.5f);
@@ -1171,8 +1272,8 @@ static void check_slot_views_in(CrucibleContext const& ctx, crucible::CompiledSc
     CRUCIBLE_TEST_ASSERT(kTest, block_bytes > 0 && ctx.pool().block_bytes() == block_bytes);
 
     int runs = 0;
-    const auto refusal_of = [&scope, &runs, &backed]() noexcept {
-        return scope.with_output_views<float>(backed, [&runs](auto&) noexcept { ++runs; })
+    const auto refusal_of = [&scope, &runs, &backed, &compared]() noexcept {
+        return scope.with_output_views<float>(backed, compared, [&runs](auto&) noexcept { ++runs; })
             .err()
             .expect("the door refuses the outputs");
     };
@@ -1214,15 +1315,16 @@ static crucible::DagRef<RegionNode> make_region_of_two_externals(::fixy::BumpAre
 }
 
 // True when the scope gives the input at the position as sixteen floats.
-[[nodiscard]] static bool reads_input(crucible::CompiledScope const& scope, crucible::InputPosition position) noexcept {
-    return scope.input_view<float>(position, crucible::test::backed_pool_of(scope))
+[[nodiscard]] static bool reads_input(crucible::CompiledScope const& scope, crucible::InputPosition position,
+                                      crucible::ComparedTensors const& compared) noexcept {
+    return scope.input_view<float>(position, crucible::test::backed_pool_of(scope), compared)
         .is_ok_and([](::fixy::Option<::fixy::View<float const>> const& view) noexcept {
             return view.is_some_and(
                 [](::fixy::View<float const> const& values) noexcept { return values.size() == 16; });
         });
 }
 
-static void check_external_blocks_in(CrucibleContext const& ctx, crucible::CompiledScope& scope) noexcept;
+static void check_external_blocks_in(CrucibleContext const& ctx, crucible::KernelScope& kernels) noexcept;
 
 // A block of 64 bytes, which is one external slot of the region.
 [[nodiscard]] static ::crucible::ExternalBlock make_external_block() noexcept {
@@ -1236,11 +1338,12 @@ static void test_external_blocks_live_for_their_scope() {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
     const crucible::DagRef<RegionNode> region = make_region_of_two_externals(arena);
     crucible::test::LeaseRig rig{g_test.alloc, region};
-    CrucibleContext ctx{g_test.alloc, rig.held};
+    CrucibleContext ctx{g_test.alloc, rig.held, crucible::ReplayUse::compute};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
     static_cast<void>(crucible::test::back_pool(ctx));
-    const auto checked = ctx.with_compiled(
-        [](crucible::CompiledScope& scope) noexcept { check_external_blocks_in(scope.context(), scope); });
+    const auto checked = ctx.with_kernels([](crucible::KernelScope& kernels) noexcept {
+        check_external_blocks_in(kernels.compiled().context(), kernels);
+    });
     CRUCIBLE_TEST_ASSERT(kTest, checked.is_some());
 
     ctx.deactivate();
@@ -1250,18 +1353,20 @@ static void test_external_blocks_live_for_their_scope() {
 
 // The checks of test_external_blocks_live_for_their_scope in one compiled scope
 // of its context.
-static void check_external_blocks_in(CrucibleContext const& ctx, crucible::CompiledScope& scope) noexcept {
+static void check_external_blocks_in(CrucibleContext const& ctx, crucible::KernelScope& kernels) noexcept {
     using crucible::BlockPosition;
     using crucible::ExternalBlocks;
     using crucible::ExternalWindow;
     using crucible::InputPosition;
     using crucible::ViewRefusal;
     constexpr ::fixy::ByteCount no_bytes{std::size_t{0}};
+    crucible::CompiledScope& scope = kernels.compiled();
+    const crucible::ComparedTensors compared = crucible::mint_compared_tensors(kernels);
     const auto backed = crucible::test::backed_pool_of(scope);
     CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{50}, ShapeHash{60}).status() == ReplayStatus::COMPLETE);
     const auto is_true = [](bool const& answer) noexcept { return answer; };
-    const auto has_no_external = [&ctx, &scope, &backed]() noexcept {
-        return !reads_input(scope, InputPosition{0}) && !reads_input(scope, InputPosition{1})
+    const auto has_no_external = [&ctx, &scope, &backed, &compared]() noexcept {
+        return !reads_input(scope, InputPosition{0}, compared) && !reads_input(scope, InputPosition{1}, compared)
             && ctx.pool().slot_ptr(SlotId{1}, backed).is_none() && ctx.pool().slot_ptr(SlotId{2}, backed).is_none();
     };
 
@@ -1269,8 +1374,8 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
     const ExternalWindow slot_two = make_window(SlotId{2}, no_bytes);
 
     // The block ends after the scope, and no read finds its bytes.
-    const auto reads_slot_one = [](crucible::CompiledScope const& scoped) noexcept {
-        return reads_input(scoped, InputPosition{0});
+    const auto reads_slot_one = [&compared](crucible::CompiledScope const& scoped) noexcept {
+        return reads_input(scoped, InputPosition{0}, compared);
     };
     {
         ::crucible::ExternalBlock block = make_external_block();
@@ -1282,10 +1387,10 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
     // an end of that name ends no byte of the scope.
     ::crucible::ExternalBlock first = make_external_block();
     ::crucible::ExternalBlock second = make_external_block();
-    const auto ends_the_name = [&first](crucible::CompiledScope const& scoped) noexcept {
+    const auto ends_the_name = [&first, &compared](crucible::CompiledScope const& scoped) noexcept {
         const bool is_empty = first.size() == 0;
         first.reset();
-        return is_empty && reads_input(scoped, InputPosition{0});
+        return is_empty && reads_input(scoped, InputPosition{0}, compared);
     };
     CRUCIBLE_TEST_ASSERT(kTest, in_block_scope(scope, slot_one, first, ends_the_name).is_ok_and(is_true));
     CRUCIBLE_TEST_ASSERT(kTest, first.size() == 64 && has_no_external());
@@ -1357,22 +1462,22 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
         .blocks = ::fixy::mint_heap_array_with<HeldBlock>(g_test.alloc, ::fixy::HeapCount<HeldBlock>::constant<1>(),
                                                           make_block),
         .windows = ::fixy::mint_heap_array_copy<ExternalWindow>(g_test.alloc, one_block.view())};
-    const auto reads_both = [](crucible::CompiledScope const& scoped) noexcept {
-        return reads_input(scoped, InputPosition{0}) && reads_input(scoped, InputPosition{1});
+    const auto reads_both = [&compared](crucible::CompiledScope const& scoped) noexcept {
+        return reads_input(scoped, InputPosition{0}, compared) && reads_input(scoped, InputPosition{1}, compared);
     };
     auto [read_both, shared] = scope.with_external_blocks(std::move(one_block_of_two), reads_both);
     CRUCIBLE_TEST_ASSERT(kTest, read_both.is_ok_and(is_true) && shared.blocks.size() == 1 && has_no_external());
 
     // A scope in a body registers the other slot, and its end drops that slot
     // alone.
-    const auto nests_a_scope = [&second, &slot_one, &slot_two, &reads_both,
-                                &is_true](crucible::CompiledScope& scoped) noexcept {
+    const auto nests_a_scope = [&second, &slot_one, &slot_two, &reads_both, &is_true,
+                                &compared](crucible::CompiledScope& scoped) noexcept {
         const auto no_body = [](crucible::CompiledScope const&) noexcept {};
         const bool is_refused =
             in_block_scope(scoped, slot_one, second, no_body).err() == ::fixy::some(ViewRefusal::AlreadyRegistered);
         const bool is_nested = in_block_scope(scoped, slot_two, second, reads_both).is_ok_and(is_true);
-        return is_refused && is_nested && reads_input(scoped, InputPosition{0})
-            && !reads_input(scoped, InputPosition{1});
+        return is_refused && is_nested && reads_input(scoped, InputPosition{0}, compared)
+            && !reads_input(scoped, InputPosition{1}, compared);
     };
     CRUCIBLE_TEST_ASSERT(kTest, in_block_scope(scope, slot_one, first, nests_a_scope).is_ok_and(is_true));
     CRUCIBLE_TEST_ASSERT(kTest, has_no_external());
@@ -1392,9 +1497,9 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
     // An address that the body registers for the slot gives the slot no bytes,
     // and the end of the scope drops it.
     const ::fixy::RunAddress address = ::fixy::mint_run_address(second.view(), 0).expect("the block holds 64 bytes");
-    const auto registers_an_address = [&backed, address](crucible::CompiledScope& scoped) noexcept {
+    const auto registers_an_address = [&backed, &compared, address](crucible::CompiledScope& scoped) noexcept {
         const crucible::TensorData data{address, crucible::kHostDevice};
-        return scoped.register_external(SlotId{1}, data).is_ok() && !reads_input(scoped, InputPosition{0})
+        return scoped.register_external(SlotId{1}, data).is_ok() && !reads_input(scoped, InputPosition{0}, compared)
             && scoped.context().pool().slot_ptr(SlotId{1}, backed) == ::fixy::some(address);
     };
     CRUCIBLE_TEST_ASSERT(kTest, in_block_scope(scope, slot_one, first, registers_an_address).is_ok_and(is_true));
@@ -1408,8 +1513,8 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
                                                      ForeignView{SlotId{2}, second.view()}};
     auto [read_foreign, views] = scope.with_foreign_views<foreign_block_stays>(
         ::fixy::mint_heap_array_copy<ForeignView>(g_test.alloc, foreign.view()),
-        [&backed, address](crucible::CompiledScope const& scoped) noexcept {
-            return reads_input(scoped, InputPosition{0}) && reads_input(scoped, InputPosition{1})
+        [&backed, &compared, address](crucible::CompiledScope const& scoped) noexcept {
+            return reads_input(scoped, InputPosition{0}, compared) && reads_input(scoped, InputPosition{1}, compared)
                 && scoped.context().pool().slot_ptr(SlotId{2}, backed) == ::fixy::some(address);
         });
     CRUCIBLE_TEST_ASSERT(kTest, read_foreign.is_ok_and(is_true) && views.size() == 2 && has_no_external());
@@ -1748,6 +1853,8 @@ int main() {
     test_register_external_refusals();
     test_a_source_of_a_different_table_ends_the_process();
     test_external_reads_follow_the_region();
+    test_a_computing_context_binds_the_external_reads();
+    test_a_computing_region_with_no_list_ends_the_process();
     test_integration_sweep_line();
     test_divergence_counter();
     test_slot_views();

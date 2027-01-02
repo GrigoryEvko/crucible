@@ -111,4 +111,32 @@ void test_dispatch_built_matches_dispatch_op() {
     ::fixy::check::pass(kTest, "  test_dispatch_built_matches_dispatch_op: PASSED\n");
 }
 
+// A Vigil that computes compares each tensor of a built op too (ReplayUse of
+// crucible/CrucibleContext.h).  The guard of an op holds no storage, so an op that reads the
+// result of another op matches it, and the compare ends the replay there.  The first replay
+// starts in the middle of an iteration.
+void test_dispatch_built_compares_the_tensors() {
+    Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()},
+                                       Vigil::Config{.replay_use = ReplayUse::compute});
+    feed_record(vigil, 0);
+    feed_record(vigil, 1);
+    feed_trigger(vigil, 2);
+    crucible::test::flush_and_wait_region_published(kTest, vigil);
+    for (uint32_t iter = 3; iter < 6; ++iter) {
+        for (uint32_t i = 0; i < NUM_OPS; ++i) {
+            bool const is_replayed = iter > 3 || i >= K;
+            CRUCIBLE_TEST_ASSERT(kTest, dispatch_built(vigil, make_op(iter, i)).is_compiled() == is_replayed);
+        }
+    }
+    OpData const second = make_op(6, 1);
+    CRUCIBLE_TEST_ASSERT(kTest, dispatch_built(vigil, make_op(6, 0)).is_compiled());
+    CRUCIBLE_TEST_ASSERT(kTest, dispatch_built(vigil, second).is_compiled());
+    // The third op reads the input of the second op.
+    OpData other = make_op(6, 2);
+    other.metas.set(::fixy::index<0>(), second.metas.at(::fixy::index<0>()));
+    CRUCIBLE_TEST_ASSERT(kTest, dispatch_built(vigil, other).status() == ReplayStatus::DIVERGED);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.diverged_count() == 1);
+    ::fixy::check::pass(kTest, "  test_dispatch_built_compares_the_tensors: PASSED\n");
+}
+
 }  // namespace test_vigil_dispatch

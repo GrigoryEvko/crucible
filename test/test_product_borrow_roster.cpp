@@ -37,7 +37,7 @@
 
 namespace {
 
-constexpr std::size_t kRosterRows = 107;
+constexpr std::size_t kRosterRows = 108;
 
 using ::borrow_roster::BorrowForm;
 using ::borrow_roster::forms_of;
@@ -212,6 +212,9 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     RosterRow{"crucible::CompiledScope", forms_of(frame_value),
               "The scope of the compiled mode of one context for one body.  It does not copy or move, and the "
               "result of the body holds no borrow."},
+    RosterRow{"crucible::KernelScope", forms_of(frame_value),
+              "The scope of the kernels names the compiled scope of the same call of with_kernels.  It does not copy "
+              "or move, and the result of the body holds no borrow."},
     RosterRow{"crucible::topology::TopologyGraph", forms_of(frame_value),
               "with_graph of a discovery snapshot makes the graph as a local for one body, over the tables of the "
               "snapshot.  The graph does not copy or move, and the result of the body holds no borrow."},

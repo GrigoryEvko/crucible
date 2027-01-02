@@ -27,8 +27,8 @@ namespace test_compute_vit {
 namespace {
 
 // The op of a matrix product of [rows, inner] with [inner, columns].
-void run_mm(CompiledScope& scope, MatchedOp const& op, cpu::Dim<roles::Rows> rows, cpu::Dim<roles::Columns> columns,
-            cpu::Dim<roles::Inner> inner) {
+void run_mm(cpu::KernelOps const& scope, MatchedOp const& op, cpu::Dim<roles::Rows> rows,
+            cpu::Dim<roles::Columns> columns, cpu::Dim<roles::Inner> inner) {
     write_output(kTest, scope,
                  [left = read_input(scope, op, InputPosition{0}), right = read_input(scope, op, InputPosition{1}),
                   &rows, &columns, &inner](auto out) noexcept {
@@ -39,7 +39,7 @@ void run_mm(CompiledScope& scope, MatchedOp const& op, cpu::Dim<roles::Rows> row
 
 }  // namespace
 
-void run_ffn_and_head_ops(CompiledScope& scope) {
+void run_ffn_and_head_ops(cpu::KernelOps const& scope) {
     const MatchedOp ln2 = cpu::advance_op(kTest, scope, H_LN2, S_LN2, ReplayStatus::MATCH);
     write_output(kTest, scope,
                  [input = read_input(scope, ln2, InputPosition{0}), scale = read_input(scope, ln2, InputPosition{1}),

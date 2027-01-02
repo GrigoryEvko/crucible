@@ -6,10 +6,10 @@
 #include <crucible/CrucibleContext.h>
 
 namespace {
-[[maybe_unused]] void write_nested(crucible::CompiledScope& scope,
-                                   crucible::PoolAllocator::BackedView const& backed) noexcept {
-    static_cast<void>(scope.with_output_views<float>(backed, [&scope, &backed](auto&) noexcept {
-        return scope.with_output_views<float>(backed, [](auto&) noexcept {}).is_ok();
+[[maybe_unused]] void write_nested(crucible::CompiledScope& scope, crucible::PoolAllocator::BackedView const& backed,
+                                   crucible::ComparedTensors const& compared) noexcept {
+    static_cast<void>(scope.with_output_views<float>(backed, compared, [&scope, &backed, &compared](auto&) noexcept {
+        return scope.with_output_views<float>(backed, compared, [](auto&) noexcept {}).is_ok();
     }));
 }
 }  // namespace

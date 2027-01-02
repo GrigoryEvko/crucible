@@ -251,6 +251,12 @@ public:
         // have no reader: the Vigil loads no sense, so a value here changes
         // nothing.
         ::crucible::perf::LoadOptions perf{};
+
+        // What the replay of the Vigil is for, fixed for its life.  A Vigil that computes
+        // from the plans of its regions compares each tensor of an op that replays, and its
+        // context gives the proof that opens the bytes of a plan (ReplayUse of
+        // crucible/CrucibleContext.h).  A Vigil that only follows the front end pays nothing.
+        ReplayUse replay_use = ReplayUse::follow;
     };
 
     // Consecutive op matches required to confirm an iteration boundary
@@ -3210,9 +3216,10 @@ private:
         // the Vigil declares before this state.  The numerics are the numerics
         // of the run (compute_numerics_hash).
         ReplayState(::foundation::effects::Alloc allocation, HeldRegions& held CRUCIBLE_LIFETIMEBOUND,
-                    FoldableNumericsHash numerics) noexcept
-            : ctx_{allocation, held}, numerics_{numerics} {}
-        ReplayState(::foundation::effects::Alloc allocation, HeldRegions&& held, FoldableNumericsHash numerics) =
+                    FoldableNumericsHash numerics, ReplayUse use) noexcept
+            : ctx_{allocation, held, use}, numerics_{numerics} {}
+        ReplayState(::foundation::effects::Alloc allocation, HeldRegions&& held, FoldableNumericsHash numerics,
+                    ReplayUse use) =
             delete("the context of the state keeps a Ref of the table, and a temporary table ends at the end of the "
                    "statement");
 
