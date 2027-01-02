@@ -191,12 +191,9 @@ void change_to_full_blocks_empties_the_slots(TestRunnerCtx const& test) {
     LargeSpace& space = held.space;
     constexpr std::uint32_t kCount = 256;
     teach(test, space, kCount, alloc::kEmptiest);
-    // The close gives end, and then a block agrees with the habit.
-    for (std::uint32_t give = 0; give <= alloc::QuestionWait::kCloseGives; ++give) {
-        GranuleRun const block = take_granules(space, kCount);
-        CRUCIBLE_TEST_ASSERT(test, space.count_give(block) && space.try_give(block, kOwnMark));
-    }
-    answer(space, kCount, alloc::kEmptiest);
+    // Only a settled habit can turn full.  Before that, a fuller block is a correction.
+    while (!space.habit(kCount).is_settled())
+        answer(space, kCount, alloc::kEmptiest);
     GranuleRun const first = take_granules(space, kCount);
     GranuleRun const second = take_granules(space, kCount);
     CRUCIBLE_TEST_ASSERT(test, space.frames_to_drop(first).is_empty());
@@ -295,7 +292,7 @@ public:
 
     void step(TestRunnerCtx const& test) noexcept {
         std::uint32_t const kind = draws_.next_word() % 64;
-        if (draws_.next_word() % 192 == 0) change_program();
+        if (draws_.next_word() % 768 == 0) change_program();
         if (kind < 28 && live_count_ < kMostLive) {
             take(test);
         } else if (kind < 58 && live_count_ != 0) {
@@ -478,7 +475,7 @@ private:
 
 void random_programs_keep_their_frames(TestRunnerCtx const& test) {
     constexpr std::uint32_t kPrograms = 128;
-    constexpr std::uint32_t kSteps = 2500;
+    constexpr std::uint32_t kSteps = 6000;
     std::uint32_t slot_takes = 0;
     std::uint32_t drops = 0;
     for (std::uint32_t seed = 1; seed <= kPrograms; ++seed) {

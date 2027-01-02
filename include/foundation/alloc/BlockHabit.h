@@ -8,8 +8,8 @@
 //     BlockHabit::of_full_blocks()
 //                               the known habit of a program that fills its blocks
 //     habit.is_known()          true after the first answers
+//     habit.is_settled()        true when also the look for a wrong start is over
 //     habit.has_turned_full()   true when the habit of emptier blocks changed to full ones
-//     habit.without_turn()      the habit of a program that never had another one
 //     habit.needs_look()        false for a known habit of full blocks that was never another one
 //     habit.ask(is_written)     the habit after a question about one block, and what the answer did (HabitAnswer)
 //   granule_of_place(place, count)
@@ -17,7 +17,6 @@
 //   QuestionWait                the gives of a space until its next question
 //     wait.is_due(habit)        true when the next given block, which has the habit, is one to ask about
 //     wait.is_running()         true when that question is some gives away for each habit
-//     wait.has_agreed()         true after an answer agreed with a habit
 //     wait.after_sample()       the wait after a give kept its block for the question of the next take
 //     wait.has_sample()         true until the answer about that block
 //     wait.after_give()         the wait with one give fewer
@@ -32,6 +31,8 @@
 //
 // Learning
 //   The first kFirstAnswers blocks give the habit, and the fullest one of them counts.  A full one ends these questions.
+//   The first blocks can be empty ones by chance in a program that fills others.  So a new habit of emptier blocks is
+//   young: each of the next kYoungAnswers blocks is asked about too, and a fuller one corrects the habit.
 //   After that, a fuller block changes the habit at once, and an emptier one only does with kMostAnswers such answers in a
 //   row.  The two errors have different costs.  A program that fills its blocks and gets slots (foundation/alloc/LargeSpace.h)
 //   can hold two times the memory.  One that leaves its blocks empty and gets exact places takes page faults.
@@ -44,8 +45,8 @@
 //   emptier: they have frames then.
 //   A take has more time than a give.  So the give of a block with a known habit only keeps the block (after_sample), and the
 //   next take asks about it.  The pages of a free block still tell what the program wrote.
-//   A program changes as a whole, and the first blocks of a mixed program can be empty by chance.  So after a fuller block
-//   and after a first answer, the next kCloseGives gives are close: each block with a habit of emptier blocks is asked about.
+//   A program changes as a whole.  So after a fuller block, the next kCloseGives gives are close: each block with a habit
+//   of emptier blocks is asked about.
 //   A block with a habit of full ones is not, because many questions find a row of empty blocks by chance too.
 //   No clock is in this rule, so the same program gets the same places again.
 //
@@ -72,7 +73,7 @@ inline constexpr std::uint32_t kEmptiest = 6;
 
 // What an answer did to a habit.
 enum class HabitChange : std::uint8_t {
-    // One of the first answers.
+    // An answer about an unknown or a young habit.
     learns,
     // A first answer about a full block, which is the last one.
     fills,
@@ -89,6 +90,7 @@ class BlockHabit final {
 public:
     static constexpr std::uint32_t kFirstAnswers = 4;
     static constexpr std::uint32_t kMostAnswers = 7;
+    static constexpr std::uint32_t kYoungAnswers = 8;
 
     // An unknown habit, whose word is zero.
     constexpr BlockHabit() noexcept = default;
@@ -99,8 +101,8 @@ public:
     [[nodiscard]] CRUCIBLE_INLINE constexpr bool has_turned_full() const noexcept {
         return (word_ & (kSide | kEmptyBits)) == kSide;
     }
-    [[nodiscard]] constexpr BlockHabit without_turn() const noexcept {
-        return has_turned_full() ? BlockHabit{0, answers_(), kKnown} : *this;
+    [[nodiscard]] CRUCIBLE_INLINE constexpr bool is_settled() const noexcept {
+        return (word_ & (kKnown | kYoungBits)) == kKnown;
     }
     [[nodiscard]] CRUCIBLE_INLINE constexpr bool needs_look() const noexcept {
         return (word_ & (kKnown | kSide | kEmptyBits)) != kKnown;
@@ -131,9 +133,12 @@ private:
     static constexpr std::uint32_t kOneAnswer = 8;
     static constexpr std::uint32_t kSide = 64;
     static constexpr std::uint32_t kKnown = 128;
+    // The answers until a young habit is settled.
+    static constexpr std::uint32_t kOneYoung = 256;
+    static constexpr std::uint32_t kYoungBits = 15 * kOneYoung;
 
     constexpr BlockHabit(std::uint32_t emptiness, std::uint32_t answers, std::uint32_t marks) noexcept
-        : word_{::foundation::core::wrapping_narrow<std::uint8_t>(emptiness | answers * kOneAnswer | marks)} {}
+        : word_{::foundation::core::wrapping_narrow<std::uint16_t>(emptiness | answers * kOneAnswer | marks)} {}
     [[nodiscard]] constexpr std::uint32_t answers_() const noexcept { return word_ / kOneAnswer % (kMostAnswers + 1); }
     // The emptiness of the block, by halves of the places.
     template <class IsWritten>
@@ -149,7 +154,7 @@ private:
         return kEmptiest - low;
     }
 
-    std::uint8_t word_ = 0;
+    std::uint16_t word_ = 0;
 };
 
 struct HabitAnswer final {
@@ -166,7 +171,15 @@ constexpr HabitAnswer BlockHabit::ask(IsWritten&& is_written) const noexcept {
         std::uint32_t const fullest = answers == 0 ? seen : ::foundation::core::min(empty, seen);
         if (fullest == 0) return HabitAnswer{of_full_blocks(), HabitChange::fills};
         bool const is_last = answers + 1 == kFirstAnswers;
-        return HabitAnswer{BlockHabit{fullest, is_last ? 0 : answers + 1, is_last ? kKnown : 0}, HabitChange::learns};
+        std::uint32_t const marks = is_last ? kKnown | kYoungAnswers * kOneYoung : 0;
+        return HabitAnswer{BlockHabit{fullest, is_last ? 0 : answers + 1, marks}, HabitChange::learns};
+    }
+    if (!is_settled()) {
+        std::uint32_t const young = word_ / kOneYoung - 1;
+        bool const is_fuller = ::foundation::linear::call_lent(is_written, kEmptiest - empty);
+        std::uint32_t const seen = is_fuller ? search_(is_written) : empty;
+        if (seen == 0) return HabitAnswer{of_full_blocks(), HabitChange::fills};
+        return HabitAnswer{BlockHabit{seen, 0, kKnown | young * kOneYoung}, HabitChange::learns};
     }
     // The place behind the written part tells of a fuller block, and the last place of that part of an emptier one.  The two
     // take turns.  A full block has nothing behind it, and a row of emptier answers goes on with its own side.
@@ -187,7 +200,7 @@ constexpr HabitAnswer BlockHabit::ask(IsWritten&& is_written) const noexcept {
 
 class QuestionWait final {
 public:
-    static constexpr std::uint32_t kMostWait = 127;
+    static constexpr std::uint32_t kMostWait = 191;
     static constexpr std::uint32_t kMostWaitOfFull = 4095;
     static constexpr std::uint32_t kCloseGives = 64;
 
@@ -195,10 +208,9 @@ public:
     constexpr QuestionWait() noexcept = default;
 
     [[nodiscard]] CRUCIBLE_INLINE constexpr bool is_running() const noexcept { return word_ % kOneWait != 0; }
-    [[nodiscard]] constexpr bool has_agreed() const noexcept { return word_ / kOneWait % kOneWait != 0; }
     [[nodiscard]] constexpr bool is_close() const noexcept { return !has_sample() && word_ >= kOneClose; }
     [[nodiscard]] constexpr bool is_due(BlockHabit habit) const noexcept {
-        return !habit.is_known() || (!is_running() && (!is_close() || !habit.fills_blocks()));
+        return !habit.is_settled() || (!is_running() && (!is_close() || !habit.fills_blocks()));
     }
     // A due question stays due, and the close gives end by their count.
     [[nodiscard]] CRUCIBLE_INLINE constexpr QuestionWait after_give() const noexcept {
@@ -213,7 +225,7 @@ public:
     }
     [[nodiscard]] constexpr QuestionWait after_answer(HabitChange change, std::uint32_t most) const noexcept {
         std::uint32_t const wait = word_ / kOneWait % kOneWait;
-        if (change == HabitChange::learns) return make_(0, 0, kCloseGives);
+        if (change == HabitChange::learns) return *this;
         if (change == HabitChange::fuller) return make_(0, wait, kCloseGives);
         if (is_close()) return *this;
         if (change == HabitChange::fills) return make_(kMostWait, kMostWait, 0);

@@ -3,13 +3,14 @@
 //
 //   - For each count of a block, the habit of round parts covers the written granules, and at most two times as many.
 //   - The fullest of the first blocks gives the habit, and a full one ends the first questions.
-//   - A fuller block changes a known habit within two questions, for each pair of parts.
+//   - A fuller block changes a settled habit within two questions, for each pair of parts.
+//   - A fuller block corrects a young habit at once, and that is no change of the program.
 //   - Emptier blocks change it only with the whole row of answers, and one block of the habit starts the row again.
 //   - An answer that agrees takes one question, and no answer takes more than four.
 //   - Only a known habit of emptier blocks that turned full has the mark of that, and it keeps the mark while blocks agree.
 //   - The wait between two questions doubles up to its end.  A row of emptier blocks asks soon and keeps the wait.
 //   - A give that keeps its block for the next take ends the questions of the gives until the answer.
-//   - After a first answer and after a fuller block, the close gives ask only for habits of emptier blocks, and they end.
+//   - After a fuller block, the close gives ask only for habits of emptier blocks, and they end.
 
 #include <foundation/alloc/BlockHabit.h>
 
@@ -61,10 +62,12 @@ struct Asked final {
     return ask_about(habit, written_of(emptiness, kCount), kCount);
 }
 
-// The known habit of a program whose blocks all have the emptiness.
+// The settled habit of a program whose blocks all have the emptiness.
 [[nodiscard]] BlockHabit learn(TestRunnerCtx const& test, std::uint32_t emptiness, std::uint32_t count) noexcept {
     BlockHabit habit{};
-    for (std::uint32_t block = 0; block < BlockHabit::kFirstAnswers && !habit.is_known(); ++block) {
+    for (std::uint32_t block = 0; !habit.is_settled(); ++block) {
+        CRUCIBLE_TEST_ASSERT(test, block < BlockHabit::kFirstAnswers + BlockHabit::kYoungAnswers);
+        CRUCIBLE_TEST_ASSERT(test, habit.is_known() == (block >= BlockHabit::kFirstAnswers));
         Asked const asked = ask_about(habit, written_of(emptiness, count), count);
         CRUCIBLE_TEST_ASSERT(test, asked.answer.change == (emptiness == 0 ? HabitChange::fills : HabitChange::learns));
         habit = asked.answer.habit;
@@ -136,22 +139,40 @@ void fuller_block_changes_the_habit(TestRunnerCtx const& test) {
     pass(test, "  fuller_block_changes_the_habit: PASSED\n");
 }
 
+// Some empty blocks can come first in a program that fills others.  A fuller block then corrects the habit of its octave,
+// and the program did not change.
+void young_habit_is_corrected(TestRunnerCtx const& test) {
+    for (std::uint32_t after = 0; after < alloc::kEmptiest; ++after) {
+        for (std::uint32_t at = 0; at < BlockHabit::kYoungAnswers; ++at) {
+            BlockHabit habit{};
+            for (std::uint32_t block = 0; block < BlockHabit::kFirstAnswers + at; ++block)
+                habit = ask_part(habit, alloc::kEmptiest).answer.habit;
+            CRUCIBLE_TEST_ASSERT(test,
+                                 habit.is_known() && !habit.is_settled() && habit.emptiness() == alloc::kEmptiest);
+            Asked const asked = ask_part(habit, after);
+            BlockHabit const right = asked.answer.habit;
+            CRUCIBLE_TEST_ASSERT(test, asked.answer.change == (after == 0 ? HabitChange::fills : HabitChange::learns));
+            CRUCIBLE_TEST_ASSERT(test, right.is_known() && right.emptiness() == after && !right.has_turned_full());
+            CRUCIBLE_TEST_ASSERT(test, asked.questions <= 4 && right.needs_look() == (after != 0));
+        }
+    }
+    pass(test, "  young_habit_is_corrected: PASSED\n");
+}
+
 void turned_habit_keeps_its_mark(TestRunnerCtx const& test) {
     BlockHabit turned = learn(test, 3, kCount);
     while (!turned.has_turned_full())
         turned = ask_part(turned, 0).answer.habit;
-    BlockHabit const first = turned.without_turn();
-    CRUCIBLE_TEST_ASSERT(test, first == learn(test, 0, kCount) && turned.needs_look());
+    CRUCIBLE_TEST_ASSERT(test, turned != learn(test, 0, kCount) && turned.needs_look() && turned.is_settled());
     for (std::uint32_t block = 0; block < 3; ++block)
         turned = ask_part(turned, 0).answer.habit;
     CRUCIBLE_TEST_ASSERT(test, turned.has_turned_full());
     // The mark also stays in a row of emptier blocks, and it ends with the habit.
     for (std::uint32_t block = 0; block + 1 < BlockHabit::kMostAnswers; ++block)
         turned = ask_part(turned, 3).answer.habit;
-    CRUCIBLE_TEST_ASSERT(test, turned.has_turned_full() && turned.without_turn().fills_blocks());
+    CRUCIBLE_TEST_ASSERT(test, turned.has_turned_full() && turned.fills_blocks());
     turned = ask_part(turned, 3).answer.habit;
     CRUCIBLE_TEST_ASSERT(test, turned.emptiness() == 3 && !turned.has_turned_full());
-    CRUCIBLE_TEST_ASSERT(test, turned.without_turn() == turned);
     pass(test, "  turned_habit_keeps_its_mark: PASSED\n");
 }
 
@@ -214,7 +235,7 @@ void waits_double_up_to_their_end(TestRunnerCtx const& test) {
     BlockHabit const empty = learn(test, alloc::kEmptiest, kCount);
     BlockHabit const full = learn(test, 0, kCount);
     CRUCIBLE_TEST_ASSERT(test, QuestionWait{}.is_due(empty) && QuestionWait{}.is_due(full));
-    CRUCIBLE_TEST_ASSERT(test, QuestionWait{}.after_give() == QuestionWait{} && !QuestionWait{}.has_agreed());
+    CRUCIBLE_TEST_ASSERT(test, QuestionWait{}.after_give() == QuestionWait{} && !QuestionWait{}.is_close());
     for (std::uint32_t const most : {QuestionWait::kMostWait, QuestionWait::kMostWaitOfFull}) {
         QuestionWait wait{};
         std::uint32_t before = 0;
@@ -222,9 +243,9 @@ void waits_double_up_to_their_end(TestRunnerCtx const& test) {
             wait = after_gives(wait, count_gives(wait, empty)).after_answer(HabitChange::agrees, most);
             std::uint32_t const longer = count_gives(wait, empty);
             CRUCIBLE_TEST_ASSERT(test, longer == core::min(most, 2 * before + 7) && longer == count_gives(wait, full));
-            CRUCIBLE_TEST_ASSERT(test, wait.has_agreed() && wait.is_running());
-            // An unknown habit does not wait.
-            CRUCIBLE_TEST_ASSERT(test, wait.is_due(BlockHabit{}));
+            // An unknown habit does not wait, and its answers change no wait.
+            CRUCIBLE_TEST_ASSERT(test, wait.is_running() && wait.is_due(BlockHabit{}));
+            CRUCIBLE_TEST_ASSERT(test, wait.after_answer(HabitChange::learns, most) == wait);
             before = longer;
         }
         CRUCIBLE_TEST_ASSERT(test, before == most);
@@ -239,7 +260,7 @@ void waits_double_up_to_their_end(TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, count_gives(row.after_answer(HabitChange::emptier, most), full) == 7);
     }
     QuestionWait const filled = QuestionWait{}.after_answer(HabitChange::fills, QuestionWait::kMostWaitOfFull);
-    CRUCIBLE_TEST_ASSERT(test, count_gives(filled, full) == QuestionWait::kMostWait && filled.has_agreed());
+    CRUCIBLE_TEST_ASSERT(test, count_gives(filled, full) == QuestionWait::kMostWait);
     pass(test, "  waits_double_up_to_their_end: PASSED\n");
 }
 
@@ -252,7 +273,7 @@ void kept_block_holds_the_question(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, count_gives(agreed, empty) == 49 && !agreed.has_sample());
     QuestionWait const kept = after_gives(agreed, 49).after_sample();
     CRUCIBLE_TEST_ASSERT(test, kept.has_sample() && kept.is_running() && !kept.is_due(empty) && !kept.is_close());
-    CRUCIBLE_TEST_ASSERT(test, kept.is_due(BlockHabit{}) && kept.has_agreed());
+    CRUCIBLE_TEST_ASSERT(test, kept.is_due(BlockHabit{}));
     // With no take for a long time, the next give keeps a block again.
     CRUCIBLE_TEST_ASSERT(test, count_gives(kept, empty) == QuestionWait::kMostWaitOfFull);
     CRUCIBLE_TEST_ASSERT(test, after_gives(kept, QuestionWait::kMostWaitOfFull + 5).after_sample() == kept);
@@ -261,7 +282,7 @@ void kept_block_holds_the_question(TestRunnerCtx const& test) {
         QuestionWait const next = later.after_answer(HabitChange::agrees, QuestionWait::kMostWait);
         CRUCIBLE_TEST_ASSERT(test, !next.has_sample() && count_gives(next, empty) == 105);
         QuestionWait const close = later.after_answer(HabitChange::fuller, QuestionWait::kMostWait);
-        CRUCIBLE_TEST_ASSERT(test, !close.has_sample() && close.is_close() && close.has_agreed());
+        CRUCIBLE_TEST_ASSERT(test, !close.has_sample() && close.is_close());
     }
     pass(test, "  kept_block_holds_the_question: PASSED\n");
 }
@@ -272,21 +293,17 @@ void close_gives_ask_for_emptier_habits(TestRunnerCtx const& test) {
     QuestionWait agreed{};
     for (std::uint32_t answer = 0; answer < 8; ++answer)
         agreed = agreed.after_answer(HabitChange::agrees, QuestionWait::kMostWait);
-    for (HabitChange const change : {HabitChange::learns, HabitChange::fuller}) {
-        QuestionWait close = agreed.after_answer(change, QuestionWait::kMostWait);
-        // Only a first answer starts the waits again, so a fuller block behind it is a correction.
-        CRUCIBLE_TEST_ASSERT(test, close.has_agreed() == (change == HabitChange::fuller));
-        for (std::uint32_t give = 0; give < QuestionWait::kCloseGives; ++give) {
-            CRUCIBLE_TEST_ASSERT(test, close.is_due(empty) && !close.is_due(full) && close.is_due(BlockHabit{}));
-            // The other answers of this time change nothing, so the gives alone end it.
-            CRUCIBLE_TEST_ASSERT(test, close.after_answer(HabitChange::agrees, QuestionWait::kMostWait) == close);
-            CRUCIBLE_TEST_ASSERT(test, close.after_answer(HabitChange::doubts, QuestionWait::kMostWait) == close);
-            close = close.after_give();
-        }
-        CRUCIBLE_TEST_ASSERT(test, close.is_due(empty) && close.is_due(full));
-        QuestionWait const next = close.after_answer(HabitChange::agrees, QuestionWait::kMostWait);
-        CRUCIBLE_TEST_ASSERT(test, count_gives(next, full) == (change == HabitChange::fuller ? 127 : 7));
+    QuestionWait close = agreed.after_answer(HabitChange::fuller, QuestionWait::kMostWait);
+    for (std::uint32_t give = 0; give < QuestionWait::kCloseGives; ++give) {
+        CRUCIBLE_TEST_ASSERT(test, close.is_due(empty) && !close.is_due(full) && close.is_due(BlockHabit{}));
+        // The other answers of this time change nothing, so the gives alone end it.
+        CRUCIBLE_TEST_ASSERT(test, close.after_answer(HabitChange::agrees, QuestionWait::kMostWait) == close);
+        CRUCIBLE_TEST_ASSERT(test, close.after_answer(HabitChange::doubts, QuestionWait::kMostWait) == close);
+        close = close.after_give();
     }
+    CRUCIBLE_TEST_ASSERT(test, close.is_due(empty) && close.is_due(full));
+    QuestionWait const next = close.after_answer(HabitChange::agrees, QuestionWait::kMostWait);
+    CRUCIBLE_TEST_ASSERT(test, count_gives(next, full) == QuestionWait::kMostWait);
     pass(test, "  close_gives_ask_for_emptier_habits: PASSED\n");
 }
 
@@ -297,6 +314,7 @@ int main() {
     part_covers_the_writes(test);
     fullest_first_block_counts(test);
     fuller_block_changes_the_habit(test);
+    young_habit_is_corrected(test);
     turned_habit_keeps_its_mark(test);
     emptier_blocks_need_a_whole_row(test);
     answer_that_agrees_takes_one_question(test);

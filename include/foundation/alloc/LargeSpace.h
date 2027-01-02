@@ -943,11 +943,11 @@ public:
         return question_.load_acquire().is_due(habit(count));
     }
     // False when the give of a block of the count asks nothing and drops no frame.
-    // Keeps the block of a due give for the question of the next take, unless the answer is for this give already: an unknown
-    // habit, and a program that changes.  The owner of the live block calls it.
+    // Keeps the block of a due give for the question of the next take, unless the answer is for this give already: a habit
+    // that is not settled, and a program that changes.  The owner of the live block calls it.
     [[nodiscard]] bool try_keep_sample(GranuleRun run) noexcept {
         QuestionWait const wait = question_.load_acquire();
-        if (wait.is_close() || !habit(run.count).is_known()) return false;
+        if (wait.is_close() || !habit(run.count).is_settled()) return false;
         sample_.store_release(__builtin_bit_cast(std::uint64_t, run));
         question_.store_release(wait.after_sample());
         return true;
@@ -968,25 +968,23 @@ public:
         BlockHabit const own = habit(run.count);
         if (wait.is_running() && !own.needs_look()) [[likely]]
             return false;
-        if (!wait.is_running() || !own.is_known() || own.has_turned_full()) return true;
+        if (!wait.is_running() || !own.is_settled() || own.has_turned_full()) return true;
         // A block in a slot goes back to it as it is.
         RunSlot const slot = find_block_(run);
         return slot == RunSlot::none || (run_(slot).frames & RunFrames::kInSlot) == 0;
     }
     // Keeps the habit of an answer about a block of the count, and sets the wait for the next question.
     void note_answer(std::uint32_t count, HabitAnswer answer) noexcept {
-        // A fuller block before the first answer that agrees corrects the first answers, and the program did not change.
-        QuestionWait const before = question_.load_acquire();
         ::foundation::core::Atomic<BlockHabit>& own = habits_[octave_of(count)];
-        static_cast<void>(own.exchange_acq_rel(before.has_agreed() ? answer.habit : answer.habit.without_turn()));
+        static_cast<void>(own.exchange_acq_rel(answer.habit));
         // The exchange reads the habit of end_rooms on another thread, so this load sees the end of the rooms too.
         if (are_rooms_ended_.load_acquire()) [[unlikely]]
             own.store_release(BlockHabit::of_full_blocks());
         bool is_full = true;
         for (::foundation::core::Atomic<BlockHabit> const& habit : habits_)
             is_full = is_full && habit.load_acquire().fills_blocks();
-        question_.store_release(
-            before.after_answer(answer.change, is_full ? QuestionWait::kMostWaitOfFull : QuestionWait::kMostWait));
+        std::uint32_t const most = is_full ? QuestionWait::kMostWaitOfFull : QuestionWait::kMostWait;
+        question_.store_release(question_.load_acquire().after_answer(answer.change, most));
     }
 
 private:
