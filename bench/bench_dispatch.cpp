@@ -50,9 +50,11 @@ constexpr VigilFgCtx kVigilForeground = ::foundation::effects::testing::foregrou
 // bench/CMakeLists.txt states CORES 6.  A run with no claim, such as the run
 // of ctest, has no core for slot 1, and the pipeline keeps the affinity of
 // the process.
-[[nodiscard]] Vigil make_vigil(::fixy::AffinityMask const& pipeline_cores) {
-    return bench::run_on_cores(
-        pipeline_cores, [] { return mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {}); });
+[[nodiscard]] Vigil make_vigil(::fixy::AffinityMask const& pipeline_cores, ReplayUse use = ReplayUse::follow) {
+    return bench::run_on_cores(pipeline_cores, [use] {
+        return mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()},
+                          Vigil::Config{.replay_use = use});
+    });
 }
 
 // The result of body(vigil) on a Vigil in a Box, as the product holds it.  A
@@ -258,18 +260,26 @@ enum class TailLoad : std::uint8_t {
     WithData,  // five structural scalars and then two data scalars, as a fused optimizer step has
 };
 
+// How the front end names the storages of a cycle.
+enum class BlockNames : std::uint8_t {
+    Address,  // by the address alone
+    Generation,  // by the count of the data block too, as the allocator of a training step does
+};
+
 // What the ops of a cycle hold: the source of their input, the data scalars,
-// which the replay of an op binds, and the scalars of their tail.
+// which the replay of an op binds, the scalars of their tail, and the names of their storages.
 struct OpLoad final {
     InputSource source;
     ScalarCount scalars = ::fixy::index<0>();
     ScalarOps scalar_ops = ScalarOps::Each;
     TailLoad tail = TailLoad::None;
+    BlockNames names = BlockNames::Address;
 
     constexpr OpLoad(InputSource input) noexcept : source{input} {}
     constexpr OpLoad(ScalarCount count, ScalarOps ops) noexcept
         : source{InputSource::PreviousOutput}, scalars{count}, scalar_ops{ops} {}
     constexpr OpLoad(TailLoad tail_load) noexcept : source{InputSource::PreviousOutput}, tail{tail_load} {}
+    constexpr OpLoad(BlockNames block_names) noexcept : source{InputSource::PreviousOutput}, names{block_names} {}
 
     // The count of the data scalars of the op at op_idx.
     [[nodiscard]] constexpr ScalarCount scalars_of(uint32_t op_idx) const noexcept {
@@ -316,15 +326,21 @@ constexpr IterationNumber kParameterIteration{200};
 
 OpData make_op(uint32_t iter, uint32_t op_idx, OpLoad load = InputSource::PreviousOutput) noexcept {
     const OpSlot slot = OpSlot::check(op_idx).expect("the position of an op is below NUM_OPS");
+    // The result of an op of the iteration.  The blocks have rising counts from op to op.
+    const auto result_of = [iter, load](uint32_t op) noexcept {
+        TensorMeta meta = make_meta(fake_address(IterationNumber{iter}, OpPosition{op}));
+        if (load.names == BlockNames::Generation)
+            meta.storage_generation = StorageGeneration::known(AllocationCount{1 + iter * NUM_OPS + op});
+        return meta;
+    };
     ::fixy::FixedList<TensorMeta, 2> records{};
     if (op_idx > 0)
         (void)records
-            .append(make_meta(load.source == InputSource::Parameter
-                                  ? fake_address(kParameterIteration, OpPosition{op_idx})
-                                  : fake_address(IterationNumber{iter}, OpPosition{op_idx - 1})))
+            .append(load.source == InputSource::Parameter
+                        ? make_meta(fake_address(kParameterIteration, OpPosition{op_idx}))
+                        : result_of(op_idx - 1))
             .expect("the list holds the two records of an op");
-    (void)records.append(make_meta(fake_address(IterationNumber{iter}, OpPosition{op_idx})))
-        .expect("the list holds the two records of an op");
+    (void)records.append(result_of(op_idx)).expect("the list holds the two records of an op");
     return OpData{.entry = TraceRing::SealedEntry{::fixy::build_sealed,
                                                   [&slot, op_idx, load]() noexcept {
                                                       TraceRing::Entry built{};
@@ -584,6 +600,36 @@ constexpr auto dispatch_cycle = [] [[gnu::noinline]] (CompiledVigil & row) noexc
     }
 };
 
+// A COMPILED row whose iterations have new blocks: the ops of some iterations, one after the
+// other.  At the end of the ops, the counts of the blocks start again.
+constexpr uint32_t kBlockIterations = 16;
+struct CompiledWithNewBlocks {
+    Vigil vigil;
+    uint32_t unexpected_results;
+    Ops const ops;
+    uint32_t iteration = 0;
+
+    CompiledWithNewBlocks(ReplayUse use, ::fixy::AffinityMask const& pipeline_cores) noexcept
+        : vigil{make_vigil(pipeline_cores, use)},
+          unexpected_results{setup_compiled_vigil(vigil, BlockNames::Generation)},
+          ops{::fixy::mint_heap_array_with<OpData>(
+              ::foundation::effects::testing::test().alloc,
+              ::fixy::HeapCount<OpData>::constant<kBlockIterations * NUM_OPS>(), [](std::size_t position) noexcept {
+                  const uint32_t op = ::fixy::narrow<uint32_t>(position).expect("the row has few ops");
+                  return make_op(10 + op / NUM_OPS, op % NUM_OPS, BlockNames::Generation);
+              })} {}
+};
+
+// The body of the row: a dispatch of each op of the next iteration.
+constexpr auto dispatch_new_blocks = [] [[gnu::noinline]] (CompiledWithNewBlocks & row) noexcept {
+    for (const OpData& d :
+         row.ops.view().window(row.iteration * NUM_OPS, NUM_OPS).expect("the row holds each iteration")) {
+        auto r = row.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
+        bench::do_not_optimize(r);
+    }
+    row.iteration = (row.iteration + 1) % kBlockIterations;
+};
+
 // A COMPILED row whose ops have a tail.  It holds the claim of the producer, as the adapter
 // holds it for a whole window, and the scalars that the adapter collects for each op.
 struct CompiledWithTail {
@@ -745,8 +791,8 @@ int main() {
     bench::print("  sizeof(TraceRing::Entry) : {} B\n", sizeof(TraceRing::Entry));
     bench::print("  sizeof(TensorMeta)       : {} B\n\n", sizeof(TensorMeta));
 
-    // The 29 rows of this function.
-    ::fixy::FixedList<bench::Report, 29> reports{};
+    // The 37 rows of this function.
+    ::fixy::FixedList<bench::Report, 37> reports{};
 
     // ── Sub-component baselines ────────────────────────────────────
     bench::print("--- sub-component baselines ---\n");
@@ -1286,6 +1332,23 @@ int main() {
         CRUCIBLE_BENCH_CHECK(count_external_slots(home->state.vigil) == NUM_OPS - 1);
         return bench::run("dispatch_op [8-op iteration, external reads]", *home);
     }());
+
+    // The same cycle with new blocks in each iteration, for a Vigil that follows the front end
+    // and for one that computes, which compares the storage of each tensor.  The difference of
+    // the two rows is the price of 15 compared tensors.
+    const auto add_new_blocks = [&reports, &pipeline_cores](ReplayUse use, ::fixy::TextView name) {
+        bench::add_report(reports, [&] {
+            auto home = bench::build_row_home(
+                [&pipeline_cores, use]() noexcept { return CompiledWithNewBlocks{use, pipeline_cores}; },
+                dispatch_new_blocks);
+            CRUCIBLE_BENCH_CHECK(home->state.unexpected_results == 0);
+            bench::Report report = bench::run(name, *home);
+            CRUCIBLE_BENCH_CHECK(home->state.vigil.diverged_count() == 0 && home->state.vigil.is_compiled());
+            return report;
+        }());
+    };
+    add_new_blocks(ReplayUse::follow, "dispatch_op [8-op iteration, new blocks]");
+    add_new_blocks(ReplayUse::compute, "dispatch_op [8-op iteration, new blocks, computing]");
 
     bench::add_report(reports, report_first_replay(pipeline_cores, "first replay of 1000 ops [external reads]", 1000));
     bench::add_report(reports, report_first_replay(pipeline_cores, "first replay of 5000 ops [external reads]", 5000));
