@@ -152,6 +152,11 @@
       "constructor": "(?<!~)\\bLayout\\("
     },
     {
+      "name": "neg_witness_alloc_liveblock_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bLiveBlock\\("
+    },
+    {
       "name": "neg_witness_alloc_metadatalayout_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bMetadataLayout\\("
@@ -3810,6 +3815,10 @@
     },
     {
       "type": "foundation::alloc::FreePlace",
+      "header": "foundation/alloc/LargeSpace.h"
+    },
+    {
+      "type": "foundation::alloc::LiveBlock",
       "header": "foundation/alloc/LargeSpace.h"
     },
     {

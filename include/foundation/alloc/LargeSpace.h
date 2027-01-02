@@ -430,6 +430,7 @@ private:
 
     RunSlot slot_;
     GranuleRun run_;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
 // What a short take found (LargeSpace::take_short).
