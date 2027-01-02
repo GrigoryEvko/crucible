@@ -38,6 +38,7 @@
 #include "foundation/philox_stream.h"
 #include "scratch_dir.h"
 #include "synced_disk.h"
+#include "test_part.h"
 
 #include <crucible/Cipher.h>
 #include <crucible/cipher/StoreError.h>
@@ -599,19 +600,29 @@ constexpr std::uint32_t kFaultKinds = 17;
 }  // namespace
 
 int main() {
-    run_case(::fixy::TextView{"lose_the_shards"}, lose_the_shards);
-    run_case(::fixy::TextView{"lose_a_shared_shard"}, lose_a_shared_shard);
-    run_case(::fixy::TextView{"lose_a_shard_in_turn"}, lose_a_shard_in_turn);
-    run_case(::fixy::TextView{"lose_the_root"}, lose_the_root);
-    run_case(::fixy::TextView{"lose_the_parent"}, lose_the_parent);
-    for (std::uint32_t nth = 1; nth <= kFailedOpens; ++nth)
-        run_case(::fixy::TextView{"fail_one_open"},
-                 [nth](fs::TemporaryDirectory const& scratch) { return fail_one_open(scratch, nth); });
-    run_case(::fixy::TextView{"lose_a_session"}, lose_a_session);
-    run_case(::fixy::TextView{"start_no_worker"}, start_no_worker);
-    run_case(::fixy::TextView{"keep_descriptors_free"}, keep_descriptors_free);
-    for (std::uint64_t seed = 1; seed <= CRUCIBLE_DISK_MODEL_SEEDS; ++seed)
+    crucible::test::TestPart part{};
+    if (part.runs("losses")) {
+        run_case(::fixy::TextView{"lose_the_shards"}, lose_the_shards);
+        run_case(::fixy::TextView{"lose_a_shared_shard"}, lose_a_shared_shard);
+        run_case(::fixy::TextView{"lose_a_shard_in_turn"}, lose_a_shard_in_turn);
+        run_case(::fixy::TextView{"lose_the_root"}, lose_the_root);
+        run_case(::fixy::TextView{"lose_the_parent"}, lose_the_parent);
+        run_case(::fixy::TextView{"lose_a_session"}, lose_a_session);
+        run_case(::fixy::TextView{"start_no_worker"}, start_no_worker);
+        run_case(::fixy::TextView{"keep_descriptors_free"}, keep_descriptors_free);
+    }
+    if (part.runs("opens")) {
+        for (std::uint32_t nth = 1; nth <= kFailedOpens; ++nth)
+            run_case(::fixy::TextView{"fail_one_open"},
+                     [nth](fs::TemporaryDirectory const& scratch) { return fail_one_open(scratch, nth); });
+    }
+    const bool runs_odd = part.runs("odd_seeds");
+    const bool runs_even = part.runs("even_seeds");
+    for (std::uint64_t seed = 1; seed <= CRUCIBLE_DISK_MODEL_SEEDS; ++seed) {
+        if (seed % 2 == 0 ? !runs_even : !runs_odd) continue;
         run_case(::fixy::TextView{"a seed"},
                  [seed](fs::TemporaryDirectory const& scratch) { return run_seed(scratch, seed); });
+    }
+    part.expect_some();
     return 0;
 }

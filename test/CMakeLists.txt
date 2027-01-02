@@ -527,7 +527,7 @@ crucible_test(test_plan_blocks)
 # The tops of a plan beside one word for each op, and the layouts of a round with
 # the count of their sweeps.  Both read the private headers of the planner.
 crucible_test(test_plan_tops)
-crucible_test(test_plan_layouts)
+crucible_test(test_plan_layouts PARTS sparse_rounds dense_rounds other_cases)
 # The slots of the recorded trace of the tree, planned beside the plain form.
 crucible_test(test_plan_recorded)
 target_compile_definitions(test_plan_recorded PRIVATE
@@ -708,7 +708,8 @@ crucible_test(test_cipher_commit_regions)
 crucible_test(test_cipher_cut_commit PARTS 1 2 63 64)
 # A store on a model of a disk that keeps only what a sync covered.  CRUCIBLE_DISK_MODEL gives the count of
 # the seeds of its random calls.
-crucible_test(test_cipher_lost_sync test_cipher_lost_sync.cpp state_tree.cpp)
+set(_lost_sync_parts losses opens even_seeds odd_seeds)
+crucible_test(test_cipher_lost_sync test_cipher_lost_sync.cpp state_tree.cpp PARTS ${_lost_sync_parts})
 if(CRUCIBLE_DISK_MODEL STREQUAL "long")
   target_compile_definitions(test_cipher_lost_sync PRIVATE CRUCIBLE_DISK_MODEL_SEEDS=64)
 else()
@@ -719,7 +720,8 @@ endif()
 # reports each allocation in a handler, so this test turns off that report.
 # Each race still ends the test.
 if(CRUCIBLE_TSAN)
-  set_tests_properties(test_cipher_lost_sync PROPERTIES ENVIRONMENT
+  list(TRANSFORM _lost_sync_parts PREPEND test_cipher_lost_sync_ OUTPUT_VARIABLE _lost_sync_tests)
+  set_tests_properties(${_lost_sync_tests} PROPERTIES ENVIRONMENT
     "TSAN_OPTIONS=halt_on_error=1:report_signal_unsafe=0")
 endif()
 crucible_test(test_kernel_cache_levels)

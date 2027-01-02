@@ -17,6 +17,7 @@
 #include "../src/PlanPacking.h"
 #include "foundation/philox_stream.h"
 #include "plain_plan.h"
+#include "test_part.h"
 
 #include <crucible/MerkleDag.h>
 #include <fixy/Core.h>
@@ -466,15 +467,19 @@ void test_sparse_rounds_stay_in_cells() {
 }  // namespace
 
 int main() {
-    test_few_slots_take_no_table();
-    test_dense_rounds_take_one_list();
-    test_a_staircase_leaves_its_cells();
-    test_a_round_of_stairs_ends_its_cells();
-    test_a_round_goes_on_with_one_list();
-    test_far_slots_stand_among_the_cells();
-    test_sparse_rounds_stay_in_cells();
-    test_a_block_opens_behind_a_long_slot();
-    test_one_list_beside_a_plain_walk();
+    ::crucible::test::TestPart part{};
+    if (part.runs("sparse_rounds")) test_sparse_rounds_stay_in_cells();
+    if (part.runs("dense_rounds")) test_dense_rounds_take_one_list();
+    if (part.runs("other_cases")) {
+        test_few_slots_take_no_table();
+        test_a_staircase_leaves_its_cells();
+        test_a_round_of_stairs_ends_its_cells();
+        test_a_round_goes_on_with_one_list();
+        test_far_slots_stand_among_the_cells();
+        test_a_block_opens_behind_a_long_slot();
+        test_one_list_beside_a_plain_walk();
+    }
+    part.expect_some();
     ::fixy::check::pass(kTest, "test_plan_layouts: all tests passed\n");
     return 0;
 }
