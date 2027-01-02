@@ -25,6 +25,7 @@
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/PageSource.h>
 
 #include "door_keys.h"
 #include "filtered_call.h"
@@ -231,6 +232,28 @@ static void test_a_host_with_small_pages_holds_the_most_segments() {
     if (has_run) ::fixy::check::pass(kTest, "  test_a_host_with_small_pages_holds_the_most_segments: PASSED\n");
 }
 
+// A step asks the kernel for no whole segment in one call, because such a call holds the lock of the address
+// space and leaves a waiting thread no time to take it.  So a kernel that refuses each call of that length
+// changes nothing.
+static void test_a_step_asks_for_no_whole_segment_in_one_call() {
+    const bool has_run = run_with_refused(
+        {.call = crucible::test::FilteredSyscall::madvise,
+         .argument = crucible::test::CallArgument::second,
+         .value = uint32_t{kSegmentBytes},
+         .error = ::fixy::some(::foundation::os::Errno::eperm)},
+        []() noexcept {
+            crucible::test::OpenLog log{MetaIndex{0}, kLargeBudget, LogPages::small};
+            CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == MetaLog::START_READY);
+            CRUCIBLE_TEST_ASSERT(kTest, count_provision_steps(log) == MetaLog::MOST_READY - MetaLog::START_READY);
+            uint64_t next = 0;
+            append_to(log, next, MetaLog::MOST_READY * kSegment);
+            CRUCIBLE_TEST_ASSERT(kTest, log.late_segments() == 0 && log.populate_refusals() == 0);
+            for (uint64_t position = 0; position < next; position += 7)
+                CRUCIBLE_TEST_ASSERT(kTest, holds_its_values(log, position));
+        });
+    if (has_run) ::fixy::check::pass(kTest, "  test_a_step_asks_for_no_whole_segment_in_one_call: PASSED\n");
+}
+
 #if defined(__x86_64__)
 // A host can refuse the question for the node of a page, and that tells nothing about the size of the
 // page.  The log then holds the segments of a host with huge pages.
@@ -360,7 +383,16 @@ static void test_a_log_at_rest_keeps_no_part_of_a_huge_page() {
     const uint64_t before = held_bytes();
     crucible::test::OpenLog log{MetaIndex{0}, kLargeBudget};
     // Pages of the process that the log does not hold, which is less than a part of a huge page.
+    // ThreadSanitizer also keeps a page of its own for each page into which a step stores a byte, so
+    // only the other builds find such a part.
+#if defined(__SANITIZE_THREAD__)
+    using Rows = crucible::detail::MetaRecordRows;
+    constexpr uint64_t kStoredPages = Rows::kFillParts * Rows::kStoredPages + 1;
+    const uint64_t kOthers =
+        320 * 1024 + MetaLog::MOST_READY * kStoredPages * ::foundation::os::host_page_bytes().raw();
+#else
     constexpr uint64_t kOthers = 320 * 1024;
+#endif
     // One step gives a whole unit of 2 MiB back, so the unit can take a huge page again.  A host with
     // other pages takes one step for each segment.
     constexpr uint64_t kGiven = MetaLog::START_READY - MetaLog::REST_READY;
@@ -785,6 +817,7 @@ static void run_the_counting_tests() noexcept {
 
 int main() {
     test_a_host_with_small_pages_holds_the_most_segments();
+    test_a_step_asks_for_no_whole_segment_in_one_call();
 #if defined(__x86_64__)
     test_a_refused_question_tells_no_small_page();
     // A host with little free memory gives a small page at any step, and the log then holds more

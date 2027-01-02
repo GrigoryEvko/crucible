@@ -630,15 +630,16 @@ public:
     // than the steps, and the count doubles, up to MOST_READY.  It falls only at a rest,
     // because the segments of a burst come back ready.  While the kernel gives small pages,
     // a step takes longer than the producer needs for a segment, so the count is MOST_READY,
-    // also before the first record.  The step writes no slot, so it runs beside
-    // the producer.  True when it made a segment resident.  So a caller that
-    // reads a stop between two steps waits for at most one segment, about 0.35 ms.
-    // Complexity: one load of the head, and at most one call of the kernel.
+    // also before the first record.  The step writes only into a free segment that it
+    // took, so it runs beside the producer.  True when it made a segment resident.  So a
+    // caller that reads a stop between two steps waits for at most one segment, about
+    // 0.4 ms.  Complexity: one load of the head, and the calls and the faults of one
+    // segment at most (LogRows::kFillParts).
     //
     // A step of a thread with other work wants at most RECORD_READY segments.  The
     // thread takes the other steps when it has no work.
     //
-    // A segment of small pages takes about 0.35 ms.  When the pipeline is behind the program, each
+    // A segment of small pages takes about 0.4 ms.  When the pipeline is behind the program, each
     // region waits for that time, and the program then waits at the full trace ring.  So a step beside
     // other work wants only BESIDE_READY segments there.
     //

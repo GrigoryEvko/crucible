@@ -145,6 +145,14 @@ public:
     // thread that goes back and forth in less than 8 turns causes no bind, and each other one causes at
     // most one bind in 8 turns.
     static constexpr uint64_t kHomeTurns = 8;
+    // The parts of a segment that a step makes one after the other, and the pages of each part that it
+    // makes with stores before its call of the kernel (the lock of the address space of
+    // foundation/alloc/ReservedRing.h).  A thread that waits for that lock needs the time of the stores to
+    // wake and to take it.  With 15 us, such a thread got the lock only sometimes, and with 30 us nearly
+    // each time.  Ten faults take about 30 us (EPYC 9754).  A thread that needs longer gets the lock in a
+    // later part, or from the kernel after 4 ms.
+    static constexpr uint64_t kFillParts = 4;
+    static constexpr uint64_t kStoredPages = 10;
 
     // The facts of a buffer of capacity rows as a part that holds rows (foundation/alloc/PlaceFacts.h).
     // The ring has as many rows again, and their segments can keep pages for the next turns.  A full
@@ -516,19 +524,23 @@ private:
         return cursor.entered_end;
     }
 
-    // Makes the pages of a segment that the calling thread took, with one call of the kernel.  True when
-    // each page stands.  A refusal with an Errno adds one to refusals.
+    // Makes the pages of a segment that the calling thread took, part after part.  True when each page
+    // stands.  A refusal with an Errno adds one to refusals, and it ends the work on the segment.
     template <class Count>
     [[nodiscard]] bool make_pages_(Segment segment, Count& refusals) noexcept {
-        return ring_.populate_segment(segment.raw())
-            .match(
-                [](::foundation::os::PopulateKind kind) noexcept {
-                    return kind != ::foundation::os::PopulateKind::deferred;
-                },
-                [&refusals](::foundation::os::Errno /*refusal*/) noexcept {
-                    static_cast<void>(refusals.bump());
-                    return false;
-                });
+        for (uint64_t part = 0; part < kFillParts; ++part) {
+            bool const is_made = ring_.fill_segment_part(segment.raw(), part, kFillParts, kStoredPages)
+                                     .match(
+                                         [](::foundation::os::PopulateKind kind) noexcept {
+                                             return kind != ::foundation::os::PopulateKind::deferred;
+                                         },
+                                         [&refusals](::foundation::os::Errno /*refusal*/) noexcept {
+                                             static_cast<void>(refusals.bump());
+                                             return false;
+                                         });
+            if (!is_made) return false;
+        }
+        return true;
     }
 
     // One look of the releaser at the node of the writer, at the end of the turn that ends at position.

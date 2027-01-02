@@ -9,7 +9,8 @@
 // the run.  The segments split the slots, and a populate of
 // each segment changes no record.  A populate that the kernel refuses gives
 // its Errno.  A decommit of a segment zeroes only the
-// whole pages inside it.  Two threads: one writes laps of the ring
+// whole pages inside it.  A fill of a part of a segment makes its pages
+// alone and writes inside the segment alone.  Two threads: one writes laps of the ring
 // while the other populates each segment at the same time, and each record
 // reads back after its write, with no zero byte in it.  The tsan preset runs
 // the test, so a populate that wrote a byte of a slot would race the writer.
@@ -19,11 +20,13 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/NumaPlacement.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Immortal.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/KernelFloor.h>
+#include <foundation/os/PageSource.h>
 
 #include <cstdint>
 #include <utility>
@@ -117,6 +120,10 @@ struct RingOwner {
     }
     [[nodiscard]] static bool decommit_unit(Ring& ring, alloc::HugeUnit const& unit) noexcept {
         return ring.decommit_unit(unit).is_ok();
+    }
+    [[nodiscard]] static ::fixy::Result<os::PopulateKind, os::Errno>
+    fill(Ring& ring, std::uint64_t segment, std::uint64_t part, std::uint64_t parts, std::uint64_t stored) noexcept {
+        return ring.fill_segment_part(segment, part, parts, stored);
     }
     [[nodiscard]] static ::fixy::View<std::uint8_t> storage(Ring& ring) noexcept { return ring.storage(); }
 };
@@ -355,6 +362,61 @@ void test_decommit_of_a_segment() {
     ::fixy::check::pass(kTest, "a decommit zeroes the whole pages of its segment, and no record of another\n");
 }
 
+// The fill of a part of a segment gives a frame to each page that holds a byte of the part, and to no other
+// page: the first ones with a store, and the others with one call of the kernel.  The answer tells when the
+// stores made each page.  A segment of 6 KiB begins and ends inside a page of 4 KiB.
+void test_fill_of_a_part_makes_its_pages_alone() {
+    // qemu user mode takes the advice and faults in no page, and a kernel below 5.14 does not know it.
+    constexpr os::KernelVersion kFirstPopulateKernel{.major = 5, .minor = 14, .patch = 0};
+    if (CRUCIBLE_TEST_UNDER_EMULATOR != 0 || os::running_kernel() < kFirstPopulateKernel) return;
+    constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
+    std::uint64_t const page = os::host_page_bytes().raw();
+    std::uint64_t const segment_bytes = kSegment * sizeof(Record);
+    for (std::uint64_t segment = 0; segment < kCapacity / kSegment; ++segment) {
+        for (std::uint64_t parts = 1; parts <= 3; ++parts) {
+            for (std::uint64_t stored = 0; stored <= 3; ++stored) {
+                std::uint64_t const part = (segment + stored) % parts;
+                Ring ring = ring_or_end();
+                os::PopulateKind const answer =
+                    RingOwner::fill(ring, segment, part, parts, stored).expect("the kernel makes the pages");
+                ::fixy::numa::PageNodeCensus const census =
+                    ::fixy::numa::census_page_nodes(kStartup, RingOwner::storage(ring))
+                        .expect("the kernel gives the node of each page");
+                std::uint64_t const start = segment * segment_bytes + part * segment_bytes / parts;
+                std::uint64_t const end = segment * segment_bytes + (part + 1) * segment_bytes / parts;
+                std::uint64_t const pages = (end + page - 1) / page - start / page;
+                CRUCIBLE_TEST_ASSERT(kTest, census.pages() - census.pages_without_node() == pages
+                                                && "a fill gave frames to the pages of another part, or too few");
+                CRUCIBLE_TEST_ASSERT(
+                    kTest, answer == (stored >= pages ? os::PopulateKind::touched : os::PopulateKind::kernel));
+            }
+        }
+    }
+    ::fixy::check::pass(kTest, "a fill of a part of a segment makes the pages of the part alone\n");
+}
+
+// The stores of a fill lie inside the segment, so the records of the segments beside it keep their values, also
+// in a page that two segments share.
+void test_fill_of_a_part_changes_no_other_segment() {
+    Ring ring = ring_or_end();
+    ::fixy::FixedArray<Record, 1> one{};
+    for (std::uint64_t position = 0; position < kCapacity; ++position) {
+        one.set(::fixy::index<0>(), record_of(position));
+        RingOwner::put(ring, position, one.view());
+    }
+    for (std::uint64_t part = 0; part < 2; ++part)
+        static_cast<void>(RingOwner::fill(ring, 1, part, 2, 2));
+    for (std::uint64_t position = 0; position < kCapacity; ++position) {
+        if (position >= kSegment && position < 2 * kSegment) continue;
+        CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::at(ring, position), position)
+                                        && "a fill wrote into a record of another segment");
+    }
+    ::fixy::check::expect_dies(
+        kTest, [&ring] noexcept { static_cast<void>(RingOwner::fill(ring, kCapacity / kSegment, 0, 1, 1)); },
+        ::fixy::TextView{"foundation: contract violation: segment < segment_count()"});
+    ::fixy::check::pass(kTest, "a fill of each part of a segment changes no record of another one\n");
+}
+
 // The flag of the writer and the count of the records that read back wrong.
 constinit ::fixy::Atomic<bool> shared_is_writing{true};
 constinit ::fixy::Atomic<std::uint64_t> shared_bad_records{0};
@@ -533,6 +595,8 @@ int main() {
     test_populate_in_parts_changes_no_record();
     test_refused_populate_of_a_segment();
     test_decommit_of_a_segment();
+    test_fill_of_a_part_makes_its_pages_alone();
+    test_fill_of_a_part_changes_no_other_segment();
     test_populate_while_a_writer_wraps();
     return 0;
 }

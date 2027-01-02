@@ -41,6 +41,9 @@
 //   ring.at(position)      the record in the slot of position
 //   ring.prefetch_slot<Access>(position)
 //                          asks the cache for each line of the slot
+//   ring.fill_segment_part(segment, part, parts, stored)
+//                          makes the pages of a part of a segment resident, the
+//                          first ones with stores, which ends its records
 //   ring.evict_segment(segment, evictor)
 //                          writes the lines of a segment out of the caches, for
 //                          a next writer that shares no L3 cache with the caller
@@ -73,6 +76,23 @@
 //   node.  An Owner that knows of the move binds the range again (bind_range),
 //   and the pages that get a frame later follow the writer.
 //
+// Lock of the address space
+//   A populate holds the lock of the whole address space for a read until its
+//   last page.  A thread that maps or unmaps any memory needs that lock alone.
+//   When a thread populates call after call, its next call takes the lock again
+//   before the waiting thread is awake.  The kernel then gives the lock to the
+//   waiting thread only after about 4 ms.
+//
+//   So an Owner that fills segment after segment calls fill_segment_part.  It
+//   makes the first pages of a part with a store into each one, and a fault of a
+//   store takes only the lock of the map of the ring (Linux 6.4 and later).  In
+//   the time of these stores, the waiting thread wakes and takes the lock.  The
+//   stores make pages that the part needs, so the gap costs only the faults.
+//   A huge page takes 80 us in one fault, so a store takes it too.
+//   Before Linux 6.4, each of these faults takes the lock of the address space
+//   too, but for one page.  A store writes a byte, so the Owner must hold the
+//   segment alone, and populate_segment needs no such proof.
+//
 // Huge pages
 //   A ring whose mint gets HugeSegments can take huge pages for them.  The slots
 //   then start at an offset, so the segments before them end at the border of a
@@ -84,8 +104,8 @@
 //   waits, up to some hundred milliseconds with fragmented memory (ThpDefrag of
 //   fixy/os/ThpMode.h).  An Owner whose thread must not wait gives HugeSegments
 //   only on a host of the other settings.  On each host, the Owner writes no
-//   advised segment whose pages lack, so only the thread that calls
-//   populate_segment takes such a fault.  A unit with a page already, a host
+//   advised segment whose pages lack, so only the thread that makes the pages of
+//   a segment takes such a fault.  A unit with a page already, a host
 //   with no free huge page and a host whose small page is not 4 KiB keep small
 //   pages (has_huge_page).  A huge page of 2 MiB costs one fault, and the small
 //   pages of a unit cost 512.
@@ -412,26 +432,14 @@ public:
     // each page of the part with no frame.
     [[nodiscard]] core::Result<os::PopulateKind, os::Errno>
     populate_segment_part(std::uint64_t segment, std::uint64_t part, std::uint64_t parts) noexcept {
-        CRUCIBLE_PRE(segment < segment_count());
-        CRUCIBLE_PRE(parts > 0 && part < parts);
-        std::size_t const page = reservation_.page_size().raw();
-        std::size_t const segment_bytes = segment_.value() * sizeof(T);
-        std::size_t const segment_first = lead_.raw() + segment * segment_bytes;
-        std::size_t const first = (segment_first + part * segment_bytes / parts) / page * page;
-        std::size_t const end = (segment_first + (part + 1) * segment_bytes / parts + page - 1) / page * page;
-        os::CommittedRange const pages =
-            reservation_
-                .part_of(committed_, core::side_as<os::side::RangeStart>(core::ByteCount{first}),
-                         core::ByteCount{end - first})
-                .expect("the pages of a segment lie inside the committed range of its ring");
-        return reservation_.populate_by_kernel(pages);
+        return populate_pages_(pages_of_part_(segment, part, parts));
     }
 
     // True when some segments of the ring can take huge pages (the huge pages).
     [[nodiscard]] bool takes_huge_pages() const noexcept { return huge_from_ < huge_end_; }
 
     // Tells whether the unit of 2 MiB that holds the end of the segment has a huge page, right after
-    // a populate of the segment.  The last page of that unit lies in a later segment, and it has a
+    // the segment got its pages.  The last page of that unit lies in a later segment, and it has a
     // frame when the page is a huge one.  Only the first segment of a unit tells: with the pages of
     // an earlier one, the unit takes small pages on each host.  So there is no value for another
     // segment, for a unit that ends with the segment, and for one that takes no huge page.  A host
@@ -476,6 +484,30 @@ private:
     [[nodiscard]] os::CommittedRange part_(std::size_t at, core::ByteCount bytes) const noexcept {
         return reservation_.part_of(committed_, core::side_as<os::side::RangeStart>(core::ByteCount{at}), bytes)
             .expect("the part lies inside the committed range of its ring");
+    }
+
+    // The offsets of the first byte of the whole pages of one part of a segment, and of the byte after them.
+    struct PartPages {
+        std::size_t first = 0;
+        std::size_t end = 0;
+    };
+    [[nodiscard]] PartPages pages_of_part_(std::uint64_t segment, std::uint64_t part,
+                                           std::uint64_t parts) const noexcept {
+        CRUCIBLE_PRE(segment < segment_count());
+        CRUCIBLE_PRE(parts > 0 && part < parts);
+        std::size_t const page = reservation_.page_size().raw();
+        std::size_t const segment_bytes = segment_.value() * sizeof(T);
+        std::size_t const first = offset_of_(segment) + part * segment_bytes / parts;
+        std::size_t const end = offset_of_(segment) + (part + 1) * segment_bytes / parts;
+        return PartPages{.first = first / page * page, .end = (end + page - 1) / page * page};
+    }
+    [[nodiscard]] core::Result<os::PopulateKind, os::Errno> populate_pages_(PartPages pages) noexcept {
+        return reservation_.populate_by_kernel(part_(pages.first, core::ByteCount{pages.end - pages.first}));
+    }
+    // Stores a zero into the byte at the offset of the committed range.
+    void store_zero_(std::size_t offset) noexcept {
+        __atomic_store_n(&*storage().get(offset).expect("the byte lies inside the committed range of its ring"),
+                         std::uint8_t{0}, __ATOMIC_RELAXED);
     }
 
     friend Owner;
@@ -621,6 +653,28 @@ private:
         std::uint8_t const* const slot = slot_bytes_(position);
         for (std::size_t offset = 0; offset < sizeof(T); offset += 64)
             core::detail::prefetch_line_<Access, 3>(slot + offset);
+    }
+
+    // Makes one of parts parts of the segment resident: the first stored pages with a store of one zero byte
+    // into each, inside the bytes of the segment, and the others as populate_segment_part does (the lock of
+    // the address space).  Before that call, one more store takes each huge page that begins in the part.
+    // Each record of the part ends, and no record of another segment changes.  The Owner proves that no other
+    // thread reads or writes the segment during the call.  The result is touched for a part with no more
+    // pages than stored, and the answer of populate_segment_part for each other part.  Complexity: at most
+    // one fault for each of these stores, and one call of the kernel.
+    [[nodiscard]] core::Result<os::PopulateKind, os::Errno>
+    fill_segment_part(std::uint64_t segment, std::uint64_t part, std::uint64_t parts, std::uint64_t stored) noexcept {
+        PartPages const pages = pages_of_part_(segment, part, parts);
+        std::size_t const page = reservation_.page_size().raw();
+        std::size_t const called_from = core::min(pages.end, pages.first + stored * page);
+        // The first page of a segment can hold the last records of the segment before it.
+        for (std::size_t offset = pages.first; offset < called_from; offset += page)
+            store_zero_(core::max(offset, offset_of_(segment)));
+        if (called_from == pages.end) return os::PopulateKind::touched;
+        std::size_t const unit = core::kHugePageBytes.raw();
+        for (std::size_t offset = (called_from + unit - 1) / unit * unit; offset < pages.end; offset += unit)
+            if (huge_from_.raw() <= offset && offset < huge_end_.raw()) store_zero_(offset);
+        return populate_pages_(PartPages{.first = called_from, .end = pages.end});
     }
 
     // Writes the lines of the segment to the memory and takes them out of each cache
