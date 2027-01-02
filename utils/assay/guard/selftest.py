@@ -21,11 +21,18 @@ Modules
     the command calls its function main with --self-test and then each ARG.
     The exit status is the value that main returns.
 
+Identity of a commit
+    Many tests make commits in a repository of their own.  The command gives git the identity SCRATCH_IDENTITY of
+    assay.core.git through the environment.  So no test reads the identity of the person who runs it, and each test
+    also runs on a host where git has none.
+
 Complexity: one import and one call of main for each module of the group.
 """
 
 import importlib
+import os
 
+from assay.core import git
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
 from assay.core.paths import REPO_ROOT
@@ -119,6 +126,7 @@ def main(argv: list[str]) -> int:
     Returns:
         The status of a group, the value that main of a module returns, or 2 on a usage error
     """
+    os.environ.update(git.SCRATCH_IDENTITY)
     if not argv or not all(part.isidentifier() for part in argv[0].split(".")):
         check_report.write_line(USAGE, is_error=True)
         return ExitCode.USAGE

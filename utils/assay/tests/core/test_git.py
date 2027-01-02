@@ -110,6 +110,12 @@ def object_cases(expect: Callable[[str, bool], None]) -> None:
             and git.head(root) == second
             and git.show(root, third, "sub/b.txt") == b"three\n",
         )
+        plain = git.commit_tree(root, tree, [second], "A commit with no stated identity\n")
+        authors = git.run(root, "log", "--no-walk", "--format=%an %ae %cn %ce", plain, third).decode().splitlines()
+        expect(
+            "a commit of a test has the scratch identity, and not the one of the person who runs the test",
+            authors == ["crucible-scratch crucible-scratch@invalid crucible-scratch crucible-scratch@invalid"] * 2,
+        )
         expect(
             "tree_changes gives each path that differs between two trees",
             git.tree_changes(root, f"{second}^{{tree}}", tree) == ("sub/b.txt",),
