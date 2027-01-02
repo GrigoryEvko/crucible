@@ -25,7 +25,6 @@
 #include "philox_stream.h"
 
 #include <cstdint>
-#include <utility>
 
 namespace {
 
@@ -200,7 +199,7 @@ void change_to_full_blocks_empties_the_slots(TestRunnerCtx const& test) {
     answer(space, kCount, 0);
     CRUCIBLE_TEST_ASSERT(test, space.habit(kCount).has_turned_full());
     CRUCIBLE_TEST_ASSERT(test, space.frames_to_drop(first) == first && space.census().framed_granules == 2 * kCount);
-    CRUCIBLE_TEST_ASSERT(test, space.count_give(first));
+    CRUCIBLE_TEST_ASSERT(test, space.count_give(space.find_live(first)));
     space.start_slot(first, first);
     space.give(first);
     alloc::LargeSpace::Census const one = space.census();
@@ -266,6 +265,20 @@ void rooms_end_one_time(TestRunnerCtx const& test) {
     alloc::LargeSpace::Census const last = space.census();
     CRUCIBLE_TEST_ASSERT(test, last.is_whole && last.slots == 0 && last.holes == 1 && last.free_granules == 3 * kRoom);
     pass(test, "  rooms_end_one_time: PASSED\n");
+}
+
+// A give with a wrong count finds no block.
+void wrong_count_finds_no_block(TestRunnerCtx const& test) {
+    SlotSpace held{};
+    LargeSpace& space = held.space;
+    teach(test, space, 64, alloc::kEmptiest);
+    GranuleRun const block = take_granules(space, 64);
+    for (std::uint32_t const count : {0U, 1U, 31U, 32U, 65U, 16384U, 16385U, 1U << 23, ~0U}) {
+        GranuleRun const wrong{block.first, count};
+        CRUCIBLE_TEST_ASSERT(test, space.find_live(wrong).is_none() && !space.try_give(wrong, kOwnMark));
+    }
+    CRUCIBLE_TEST_ASSERT(test, space.holds_block(block) && space.try_give(block, kOwnMark) && space.census().is_whole);
+    pass(test, "  wrong_count_finds_no_block: PASSED\n");
 }
 
 void limited_room_has_the_length_of_its_block(TestRunnerCtx const& test) {
@@ -386,7 +399,7 @@ private:
                 place = space().take(count);
                 if (place.is_empty()) place = space().take_top(space().find_top(count));
             }
-            alloc::NewBlock const block = space().note_frames(std::move(place), old);
+            alloc::NewBlock const block = space().note_frames(static_cast<alloc::FreePlace&&>(place), old);
             run = block.run;
             held_ += block.fresh;
             if (same.end != alloc::ShortEnd::busy) space().end_turn();
@@ -416,7 +429,7 @@ private:
         GranuleRun const run = live_.at(LiveIndex::mask(at));
         live_.set(LiveIndex::mask(at), live_.at(LiveIndex::mask(--live_count_)));
         CRUCIBLE_TEST_ASSERT(test, space().holds_block(run));
-        if (space().count_give(run)) {
+        if (space().count_give(space().find_live(run))) {
             if (space().is_question_due(run.count) && space().tells_its_own_frames(run)
                 && !space().try_keep_sample(run))
                 ask(run);
@@ -445,7 +458,7 @@ private:
     void refuse_place() noexcept {
         drain();
         alloc::FreePlace place = space().take(alloc::kFewestGranules + draws_.next_word() % 1000);
-        if (!place.is_empty()) space().put_back(std::move(place));
+        if (!place.is_empty()) space().put_back(static_cast<alloc::FreePlace&&>(place));
     }
     alloc::PassEnd step_pass(TestRunnerCtx const& test, std::uint32_t most) noexcept {
         drain();
@@ -504,6 +517,7 @@ int main() {
     change_to_full_blocks_empties_the_slots(test);
     idle_slot_becomes_a_hole(test);
     rooms_end_one_time(test);
+    wrong_count_finds_no_block(test);
     limited_room_has_the_length_of_its_block(test);
     random_programs_keep_their_frames(test);
     pass(test, "test_alloc_large_slots: PASSED\n");

@@ -42,6 +42,10 @@ static_assert(std::is_invocable_v<decltype(&LargeSpace::put_back), LargeSpace&, 
 static_assert(!std::is_invocable_v<decltype(&LargeSpace::give), LargeSpace&, FreePlace>);
 static_assert(!std::is_invocable_v<decltype(&LargeSpace::try_give), LargeSpace&, FreePlace, TurnMark>);
 
+// Only the lookup of a space makes a live block, so no wrong run has a give with no check.
+static_assert(!std::is_constructible_v<LiveBlock, RunSlot, GranuleRun> && !std::is_default_constructible_v<LiveBlock>);
+static_assert(!std::is_invocable_v<decltype(&LargeSpace::give_live), LargeSpace&, GranuleRun, TurnMark>);
+
 // A run with no granule overlaps nothing, and two runs beside each other do not overlap.
 static_assert(!GranuleRun{5, 0}.overlaps(GranuleRun{6, 3}) && !GranuleRun{1, 4}.overlaps(GranuleRun{5, 2}));
 static_assert(GranuleRun{1, 5}.overlaps(GranuleRun{5, 2}) && GranuleRun{5, 2}.overlaps(GranuleRun{1, 5}));

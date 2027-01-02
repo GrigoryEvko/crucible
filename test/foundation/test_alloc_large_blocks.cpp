@@ -741,8 +741,11 @@ void zeroed_block_in_a_slot_has_no_old_page(TestRunnerCtx const& test) {
         give(test, block, bytes);
     }
     CRUCIBLE_TEST_ASSERT(test, slots != 0 && census().blocks == 1 && census().is_whole);
+    // The account of the process follows the frames of the space.
+    std::size_t const others = alloc::process_held_memory.held().raw() - census().framed_granules * kGranule;
     give(test, in_slot, bytes);
     CRUCIBLE_TEST_ASSERT(test, census().blocks == 0 && census().is_whole);
+    CRUCIBLE_TEST_ASSERT(test, alloc::process_held_memory.held().raw() == others + census().framed_granules * kGranule);
     return in_slot;
 }
 

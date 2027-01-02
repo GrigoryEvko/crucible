@@ -282,10 +282,12 @@ private:
                                  ::foundation::core::ByteCount bytes) noexcept {
         // The next owner can have the bytes right after the give, so the poison comes before it.
         ::foundation::os::poison_bytes(bytes_at_(static_cast<std::uint64_t>(first)), run.count * kGranuleBytes);
-        if (space.count_give(run)) [[unlikely]]
-            look_at_block_(space, run);
-        if (!space.try_give(run, own)) [[unlikely]]
+        LiveBlock const block = space.find_live(run);
+        if (block.is_none()) [[unlikely]]
             refuse_give_(first, bytes);
+        if (space.count_give(block)) [[unlikely]]
+            look_at_block_(space, run);
+        space.give_live(block, own);
     }
 
     // The fewest bytes of a block (LargeSpace::kFewestGranules).
@@ -390,7 +392,6 @@ private:
     [[gnu::cold, gnu::noinline]] void ask_habit_(LargeSpace& space, GranuleRun run) noexcept;
     // The look at a block before its give: a due question, and the frames that its slot does not keep.
     [[gnu::noinline]] void look_at_block_(LargeSpace& space, GranuleRun run) noexcept {
-        if (!space.holds_block(run)) return;
         if (space.is_question_due(run.count) && space.tells_its_own_frames(run) && !space.try_keep_sample(run))
             [[unlikely]]
             ask_habit_(space, run);

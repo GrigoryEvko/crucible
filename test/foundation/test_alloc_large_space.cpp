@@ -866,11 +866,15 @@ void space_ends(TestRunnerCtx const& test) {
     Table const table{};
     LargeSpace space{};
     space.start(units(0, 1), table.place());
-    constexpr std::uint32_t kHalf = alloc::kSpaceGranules / 2;
-    CRUCIBLE_TEST_ASSERT(test, space.take_top(space.find_top(kHalf)).first() == kUnit);
+    // The largest block has 1 GiB.
+    constexpr std::uint32_t kMost = 16384;
+    std::uint32_t end = kUnit;
+    for (; end + kMost < alloc::kSpaceGranules; end += kMost)
+        CRUCIBLE_TEST_ASSERT(test, space.take_top(space.find_top(kMost)).first() == end);
     // The first granules hold no block, and the last block ends where the space ends.
-    CRUCIBLE_TEST_ASSERT(test, space.find_top(kHalf - kUnit + 1).is_empty());
-    CRUCIBLE_TEST_ASSERT(test, space.take_top(space.find_top(kHalf - kUnit)).first() == kUnit + kHalf);
+    std::uint32_t const rest = alloc::kSpaceGranules - end;
+    CRUCIBLE_TEST_ASSERT(test, rest == kMost - kUnit && space.find_top(rest + 1).is_empty());
+    CRUCIBLE_TEST_ASSERT(test, space.take_top(space.find_top(rest)).first() == end);
     CRUCIBLE_TEST_ASSERT(test, space.top() == alloc::kSpaceGranules);
     CRUCIBLE_TEST_ASSERT(test, space.find_top(kUnit).is_empty() && space.take(kUnit).is_empty());
     pass(test, "  space_ends: PASSED\n");

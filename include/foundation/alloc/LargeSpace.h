@@ -26,8 +26,10 @@
 //                        the place back into the holes, for a thread that does not use it
 //     space.holds_block(run)
 //                        true when the run is a live block, for the thread that gives it
+//     space.find_live(run), space.give_live(block, own)
+//                        the live block of a run or none (LiveBlock), and the whole give of it, with its turn
 //     space.try_give(run, own)
-//                        the whole give of a block, with its turn, or false for a run that is no live block
+//                        the two in one call, or false for a run that is no live block
 //     space.give(run)    the block back into the holes
 //     space.push(run)    the block onto the stack of the turn, for a thread that has no turn
 //     space.drain()      gives each block of that stack
@@ -36,7 +38,7 @@
 //                        frame (the frames for a chunk)
 //     space.start_pass(), space.step_pass(most), space.end_call(refused)
 //                        the parts of the purge (the purge)
-//     space.count_give(run), space.tells_its_own_frames(run), space.note_answer(count, answer)
+//     space.count_give(block), space.tells_its_own_frames(run), space.note_answer(count, answer)
 //                        the parts of a question about a block before its give (the slots)
 //     space.frames_to_drop(run), space.start_slot(run, dropped)
 //                        the frames that a slot does not keep, and the slot of a block with an exact place
@@ -417,6 +419,19 @@ enum class PassEnd : std::uint8_t {
     through,
 };
 
+// A live block of a space that its owner looked up, or none.  Only the space makes it, so no wrong run has a habit or a give.
+class LiveBlock final {
+public:
+    [[nodiscard]] CRUCIBLE_INLINE bool is_none() const noexcept { return slot_ == RunSlot::none; }
+
+private:
+    friend class LargeSpace;
+    CRUCIBLE_INLINE LiveBlock(RunSlot slot, GranuleRun run) noexcept : slot_{slot}, run_{run} {}
+
+    RunSlot slot_;
+    GranuleRun run_;
+};
+
 // What a short take found (LargeSpace::take_short).
 enum class ShortEnd : std::uint32_t {
     // The block belongs to the caller, and the turn ended.
@@ -700,24 +715,28 @@ public:
     }
     // True when the run is a live block of the space.  The caller has no turn, and the run can be a wrong one.
     // Complexity: O(1).
-    [[nodiscard]] CRUCIBLE_INLINE bool holds_block(GranuleRun run) const noexcept {
-        return find_block_(run) != RunSlot::none;
+    [[nodiscard]] CRUCIBLE_INLINE bool holds_block(GranuleRun run) const noexcept { return !find_live(run).is_none(); }
+    // The live block of a run, or none for a wrong one.  Its owner calls it with no turn.  Complexity: O(1).
+    [[nodiscard]] CRUCIBLE_INLINE LiveBlock find_live(GranuleRun run) const noexcept {
+        return LiveBlock{find_block_(run), run};
     }
-    // The whole give of a live block, or false for a run that is no live block.  Its owner calls it with no turn.
-    // Complexity: O(1), and one more join for each block of the stack.
-    [[nodiscard]] CRUCIBLE_INLINE bool try_give(GranuleRun run, TurnMark own) noexcept {
-        if (entry_granule_(run.first) >= top()) [[unlikely]]
-            return false;
-        RunSlot const slot = entry_of_(run.first).load_acquire();
-        if (!is_block_(slot, run)) [[unlikely]]
-            return false;
+    // The whole give of a live block.  Its owner calls it with no turn.  Complexity: O(1), and one more join for each block
+    // of the stack.
+    CRUCIBLE_INLINE void give_live(LiveBlock block, TurnMark own) noexcept {
         if (turn_.try_take_now(own)) {
             drain();
-            give_(slot, run);
+            give_(block.slot_, block.run_);
             turn_.end();
         } else {
-            push_(slot);
+            push_(block.slot_);
         }
+    }
+    // The two steps in one call, or false for a run that is no live block.
+    [[nodiscard]] CRUCIBLE_INLINE bool try_give(GranuleRun run, TurnMark own) noexcept {
+        LiveBlock const block = find_live(run);
+        if (block.is_none()) [[unlikely]]
+            return false;
+        give_live(block, own);
         return true;
     }
     // The run is a live block.  Complexity: O(1).
@@ -968,16 +987,15 @@ public:
     }
     // Counts the give of a block, and true when the owner has to look at the block before it (frames_to_drop, start_slot).
     // Two threads can count one give for both, so a question comes a give later then.
-    [[nodiscard]] CRUCIBLE_INLINE bool count_give(GranuleRun run) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE bool count_give(LiveBlock block) noexcept {
         QuestionWait const wait = question_.load_acquire();
         question_.store_release(wait.after_give());
-        BlockHabit const own = habit(run.count);
+        BlockHabit const own = habit(block.run_.count);
         if (wait.is_running() && !own.needs_look()) [[likely]]
             return false;
         if (!wait.is_running() || !own.is_settled() || own.has_turned_full()) return true;
         // A block in a slot goes back to it as it is.
-        RunSlot const slot = find_block_(run);
-        return slot == RunSlot::none || (run_(slot).frames & RunFrames::kInSlot) == 0;
+        return (run_(block.slot_).frames & RunFrames::kInSlot) == 0;
     }
     // Keeps the habit of an answer about a block of the count, and sets the wait for the next question.
     void note_answer(std::uint32_t count, HabitAnswer answer) noexcept {

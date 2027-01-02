@@ -7,7 +7,6 @@
 #include <foundation/os/PageSource.h>
 
 #include <cstdint>
-#include <utility>
 
 namespace crucible::test {
 
@@ -42,7 +41,7 @@ private:
         place = space.take_top(top);
     }
     alloc::NoOldRuns old{};
-    return space.note_frames(std::move(place), old).run;
+    return space.note_frames(static_cast<alloc::FreePlace&&>(place), old).run;
 }
 
 }  // namespace crucible::test
