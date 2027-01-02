@@ -10,8 +10,10 @@
 // it (the entry of the header): one symbol serves a caller of each level, and
 // it runs the arm of the level of this build.
 
+#include <foundation/Simd.h>
 #include <foundation/core/BuiltinAccess.h>
 #include <foundation/core/KeyedHash.h>
+#include <foundation/core/MemoryRuns.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -185,11 +187,21 @@ struct Blake3Cv final {
     Blake3Row high{};
 };
 
+// The same value as its 8 words.
+struct Blake3CvWords final {
+    std::uint32_t words[8] = {};
+};
+
+// A block of one input as 4 rows of 4 words.
+struct Blake3RowBlock final {
+    Blake3Row rows[4] = {};
+};
+
 // The input of the compression of an output node: the chaining value, the
-// block as 4 rows, the counter, the count of bytes and the flags.
+// block, the counter, the count of bytes and the flags.
 struct Blake3Node final {
     Blake3Cv cv{};
-    Blake3Row words[4] = {};
+    Blake3RowBlock block{};
     std::uint64_t counter = 0;
     std::uint32_t bytes = 0;
     std::uint32_t flags = 0;
@@ -199,44 +211,61 @@ struct Blake3Node final {
 // the first 8 words of the output.  The state and the message stay in
 // registers, and the 7 rounds unroll, so each value has its own name and no
 // round waits on a branch.
-[[nodiscard, gnu::always_inline]] inline Blake3Cv blake3_compress_cv_(Blake3Cv value, Blake3Row const (&words)[4],
+[[nodiscard, gnu::always_inline]] inline Blake3Cv blake3_compress_cv_(Blake3Cv value, Blake3RowBlock const& block,
                                                                       std::uint64_t counter, std::uint32_t bytes,
                                                                       std::uint32_t flags) noexcept {
     Blake3Row row0 = value.low;
     Blake3Row row1 = value.high;
     Blake3Row row2{blake3_iv[0], blake3_iv[1], blake3_iv[2], blake3_iv[3]};
     Blake3Row row3{static_cast<std::uint32_t>(counter), static_cast<std::uint32_t>(counter >> 32), bytes, flags};
-    Blake3Row word0 = words[0];
-    Blake3Row word1 = words[1];
-    Blake3Row word2 = words[2];
-    Blake3Row word3 = words[3];
+    Blake3Row word0 = block.rows[0];
+    Blake3Row word1 = block.rows[1];
+    Blake3Row word2 = block.rows[2];
+    Blake3Row word3 = block.rows[3];
     blake3_rounds_rows_<4>(row0, row1, row2, row3, word0, word1, word2, word3, std::make_index_sequence<7>{});
     return Blake3Cv{row0 ^ row2, row1 ^ row3};
 }
 
-// The 4 rows of a full block from first: its bytes, on a little-endian host.
-inline void blake3_load_rows_(std::byte const* first, Blake3Row (&words)[4]) noexcept {
-    __builtin_memcpy(&words[0], first, blake3_block_bytes);
+// The vector of the bytes from first, which need no alignment.
+template <class Vector>
+[[nodiscard, gnu::always_inline]] inline Vector blake3_load_(std::byte const* first) noexcept {
+    using Bytes = simd::vec<std::uint8_t, static_cast<int>(sizeof(Vector))>;
+    std::uint8_t const* const bytes = static_cast<std::uint8_t const*>(static_cast<void const*>(first));
+    return __builtin_bit_cast(Vector, simd::load<Bytes>(BaseLayerRead{}, bytes));
 }
 
-// The 4 rows of a block of count bytes from first, with zero bytes after
+// The full block from first: its bytes, on a little-endian host.  The load
+// goes row by row, because a target with no wider register splits a vector of
+// 64 bytes into more pieces than four.
+[[nodiscard, gnu::always_inline]] inline Blake3RowBlock blake3_load_full_block_(std::byte const* first) noexcept {
+    Blake3RowBlock block{};
+    for (std::size_t row = 0; row < 4; ++row) {
+        block.rows[row] = blake3_load_<Blake3Row>(first + row * sizeof(Blake3Row));
+    }
+    return block;
+}
+
+// The block of count bytes from first, with zero bytes after
 // them.  With AVX-512BW a masked load reads the count bytes and gives zero
 // bytes after them, and the arm gives the bytes to the sanitizer first,
 // because GCC gives no check to a masked load.  Else the bytes go through a
-// copy, and the load of the rows from the copy waits on its stores, which a
-// load of 64 bytes cannot take from the narrow stores of a short copy.
-inline void blake3_load_partial_rows_(std::byte const* first, std::size_t count, Blake3Row (&words)[4]) noexcept {
+// copy, and the load of each row from the copy waits on its stores.  A wider
+// load cannot take its bytes from the narrow stores of a short copy, and waits
+// much longer.
+inline void blake3_load_partial_block_(std::byte const* first, std::size_t count, Blake3RowBlock& block) noexcept {
 #if defined(__AVX512BW__)
     typedef char Blake3Chars __attribute__((vector_size(blake3_block_bytes)));
     std::uint64_t const mask = count >= blake3_block_bytes ? ~std::uint64_t{0} : (std::uint64_t{1} << count) - 1;
     check_builtin_read(first, count);
+    using Bytes = simd::vec<std::uint8_t, blake3_block_bytes>;
     Blake3Chars const bytes = __builtin_ia32_loaddquqi512_mask(
         static_cast<char const*>(static_cast<void const*>(first)), Blake3Chars{}, mask);
-    __builtin_memcpy(&words[0], &bytes, blake3_block_bytes);
+    simd::store(BaseLayerRead{}, __builtin_bit_cast(Bytes, bytes),
+                static_cast<std::uint8_t*>(static_cast<void*>(&block)));
 #else
-    unsigned char bytes[blake3_block_bytes] = {};
-    __builtin_memcpy(bytes, first, count);
-    __builtin_memcpy(&words[0], bytes, blake3_block_bytes);
+    std::byte bytes[blake3_block_bytes] = {};
+    os::copy_short<blake3_block_bytes, os::RunRelation::apart>(bytes, first, count);
+    block = blake3_load_full_block_(bytes);
 #endif
 }
 
@@ -249,16 +278,15 @@ inline void blake3_load_partial_rows_(std::byte const* first, std::size_t count,
 [[nodiscard]] inline Blake3Cv blake3_chunk_cv_(Blake3Cv key, std::byte const* first, std::uint64_t chunk) noexcept {
     Blake3Cv value = key;
     for (std::size_t block = 0; block < blake3_chunk_bytes / blake3_block_bytes; ++block) {
-        Blake3Row words[4]{};
-        blake3_load_rows_(first + block * blake3_block_bytes, words);
-        value = blake3_compress_cv_(value, words, chunk, blake3_block_bytes, blake3_chunk_flags_(block));
+        value = blake3_compress_cv_(value, blake3_load_full_block_(first + block * blake3_block_bytes), chunk,
+                                    blake3_block_bytes, blake3_chunk_flags_(block));
     }
     return value;
 }
 
 [[nodiscard]] inline Blake3Cv blake3_parent_cv_(Blake3Cv key, Blake3Cv left, Blake3Cv right) noexcept {
-    Blake3Row const words[4] = {left.low, left.high, right.low, right.high};
-    return blake3_compress_cv_(key, words, 0, blake3_block_bytes, blake3_keyed_hash | blake3_parent);
+    return blake3_compress_cv_(key, Blake3RowBlock{{left.low, left.high, right.low, right.high}}, 0, blake3_block_bytes,
+                               blake3_keyed_hash | blake3_parent);
 }
 
 // ── The lanes: many chunks at once ──────────────────────────────────────
@@ -408,14 +436,10 @@ template <std::size_t Width, std::size_t... Positions>
                                                            std::index_sequence<Positions...>) noexcept {
     constexpr std::size_t part = blake3_part_words<Width>;
     if constexpr (part == Width) {
-        Blake3Lanes<Width> words{};
-        __builtin_memcpy(&words, lower, sizeof(words));
-        return words;
+        return blake3_load_<Blake3Lanes<Width>>(lower);
     } else {
-        Blake3Lanes<part> low{};
-        Blake3Lanes<part> high{};
-        __builtin_memcpy(&low, lower, sizeof(low));
-        __builtin_memcpy(&high, upper, sizeof(high));
+        Blake3Lanes<part> const low = blake3_load_<Blake3Lanes<part>>(lower);
+        Blake3Lanes<part> const high = blake3_load_<Blake3Lanes<part>>(upper);
         return __builtin_shufflevector(low, high, Positions...);
     }
 }
@@ -550,6 +574,20 @@ template <std::size_t Width, std::size_t... Lane>
     return Blake3Lanes<Width>{static_cast<std::uint32_t>(Lane)...};
 }
 
+// Writes the part at index group of the words of value: the whole value for a
+// part of 8 words, else one of its two rows.
+template <class Part>
+[[gnu::always_inline]] inline void blake3_store_part_(Blake3Cv& value, [[maybe_unused]] std::size_t group,
+                                                      Part part) noexcept {
+    if constexpr (sizeof(Part) == sizeof(Blake3Cv)) {
+        value = __builtin_bit_cast(Blake3Cv, part);
+    } else if (group == 0) {
+        value.low = part;
+    } else {
+        value.high = part;
+    }
+}
+
 // The chaining values of the inputs of run, two to Width, in the lanes.  Each
 // step compresses one block of each lane.  The run has a step for each block
 // of a full input, and a short last input waits: it reads the bytes before its
@@ -566,9 +604,7 @@ inline void blake3_run_lanes_(Blake3Cv key, Blake3Run const& run, Blake3Cv* out)
     using Lanes = Blake3Lanes<Width>;
     constexpr std::size_t part = blake3_part_words<Width>;
     constexpr Lanes numbers = blake3_lane_numbers_<Width>(std::make_index_sequence<Width>{});
-    std::uint32_t key_words[8] = {};
-    __builtin_memcpy(&key_words[0], &key.low, sizeof(key.low));
-    __builtin_memcpy(&key_words[4], &key.high, sizeof(key.high));
+    Blake3CvWords const key_words = __builtin_bit_cast(Blake3CvWords, key);
     std::size_t const steps = run.blocks;
     std::size_t const wait = run.wait_steps();
     std::byte const* firsts[Width] = {};
@@ -581,7 +617,7 @@ inline void blake3_run_lanes_(Blake3Cv key, Blake3Run const& run, Blake3Cv* out)
     Lanes const is_short = wait == 0 ? Lanes{} : static_cast<Lanes>(numbers == run.last_index());
     Lanes value[8] = {};
     for (int word = 0; word < 8; ++word) {
-        value[word] = Lanes{} + key_words[word];
+        value[word] = Lanes{} + key_words.words[word];
     }
     for (std::size_t step = 0; step < steps; ++step) {
         Lanes step_flags = Lanes{} + run.flags;
@@ -589,7 +625,7 @@ inline void blake3_run_lanes_(Blake3Cv key, Blake3Run const& run, Blake3Cv* out)
         if (wait != 0 && step == wait) {
             step_flags |= run.start_flags & is_short;
             for (int word = 0; word < 8; ++word) {
-                value[word] = (value[word] & ~is_short) | (key_words[word] & is_short);
+                value[word] = (value[word] & ~is_short) | (key_words.words[word] & is_short);
             }
         }
         if (step + 1 == steps) step_flags |= run.end_flags & ~is_short;
@@ -642,13 +678,8 @@ inline void blake3_run_lanes_(Blake3Cv key, Blake3Run const& run, Blake3Cv* out)
             Blake3Lanes<part> const low = blake3_part_of_<Width, 0>(rows[row], std::make_index_sequence<part>{});
             Blake3Lanes<part> const high =
                 blake3_part_of_<Width, Width / part - 1>(rows[row], std::make_index_sequence<part>{});
-            std::byte* const words_first = static_cast<std::byte*>(static_cast<void*>(out)) + group * part * 4;
-            if (row < run.count) {
-                __builtin_memcpy(words_first + row * sizeof(Blake3Cv), &low, sizeof(low));
-            }
-            if (part != Width && row + part < run.count) {
-                __builtin_memcpy(words_first + (row + part) * sizeof(Blake3Cv), &high, sizeof(high));
-            }
+            if (row < run.count) blake3_store_part_(out[row], group, low);
+            if (part != Width && row + part < run.count) blake3_store_part_(out[row + part], group, high);
         }
     }
 }
@@ -681,9 +712,7 @@ template <std::size_t Count>
 [[nodiscard]] inline Blake3Rows<Count> blake3_load_stacked_(std::byte const* const* firsts,
                                                             std::size_t offset) noexcept {
     if constexpr (Count == 4) {
-        Blake3Row row{};
-        __builtin_memcpy(&row, firsts[0] + offset, sizeof(row));
-        return row;
+        return blake3_load_<Blake3Row>(firsts[0] + offset);
     } else {
         Blake3Rows<Count / 2> const low = blake3_load_stacked_<Count / 2>(firsts, offset);
         Blake3Rows<Count / 2> const high = blake3_load_stacked_<Count / 2>(firsts + Count / 8, offset);
@@ -691,14 +720,16 @@ template <std::size_t Count>
     }
 }
 
+// A vector of stacked rows as the row of each input.
+template <std::size_t Count>
+struct Blake3StackedRows final {
+    Blake3Row rows[Count / 4] = {};
+};
+
 // The row of the input at index of a vector of stacked rows.
 template <std::size_t Count>
 [[nodiscard]] inline Blake3Row blake3_row_of_(Blake3Rows<Count> rows, std::size_t index) noexcept {
-    std::uint32_t words[Count] = {};
-    __builtin_memcpy(&words[0], &rows, sizeof(rows));
-    Blake3Row row{};
-    __builtin_memcpy(&row, &words[4 * index], sizeof(row));
-    return row;
+    return __builtin_bit_cast(Blake3StackedRows<Count>, rows).rows[index];
 }
 
 // The words that the half round Half of the round Round adds to the first row:
@@ -895,11 +926,10 @@ inline void blake3_run_inputs_(Blake3Cv key, Blake3Run const& run, Blake3Cv* out
     if (rest.count == 1) {
         Blake3Cv value = key;
         for (std::size_t block = 0; block < rest.last_blocks; ++block) {
-            Blake3Row words[4]{};
-            blake3_load_rows_(rest.first + block * blake3_block_bytes, words);
             std::uint32_t const block_flags =
                 rest.flags | (block == 0 ? rest.start_flags : 0) | (block + 1 == rest.blocks ? rest.end_flags : 0);
-            value = blake3_compress_cv_(value, words, rest.counter, blake3_block_bytes, block_flags);
+            value = blake3_compress_cv_(value, blake3_load_full_block_(rest.first + block * blake3_block_bytes),
+                                        rest.counter, blake3_block_bytes, block_flags);
         }
         out[done] = value;
         return;
@@ -1013,7 +1043,7 @@ template <std::size_t Batch>
             run.last_blocks = full_blocks;
         }
         std::size_t const tail_bytes = last_bytes - full_blocks * blake3_block_bytes;
-        blake3_load_partial_rows_(first + count - tail_bytes, tail_bytes, tail.words);
+        blake3_load_partial_block_(first + count - tail_bytes, tail_bytes, tail.block);
         tail.counter = chunks - 1;
         tail.bytes = static_cast<std::uint32_t>(tail_bytes);
         tail.flags = blake3_keyed_hash | (full_blocks == 0 ? blake3_chunk_start : 0) | blake3_chunk_end;
@@ -1021,7 +1051,7 @@ template <std::size_t Batch>
     blake3_run_inputs_(key, run, values);
     if (is_short) {
         Blake3Cv const prefix = full_blocks == 0 ? key : values[batch - 1];
-        values[batch - 1] = blake3_compress_cv_(prefix, tail.words, tail.counter, tail.bytes, tail.flags);
+        values[batch - 1] = blake3_compress_cv_(prefix, tail.block, tail.counter, tail.bytes, tail.flags);
     }
     std::size_t const left = blake3_join_levels_(key, values, batch, depth == 0 ? 2 : 1);
     Blake3Cv left_value = values[0];
@@ -1033,10 +1063,7 @@ template <std::size_t Batch>
         left_value = stack[0];
     }
     node.cv = key;
-    node.words[0] = left_value.low;
-    node.words[1] = left_value.high;
-    node.words[2] = right_value.low;
-    node.words[3] = right_value.high;
+    node.block = Blake3RowBlock{{left_value.low, left_value.high, right_value.low, right_value.high}};
     node.counter = 0;
     node.bytes = blake3_block_bytes;
     node.flags = blake3_keyed_hash | blake3_parent;
@@ -1090,13 +1117,11 @@ template <std::size_t Batch>
 [[nodiscard]] Hash256 compute_keyed_hash_(KeyedHashKeyBytes const& key, View<std::byte const> message) noexcept {
     std::byte const* const first = first_of_(BaseLayerRead{}, message);
     std::size_t const count = message.size();
-    std::uint32_t key_words[8] = {};
+    Blake3CvWords key_words{};
     for (auto const index : IndexRange<8>{}) {
-        key_words[index.raw()] = key.word(index);
+        key_words.words[index.raw()] = key.word(index);
     }
-    Blake3Cv key_cv{};
-    __builtin_memcpy(&key_cv.low, &key_words[0], sizeof(key_cv.low));
-    __builtin_memcpy(&key_cv.high, &key_words[4], sizeof(key_cv.high));
+    Blake3Cv const key_cv = __builtin_bit_cast(Blake3Cv, key_words);
     std::size_t const full_chunks = count == 0 ? 0 : (count - 1) / blake3_chunk_bytes;
     std::size_t const at = full_chunks * blake3_chunk_bytes;
     std::size_t const rest = count - at;
@@ -1105,23 +1130,23 @@ template <std::size_t Batch>
     node.cv = key_cv;
     if (full_chunks == 0) {
         for (std::size_t block = 0; block + 1 < blocks; ++block) {
-            Blake3Row words[4]{};
-            blake3_load_rows_(first + at + block * blake3_block_bytes, words);
-            node.cv = blake3_compress_cv_(node.cv, words, full_chunks, blake3_block_bytes,
+            node.cv = blake3_compress_cv_(node.cv, blake3_load_full_block_(first + at + block * blake3_block_bytes),
+                                          full_chunks, blake3_block_bytes,
                                           blake3_keyed_hash | (block == 0 ? blake3_chunk_start : 0));
         }
     }
     std::size_t const last = rest - (blocks - 1) * blake3_block_bytes;
-    blake3_load_partial_rows_(first + at + (blocks - 1) * blake3_block_bytes, last, node.words);
+    blake3_load_partial_block_(first + at + (blocks - 1) * blake3_block_bytes, last, node.block);
     node.counter = full_chunks;
     node.bytes = static_cast<std::uint32_t>(last);
     node.flags = blake3_keyed_hash | (blocks == 1 ? blake3_chunk_start : 0) | blake3_chunk_end;
     if (full_chunks != 0) blake3_tree_root_(key_cv, first, count, node);
-    Blake3Cv const root = blake3_compress_cv_(node.cv, node.words, 0, node.bytes, node.flags | blake3_root);
-    std::uint64_t out[4] = {};
-    __builtin_memcpy(&out[0], &root.low, sizeof(root.low));
-    __builtin_memcpy(&out[2], &root.high, sizeof(root.high));
-    return Hash256{out[0], out[1], out[2], out[3]};
+    Blake3Cv const root = blake3_compress_cv_(node.cv, node.block, 0, node.bytes, node.flags | blake3_root);
+    struct HashWords final {
+        std::uint64_t words[4] = {};
+    };
+    HashWords const out = __builtin_bit_cast(HashWords, root);
+    return Hash256{out.words[0], out.words[1], out.words[2], out.words[3]};
 }
 
 }  // namespace foundation::core::detail
