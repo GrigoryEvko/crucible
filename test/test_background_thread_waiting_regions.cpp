@@ -10,7 +10,8 @@
 //     the records of the program.
 //   - The regions that wait hold at most RegionRowLimit::kSharedRows rows together.  The build
 //     stage sleeps at the limit, and the publish stage wakes it.  Each region comes out whole.
-//   - The records in front of a work leave the log during the build of the work, and not after it.
+//   - The records of a work and the ones in front of it leave the log during the build of the work, right after
+//     their copy (crucible/CopyNotice.h), and not after the build.
 
 #include <crucible/BackgroundThread.h>
 #include <crucible/IterationDetector.h>
@@ -205,10 +206,18 @@ void test_the_limit_of_the_waiting_regions() {
     ::fixy::check::pass(kTest, "  test_the_limit_of_the_waiting_regions: PASSED\n");
 }
 
-// True when the log released the records in front of a work before the end of its build.  The
+// The ops of an iteration whose build lasts some ten milliseconds.  A sanitizer makes a build many times slower, so
+// fewer ops last as long there.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+constexpr std::uint64_t kBuildPeriod = 10000;
+#else
+constexpr std::uint64_t kBuildPeriod = 60000;
+#endif
+
+// True when the log released the records of a work before the end of its build.  The
 // publish stage sleeps when the work comes, because the pipeline is idle before the op that cuts it.
 [[nodiscard]] bool releases_during_a_build() {
-    constexpr std::uint64_t kOpsToCut = 2 * kWidePeriod + crucible::IterationDetector::K;
+    constexpr std::uint64_t kOpsToCut = 2 * kBuildPeriod + crucible::IterationDetector::K;
     constexpr std::uint32_t kIdlePauses = 20;
     TraceRig rig{};
     bool is_early = false;
@@ -219,19 +228,20 @@ void test_the_limit_of_the_waiting_regions() {
             for (std::uint64_t op = 0; op + 1 < kOpsToCut; ++op) {
                 while (!rig.has_room())
                     pause_a_moment();
-                record_with_records(rig, op, kWidePeriod);
+                record_with_records(rig, op, kBuildPeriod);
             }
             CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
             for (std::uint32_t pause = 0; pause < kIdlePauses; ++pause)
                 pause_a_moment();
-            // The first work is the second iteration, so its floor is the end of the first one.  The
+            // The first work is the second iteration, so its floors are the two ends of it.  The
             // detector still holds the last op of the first iteration.
-            constexpr std::uint64_t kFloorOfWork = kWidePeriod * kRecords;
+            constexpr std::uint64_t kFloorOfWork = kBuildPeriod * kRecords;
+            constexpr std::uint64_t kFloorBehindWork = 2 * kFloorOfWork;
             CRUCIBLE_TEST_ASSERT(kTest, bt.works_built() == 0 && rig.log_total_released().raw() < kFloorOfWork);
 
-            record_with_records(rig, kOpsToCut - 1, kWidePeriod);
+            record_with_records(rig, kOpsToCut - 1, kBuildPeriod);
             for (bool is_built = false; !is_built && !is_early;) {
-                bool const is_released = rig.log_total_released().raw() >= kFloorOfWork;
+                bool const is_released = rig.log_total_released().raw() >= kFloorBehindWork;
                 is_built = bt.works_built() != 0;
                 is_early = is_released && !is_built;
                 CRUCIBLE_SPIN_PAUSE;
@@ -242,15 +252,16 @@ void test_the_limit_of_the_waiting_regions() {
     return is_early;
 }
 
-// The build stage stores the floor of a work before it builds the work, and it wakes the publish
-// stage for the floor.  The build of 60,000 ops takes some ten milliseconds, and the wake some
-// microseconds.  A busy host can delay a wake, so two builds of three must show the order.
-void test_a_build_holds_no_earlier_record() {
+// The build stage stores the floor behind a work after the copy of its records, and it wakes the publish
+// stage for the floor.  The build of kBuildPeriod ops takes some ten milliseconds.  The copy is a small part
+// of it, and the wake takes some microseconds.  A busy host can delay a wake, so two builds of three must
+// show the order.
+void test_a_build_gives_its_records_back_early() {
     std::uint32_t early = 0;
     for (std::uint32_t build = 0; build < 3; ++build)
         early += releases_during_a_build() ? 1U : 0U;
-    CRUCIBLE_TEST_ASSERT(kTest, early >= 2 && "the records in front of a work stayed in the log for its build");
-    ::fixy::check::pass(kTest, "  test_a_build_holds_no_earlier_record: PASSED ({} of 3 builds)\n", early);
+    CRUCIBLE_TEST_ASSERT(kTest, early >= 2 && "the records of a work stayed in the log for its build");
+    ::fixy::check::pass(kTest, "  test_a_build_gives_its_records_back_early: PASSED ({} of 3 builds)\n", early);
 }
 
 }  // namespace
@@ -258,7 +269,7 @@ void test_a_build_holds_no_earlier_record() {
 int main() {
     test_waiting_regions_hold_no_record();
     test_the_limit_of_the_waiting_regions();
-    test_a_build_holds_no_earlier_record();
+    test_a_build_gives_its_records_back_early();
     ::fixy::check::pass(kTest, "test_background_thread_waiting_regions: 3 groups, all passed\n");
     return 0;
 }
