@@ -6525,8 +6525,11 @@ private:
     // Gives the loan LOAN the end END for PAIR when END at PLACE ends SAME, which is the
     // loan as the two parameters name it for one object.
     void end_same_loan(int loan, const Loan& same, int place, const End& end, tree type, const AliasPair& pair) {
+        if (!places_.overlaps(same.place, place)) {
+            return;
+        }
         End made = end;
-        if (places_.overlaps(same.place, place) && ends_loan(same, place, made, type)) {
+        if (ends_loan(same, place, made, type)) {
             made.alias = pair;
             end_loan(loan, made);
         }
@@ -11367,10 +11370,13 @@ private:
     void end_other_loans(const Argument& argument, int place, const End& end) {
         for (std::size_t other = 0; other < loans_.size(); ++other) {
             int const ended = static_cast<int>(other);
+            bool const is_open = places_.overlaps(loans_[other].place, place)
+                              && std::find(argument.loans.begin(), argument.loans.end(), ended) == argument.loans.end();
+            if (!is_open) {
+                continue;
+            }
             End made = end;
-            if (std::find(argument.loans.begin(), argument.loans.end(), ended) == argument.loans.end()
-                && places_.overlaps(loans_[other].place, place)
-                && ends_loan(loans_[other], place, made, places_.type(place))) {
+            if (ends_loan(loans_[other], place, made, places_.type(place))) {
                 end_loan(ended, made);
             }
         }
