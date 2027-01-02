@@ -456,6 +456,28 @@ struct ToldFloors final {
     }
 };
 
+// The writer of the floors of a test with no pipeline.
+struct TestCopier final {};
+
+// The floor of the records follows the positions of a copy.  It stops at the floor behind the work,
+// because a later work can hold the records from there on.  The floor of the tails waits for the end
+// of the copy.
+void test_a_notice_stops_at_the_floor_behind_the_work() {
+    using Notice = crucible::CopyNotice<TestCopier, MetaIndex, crucible::TailRecord>;
+    Notice::Floors const floors{MetaIndex{0}, crucible::TailRecord{0}};
+    ::fixy::concurrent::ParkWord const releaser{crucible::test::make_test_ring_seed()};
+    Notice const copied{::fixy::erase_brand(::fixy::to(floors)), ::fixy::erase_brand(::fixy::to(releaser)),
+                        MetaIndex{10}, crucible::TailRecord{3}};
+    copied.tell_copied(TestCopier{}, MetaIndex{4});
+    CRUCIBLE_TEST_ASSERT(kTest, floors.records() == MetaIndex{4} && floors.tails() == crucible::TailRecord{0});
+    copied.tell_copied(TestCopier{}, MetaIndex{12});
+    CRUCIBLE_TEST_ASSERT(kTest, floors.records() == MetaIndex{10} && floors.tails() == crucible::TailRecord{0});
+    copied.tell(TestCopier{});
+    CRUCIBLE_TEST_ASSERT(kTest, floors.records() == MetaIndex{10} && floors.tails() == crucible::TailRecord{3});
+
+    ::fixy::check::pass(kTest, "  a_notice_stops_at_the_floor_behind_the_work: PASSED\n");
+}
+
 // A raw entry with more scalars than the five slots of an entry skips the
 // trust ladder.  Its op takes the slots that the entry holds, so the counts of
 // the ops do not sum to the raw total of the scan, and the build refuses the

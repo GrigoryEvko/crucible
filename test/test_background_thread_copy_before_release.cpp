@@ -3,8 +3,8 @@
 //
 // The detect stage cuts a work, and the floors of the next message pass the
 // records of the work.  The build stage copies the records of the work
-// (copy_run of MetaLog.h), and then it receives that message and stores its
-// floors with a release (crucible/CopiedFloors.h).  The publish stage loads the
+// (copy_run of MetaLog.h), and it stores a floor with a release after each part of
+// the copy and behind it (crucible/CopiedFloors.h).  The publish stage loads the
 // floors with an acquire and moves the tail of the log to them, and the
 // producer then writes new records into the slots of the work.  So the copy
 // comes before the release of the tail, and the release comes before each write
@@ -29,6 +29,10 @@
 // the build stage stored, so the producer writes the second lap while a region packs.
 // A release past these floors gives the producer records that the build stage did
 // not copy.
+//
+// Before the two programs, one thread copies a run of three parts out of a full log.  It
+// releases each part at the tell of the copy and writes the next lap there.  So this case
+// does not depend on the timing of the stages.
 //
 // Under the tsan preset, a release before the copy gives the copy and the
 // write of the producer into a copied slot no order, and ThreadSanitizer stops
@@ -343,9 +347,73 @@ void run_program(Program const& program) {
                         full_waits);
 }
 
+// The records of one append of the next test.
+constexpr uint32_t kBatch = 64;
+using Batch = ::fixy::FixedArray<TensorMeta, kBatch>;
+
+// The pointer of the record at a position of the log, which no other position has.
+[[nodiscard]] auto pointer_at(uint64_t position) noexcept {
+    return crucible::mint_synthetic_data_ptr(crucible::SyntheticAddress{(position + 1) << 16});
+}
+
+[[nodiscard]] Batch batch_at(uint64_t first) noexcept {
+    Batch batch{};
+    for (const auto index : batch.indices())
+        batch.set(index, crucible::test::synthetic_meta(crucible::SyntheticAddress{(first + index.raw() + 1) << 16}));
+    return batch;
+}
+
+// Appends the batches from next up to end, and moves next there.
+void append_to(crucible::test::OpenLog& log, uint64_t& next, uint64_t end) noexcept {
+    for (; next < end; next += kBatch) {
+        const Batch batch = batch_at(next);
+        CRUCIBLE_TEST_ASSERT(kTest, log.try_append(crucible::mint_meta_run(batch.view())) == MetaIndex{next});
+    }
+}
+
+// The copy of a long run tells each position that it is through with, and the test gives the records
+// before that position back at once.  The log is full before the copy, so each append of the next lap
+// goes into a segment that the copy told.  A copy that read such a record again would hold a record of
+// the next lap.
+void release_each_part_of_a_copy() {
+    constexpr uint64_t kSegment = MetaLog::SEGMENT_RECORDS;
+    constexpr uint64_t kPart = MetaLog::COPY_SEGMENTS * kSegment;
+    constexpr uint64_t kFirst = kSegment / 2;
+    constexpr uint64_t kEnd = 2 * kPart + kSegment / 2;
+    constexpr uint32_t kCount = kEnd - kFirst;
+    crucible::test::OpenLog log{MetaIndex{0}, kLogBudget};
+    uint64_t next = 0;
+    append_to(log, next, log.capacity());
+    const Batch past_the_room = batch_at(next);
+    CRUCIBLE_TEST_ASSERT(kTest, !log.try_append(crucible::mint_meta_run(past_the_room.view())).is_valid());
+
+    uint64_t parts = 0;
+    const auto give_back = [&log, &next, &parts](MetaIndex copied) noexcept {
+        ++parts;
+        CRUCIBLE_TEST_ASSERT(kTest, copied.raw() == ::fixy::min(kEnd, parts * kPart));
+        log.release_to(copied);
+        append_to(log, next, log.capacity() + copied.raw());
+    };
+    ::fixy::with_bump_arena(
+        kTest.cap().alloc,
+        ::fixy::ArenaBlockSize{::fixy::Quantity<::fixy::unit::Byte, size_t>{(kCount + 1) * sizeof(TensorMeta)}},
+        [&log, &give_back](auto& arena) noexcept {
+            const auto written = log.copy_run_written(arena, MetaIndex{kFirst}, kCount, give_back);
+            uint64_t position = kFirst;
+            for (const TensorMeta& record : written.view()) {
+                CRUCIBLE_TEST_ASSERT(kTest, record.data_ptr == pointer_at(position)
+                                                && "the copy holds a record of the next lap");
+                ++position;
+            }
+            CRUCIBLE_TEST_ASSERT(kTest, position == kEnd);
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, parts == 3);
+}
+
 }  // namespace
 
 int main() {
+    release_each_part_of_a_copy();
     run_program(kNoPlan);
     run_program(kPacked);
     return 0;

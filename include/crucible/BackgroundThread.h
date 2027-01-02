@@ -3936,8 +3936,9 @@ public:
     // memory.  The content hash of the region folds numerics, the numerics of
     // the stream at the cut of the ops (BgBuildWork::numerics).
     //
-    // The build tells the notice right after it copied the records of the ops, and it reads
-    // the log no more.  A build that refuses the ops before the copy tells nothing.
+    // The build tells the notice after each part of its copy of the records of the ops, and right
+    // after the copy.  It then reads the log no more.  A build that refuses the ops before the
+    // copy tells nothing.
     using CopyNotice = ::crucible::CopyNotice<BuildStage, MetaIndex, TailRecord>;
     [[nodiscard]] static TraceBuild
     build_trace_from(TraceBuildState& state, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a,
@@ -4006,8 +4007,8 @@ private:
     // the plan that the scan made, fills the runs from the columns of the
     // ops, writes the edges of the build into local_edges, and gives the seal
     // of the seven runs.  The fill reads the log through the consumer view of
-    // the build, so the seal borrows no parameter.  It copies the records first, and then
-    // it tells the notice.
+    // the build, so the seal borrows no parameter.  It copies the records first, and it
+    // tells the notice after each part of the copy.
     template <class Fresh, class TraceColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn,
               class TailColumn, class Plan>
     CRUCIBLE_UNSAFE_BUFFER_USAGE [[nodiscard]] static BuiltRegion::Seal<Fresh>

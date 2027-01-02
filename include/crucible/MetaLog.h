@@ -223,6 +223,10 @@ struct CRUCIBLE_OWNER MetaLog {
     // (crucible/LogRows.h).  A segment of 176-byte records is 704 KiB, a whole
     // count of pages.
     static constexpr uint64_t SEGMENT_RECORDS = kMetaLogSegment;
+    // The segments of one part of a copy that tells its position (copy_run): 16,384 ops with four
+    // records each.  The stage that releases them can park, and each part wakes it at most one
+    // time.  With parts of 8 segments, a build of 250,000 such ops took 1 % longer.
+    static constexpr uint64_t COPY_SEGMENTS = 16;
     // The smallest capacity: the largest run of one append.
     static constexpr uint64_t MIN_CAPACITY = kMostMetaRunRecords;
     // The free segments with pages that the provisioner holds ahead of the
@@ -1033,10 +1037,25 @@ public:
     // record of the buffer, and never over bytes.  The lease holds the count
     // of the run, and the door of the lease ends the process when an element
     // has no write.
-    void copy_run(PublishedRun run, ::fixy::ArenaWriteLease<TensorMeta>& dst) const CRUCIBLE_NO_THREAD_SAFETY {
+    //
+    // The copy calls tell with a position after each COPY_SEGMENTS segments and at the end of the
+    // run.  It is through with each record of the run before that position, and it reads none of
+    // them again.  So the consumer can release them while the copy goes on.  The positions only
+    // grow, and the last one is the end of the run.  A run with no record makes no call.
+    template <class Tell>
+        requires std::is_nothrow_invocable_r_v<void, Tell const&, MetaIndex>
+    void copy_run(PublishedRun run, ::fixy::ArenaWriteLease<TensorMeta>& dst, Tell const& tell) const
+        CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(dst.remaining() == run.count());
-        records_.visit_parts(run.start().raw(), run.count(),
-                             [&dst](::fixy::View<const TensorMeta> part) noexcept { dst.put_run(part); });
+        constexpr uint64_t kPart = COPY_SEGMENTS * SEGMENT_RECORDS;
+        uint64_t const end = run.start().raw() + run.count();
+        for (uint64_t start = run.start().raw(); start < end;) {
+            uint64_t const next = ::fixy::min(end, (start / kPart + 1) * kPart);
+            records_.visit_parts(start, next - start,
+                                 [&dst](::fixy::View<const TensorMeta> part) noexcept { dst.put_run(part); });
+            tell(MetaIndex{next});
+            start = next;
+        }
     }
 
     // Lends the records of the published run to body in their place, and copies none.  body

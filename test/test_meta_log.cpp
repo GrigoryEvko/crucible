@@ -190,7 +190,7 @@ static void test_copy_run_across_the_end() {
     ::fixy::with_bump_arena(
         kTest.cap().alloc, ::fixy::ArenaBlockSize{::fixy::Quantity<::fixy::unit::Byte, size_t>{4096}},
         [&log_read, idx, &tail5](auto& arena) noexcept {
-            const auto written = log_read.copy_run_written(arena, idx, 5);
+            const auto written = log_read.copy_run_written(arena, idx, 5, [](MetaIndex /*copied*/) noexcept {});
             uint32_t position = 0;
             for (const TensorMeta& record : written.view()) {
                 CRUCIBLE_TEST_ASSERT(kTest, record == *tail5.get(position).expect("the run holds five records"));

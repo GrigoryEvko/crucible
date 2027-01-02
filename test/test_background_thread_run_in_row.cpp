@@ -430,6 +430,7 @@ int main() {
     test_opaque_op_builds();
     test_meta_out_of_order_refuses_the_build();
     test_unpublished_meta_refuses_the_build();
+    test_a_notice_stops_at_the_floor_behind_the_work();
     test_scalars_past_the_slots_refuse_the_build();
     test_raw_entries_past_the_ladder_refuse_the_build();
     test_each_storage_gets_a_slot();

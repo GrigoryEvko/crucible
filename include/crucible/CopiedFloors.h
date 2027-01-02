@@ -4,6 +4,7 @@
 // each record (crucible/BackgroundThread.h).
 //
 //   store(writer, records, tails)   the build stage copied each record and each tail before the two
+//   store_records(writer, records)  the same for the records alone, in the middle of a copy
 //   records(), tails()              the floors that the publish stage can release to
 //
 // Why the floors do not travel with the messages
@@ -23,10 +24,16 @@
 //   or a view of the log.  A reset and a stop skip a work and read none of its records.
 //
 // Why the build tells its floors before its end
-//   The copy of the records is a small part of a build.  An iteration that takes most of the log
-//   would keep its room until the next message, and the program would wait for the whole build.  So a
-//   work also carries the floor behind it, which the next message brings again, and the build stores
-//   that floor right after the copy (crucible/CopyNotice.h).  No later line of the build reads the log.
+//   An iteration that takes most of the log would keep its room until the next message, and the
+//   program would wait for the whole build.  So a work also carries the floor behind it, which the
+//   next message brings again, and the build stores that floor right after the copy
+//   (crucible/CopyNotice.h).  No later line of the build reads the log.
+//
+// Why the copy tells its parts
+//   The copy of a large iteration takes some tens of milliseconds, and the program records all that
+//   time.  With one floor at the end, the log would hold the whole iteration and each record of that
+//   time.  The copy goes in the order of the log and reads each record one time, so the build stores
+//   a floor after each part of it.  The program then uses the segments of the first parts again.
 //
 // Order of the two threads
 //   The build stage reads the records, and then it stores the floor with a release.  The publish
@@ -59,6 +66,11 @@ public:
     CRUCIBLE_INLINE void store(Writer const& /*writer*/, Records records, Tails tails) const noexcept {
         records_.store_release(records);
         tails_.store_release(tails);
+    }
+
+    // The floor of the records alone, in the middle of a copy.  Complexity: O(1), one store.
+    CRUCIBLE_INLINE void store_records(Writer const& /*writer*/, Records records) const noexcept {
+        records_.store_release(records);
     }
 
     // Complexity: O(1), one load.

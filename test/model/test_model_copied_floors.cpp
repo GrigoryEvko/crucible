@@ -103,8 +103,27 @@ void run_two_turns(model::Run run) noexcept {
         });
 }
 
+// The copier copies one work of two records.  It stores the floor of the records after the first one,
+// and both floors after the last one.  Early true stores that first floor before its copy.
+template <bool Early>
+void run_parts_of_one_work(model::Run run) noexcept {
+    Log log{};
+    Floors floors{RecordPosition{}, TailPosition{}};
+    run.threads(
+        [&]() noexcept {
+            if constexpr (Early) floors.store_records(Copier{}, {1});
+            copy_work(run, log, 0);
+            if constexpr (!Early) floors.store_records(Copier{}, {1});
+            copy_work(run, log, 1);
+            floors.store(Copier{}, {2}, {2});
+        },
+        [&]() noexcept { release(log, floors); }, [&]() noexcept { write_next_lap(log); });
+}
+
 void run_each_program(model::Run run) noexcept {
-    if (run.pick(2) == 0) return run_two_works<false>(run);
+    std::uint32_t const program = run.pick(3);
+    if (program == 0) return run_two_works<false>(run);
+    if (program == 1) return run_parts_of_one_work<false>(run);
     run_two_turns(run);
 }
 
@@ -116,7 +135,9 @@ constexpr ::fixy::TextView kQuestions{""};
 int main() {
     expect_success("two works", run_two_works<false>);
     expect_success("two turns", run_two_turns);
+    expect_success("parts of one work", run_parts_of_one_work<false>);
     expect_failure("a floor before its copy", "a data race", run_two_works<true>);
+    expect_failure("a floor of a part before its copy", "a data race", run_parts_of_one_work<true>);
     expect_orders("CopiedFloors.h", kQuestions, run_each_program);
     return 0;
 }

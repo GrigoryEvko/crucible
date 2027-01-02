@@ -432,14 +432,16 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
     const auto op_data = op_frame_run.parallel(trace_data).expect("the op run holds one op for each entry");
 
     // The run of the records of the ops takes no fill: the copy from the log
-    // writes each record one time, through the lease of the run.
+    // writes each record one time, through the lease of the run.  This is the last read of the
+    // log.  The copy of a large work takes some tens of milliseconds, and the program records all
+    // that time.  So the copy tells each part of the records that it is through with, and the
+    // program uses their memory again.
     auto meta_frame_run = frame.template write_array<TensorMeta>(
         a, ::fixy::ElementCount{total_metas},
-        [meta_log, records = totals.meta_records](::fixy::ArenaWriteLease<TensorMeta>& lease) noexcept {
-            meta_log->copy_run(records, lease);
+        [meta_log, records = totals.meta_records, copied](::fixy::ArenaWriteLease<TensorMeta>& lease) noexcept {
+            meta_log->copy_run(records, lease,
+                               [&copied](MetaIndex position) noexcept { copied.tell_copied(BuildStage{}, position); });
         });
-    // This is the last read of the log.  The rest of the fill takes many times longer than the
-    // copy, and the program can wait for the room of these records.
     copied.tell(BuildStage{});
 
     // The other runs of the ops: the scalars, and the sources and the slot ids

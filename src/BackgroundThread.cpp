@@ -1740,8 +1740,8 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         publish_park.notify();
 
         // The floors behind this work (crucible/CopyNotice.h).  The stage tells them on each way
-        // out of this turn, when it is through with the records.  A build tells them right
-        // after its copy, so the log gets the room back while the build goes on.
+        // out of this turn, when it is through with the records.  A build tells each part of its
+        // copy, so the log gets the room back while the copy and the build go on.
         const CopyNotice copied{::fixy::erase_brand(::fixy::to(std::as_const(owner.copied_floors_))),
                                 ::fixy::erase_brand(::fixy::to(publish_park)), hand.work->floor_behind,
                                 hand.work->tail_floor};
