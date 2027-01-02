@@ -119,6 +119,11 @@ enum class Pattern : std::uint8_t {
 // The most blocks that a cell holds.
 inline constexpr std::size_t kMostHeld = 262144;
 
+// The rows of the table with the slots of these blocks.  A row has 128 KiB, the bytes of
+// the largest slot.  A larger row would be a large block, which pays the start of the
+// large blocks before the base and hides it.
+inline constexpr std::size_t kRowsOfTable = 32;
+
 // The size of a small block of the patterns with two sizes.
 inline constexpr std::size_t kSmallBytes = kKibibyte;
 

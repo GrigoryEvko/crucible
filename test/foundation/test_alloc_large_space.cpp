@@ -1,0 +1,384 @@
+// A space of the large blocks (foundation/alloc/LargeSpace.h) beside a plain model of it.  The space has its table and no
+// granules, because no function of it touches a byte of a block.  test_alloc_large_blocks.cpp holds the cases of the process.
+//
+//   - A block comes back at its last place while its note lives, also out of the middle of a hole.  After eight more free
+//     blocks, the block stands at the start of the hole.  A note whose place has a different block gives no block.
+//   - The free blocks beside each other are one hole, and a block that no hole takes stands past the last one.
+//   - Takes, gives, blocks on the stack of the turn, and steps of the pass in a drawn order.  No granule has two owners.
+//     After each step, the runs, the lists and the bits agree with each other and with the model.
+//   - A granule goes back at the earliest in the pass after the one of its give, and it has no frame after the second pass.
+//   - A granule of a call goes to no block.  A refused call keeps the frames, and the next pass asks again.
+//   - A space of 1 TiB ends: the last block fits, and the next one gets no place.
+//   - The turn has one holder, and the turn of a parent process is lost for its child.
+//   - The old runs of a block are the ones with a frame, and more of them than the list holds become one run.
+
+#include <foundation/alloc/LargeSpace.h>
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <foundation/Platform.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Quantity.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/PageSource.h>
+
+#include "philox_stream.h"
+
+#include <cstddef>
+#include <cstdint>
+
+namespace {
+
+namespace alloc = ::foundation::alloc;
+namespace core = ::foundation::core;
+namespace os = ::foundation::os;
+
+using ::crucible::test::PhiloxStream;
+using ::fixy::TestRunnerCtx;
+using ::fixy::check::pass;
+using alloc::GranuleRun;
+using alloc::LargeSpace;
+using alloc::PassEnd;
+
+// The marks of a process and of the child of its fork.
+constexpr alloc::TurnMark kOwnMark = alloc::mark_of_process(0);
+constexpr alloc::TurnMark kChildMark = alloc::mark_of_process(1);
+
+// The table of one space: the bits, and the records behind them.
+class Table final {
+public:
+    [[nodiscard]] alloc::SpaceTable place() const noexcept {
+        return alloc::SpaceTable{.middle = memory_.address_of(memory_.whole()) + kBitBytes};
+    }
+
+private:
+    static constexpr std::uint64_t kRecordBytes = std::uint64_t{alloc::kSpaceGranules} * sizeof(alloc::GranuleRecord);
+    static constexpr std::uint64_t kBitBytes =
+        alloc::kSpaceGranules / alloc::kGranulesOfWord * sizeof(alloc::GranuleBits);
+
+    os::Reservation memory_ =
+        os::reserve_read_write(core::ByteCount{kBitBytes + kRecordBytes}, os::ReserveAlignment::huge_page)
+            .expect("the host maps the table of a space");
+};
+
+// The place of a block as the large blocks of the process pick it, with the frames of its granules.
+[[nodiscard]] GranuleRun take(LargeSpace& space, std::uint32_t count) noexcept {
+    GranuleRun run = space.take(count);
+    if (run.is_empty()) {
+        run = space.find_top(count);
+        if (run.is_empty()) return run;
+        space.take_top(run);
+    }
+    alloc::NoOldRuns old{};
+    static_cast<void>(space.note_frames(run, old));
+    return run;
+}
+
+// Runs the pass to its end and gives back the granules of each call.
+[[nodiscard]] std::uint32_t run_pass(LargeSpace& space) noexcept {
+    std::uint32_t returned = 0;
+    space.start_pass();
+    for (PassEnd end = PassEnd::goes_on; end == PassEnd::goes_on;) {
+        end = space.step_pass(512);
+        for (GranuleRun const& run : space.runs_in_call())
+            returned += run.count;
+        space.end_call([](std::size_t) noexcept { return false; });
+    }
+    return returned;
+}
+
+void block_comes_back_at_its_place(TestRunnerCtx const& test) {
+    Table const table{};
+    LargeSpace space{};
+    space.start(0, table.place());
+    GranuleRun const low = take(space, 10);
+    GranuleRun const middle = take(space, 5);
+    GranuleRun const wall = take(space, 3);
+    CRUCIBLE_TEST_ASSERT(test, low == (GranuleRun{1, 10}) && middle == (GranuleRun{11, 5}) && wall.first == 16);
+    space.give(low);
+    space.give(middle);
+    CRUCIBLE_TEST_ASSERT(test, space.census().holes == 1 && space.census().free_granules == 15);
+    // The note finds the last place, and with no note the block stands at the start of the hole.
+    CRUCIBLE_TEST_ASSERT(test, take(space, 5) == middle);
+    CRUCIBLE_TEST_ASSERT(test, take(space, 4) == (GranuleRun{1, 4}));
+    // The note of the ten granules is there, but four of them have an owner now.
+    CRUCIBLE_TEST_ASSERT(test, take(space, 10) == (GranuleRun{19, 10}));
+    space.give(GranuleRun{1, 4});
+    space.give(middle);
+    // The notes of eight more free blocks replace the one of the middle block.
+    for (std::uint32_t note = 0; note < alloc::kKeptNotes; ++note) {
+        GranuleRun const other = take(space, 20 + note);
+        // No hole holds the block behind it, so it keeps the free blocks apart.
+        CRUCIBLE_TEST_ASSERT(test, take(space, 100).first == other.end());
+        space.give(other);
+    }
+    CRUCIBLE_TEST_ASSERT(test, take(space, 5) == (GranuleRun{1, 5}));
+    CRUCIBLE_TEST_ASSERT(test, space.census().is_whole);
+    pass(test, "  block_comes_back_at_its_place: PASSED\n");
+}
+
+void granule_waits_two_passes(TestRunnerCtx const& test) {
+    Table const table{};
+    LargeSpace space{};
+    space.start(0, table.place());
+    GranuleRun const idle = take(space, 300);
+    GranuleRun const busy = take(space, 200);
+    GranuleRun const wall = take(space, 1);
+    static_cast<void>(wall);
+    space.give(idle);
+    space.give(busy);
+    CRUCIBLE_TEST_ASSERT(test, run_pass(space) == 0);
+    // The take of the period keeps the frames of the busy block.
+    CRUCIBLE_TEST_ASSERT(test, take(space, 200) == busy);
+    space.give(busy);
+    CRUCIBLE_TEST_ASSERT(test, run_pass(space) == 300 && space.census().framed_granules == 201);
+    CRUCIBLE_TEST_ASSERT(test, run_pass(space) == 200 && space.census().framed_granules == 1);
+    CRUCIBLE_TEST_ASSERT(test, run_pass(space) == 0 && space.census().is_whole);
+    pass(test, "  granule_waits_two_passes: PASSED\n");
+}
+
+void granule_of_a_call_goes_to_no_block(TestRunnerCtx const& test) {
+    Table const table{};
+    LargeSpace space{};
+    space.start(0, table.place());
+    GranuleRun const block = take(space, 100);
+    GranuleRun const wall = take(space, 2);
+    space.give(block);
+    CRUCIBLE_TEST_ASSERT(test, run_pass(space) == 0);
+    space.start_pass();
+    CRUCIBLE_TEST_ASSERT(test, space.step_pass(40) == PassEnd::goes_on);
+    CRUCIBLE_TEST_ASSERT(test, space.runs_in_call().size() == 1);
+    GranuleRun const called = *space.runs_in_call().begin();
+    CRUCIBLE_TEST_ASSERT(test, called == (GranuleRun{1, 40}));
+    // The note and the hole name granules of the call, so the block stands past the last one.
+    CRUCIBLE_TEST_ASSERT(test, take(space, 100) == (GranuleRun{wall.end(), 100}));
+    CRUCIBLE_TEST_ASSERT(test, take(space, 7) == (GranuleRun{wall.end() + 100, 7}));
+    // The hole keeps its place in the lists: after the call, the same take gets its start.
+    space.end_call([](std::size_t) noexcept { return true; });
+    CRUCIBLE_TEST_ASSERT(test, space.census().framed_granules == 209);
+    CRUCIBLE_TEST_ASSERT(test, run_pass(space) == 100 && space.census().framed_granules == 109);
+    CRUCIBLE_TEST_ASSERT(test, take(space, 8) == (GranuleRun{1, 8}) && space.census().is_whole);
+    pass(test, "  granule_of_a_call_goes_to_no_block: PASSED\n");
+}
+
+constexpr std::uint32_t kModelGranules = 6000;
+using ModelIndex = core::Index<kModelGranules>;
+
+// The facts of each granule by hand.
+class Model final {
+public:
+    void take(TestRunnerCtx const& test, GranuleRun run, std::uint32_t name) noexcept {
+        for (std::uint32_t at = run.first; at != run.end(); ++at) {
+            ModelIndex const granule = index_(at);
+            CRUCIBLE_TEST_ASSERT(test, owners_.at(granule) == 0);
+            owners_.set(granule, name);
+            has_frame_.set(granule, 1);
+        }
+    }
+    void give(TestRunnerCtx const& test, GranuleRun run, std::uint32_t name, std::uint32_t pass) noexcept {
+        for (std::uint32_t at = run.first; at != run.end(); ++at) {
+            ModelIndex const granule = index_(at);
+            CRUCIBLE_TEST_ASSERT(test, owners_.at(granule) == name);
+            owners_.set(granule, 0);
+            given_in_.set(granule, pass);
+        }
+    }
+    // The kernel takes the frames of the run in the pass.
+    void end_frames(TestRunnerCtx const& test, GranuleRun run, std::uint32_t pass) noexcept {
+        for (std::uint32_t at = run.first; at != run.end(); ++at) {
+            ModelIndex const granule = index_(at);
+            CRUCIBLE_TEST_ASSERT(test, owners_.at(granule) == 0 && has_frame_.at(granule) != 0);
+            CRUCIBLE_TEST_ASSERT(test, given_in_.at(granule) < pass);
+            has_frame_.set(granule, 0);
+        }
+    }
+    // At the end of a pass, each granule that was free for the whole pass and the one before it has no frame.
+    void check_end_of_pass(TestRunnerCtx const& test, std::uint32_t pass) const noexcept {
+        for (ModelIndex const granule : core::IndexRange<kModelGranules>{})
+            if (owners_.at(granule) == 0 && has_frame_.at(granule) != 0)
+                CRUCIBLE_TEST_ASSERT(test, given_in_.at(granule) + 2 > pass);
+    }
+    [[nodiscard]] std::uint32_t count_frames() const noexcept {
+        std::uint32_t frames = 0;
+        for (std::uint32_t const one : has_frame_)
+            frames += one;
+        return frames;
+    }
+
+private:
+    [[nodiscard]] static ModelIndex index_(std::uint32_t granule) noexcept {
+        return ModelIndex::check(granule).expect("the drawn blocks stay in the model");
+    }
+
+    core::FixedArray<std::uint32_t, kModelGranules> owners_{};
+    core::FixedArray<std::uint32_t, kModelGranules> has_frame_{};
+    // The pass that ran, or that ended last, at the give of the granule.
+    core::FixedArray<std::uint32_t, kModelGranules> given_in_{};
+};
+
+struct Live final {
+    GranuleRun run{};
+    std::uint32_t name = 0;
+};
+constexpr std::size_t kMostLive = 40;
+
+// Some live blocks in no order.
+class LiveBlocks final {
+public:
+    [[nodiscard]] std::size_t size() const noexcept { return count_; }
+    void add(Live const& block) noexcept {
+        blocks_.set(core::Index<kMostLive>::check(count_).expect("the caller asked if the list is full"), block);
+        ++count_;
+    }
+    [[nodiscard]] Live remove(std::size_t draw) noexcept {
+        auto const at = core::Index<kMostLive>::check(draw % count_).expect("the list holds a block");
+        Live const taken = blocks_.at(at);
+        --count_;
+        blocks_.set(at, blocks_.at(core::Index<kMostLive>::check(count_).expect("the list held a block")));
+        return taken;
+    }
+
+private:
+    core::FixedArray<Live, kMostLive> blocks_{};
+    std::size_t count_ = 0;
+};
+
+void space_agrees_with_the_model(TestRunnerCtx const& test, std::uint64_t seed) {
+    Table const table{};
+    LargeSpace space{};
+    space.start(0, table.place());
+    Model model{};
+    PhiloxStream draws{seed};
+    LiveBlocks live{};
+    std::uint32_t name = 0;
+    // The number of the pass that runs.  Pass 1 starts with the space.
+    std::uint32_t pass_number = 1;
+    std::uint32_t pushed = 0;
+    for (std::uint32_t step = 0; step < 60000; ++step) {
+        std::uint32_t const kind = draws.next_word() % 16;
+        if (kind < 6 && live.size() < kMostLive) {
+            // Some counts come again and again, so notes find blocks.  The space holds at most the sum of the live ones
+            // and the holes between them, which stays in the model.
+            std::uint32_t const count =
+                draws.next_word() % 2 == 0 ? 3 + draws.next_word() % 5 : 1 + draws.next_word() % 90;
+            space.drain();
+            pushed = 0;
+            GranuleRun const run = take(space, count);
+            CRUCIBLE_TEST_ASSERT(test, run.count == count);
+            model.take(test, run, ++name);
+            live.add(Live{run, name});
+        } else if (kind < 12 && live.size() != 0) {
+            Live const block = live.remove(draws.next_word());
+            CRUCIBLE_TEST_ASSERT(test, space.is_block(block.run));
+            model.give(test, block.run, block.name, pass_number);
+            if (kind < 10) {
+                space.give(block.run);
+            } else {
+                space.push(block.run);
+                CRUCIBLE_TEST_ASSERT(test, !space.is_block(block.run));
+                ++pushed;
+            }
+        } else {
+            space.drain();
+            pushed = 0;
+            PassEnd const end = space.step_pass(1 + draws.next_word() % 64);
+            for (GranuleRun const& run : space.runs_in_call())
+                model.end_frames(test, run, pass_number);
+            space.end_call([](std::size_t) noexcept { return false; });
+            if (end == PassEnd::through) {
+                model.check_end_of_pass(test, pass_number);
+                space.start_pass();
+                ++pass_number;
+            }
+        }
+        if (step % 16 != 0) continue;
+        LargeSpace::Census const census = space.census();
+        CRUCIBLE_TEST_ASSERT(test, census.is_whole && census.blocks == live.size() + pushed);
+        CRUCIBLE_TEST_ASSERT(test, census.framed_granules == model.count_frames());
+    }
+    CRUCIBLE_TEST_ASSERT(test, pass_number > 20);
+    while (live.size() != 0)
+        space.give(live.remove(0).run);
+    space.drain();
+    CRUCIBLE_TEST_ASSERT(test, space.census().blocks == 0 && space.census().holes == 1 && space.census().is_whole);
+    pass(test, "  space_agrees_with_the_model: PASSED\n");
+}
+
+void space_ends(TestRunnerCtx const& test) {
+    Table const table{};
+    LargeSpace space{};
+    space.start(0, table.place());
+    constexpr std::uint32_t kHalf = alloc::kSpaceGranules / 2;
+    GranuleRun const half = space.find_top(kHalf);
+    CRUCIBLE_TEST_ASSERT(test, half == (GranuleRun{1, kHalf}));
+    space.take_top(half);
+    // One granule stands before the first block, and one stays free behind the last one.
+    CRUCIBLE_TEST_ASSERT(test, space.find_top(kHalf - 1).is_empty());
+    GranuleRun const rest = space.find_top(kHalf - 2);
+    CRUCIBLE_TEST_ASSERT(test, rest == (GranuleRun{kHalf + 1, kHalf - 2}));
+    space.take_top(rest);
+    CRUCIBLE_TEST_ASSERT(test, space.find_top(1).is_empty() && space.take(1).is_empty());
+    pass(test, "  space_ends: PASSED\n");
+}
+
+void turn_has_one_holder(TestRunnerCtx const& test) {
+    Table const table{};
+    LargeSpace space{};
+    space.start(0, table.place());
+    CRUCIBLE_TEST_ASSERT(test, space.try_take_turn(kOwnMark) && !space.try_take_turn(kOwnMark));
+    CRUCIBLE_TEST_ASSERT(test, !space.has_free_turn() && !space.has_lost_turn(kOwnMark));
+    CRUCIBLE_TEST_ASSERT(test, space.has_lost_turn(kChildMark));
+    space.end_turn();
+    CRUCIBLE_TEST_ASSERT(test, space.has_free_turn() && !space.has_lost_turn(kChildMark));
+    pass(test, "  turn_has_one_holder: PASSED\n");
+}
+
+void old_runs_are_the_ones_with_a_frame(TestRunnerCtx const& test) {
+    Table const table{};
+    LargeSpace space{};
+    space.start(0, table.place());
+    // Forty blocks of three granules with one granule between two of them.  Only these blocks get frames.
+    constexpr std::uint32_t kBlocks = 40;
+    GranuleRun const whole = space.find_top(4 * kBlocks);
+    space.take_top(whole);
+    for (std::uint32_t block = 0; block < kBlocks; ++block) {
+        alloc::NoOldRuns none{};
+        CRUCIBLE_TEST_ASSERT(test, space.note_frames(GranuleRun{whole.first + 4 * block, 3}, none) == 3);
+    }
+    alloc::OldRuns old{};
+    CRUCIBLE_TEST_ASSERT(test, space.note_frames(whole, old) == kBlocks);
+    std::uint32_t runs = 0;
+    std::uint32_t granules = 0;
+    std::uint32_t end = 0;
+    old.each([&](GranuleRun run) noexcept {
+        CRUCIBLE_TEST_ASSERT(test, run.first >= end && (run.first - whole.first) % 4 == 0);
+        end = run.end();
+        granules += run.count;
+        ++runs;
+    });
+    // Fifteen runs stand alone, and the last one covers the other blocks with the granules between them.
+    CRUCIBLE_TEST_ASSERT(test, runs == 16 && end == whole.end() - 1);
+    CRUCIBLE_TEST_ASSERT(test, granules == 15 * 3 + 4 * (kBlocks - 15) - 1);
+    alloc::OldRuns all{};
+    CRUCIBLE_TEST_ASSERT(test, space.note_frames(whole, all) == 0);
+    all.each([&](GranuleRun run) noexcept { CRUCIBLE_TEST_ASSERT(test, run == whole); });
+    pass(test, "  old_runs_are_the_ones_with_a_frame: PASSED\n");
+}
+
+}  // namespace
+
+int main() {
+    TestRunnerCtx const test{::foundation::effects::testing::test()};
+    block_comes_back_at_its_place(test);
+    granule_waits_two_passes(test);
+    granule_of_a_call_goes_to_no_block(test);
+    for (std::uint64_t seed = 1; seed <= 4; ++seed)
+        space_agrees_with_the_model(test, seed);
+    space_ends(test);
+    turn_has_one_holder(test);
+    old_runs_are_the_ones_with_a_frame(test);
+    pass(test, "test_alloc_large_space: PASSED\n");
+    return 0;
+}

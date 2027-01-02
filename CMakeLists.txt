@@ -442,7 +442,8 @@ target_link_libraries(crucible PUBLIC crucible_dialect)
 # src/foundation/alloc/SlabHeap.cpp, the refill and the flush of the bins of a
 # heap, src/foundation/alloc/Refill.cpp and Flush.cpp, the give-back of the free
 # pages of a heap, src/foundation/alloc/PageStep.cpp, the remote free,
-# src/foundation/alloc/Remote.cpp, the node stacks of the huge spans,
+# src/foundation/alloc/Remote.cpp, the spaces of the large blocks,
+# src/foundation/alloc/LargeBlocks.cpp, the node stacks of the huge spans,
 # src/foundation/alloc/Spans.cpp, and the reservation and the commits of the
 # epoch arenas, src/foundation/alloc/EpochArena.cpp.  foundation starts no
 # thread.  `fixy` is a static
@@ -466,6 +467,7 @@ add_library(foundation STATIC
   src/foundation/alloc/AddressBlock.cpp
   src/foundation/alloc/EpochArena.cpp
   src/foundation/alloc/Flush.cpp
+  src/foundation/alloc/LargeBlocks.cpp
   src/foundation/alloc/PageStep.cpp
   src/foundation/alloc/Refill.cpp
   src/foundation/alloc/Remote.cpp

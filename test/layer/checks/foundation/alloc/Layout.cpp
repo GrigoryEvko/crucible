@@ -361,6 +361,14 @@ static_assert(layout_check::classes_hold_each_alignment());
 static_assert(layout_check::larger_sizes_have_no_class());
 static_assert(layout_check::class_value_for(kLargestSlotBytes + 1, 1) == 0);
 static_assert(layout_check::class_value_for(1, kMostBlockAlignment) == kSizeClassCount);
+
+// The heap door has the first classes, up to the one of its largest slot.  Each of them is the class of the slab heap.
+static_assert(slot_bytes(SizeClass::constant<kDoorClassCount>()).raw() == kLargestDoorSlotBytes);
+static_assert(door_class_of_rounded_bytes(core::ByteCount{kLargestDoorSlotBytes})
+              == class_of_rounded_bytes(core::ByteCount{kLargestDoorSlotBytes}));
+static_assert(door_class_of_rounded_bytes(core::ByteCount{1}) == class_of_rounded_bytes(core::ByteCount{1}));
+static_assert(door_class_of_rounded_bytes(core::ByteCount{kLargestDoorSlotBytes + 1}).is_none());
+static_assert(door_class_of_rounded_bytes(core::ByteCount{~std::uint64_t{0}}).is_none());
 static_assert(layout_check::class_value_for(1, 1) == 1);
 static_assert(layout_check::class_value_for(1, 64) == 4);
 

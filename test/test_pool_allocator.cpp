@@ -6,7 +6,7 @@
 #include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
-#include <foundation/alloc/Spans.h>
+#include <foundation/alloc/LargeBlocks.h>
 #include <foundation/effects/Effect.h>
 #include "foundation/limited_child.h"
 #include "plan_rig.h"
@@ -907,9 +907,9 @@ static void test_columns_past_the_room_refuse_the_init(::fixy::TestRunnerCtx con
 // A pool promises zero in each of its bytes, also when the allocator gives it a block
 // that an owner wrote.  An owner writes each byte of a block of more than 2 MiB and
 // ends, and the pool of the same bytes comes after it.  The allocator of the base keeps
-// such a block, and it gives it to the next request of its size on the same node.  A build
-// whose blocks come from another allocator moves no count of the spans, and there the test
-// reads the bytes alone.
+// the pages of such a block, and the next request on the same node gets its place.  So no
+// granule of the large blocks gets a page frame.  A build whose blocks come from another
+// allocator has no granule.
 static void read_a_pool_on_a_written_block() {
     constexpr std::size_t kPoolBytes = std::size_t{6} << 20;
     auto const alloc = ::foundation::effects::testing::test().alloc;
@@ -918,16 +918,16 @@ static void read_a_pool_on_a_written_block() {
     whole.nbytes = kPoolBytes;
     auto const slots_run = arena.array(alloc, 1, whole);
     const crucible::DagRef<MemoryPlan const> plan = make_manual_plan(arena, slots_run.view(), kPoolBytes, 0);
-    std::uint64_t const gives = ::foundation::alloc::process_span_counts().stack_gives;
     static_cast<void>(::foundation::mint_aligned_bytes(alloc, ::fixy::BlockBytes<64>::constant<kPoolBytes>())
                           .fill(std::uint8_t{0xA5}));
-    ::foundation::alloc::SpanCounts const written = ::foundation::alloc::process_span_counts();
+    auto const count_framed = []() noexcept {
+        return ::foundation::alloc::process_large_blocks.census().framed_granules;
+    };
+    auto const framed = count_framed();
 
     PoolAllocator pool;
     auto const pv = plan_and_back(pool, *plan);
-    bool const is_block_of_the_base = written.stack_gives != gives;
-    CRUCIBLE_TEST_ASSERT(kTest, !is_block_of_the_base
-                                    || ::foundation::alloc::process_span_counts().stack_takes > written.stack_takes);
+    CRUCIBLE_TEST_ASSERT(kTest, count_framed() == framed);
     CRUCIBLE_TEST_ASSERT(kTest, pool.slot_view<std::uint64_t>(SlotId{0}, pv)
                                     .is_some_and([](::fixy::View<std::uint64_t const> const& words) noexcept {
                                         std::uint64_t seen = 0;

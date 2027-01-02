@@ -2,20 +2,21 @@
 //
 // This binary links the arm of src/foundation/os/Heap.cpp that takes each
 // block from the allocator of the base (cmake/HeapDoor.cmake).  So each owner
-// below takes and releases real slots and real spans.  The sizes lie on the
-// two sides of 2 MiB, where a slot ends and a span starts.
+// below takes and releases real slots, real large blocks and real spans.  A block of at
+// most 128 KiB is a slot.  A larger one is a large block, up to 1 GiB and for an
+// alignment of at most 64 KiB.  Each other block is a slot of 2 MiB or a span.
 //
 //   - Each owner class takes and releases a block at the sizes around 2 MiB,
 //     at each alignment to 2 MiB.  The first byte lies at the alignment, and a
 //     zeroed block reads zero.
 //   - An owner writes each byte of a large block and gives it back, on its own
-//     thread or on another one.  The next zeroed block of the same span reads
+//     thread or on another one.  The next zeroed block of the same bytes reads
 //     zero in each byte.  So do the next bit set and the next buffer of a hash
 //     table.
-//   - A plain take of a span that an owner wrote writes no byte of it.
-//   - A block that one thread takes ends on another thread, a slot and a span.
-//   - A child of a fork ends the spans that its parent took.
-//   - After each test, the process holds no live span.
+//   - A plain take of a large block that an owner wrote writes no byte of it.
+//   - A block that one thread takes ends on another thread, a slot and a large one.
+//   - A child of a fork ends the blocks that its parent took.
+//   - After each test, the process holds no live span and no live large block.
 //   - A release that names a wrong count or a wrong address ends the process.
 //   - A Box and a Hole of 64 bytes take from the bin of their thread and give
 //     back into it, also past the blocks of a bin.  A Box that ends on another
@@ -36,6 +37,8 @@
 #include <foundation/Linear.h>
 #include <foundation/SwissTableBuffer.h>
 #include <foundation/alloc/HeapFront.h>
+#include <foundation/alloc/HeldMemory.h>
+#include <foundation/alloc/LargeBlocks.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Spans.h>
 #include <foundation/core/Array.h>
@@ -81,11 +84,13 @@ constexpr std::uint8_t kStamp = 0xA5;
 
 [[nodiscard]] core::Alloc alloc_of_test() noexcept { return ::foundation::effects::testing::test().alloc; }
 
-// The spans of the source of the process that an owner holds: the takes less
-// the gives.  A give onto a stack and a give that unmaps are each one give.
+// The blocks of more than 2 MiB that an owner holds: the large blocks of the spaces of
+// the process, and the spans of its source, the takes less the gives.  A give onto a
+// stack and a give that unmaps are each one give.
 [[nodiscard]] std::uint64_t live_spans() noexcept {
     alloc::SpanCounts const counts = alloc::process_span_counts();
-    return counts.fresh_maps + counts.stack_takes + counts.huge_takes - counts.stack_gives - counts.unmaps;
+    return counts.fresh_maps + counts.stack_takes + counts.huge_takes - counts.stack_gives - counts.unmaps
+         + alloc::process_large_blocks.census().blocks;
 }
 
 // The first and the last byte of a zeroed run read zero, and the first byte
@@ -115,9 +120,10 @@ void take_zeroed_owners(TestRunnerCtx const& test) {
         check_zeroed<Align>(test, array.view());
         array.set(0, kStamp);
         array.set(Bytes - 1, kStamp);
-        // Each owner takes its bytes rounded up to the alignment and no more,
-        // so an owner of 2 MiB is a slot, and an owner of more is a span.
-        CRUCIBLE_TEST_ASSERT(test, live_spans() == before + (Bytes > kUnitBytes ? 2U : 0U));
+        // Each owner takes its bytes rounded up to the alignment and no more.  The large blocks serve an alignment of at
+        // most 64 KiB.  Past it, an owner of 2 MiB is a slot, and an owner of more is a span.
+        constexpr bool kIsLarge = Bytes > alloc::kLargestDoorSlotBytes && Align <= alloc::kGranuleBytes;
+        CRUCIBLE_TEST_ASSERT(test, live_spans() == before + (kIsLarge || Bytes > kUnitBytes ? 2U : 0U));
     }
     CRUCIBLE_TEST_ASSERT(test, live_spans() == before);
 }
@@ -208,21 +214,18 @@ template <std::size_t Bytes>
     return ::foundation::mint_aligned_bytes(alloc_of_test(), alloc::BlockBytes<64>::constant<Bytes>()).fill(kStamp);
 }
 
-// The spans that a take got from a stack of the source of the process, so an
-// owner wrote them before.
-[[nodiscard]] std::uint64_t spans_from_a_stack() noexcept {
-    alloc::SpanCounts const counts = alloc::process_span_counts();
-    return counts.stack_takes + counts.huge_takes;
-}
+// The memory that the process holds.  A take of a block that an owner wrote before leaves
+// the count as it is, and a take of fresh memory raises it.
+[[nodiscard]] std::size_t held_bytes() noexcept { return alloc::process_held_memory.held().raw(); }
 
-// A zeroed block of Bytes bytes comes from a span that an owner wrote, and
+// A zeroed block of Bytes bytes comes from a block that an owner wrote, and
 // each of its bytes reads zero.
 template <std::size_t Bytes>
 void take_zeroed_from_a_written_span(TestRunnerCtx const& test) {
-    std::uint64_t const reused = spans_from_a_stack();
+    std::size_t const held = held_bytes();
     AlignedBytes<64> const block =
         ::foundation::mint_aligned_bytes_zeroed(alloc_of_test(), alloc::BlockBytes<64>::constant<Bytes>());
-    CRUCIBLE_TEST_ASSERT(test, spans_from_a_stack() == reused + 1);
+    CRUCIBLE_TEST_ASSERT(test, held_bytes() == held);
     CRUCIBLE_TEST_ASSERT(test, block.size() == Bytes && bytes_not_zero(block) == 0);
 }
 
@@ -230,23 +233,19 @@ void take_zeroed_from_a_written_span(TestRunnerCtx const& test) {
 constexpr std::size_t kSpanBytes = 3 * kUnitBytes;
 constexpr std::size_t kSpanWords = kSpanBytes / sizeof(std::uint64_t);
 
-// A plain take of a span that an owner wrote writes no byte: each word of the block
+// A plain take of a block that an owner wrote writes no byte: each word of the block
 // still holds the stamp.  A block that nobody wrote gives no read, so the test keeps the
-// address of the owner before.  A stack gives its last span first, so the block has that
-// address.
+// address of the owner before.  A take gets the lowest place that holds it, so the block
+// has that address.
 void plain_door_writes_no_byte(TestRunnerCtx const& test) {
     constexpr std::uint64_t kStampWord = 0x0101010101010101ULL * kStamp;
-    std::uint64_t start = 0;
-    {
-        alloc::NodeSpan span =
-            alloc::mint_node_span(alloc_of_test(), alloc::SpanRequest{core::ByteCount{kSpanBytes}, {}})
-                .expect("a span of the process");
-        core::fill(span.view(), kStamp);
-        start = span.address();
-    }
-    std::uint64_t const reused = spans_from_a_stack();
+    alloc::AddressWord const lowest = alloc::process_large_blocks.take(core::ByteCount{kSpanBytes});
+    std::uint64_t const start = static_cast<std::uint64_t>(lowest);
+    CRUCIBLE_TEST_ASSERT(test, alloc::process_large_blocks.try_give(lowest, core::ByteCount{kSpanBytes}));
+    static_cast<void>(written_block<kSpanBytes>());
+    std::size_t const held = held_bytes();
     auto const block = ::foundation::mint_aligned_bytes(alloc_of_test(), alloc::BlockBytes<64>::constant<kSpanBytes>());
-    CRUCIBLE_TEST_ASSERT(test, spans_from_a_stack() == reused + 1 && block.size() == kSpanBytes);
+    CRUCIBLE_TEST_ASSERT(test, held_bytes() == held && block.size() == kSpanBytes);
     std::size_t kept = 0;
     for (std::size_t word = 0; word < kSpanWords; ++word) {
         alloc::AddressWord const place{start + word * sizeof(std::uint64_t)};
@@ -260,22 +259,22 @@ struct SetTag final {};
 
 // The other owners that promise zeros, each one on a span that an owner wrote: the
 // empty set of a bit set, and a hash table buffer whose control bytes are empty and
-// whose slots are null.  Each take is a span from a stack.
+// whose slots are null.  Each take gets the granules of the written block.
 void owners_of_zeros_on_a_written_span(TestRunnerCtx const& test) {
     using Count = core::Quantity<core::unit::Element, std::uint32_t>;
     static_cast<void>(written_block<kSpanBytes>());
     {
-        std::uint64_t const reused = spans_from_a_stack();
+        std::size_t const held = held_bytes();
         auto const set = core::mint_heap_bit_set<SetTag>(alloc_of_test(), Count{std::uint32_t{kSpanBytes * 8}});
-        CRUCIBLE_TEST_ASSERT(test, spans_from_a_stack() == reused + 1 && set.is_empty());
+        CRUCIBLE_TEST_ASSERT(test, held_bytes() == held && set.is_empty());
     }
     static_cast<void>(written_block<kSpanBytes>());
     {
         using Buffer = ::foundation::SwissTableBuffer<std::uint64_t>;
         constexpr std::size_t kCapacity = std::size_t{1} << 19;
-        std::uint64_t const reused = spans_from_a_stack();
+        std::size_t const held = held_bytes();
         Buffer const buffer = Buffer::allocate(alloc_of_test(), kCapacity);
-        CRUCIBLE_TEST_ASSERT(test, spans_from_a_stack() == reused + 1 && buffer.alloc_bytes() > 2 * kUnitBytes);
+        CRUCIBLE_TEST_ASSERT(test, held_bytes() == held && buffer.alloc_bytes() > 2 * kUnitBytes);
         std::uint64_t seen = 0;
         for (std::uint64_t const slot : buffer.slots())
             seen |= slot;
@@ -286,15 +285,15 @@ void owners_of_zeros_on_a_written_span(TestRunnerCtx const& test) {
     }
 }
 
-// The door fills no zeroed block of more than 2 MiB, because the span knows its
-// old bytes and clears those alone.  An owner writes each byte of such a block and
-// gives it back.  The next zeroed block of the same span reads zero in each byte.
+// A zeroed large block clears the granules that had an owner before, and no other
+// byte.  An owner writes each byte of such a block and gives it back.  The next
+// zeroed block of the same granules reads zero in each byte.
 //   - The same thread gives the block back, and another thread does.
-//   - A smaller zeroed block of the same span comes between, so the bytes past
-//     it keep the stamp.  The next block of the whole span reads zero there.
-//   - A slot of 2 MiB, which the door fills itself.
-// The span source keeps the free spans of each NUMA node apart, and a take
-// asks the node of its thread.  So the calling thread stays on one node.
+//   - A smaller zeroed block of the same granules comes between, so the bytes past
+//     it keep the stamp.  The next block of all these granules reads zero there.
+//   - A block of 2 MiB, whose granules an earlier block of 2 MiB wrote.
+// The large blocks of each NUMA node lie apart, and a take asks the node of its
+// thread.  So the calling thread stays on one node.
 void reuse_written_blocks(TestRunnerCtx const& test) {
     constexpr std::size_t whole = 3 * kUnitBytes;
     constexpr std::size_t part = 2 * kUnitBytes + 4096;
@@ -318,9 +317,9 @@ void reuse_written_blocks(TestRunnerCtx const& test) {
 
     std::uint64_t const spans = live_spans();
     static_cast<void>(written_block<kUnitBytes>());
-    AlignedBytes<64> const slot =
+    AlignedBytes<64> const unit =
         ::foundation::mint_aligned_bytes_zeroed(alloc_of_test(), alloc::BlockBytes<64>::constant<kUnitBytes>());
-    CRUCIBLE_TEST_ASSERT(test, bytes_not_zero(slot) == 0 && live_spans() == spans);
+    CRUCIBLE_TEST_ASSERT(test, bytes_not_zero(unit) == 0 && live_spans() == spans + 1);
 }
 
 // Runs the cases above on a thread that stays on the CPU where this thread runs
@@ -350,25 +349,26 @@ using Bytes = core::HeapArray<std::uint8_t, core::Alloc, 64>;
         alloc_of_test(), core::HeapCount<std::uint8_t, 64>::check(count).expect("a count of the test"));
 }
 
-// This thread takes a slot and a span, and another thread ends them.  That
-// thread takes a slot and a span too, and this thread ends them.
+// This thread takes a slot and a large block, and another thread ends them.  That
+// thread takes a slot and a large block too, and this thread ends them.
 void blocks_end_on_another_thread(TestRunnerCtx const& test) {
     std::uint64_t const before = live_spans();
-    Bytes slot = zeroed_bytes(kUnitBytes);
-    Bytes span = zeroed_bytes(kUnitBytes + 1);
+    Bytes slot = zeroed_bytes(alloc::kLargestDoorSlotBytes);
+    Bytes large = zeroed_bytes(kUnitBytes + 1);
+    CRUCIBLE_TEST_ASSERT(test, live_spans() == before + 1);
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
-    auto values =
-        ::fixy::thread::run_joined(
-            bg, ::fixy::thread::ThreadOptions{},
-            [slot = std::move(slot), span = std::move(span)]() mutable noexcept {
-                std::size_t const count = slot.size() + span.size();
-                slot = zeroed_bytes(1);
-                span = zeroed_bytes(1);
-                return count;
-            },
-            []() noexcept { return zeroed_bytes(kUnitBytes); }, []() noexcept { return zeroed_bytes(3 * kUnitBytes); })
-            .expect("the host starts the threads of the test");
-    CRUCIBLE_TEST_ASSERT(test, values.at(::fixy::index<0>()) == 2 * kUnitBytes + 1);
+    auto values = ::fixy::thread::run_joined(
+                      bg, ::fixy::thread::ThreadOptions{},
+                      [slot = std::move(slot), large = std::move(large)]() mutable noexcept {
+                          std::size_t const count = slot.size() + large.size();
+                          slot = zeroed_bytes(1);
+                          large = zeroed_bytes(1);
+                          return count;
+                      },
+                      []() noexcept { return zeroed_bytes(alloc::kLargestDoorSlotBytes); },
+                      []() noexcept { return zeroed_bytes(3 * kUnitBytes); })
+                      .expect("the host starts the threads of the test");
+    CRUCIBLE_TEST_ASSERT(test, values.at(::fixy::index<0>()) == alloc::kLargestDoorSlotBytes + kUnitBytes + 1);
     CRUCIBLE_TEST_ASSERT(test, live_spans() == before + 1);
     {
         auto const ended = std::move(values);
@@ -378,22 +378,23 @@ void blocks_end_on_another_thread(TestRunnerCtx const& test) {
     pass(test, "  blocks_end_on_another_thread: PASSED\n");
 }
 
-// A child of a fork ends its own copies of the span and of the slot that the
-// parent took, and it takes and ends one more span.  The parent keeps its own.
+// A child of a fork ends its own copies of the large block and of the slot that the
+// parent took, and it takes and ends one more large block.  The parent keeps its own.
 void child_ends_the_blocks_of_its_parent(TestRunnerCtx const& test) {
-    Bytes slot = zeroed_bytes(kUnitBytes);
-    Bytes span = zeroed_bytes(2 * kUnitBytes);
+    Bytes slot = zeroed_bytes(alloc::kLargestDoorSlotBytes);
+    Bytes large = zeroed_bytes(2 * kUnitBytes);
     std::uint64_t const held = live_spans();
-    fp::Child child = fp::spawn_child(test, [&test, &slot, &span, held] noexcept {
+    fp::Child child = fp::spawn_child(test, [&test, &slot, &large, held] noexcept {
                           slot = zeroed_bytes(1);
-                          span = zeroed_bytes(1);
+                          large = zeroed_bytes(1);
                           CRUCIBLE_TEST_ASSERT(test, live_spans() == held - 1);
                           Bytes const again = zeroed_bytes(2 * kUnitBytes);
                           CRUCIBLE_TEST_ASSERT(test, live_spans() == held && again.size() == 2 * kUnitBytes);
                       }).expect("the test starts a child");
     fp::ChildReport const report = fp::wait(std::move(child)).expect("the test waits for its child");
     ::crucible::test::require_clean_exit(test, report);
-    CRUCIBLE_TEST_ASSERT(test, live_spans() == held && slot.size() == kUnitBytes && span.size() == 2 * kUnitBytes);
+    CRUCIBLE_TEST_ASSERT(test, live_spans() == held && slot.size() == alloc::kLargestDoorSlotBytes);
+    CRUCIBLE_TEST_ASSERT(test, large.size() == 2 * kUnitBytes);
     pass(test, "  child_ends_the_blocks_of_its_parent: PASSED\n");
 }
 
@@ -415,22 +416,22 @@ void take_and_give(std::size_t bytes, std::size_t offset, std::size_t given) noe
 }
 
 // A release whose bytes or whose address is wrong ends the process: a slot
-// with the count of a span, a span with the count of a slot, a span with more
-// bytes than it holds, and an address inside a span.
+// with the count of a large block, a large block with the count of a slot, a large
+// block with more bytes than it holds, and an address inside a large block.
 void wrong_releases_end_the_process(TestRunnerCtx const& test) {
     constexpr std::size_t slot = 4096;
-    constexpr std::size_t span = 2 * kUnitBytes;
+    constexpr std::size_t large = 2 * kUnitBytes;
     take_and_give(slot, 0, slot);
-    take_and_give(span, 0, span);
+    take_and_give(large, 0, large);
     expect_dies(
-        test, [] noexcept { take_and_give(slot, 0, 2 * kUnitBytes); }, core::TextView{"and no span starts there"});
-    expect_dies(test, [] noexcept { take_and_give(span, 0, 4096); }, core::TextView{"outside the window of the heap"});
+        test, [] noexcept { take_and_give(slot, 0, 2 * kUnitBytes); }, core::TextView{"and no block starts there"});
+    expect_dies(test, [] noexcept { take_and_give(large, 0, 4096); }, core::TextView{"outside the window of the heap"});
     expect_dies(
-        test, [] noexcept { take_and_give(span, 0, 3 * kUnitBytes); },
+        test, [] noexcept { take_and_give(large, 0, 3 * kUnitBytes); },
         core::TextView{"so the count of the release is wrong"});
     expect_dies(
-        test, [] noexcept { take_and_give(span, kUnitBytes, 2 * kUnitBytes); },
-        core::TextView{"and no span starts there"});
+        test, [] noexcept { take_and_give(large, kUnitBytes, 2 * kUnitBytes); },
+        core::TextView{"and no block starts there"});
     pass(test, "  wrong_releases_end_the_process: PASSED\n");
 }
 
@@ -543,7 +544,7 @@ void local_boxes_use_the_bin(TestRunnerCtx const& test) {
 
 // More boxes of a scope at one time than a bin holds: the takes refill the bin, the
 // ends flush it, and each box keeps its own word.  An object past the largest slot
-// is a span, which goes back at the end of its box.
+// is a large block, which goes back at the end of its box.
 void local_boxes_past_a_bin(TestRunnerCtx const& test) {
     std::uint64_t const spans = live_spans();
     bool const is_sound = ::foundation::heap::mint_heap_scope(alloc_of_test(), [spans](auto& scope) noexcept {

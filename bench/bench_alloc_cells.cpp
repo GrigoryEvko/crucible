@@ -55,10 +55,10 @@
 //   table of the allocator covers 2 GiB of addresses, so the memory and the
 //   faults of a cell can differ by one page from run to run.  When setarch -R
 //   starts the program, the addresses and thus the memory are equal in each run.
-//   The table of the program is four blocks of 1 MiB in each other cell, so each
-//   one starts from the same state of the allocator.  The four blocks touch one
-//   page of its records, so some cells of large slots have one page less than
-//   without the table.
+//   The table of the program is 32 blocks of 128 KiB in each other cell, so each
+//   one starts from the same state of the allocator.  The blocks are slots, so the
+//   slabs have their start before the base, and the large blocks have theirs in the
+//   cell that takes one.
 //   The move onto one node comes before each base.  It touches two pages that
 //   the start of the root also needs: the page of the fork epoch and the page of
 //   the identity counters.  So the memory of start_root is two pages less than
@@ -597,16 +597,18 @@ private:
 
 // ── Work ───────────────────────────────────────────────────────────────
 
-// The slots of the blocks that a cell holds, in four rows of 1 MiB.  The rows are
-// blocks of the allocator, and they stand from before the base to the end.  They
-// start the root, and each cell has the same rows, so each cell has the same
-// base.  A table of one block would be a large block, which pays the start of the
-// large blocks before the base and hides it.  The cell of start_root holds no
-// block in a slot, and it has no rows.  The owner is the thread of the cell.
+// The slots of the blocks that a cell holds, in rows of the largest slot
+// (kRowsOfTable).  The rows are blocks of the allocator, and they stand from before
+// the base to the end.  They start the root, and each cell has the same rows, so
+// each cell has the same base.  The cell of start_root holds no block in a slot, and
+// it has no rows.  The owner is the thread of the cell.
 class Held final {
 public:
-    explicit Held(Pattern pattern) noexcept
-        : rows_{make_row_(pattern), make_row_(pattern), make_row_(pattern), make_row_(pattern)} {}
+    explicit Held(Pattern pattern) noexcept {
+        if (pattern == Pattern::start_root) return;
+        for (RowIndex const row : ::fixy::IndexRange<kRowsOfTable>{})
+            rows_.set(row, make_row_());
+    }
 
     // Puts a block into the slot of the position, and gives the block that the
     // slot held.  The row leaves the table for the exchange, because an array
@@ -623,19 +625,17 @@ private:
     using Slots = ::fixy::HeapArray<::fixy::Option<Block>>;
     using Row = ::fixy::Option<Slots>;
 
-    static constexpr std::size_t kRows = 4;
-    static constexpr std::size_t kRowSlots = kMostHeld / kRows;
-    using RowIndex = ::fixy::Index<kRows>;
+    static constexpr std::size_t kRowSlots = kMostHeld / kRowsOfTable;
+    using RowIndex = ::fixy::Index<kRowsOfTable>;
 
-    [[nodiscard]] static Row make_row_(Pattern pattern) noexcept {
-        if (pattern == Pattern::start_root) return Row{};
+    [[nodiscard]] static Row make_row_() noexcept {
         return Row::some(::fixy::mint_heap_array_with<::fixy::Option<Block>>(
             kCtx.cap().alloc,
             ::fixy::HeapCount<::fixy::Option<Block>>::expect_fits(kRowSlots, "a row of the table of the held blocks"),
             [](std::size_t) noexcept { return ::fixy::Option<Block>{}; }));
     }
 
-    ::fixy::FixedArray<Row, kRows> rows_;
+    ::fixy::FixedArray<Row, kRowsOfTable> rows_{};
 };
 
 // The rounds of a pattern: enough for a steady state, and few for a block of

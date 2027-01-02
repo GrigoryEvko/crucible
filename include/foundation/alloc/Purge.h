@@ -163,6 +163,10 @@ struct PurgeCensus final {
     // The bytes of the chunks and of the spans that went back, also of a span that
     // keeps a part of its pages.
     ::foundation::core::ByteCount returned_bytes{std::size_t{0}};
+    // The free granules of 64 KiB of the large blocks whose frames went back, and the ones
+    // that the kernel refused (the purge of foundation/alloc/LargeBlocks.h).
+    ::foundation::core::ElementCount purged_granules{std::size_t{0}};
+    ::foundation::core::ElementCount refused_granules{std::size_t{0}};
     // The free pages of heaps at rest whose frames the kernel can take now (the visits of
     // foundation/alloc/HeapState.h).
     ::foundation::core::ElementCount offered_pages{std::size_t{0}};
@@ -180,6 +184,9 @@ struct PurgeCensus final {
         .purged_spans = ::foundation::core::ElementCount{total.purged_spans.raw() + more.purged_spans.raw()},
         .refused_spans = ::foundation::core::ElementCount{total.refused_spans.raw() + more.refused_spans.raw()},
         .returned_bytes = ::foundation::core::ByteCount{total.returned_bytes.raw() + more.returned_bytes.raw()},
+        .purged_granules = ::foundation::core::ElementCount{total.purged_granules.raw() + more.purged_granules.raw()},
+        .refused_granules =
+            ::foundation::core::ElementCount{total.refused_granules.raw() + more.refused_granules.raw()},
         .offered_pages = ::foundation::core::ElementCount{total.offered_pages.raw() + more.offered_pages.raw()},
     };
 }
@@ -596,16 +603,18 @@ class HostChunkPurge final : ::foundation::NoObject<HostChunkPurge> {
     friend class HostChunkPurgeDoor;
     friend class detail::RootTestingDoor;
 
-    // One step of the purge of the free spans of the process (purge_older of
-    // foundation/alloc/Spans.h).  When they have nothing more for this period, the
+    // One step of the purge of the large blocks of the process (purge_old of
+    // foundation/alloc/LargeBlocks.h), and then of its free spans (purge_older of
+    // foundation/alloc/Spans.h).  When the two have nothing more for this period, the
     // same call takes one step of the purge of the older dirty generation of the
-    // host source (purge_step of foundation/alloc/Window.h).  The two sources flip
+    // host source (purge_step of foundation/alloc/Window.h).  The three flip
     // together.  This class makes the proof of their one purger.  In a process
     // whose root is not ready, the step makes no root: it finds no chunk and no
     // span, and its progress is flipped (src/foundation/alloc/Root.cpp).
     // A flip goes to the ones that news names.
-    // Complexity: one step of each purge, so at most kSpanPurgeBytesPerStep bytes
-    // of spans and kChunkPurgeBytesPerStep bytes of chunks.
+    // Complexity: one step of each purge, so at most kLargePurgeGranules granules of large
+    // blocks, kSpanPurgeBytesPerStep bytes of spans and kChunkPurgeBytesPerStep bytes
+    // of chunks.
     [[nodiscard]] static PurgeStep step_(FlipNews news) noexcept;
 
     // Offers so many pages of the upper halves of heaps at rest, which then stand ready for a hit of a limit (the

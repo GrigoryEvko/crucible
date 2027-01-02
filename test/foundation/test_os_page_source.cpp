@@ -16,6 +16,10 @@
 // keeps each byte and the alignment of a huge page, and refuses a smaller
 // count and a reservation of two kinds of access.
 //
+// The closed parts: a read of one faults, and the door of a closed reservation
+// changes no access.  In a process that locks its later maps, a part that opens
+// takes the frame of a page at its first touch.
+//
 // The children: a read of a reserved page that no commit opened faults, a
 // range of a different reservation ends the process, also of an ended one at
 // the address of a new reservation of the same size, a range of the place that
@@ -415,7 +419,7 @@ void test_populate_by_kernel_changes_no_byte(::fixy::TestRunnerCtx const& test) 
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[make-read]: the test takes the write access of a committed range away")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[make-read]: the test takes the write access of a committed range away, and it locks the later maps of a child")
 #include <sys/mman.h>
 
 namespace {
@@ -426,6 +430,9 @@ namespace {
     std::uint8_t* const first = __builtin_addressof(*bytes.get(0).expect("a committed range holds a byte"));
     return ::mprotect(first, bytes.size(), PROT_READ) == 0;
 }
+
+// Makes the kernel lock each later map of the process, or gives false.
+[[nodiscard]] bool lock_later_maps() noexcept { return ::mlockall(MCL_FUTURE) == 0; }
 
 }  // namespace
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -1468,6 +1475,85 @@ void test_read_write_reserve(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a read-write reservation reads zero before its commit, at its alignment\n");
 }
 
+// The exit code of a child on a host that refuses a lock of the later maps, and on one with no lock at the touch.
+constexpr int kNoLock = 77;
+
+// A process that locks its later maps takes no frame for a closed part that opens.  A write takes the frame of its page,
+// and the lock holds this page.  The child has the lock limit of the host, 8 MiB as a rule, so the door can take no more.
+void test_closed_part_of_a_process_that_locks(::fixy::TestRunnerCtx const& test) {
+#if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
+    constexpr bool kLocksLaterMaps = false;
+#else
+    constexpr bool kLocksLaterMaps = CRUCIBLE_TEST_UNDER_EMULATOR == 0;
+#endif
+    if constexpr (!kLocksLaterMaps) {
+        static_cast<void>(test);
+        ::fixy::report(::fixy::Sink::Err,
+                       "[skipped] a sanitizer drops the lock of the later maps, and qemu-user locks its own memory\n");
+        return;
+    }
+    constexpr ByteCount kBytes{4 * kMebibyte};
+    fp::Child child =
+        fp::spawn_child(test, [test, kBytes] noexcept {
+            if (!lock_later_maps()) fp::exit_now(test, kNoLock);
+            os::Reservation reservation = os::reserve_closed(kBytes, os::ReserveAlignment::huge_page)
+                                              .expect("the lock limit of the host holds the reservation");
+            CRUCIBLE_TEST_ASSERT(test, reservation.open_part(reservation.whole()).is_ok());
+            std::uintptr_t const first = reservation.address_of(reservation.whole());
+            auto const resident = [&test, first]() noexcept {
+                return ::crucible::test::record_of_mapping(test, first).expect("a mapping holds it").resident_bytes;
+            };
+            CRUCIBLE_TEST_ASSERT(test, resident() == 0);
+            os::CommittedRange const committed = commit_whole(reservation);
+            *reservation.bytes_of(committed).get(0).expect("the range holds a byte") = 1;
+            CRUCIBLE_TEST_ASSERT(test, resident() == host_page_bytes());
+            // Only a decommit of a locked range takes the second advice.
+            CRUCIBLE_TEST_ASSERT(
+                test, !gives_kind(reservation.decommit(committed, os::PurgeKind::dont_need), os::PurgeKind::dont_need));
+        }).expect("the test starts a child");
+    fp::ChildReport const report = fp::wait(std::move(child)).expect("the test waits for its child");
+    if (report.is_exit_with(kNoLock)) {
+        ::fixy::report(::fixy::Sink::Err, "[skipped] the host refuses a lock of the later maps of a child\n");
+        return;
+    }
+    crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "a closed part of a process that locks its maps opens with no frame\n");
+}
+
+// The door of a closed reservation issues no change of an access, and a read of a part that nobody opened faults.  So the
+// map is closed from its first moment, and the kernel cannot join it with a written map beside it.  The open part serves.
+void test_closed_part_faults(::fixy::TestRunnerCtx const& test) {
+    fp::Child child =
+        fp::spawn_child(test, [test] noexcept {
+            os::Reservation reservation = os::reserve_closed(ByteCount{4 * kMebibyte}, os::ReserveAlignment::huge_page)
+                                              .expect("the host maps a closed reservation");
+            std::uintptr_t const first = reservation.address_of(reservation.whole());
+            os::ReservedRange const low = reservation.range(start_at(0), ByteCount{kMebibyte}).expect("a part of it");
+            CRUCIBLE_TEST_ASSERT(test, reservation.open_part(low).is_ok());
+            CRUCIBLE_TEST_ASSERT(test, read_reserved_byte(first + kMebibyte - 1) == 0);
+            ::fixy::report(::fixy::Sink::Err, "the open part reads\n");
+            std::uint8_t const byte = read_reserved_byte(first + kMebibyte);
+            ::fixy::report(::fixy::Sink::Err, "the read gave {} and did not fault\n", byte);
+        }).expect("the test starts a child");
+    fp::ChildReport const report = fp::wait(std::move(child)).expect("the test waits for its child");
+    CRUCIBLE_TEST_ASSERT(test, ::fixy::find(report.output(), ::fixy::TextView{"the open part reads"}).is_some());
+    CRUCIBLE_TEST_ASSERT(test, report.is_signaled_by(kFaultSignal)
+                                   || ::fixy::find(report.output(), ::fixy::TextView{"SEGV"}).is_some());
+    fp::Child silent = fp::spawn_child(test, [test] noexcept {
+                           // A mask of zero names each call.
+                           if (!::crucible::test::end_process_at(::crucible::test::FilteredCall{
+                                   .call = ::crucible::test::FilteredSyscall::mprotect, .mask = 0}))
+                               fp::exit_now(test, kNoLock);
+                           os::Reservation const reservation =
+                               os::reserve_closed(ByteCount{64 * kMebibyte}, os::ReserveAlignment::huge_page)
+                                   .expect("the host maps a closed reservation");
+                           CRUCIBLE_TEST_ASSERT(test, reservation.size().raw() == 64 * kMebibyte);
+                       }).expect("the test starts a child");
+    fp::ChildReport const quiet = fp::wait(std::move(silent)).expect("the test waits for its child");
+    if (!quiet.is_exit_with(kNoLock)) crucible::test::require_clean_exit(test, quiet);
+    ::fixy::check::pass(test, "a read of a closed part of a reservation faults\n");
+}
+
 void test_range_of_another_reservation_dies(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
@@ -2051,6 +2137,8 @@ int main() {
     test_read_host_memory(test);
     test_reserved_page_faults(test);
     test_read_write_reserve(test);
+    test_closed_part_of_a_process_that_locks(test);
+    test_closed_part_faults(test);
     test_range_of_another_reservation_dies(test);
     test_old_name_of_a_reservation_holds_no_range(test);
     test_end_of_a_large_reservation_writes_no_shadow(test);

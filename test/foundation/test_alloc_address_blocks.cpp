@@ -4,16 +4,19 @@
 //     The blocks of one class fill more than one unit, so the class of a block comes from the record of its own unit.
 //   - A mixed stream of blocks of up to 40 MiB: each block keeps its first and its last word until its release.
 //   - The unit 0 of a chunk of small slabs changes its class while a later unit holds blocks, and these go back.
-//   - A block of more than 2 MiB starts 64 bytes after a whole count of 2 MiB.  Each one goes back to the stack of its own
+//   - A span starts at a whole count of 2 MiB, and its block 64 bytes after that.  Each one goes back to the stack of its own
 //     class, so a second round of the same sizes maps nothing.  A block of more than 1 GiB has no stack, and it is unmapped.
 //   - Four threads give the blocks of each other back, while each heap takes blocks of changing classes.
-//   - A thread with no heap gives a slot and a span back.
+//   - A thread with no heap gives a slot and a larger block back.
 //   - A refusal of the host gives the address 0.
 //   - The heap tells its slots and its spans from the memory of another owner, also when a map of that owner starts where
 //     a span does and holds the words that stand in front of a block.
-//   - A second release of a span, an address inside of one and an address outside of the allocator end the process.
+//   - A second release of a block, an address inside of one and an address outside of the allocator end the process.
+// Each case but the one of the spans runs two times: with the large blocks, and then with none, so the slots and the spans
+// serve each size.
 
 #include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/LargeBlocks.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/OwnerMap.h>
 #include <foundation/alloc/Spans.h>
@@ -29,6 +32,7 @@
 #include <foundation/core/Quantity.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/heap/RawHeap.h>
+#include <foundation/heap/RootTesting.h>
 #include <foundation/os/PageSource.h>
 
 #include "limited_child.h"
@@ -299,6 +303,8 @@ void thread_with_no_heap_gives_back(TestRunnerCtx const& test) {
 }
 
 void refused_take_gives_no_address(TestRunnerCtx const& test) {
+    // A block past the large ones starts the span source, whose table the limit would refuse.
+    give(test, take(test, kGiB + 64, 5));
     require_clean_exit(
         test, run_under_limit(test, core::ByteCount{64 * kMiB}, [&test]() noexcept {
             // The first one is longer than all free spans of the cases before, which the take unmaps to
@@ -315,7 +321,7 @@ void heap_knows_its_own_addresses(TestRunnerCtx const& test) {
     auto const holds = [&test](std::uint64_t address) noexcept {
         return RawHeap::holds_address(test.cap(), alloc::AddressWord{address});
     };
-    for (std::size_t const bytes : core::FixedArray<std::size_t, 4>{64, 100 * 1024, 5 * kMiB, kGiB + 64}) {
+    for (std::size_t const bytes : core::FixedArray<std::size_t, 5>{64, 100 * 1024, 200 * 1024, 5 * kMiB, kGiB + 64}) {
         Held const block = take(test, bytes, 9);
         CRUCIBLE_TEST_ASSERT(test, holds(raw(block.first)));
         give(test, block);
@@ -357,15 +363,23 @@ void wrong_address_ends_the_process(TestRunnerCtx const& test) {
 
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
-    each_class_goes_back(test);
-    mixed_blocks_keep_their_words(test);
-    unit_zero_can_change_its_class(test);
+    auto const run_each_case = [&test] {
+        each_class_goes_back(test);
+        mixed_blocks_keep_their_words(test);
+        unit_zero_can_change_its_class(test);
+        threads_give_the_blocks_of_each_other(test);
+        thread_with_no_heap_gives_back(test);
+        refused_take_gives_no_address(test);
+        heap_knows_its_own_addresses(test);
+        wrong_address_ends_the_process(test);
+    };
+    run_each_case();
+    CRUCIBLE_TEST_ASSERT(test,
+                         alloc::process_large_blocks.is_open() && alloc::process_large_blocks.census().blocks == 0);
+    ::foundation::heap::RootTesting::close_large_range(test.cap());
+    pass(test, "  with no large blocks:\n");
+    run_each_case();
     span_goes_back_to_its_class(test);
-    threads_give_the_blocks_of_each_other(test);
-    thread_with_no_heap_gives_back(test);
-    refused_take_gives_no_address(test);
-    heap_knows_its_own_addresses(test);
-    wrong_address_ends_the_process(test);
     pass(test, "test_alloc_address_blocks: PASSED\n");
     return 0;
 }

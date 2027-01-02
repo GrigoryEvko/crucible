@@ -592,8 +592,10 @@ enum class SpinSite : std::uint8_t {
     // The wait for the registration of the fork sweep of the thread slots
     // (src/foundation/ThreadSlot.cpp).
     fork_sweep = 5,
-    // The wait for the start of the allocation root
-    // (src/foundation/alloc/Root.cpp).
+    // The wait for a start of the allocator: the one of its root
+    // (src/foundation/alloc/Root.cpp), and the one of the spaces of its large
+    // blocks.  The wait for the turn of such a space counts here too
+    // (src/foundation/alloc/LargeBlocks.cpp).
     root_start = 6,
     // The wait for the repair of the allocation root after a fork
     // (src/foundation/alloc/Root.cpp).

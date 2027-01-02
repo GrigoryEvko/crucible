@@ -4970,11 +4970,21 @@ target_link_libraries(test_alloc_spans PRIVATE fixy)
 foundation_test(test_alloc_span_purge PARTS large_spans small_spans cases)
 target_link_libraries(test_alloc_span_purge PRIVATE fixy)
 crucible_test_reads_emulator(test_alloc_span_purge)
-# The blocks that go back by their address alone: each class, the spans, the blocks of another thread
-# and of a thread with no heap, and wrong addresses.  The tsan preset runs it with no suppression.
+# The blocks that go back by their address alone: each class, the large blocks, the spans, the blocks of
+# another thread and of a thread with no heap, and wrong addresses.  The tsan preset runs it with no
+# suppression.
 foundation_test(test_alloc_address_blocks)
 target_link_libraries(test_alloc_address_blocks PRIVATE fixy)
 crucible_test_reads_emulator(test_alloc_address_blocks)
+# A space of the large blocks beside a model of it: each place, each frame bit, the notes, the pass of the
+# purge and a full space.
+foundation_test(test_alloc_large_space)
+target_link_libraries(test_alloc_large_space PRIVATE fixy)
+# The large blocks of the process: the pages of a block and their purge, a refused reservation, a busy
+# space, and a fork in the middle of the start, of a purge step and of the calls of four threads.
+foundation_test(test_alloc_large_blocks)
+target_link_libraries(test_alloc_large_blocks PRIVATE fixy)
+crucible_test_reads_emulator(test_alloc_large_blocks)
 # The spans with no stack whose unmap the kernel refuses: a give goes on, a later take gets
 # the span, a later unmap or a flip ends it, and four threads share such spans beside a
 # purger.  The tsan preset runs it with no suppression.

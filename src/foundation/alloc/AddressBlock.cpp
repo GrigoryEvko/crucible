@@ -5,6 +5,7 @@
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/LargeBlocks.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/OwnerMap.h>
@@ -84,18 +85,33 @@ void write_front(std::uint64_t span, SpanFront front) noexcept { *__builtin_bit_
 }  // namespace
 
 AddressWord take_of_address_cold_(core::ByteCount bytes) noexcept {
-    if (bytes.raw() > kLargestSlotBytes) return take_span_of_address(bytes);
+    core::Option<SizeClass> const size_class = class_of_rounded_bytes(bytes);
+    if (size_class.is_none()) return take_span_of_address(bytes);
+    // The door asks no bin for a class past kLargestDoorSlotBytes, and such a slot can lie in one.
+    SizeClass const found = core::Option<SizeClass>{size_class}.expect("the test above found a class");
+    HeapFront& front = current_front();
+    if (ConstantBlockDoor::holds_block(front, found)) return ConstantBlockDoor::pop(front, found);
     if (is_window_at_reserve_()) return AddressWord{0};
     return AmbientBlockDoor::take(bytes);
 }
 
+AddressWord take_large_of_address_(core::ByteCount bytes) noexcept {
+    AddressWord const block = process_large_blocks.take(bytes);
+    if (block == AddressWord{0}) [[unlikely]] {
+        return take_of_address_cold_(bytes);
+    }
+    return block;
+}
+
 bool holds_address_(AddressWord first) noexcept {
     AddressWord const word = strip_tag(first);
-    return offset_in_window(word).is_some() || front_of_block(static_cast<std::uint64_t>(word)).is_some();
+    return process_large_blocks.holds(word) || offset_in_window(word).is_some()
+        || front_of_block(static_cast<std::uint64_t>(word)).is_some();
 }
 
 void release_address_cold_(AddressWord first) noexcept {
     AddressWord const word = strip_tag(first);
+    if (process_large_blocks.try_give_address(word)) return;
     offset_in_window(word).match(
         [word](core::ByteCount offset) noexcept {
             AmbientBlockDoor::release(word, slot_bytes(class_of_slot(word, offset)));

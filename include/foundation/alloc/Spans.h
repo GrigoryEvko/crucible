@@ -88,6 +88,8 @@
 //   ends a process.
 //   A broker thread, which may wait, books huge spans (book_span of
 //   foundation/os/PageSource.h) and feeds them onto the huge stacks.
+//   The heap door asks this source only past 1 GiB, and for a block that the
+//   spaces of the process do not serve (foundation/alloc/LargeBlocks.h).
 //
 // Node stacks
 //   Each node has one stack for each class.  A stack is a list of records,

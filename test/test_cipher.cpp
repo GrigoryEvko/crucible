@@ -20,6 +20,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/check/Fixture.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/heap/RootTesting.h>
 #include <type_traits>
 
 namespace {
@@ -1180,12 +1181,20 @@ static void grow_store_file(crucible::Cipher const& cipher, ::fixy::CText path) 
 // 0.  So the read of a file of kRoomlessFileBytes fails in the child with no
 // touch of the memory of the host.  A failed assert of the body ends the
 // child, and the test writes its output.
+//
+// The heap keeps the address space that it has, and a limit takes none of it
+// back.  So the child closes the spaces of the large blocks first, and it proves
+// that its heap refuses the whole file.
 template <class Body>
 static void require_in_read_room(Body body) {
     namespace fp = ::fixy::process;
     const auto limited = [&body](fp::ForkedChild const& forked) noexcept {
+        ::foundation::heap::RootTesting::close_large_range(kTest.cap());
         CRUCIBLE_TEST_ASSERT(
             kTest, fp::limit_address_space(kTest, forked, ::foundation::core::ByteCount{kReadRoomBytes}).is_ok());
+        constexpr ::fixy::ElementCount kWholeFile{std::size_t{kRoomlessFileBytes}};
+        CRUCIBLE_TEST_ASSERT(kTest, ::fixy::try_mint_heap_array_zeroed<std::byte>(g_test.alloc, kWholeFile).is_err()
+                                        && "the heap of the child has no room for the whole file");
         body();
     };
     fp::Child child = fp::spawn_child(kTest, limited).expect("the test starts a child");

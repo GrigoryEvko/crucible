@@ -10,6 +10,7 @@
 #include <foundation/alloc/FreePages.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/HeldMemory.h>
+#include <foundation/alloc/LargeBlocks.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Orphans.h>
 #include <foundation/alloc/Purge.h>
@@ -1075,16 +1076,19 @@ struct RootDoor {
     [[nodiscard]] static SpanSource& spans(AllocRoot& root) noexcept { return *root.spans_.get(); }
 
     // One step of the purge of the host, after the init, for the one purger of the
-    // host (the purge of the host).  The two sources flip in one call.  A carried step
-    // of the spans takes no step of the chunks, and a carried step of the chunks does
-    // not flip the spans.  Their older stacks are empty then, so the next step finds
-    // nothing in them and goes on with the chunks.  A page is due only in a period that the
-    // heaps heard of.
+    // host (the purge of the host).  The three sources flip in one call.  A carried step
+    // of the large blocks or of the spans takes no step of the next source, and a carried
+    // step of the chunks flips none.  The sources before it have nothing old then, so the
+    // next step finds nothing in them and goes on with the chunks.  A page is due only in a
+    // period that the heaps heard of.
     [[nodiscard]] static PurgeStep purge_host(AllocRoot& root, FlipNews news,
                                               ChunkPurgeWriter<HostChunkPurge> const& chunk_writer,
                                               SpanPurgeWriter<HostChunkPurge> const& span_writer) noexcept {
-        PurgeStep const spans = root.spans_.get()->purge_older(span_writer);
+        PurgeStep const blocks = process_large_blocks.purge_old(span_writer);
+        if (blocks.progress == PurgeProgress::carried) return blocks;
+        PurgeStep spans = root.spans_.get()->purge_older(span_writer);
         process_shortage.note_returned(spans.census.returned_bytes);
+        spans.census = add_census(blocks.census, spans.census);
         if (spans.progress == PurgeProgress::carried) return spans;
         // The heaps at rest come before the chunks, because the step of the chunks flips.
         PurgeStep visits = visit_for_shortage(root, chunk_writer);
@@ -1094,6 +1098,7 @@ struct RootDoor {
         process_shortage.note_returned(chunks.census.returned_bytes);
         bool is_due = false;
         if (chunks.progress == PurgeProgress::flipped) {
+            process_large_blocks.flip(span_writer);
             root.spans_.get()->flip(span_writer);
             // One thread with a filter can have refused the call for many ranges for each thread.
             os::ask_again_for_ranges();

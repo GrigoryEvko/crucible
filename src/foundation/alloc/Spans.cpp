@@ -8,6 +8,7 @@
 #include <foundation/Platform.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/HeldMemory.h>
+#include <foundation/alloc/LargeBlocks.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Purge.h>
 #include <foundation/alloc/RecordLease.h>
@@ -318,12 +319,6 @@ namespace {
 }
 
 [[nodiscard]] AddressWord word_of(std::uintptr_t address) noexcept { return AddressWord{std::uint64_t{address}}; }
-
-[[noreturn]] CRUCIBLE_COLD void die_no_span(AddressWord first, core::ByteCount bytes) noexcept {
-    core::fatal("foundation: a release of {} bytes gave the address {} to the allocator, and no span starts there.  "
-                "A block of more than 2 MiB is a span, so the address or the count of the release is wrong",
-                bytes.raw(), static_cast<std::uint64_t>(first));
-}
 
 }  // namespace
 
@@ -1116,12 +1111,12 @@ void SpanSource::give_(SpanBuilt record) noexcept {
 void SpanSource::give_at_(AddressWord first, core::ByteCount bytes) noexcept {
     core::Option<SpanBuilt> named = units_.record_at_(first);
     if (named.is_none()) [[unlikely]] {
-        die_no_span(first, bytes);
+        detail::refuse_block_release_(first, bytes);
     }
     SpanBuilt const record = std::move(named).expect("the test above found a record");
     auto const given = records_.view().at(record);
     if (word_of(given->first_) != first) [[unlikely]] {
-        die_no_span(first, bytes);
+        detail::refuse_block_release_(first, bytes);
     }
     if (bytes > given->mapped_bytes_) [[unlikely]] {
         core::fatal("foundation: a release of {} bytes gave back a span of {} bytes, so the count of the release is "

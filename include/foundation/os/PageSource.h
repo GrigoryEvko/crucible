@@ -27,6 +27,23 @@
 //   it with a neighbor area.  A merge holds the lock of the neighbor area, and
 //   each fault in that area waits for the lock of the whole map then.
 //
+// Closed parts
+//   reserve_closed(bytes, alignment) is for an owner of far more address space
+//   than it uses.  Each part is closed at first, and open_part(range) opens one
+//   before its first touch.  A touch of a closed part ends the process with
+//   SIGSEGV.  A commit of such a reservation issues no call, so it does not open
+//   the part.
+//   After mlockall(MCL_FUTURE), the kernel gives each part that opens all its
+//   frames.  So the door asks for a lock of each page at its first touch
+//   (MLOCK_ONFAULT) when the process locks the reservation.  Each page that the
+//   process uses is then locked, as the program wants, and no other page has a
+//   frame.  mlockall(MCL_CURRENT) gives each map that the process can write all its
+//   frames, whatever lock it had, and it gives a closed part none.
+//   No door closes a part again.  The kernel can join a map that the process can
+//   write with a written map beside it.  When a part of that map then closes, it
+//   counts as written memory, and the core dump of the process walks each page of
+//   it.  For 32 TiB, that walk takes hours.
+//
 // Ranges
 //   A ReservedRange is a part of one reservation: an offset from its first
 //   byte and a count of bytes, each a whole count of pages.  Only range() and
@@ -362,7 +379,8 @@ enum class ReserveAccess : std::uint8_t {
     // The map gave no access.  A commit can have opened some parts since then, and the
     // reservation does not know which ones, so each commit asks the kernel.
     none,
-    // Each page has read and write access, as reserve_read_write and commit_whole_ give.
+    // Each page has read and write access, as reserve_read_write and commit_whole_ give.  In a reservation of
+    // reserve_closed, only the parts that its owner opened have it (the closed parts).
     read_write,
 };
 
@@ -831,6 +849,11 @@ public:
     // that the span source mapped, so its commit issues no call.
     [[nodiscard]] core::Result<CommittedRange, Errno> commit(ReservedRange const& range) noexcept;
 
+    // Opens a range of a reservation of reserve_closed for each read and write
+    // (the closed parts).  A reservation of reserve ends the process, because its
+    // commit opens a range.  Complexity: one call.
+    [[nodiscard]] core::Result<core::Unit, Errno> open_part(ReservedRange const& range) noexcept;
+
     // The part of bytes at start of a committed range, which has the access of
     // the range, so the door issues no call.  It gives none when start or
     // bytes is not a whole count of pages, when bytes is zero, or when the part
@@ -1013,6 +1036,10 @@ private:
     // reference to a Reservation, which is not Shareable.  Complexity: one call.
     [[nodiscard]] core::Result<CommittedRange, Errno> commit_whole_() noexcept;
 
+    // For a fresh reservation of a process that can lock its maps: no page gets a frame before its first touch, and that
+    // touch then locks the page (the closed parts).  Complexity: one call, and three for a locked map.
+    [[nodiscard, gnu::cold]] core::Result<core::Unit, Errno> lock_at_touch_() noexcept;
+
     // A range of this reservation at offset of bytes.
     [[nodiscard]] ReservedRange range_at_(std::size_t offset, std::size_t bytes) const noexcept;
 
@@ -1065,6 +1092,10 @@ inline DecommitRangeSet Reservation::decommit_all(DecommitRanges const& ranges) 
 // The same reserve, mapped for reads and writes at once.  A commit of its
 // range changes no access.
 [[nodiscard]] core::Result<Reservation, Errno> reserve_read_write(ByteCount bytes, ReserveAlignment alignment) noexcept;
+
+// The same reserve, whose owner opens each part with open_part before its first
+// touch (the closed parts).  A commit of its range issues no call.
+[[nodiscard]] core::Result<Reservation, Errno> reserve_closed(ByteCount bytes, ReserveAlignment alignment) noexcept;
 
 // The same reserve, refused with enomem and with no call for a count of
 // bytes above the cap.

@@ -2131,6 +2131,9 @@ int main() {
     // The claim here gives each child that row, so a child counts only the
     // rows of the allocator.
     static_cast<void>(::foundation::current_thread_slot());
+    // The refusals of this file are the ones of the span source.  The heap door asks it only when the range of the
+    // large blocks is closed, so each child starts with a closed one.
+    ::foundation::heap::RootTesting::close_large_range(test.cap());
     ::crucible::test::TestPart part{};
     if (part.runs("limits")) test_limits(test);
     if (part.runs("flips")) test_flips(test);

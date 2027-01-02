@@ -105,35 +105,44 @@ using Refusal = ::foundation::alloc::TakeRefusal;
     return ByteCount{(bytes + (alignment - 1)) & ~(alignment - 1)};
 }
 
-// The block of a request from the bin of its class, or none when the bin is empty
-// or the request has no class.  It is the whole hot path of the two plain takes,
-// and it writes nothing when it gives none.  So a take leaves it for its cold path
-// with the two words of the request as they came, and it needs no frame, no spill
-// and no test of a null pointer.
-[[nodiscard, gnu::always_inline]] inline Option<::foundation::alloc::AddressWord>
-pop_ready_block_(std::size_t bytes, std::size_t alignment) noexcept {
+// A take that starts again from the two words of a request.
+using ColdTake = void* (*)(std::size_t, std::size_t) noexcept;
+
+// The block of a request from the bin of its class.  An empty bin leaves for the
+// take TakeSlot, and a request of more than 128 KiB for the take TakeLarge.  It is the
+// whole hot path of the two plain takes, and it writes nothing when it leaves.  So
+// a cold take gets the two words of the request as they came, and the hot path
+// needs no frame, no spill and no test of a null pointer.
+template <ColdTake TakeSlot, ColdTake TakeLarge>
+[[nodiscard, gnu::always_inline]] inline void* take_ready_block_(std::size_t bytes, std::size_t alignment) noexcept {
     using Door = ::foundation::alloc::detail::ConstantBlockDoor;
-    Option<::foundation::alloc::SizeClass> const size_class = ::foundation::alloc::detail::class_of_last_byte_(
-        ::foundation::alloc::detail::last_byte_of_request_(bytes, alignment));
+    Option<::foundation::alloc::SizeClass> const size_class =
+        ::foundation::alloc::detail::class_of_last_byte_<::foundation::alloc::kDoorClassCount>(
+            ::foundation::alloc::detail::last_byte_of_request_(bytes, alignment));
     if (size_class.is_none()) [[unlikely]] {
-        return none;
+        return TakeLarge(bytes, alignment);
     }
     ::foundation::alloc::SizeClass const found =
         Option<::foundation::alloc::SizeClass>{size_class}.expect("the test above found a class");
     ::foundation::alloc::HeapFront& front = ::foundation::alloc::current_front();
     if (!Door::holds_block(front, found)) [[unlikely]] {
-        return none;
+        return TakeSlot(bytes, alignment);
     }
-    return Option<::foundation::alloc::AddressWord>::some(Door::pop(front, found));
+    return __builtin_bit_cast(void*, Door::pop(front, found));
 }
 
-// The storage of bytes at the alignment from the allocator of the base, or
-// null when it refuses.  The alignment of a Layout is at most 2 MiB, where
-// each block of more than 2 MiB starts, so the door tests no alignment.  Each
-// door shares this pick.
+// The storage of bytes at the alignment from a slab or from the span source, or
+// null when the allocator refuses.  The alignment of a Layout is at most 2 MiB, where
+// each span starts, so this take tests no alignment.
 [[nodiscard, gnu::always_inline]] inline void* take_or_null_(std::size_t bytes, std::size_t alignment) noexcept {
     return __builtin_bit_cast(void*,
                               ::foundation::alloc::detail::AmbientBlockDoor::take(rounded_request_(bytes, alignment)));
+}
+// The same for a request of more than 128 KiB, from the large blocks first.  It needs
+// more registers, so a refill of a bin does not share a function with it.
+[[nodiscard, gnu::always_inline]] inline void* take_large_or_null_(std::size_t bytes, std::size_t alignment) noexcept {
+    return __builtin_bit_cast(void*, ::foundation::alloc::detail::AmbientBlockDoor::take_large(
+                                         rounded_request_(bytes, alignment), alignment));
 }
 
 // The same storage for a thread that writes its first written_now bytes now and that
@@ -158,6 +167,12 @@ pop_ready_block_(std::size_t bytes, std::size_t alignment) noexcept {
 // decides one time, before the take: a test of the size after the take joins
 // the test of null, and -fharden-compares doubles the compound condition.
 [[nodiscard, gnu::always_inline]] inline void* take_zeroed_or_null_(std::size_t bytes, std::size_t alignment) noexcept {
+    ByteCount const rounded = rounded_request_(bytes, alignment);
+    if (rounded.raw() > ::foundation::alloc::kLargestDoorSlotBytes) [[unlikely]] {
+        void* const large = __builtin_bit_cast(
+            void*, ::foundation::alloc::detail::AmbientBlockDoor::take_zeroed_large(rounded, alignment));
+        if (large != nullptr) return large;
+    }
     if (!is_slot_request_(bytes, alignment)) [[unlikely]] {
         return __builtin_bit_cast(
             void*, ::foundation::alloc::detail::AmbientBlockDoor::take_zeroed_span(rounded_request_(bytes, alignment)));
@@ -190,21 +205,30 @@ pop_ready_block_(std::size_t bytes, std::size_t alignment) noexcept {
     return storage;
 }
 
-// The cold path of a release: a full bin, a block of another heap whose envelope
-// is full or not open, a span, and an address that the allocator refuses.  It
-// starts the release again from its two words.
-[[gnu::cold, gnu::noinline]] void give_storage_cold_(void* storage, ByteCount bytes) noexcept {
+// The two cold paths of a release.  Each one starts the release again from its two
+// words.  The first one has a full bin, a block of another heap whose envelope is
+// full or not open, and an address that the allocator refuses.  The second one has a
+// large block and a span.  Its give needs more registers, so a flush of a bin does
+// not share a function with it.
+[[gnu::cold, gnu::noinline]] void give_slot_cold_(void* storage, ByteCount bytes) noexcept {
     ::foundation::alloc::detail::AmbientBlockDoor::release(
+        __builtin_bit_cast(::foundation::alloc::AddressWord, storage), bytes);
+}
+[[gnu::cold, gnu::noinline]] void give_large_cold_(void* storage, ByteCount bytes) noexcept {
+    ::foundation::alloc::detail::AmbientBlockDoor::release_large(
         __builtin_bit_cast(::foundation::alloc::AddressWord, storage), bytes);
 }
 
 // The storage of the rounded bytes back to the allocator of the base.  The hot
-// path changes nothing when it gives false, so the cold path gets the same words.
+// path changes nothing when it releases nothing, so a cold path gets the same words.
 [[gnu::always_inline]] inline void give_storage_(void* storage, ByteCount bytes) noexcept {
-    if (!::foundation::alloc::detail::AmbientBlockDoor::try_release(
-            __builtin_bit_cast(::foundation::alloc::AddressWord, storage), bytes)) [[unlikely]] {
-        give_storage_cold_(storage, bytes);
-    }
+    using ::foundation::alloc::detail::ReleaseNeed;
+    ReleaseNeed const need = ::foundation::alloc::detail::AmbientBlockDoor::try_release(
+        __builtin_bit_cast(::foundation::alloc::AddressWord, storage), bytes);
+    if (need == ReleaseNeed::none) [[likely]]
+        return;
+    if (need == ReleaseNeed::release_slot) return give_slot_cold_(storage, bytes);
+    give_large_cold_(storage, bytes);
 }
 
 #else
@@ -348,38 +372,52 @@ storage_or_end_(Result<void*, Refusal> second, std::size_t bytes, std::size_t al
 #if CRUCIBLE_TAKES_FROM_THE_BASE_
 namespace {
 
-// The cold path of the plain take: the refill of a bin, a span, the claim of a
-// heap, and the end of the process at a refusal.  It starts the take again from
-// its two words.
-[[nodiscard, gnu::cold, gnu::noinline, gnu::returns_nonnull]] void* take_cold_(std::size_t bytes,
-                                                                               std::size_t alignment) noexcept {
+// The paths of the plain take behind the bins, with the end of the process at a
+// refusal: the refill of a bin and the claim of a heap, and a large block or a span.
+// Each one starts the take again from its two words.  A large block comes at each take
+// from the second one, so that path has no mark for cold code, which would make it small
+// and not fast.
+[[nodiscard, gnu::cold, gnu::noinline, gnu::returns_nonnull]] void* take_slot_cold_(std::size_t bytes,
+                                                                                    std::size_t alignment) noexcept {
     void* const storage = take_or_null_(bytes, alignment);
     if (storage == nullptr) [[unlikely]] {
         return storage_or_end_(ask_storage_(bytes, alignment), bytes, alignment);
     }
     return storage;
 }
-
-// The same path for the take that can fail, with a null pointer for a refusal.
-[[nodiscard, gnu::cold, gnu::noinline]] void* try_take_cold_(std::size_t bytes, std::size_t alignment) noexcept {
-    return take_or_null_(bytes, alignment);
+[[nodiscard, gnu::noinline, gnu::returns_nonnull]] void* take_large_apart_(std::size_t bytes,
+                                                                           std::size_t alignment) noexcept {
+    void* const storage = take_large_or_null_(bytes, alignment);
+    if (storage == nullptr) [[unlikely]] {
+        return storage_or_end_(ask_storage_(bytes, alignment), bytes, alignment);
+    }
+    return storage;
 }
 
-// The same path for the take of a block that goes back by its address alone.
-[[nodiscard, gnu::cold, gnu::noinline]] void* try_take_of_address_cold_(std::size_t bytes) noexcept {
-    return __builtin_bit_cast(
-        void*, ::foundation::alloc::detail::take_of_address_cold_(rounded_request_(bytes, kAddressBlockAlignment)));
+// The same paths for the take that can fail, with a null pointer for a refusal.
+[[nodiscard, gnu::cold, gnu::noinline]] void* try_take_slot_cold_(std::size_t bytes, std::size_t alignment) noexcept {
+    return take_or_null_(bytes, alignment);
+}
+[[nodiscard, gnu::noinline]] void* try_take_large_apart_(std::size_t bytes, std::size_t alignment) noexcept {
+    return take_large_or_null_(bytes, alignment);
+}
+
+// The same paths for the take of a block that goes back by its address alone.
+[[nodiscard, gnu::cold, gnu::noinline]] void* try_take_of_address_cold_(std::size_t bytes,
+                                                                        std::size_t alignment) noexcept {
+    return __builtin_bit_cast(void*,
+                              ::foundation::alloc::detail::take_of_address_cold_(rounded_request_(bytes, alignment)));
+}
+[[nodiscard, gnu::noinline]] void* try_take_large_of_address_apart_(std::size_t bytes, std::size_t alignment) noexcept {
+    return __builtin_bit_cast(void*,
+                              ::foundation::alloc::detail::take_large_of_address_(rounded_request_(bytes, alignment)));
 }
 
 }  // namespace
 
 void* heap_take_words_(RawDoorWords::Bytes asked, RawDoorWords::Alignment aligned) noexcept {
-    std::size_t const bytes = std::to_underlying(asked);
-    std::size_t const alignment = std::to_underlying(aligned);
-    for (::foundation::alloc::AddressWord const ready : pop_ready_block_(bytes, alignment)) {
-        return __builtin_bit_cast(void*, ready);
-    }
-    return take_cold_(bytes, alignment);
+    return take_ready_block_<take_slot_cold_, take_large_apart_>(std::to_underlying(asked),
+                                                                 std::to_underlying(aligned));
 }
 #else
 void* heap_take_words_(RawDoorWords::Bytes asked, RawDoorWords::Alignment aligned) noexcept {
@@ -410,10 +448,7 @@ void* heap_try_take_words_(RawDoorWords::Bytes asked, RawDoorWords::Alignment al
     std::size_t const bytes = std::to_underlying(asked);
     std::size_t const alignment = std::to_underlying(aligned);
 #if CRUCIBLE_TAKES_FROM_THE_BASE_
-    for (::foundation::alloc::AddressWord const ready : pop_ready_block_(bytes, alignment)) {
-        return __builtin_bit_cast(void*, ready);
-    }
-    return try_take_cold_(bytes, alignment);
+    return take_ready_block_<try_take_slot_cold_, try_take_large_apart_>(bytes, alignment);
 #else
     return take_or_null_(bytes, alignment);
 #endif
@@ -460,10 +495,8 @@ void heap_release_storage_(void* storage, RawDoorWords::Bytes rounded) noexcept 
 void* heap_try_take_of_address_(RawDoorWords::Bytes asked) noexcept {
     std::size_t const bytes = std::to_underlying(asked);
 #if CRUCIBLE_TAKES_FROM_THE_BASE_
-    for (::foundation::alloc::AddressWord const ready : pop_ready_block_(bytes, kAddressBlockAlignment)) {
-        return __builtin_bit_cast(void*, ready);
-    }
-    return try_take_of_address_cold_(bytes);
+    return take_ready_block_<try_take_of_address_cold_, try_take_large_of_address_apart_>(bytes,
+                                                                                          kAddressBlockAlignment);
 #else
     return take_or_null_(bytes, kAddressBlockAlignment);
 #endif

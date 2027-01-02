@@ -2,8 +2,9 @@
 """The heap of Crucible gives the memory of the CPU tensors of PyTorch, when the switch is on (tensor_memory.h).
 
 Each case runs in a child of its own, because the first session of a process decides for the whole process.  A block of
-the heap past 2 MiB has a mark in front of it (src/foundation/alloc/AddressBlock.cpp), and a block of the C library has
-none, so a case tells the two apart by the mark.
+the heap of more than 128 KiB starts at a whole count of 64 KiB (foundation/alloc/LargeBlocks.h).  The C library maps
+each block of more than 1 MiB on its own here, and such a block starts 64 bytes after the start of a page.  So a case
+tells the two apart by the address.
 
     off         with no variable, and with a value that is not 1, each tensor keeps the memory of PyTorch
     outlives    a tensor of before the session, one of the session and one of after it keep their values, and each one
@@ -55,14 +56,15 @@ from crucible_native import CrucibleNative
 
 LARGE = 3 << 20
 os.environ.pop("CRUCIBLE_TENSOR_MEMORY", None)
+# M_MMAP_THRESHOLD of malloc.h.  A set threshold does not move, so the C library keeps no freed block of this size.
+assert ctypes.CDLL(None).mallopt(-3, 1 << 20) == 1
 
 def turn_on():
     os.environ["CRUCIBLE_TENSOR_MEMORY"] = "1"
 
 def is_of_the_heap(tensor):
-    # The tensor holds more than 2 MiB.  Its span starts 64 bytes in front of it, and the mark is the second word there.
-    span = tensor.data_ptr() - 64
-    return span % (2 << 20) == 0 and ctypes.c_uint64.from_address(span + 8).value == span ^ 0x6B9F3D1C57A2E84D
+    # The tensor holds more than 1 MiB.
+    return tensor.data_ptr() % (64 << 10) == 0
 
 def make_large(value):
     return torch.full((LARGE,), value, dtype=torch.uint8)
@@ -147,7 +149,7 @@ print("the allocator of a higher priority stays, and the session tells it")
 OTHER_AFTER = PRELUDE + """
 turn_on()
 with CrucibleNative():
-    # A slot and a span.
+    # A slot and a large block.
     buffers = [torch.full((count,), 2.0).to_mkldnn() for count in (1000, 5 << 20)]
 torch._C._set_default_mobile_cpu_allocator()
 buffers.clear()
@@ -331,7 +333,7 @@ print("the profiler shows the same bytes")
 ONEDNN = PRELUDE + """
 turn_on()
 def make_buffers():
-    # Some sizes of a slot, and some of a span.
+    # Some sizes of a slot, and some of a large block.
     return [torch.full((count,), 2.0).to_mkldnn() for count in (3, 1000, 100000, 700000, 1 << 20, 5 << 20)]
 
 def holds_each(buffers):

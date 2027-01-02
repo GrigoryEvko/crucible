@@ -1,0 +1,747 @@
+// The large blocks of the process (foundation/alloc/LargeBlocks.h): the reservation of their spaces, their pages, and
+// a fork in the middle of each step.  test_alloc_large_space.cpp holds the cases of one space alone.
+//
+//   - A block starts at a whole count of 64 KiB, and it takes no page before its first write.  No byte and more than
+//     1 GiB give no block.
+//   - A zeroed take reads zero in each byte of a block that an owner wrote, and it writes nothing in a fresh one.
+//   - A block that nobody takes for a whole period gives its pages back, at most 32 MiB in one step.  A block that a
+//     take needs in each period keeps them.  The count of the held memory follows the pages.
+//   - Pages that the kernel refuses to take stay, and the purge ends.
+//   - Each space of a node serves, and then a take gives no block.
+//   - A process whose limit refuses the reservation gets no large block, and the heap door gives a slot or a span.
+//   - The process can write 32 MiB of a space first, and then the pieces that its blocks need, and no granule after them.
+//     Two pieces beside each other stay two mappings.  A take whose piece the kernel refuses to open gives no block and
+//     keeps no granule.
+//   - A take that finds a busy space goes to the next one, and a give there does not wait.
+//   - A thread that moved to another node takes the memory that it freed, while the pages have their frames.
+//   - A fork in the middle of the start of the reservation: the child makes one of its own.
+//   - A take that meets the start of another thread of its process waits for its end.  Then it gets a block, and none when
+//     the host refused the reservation.
+//   - A fork in the middle of a turn: the child takes no block of that space, and it can give one back there.  With each
+//     turn of the node cut off, the heap door still serves the child.
+//   - A fork in the middle of a step of the purge: no block of the child has a granule of the call, and the purge of the
+//     child takes the pages of that call too.
+//   - Forks while four threads take and give and a fifth one purges.  Each child takes, writes, reads and gives blocks,
+//     and its purge ends.  No granule of the child has two owners.
+
+#include <foundation/alloc/HeldMemory.h>
+#include <foundation/alloc/LargeBlocks.h>
+#include <foundation/alloc/LargeSpace.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/alloc/OwnerMap.h>
+#include <foundation/alloc/Purge.h>
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/Process.h>
+#include <fixy/os/Sched.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/AlignedBytes.h>
+#include <foundation/Platform.h>
+#include <foundation/algebra/lattices/AffinityLattice.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Quantity.h>
+#include <foundation/core/Report.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/heap/RawHeap.h>
+#include <foundation/heap/RootTesting.h>
+#include <foundation/os/Errno.h>
+#include <foundation/os/MapWords.h>
+#include <foundation/os/PageSource.h>
+#include <foundation/os/Poison.h>
+
+#include "../filtered_call.h"
+#include "limited_child.h"
+#include "philox_stream.h"
+#include "smaps_record.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+namespace alloc = ::foundation::alloc;
+namespace core = ::foundation::core;
+namespace fp = ::fixy::process;
+namespace os = ::foundation::os;
+
+using ::crucible::test::PhiloxStream;
+using ::crucible::test::require_clean_exit;
+using ::fixy::TestRunnerCtx;
+using ::fixy::check::pass;
+using ::foundation::heap::RawHeap;
+using ::foundation::heap::RootTesting;
+
+constexpr std::size_t kGranule = alloc::kGranuleBytes;
+constexpr std::size_t kPiece = 512 * kGranule;
+constexpr std::size_t kMiB = std::size_t{1} << 20;
+constexpr std::size_t kGiB = std::size_t{1} << 30;
+constexpr std::size_t kPageBytes = 4096;
+constexpr alloc::AddressWord kNoBlock{0};
+
+[[nodiscard]] TestRunnerCtx context_of_test() noexcept { return TestRunnerCtx{::foundation::effects::testing::test()}; }
+
+[[nodiscard]] std::uint64_t raw(alloc::AddressWord address) noexcept { return static_cast<std::uint64_t>(address); }
+
+[[nodiscard]] alloc::AddressWord take(std::size_t bytes) noexcept {
+    return alloc::process_large_blocks.take(core::ByteCount{bytes});
+}
+void give(TestRunnerCtx const& test, alloc::AddressWord first, std::size_t bytes) noexcept {
+    CRUCIBLE_TEST_ASSERT(test, alloc::process_large_blocks.try_give(first, core::ByteCount{bytes}));
+}
+[[nodiscard]] alloc::LargeSpace::Census census() noexcept { return alloc::process_large_blocks.census(); }
+
+// Writes the word at the start of each step of the block, and tells if each of these words still is there.
+void write_words(TestRunnerCtx const& test, alloc::AddressWord first, std::size_t bytes, std::size_t step,
+                 std::uint64_t word) noexcept {
+    for (std::size_t offset = 0; offset < bytes; offset += step)
+        RawHeap::write_first_word(test.cap(), alloc::AddressWord{raw(first) + offset}, word);
+}
+[[nodiscard]] bool holds_words(TestRunnerCtx const& test, alloc::AddressWord first, std::size_t bytes, std::size_t step,
+                               std::uint64_t word) noexcept {
+    bool is_whole = true;
+    for (std::size_t offset = 0; offset < bytes; offset += step)
+        is_whole = is_whole && RawHeap::read_first_word(test.cap(), alloc::AddressWord{raw(first) + offset}) == word;
+    return is_whole;
+}
+
+// The one purger of the large blocks of the test.
+class TestPurger final {
+public:
+    [[nodiscard]] static alloc::PurgeStep step() noexcept {
+        alloc::SpanPurgeWriter<TestPurger> const writer{};
+        return alloc::process_large_blocks.purge_old(writer);
+    }
+    static void flip() noexcept {
+        alloc::SpanPurgeWriter<TestPurger> const writer{};
+        alloc::process_large_blocks.flip(writer);
+    }
+    // The steps of one period and its flip, and the sum of their censuses.
+    [[nodiscard]] static alloc::PurgeCensus run_period() noexcept {
+        alloc::PurgeStep one = step();
+        alloc::PurgeCensus total = one.census;
+        while (one.progress == alloc::PurgeProgress::carried) {
+            one = step();
+            total = alloc::add_census(total, one.census);
+        }
+        flip();
+        return total;
+    }
+};
+
+// The resident bytes of the mappings that hold the block.
+[[nodiscard]] std::uint64_t resident_at(TestRunnerCtx const& test, alloc::AddressWord first,
+                                        std::size_t bytes) noexcept {
+    std::uint64_t resident = 0;
+    for (std::uint64_t at = raw(first); at < raw(first) + bytes;) {
+        auto const record = ::crucible::test::record_of_mapping(test, at).expect("a mapping holds the block");
+        resident += record.resident_bytes;
+        at = record.range.end;
+    }
+    return resident;
+}
+
+template <class Body>
+void run_child(TestRunnerCtx const& test, Body const& body) {
+    constexpr fp::WaitLimit kChildLimit{60000};
+    fp::ChildReport const report =
+        fp::wait_within(fp::spawn_child(test, body).expect("the test starts a child"), kChildLimit)
+            .expect("the test waits for its child");
+    CRUCIBLE_TEST_ASSERT(test, !report.is_ended_at_limit());
+    require_clean_exit(test, report);
+}
+
+// Gives the pages of each free granule back.  A granule waits for two passes.
+void purge_each_free_granule(TestRunnerCtx const& test) {
+    for (int period = 0; period < 3; ++period)
+        static_cast<void>(TestPurger::run_period());
+    alloc::LargeSpace::Census const facts = census();
+    CRUCIBLE_TEST_ASSERT(test, facts.is_whole && facts.blocks == 0 && facts.framed_granules == 0);
+}
+
+void blocks_start_at_granules(TestRunnerCtx const& test) {
+    CRUCIBLE_TEST_ASSERT(test, take(0) == kNoBlock && take(kGiB + 1) == kNoBlock);
+    for (std::size_t const bytes :
+         core::FixedArray<std::size_t, 6>{128 * 1024 + 1, 2 * kMiB, 3 * kMiB, 32 * kMiB, 64 * kMiB, kGiB}) {
+        alloc::AddressWord const first = take(bytes);
+        CRUCIBLE_TEST_ASSERT(test, first != kNoBlock);
+        std::uint64_t const before = resident_at(test, first, bytes);
+        alloc::AddressWord const second = take(bytes);
+        CRUCIBLE_TEST_ASSERT(test, second != kNoBlock);
+        CRUCIBLE_TEST_ASSERT(test, raw(first) % kGranule == 0 && raw(second) % kGranule == 0);
+        CRUCIBLE_TEST_ASSERT(test, raw(second) >= raw(first) + bytes || raw(first) >= raw(second) + bytes);
+        // A take costs no page, and a write costs the page of its bytes, when no block before had that page.
+        CRUCIBLE_TEST_ASSERT(test, resident_at(test, first, bytes) == before);
+        std::uint64_t const empty = resident_at(test, second, bytes);
+        write_words(test, second, kPageBytes, kPageBytes, 7);
+        std::uint64_t const written = resident_at(test, second, bytes) - empty;
+        CRUCIBLE_TEST_ASSERT(test, written == 0 || written == kPageBytes);
+        give(test, first, bytes);
+        give(test, second, bytes);
+    }
+    CRUCIBLE_TEST_ASSERT(test, census().blocks == 0 && census().is_whole);
+    pass(test, "  blocks_start_at_granules: PASSED\n");
+}
+
+// The sizes of this case are the ones of no other case, so no note of an earlier block picks a place.
+void zeroed_block_reads_zero(TestRunnerCtx const& test) {
+    purge_each_free_granule(test);
+    constexpr std::size_t kBytes = 81 * kGranule;
+    constexpr std::size_t kSmaller = 45 * kGranule + 100;
+    alloc::AddressWord const written = take(kBytes);
+    write_words(test, written, kBytes, 64, 0xA5A5A5A5A5A5A5A5U);
+    give(test, written, kBytes);
+    // The smaller block clears its own bytes alone, so the rest keeps the words for the next one.
+    alloc::AddressWord const smaller = alloc::process_large_blocks.take_zeroed(core::ByteCount{kSmaller});
+    CRUCIBLE_TEST_ASSERT(test, smaller == written && holds_words(test, smaller, 45 * kGranule + 64, 64, 0));
+    CRUCIBLE_TEST_ASSERT(
+        test, os::kPoisonEndsAccess
+                  || RawHeap::read_first_word(test.cap(), alloc::AddressWord{raw(smaller) + 46 * kGranule}) != 0);
+    give(test, smaller, kSmaller);
+    alloc::AddressWord const whole = alloc::process_large_blocks.take_zeroed(core::ByteCount{kBytes});
+    CRUCIBLE_TEST_ASSERT(test, whole == written && holds_words(test, whole, kBytes, 64, 0));
+    // The block past it is fresh, and its zeros cost no page.
+    alloc::AddressWord const fresh = alloc::process_large_blocks.take_zeroed(core::ByteCount{300 * kMiB});
+    CRUCIBLE_TEST_ASSERT(test, resident_at(test, whole, 300 * kMiB) < kBytes + kMiB);
+    give(test, fresh, 300 * kMiB);
+    give(test, whole, kBytes);
+    pass(test, "  zeroed_block_reads_zero: PASSED\n");
+}
+
+void idle_block_gives_its_pages_back(TestRunnerCtx const& test) {
+    constexpr std::size_t kBusyBytes = 4 * kMiB;
+    constexpr std::size_t kIdleBytes = 38 * kMiB;
+    constexpr std::size_t kBoth = kBusyBytes + kIdleBytes;
+    purge_each_free_granule(test);
+    std::size_t const held = alloc::process_held_memory.held().raw();
+    alloc::AddressWord const busy = take(kBusyBytes);
+    alloc::AddressWord const idle = take(kIdleBytes);
+    CRUCIBLE_TEST_ASSERT(test, raw(idle) == raw(busy) + kBusyBytes);
+    CRUCIBLE_TEST_ASSERT(test, alloc::process_held_memory.held().raw() == held + kBoth);
+    std::uint64_t const empty = resident_at(test, busy, kBoth);
+    write_words(test, busy, kBusyBytes, kPageBytes, 1);
+    write_words(test, idle, kIdleBytes, kPageBytes, 1);
+    give(test, busy, kBusyBytes);
+    give(test, idle, kIdleBytes);
+    CRUCIBLE_TEST_ASSERT(test, TestPurger::run_period().purged_granules.raw() == 0);
+    CRUCIBLE_TEST_ASSERT(test, resident_at(test, busy, kBoth) == empty + kBoth);
+    // The take of the period keeps the pages of the busy block.
+    CRUCIBLE_TEST_ASSERT(test, take(kBusyBytes) == busy && holds_words(test, busy, kBusyBytes, kPageBytes, 1));
+    give(test, busy, kBusyBytes);
+    alloc::PurgeStep const first = TestPurger::step();
+    CRUCIBLE_TEST_ASSERT(test, first.progress == alloc::PurgeProgress::carried);
+    CRUCIBLE_TEST_ASSERT(test, first.census.purged_granules.raw() == alloc::kLargePurgeGranules);
+    CRUCIBLE_TEST_ASSERT(test, TestPurger::run_period().purged_granules.raw()
+                                   == kIdleBytes / kGranule - alloc::kLargePurgeGranules);
+    CRUCIBLE_TEST_ASSERT(test, resident_at(test, busy, kBoth) == empty + kBusyBytes);
+    CRUCIBLE_TEST_ASSERT(test, alloc::process_held_memory.held().raw() == held + kBusyBytes);
+    CRUCIBLE_TEST_ASSERT(test, take(kBoth) == busy && holds_words(test, idle, kIdleBytes, kPageBytes, 0));
+    give(test, busy, kBoth);
+    pass(test, "  idle_block_gives_its_pages_back: PASSED\n");
+}
+
+// The exit code of a child on a host that refuses a filter of the system calls.
+constexpr int kNoFilter = 77;
+
+void refused_pages_stay(TestRunnerCtx const& test) {
+    constexpr std::size_t kBytes = 6 * kMiB;
+    auto const body = [&test] noexcept {
+        purge_each_free_granule(test);
+        alloc::AddressWord const block = take(kBytes);
+        write_words(test, block, kBytes, kPageBytes, 3);
+        give(test, block, kBytes);
+        CRUCIBLE_TEST_ASSERT(test, TestPurger::run_period().purged_granules.raw() == 0);
+        if (!::crucible::test::refuse_ranges_of(kBytes)) fp::exit_now(test, kNoFilter);
+        alloc::PurgeCensus const refused = TestPurger::run_period();
+        CRUCIBLE_TEST_ASSERT(test, refused.refused_granules.raw() == kBytes / kGranule);
+        CRUCIBLE_TEST_ASSERT(test, refused.purged_granules.raw() == 0);
+        CRUCIBLE_TEST_ASSERT(test, census().framed_granules == kBytes / kGranule);
+        CRUCIBLE_TEST_ASSERT(test, take(kBytes) == block && holds_words(test, block, kBytes, kPageBytes, 3));
+        give(test, block, kBytes);
+        alloc::AddressWord const zeroed = alloc::process_large_blocks.take_zeroed(core::ByteCount{kBytes});
+        CRUCIBLE_TEST_ASSERT(test, zeroed == block && holds_words(test, zeroed, kBytes, kPageBytes, 0));
+        give(test, zeroed, kBytes);
+    };
+    fp::ChildReport const report =
+        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        core::report(core::Sink::Err, "refused_pages_stay: SKIPPED (the host refuses a filter of the system calls)\n");
+        return;
+    }
+    require_clean_exit(test, report);
+    pass(test, "  refused_pages_stay: PASSED\n");
+}
+
+// Blocks of 1 GiB until the spaces of the node give none.  One granule of a space belongs to no block, so the last GiB
+// of a space holds no such block.
+void each_space_serves(TestRunnerCtx const& test) {
+    if (os::kPoisonEndsAccess) {
+        core::report(core::Sink::Err, "each_space_serves: SKIPPED (the state of the sanitizer for the address space "
+                                      "of each block takes more than the memory of the host)\n");
+        return;
+    }
+    run_child(test, [&test] noexcept {
+        constexpr std::size_t kBlocks = alloc::kSpacesOfNode * (alloc::kSpaceGranules / (kGiB / kGranule) - 1);
+        std::size_t blocks = 0;
+        while (blocks <= kBlocks && take(kGiB) != kNoBlock)
+            ++blocks;
+        CRUCIBLE_TEST_ASSERT(test, blocks == kBlocks && census().blocks == kBlocks);
+        // A small block fits behind the large ones of a space.
+        alloc::AddressWord const small = take(3 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, small != kNoBlock);
+        give(test, small, 3 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, take(kGiB) == kNoBlock);
+        // The heap door goes on with a span.
+        using LineBytes = alloc::BlockBytes<64>;
+        CRUCIBLE_TEST_ASSERT(
+            test, ::foundation::mint_aligned_bytes(test.cap().alloc, LineBytes::constant<kGiB>()).size() == kGiB);
+    });
+    pass(test, "  each_space_serves: PASSED\n");
+}
+
+// Takes a zeroed block of the bytes from the heap door, and reads its last byte.
+template <std::size_t Bytes>
+void take_from_the_heap_door(TestRunnerCtx const& test) noexcept {
+    using LineBytes = alloc::BlockBytes<64>;
+    auto const block = ::foundation::mint_aligned_bytes_zeroed(test.cap().alloc, LineBytes::constant<Bytes>());
+    CRUCIBLE_TEST_ASSERT(test, *block.view().get(Bytes - 1).expect("the last byte") == 0);
+}
+
+void refused_reservation_gives_no_block(TestRunnerCtx const& test) {
+    auto const body = [&test](fp::ForkedChild const& forked) noexcept {
+        CRUCIBLE_TEST_ASSERT(test, !alloc::process_large_blocks.is_open());
+        CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, core::ByteCount{64 * kGiB}).is_ok());
+        for (int round = 0; round < 3; ++round)
+            CRUCIBLE_TEST_ASSERT(test, take(3 * kMiB) == kNoBlock && !alloc::process_large_blocks.is_open());
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_large_blocks.take_zeroed(core::ByteCount{3 * kMiB}) == kNoBlock);
+        take_from_the_heap_door<256 * 1024>(test);
+        take_from_the_heap_door<3 * kMiB>(test);
+    };
+    run_child(test, body);
+    pass(test, "  refused_reservation_gives_no_block: PASSED\n");
+}
+
+// The process can write the pieces of its blocks.  Each other granule of a space stays closed, so a program that locks
+// its memory gets no frame for it.
+void space_opens_in_pieces(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        alloc::AddressWord const small = take(3 * kMiB);
+        // The first granule of a space belongs to no block.
+        std::uint64_t const base = raw(small) - kGranule;
+        auto const range_at = [&test](std::uint64_t address) noexcept {
+            return ::crucible::test::record_of_mapping(test, address).expect("a mapping holds the address").range;
+        };
+        CRUCIBLE_TEST_ASSERT(test, range_at(base).first == base && range_at(base).end == base + kPiece);
+        alloc::AddressWord const large = take(200 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, raw(large) == raw(small) + 3 * kMiB);
+        // The block needs six more pieces and a part of a seventh one, in one mapping.
+        CRUCIBLE_TEST_ASSERT(test, range_at(base).end == base + kPiece);
+        CRUCIBLE_TEST_ASSERT(test, range_at(base + kPiece).end == base + 7 * kPiece);
+        write_words(test, large, 200 * kMiB, 4 * kMiB, 7);
+        CRUCIBLE_TEST_ASSERT(test, holds_words(test, large, 200 * kMiB, 4 * kMiB, 7));
+        give(test, large, 200 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, range_at(base + kPiece).end == base + 7 * kPiece);
+        // The hole at the end of the space is too short, so the next block starts there and opens the rest of its bytes.
+        alloc::AddressWord const past = take(256 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, past == large && range_at(base + 7 * kPiece).end == base + 9 * kPiece);
+        give(test, past, 256 * kMiB);
+        give(test, small, 3 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, census().is_whole && census().blocks == 0 && census().holes == 1);
+    });
+    pass(test, "  space_opens_in_pieces: PASSED\n");
+}
+
+// The kernel can refuse to open a piece, such as in a process with its most mappings.  The take then gives no block and
+// keeps no granule, and a block in the open pieces still serves.
+void refused_piece_gives_no_block(TestRunnerCtx const& test) {
+    auto const body = [&test] noexcept {
+        alloc::AddressWord const first = take(3 * kMiB);
+        give(test, first, 3 * kMiB);
+        constexpr std::uint32_t kReadWrite = os::kProtectReadWrite;
+        if (!::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::mprotect,
+                                            .argument = ::crucible::test::CallArgument::third,
+                                            .value = kReadWrite,
+                                            .error = core::some(os::Errno::enomem)}))
+            fp::exit_now(test, kNoFilter);
+        std::size_t const held = alloc::process_held_memory.held().raw();
+        CRUCIBLE_TEST_ASSERT(test, take(200 * kMiB) == kNoBlock);
+        CRUCIBLE_TEST_ASSERT(test, census().blocks == 0 && census().is_whole);
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_held_memory.held().raw() == held);
+        CRUCIBLE_TEST_ASSERT(test, take(3 * kMiB) == first);
+        write_words(test, first, 3 * kMiB, kPageBytes, 5);
+        give(test, first, 3 * kMiB);
+        purge_each_free_granule(test);
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_held_memory.held().raw() + 3 * kMiB == held);
+    };
+    fp::ChildReport const report =
+        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        core::report(core::Sink::Err,
+                     "refused_piece_gives_no_block: SKIPPED (the host refuses a filter of the system calls)\n");
+        return;
+    }
+    require_clean_exit(test, report);
+    pass(test, "  refused_piece_gives_no_block: PASSED\n");
+}
+
+void busy_space_stops_nobody(TestRunnerCtx const& test) {
+    constexpr std::size_t kSpaceBytes = kGranule * alloc::kSpaceGranules;
+    run_child(test, [&test] noexcept {
+        alloc::AddressWord const own = take(3 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, RootTesting::hold_space_turn(test.cap(), own, 0));
+        alloc::AddressWord const other = take(5 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, other != kNoBlock && raw(other) / kSpaceBytes != raw(own) / kSpaceBytes);
+        // The block waits on the stack of the busy space, and the next take there joins it.
+        give(test, own, 3 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, census().blocks == 2);
+        RootTesting::end_space_turn(test.cap(), own, 0);
+        CRUCIBLE_TEST_ASSERT(test, take(3 * kMiB) == own);
+        give(test, own, 3 * kMiB);
+        give(test, other, 5 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, census().blocks == 0 && census().is_whole);
+    });
+    pass(test, "  busy_space_stops_nobody: PASSED\n");
+}
+
+// A thread frees a block, and the kernel moves it to another node.  The next block stands in the memory of the first one,
+// also when it is longer.  A hole with too few frames, and one that the purge emptied, leaves the block in its own node.
+void moved_thread_takes_the_memory_that_it_freed(TestRunnerCtx const& test) {
+    constexpr std::size_t kNodeBytes = kGranule * alloc::kSpaceGranules * alloc::kSpacesOfNode;
+    constexpr std::uint32_t kFirstNode = 5;
+    constexpr std::uint32_t kSecondNode = kFirstNode + 1;
+    run_child(test, [&test] noexcept {
+        auto const take_on = [&test](std::uint32_t node, std::size_t bytes) noexcept {
+            return RootTesting::take_large_on(test.cap(), node, core::ByteCount{bytes});
+        };
+        give(test, take(kMiB), kMiB);
+        alloc::AddressWord const first = take_on(kFirstNode, 64 * kMiB);
+        // A second block behind it, so the hole of the first one is not the end of the space.  The free MiB of the node of
+        // this thread covers too little of it.
+        alloc::AddressWord const behind = take_on(kFirstNode, 8 * kMiB);
+        give(test, first, 64 * kMiB);
+        std::uint32_t const framed = census().framed_granules;
+        alloc::AddressWord const moved = take_on(kSecondNode, 48 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, moved == first && census().framed_granules == framed);
+        give(test, moved, 48 * kMiB);
+        give(test, behind, 8 * kMiB);
+        // The free end has 72 MiB, and the block gets 8 MiB more.
+        alloc::AddressWord const longer = take_on(kSecondNode, 80 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, longer == first && census().framed_granules == framed + 8 * kMiB / kGranule);
+        give(test, longer, 80 * kMiB);
+        purge_each_free_granule(test);
+        // The first block of each node has the same place in the spaces of its node.
+        alloc::AddressWord const later = take_on(kSecondNode, 48 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, raw(later) == raw(first) + kNodeBytes);
+        give(test, later, 48 * kMiB);
+        // These 48 MiB cover less than half of the block.
+        alloc::AddressWord const larger = take_on(kFirstNode, 160 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, larger == first);
+        give(test, larger, 160 * kMiB);
+    });
+    pass(test, "  moved_thread_takes_the_memory_that_it_freed: PASSED\n");
+}
+
+void fork_beside_the_start_of_the_reservation(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        CRUCIBLE_TEST_ASSERT(test, RootTesting::leave_range_start(test.cap()));
+        run_child(test, [&test] noexcept {
+            alloc::AddressWord const block = take(3 * kMiB);
+            CRUCIBLE_TEST_ASSERT(test, block != kNoBlock && alloc::process_large_blocks.is_open());
+            write_words(test, block, 3 * kMiB, kPageBytes, 5);
+            give(test, block, 3 * kMiB);
+        });
+        CRUCIBLE_TEST_ASSERT(test, !alloc::process_large_blocks.is_open());
+    });
+    pass(test, "  fork_beside_the_start_of_the_reservation: PASSED\n");
+}
+
+// The end of a start that another thread waits for.
+enum class StartEnd : std::uint8_t {
+    // The next thread makes the reservation.
+    next_thread,
+    // The host refused the reservation.
+    refused,
+};
+
+constinit core::Atomic<std::uint32_t> has_asked{0};
+constinit core::Atomic<std::uint32_t> has_answer{0};
+
+// Takes a block while the start of the reservation stands in the middle.
+struct EarlyTaker final {
+    StartEnd end = StartEnd::next_thread;
+
+    void operator()() const noexcept {
+        TestRunnerCtx const test = context_of_test();
+        has_asked.store_release(1);
+        alloc::AddressWord const block = take(3 * kMiB);
+        has_answer.store_release(1);
+        CRUCIBLE_TEST_ASSERT(test, (block != kNoBlock) == (end == StartEnd::next_thread));
+        if (block != kNoBlock) give(test, block, 3 * kMiB);
+    }
+};
+
+// Ends the start after the other thread asked.  A take that does not wait has its answer long before the pauses end.
+struct StartEnder final {
+    StartEnd end = StartEnd::next_thread;
+
+    void operator()() const noexcept {
+        constexpr int kPauses = 100000;
+        TestRunnerCtx const test = context_of_test();
+        while (has_asked.load_acquire() == 0)
+            CRUCIBLE_SPIN_PAUSE;
+        for (int pause = 0; pause < kPauses; ++pause)
+            CRUCIBLE_SPIN_PAUSE;
+        CRUCIBLE_TEST_ASSERT(test, has_answer.load_acquire() == 0);
+        if (end == StartEnd::refused) return RootTesting::close_large_range(test.cap());
+        CRUCIBLE_TEST_ASSERT(test, RootTesting::take_back_range_start(test.cap()));
+    }
+};
+
+void run_take_beside_a_start(TestRunnerCtx const& test, StartEnd end) noexcept {
+    CRUCIBLE_TEST_ASSERT(test, RootTesting::leave_range_start(test.cap()));
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    ::fixy::thread::run_joined_raw_probe(bg, test, "the threads share the start of the reservation on purpose",
+                                         ::fixy::thread::ThreadOptions{}, EarlyTaker{end}, StartEnder{end})
+        .expect("the host starts the threads of the case");
+    CRUCIBLE_TEST_ASSERT(test, alloc::process_large_blocks.is_open() == (end == StartEnd::next_thread));
+}
+
+// The refused start closes the spaces for ever, so it runs in a child.
+void take_waits_for_a_refused_start(TestRunnerCtx const& test) {
+#if defined(__SANITIZE_THREAD__)
+    static_cast<void>(test);
+    core::report(core::Sink::Err, "take_waits_for_a_refused_start: SKIPPED (ThreadSanitizer refuses threads in a child "
+                                  "of a process with threads)\n");
+#else
+    run_child(test, [&test] noexcept { run_take_beside_a_start(test, StartEnd::refused); });
+    pass(test, "  take_waits_for_a_refused_start: PASSED\n");
+#endif
+}
+
+// The case opens the spaces of the test process, so it comes after each case that needs closed ones.
+void take_waits_for_the_start(TestRunnerCtx const& test) {
+    has_asked.store_release(0);
+    has_answer.store_release(0);
+    run_take_beside_a_start(test, StartEnd::next_thread);
+    pass(test, "  take_waits_for_the_start: PASSED\n");
+}
+
+void fork_in_a_turn(TestRunnerCtx const& test) {
+    constexpr std::size_t kSpaceBytes = kGranule * alloc::kSpaceGranules;
+    run_child(test, [&test] noexcept {
+        alloc::AddressWord const own = take(3 * kMiB);
+        write_words(test, own, 3 * kMiB, kPageBytes, 4);
+        CRUCIBLE_TEST_ASSERT(test, RootTesting::hold_space_turn(test.cap(), own, 0));
+        run_child(test, [&test, own] noexcept {
+            alloc::AddressWord const other = take(5 * kMiB);
+            CRUCIBLE_TEST_ASSERT(test, other != kNoBlock && raw(other) / kSpaceBytes != raw(own) / kSpaceBytes);
+            CRUCIBLE_TEST_ASSERT(test, holds_words(test, own, 3 * kMiB, kPageBytes, 4));
+            give(test, own, 3 * kMiB);
+            give(test, other, 5 * kMiB);
+            // The purge passes over the space with no turn.
+            static_cast<void>(TestPurger::run_period());
+            CRUCIBLE_TEST_ASSERT(test, take(5 * kMiB) == other);
+        });
+        for (std::uint32_t space = 1; space != alloc::kSpacesOfNode; ++space)
+            CRUCIBLE_TEST_ASSERT(test, RootTesting::hold_space_turn(test.cap(), own, space));
+        run_child(test, [&test] noexcept {
+            CRUCIBLE_TEST_ASSERT(test, take(3 * kMiB) == kNoBlock);
+            take_from_the_heap_door<256 * 1024>(test);
+            take_from_the_heap_door<3 * kMiB>(test);
+        });
+    });
+    pass(test, "  fork_in_a_turn: PASSED\n");
+}
+
+[[nodiscard]] bool overlaps(alloc::AddressWord left, std::size_t left_bytes, alloc::AddressWord right,
+                            std::size_t right_bytes) noexcept {
+    return raw(left) < raw(right) + right_bytes && raw(right) < raw(left) + left_bytes;
+}
+
+void fork_in_a_step_of_the_purge(TestRunnerCtx const& test) {
+    constexpr std::size_t kLowBytes = 20 * kMiB;
+    constexpr std::size_t kHighBytes = 40 * kMiB;
+    constexpr std::size_t kCallBytes = alloc::kLargePurgeGranules * kGranule;
+    run_child(test, [&test] noexcept {
+        // A call takes the first due granules, so no block of a case before this one can have pages.
+        purge_each_free_granule(test);
+        alloc::AddressWord const low = take(kLowBytes);
+        alloc::AddressWord const high = take(kHighBytes);
+        CRUCIBLE_TEST_ASSERT(test, raw(high) == raw(low) + kLowBytes);
+        write_words(test, low, kLowBytes, kPageBytes, 9);
+        write_words(test, high, kHighBytes, kPageBytes, 9);
+        give(test, low, kLowBytes);
+        give(test, high, kHighBytes);
+        CRUCIBLE_TEST_ASSERT(test, TestPurger::run_period().purged_granules.raw() == 0);
+        // The call has the first 32 MiB of the 60 MiB.
+        std::size_t const granules = RootTesting::with_open_purge(test.cap(), [&] noexcept {
+            run_child(test, [&] noexcept {
+                alloc::AddressWord const other = take(kLowBytes);
+                CRUCIBLE_TEST_ASSERT(test, other != kNoBlock && !overlaps(other, kLowBytes, low, kCallBytes));
+                write_words(test, other, kLowBytes, kPageBytes, 11);
+                // The purge of the child asks again for the granules of the call, because its pages are its own.
+                for (int period = 0; period < 3; ++period)
+                    static_cast<void>(TestPurger::run_period());
+                CRUCIBLE_TEST_ASSERT(test, census().framed_granules == kLowBytes / kGranule && census().is_whole);
+                CRUCIBLE_TEST_ASSERT(test, holds_words(test, other, kLowBytes, kPageBytes, 11));
+                give(test, other, kLowBytes);
+                CRUCIBLE_TEST_ASSERT(test, take(kHighBytes) == high);
+                CRUCIBLE_TEST_ASSERT(test, holds_words(test, high, kHighBytes, kPageBytes, 0));
+            });
+        });
+        CRUCIBLE_TEST_ASSERT(test, granules == alloc::kLargePurgeGranules);
+        CRUCIBLE_TEST_ASSERT(test, take(kLowBytes) == low && take(kHighBytes) == high);
+        CRUCIBLE_TEST_ASSERT(test, holds_words(test, low, kCallBytes, kPageBytes, 0));
+        CRUCIBLE_TEST_ASSERT(test, holds_words(test, alloc::AddressWord{raw(low) + kCallBytes},
+                                               kLowBytes + kHighBytes - kCallBytes, kPageBytes, 9));
+    });
+    pass(test, "  fork_in_a_step_of_the_purge: PASSED\n");
+}
+
+constexpr std::size_t kMostLive = 6;
+
+// What a take can answer beside a fork: a child can find each turn of its node cut off.
+enum class NoSpace : std::uint8_t {
+    ends_the_test,
+    is_possible,
+};
+
+// Takes, writes, reads and gives blocks.  The first word of each granule holds the name of the thread and of the block,
+// so a second owner of a granule changes it.
+void churn_blocks(TestRunnerCtx const& test, std::uint64_t name, std::size_t steps, NoSpace no_space) noexcept {
+    PhiloxStream draws{name};
+    struct Live final {
+        std::uint64_t first = 0;
+        std::uint64_t bytes = 0;
+        std::uint64_t word = 0;
+    };
+    core::FixedList<Live, kMostLive> live{};
+    auto const end_last = [&test, &live] noexcept {
+        Live const block = live.take_last().expect("the list holds a block");
+        CRUCIBLE_TEST_ASSERT(test,
+                             holds_words(test, alloc::AddressWord{block.first}, block.bytes, kGranule, block.word));
+        give(test, alloc::AddressWord{block.first}, block.bytes);
+    };
+    for (std::size_t step = 0; step < steps; ++step) {
+        if (live.size() < kMostLive && draws.next_word() % 3 != 0) {
+            std::size_t const bytes = 128 * 1024 + 1 + draws.next_word() % (std::uint32_t{6} << 20);
+            alloc::AddressWord const block = take(bytes);
+            if (block == kNoBlock) {
+                CRUCIBLE_TEST_ASSERT(test, no_space == NoSpace::is_possible);
+                continue;
+            }
+            std::uint64_t const word = name << 32 | step;
+            write_words(test, block, bytes, kGranule, word);
+            static_cast<void>(live.append(Live{raw(block), bytes, word}).expect("the test above found room"));
+        } else {
+            while (live.size() != 0)
+                end_last();
+        }
+    }
+    while (live.size() != 0)
+        end_last();
+}
+
+constinit core::Atomic<std::uint32_t> is_end_due{0};
+constinit core::Atomic<std::uint32_t> threads_open{0};
+
+struct Churner final {
+    std::uint64_t name = 0;
+
+    void operator()() const noexcept {
+        static_cast<void>(threads_open.fetch_add_acq_rel(1));
+        while (is_end_due.load_acquire() == 0)
+            churn_blocks(context_of_test(), name, 200, NoSpace::ends_the_test);
+    }
+};
+
+struct BusyPurger final {
+    void operator()() const noexcept {
+        static_cast<void>(threads_open.fetch_add_acq_rel(1));
+        while (is_end_due.load_acquire() == 0)
+            static_cast<void>(TestPurger::run_period());
+    }
+};
+
+// Each fork of this thread, while the other threads are in the middle of their calls.
+struct Forker final {
+    void operator()() const noexcept {
+        constexpr std::uint64_t kForks = 40;
+        TestRunnerCtx const test = context_of_test();
+        while (threads_open.load_acquire() != 5)
+            CRUCIBLE_SPIN_PAUSE;
+        for (std::uint64_t fork = 0; fork < kForks; ++fork) {
+            run_child(test, [&test, fork] noexcept {
+                churn_blocks(test, 100 + fork, 60, NoSpace::is_possible);
+                // The purger of the parent does not run here, so the child is its own one.
+                for (int period = 0; period < 3; ++period)
+                    static_cast<void>(TestPurger::run_period());
+                churn_blocks(test, 200 + fork, 60, NoSpace::is_possible);
+            });
+        }
+        is_end_due.store_release(1);
+    }
+};
+
+void forks_beside_busy_threads(TestRunnerCtx const& test) {
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    ::fixy::thread::run_joined_raw_probe(bg, test, "the threads share the large blocks of the process on purpose",
+                                         ::fixy::thread::ThreadOptions{}, Churner{1}, Churner{2}, Churner{3},
+                                         Churner{4}, BusyPurger{}, Forker{})
+        .expect("the host starts the threads of the case");
+    // The pass joins each block that still waits on a stack.
+    purge_each_free_granule(test);
+    pass(test, "  forks_beside_busy_threads: PASSED\n");
+}
+
+// True when the test runs under qemu-user, which takes a limit of the address space and
+// ignores it.
+constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
+
+void run_each_case_of_one_thread() noexcept {
+    TestRunnerCtx const test = context_of_test();
+    // The cases of the start of the reservation come first, because each one needs closed spaces.
+    if (kIsUnderEmulator) {
+        core::report(core::Sink::Err,
+                     "refused_reservation_gives_no_block: SKIPPED (qemu-user ignores a limit of the address space)\n");
+    } else {
+        refused_reservation_gives_no_block(test);
+    }
+    fork_beside_the_start_of_the_reservation(test);
+    space_opens_in_pieces(test);
+    refused_piece_gives_no_block(test);
+    busy_space_stops_nobody(test);
+    moved_thread_takes_the_memory_that_it_freed(test);
+    fork_in_a_turn(test);
+    each_space_serves(test);
+    take_waits_for_a_refused_start(test);
+    take_waits_for_the_start(test);
+    blocks_start_at_granules(test);
+    fork_in_a_step_of_the_purge(test);
+    zeroed_block_reads_zero(test);
+    idle_block_gives_its_pages_back(test);
+    refused_pages_stay(test);
+}
+
+}  // namespace
+
+int main() {
+    TestRunnerCtx const test = context_of_test();
+    // A take asks a space of the node of its thread.  So the cases run on a thread that stays on one CPU, and each
+    // child of a fork stays there too.
+    ::foundation::algebra::lattices::AffinityMask const one_cpu =
+        ::foundation::algebra::lattices::mask_of_cpu(
+            ::fixy::sched::read_current_cpu(test).expect("the kernel gives the CPU of this thread"))
+            .expect("the CPU of this thread has a mask");
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{.affinity = one_cpu}, []() noexcept {
+        run_each_case_of_one_thread();
+    }).expect("the host starts the thread of the test");
+    forks_beside_busy_threads(test);
+    pass(test, "test_alloc_large_blocks: PASSED\n");
+    return 0;
+}

@@ -163,8 +163,9 @@
 //   chunk takes a chunk at rest first (the chunks at rest of
 //   foundation/alloc/Window.h).  Each step of HostChunkPurge gives the pages
 //   of the older generation back to the kernel, in a bounded step.  The same steps
-//   purge the free spans, whose source has two generations of its own (the purge of
-//   foundation/alloc/Spans.h), and the two sources flip together.  Then the step
+//   purge the free granules of the large blocks and the free spans, which have two
+//   generations of their own (the purge of foundation/alloc/LargeBlocks.h and of
+//   foundation/alloc/Spans.h), and the three flip together.  Then the step
 //   tells the epoch to the heaps, with one write to the word of the look.  The step
 //   is a private member, and its one friend is the door of the purger of
 //   fixy/os/ChunkPurger.h.  That purger holds the singleton claim of its tag,

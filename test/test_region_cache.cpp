@@ -18,6 +18,7 @@
 
 #include <crucible/Vigil.h>
 #include <foundation/effects/Effect.h>
+#include "foundation/limited_child.h"
 #include "vigil_harness.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>

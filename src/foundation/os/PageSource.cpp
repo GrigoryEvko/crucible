@@ -76,6 +76,11 @@ struct PageSourceDoor {
         return owner.first_of_(range);
     }
 
+    // The lock of a fresh reservation at the first touch of each page (lock_at_touch_ of Reservation).
+    [[nodiscard]] static core::Result<core::Unit, Errno> lock_at_touch(Reservation& fresh) noexcept {
+        return fresh.lock_at_touch_();
+    }
+
     // False while a test refuses the decommits of the reservation.
     [[nodiscard]] static bool admits_decommits(Reservation const& owner) noexcept {
         return owner.decommit_admission_ == DecommitAdmission::admitted;
@@ -270,11 +275,11 @@ namespace {
 // start of the rule, and a period of one page takes no more bytes.  An edge whose unmap
 // the kernel refuses stays with the reservation (the refused unmaps).
 [[nodiscard]] core::Result<Reservation, Errno> reserve_with(ByteCount bytes, ReserveAlignment alignment,
-                                                            ReserveAccess access, CommitCount count) noexcept {
+                                                            ReserveAccess access, int protection,
+                                                            CommitCount count) noexcept {
     if (bytes.raw() == 0) return core::err(Errno::einval);
     std::size_t const page_bytes = read_page_bytes();
     CRUCIBLE_TRY(size, whole_pages(bytes.raw(), page_bytes).ok_or(Errno::enomem));
-    int const protection = access == ReserveAccess::read_write ? kProtectReadWrite : kProtectNone;
     StartRule const start = start_rule_of(alignment, size, page_bytes);
     std::size_t const slack = start.period - page_bytes;
     CRUCIBLE_TRY(total, core::checked_add(size, slack).ok_or(Errno::enomem));
@@ -288,15 +293,23 @@ namespace {
 }  // namespace
 
 core::Result<Reservation, Errno> reserve(ByteCount bytes, ReserveAlignment alignment) noexcept {
-    return reserve_with(bytes, alignment, ReserveAccess::none, CommitCount::none);
+    return reserve_with(bytes, alignment, ReserveAccess::none, kProtectNone, CommitCount::none);
 }
 
 core::Result<Reservation, Errno> reserve_counted(ByteCount bytes, ReserveAlignment alignment) noexcept {
-    return reserve_with(bytes, alignment, ReserveAccess::none, CommitCount::by_kernel);
+    return reserve_with(bytes, alignment, ReserveAccess::none, kProtectNone, CommitCount::by_kernel);
 }
 
 core::Result<Reservation, Errno> reserve_read_write(ByteCount bytes, ReserveAlignment alignment) noexcept {
-    return reserve_with(bytes, alignment, ReserveAccess::read_write, CommitCount::none);
+    return reserve_with(bytes, alignment, ReserveAccess::read_write, kProtectReadWrite, CommitCount::none);
+}
+
+// A refusal of the lock ends the reservation, which unmaps its range.
+core::Result<Reservation, Errno> reserve_closed(ByteCount bytes, ReserveAlignment alignment) noexcept {
+    CRUCIBLE_TRY(reserved, reserve_with(bytes, alignment, ReserveAccess::read_write, kProtectNone, CommitCount::none));
+    CRUCIBLE_TRY(locked, detail::PageSourceDoor::lock_at_touch(reserved));
+    static_cast<void>(locked);
+    return reserved;
 }
 
 core::Result<Reservation, Errno> reserve(ByteCount bytes, ReserveAlignment alignment, ReserveCap cap) noexcept {
@@ -440,6 +453,23 @@ core::Result<CommittedRange, Errno> Reservation::commit(ReservedRange const& ran
     CRUCIBLE_TRY(opened, result_of(raw_syscall(key_of<Syscall::mprotect>(), first, range.bytes_, kProtectReadWrite)));
     static_cast<void>(opened);
     return detail::PageSourceDoor::committed(range);
+}
+
+core::Result<core::Unit, Errno> Reservation::open_part(ReservedRange const& range) noexcept {
+    std::uint8_t* const first = first_of_(range);
+    CRUCIBLE_FATAL_INVARIANT(access_ == ReserveAccess::read_write);
+    return unit_of(raw_syscall(key_of<Syscall::mprotect>(), first, range.bytes_, kProtectReadWrite));
+}
+
+// The kernel drops the pages of a locked range only with the second advice of a decommit, and each kernel refuses the
+// first one with einval.  The reservation has no page yet, so the decommit is only this question.
+core::Result<core::Unit, Errno> Reservation::lock_at_touch_() noexcept {
+    CommittedRange const first_page = detail::PageSourceDoor::committed(range_at_(0, page_bytes_));
+    bool const is_locked = decommit(first_page, PurgeKind::dont_need)
+                               .match([](PurgeKind ran) noexcept { return ran == PurgeKind::dont_need_locked; },
+                                      [](DecommitRefusal refusal) noexcept { return refusal.error == Errno::einval; });
+    if (!is_locked) return core::Unit{};
+    return unit_of(raw_syscall(key_of<Syscall::mlock2>(), first_, bytes_, kLockOnFault));
 }
 
 core::Result<CommittedRange, Errno> Reservation::commit_whole_() noexcept {
