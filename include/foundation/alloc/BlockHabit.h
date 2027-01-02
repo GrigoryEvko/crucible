@@ -35,7 +35,8 @@
 //   The first kFirstAnswers blocks give the habit, and the fullest one of them counts.  A full one ends these questions.
 //   The first blocks can be empty ones by chance in a program that fills others.  So a new habit of emptier blocks is
 //   young for kYoungAnswers more answers, which only look for a fuller block.
-//   A fuller block changes each habit at once, and an emptier one only does with kMostAnswers such answers in a row.  The two errors have different costs.  A program that fills its blocks and gets slots (foundation/alloc/LargeSpace.h)
+//   A fuller block changes each habit at once, and an emptier one only does with kMostAnswers such answers in a row.
+//   The two errors have different costs.  A program that fills its blocks and gets slots (foundation/alloc/LargeSpace.h)
 //   can hold two times the memory.  One that leaves its blocks empty and gets exact places takes page faults.
 //
 // Waits

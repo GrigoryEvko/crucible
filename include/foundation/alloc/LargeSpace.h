@@ -970,7 +970,6 @@ public:
     [[nodiscard]] bool is_question_due(std::uint32_t count) const noexcept {
         return question_.load_acquire().is_due(habit(count));
     }
-    // False when the give of a block of the count asks nothing and drops no frame.
     // Keeps the block of a due give for the question of the next take.  The owner of the live block calls it.
     void keep_sample(GranuleRun run) noexcept {
         sample_.store_release(__builtin_bit_cast(std::uint64_t, run));
