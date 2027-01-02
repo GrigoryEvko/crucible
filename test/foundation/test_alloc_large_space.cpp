@@ -880,6 +880,41 @@ void space_ends(TestRunnerCtx const& test) {
     pass(test, "  space_ends: PASSED\n");
 }
 
+// The place for moved pages has the offset of their run in 2 MiB, for each offset and each top.  The granules before it are a
+// free hole with no frame.
+void place_for_moved_pages_keeps_their_offset(TestRunnerCtx const& test) {
+    constexpr std::uint32_t kCount = 3 * kUnit + 5;
+    for (std::uint32_t odd = 0; odd < kUnit; ++odd) {
+        Table const table{};
+        LargeSpace space{};
+        space.start(units(0, 1), table.place());
+        GranuleRun const block = take_granules(space, kUnit + odd);
+        for (std::uint32_t offset = 0; offset < kUnit; ++offset) {
+            std::uint32_t const top = space.top();
+            std::uint32_t const framed = space.census().framed_granules;
+            alloc::TopPlace const found = space.find_end(GranuleRun{5 * kUnit + offset, kCount});
+            CRUCIBLE_TEST_ASSERT(test, found.first() % kUnit == offset && found.end() == found.first() + kCount);
+            CRUCIBLE_TEST_ASSERT(test, found.first() >= top && found.first() < top + kUnit);
+            alloc::FreePlace place = space.take_end(found);
+            CRUCIBLE_TEST_ASSERT(test, place.first() == found.first() && space.top() == found.end());
+            alloc::NoOldRuns old{};
+            alloc::NewBlock const moved = space.note_frames(static_cast<alloc::FreePlace&&>(place), old);
+            CRUCIBLE_TEST_ASSERT(test, moved.fresh == kCount && moved.run == GranuleRun{found.first(), kCount});
+            LargeSpace::Census const facts = space.census();
+            CRUCIBLE_TEST_ASSERT(test, facts.is_whole && facts.blocks == offset + 2);
+            CRUCIBLE_TEST_ASSERT(test, facts.framed_granules == framed + kCount);
+        }
+        // The space ends before a place whose offset needs more granules than are left.
+        std::uint32_t const left = alloc::kSpaceGranules - space.top();
+        CRUCIBLE_TEST_ASSERT(test, !space.find_end(GranuleRun{space.top() % kUnit, left}).is_empty());
+        CRUCIBLE_TEST_ASSERT(test, space.find_end(GranuleRun{space.top() % kUnit, left + 1}).is_empty());
+        CRUCIBLE_TEST_ASSERT(test, space.find_end(GranuleRun{space.top() % kUnit + 1, left}).is_empty());
+        space.give(block);
+        CRUCIBLE_TEST_ASSERT(test, space.census().is_whole);
+    }
+    pass(test, "  place_for_moved_pages_keeps_their_offset: PASSED\n");
+}
+
 void turn_has_one_holder(TestRunnerCtx const& test) {
     Table const table{};
     LargeSpace space{};
@@ -952,6 +987,7 @@ int main() {
     for (std::uint64_t seed = 1; seed <= 4; ++seed)
         space_agrees_with_the_model(test, seed);
     space_ends(test);
+    place_for_moved_pages_keeps_their_offset(test);
     turn_has_one_holder(test);
     old_runs_are_the_ones_with_a_frame(test);
     pass(test, "test_alloc_large_space: PASSED\n");

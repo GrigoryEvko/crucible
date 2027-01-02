@@ -303,10 +303,10 @@ std::uint32_t LargeBlocks::move_to_end_(LargeSpace& space, GranuleRun due) noexc
     TurnMark const own = own_mark_();
     if (count < kFewestGranules || !space.try_take_turn(own)) return 0;
     space.drain();
-    TopPlace const found = space.find_end(count);
+    TopPlace const found = space.find_end(GranuleRun{due.first, count});
     bool const is_open =
         !found.is_empty() && (found.end() <= space.open_end() || open_more_(due.first / kSpaceGranules, found.end()));
-    FreePlace place = is_open ? space.take_top(found) : FreePlace{};
+    FreePlace place = is_open ? space.take_end(found) : FreePlace{};
     space.end_turn();
     if (place.is_empty()) return 0;
     // This thread owns the two runs, so the call needs no turn.

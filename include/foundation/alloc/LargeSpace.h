@@ -20,6 +20,8 @@
 //                        the place past the last block, for a block that no hole takes (TopPlace)
 //     space.take_open(count)
 //                        the same two steps for a place that needs no call of the kernel, or no granule
+//     space.find_end(run), space.take_end(place)
+//                        the same two steps for a place past the last block that gets the pages of the run
 //     space.note_frames(place, old)
 //                        makes a block of the place, whose owner can write it, and counts the granules with no frame before
 //     space.put_back(place)
@@ -103,6 +105,8 @@
 //   die in their slots.  Their frames lie in separate rooms, where the exact places cannot join them.  So such a slot keeps
 //   no frame.  The kernel moves its pages to a new hole behind the last block (LargeBlocks::move_to_end_), and the next
 //   exact places use them with no page fault.  With no move, the frames go back to the kernel.
+//   The new hole has the offset of the slot in 2 MiB.  Then the kernel moves a whole table of 2 MiB in one step and not page
+//   by page, so a give with such a move of 1 GiB is some ten times shorter.
 //   A record of a slot tells its frames: the granules from its start that some block had (list), and the part that the
 //   program wrote (written).  So a granule of a slot has no bit.
 //   A pass of the purge marks each free slot.  A slot that is free at the next pass too becomes a hole with its whole room,
@@ -615,10 +619,25 @@ public:
         if (count > limit_ - start) return TopPlace{};
         return TopPlace{GranuleRun{start, count}};
     }
-    // The exact place of the count behind the last block, or no granule when the space ends.  It takes no hole, so none of its
-    // granules had a frame.  Complexity: O(1).
-    [[nodiscard]] TopPlace find_end(std::uint32_t count) const noexcept {
-        return count > limit_ - top() ? TopPlace{} : TopPlace{GranuleRun{top(), count}};
+    // An exact place for the pages of the run behind the last block, or no granule when the space ends.  It takes no hole, so
+    // none of its granules had a frame.  It has the offset of the run in kFewestGranules, which is 2 MiB.  So the kernel moves
+    // each whole table of 2 MiB in one step.  Complexity: O(1).
+    [[nodiscard]] TopPlace find_end(GranuleRun run) const noexcept {
+        std::uint32_t const lead = (run.first + kFewestGranules - top() % kFewestGranules) % kFewestGranules;
+        return lead + run.count > limit_ - top() ? TopPlace{} : TopPlace{GranuleRun{top() + lead, run.count}};
+    }
+    // Takes the place of find_end, which the caller opened.  The granules before it become a hole.  Complexity: O(1).
+    [[nodiscard]] FreePlace take_end(TopPlace place) noexcept {
+        if (std::uint32_t const start = top(); place.first() != start) {
+            RunSlot const slot = take_record_();
+            put_beside_(records_, slot, run_(RunSlot::end).below, RunSlot::end);
+            GranuleRun const lead{start, place.first() - start};
+            run_(slot).run = lead;
+            run_(slot).before = RunSlot::none;
+            raise_top_(lead.end());
+            static_cast<void>(free_run_(slot, lead, RunFrames::kWritten | RunFrames::kUnused));
+        }
+        return take_top(place);
     }
     // The caller opened the place.  Complexity: O(1).
     [[nodiscard]] CRUCIBLE_INLINE FreePlace take_top(TopPlace place) noexcept {

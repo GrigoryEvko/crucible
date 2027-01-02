@@ -794,6 +794,31 @@ void slot_gives_its_pages_to_the_exact_places(TestRunnerCtx const& test) {
     pass(test, "  slot_gives_its_pages_to_the_exact_places: PASSED\n");
 }
 
+// The pages of a slot with an odd start go to a place with the same offset in 2 MiB, so the kernel moves whole tables.  The
+// block that gets them can begin some granules before them.
+void moved_pages_keep_their_offset(TestRunnerCtx const& test) {
+    constexpr std::size_t kBytes = 24 * kMiB + kGranule;
+    run_child(test, [&test] noexcept {
+        alloc::AddressWord const in_slot = give_a_full_slot(test, kBytes, 0x6161);
+        CRUCIBLE_TEST_ASSERT(test, raw(in_slot) % (2 * kMiB) != 0);
+        core::FixedList<alloc::AddressWord, 2> blocks{};
+        std::uint64_t moved = 0;
+        for (int count = 0; count < 2; ++count) {
+            alloc::AddressWord const block = take(kBytes);
+            CRUCIBLE_TEST_ASSERT(test, blocks.append(block).is_ok());
+            for (std::uint64_t at = 0; at < kBytes && moved == 0; at += kGranule) {
+                alloc::AddressWord const granule{raw(block) + at};
+                if (holds_words(test, granule, kPageBytes, kPageBytes, 0x6161)) moved = raw(granule);
+            }
+        }
+        CRUCIBLE_TEST_ASSERT(test, moved != 0 && moved % (2 * kMiB) == raw(in_slot) % (2 * kMiB));
+        for (alloc::AddressWord const block : blocks)
+            give(test, block, kBytes);
+        CRUCIBLE_TEST_ASSERT(test, census().is_whole);
+    });
+    pass(test, "  moved_pages_keep_their_offset: PASSED\n");
+}
+
 void refused_move_drops_the_pages_of_a_slot(TestRunnerCtx const& test) {
     constexpr std::size_t kBytes = 24 * kMiB;
     auto const body = [&test] noexcept {
@@ -1255,6 +1280,7 @@ void run_each_case_of_one_thread() noexcept {
     refused_growth_ends_the_rooms(test);
     late_size_waits_after_its_first_answer(test);
     slot_gives_its_pages_to_the_exact_places(test);
+    moved_pages_keep_their_offset(test);
     refused_move_drops_the_pages_of_a_slot(test);
     fork_in_a_turn(test);
     each_space_serves(test);
