@@ -142,6 +142,15 @@ enum class Sizes : std::uint8_t {
     some_granules,
 };
 constexpr std::uint32_t kMostLive = 64;
+// The blocks of each size that one of eight threads holds.  ThreadSanitizer has records of its own for each byte that a
+// thread writes, so a thread holds fewer blocks there and takes more of them one after the other.
+#if defined(__SANITIZE_THREAD__)
+constexpr std::uint32_t kLiveOfEachSize = 4;
+constexpr std::size_t kStepsOfEachSize = 100;
+#else
+constexpr std::uint32_t kLiveOfEachSize = 10;
+constexpr std::size_t kStepsOfEachSize = 200;
+#endif
 struct Load final {
     Sizes sizes = Sizes::each;
     std::uint32_t live = 0;
@@ -481,7 +490,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
                             });
     ::fixy::check::property(test, plan, "each thread finds the bytes of its large blocks", ::fixy::check::RunCount{2},
                             [&test](::fixy::check::Draw& draw) noexcept {
-                                Load const load{Sizes::each, 10, 200};
+                                Load const load{Sizes::each, kLiveOfEachSize, kStepsOfEachSize};
                                 run_process(test, [&test, load, seed = draw.word()]() noexcept {
                                     run_threads(test, 8, Churner{seed, load, kForks}, Churner{seed + 1, load, kForks},
                                                 Churner{seed + 2, load, 0}, Churner{seed + 3, load, 0},

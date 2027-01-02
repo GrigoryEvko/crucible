@@ -879,6 +879,9 @@ public:
     [[nodiscard]] core::Result<PurgeKind, DecommitRefusal> decommit(CommittedRange const& range,
                                                                     PurgeKind kind) noexcept;
 
+    // True when the page of the range has a frame.  Complexity: one call, which takes no page fault.
+    [[nodiscard]] bool holds_frame(CommittedRange const& page) const noexcept;
+
     // Gives the frames of each range back to the kernel, and gives the set of the
     // ranges that the kernel refused (the fallbacks).  Each page of a range that is
     // not in the set reads zero again.  A refused range keeps its access, and the

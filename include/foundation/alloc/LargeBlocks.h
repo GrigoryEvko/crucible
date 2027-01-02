@@ -269,6 +269,9 @@ private:
                                  ::foundation::core::ByteCount bytes) noexcept {
         // The next owner can have the bytes right after the give, so the poison comes before it.
         ::foundation::os::poison_bytes(bytes_at_(static_cast<std::uint64_t>(first)), run.count * kGranuleBytes);
+        if (space.is_ask_due(run.count)) [[unlikely]] {
+            if (space.holds_block(run)) ask_habit_(space, run);
+        }
         if (!space.try_give(run, own)) [[unlikely]]
             refuse_give_(first, bytes);
     }
@@ -297,6 +300,8 @@ private:
     // A block for a thread on the node of the group.
     template <class Old>
     [[nodiscard]] CRUCIBLE_INLINE AddressWord take_on_(std::uint32_t group, std::uint32_t count, Old old) noexcept {
+        if (spaces_[group * kSpacesOfNode].has_no_habit(count)) [[unlikely]]
+            ask_about_last_(spaces_[group * kSpacesOfNode], count);
         ShortTake const taken = spaces_[group * kSpacesOfNode].take_short(count, own_mark_());
         if (taken.end != ShortEnd::owned) [[unlikely]]
             return take_other_<Old>(group, count, taken, old);
@@ -322,7 +327,7 @@ private:
         }
         if (found.place.is_empty()) {
             LargeSpace& space = spaces_[found.space];
-            if (begun.end != ShortEnd::missed) {
+            if (begun.end != ShortEnd::missed || space.has_full_slots()) {
                 space.drain();
                 found.place = space.take(count);
             }
@@ -337,6 +342,8 @@ private:
         LargeSpace& space = spaces_[found.space];
         NewBlock const block = space.note_frames(static_cast<FreePlace&&>(found.place), old);
         space.end_turn();
+        if (space.has_no_habit(count)) [[unlikely]]
+            static_cast<void>(space.swap_sample(block.run));
         // The note can start the memory helper, so it comes after the turn.
         if (block.fresh != 0)
             process_held_memory.note_mapped(::foundation::core::ByteCount{block.fresh * kGranuleBytes});
@@ -362,6 +369,11 @@ private:
     [[nodiscard]] static bool wait_for_turn_(LargeSpace& space, TurnMark own) noexcept;
 
     [[nodiscard, gnu::cold, gnu::noinline]] bool open_range_() noexcept;
+    // Asks the kernel which part of a block its program wrote, for a thread that gives the block (the slots).
+    [[gnu::cold, gnu::noinline]] void ask_habit_(LargeSpace& space, GranuleRun run) noexcept;
+    // The same about the last block of the octave, for the next take of it.  That block can be free by now, and its pages
+    // still tell what the program wrote.
+    [[gnu::cold, gnu::noinline]] void ask_about_last_(LargeSpace& space, std::uint32_t count) noexcept;
     // Lets no later take begin.  Each block can still go back.
     void close_() noexcept { state_.store_release(kRefused); }
     // The place past the last block of a space, or no granule for a full space and for a refusal of the kernel.
