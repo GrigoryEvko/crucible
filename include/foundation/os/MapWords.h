@@ -114,6 +114,14 @@ inline constexpr unsigned kRemapFixed = 0x02;
 // first word (f_type).
 inline constexpr unsigned kFileSystemRecordWords = 15;
 
+// The record of statx: struct statx of <linux/stat.h>, which is 64 words of 4 bytes on each
+// architecture.  The first word tells the facts that the record holds, and STATX_NLINK is the bit
+// of the count of the links, which stands in the word 4.  The one includer of that header,
+// src/fixy/os/Fd.cpp, holds the check of these words.
+inline constexpr unsigned kFileRecordWords = 64;
+inline constexpr unsigned kFileRecordLinksWord = 4;
+inline constexpr std::uint32_t kFileRecordHasLinks = 0x04;
+
 // The type of a file system in the word f_type.  Each enumerator is a word of
 // <linux/magic.h>, and zfs is ZFS_SUPER_MAGIC of OpenZFS.  The word of ext4 is the
 // word of ext2 and ext3 too.  A file system with no enumerator gives its own word.

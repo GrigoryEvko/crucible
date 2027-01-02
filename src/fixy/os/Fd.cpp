@@ -14,6 +14,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Index.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/MapWords.h>
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/Syscall.h>
 
@@ -54,6 +55,14 @@ class DescriptorDropKey final : ::foundation::NoObject<DescriptorDropKey> {
 };
 
 namespace {
+
+static_assert(sizeof(::statx) == ::foundation::os::kFileRecordWords * sizeof(std::uint32_t),
+              "kFileRecordWords of foundation/os/MapWords.h is not the size of struct statx");
+static_assert(offsetof(::statx, stx_mask) == 0
+                  && offsetof(::statx, stx_nlink) == ::foundation::os::kFileRecordLinksWord * sizeof(std::uint32_t)
+                  && sizeof(::statx::stx_nlink) == sizeof(std::uint32_t)
+                  && ::foundation::os::kFileRecordHasLinks == STATX_NLINK,
+              "the words of foundation/os/MapWords.h for the links of a file are not the ones of struct statx");
 
 using GenerationIndex = ::foundation::core::Index<descriptor_generation_slots>;
 

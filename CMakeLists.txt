@@ -618,6 +618,7 @@ add_library(fixy STATIC
   src/fixy/os/DirectoryLock.cpp
   src/fixy/os/ExitHooks.cpp
   src/fixy/os/Fd.cpp
+  src/fixy/os/FirstThreadBarrier.cpp
   src/fixy/os/FramedLog.cpp
   src/fixy/os/Fs.cpp
   src/fixy/os/Futex.cpp

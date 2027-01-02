@@ -96,9 +96,14 @@
 //   threads: the p99 of 40 takes went from 10.8 to 12.4 us there, and the p50 stayed at 2.9 us.
 //   The helper opens these files 10 ms after its start, which takes about 0.35 ms of its CPU time.  A hit before
 //   that finds no answer.  A take does not wait for it, and a shorter program does not pay for it.
-//   The kernel registers the barrier of the visits in a sleep of 16 to 310 ms, which nothing ends early, also not
-//   the end of the process.  So the helper registers it only after its first period.  A hit before that gives the
-//   free spans and the free chunks at once, and the first visit then waits for the registration.
+//   The first visit needs the barrier of the process (foundation/os/ProcessBarrier.h).  The kernel registers a
+//   process with one thread at once, and one with more threads in a sleep of 16 to 310 ms, which nothing ends early,
+//   also not the end of the process.  So the base registers it before its first thread, when a helper can start at
+//   all: the setting is not off, and the process has two cores or more.  That takes about 20 us one time, and nothing
+//   in each other program.  When other code started a thread before, or when the kernel does not tell the count of the
+//   threads, the helper registers the process after its first period.  A hit before that gives the free spans and the
+//   free chunks at once, and the first visit then waits for the registration.  At a hard limit with no swap, the
+//   kernel can end the program in that wait.
 //   A host with no limit has no such event, and a trigger on /proc/pressure/memory comes after the end of a
 //   program there.  So a program on such a host offers no page of a sleeping thread.  The same holds on a
 //   kernel that refuses a table of descriptors for one thread, in a build with ThreadSanitizer, and in a
@@ -584,6 +589,25 @@ struct MemoryHelperCell {
 CRUCIBLE_PROCESS_WIDE inline constinit MemoryHelperCell memory_helper_cell{};
 
 void set_memory_helper_(MemoryHelper setting, ::foundation::effects::cap::Nondet nondet) noexcept;
+
+// True while a take may start a helper (the setting, the cores and the first thread).  Cores that nothing read count as
+// two or more, because the helper reads them as its first step.  O(1).
+[[nodiscard]] inline bool is_memory_helper_wanted_() noexcept {
+    MemoryHelperCell const& cell = memory_helper_cell;
+    MemoryHelper const setting = cell.setting.load_acquire();
+    bool const is_permitted = setting == MemoryHelper::on
+                           || (setting == MemoryHelper::automatic && cell.cores.load_acquire() != HelperCores::one);
+    return is_permitted && cell.first_thread.load_acquire() == FirstThread::lives;
+}
+
+// The thread door (fixy/os/ThreadTasks.h) and the start of a helper of MemoryHelper::on call it on the thread of the
+// starter, before the new thread (the barrier).  Before the first one, it registers the barrier of the process, when a
+// helper can start later and the process has one thread.  A program with no start step has no helper, so it registers
+// nothing.  The body stands in src/fixy/os/FirstThreadBarrier.cpp, which names no part of the start step, so the thread
+// door does not bring the step into such a program.  The test door of fixy/os/ThreadBlock.h does not call it, because the
+// model checker of test/model/ compiles that door with no helper.  Complexity: one load after the first start of a
+// thread, and else at most two system calls.
+void prepare_first_thread_() noexcept;
 
 // The start step memory_helper of foundation/StartOrder.h (the setting).  The attribute stands on this first
 // declaration, because GCC drops the priority of an attribute on a later one.  CMakeLists.txt gives the name of

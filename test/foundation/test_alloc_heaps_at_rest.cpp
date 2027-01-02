@@ -2,6 +2,8 @@
 // foundation/alloc/HeapState.h), with the steps of the purger of the process and with no clock.
 // test_alloc_rest_stress.cpp runs work with drawn sizes beside a purger with no pause.
 //
+//   - The program has no memory helper, so its first thread registers no barrier of the process.  The child hook of a
+//     helper would end the shortage of each child in a build with ThreadSanitizer.
 //   - While memory is free, no visit offers a page.  The visits start at the next flip after memory got scarce.
 //   - A small shortage takes pages of the thread that slept longest, and it leaves the other ones alone.
 //   - A thread that wakes in the middle of the visits of its heap does not go on with their step.
@@ -55,6 +57,7 @@
 #include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/ProcessBarrier.h>
 
 #include "../filtered_call.h"
 #include "rest_work.h"
@@ -182,6 +185,17 @@ template <class Body>
     if (!report.is_exit_with(0)) core::report(core::Sink::Err, "{}\n", report.output());
     CRUCIBLE_TEST_ASSERT(test, report.is_exit_with(0));
     return report;
+}
+
+// A program of the layer foundation links fixy with no start step of the memory helper, and the thread door brings none.
+void first_thread_with_no_helper_registers_no_barrier(TestRunnerCtx const& test) {
+    static_cast<void>(run_in_child(test, []() noexcept {
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const joined =
+            ::fixy::thread::run_beside(bg, ::fixy::thread::ThreadOptions{}, []() noexcept {}, []() noexcept {});
+        CRUCIBLE_TEST_ASSERT(test_ctx(), joined.is_ok() && !os::has_process_barrier());
+    }));
+    pass(test, "  first_thread_with_no_helper_registers_no_barrier: PASSED\n");
 }
 
 // The places of the blocks are the same in each case, so neither a visit nor the kernel changes an address.
@@ -1158,6 +1172,7 @@ void threads_beside_the_visits_keep_their_bytes(TestRunnerCtx const& test) {
 
 int main() {
     TestRunnerCtx const test = test_ctx();
+    first_thread_with_no_helper_registers_no_barrier(test);
     free_memory_brings_no_visit(test);
     small_shortage_takes_only_the_longest_rest(test);
     waking_thread_leaves_the_step_of_the_visits(test);

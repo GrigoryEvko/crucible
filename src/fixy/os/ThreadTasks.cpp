@@ -10,6 +10,7 @@
 #include <fixy/os/CpuPinned.h>
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/LocalMemoryPolicy.h>
+#include <fixy/os/MemoryHelper.h>
 #include <fixy/os/NumaPlacement.h>
 #include <fixy/os/RawThread.h>
 #include <fixy/os/Sched.h>
@@ -212,7 +213,10 @@ void unmap_signal_stack_of(thread_task& task) noexcept { static_cast<void>(task.
     std::uint64_t handle = 0;
     int code = map_signal_stack_of(task);
     if (code == 0) code = place_task(attributes, options, position);
-    if (code == 0) code = start_thread(attributes, handle, &start_task, &task);
+    if (code == 0) {
+        ::fixy::pages::detail::prepare_first_thread_();
+        code = start_thread(attributes, handle, &start_task, &task);
+    }
     task.handle = handle;
     if (code != 0) [[unlikely]] {
         unmap_signal_stack_of(task);

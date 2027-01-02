@@ -1,6 +1,7 @@
 // The barrier of the process of foundation/os/ProcessBarrier.h.
 //
-//   - Two registrations both give the proof, and each proof runs the barrier.
+//   - A process with one thread registers, and two more registrations both give the proof, and each
+//     proof runs the barrier.  test/fixy/test_memory_helper_cores.cpp has a process with two threads.
 //   - A child of a fork runs the barrier with the registration of its parent.  The state of
 //     the child says that the process is registered, so a kernel that dropped the
 //     registration at a fork would refuse the barrier and end the child with another text.
@@ -36,7 +37,11 @@ void run_registered_barrier() noexcept {
                                          });
 }
 
+// The process has one thread here, so the registration of one thread is the first one.
 void each_registration_gives_the_barrier(TestRunnerCtx const& test) {
+    CRUCIBLE_TEST_ASSERT(test, !os::has_process_barrier());
+    os::register_process_barrier_of_one_thread();
+    CRUCIBLE_TEST_ASSERT(test, os::has_process_barrier());
     run_registered_barrier();
     run_registered_barrier();
     pass(test, "  each_registration_gives_the_barrier: PASSED\n");

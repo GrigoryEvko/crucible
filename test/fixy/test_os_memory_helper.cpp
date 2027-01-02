@@ -41,6 +41,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/os/ChunkPurger.h>
 #include <fixy/os/GrantKey.h>
+#include <fixy/os/OwnedThread.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/SignalTesting.h>
@@ -62,6 +63,7 @@
 #include <foundation/os/File.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/PathText.h>
+#include <foundation/os/ProcessBarrier.h>
 #include <foundation/os/SchedWords.h>
 #include <foundation/os/SignalDoor.h>
 #include <foundation/os/SignalWords.h>
@@ -399,8 +401,14 @@ void read_proc_of_started_helper(ThreadFile const& file, Spans& held, ProcText& 
 }
 
 // Returns while the helper registers the barrier of the process, a sleep of the kernel that no signal ends, or after many
-// looks.  The helper registers it one time in a process, after its first period.
+// looks.  The helper registers it after its first period, when the base did not do it before its first thread.  That thread
+// starts with the setting off here, so the base does not.
 void meet_the_registration_of_the_barrier(Spans& held) noexcept {
+    pages::set_memory_helper(kSetter, MemoryHelper::off);
+    ::fixy::thread::mint_owned_thread(kSetter, ::fixy::thread::ThreadOptions{}, [] noexcept {})
+        .expect("the host starts a thread")
+        .join();
+    CRUCIBLE_TEST_ASSERT(kTest, !os::has_process_barrier());
     set_helper(MemoryHelper::on, kMillisecond / 10);
     take_spans(held, kSpansPastTheLimit);
     bool has_met = false;

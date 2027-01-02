@@ -1,6 +1,8 @@
 // The facts that decide about the memory helper of a program that states no setting (the setting and the cores of
 // fixy/os/MemoryHelper.h).
 //
+//   - The base registers the barrier of the process before its first thread.  It does not with the setting off, with one
+//     CPU, or in a process that has a second thread.
 //   - A process in which the base started no thread gets no helper.  After such a start, the next large map starts one,
 //     also when that thread ended before.
 //   - A process that holds less than 256 MiB gets no helper.
@@ -42,6 +44,7 @@
 #include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/PageSource.h>
+#include <foundation/os/ProcessBarrier.h>
 #include <foundation/os/RootSet.h>
 
 #include <cstddef>
@@ -175,14 +178,35 @@ void small_maps_have_no_helper() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, pages::has_memory_helper());
 }
 
+// With the setting off, the first thread registers nothing.  A process with two threads then stays as it is, and the
+// same process registers when the second thread ended.
+void setting_off_registers_no_barrier() noexcept {
+    pages::set_memory_helper(kSetter, MemoryHelper::off);
+    ::fixy::thread::OwnedThread second_thread = start_second_thread();
+    CRUCIBLE_TEST_ASSERT(kTest, !os::has_process_barrier());
+    os::register_process_barrier_of_one_thread();
+    CRUCIBLE_TEST_ASSERT(kTest, !os::has_process_barrier());
+    has_case_ended.store_release(1);
+    std::move(second_thread).join();
+#if !defined(__SANITIZE_THREAD__)
+    // The kernel counts a thread for a short time after its join.  ThreadSanitizer has a thread of its own.
+    wait_until([] noexcept {
+        os::register_process_barrier_of_one_thread();
+        return os::has_process_barrier();
+    });
+#endif
+}
+
 void one_cpu_has_no_helper() noexcept {
     require_fresh_start(HelperCores::one);
     CRUCIBLE_TEST_ASSERT(kTest, !has_helper_after_a_take() && !has_helper_after_a_take());
     CRUCIBLE_TEST_ASSERT(kTest, pages::memory_helper_counts().starts == 0 && limit_reads.load_acquire() == 0);
 }
 
+// The second thread started before the program asked, so nothing registered the barrier.
 void one_cpu_has_the_helper_that_it_asks_for() noexcept {
     require_fresh_start(HelperCores::one);
+    CRUCIBLE_TEST_ASSERT(kTest, !os::has_process_barrier());
     pages::set_memory_helper(kSetter, MemoryHelper::on);
     CRUCIBLE_TEST_ASSERT(kTest, has_helper_after_a_take());
     pages::set_memory_helper(kSetter, MemoryHelper::automatic);
@@ -246,6 +270,18 @@ void require_clean_child(Body body) noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0));
 }
 
+// The first thread of the base registers the barrier before it, and a child of a fork has the registration too.
+void first_thread_registers_the_barrier() noexcept {
+    require_fresh_start(HelperCores::unread);
+    CRUCIBLE_TEST_ASSERT(kTest, !os::has_process_barrier());
+    ::fixy::thread::OwnedThread second_thread = start_second_thread();
+    CRUCIBLE_TEST_ASSERT(kTest, os::has_process_barrier());
+    require_clean_child(
+        [] noexcept { os::register_process_barrier().expect("the process has the registration of its parent").run(); });
+    has_case_ended.store_release(1);
+    std::move(second_thread).join();
+}
+
 void a_later_pin_counts_only_for_a_child() noexcept {
     require_fresh_start(HelperCores::unread);
     CRUCIBLE_TEST_ASSERT(kTest, can_take_cpus(1));
@@ -287,6 +323,8 @@ void child_of_a_change_with_one_cpu() noexcept {
 }
 
 enum class CaseBody : std::uint8_t {
+    first_thread_registers_the_barrier,
+    setting_off_registers_no_barrier,
     one_thread_has_no_helper,
     little_memory_has_no_helper,
     small_maps_have_no_helper,
@@ -304,7 +342,9 @@ struct Case {
     std::uint32_t cpus = 0;
     CaseBody body = CaseBody::one_cpu_has_no_helper;
 };
-constexpr ::fixy::FixedArray<Case, 11> kCases{
+constexpr ::fixy::FixedArray<Case, 13> kCases{
+    Case{"first_thread_registers_the_barrier", 2, CaseBody::first_thread_registers_the_barrier},
+    Case{"setting_off_registers_no_barrier", 2, CaseBody::setting_off_registers_no_barrier},
     Case{"one_thread_has_no_helper", 2, CaseBody::one_thread_has_no_helper},
     Case{"little_memory_has_no_helper", 2, CaseBody::little_memory_has_no_helper},
     Case{"small_maps_have_no_helper", 2, CaseBody::small_maps_have_no_helper},
@@ -320,6 +360,10 @@ constexpr ::fixy::FixedArray<Case, 11> kCases{
 
 void run_body(CaseBody body) noexcept {
     switch (body) {
+        case CaseBody::first_thread_registers_the_barrier:
+            return first_thread_registers_the_barrier();
+        case CaseBody::setting_off_registers_no_barrier:
+            return setting_off_registers_no_barrier();
         case CaseBody::one_thread_has_no_helper:
             return one_thread_has_no_helper();
         case CaseBody::little_memory_has_no_helper:
@@ -353,7 +397,8 @@ void run_named_case(core::TextView name) noexcept {
     for (Case const& one : kCases) {
         if (one.name != name) continue;
         has_run = true;
-        if (one.body == CaseBody::one_thread_has_no_helper) {
+        if (one.body == CaseBody::one_thread_has_no_helper || one.body == CaseBody::first_thread_registers_the_barrier
+            || one.body == CaseBody::setting_off_registers_no_barrier) {
             run_body(one.body);
             continue;
         }

@@ -274,16 +274,6 @@ void wait_for_exit_in_kernel(std::uint32_t thread_id, eff::cap::Nondet nondet) n
     return cores == HelperCores::one;
 }
 
-// True while a take may start a helper (the setting, the cores and the first thread).  Cores that nothing read
-// count as two or more, because the helper reads them as its first step.
-[[nodiscard]] bool is_wanted() noexcept {
-    MemoryHelperCell const& cell = memory_helper_cell;
-    MemoryHelper const setting = cell.setting.load_acquire();
-    bool const is_permitted = setting == MemoryHelper::on
-                           || (setting == MemoryHelper::automatic && cell.cores.load_acquire() != HelperCores::one);
-    return is_permitted && cell.first_thread.load_acquire() == FirstThread::lives;
-}
-
 [[nodiscard]] bool is_automatic() noexcept {
     return memory_helper_cell.setting.load_acquire() == MemoryHelper::automatic;
 }
@@ -390,8 +380,12 @@ void start_helper(MemoryHelperTurnProof const& turn) noexcept {
         });
 }
 
+// The start of MemoryHelper::on, whose helper can be the first thread of the base.  A helper of MemoryHelper::automatic
+// never is, so its start asks for nothing.
 void start_past_limit(MemoryHelperTurnProof const& turn) noexcept {
-    if (alloc::process_held_memory.is_past_limit()) start_helper(turn);
+    if (!alloc::process_held_memory.is_past_limit()) return;
+    prepare_first_thread_();
+    start_helper(turn);
 }
 
 // The work of a take that maps kLargeMapBytes or more, with MemoryHelper::automatic (the setting).  When a different
@@ -440,7 +434,7 @@ void answer_takes() noexcept {
     // Nobody looks at the memory after the end, so the purger of a pipeline makes no visit then.
     alloc::process_shortage.note_look(0, 0);
     MemoryHelperTurn::run_with([&thread, limit](MemoryHelperTurnProof const& turn) noexcept {
-        if (is_wanted()) arm_start(turn, limit);
+        if (is_memory_helper_wanted_()) arm_start(turn, limit);
         // The kernel can give the number of this thread to a thread of the program after its end.
         memory_helper_cell.waker.store_release(os::EventWaker{});
         if (has_helper_seen_the_end()) {
@@ -828,12 +822,12 @@ void run_periods(Ctx const& ctx) noexcept {
     RestMeter rest{};
     // The one read of the held bytes in a turn, because a take writes them.
     auto const has_work = []() noexcept {
-        return is_wanted() && alloc::process_held_memory.held() >= end_bytes()
+        return is_memory_helper_wanted_() && alloc::process_held_memory.held() >= end_bytes()
             && memory_helper_cell.thread.run() == MemoryHelperRun::runs;
     };
     // With one core, the helper ends before its first period, and it lets no take start a next one (the cores).
     if (is_automatic()) static_cast<void>(settle_cores());
-    if (!is_wanted() && try_end(kHelperStartBytes)) return;
+    if (!is_memory_helper_wanted_() && try_end(kHelperStartBytes)) return;
     // The start of the watch comes after a short sleep, so a short program does not pay for it.
     bool const has_slept =
         sleep_for_period(ctx, core::min(kSleepBeforeTheWatch, decay.raw()), watch) == PeriodEnd::over;
@@ -885,7 +879,7 @@ void run_periods(Ctx const& ctx) noexcept {
 // both at its end.
 void arm_takes(MemoryHelperTurnProof const& turn) noexcept {
     MemoryHelperRun const seen = memory_helper_cell.thread.run();
-    if (is_wanted() && (seen == MemoryHelperRun::none || seen == MemoryHelperRun::ended))
+    if (is_memory_helper_wanted_() && (seen == MemoryHelperRun::none || seen == MemoryHelperRun::ended))
         arm_start(turn, kHelperStartBytes);
 }
 
@@ -896,7 +890,7 @@ std::uint32_t end_helper() noexcept {
     MemoryHelperThread& thread = memory_helper_cell.thread;
     std::uint32_t ended = 0;
     MemoryHelperTurn::run_with([&thread](MemoryHelperTurnProof const& turn) noexcept {
-        if (is_wanted()) return;
+        if (is_memory_helper_wanted_()) return;
         alloc::process_held_memory.silence(turn);
         if (thread.run() != MemoryHelperRun::runs) return;
         thread.set_run(turn, MemoryHelperRun::stops);
@@ -964,7 +958,7 @@ void watch_first_thread() noexcept {
     // A change of the setting writes the setting first, and then the start.  So a fork between the two leaves the start
     // of the setting before.
     alloc::HeldMemory const& held = alloc::process_held_memory;
-    bool const has_own_start = held.waits_for_large_map() == is_wanted() && !held.waits_for_limit();
+    bool const has_own_start = held.waits_for_large_map() == is_memory_helper_wanted_() && !held.waits_for_limit();
     return had_no_helper && has_own_start && MemoryHelperTurn::is_free() && purger_claim_cell.holder.load_acquire() == 0
         && os::has_hook_at_thread_exit(os::ThreadExitPlace::memory_helper) && own_cpus == cell.cpus_of_process;
 #endif

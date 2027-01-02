@@ -5,6 +5,10 @@
 //
 //   register_process_barrier()  a ProcessBarrier, or the Errno of a kernel that refuses the
 //                               registration
+//   register_process_barrier_of_one_thread()
+//                               the registration of a process that has one thread, and nothing
+//                               for each other process
+//   has_process_barrier()       true after a registration that the kernel took
 //   barrier.run()               the barrier
 //   barrier.try_run()           the barrier, or the Errno of a filter that came later
 //   barrier.settle(std::move(closed)), barrier.try_settle(std::move(closed))
@@ -34,6 +38,17 @@
 //   space.  The state of a child is a copy too, so the two agree.  The manual of the kernel
 //   does not state it.  Linux 7.2 behaves so, and test_os_process_barrier runs the case on the
 //   kernel of the host.
+//   In a process with one thread, the registration takes about 1 us.  In one with more threads,
+//   the kernel waits until each CPU passed through its scheduler, which took 16 to 310 ms.  No
+//   signal ends that wait, and the end of the process waits for it too.  So a caller that starts
+//   the first thread of a process registers before it.
+//
+// Process with one thread
+//   The folder /proc/self/task has one link for each thread and two more, so its links tell the
+//   count of the threads.  The read of them takes about 20 us in a young process.  When the
+//   kernel, a filter or a missing /proc refuses the read, the count is unknown, and nothing
+//   registers.  A thread that other code starts between the read and the registration does no
+//   harm: the registration then only waits as it does in each process with more threads.
 //
 // Kernel floor
 //   membarrier came in 4.3, and its expedited command and that registration came in 4.14.  The
@@ -101,5 +116,13 @@ private:
 // Registers the process one time, and gives the proof of the barrier, or the Errno of a kernel
 // that refuses the registration (the kernel floor).
 [[nodiscard]] ::foundation::core::Result<ProcessBarrier, Errno> register_process_barrier() noexcept;
+
+// Registers the process when it has one thread, so the kernel waits for nothing.  A process with
+// more threads, or with a count that the kernel does not tell, stays as it is (the process with
+// one thread).  Complexity: one load after a registration, and else one or two system calls.
+void register_process_barrier_of_one_thread() noexcept;
+
+// True when the process registered, also before its fork.  Complexity: one load.
+[[nodiscard]] bool has_process_barrier() noexcept;
 
 }  // namespace foundation::os

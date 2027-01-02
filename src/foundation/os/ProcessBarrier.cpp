@@ -1,14 +1,17 @@
 // The door file of the barrier of the process (foundation/os/ProcessBarrier.h): the
-// registration, one time for the process, and the barrier, through the raw primitive of
-// foundation/os/Syscall.h.  The command words come from foundation/os/MembarrierWords.h, so
-// this file includes no header of the kernel and no header of the C library.
+// registration, one time for the process, the count of the threads before it, and the barrier,
+// through the raw primitive of foundation/os/Syscall.h.  The words come from
+// foundation/os/MembarrierWords.h and foundation/os/MapWords.h, so this file includes no header
+// of the kernel and no header of the C library.
 
 #include <foundation/os/ProcessBarrier.h>
 
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Fatal.h>
+#include <foundation/os/MapWords.h>
 #include <foundation/os/MembarrierWords.h>
 #include <foundation/os/Syscall.h>
 
@@ -18,15 +21,16 @@ namespace foundation::os {
 
 namespace detail {
 
-// The source of the key of the membarrier call of this file (SyscallKey of
+// The source of the keys of the two calls of this file (SyscallKey of
 // foundation/os/Syscall.h).  A recall in the allocator runs with no context, so no mint takes
-// the key from one.  The class is defined only in this file, so only this file makes the key.
+// a key from one.  The class is defined only in this file, so only this file makes the keys.
 // No object of the class exists.
 class ProcessBarrierKey final : ::foundation::NoObject<ProcessBarrierKey> {
 public:
     [[nodiscard]] static constexpr SyscallKey<Syscall::membarrier> make_() noexcept {
         return SyscallKey<Syscall::membarrier>{};
     }
+    [[nodiscard]] static constexpr SyscallKey<Syscall::statx> statx_() noexcept { return SyscallKey<Syscall::statx>{}; }
 };
 
 // The maker of the proof, which the registration calls after the kernel took it.  No object of
@@ -53,6 +57,21 @@ namespace {
     return unit_of(raw_syscall(detail::ProcessBarrierKey::make_(), Word{command}, Word{kNoFlags}));
 }
 
+// True when the kernel tells that the process has one thread (the process with one thread).
+[[nodiscard]] bool has_one_thread() noexcept {
+    constexpr std::uint32_t kLinksOfOneThread = 3;
+    // The path is absolute, so the kernel reads no folder in the first word.
+    constexpr std::int32_t kNoFolder = -1;
+    constexpr std::uint32_t kNoFlags = 0;
+    core::FixedArray<std::uint32_t, kFileRecordWords> record{};
+    void const* const first = first_of_(core::detail::BaseLayerRead{}, record.view());
+    bool const is_read = unit_of(raw_syscall(detail::ProcessBarrierKey::statx_(), kNoFolder, "/proc/self/task",
+                                             kNoFlags, kFileRecordHasLinks, first))
+                             .is_ok();
+    return is_read && (record.at(core::StaticIndex<0>{}) & kFileRecordHasLinks) != 0
+        && record.at(core::StaticIndex<kFileRecordLinksWord>{}) == kLinksOfOneThread;
+}
+
 }  // namespace
 
 core::Result<ProcessBarrier, Errno> register_process_barrier() noexcept {
@@ -62,6 +81,13 @@ core::Result<ProcessBarrier, Errno> register_process_barrier() noexcept {
         process_barrier_registered_.store_release(1);
     }
     return detail::ProcessBarrierDoor::make_();
+}
+
+bool has_process_barrier() noexcept { return process_barrier_registered_.load_acquire() != 0; }
+
+void register_process_barrier_of_one_thread() noexcept {
+    if (has_process_barrier() || !has_one_thread()) return;
+    static_cast<void>(register_process_barrier().is_ok());
 }
 
 core::Result<core::Unit, Errno> ProcessBarrier::try_run() const noexcept {
