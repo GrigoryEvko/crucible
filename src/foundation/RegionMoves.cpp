@@ -22,16 +22,10 @@ CountFit judge_counts_(core::Side<core::side::HeldStorage, core::ByteCount> held
     core::ByteCount const held_bytes = held.value();
     core::ByteCount const asked_bytes = asked.value();
     if (asked_bytes.raw() > held_bytes.raw()) return CountFit::misfits;
-    core::Option<alloc::SizeClass> const held_class = alloc::class_of_rounded_bytes(held_bytes);
-    if (held_class.is_some()) {
-        return held_class == alloc::class_of_rounded_bytes(asked_bytes) ? CountFit::fits : CountFit::misfits;
-    }
-    // The block is a span, and only a region of the same count of units takes it.
-    if (alloc::class_of_rounded_bytes(asked_bytes).is_some()) return CountFit::misfits;
-    auto const units_of = [](core::ByteCount bytes) noexcept {
-        return (bytes.raw() - 1) / core::kHugePageBytes.raw() + 1;
-    };
-    return units_of(held_bytes) == units_of(asked_bytes) ? CountFit::fits_on_near_node : CountFit::misfits;
+    // The slot of a smaller class and a span with fewer units both end below the held bytes.  A
+    // caller states the memory of a region with the same count.
+    if (held_bytes.raw() > alloc::kept_block_bytes(asked_bytes).raw()) return CountFit::misfits;
+    return alloc::class_of_rounded_bytes(asked_bytes).is_some() ? CountFit::fits : CountFit::fits_on_near_node;
 }
 
 namespace {

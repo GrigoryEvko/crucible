@@ -490,6 +490,14 @@ static_assert(block_bytes(bytes_of(800)).raw() == 896 && block_bytes(bytes_of(40
 static_assert(block_bytes(bytes_of(kLargestSlotBytes)).raw() == kLargestSlotBytes);
 static_assert(block_bytes(bytes_of(kLargestSlotBytes + 1)).raw() == kLargestSlotBytes + kMostPageBytes);
 
+// A block that stays for a next content has the slot of the class of this content, or its units
+// of 2 MiB.  So the largest content of a class and the smallest one have the same count.
+static_assert(kept_block_bytes(bytes_of(0)).raw() == 0 && kept_block_bytes(bytes_of(800)).raw() == 896);
+static_assert(kept_block_bytes(bytes_of(769)) == kept_block_bytes(bytes_of(896)));
+static_assert(kept_block_bytes(bytes_of(kLargestSlotBytes)).raw() == kLargestSlotBytes);
+static_assert(kept_block_bytes(bytes_of(kLargestSlotBytes + 1)).raw() == std::size_t{4} << 20);
+static_assert(kept_block_bytes(bytes_of(std::size_t{4} << 20)).raw() == std::size_t{4} << 20);
+
 // The smallest bytes of a class waste the most of its slot.  No class wastes more than the last
 // one, and a page wastes less.
 static_assert([] consteval {

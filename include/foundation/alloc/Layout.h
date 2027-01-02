@@ -820,6 +820,18 @@ template <std::same_as<::foundation::core::ByteCount> Bytes>
     return slot_bytes(class_of_rounded_bytes(bytes).expect("bytes up to the largest slot have a size class"));
 }
 
+// The most bytes of a block that stays for a next content of bytes bytes: the slot of the size
+// class of the content up to 2 MiB, and its whole units of 2 MiB past it.  The content holds the
+// whole block for its life, so a bound of a content that can start on such a block takes this
+// count.  The fit of foundation/RegionMoves.h decides with it, and refuses a larger block.
+template <std::same_as<::foundation::core::ByteCount> Bytes>
+[[nodiscard]] constexpr Bytes kept_block_bytes(Bytes bytes) noexcept {
+    if (bytes.raw() <= kLargestSlotBytes) return block_bytes(bytes);
+    CRUCIBLE_FATAL_INVARIANT(bytes.raw() <= kMaxBlockBytes);
+    std::size_t const unit = ::foundation::core::kHugePageBytes.raw();
+    return Bytes{(bytes.raw() + unit - 1) / unit * unit};
+}
+
 // The most bytes that a block of the heap takes past the bytes that it holds: the step
 // between the two largest classes.  Each other step and each page is smaller.
 inline constexpr std::size_t kMostBlockWaste = kLargestSlotBytes / 8;
