@@ -321,14 +321,16 @@ public:
     }
 
     // The count of the data scalars of the tail: the scalars that the follow
-    // binds.  O(kScalarTailCapacity).
+    // binds.  The role fills the two high bits of a kind byte, and DATA is zero.
+    // Each byte past the count is zero too.  So each byte with one of the two bits is
+    // a scalar with another role.  O(1).
     [[nodiscard]] constexpr uint32_t data_count() const noexcept {
-        uint32_t data = 0;
-        for (const TailIndex index : ::fixy::IndexRange<kScalarTailCapacity>{}) {
-            if (index.raw() < count_ && (kinds_.at(index) >> kTailTagBits) == ::fixy::bit_cast<uint8_t>(TailRole::DATA))
-                ++data;
-        }
-        return data;
+        constexpr uint64_t kHighBits = 0x8080808080808080u;
+        uint32_t others = 0;
+        for (const uint64_t kinds : ::fixy::bit_cast<::fixy::FixedArray<uint64_t, 2>>(kinds_))
+            others += ::fixy::narrow<uint32_t>(::fixy::popcount((kinds | (kinds << 1)) & kHighBits))
+                          .expect("a count of bits is not negative");
+        return count_ - others;
     }
 
     // True when the tail holds what a recording path writes: at most

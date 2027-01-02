@@ -422,7 +422,7 @@ public:
         const VigilFgCtx fg = assert_producer_thread_();
         op_record_stack_.note_given(depth);
         if (op_record_stack_.has_live_tail()) [[unlikely]]
-            return record_tailed_(fg, op, scope_hash, callsite_hash, depth);
+            return record_live_tail_(fg, op, scope_hash, callsite_hash, depth);
         return record_proven_(fg, op, scope_hash, callsite_hash, depth);
     }
 
@@ -492,10 +492,10 @@ private:
         // path, so a nest can tell if its own op reached it
         // (OpNest::is_unrecorded).
         op_record_stack_.note_given(depth);
-        // An op with a tail takes the cold path, which takes the tail, and so
+        // An op with a tail takes dispatch_marked_, which ends the tail, and so
         // does each op while the Vigil watches the outputs.
-        if (op_record_stack_.needs_cold_dispatch()) [[unlikely]]
-            return dispatch_cold_(fg, op, scope_hash, callsite_hash, depth);
+        if (op_record_stack_.has_dispatch_marks()) [[unlikely]]
+            return dispatch_marked_(fg, op, scope_hash, callsite_hash, depth);
 
         // The scope of the context is open only while the context replays, so
         // the advance runs only in the compiled mode.  The body advances, binds
@@ -600,9 +600,9 @@ private:
     dispatch_built_held_(VigilFgCtx const& fg, RecordedOpSource<Capacity, Build> const& source, ScopeHash scope_hash,
                          CallsiteHash callsite_hash, OpDepth depth) {
         op_record_stack_.note_given(depth);
-        // An op of the cold path of dispatch_op builds its entry on the stack.
-        if (op_record_stack_.needs_cold_dispatch()) [[unlikely]]
-            return dispatch_built_cold_(fg, source, scope_hash, callsite_hash, depth);
+        // An op of dispatch_marked_ builds its entry on the stack.
+        if (op_record_stack_.has_dispatch_marks()) [[unlikely]]
+            return dispatch_built_marked_(fg, source, scope_hash, callsite_hash, depth);
 
         ::fixy::Option<ReplayStep> replayed =
             replay_.with_compiled([&slot = compiled_entry_, &bound = bound_scalars_,
@@ -1201,8 +1201,8 @@ public:
     // front end (find_watched_requests), and other requests are no divergence.
     //
     // The hot path pays nothing for the watch: the mark shares the test of the
-    // live tail (OpRecordStack::needs_cold_dispatch), and each op of a watch
-    // takes the cold dispatch.  The start mints one element for each output and
+    // live tail (OpRecordStack::has_dispatch_marks), and each op of a watch
+    // takes dispatch_marked_.  The start mints one element for each output and
     // for each slot of the replayed region, and an entry of a forward that puts
     // another region into the context starts the watch again
     // (take_region_of_model_).  While the Vigil records, the watch keeps
@@ -1592,11 +1592,11 @@ private:
     // Records one op with its tail: the entry, the records and the tail go
     // into the two rings together, or none of them does
     // (try_record_tailed of crucible/ValidatedOp.h).  An empty tail records
-    // as record_proven_.
-    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE bool record_proven_tailed_(VigilFgCtx const& fg, const ValidatedOp& op,
-                                                                          ScopeHash scope_hash,
-                                                                          CallsiteHash callsite_hash, OpDepth depth,
-                                                                          ScalarTail const& tail) noexcept {
+    // as record_proven_.  A convolution and a batch norm have a tail, so the function is
+    // out of line and not cold.
+    [[nodiscard]] CRUCIBLE_NOINLINE bool record_proven_tailed_(VigilFgCtx const& fg, const ValidatedOp& op,
+                                                               ScopeHash scope_hash, CallsiteHash callsite_hash,
+                                                               OpDepth depth, ScalarTail const& tail) noexcept {
         if (tail.empty()) return record_proven_(fg, op, scope_hash, callsite_hash, depth);
         const RecordProof proof = producer_claim_.prove_sole_writer<RecordProducerRole>(fg);
         const RecordAnswer answer = ::fixy::concurrent::with_held_ends(
@@ -1623,12 +1623,15 @@ private:
         bg_.shared().ask_drain_at_gap();
     }
 
-    // The take of the live tail of record_op: the op records with its tail.
-    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE bool record_tailed_(VigilFgCtx const& fg, const ValidatedOp& op,
-                                                                   ScopeHash scope_hash, CallsiteHash callsite_hash,
-                                                                   OpDepth depth) noexcept {
-        const ScalarTail tail = op_record_stack_.take_live_tail();
-        return record_proven_tailed_(fg, op, scope_hash, callsite_hash, depth, tail);
+    // Records an op with its live tail, or an op with none, and ends the tail.  The record
+    // gives no op to this Vigil, so it reads the tail in its slot.
+    [[nodiscard]] CRUCIBLE_INLINE bool record_live_tail_(VigilFgCtx const& fg, const ValidatedOp& op,
+                                                         ScopeHash scope_hash, CallsiteHash callsite_hash,
+                                                         OpDepth depth) noexcept {
+        const bool is_recorded =
+            record_proven_tailed_(fg, op, scope_hash, callsite_hash, depth, op_record_stack_.live_tail());
+        op_record_stack_.drop_live_tail();
+        return is_recorded;
     }
 
     // The dispatch of an op with a tail (OpRecordStack::give_live_tail), and
@@ -1642,31 +1645,40 @@ private:
     //     records nothing, as for each op
     //   - the record mode records the op with its tail (record_proven_tailed_)
     //   - an alignment records nothing, so the tail goes with the op.
-    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE DispatchResult dispatch_cold_(VigilFgCtx const& fg, ValidatedOp op,
-                                                                             ScopeHash scope_hash,
-                                                                             CallsiteHash callsite_hash,
-                                                                             OpDepth depth) {
-        const ScalarTail tail = op_record_stack_.has_live_tail() ? op_record_stack_.take_live_tail() : kNoTail;
+    //
+    // A convolution and a batch norm have a tail, so the function is out of line and not
+    // cold.
+    [[nodiscard]] CRUCIBLE_NOINLINE DispatchResult dispatch_marked_(VigilFgCtx const& fg, ValidatedOp op,
+                                                                    ScopeHash scope_hash, CallsiteHash callsite_hash,
+                                                                    OpDepth depth) {
         const SchemaHash schema_hash = op.entry().schema_hash;
         const ShapeHash shape_hash = op.entry().shape_hash;
+        // The replay and the record read the tail in its slot, and each other path takes a copy.
         ::fixy::Option<ReplayStep> replayed =
             replay_.with_compiled([schema_hash, shape_hash, &live = ::fixy::as_const(op), &bound = bound_scalars_,
-                                   &tail](CompiledScope& scope) noexcept {
+                                   &tail = op_record_stack_.live_tail()](CompiledScope& scope) noexcept {
                 return replay_op_(scope, schema_hash, shape_hash, live, bound, tail);
             });
         return std::move(replayed).match(
-            [this, &fg, &op, &tail](ReplayStep step) -> DispatchResult {
+            [this, &fg, &op](ReplayStep step) -> DispatchResult {
                 return step.match(
                     [this, &op](MatchedStep matched) noexcept {
-                        if (op_record_stack_.has_watched_outputs()) note_watched_op_(matched.op_index().value(), op);
+                        op_record_stack_.drop_live_tail();
+                        if (op_record_stack_.has_watched_outputs()) [[unlikely]]
+                            note_watched_op_(matched.op_index().value(), op);
                         return DispatchResult::compiled(matched);
                     },
-                    [this, &fg, &op, &tail]() -> DispatchResult { return handle_divergence_(fg, op, tail); });
+                    [this, &fg, &op]() -> DispatchResult {
+                        const ScalarTail tail = op_record_stack_.take_tail_if_live();
+                        return handle_divergence_(fg, op, tail);
+                    });
             },
-            [this, &fg, &op, &tail, scope_hash, callsite_hash, depth]() -> DispatchResult {
-                if (pending_region_.has_region() || pending_activation_.is_held())
+            [this, &fg, &op, scope_hash, callsite_hash, depth]() -> DispatchResult {
+                if (pending_region_.has_region() || pending_activation_.is_held()) {
+                    const ScalarTail tail = op_record_stack_.take_tail_if_live();
                     return dispatch_transition_(fg, op, scope_hash, callsite_hash, depth, tail);
-                (void)record_proven_tailed_(fg, op, scope_hash, callsite_hash, depth, tail);
+                }
+                (void)record_live_tail_(fg, op, scope_hash, callsite_hash, depth);
                 return DispatchResult::record();
             });
     }
@@ -1683,15 +1695,20 @@ private:
             }));
     }
 
-    // The cold dispatch of a built op: the entry starts on the stack from the
-    // same source, and the op takes dispatch_cold_.
+    // The dispatch of a built op with a mark: the entry starts on the stack from the
+    // same source, and the op takes dispatch_marked_.
+    //
+    // This step only joins two functions that compile for speed: the build of the entry and
+    // dispatch_marked_.  It has the cold mark, so the compiler takes its call for the exception
+    // in dispatch_built_held_.  With no mark, the replay of an op with no tail gets other
+    // registers and other inlined functions, and about nine instructions more.
     template <uint32_t Capacity, class Build>
-    [[nodiscard]] CRUCIBLE_COLD DispatchResult dispatch_built_cold_(VigilFgCtx const& fg,
-                                                                    RecordedOpSource<Capacity, Build> const& source,
-                                                                    ScopeHash scope_hash, CallsiteHash callsite_hash,
-                                                                    OpDepth depth) {
+    [[nodiscard]] CRUCIBLE_COLD DispatchResult dispatch_built_marked_(VigilFgCtx const& fg,
+                                                                      RecordedOpSource<Capacity, Build> const& source,
+                                                                      ScopeHash scope_hash, CallsiteHash callsite_hash,
+                                                                      OpDepth depth) {
         return source.with_local_op([this, &fg, scope_hash, callsite_hash, depth](ValidatedOp const& op) noexcept {
-            return dispatch_cold_(fg, op, scope_hash, callsite_hash, depth);
+            return dispatch_marked_(fg, op, scope_hash, callsite_hash, depth);
         });
     }
 
@@ -2177,7 +2194,7 @@ private:
     };
 
     // The type of the tail of an op that has none.  The hot path of a dispatch
-    // gives it, because an op with a tail takes the cold dispatch.
+    // gives it, because an op with a tail takes dispatch_marked_.
     struct NoTail final {};
 
     // True for the type of a tail that a bind takes: a ScalarTail, which can be
@@ -2208,7 +2225,7 @@ private:
     // inputs before that one, and then the replay ends.
     //
     // tail is the tail of the live op (crucible/ScalarTail.h), which can be
-    // empty, or NoTail.  An op with a tail takes the cold dispatch, so the hot
+    // empty, or NoTail.  An op with a tail takes dispatch_marked_, so the hot
     // path gives NoTail.  Its binds then test no tail, and their one call for a
     // scalar of a tail is a refusal, which does not return.
     template <class Tail>
@@ -2283,8 +2300,9 @@ private:
             bound.move_to(bound.next);
         }
         if constexpr (std::same_as<Tail, ScalarTail>) {
-            if (!tail.empty()) [[unlikely]]
-                refuse_unbound_tail_(tail, tail_binds);
+            // The second refusal: a live op with a tail whose region op bound fewer data
+            // scalars of the tail than the tail holds.
+            CRUCIBLE_FATAL_INVARIANT(tail_binds == tail.data_count());
         }
         if (matched_step.completes_region()) bound.move_to(0);
     }
@@ -2307,10 +2325,9 @@ private:
     // scalar of the region at position.  A live op with no tail, or a tail
     // whose scalar at that index has another position or another role than
     // DATA, ends the process: the
-    // first refusal of bind_matched_op_.  Cold, because only an op of a tail
-    // reaches it.
-    [[gnu::cold]] CRUCIBLE_NOINLINE static int64_t bind_tail_scalar_(ScalarTail const& tail, TailIndex tail_index,
-                                                                     uint8_t position) noexcept {
+    // first refusal of bind_matched_op_.
+    [[nodiscard]] static int64_t bind_tail_scalar_(ScalarTail const& tail, TailIndex tail_index,
+                                                   uint8_t position) noexcept {
         CRUCIBLE_FATAL_INVARIANT(tail_index.raw() < tail.size());
         const ScalarTailSlot live = tail.slot(tail_index);
         CRUCIBLE_FATAL_INVARIANT(live.position == position && live.role == TailRole::DATA);
@@ -2321,14 +2338,6 @@ private:
     // no tail.  No value exists, so the call does not return.
     [[noreturn]] CRUCIBLE_COLD static int64_t bind_tail_scalar_(NoTail, TailIndex, uint8_t) noexcept {
         ::fixy::fatal("a region op binds a scalar of a tail, and the live op has no tail");
-    }
-
-    // The second refusal of bind_matched_op_: a live op with a tail whose
-    // region op bound fewer data scalars of the tail than the tail holds ends
-    // the process.
-    [[gnu::cold]] CRUCIBLE_NOINLINE static void refuse_unbound_tail_(ScalarTail const& tail,
-                                                                     uint32_t tail_binds) noexcept {
-        CRUCIBLE_FATAL_INVARIANT(tail_binds == tail.data_count());
     }
 
     // The cold dispatch paths below are noinline so the hot path needs no
@@ -2343,7 +2352,7 @@ private:
     // op comes by value, as in dispatch_transition_, so the op of dispatch_op
     // has no address outside its frame.
     //
-    // tail is the tail of the op (dispatch_cold_), which a switch binds.
+    // tail is the tail of the op (dispatch_marked_), which a switch binds.
     [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE DispatchResult handle_divergence_(VigilFgCtx const& fg, ValidatedOp op,
                                                                                  ScalarTail const& tail = kNoTail) {
         const SchemaHash schema_hash = op.entry().schema_hash;
@@ -2468,7 +2477,7 @@ private:
     // that op an address outside the frame, and then the stack protector
     // puts a canary on each path of dispatch_op.
     //
-    // tail is the tail of the op (dispatch_cold_), which the record takes.
+    // tail is the tail of the op (dispatch_marked_), which the record takes.
     [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE DispatchResult dispatch_transition_(VigilFgCtx const& fg, ValidatedOp op,
                                                                                    ScopeHash scope_hash,
                                                                                    CallsiteHash callsite_hash,

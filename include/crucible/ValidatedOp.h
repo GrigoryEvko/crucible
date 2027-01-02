@@ -210,37 +210,61 @@ public:
         CRUCIBLE_PRE(!tail.empty());
         CRUCIBLE_FATAL_INVARIANT(!has_live_tail());
         live_tail_ = tail;
-        cold_marks_ |= kTailLive;
+        dispatch_marks_ |= kTailLive;
     }
-    [[nodiscard]] constexpr bool has_live_tail() const noexcept { return (cold_marks_ & kTailLive) != 0; }
+    // The same with a body that writes the tail into the slot, which holds an earlier tail
+    // before.  A body that writes an empty tail gives none.
+    template <class Build>
+        requires ::foundation::linear::LentNothrowCall<Build&, ScalarTail&>
+    void build_live_tail(Build&& build) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(!has_live_tail());
+        build(live_tail_);
+        if (!live_tail_.empty()) dispatch_marks_ |= kTailLive;
+    }
+    [[nodiscard]] constexpr bool has_live_tail() const noexcept { return (dispatch_marks_ & kTailLive) != 0; }
 
     // The mark of the watch of the outputs of an iteration
-    // (Vigil::start_output_watch).  While it is set, each dispatch takes its
-    // cold path, which keeps the storage of each output.
+    // (Vigil::start_output_watch).  While it is set, each dispatch keeps the
+    // storage of each output.
     constexpr void mark_watched_outputs(bool is_watched) noexcept {
         // The byte holds two marks, so a mask of one of them clears the other.
         if (is_watched)
-            cold_marks_ |= kOutputsWatched;
+            dispatch_marks_ |= kOutputsWatched;
         else
-            cold_marks_ &= kTailLive;
+            dispatch_marks_ &= kTailLive;
     }
-    [[nodiscard]] constexpr bool has_watched_outputs() const noexcept { return (cold_marks_ & kOutputsWatched) != 0; }
+    [[nodiscard]] constexpr bool has_watched_outputs() const noexcept {
+        return (dispatch_marks_ & kOutputsWatched) != 0;
+    }
 
-    // True when the next dispatch takes its cold path: a tail is live, or the
-    // Vigil watches the outputs.  The two marks share one byte, so the hot
-    // path makes one test for both.
-    [[nodiscard]] constexpr bool needs_cold_dispatch() const noexcept { return cold_marks_ != 0; }
+    // True when the next dispatch leaves the path of the usual op: a tail is live, or
+    // the Vigil watches the outputs.  The two marks share one byte, so the usual op
+    // makes one test for both.
+    [[nodiscard]] constexpr bool has_dispatch_marks() const noexcept { return dispatch_marks_ != 0; }
+
+    // The live tail in its slot, or an empty tail for an op with none.  A later give writes
+    // the slot, so a caller that reaches a give before its last read takes a copy
+    // (take_live_tail).  O(1).
+    [[nodiscard]] constexpr ScalarTail const& live_tail() const& noexcept {
+        return has_live_tail() ? live_tail_ : kNoScalarTail;
+    }
+    void live_tail() const&& = delete("the tail stands in the stack, and a temporary stack ends before a read");
+
+    // Ends the live tail of an op whose dispatch read it in its slot.  O(1).
+    void drop_live_tail() noexcept { dispatch_marks_ &= kOutputsWatched; }
 
     // Takes the live tail: one copy out of the slot, and the slot is empty
-    // after the take, so a second take ends the process in each build.  The
-    // dispatch keeps its own copy, because the paths of the dispatch reach
+    // after the take, so a second take ends the process in each build.  A divergence and a
+    // switch of the mode keep a copy of their own, because their paths reach
     // this stack, and a reference into the slot could see a later give.
     // O(1).
     [[nodiscard]] ScalarTail take_live_tail() noexcept {
         CRUCIBLE_FATAL_INVARIANT(has_live_tail());
-        cold_marks_ &= kOutputsWatched;
+        drop_live_tail();
         return live_tail_;
     }
+    // The same for an op that can have no tail, which gives an empty tail then.
+    [[nodiscard]] ScalarTail take_tail_if_live() noexcept { return has_live_tail() ? take_live_tail() : ScalarTail{}; }
 
     // Counts the data scalars past the tail of an op, whose values fold into
     // the digest of the op (ScalarArgs<true> of vessel/torch/entry_slots.h).
@@ -312,16 +336,18 @@ private:
     // The slots and their top.  A frame door takes its slots through a window
     // door of the window stack, which opens only when its slots fit.
     OpRecordSlots slots_{};
-    // The bits of cold_marks_: a tail is live (give_live_tail), and the Vigil
+    // The bits of dispatch_marks_: a tail is live (give_live_tail), and the Vigil
     // watches the outputs (mark_watched_outputs).
     static constexpr uint8_t kTailLive = 1;
     static constexpr uint8_t kOutputsWatched = 2;
+    // The tail of an op with none (live_tail).
+    static constexpr ScalarTail kNoScalarTail{};
 
-    // The live tail and the marks of the cold dispatch.  The marks follow the
-    // tail, so the test of each dispatch (needs_cold_dispatch) reads the line
+    // The live tail and the marks of the dispatch.  The marks follow the
+    // tail, so the test of each dispatch (has_dispatch_marks) reads the line
     // of the fields that follow, which note_given writes.
     ScalarTail live_tail_{};
-    uint8_t cold_marks_ = 0;
+    uint8_t dispatch_marks_ = 0;
     OpDepth depth_{};
     // The depth of the last op that note_given saw.
     OpDepth last_given_depth_{};

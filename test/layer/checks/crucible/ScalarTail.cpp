@@ -107,10 +107,12 @@ static_assert([] {
 
 // The values and the marks of the scalars of a tail give the same tail again, for
 // each count of scalars and each role.  The copy has no position in the trace ring.
+// Each fourth scalar is a data scalar, and data_count counts no other one.
 static_assert(sizeof(TailMark) == 2 && std::has_unique_object_representations_v<TailMark>);
 static_assert([] {
     ScalarTail tail{};
     for (uint32_t count = 0;; ++count) {
+        if (tail.data_count() != (count + 3) / 4) return false;
         ScalarTail again{};
         for (const TailIndex index : ::fixy::IndexRange<kScalarTailCapacity>{}) {
             if (index.raw() < tail.size()) again.append_marked(tail.value(index), tail.mark(index));

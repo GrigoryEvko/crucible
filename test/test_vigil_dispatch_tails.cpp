@@ -201,6 +201,39 @@ void test_dispatch_binds_each_scalar_of_a_tail() {
     ::fixy::check::pass(kTest, "  test_dispatch_binds_each_scalar_of_a_tail: PASSED\n");
 }
 
+// While the Vigil watches the outputs, each op takes the dispatch of an op with a tail.  An
+// op with no tail after the fused op finds the bytes of its tail in the slot, and replays as
+// an op with none.  The record and the replay end each tail, and a give of no scalar gives none.
+void test_an_op_after_a_tail_has_no_tail() {
+    Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+    const auto has_live_tail = [&vigil] {
+        const VigilFgCtx fg = vigil.mint_producer_context();
+        return vigil.op_record_stack(fg).has_live_tail();
+    };
+    record_tailed_ops(vigil, 0, kFusedOp + 1, TailGift::given);
+    CRUCIBLE_FATAL_INVARIANT(!has_live_tail() && "the record took the tail");
+    record_tailed_ops(vigil, 0, NUM_OPS, TailGift::given);
+    record_tailed_ops(vigil, 1, NUM_OPS, TailGift::given);
+    record_tailed_ops(vigil, 2, IterationDetector::K, TailGift::given);
+    crucible::test::flush_and_wait_region_published(kTest, vigil);
+    for (uint32_t op = 0; op < NUM_OPS; ++op)
+        static_cast<void>(dispatch_tailed_op(vigil, 3, op, TailGift::given));
+    vigil.start_output_watch(vigil.mint_producer_context());
+    for (uint32_t iteration = 4; iteration < 6; ++iteration) {
+        for (uint32_t op = 0; op < NUM_OPS; ++op) {
+            const DispatchResult result = dispatch_tailed_op(vigil, iteration, op, TailGift::given);
+            CRUCIBLE_FATAL_INVARIANT(result.is_compiled() && !has_live_tail());
+        }
+        CRUCIBLE_FATAL_INVARIANT(bound_at(vigil, 4) == ::fixy::bit_cast<int64_t>(fused_of(iteration).eps));
+    }
+    vigil.end_output_watch(vigil.mint_producer_context());
+    CRUCIBLE_FATAL_INVARIANT(vigil.diverged_count() == 0);
+    crucible::vessel::give_scalar_tail(vigil.op_record_stack(vigil.mint_producer_context()), ScalarArgs<true>{},
+                                       TensorOverflow{});
+    CRUCIBLE_FATAL_INVARIANT(!has_live_tail());
+    ::fixy::check::pass(kTest, "  test_an_op_after_a_tail_has_no_tail: PASSED\n");
+}
+
 // A data scalar past the kTailValueCapacity scalars of a tail folds its value
 // into the digest, and the Vigil counts it.
 void test_a_data_scalar_past_the_tail_is_counted() {
@@ -769,6 +802,7 @@ int main() {
     test_a_live_tail_that_the_region_does_not_bind_is_refused(test);
     test_a_second_live_tail_is_refused(test);
     test_dispatch_binds_each_scalar_of_a_tail();
+    test_an_op_after_a_tail_has_no_tail();
     test_a_data_scalar_past_the_tail_is_counted();
     test_a_forward_with_more_tails_than_the_ring_gets_a_region();
     test_steps_with_more_tails_than_the_ring_give_a_region();

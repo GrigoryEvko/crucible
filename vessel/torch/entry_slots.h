@@ -1021,27 +1021,36 @@ inline void append_left_out(crucible::ScalarTail& tail, ScalarArgs<true> const& 
 // lists, then the count of its tensors with no record.  An entry with no
 // overflow keeps each of its scalars inline, and a scalar of its tail is then
 // also in its last slot, so its tail holds no value scalar.  O(lists).
-[[nodiscard]] inline crucible::ScalarTail tail_of_scalars(ScalarArgs<true> const& scalars,
-                                                          TensorOverflow const& tensors) noexcept {
-    crucible::ScalarTail tail = overflows_slots(scalars, tensors) ? scalars.tail : crucible::ScalarTail{};
+CRUCIBLE_INLINE void write_scalar_tail(crucible::ScalarTail& tail, ScalarArgs<true> const& scalars,
+                                       TensorOverflow const& tensors) noexcept {
+    // Two assignments and no conditional expression, which copies over a temporary.
+    if (overflows_slots(scalars, tensors))
+        tail = scalars.tail;
+    else
+        tail = crucible::ScalarTail{};
     append_list_lengths(tail, scalars.lists);
     append_left_out(tail, scalars, tensors);
+}
+[[nodiscard]] inline crucible::ScalarTail tail_of_scalars(ScalarArgs<true> const& scalars,
+                                                          TensorOverflow const& tensors) noexcept {
+    crucible::ScalarTail tail{};
+    write_scalar_tail(tail, scalars, tensors);
     return tail;
 }
 
-// Gives the tail of an operation (tail_of_scalars) to the record stack of the
+// Gives the tail of an operation (write_scalar_tail) to the record stack of the
 // Vigil, just before the dispatch of the operation, and counts each data
 // scalar past the tail (OpRecordStack::note_folded_data_scalars).  The give
-// copies the tail into the slot of the stack one time.  The caller gives no
-// other op to the Vigil between this call and that dispatch, so the dispatch
-// takes the tail.  Each recording path calls it only for an operation that
-// gives a tail, so it is cold.  O(lists).
-[[gnu::cold]] CRUCIBLE_NOINLINE inline void give_scalar_tail(crucible::OpRecordStack& stack,
-                                                             ScalarArgs<true> const& scalars,
-                                                             TensorOverflow const& tensors) noexcept {
+// writes the tail into the slot of the stack, with no copy beside it.  The caller
+// gives no other op to the Vigil between this call and that dispatch, so the
+// dispatch takes the tail.  Each recording path calls it only for an operation that
+// gives a tail.  A convolution gives one, so the function is out of line and not
+// cold.  O(lists).
+CRUCIBLE_NOINLINE inline void give_scalar_tail(crucible::OpRecordStack& stack, ScalarArgs<true> const& scalars,
+                                               TensorOverflow const& tensors) noexcept {
     stack.note_folded_data_scalars(scalars.folded_data);
-    const crucible::ScalarTail tail = tail_of_scalars(scalars, tensors);
-    if (!tail.empty()) stack.give_live_tail(tail);
+    stack.build_live_tail(
+        [&scalars, &tensors](crucible::ScalarTail& tail) noexcept { write_scalar_tail(tail, scalars, tensors); });
 }
 
 // =====================================================================
