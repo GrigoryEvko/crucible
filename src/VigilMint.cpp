@@ -24,17 +24,24 @@ constexpr auto refuse_pages = [](::foundation::os::Errno /*refused*/) noexcept {
 ::fixy::Result<Vigil::Parts, VigilRefusal> Vigil::try_build_parts_(::fixy::InitLoadCtx const& startup,
                                                                    ::fixy::ByteCount log_budget) noexcept {
     ::foundation::effects::Alloc const alloc = startup.cap().alloc;
-    CRUCIBLE_TRY(slots, TraceRing::try_map_slots(alloc).map_err(refuse_pages));
-    auto build_ring = [&startup, mapped = std::move(slots)]() mutable noexcept {
-        return TraceRing{std::move(mapped), TraceRing::make_park_seed(startup)};
-    };
-    CRUCIBLE_TRY(ring, ::fixy::try_mint_box_built<TraceRing>(alloc, std::move(build_ring)).map_err(refuse_memory));
+    // One read of the host setting for the log and for the ring.  This is the thread of the
+    // program, so both ask for huge pages only where no fault waits for a compaction.
     LogPages const pages = log_pages_of(::fixy::pages::read_thp_defrag(startup));
     CRUCIBLE_TRY(rows, MetaLog::try_map(alloc, log_budget, pages).map_err(refuse_pages));
     auto build_log = [alloc, mapped = std::move(rows)]() mutable noexcept {
         return MetaLog{alloc, std::move(mapped), ::fixy::WideStart::zero()};
     };
     CRUCIBLE_TRY(log, ::fixy::try_mint_box_built<MetaLog>(alloc, std::move(build_log)).map_err(refuse_memory));
+    // The ring comes after the log.  The process keeps the span of a released ring, and the log of
+    // each session takes its huge pages again.  So on a node with few free huge pages, the ring
+    // takes only the ones that the log left.
+    ::foundation::alloc::BoxPages const ring_pages =
+        pages == LogPages::huge ? ::foundation::alloc::BoxPages::huge_units : ::foundation::alloc::BoxPages::base;
+    CRUCIBLE_TRY(slots, TraceRing::try_map_slots(alloc, startup.cap().block, ring_pages).map_err(refuse_pages));
+    auto build_ring = [&startup, mapped = std::move(slots)]() mutable noexcept {
+        return TraceRing{std::move(mapped), TraceRing::make_park_seed(startup)};
+    };
+    CRUCIBLE_TRY(ring, ::fixy::try_mint_box_built<TraceRing>(alloc, std::move(build_ring)).map_err(refuse_memory));
     CRUCIBLE_TRY(scratch, BackgroundThread::try_back_scratch().map_err(refuse_pages));
     return Parts{.ring = std::move(ring), .log = std::move(log), .scratch = std::move(scratch)};
 }

@@ -54,14 +54,14 @@ struct Request {
     Created outcome = Created::no_memory;
 };
 
-// The requests of a create in their order, after the pages of the ring.  The cache of released spans gives those pages to
-// a later create, until they reach its age limit or the thread runs on another node.  So they have a case of their own,
-// and no other case counts them.
+// The requests of a create in their order, with no pages of the ring, which come right before its box.  The cache of
+// released spans gives those pages to a later create, until they reach its age limit or the thread runs on another node.
+// So they have a case of their own, and no other case counts them.
 constexpr ::fixy::FixedArray<Request, 11> kRequests{
-    Request{.part = "the box of the ring", .outcome = Created::no_memory},
     Request{.part = "the records of the metadata log", .outcome = Created::no_memory},
     Request{.part = "the tails of the metadata log", .outcome = Created::no_memory},
     Request{.part = "the box of the metadata log", .outcome = Created::no_memory},
+    Request{.part = "the box of the ring", .outcome = Created::no_memory},
     Request{.part = "the scratch of the build stage", .outcome = Created::no_memory},
     Request{.part = "the box of the Vigil", .outcome = Created::no_memory},
     Request{.part = "the table of the held regions", .outcome = Created::no_memory},
@@ -228,11 +228,13 @@ namespace {
         });
 }
 
-// The first create of the process, so no span of an ended ring serves its pages, and they are its first request.
+// The first create of the process, so no span of an ended ring serves its pages.  They are its request behind the three
+// requests of the metadata log.
 void refused_pages_of_the_ring_give_no_memory() {
+    constexpr std::uint32_t kPagesOfTheRing = 4;
     counts_pages_of_the_ring = true;
-    CRUCIBLE_TEST_ASSERT(kTest, create_one(1) == Created::no_memory);
-    CRUCIBLE_TEST_ASSERT(kTest, requests_of_the_create == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, create_one(kPagesOfTheRing) == Created::no_memory);
+    CRUCIBLE_TEST_ASSERT(kTest, requests_of_the_create == kPagesOfTheRing);
     counts_pages_of_the_ring = false;
     ::fixy::check::pass(kTest, "  refused_pages_of_the_ring_give_no_memory: PASSED\n");
 }
@@ -303,10 +305,8 @@ void each_refused_request_has_its_outcome() {
 
 // A Vigil whose configuration names the root of a store.  The store has a log with commits, a HEAD and a damaged log that a
 // call set aside, so its open does each of its reads.  Each refused request of the create gives an error, and never a Vigil
-// with no store.  The two requests of the address space of the metadata log end the process, so the case leaves them out.
+// with no store.
 void a_refused_store_gives_no_memory() {
-    constexpr std::uint32_t kFirstOfTheLog = 3;
-    constexpr std::uint32_t kLastOfTheLog = 4;
     ::fixy::fs::TemporaryDirectory const scratch =
         crucible::test::make_scratch_directory(kTest).expect("the test makes a scratch directory");
     static_cast<void>(crucible::test::make_damaged_store(scratch, "store", "store", crucible::test::record_at(2) + 4,
@@ -332,7 +332,6 @@ void a_refused_store_gives_no_memory() {
     std::uint32_t const requests_with_a_store = requests_of_the_create;
     CRUCIBLE_TEST_ASSERT(kTest, requests_with_a_store > kRequests.size());
     for (std::uint32_t refused = 1; refused <= requests_with_a_store; ++refused) {
-        if (refused >= kFirstOfTheLog && refused <= kLastOfTheLog) continue;
         Created const outcome = refused == requests_with_a_store ? Created::no_thread : Created::no_memory;
         CRUCIBLE_TEST_ASSERT(kTest, create(refused, Refuses::the_rest) == outcome);
         CRUCIBLE_TEST_ASSERT(kTest, create(refused, Refuses::one) == outcome);
@@ -435,8 +434,8 @@ constexpr std::uint32_t kFirstTableInPlace = 6;
 constexpr ::fixy::TextView kTablesText =
     "the host refused the memory of a table, of the store or of the watchdog of a Vigil with the error out_of_memory";
 
-// The requests of this mint are the ones of the table with no box of the Vigil: the box of the ring is the first one, the
-// scratch the fifth one, and the table of the held regions the sixth one.
+// The requests of this mint are the ones of the table with no box of the Vigil: the records of the metadata log are the
+// first one, the scratch the fifth one, and the table of the held regions the sixth one.
 void a_mint_in_place_ends_the_process() {
     constexpr ::fixy::TextView kPartsText =
         "the host gives the memory of the trace ring, of the metadata log and of the scratch of a Vigil";

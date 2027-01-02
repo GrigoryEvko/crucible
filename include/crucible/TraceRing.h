@@ -412,8 +412,9 @@ private:
     // of the map of the process for a write.  Each such call waits behind a
     // thread that maps or populates, such as the provisioner of the Vigil
     // made before, and a create back to back slept more and ran slower.  The
-    // slots fill more than two whole huge pages at any alignment of a page, so
-    // a policy of the warden can still advise most of the range.  The
+    // slots hold one whole huge page at any alignment of a page, and mostly two,
+    // so the mint can take huge pages for them (the second try_map_slots), and a
+    // policy of the warden can still advise most of the range.  The
     // constructor mints the box with the allocation capability of its caller.
     alignas(64)::foundation::alloc::PageBox<Slots> slots_;
 
@@ -492,6 +493,21 @@ public:
         return ::foundation::alloc::mint_page_box<Slots>(allocation, ::foundation::os::ReserveAlignment::page,
                                                          ::foundation::alloc::value_init_build<Slots>)
             .map([](::foundation::alloc::PageBox<Slots> pages) noexcept { return MappedSlots{std::move(pages)}; });
+    }
+
+    // The same slots on the stated pages.  The slots hold one whole unit of 2 MiB
+    // or two, so with huge units most of the first write of the slots takes one
+    // fault for each unit.  A fault can then wait for a compaction on some
+    // settings of the host.  The thread of the program runs the create of a
+    // Vigil, so the create states huge units only where no fault waits
+    // (Vigil::try_build_parts_).  A later ring takes the resident span of a
+    // released one, whatever its pages are.
+    [[nodiscard]] static ::fixy::Result<MappedSlots, ::foundation::os::Errno>
+    try_map_slots(::foundation::effects::Alloc allocation, ::foundation::effects::cap::Block block,
+                  ::foundation::alloc::BoxPages pages) noexcept {
+        return ::foundation::alloc::mint_page_box<Slots>(allocation, block, ::foundation::os::ReserveAlignment::page,
+                                                         pages, ::foundation::alloc::value_init_build<Slots>)
+            .map([](::foundation::alloc::PageBox<Slots> built) noexcept { return MappedSlots{std::move(built)}; });
     }
 
     explicit TraceRing(MappedSlots mapped, ::fixy::concurrent::ParkSeed seed) noexcept
