@@ -94,30 +94,40 @@ ValidatedOp certify_synthetic_op(TraceRing::SealedEntry const&, SealedRecords<N>
 ValidatedOp certify_synthetic_op(TraceRing::SealedEntry const&&) =
     delete("the op keeps a Ref of the sealed entry, and a temporary sealed entry ends before the op");
 
-// A list with room for the most records of an op takes about 20 KiB, and most ops have few of them.  So an op with at
-// most so many records gets a small list.
+// The room of the smallest list of an op, and the factor to the next larger one.  A list with room for 128 records takes
+// about 20 KiB, a sanitizer tells each byte of it, and most ops have few records.
 inline constexpr std::size_t kFewRecords = 8;
+inline constexpr std::size_t kRoomStep = 4;
+
+// Runs body with the op of a sealed entry and of the first count records of an array, in the smallest list from Room on
+// that holds them.
+template <std::size_t Room, auto N, class Body>
+decltype(auto) with_records_in_room(TraceRing::SealedEntry const& sealed,
+                                    ::fixy::FixedArray<TensorMeta, N> const& metas, uint32_t count, Body&& body) {
+    if constexpr (Room < N) {
+        if (count > Room)
+            return with_records_in_room<Room * kRoomStep>(sealed, metas, count, static_cast<Body&&>(body));
+    }
+    constexpr std::size_t kRoom = ::fixy::min(Room, std::size_t{N});
+    // The list is built in its place, because a copy of it costs as much as the list.
+    SealedRecords<kRoom> const records{::fixy::build_sealed,
+                                       [&metas, count]() noexcept { return record_list_of<N, kRoom>(metas, count); }};
+    return static_cast<Body&&>(body)(certify_synthetic_op(sealed, records));
+}
 
 // Runs body with the op of an entry that a test built and of the first count
 // records of an array of the test, and gives the result of body.  The entry
 // and the records are sealed copies that live in the call, so a later write
 // to the entry or to the array changes no op, and the result of body holds no
-// borrow of the op.  At most kFewRecords records get a small list.  The cost is
-// the one of the list and of body.
+// borrow of the op.  Few records get a small list.  The cost is the one of the
+// list and of body.
 template <auto N, class Body>
     requires std::is_invocable_v<Body&&, ValidatedOp const&>
           && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, ValidatedOp const&>>
 decltype(auto) with_synthetic_op(const TraceRing::Entry& entry, ::fixy::FixedArray<TensorMeta, N> const& metas,
                                  uint32_t count, Body&& body) {
     auto const sealed = seal_entry(entry);
-    if constexpr (N > kFewRecords) {
-        if (count <= kFewRecords) {
-            SealedRecords<kFewRecords> const records{record_list_of<N, kFewRecords>(metas, count)};
-            return static_cast<Body&&>(body)(certify_synthetic_op(sealed, records));
-        }
-    }
-    SealedRecords<N> const records{record_list_of(metas, count)};
-    return static_cast<Body&&>(body)(certify_synthetic_op(sealed, records));
+    return with_records_in_room<kFewRecords>(sealed, metas, count, static_cast<Body&&>(body));
 }
 
 }  // namespace crucible::test
