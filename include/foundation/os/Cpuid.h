@@ -250,6 +250,76 @@ template <LeafSource Source>
     return CacheFacts{};
 }
 
+// The leaves of the threads of a core: leaf 0xB of Intel, whose subleaf 0 is
+// the level of the threads, and leaf 0x8000001E of AMD, which the bit TOPOEXT
+// states too.
+inline constexpr std::uint32_t kLeafOfIntelTopology = 0xB;
+inline constexpr std::uint32_t kLeafOfAmdTopology = 0x8000001EU;
+
+// The bits of a processor with more than one type of core: the bit 15 of the
+// word EDX of leaf 7 on Intel, and the bits 30 and 31 of the word EAX of leaf
+// 0x80000026 on AMD, for cores of two types and for cores with two counts of
+// threads.
+inline constexpr std::uint32_t kLeafOfHybridBit = 7;
+inline constexpr std::uint32_t kHybridBit = 1U << 15;
+inline constexpr std::uint32_t kLeafOfAmdCoreTypes = 0x80000026U;
+inline constexpr std::uint32_t kAmdCoreTypesBits = 3U << 30;
+
+// The thread numbers that one core has, or 0 when the core does not tell it.
+// Intel gives the width of the thread number, and leaf 4 counts the threads of
+// a cache in the same numbers.  So the two counts of a cache of one core agree,
+// also on a part whose second threads are off.  Complexity: at most 4 reads of
+// a leaf.
+template <LeafSource Source>
+[[nodiscard]] constexpr std::uint32_t decode_core_threads(Source const& source) noexcept {
+    constexpr std::uint32_t kThreadLevel = 1;
+    constexpr std::uint32_t kMostWidth = 16;
+    if (source.words(0x80000000U, 0).eax >= kLeafOfAmdTopology
+        && (source.words(0x80000001U, 0).ecx & kTopologyExtensionsBit) != 0) {
+        return ((source.words(kLeafOfAmdTopology, 0).ebx >> 8) & 0xFFU) + 1U;
+    }
+    if (source.words(0, 0).eax < kLeafOfIntelTopology) return 0;
+    CpuidWords const level = source.words(kLeafOfIntelTopology, 0);
+    std::uint32_t const width = level.eax & 0x1FU;
+    if (((level.ecx >> 8) & 0xFFU) != kThreadLevel || (level.ebx & 0xFFFFU) == 0 || width > kMostWidth) return 0;
+    return 1U << width;
+}
+
+// True when the processor has one type of core, and each cache of level 1 and
+// 2 belongs to one core alone.  The caches of one core then tell those of each
+// other core.  The type alone does not tell it: a part with efficiency cores
+// alone has one type, and four of its cores share one cache of level 2.  Each
+// doubt gives false: a leaf that is not there, a list with no cache of level 1,
+// and a list with no end.  Complexity: at most 26 reads of a leaf.
+template <LeafSource Source>
+[[nodiscard]] constexpr bool decode_has_caches_of_one_core(Source const& source) noexcept {
+    std::uint32_t const largest = source.words(0, 0).eax;
+    if (largest >= kLeafOfHybridBit && (source.words(kLeafOfHybridBit, 0).edx & kHybridBit) != 0) return false;
+    std::uint32_t const largest_extended = source.words(0x80000000U, 0).eax;
+    if (largest_extended >= kLeafOfAmdCoreTypes
+        && (source.words(kLeafOfAmdCoreTypes, 0).eax & kAmdCoreTypesBits) != 0) {
+        return false;
+    }
+    std::uint32_t const threads = decode_core_threads(source);
+    if (threads == 0) return false;
+    bool const is_amd_list =
+        largest_extended >= kLeafOfAmdCaches && (source.words(0x80000001U, 0).ecx & kTopologyExtensionsBit) != 0;
+    if (!is_amd_list && largest < kLeafOfIntelCaches) return false;
+    std::uint32_t const leaf = is_amd_list ? kLeafOfAmdCaches : kLeafOfIntelCaches;
+    bool has_level1 = false;
+    for (std::uint32_t subleaf = 0; subleaf < kMostCacheSubleaves; ++subleaf) {
+        CpuidWords const words = source.words(leaf, subleaf);
+        if (cache_kind_of(words) == 0) return has_level1;
+        std::uint32_t const level = cache_level_of(words);
+        if (level <= 2 && cache_threads_of(words) != threads) return false;
+        has_level1 = has_level1 || level == 1;
+    }
+    return false;
+}
+
+// The same for the calling core.
+[[nodiscard]] inline bool has_caches_of_one_core() noexcept { return decode_has_caches_of_one_core(CoreLeaves{}); }
+
 // The facts of a cache of the calling core (decode_cache_facts).
 [[nodiscard, gnu::always_inline]] inline CacheFacts read_cache_facts(CoreCache cache) noexcept {
     return decode_cache_facts(CoreLeaves{}, cache);

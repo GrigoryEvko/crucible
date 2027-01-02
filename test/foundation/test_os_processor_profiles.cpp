@@ -129,8 +129,69 @@ void check_the_states_wait_for_osxsave() noexcept {
     CRUCIBLE_FATAL_INVARIANT(os::decode_x86_feature_words(CoreWithNoStates{}).xcr0 == 0);
 }
 
+// The row of leaf 0xB for the threads of a core: the width of the thread number,
+// and the count of the threads that are on.
+[[nodiscard]] constexpr profiles::LeafRow thread_row(std::uint32_t width, std::uint32_t threads_on) noexcept {
+    constexpr std::uint32_t kThreadLevel = 1U << 8;
+    return {.leaf = os::kLeafOfIntelTopology,
+            .subleaf = 0,
+            .words = {.eax = width, .ebx = threads_on, .ecx = kThreadLevel}};
+}
+
+void check_alike(core::TextView profile, profiles::Processor const& processor, bool expected) noexcept {
+    check_number(profile, "the caches of one core for each core", os::decode_has_caches_of_one_core(processor) ? 1 : 0,
+                 expected ? 1 : 0);
+}
+
+// The caches of one core stand for those of each other core only on a processor
+// with one type of core whose caches of level 1 and 2 belong to one core.
+void check_the_caches_of_one_core() noexcept {
+    profiles::Processor const intel = profiles::kIntelServer.with_row(thread_row(1, 2));
+    check_alike("a server core", intel, true);
+    check_alike("a server core whose second thread is off", profiles::kIntelServer.with_row(thread_row(1, 1)), true);
+    check_alike("a core with no leaf of its threads", profiles::kIntelServer, false);
+    check_alike("a core that ends its leaves before the topology", intel.with_eax(0, 4), false);
+    os::CpuidWords hybrid = intel.words(os::kLeafOfHybridBit, 0);
+    hybrid.edx |= os::kHybridBit;
+    check_alike("a part with two types of cores",
+                intel.with_row({.leaf = os::kLeafOfHybridBit, .subleaf = 0, .words = hybrid}), false);
+
+    // Efficiency cores alone: one type, one thread, and an L2 for four cores.
+    profiles::Processor const small_cores =
+        profiles::kIntelServer.with_row(thread_row(0, 1))
+            .with_row(profiles::cache_row(0, {.kind = 1, .level = 1, .threads = 1, .ways = 8, .sets = 64}))
+            .with_row(profiles::cache_row(1, {.kind = 2, .level = 1, .threads = 1, .ways = 8, .sets = 128}));
+    check_alike(
+        "four small cores with one L2",
+        small_cores.with_row(profiles::cache_row(2, {.kind = 3, .level = 2, .threads = 4, .ways = 16, .sets = 4096})),
+        false);
+    check_alike(
+        "small cores with an L2 each",
+        small_cores.with_row(profiles::cache_row(2, {.kind = 3, .level = 2, .threads = 1, .ways = 16, .sets = 4096})),
+        true);
+
+    // A list of caches that is empty, and one that has no end.
+    check_alike("a list with no cache", intel.without_leaf(os::kLeafOfIntelCaches), false);
+    check_alike("a list with no end",
+                intel.without_leaf(os::kLeafOfIntelCaches)
+                    .with_row({.leaf = os::kLeafOfIntelCaches,
+                               .words = profiles::cache_row(0, {.kind = 1, .level = 1, .threads = 2}).words}),
+                false);
+
+    profiles::Processor const amd =
+        profiles::kAmdGuest.with_row({.leaf = os::kLeafOfAmdTopology, .words = {.ebx = 0x100U}});
+    check_alike("a Zen 4c core", amd, true);
+    check_alike("an AMD core with no leaf of its threads", profiles::kAmdGuest, false);
+    check_alike("an AMD core with no topology extensions", amd.without_feature(profiles::kTopologyExtensions), false);
+    profiles::Processor const typed = amd.with_eax(0x80000000U, os::kLeafOfAmdCoreTypes);
+    check_alike("an AMD part with one type of core", typed, true);
+    check_alike("an AMD part with two types of cores",
+                typed.with_row({.leaf = os::kLeafOfAmdCoreTypes, .words = {.eax = 1U << 30}}), false);
+}
+
 void check_the_calling_core() noexcept {
     os::CoreLeaves const core_leaves{};
+    CRUCIBLE_FATAL_INVARIANT(os::has_caches_of_one_core() == os::decode_has_caches_of_one_core(core_leaves));
     CRUCIBLE_FATAL_INVARIANT(os::x86_level_of(os::read_x86_feature_words())
                              == os::x86_level_of(os::decode_x86_feature_words(core_leaves)));
     os::CacheFacts const level3 = os::read_cache_facts(os::CoreCache::Level3);
@@ -152,6 +213,7 @@ int main() {
         check_profile(profile);
     }
     check_the_states_wait_for_osxsave();
+    check_the_caches_of_one_core();
     check_the_calling_core();
 #endif
     return 0;
