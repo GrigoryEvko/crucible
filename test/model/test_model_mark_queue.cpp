@@ -83,6 +83,7 @@ void run_change_of_place(model::Run run) noexcept {
                 });
     stage.walk(run, marks);
     run.require(stage.taken == 5 && stage.place.next == 5, "a mark is lost with room in the queue");
+    run.require(marks.drops() == 0, "the count of the drops has a mark that the stage took");
 }
 
 // The stage took one or both of the first two marks, and it walks again while the program writes three
@@ -117,6 +118,7 @@ void run_wrap_of_queue(model::Run run) noexcept {
     stage.walk(run, marks);
     run.require(stage.place.next == kMarks, "a walk stops before the last mark");
     run.require(stage.taken >= kNear + kQueued - 1 && stage.taken <= kMarks, "a mark that the queue holds is lost");
+    run.require(stage.taken + marks.drops() == kMarks, "the count of the drops differs from the marks that are lost");
 }
 
 void run_each_program(model::Run run) noexcept {
@@ -149,6 +151,9 @@ void run_new_place(model::Run run) noexcept {
 //                 The count of the marks carries the words of a near slot to the stage.
 //   the store of look_at_taken_
 //                 No other thread reads the count that the program saw last.
+//   skip_, drops
+//                 The stage is the one writer of the count of the drops, and the count carries no
+//                 other data to its reader.
 //   the store at the end of walk, and the load of look_at_taken_
 //                 This pair must stay whole.  It puts each read of a near slot before the next write
 //                 there.  With a relaxed pair, a processor can read the slot after it gave the slot
@@ -156,6 +161,7 @@ void run_new_place(model::Run run) noexcept {
 constexpr ::fixy::TextView kQuestions{"write: load acquire: relaxed\n"
                                       "write: load acquire: relaxed\n"
                                       "look_early: load acquire: relaxed\n"
+                                      "drops: load acquire: relaxed\n"
                                       "walk: store release: relaxed\n"
                                       "write_near_: store release: relaxed\n"
                                       "write_near_: store release: relaxed\n"
@@ -163,6 +169,8 @@ constexpr ::fixy::TextView kQuestions{"write: load acquire: relaxed\n"
                                       "write_ahead_: load acquire: relaxed\n"
                                       "look_at_taken_: load acquire: relaxed\n"
                                       "look_at_taken_: store release: relaxed\n"
+                                      "skip_: load acquire: relaxed\n"
+                                      "skip_: store release: relaxed\n"
                                       "read_near_: load acquire: relaxed\n"
                                       "read_near_: load acquire: relaxed\n"};
 

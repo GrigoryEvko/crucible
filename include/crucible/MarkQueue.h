@@ -45,7 +45,9 @@
 
 #include <fixy/Core.h>
 #include <foundation/Platform.h>
+#include <foundation/alloc/PlaceFacts.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace crucible {
@@ -79,6 +81,21 @@ template <std::uint32_t NearMarks, std::uint32_t QueuedMarks>
     requires(NearMarks >= 2 && QueuedMarks >= NearMarks)
 class MarkQueue final {
 public:
+    // The facts of the queue as a part that holds marks (foundation/alloc/PlaceFacts.h): the near slots
+    // and the slots of the queue.  A write of a full queue ends the oldest mark that the stage did not
+    // read, and drops() counts it.  The stage gives the places of its marks back at the end of a walk, so
+    // it holds back up to all places while the bodies of the walk run.
+    using value_type = MarkWords;
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        ::fixy::ElementCount const places{::fixy::strict_add(std::size_t{NearMarks}, std::size_t{QueuedMarks})};
+        return ::foundation::alloc::PlaceFacts{
+            .places = places,
+            .order = ::foundation::alloc::EndOrder::first_in_first_out,
+            .when_full = ::foundation::alloc::FullAnswer::ends_oldest,
+            .held_by_ender = places,
+        };
+    }
+
     MarkQueue() noexcept = default;
     MarkQueue(MarkQueue const&) = delete("the program and the detect stage name one queue");
     MarkQueue& operator=(MarkQueue const&) = delete("the program and the detect stage name one queue");
@@ -119,6 +136,10 @@ public:
     [[nodiscard]] std::uint64_t written() const noexcept { return written_.load_acquire(); }
     [[nodiscard]] std::uint64_t taken() const noexcept { return taken_.load_acquire(); }
 
+    // The count of the marks that the program wrote over before the stage read them.  The stage counts
+    // them when it skips them.
+    [[nodiscard]] std::uint64_t drops() const noexcept { return dropped_.load_acquire(); }
+
     // The detect stage only.  Calls body(words, is_after_loss) for each mark from the place on, until
     // the body gives false or no mark is left.  True takes the mark, and false leaves it for a later
     // walk.  is_after_loss tells that the program wrote over the mark before this one.  The end of
@@ -137,7 +158,7 @@ public:
                 // The program can write the slot of the mark that is QueuedMarks before the count at
                 // any time, so that mark counts as gone too.
                 if (written - place.next >= QueuedMarks) {
-                    place.skip_to(written - QueuedMarks + 1);
+                    skip_(place, written - QueuedMarks + 1);
                     continue;
                 }
             }
@@ -196,6 +217,13 @@ private:
 
     void look_at_taken_() const noexcept { seen_taken_.store_release(taken_.load_acquire()); }
 
+    // Skips the marks from the place to the number, and counts them.  The stage is the one writer of the
+    // count, so a step is a load and a store.
+    CRUCIBLE_COLD void skip_(MarkPlace& place, std::uint64_t number) const noexcept {
+        dropped_.store_release(dropped_.load_acquire() + (number - place.next));
+        place.skip_to(number);
+    }
+
     // Reads the mark from its near slot, and gives false when the slot has a different mark.
     [[nodiscard]] CRUCIBLE_INLINE bool read_near_(std::uint64_t number, MarkWords& words) const noexcept {
         return near_.with_element(near_slot_of_(number), [number, &words](NearSlot& slot) noexcept {
@@ -216,8 +244,9 @@ private:
     alignas(64) mutable ::fixy::FixedArray<NearSlot, NearMarks> near_{};
     mutable ::fixy::Atomic<std::uint64_t> written_{0};
     mutable ::fixy::Atomic<std::uint64_t> seen_taken_{0};
-    // The detect stage writes the count of the marks that it took.
+    // The detect stage writes the count of the marks that it took, and of the ones that it skipped.
     alignas(64) mutable ::fixy::Atomic<std::uint64_t> taken_{0};
+    mutable ::fixy::Atomic<std::uint64_t> dropped_{0};
     // The program writes the queue.
     alignas(64) mutable ::fixy::FixedArray<QueuedSlot, QueuedMarks> queued_{};
 };
