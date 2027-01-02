@@ -10,11 +10,11 @@
 //
 // The stage provisions at its start, and when the drain stage tells it of a producer that goes on or
 // that begins after a rest (log_tells_ of BackgroundThread).  The drain asks the log after each
-// quarter of the ready segments (MetaLog::wants_pages), so no message and no park is a cause of a
-// step.  The stage takes its steps between two messages and between two steps of the packing of a
-// region, until no step finds work.  While a message or a region waits, a step fills the log only up
-// to a small count (MetaLog::RECORD_READY, and BESIDE_READY with small pages), and the other steps come
-// after the work.
+// quarter of the ready segments (MetaLog::wants_pages), and after each millisecond in which it waits
+// for the detect stage.  So no message and no park is a cause of a step.  The stage takes its steps
+// between two messages and between two steps of the packing of a region, until no step finds work.
+// While a message or a region waits, a step fills the log only up to a small count
+// (MetaLog::RECORD_READY, and BESIDE_READY with small pages), and the other steps come after the work.
 //
 // A build needs no pages ahead of it.  The build stage copies the records of its work and gives them
 // back before it makes the region (crucible/CopiedFloors.h), so their segments are ready again while the

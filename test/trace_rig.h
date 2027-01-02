@@ -507,6 +507,10 @@ public:
         return local_.with_consumer(
             [load](MetaLog::Consumer& end) noexcept { return MetaLog::provision_step(end, load); });
     }
+    // One turn of the provisioner beside other work: true when it made a segment resident.
+    [[nodiscard]] bool provision_beside() noexcept {
+        return local_.with_consumer([](MetaLog::Consumer& end) noexcept { return MetaLog::provision_beside(end); });
+    }
     // True when the kernel gave small pages to the last segments, on the side of the consumer.
     [[nodiscard]] bool has_small_pages() noexcept {
         return local_.with_consumer([](MetaLog::Consumer& end) noexcept { return MetaLog::has_small_pages(end); });

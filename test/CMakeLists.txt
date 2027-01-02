@@ -518,6 +518,7 @@ endforeach()
 # A host that refuses memory to a stage of the pipeline: the build stage and the publish
 # stage in the first test, and the drain stage and the detect stage in the second one.
 # The third one runs the parts that hold the recorded ops, with no pipeline.
+# The fourth one holds the build stage in a request and refuses none.
 # The wrappers of test/refused_stages.h stand before the two takes of the heap that can
 # refuse, the plain one and the one with huge pages, before their second request, and
 # before the commit of reserved pages.  The first test also packs a region with the
@@ -525,6 +526,7 @@ endforeach()
 crucible_test(test_stage_refused_memory)
 crucible_test(test_intake_refused_memory)
 crucible_test(test_refused_held_ops)
+crucible_test(test_background_thread_pages_at_full_channel)
 foreach(_door
     _ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
     _ZN10foundation4core6detail25heap_try_take_huge_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentENS2_10WrittenNowENS0_5BlockE
@@ -533,6 +535,7 @@ foreach(_door
   target_link_options(test_stage_refused_memory PRIVATE "-Wl,--wrap=${_door}")
   target_link_options(test_intake_refused_memory PRIVATE "-Wl,--wrap=${_door}")
   target_link_options(test_refused_held_ops PRIVATE "-Wl,--wrap=${_door}")
+  target_link_options(test_background_thread_pages_at_full_channel PRIVATE "-Wl,--wrap=${_door}")
 endforeach()
 # The records of an op with more tensors than a frame.
 crucible_test(test_wide_op_records)

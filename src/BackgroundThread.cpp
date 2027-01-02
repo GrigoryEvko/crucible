@@ -128,7 +128,9 @@ struct GraphPublishTag {};
 //   - A stop wakes the drain stage (BackgroundThread::signal_stop), and the
 //     close of each stage wakes the stage after it.
 // A producer stage that finds its output channel full parks by StagePolicy
-// until the next stage receives.
+// until the next stage receives.  The drain stage parks there in parts of
+// kFullChannelLook, and it looks at the metadata log between two of them
+// (push_some_and_look).
 //
 // Each channel of the pipeline is a parked channel (fixy/concurrent/
 // ParkedChannel.h).  It owns the counts of its waits, and each door of its ends
@@ -283,6 +285,11 @@ inline constexpr uint64_t kLargeBuildSize = MetaLog::RECORD_READY / 2 * MetaLog:
 // and tells the publish stage then (log_tells_ of BackgroundThread): a quarter of the ready segments.
 inline constexpr uint64_t kToldRecords = MetaLog::RECORD_READY / 4 * MetaLog::SEGMENT_RECORDS;
 
+// The time between two looks of the drain stage at the metadata log while the channel of the detect
+// stage is full (push_some_and_look).  A program with 4 records an op and 400 ns an op takes about
+// 2.5 segments in this time, so the ready segments last for some looks.
+inline constexpr ::fixy::Quantity<::fixy::unit::Nanosecond, uint64_t> kFullChannelLook{uint64_t{1000000}};
+
 // The position in the metadata log of the last op of a batch that has records, or none.  The drain
 // stage follows the producer by it.  The count of the log itself stands on a line that the producer
 // writes at each op, so a read of it at each batch would take that line from the producer.
@@ -339,8 +346,9 @@ private:
 
 // The time of one step of a packing on the publish stage.  Between two steps the
 // stage serves the jobs of the owner, so no job waits for the whole packing of a
-// large region.  It also gives pages to at most one segment of the metadata log there, so
-// a program that records in the time of a packing finds ready segments.
+// large region.  It also gives pages to some segments of the metadata log there
+// (MetaLog::provision_beside), so a program that records in the time of a packing finds
+// ready segments.
 inline constexpr ::fixy::time::SpinBudget kPackingStep{1000000};
 
 // The region whose packing the publish stage has in hand, with the point and the
@@ -555,6 +563,48 @@ template <class Producer, class T>
 void push_some(auto const& ctx, Producer& producer, ::fixy::Option<::fixy::Box<T>>&& maybe, bool can_spin) noexcept {
     CRUCIBLE_LET_ELSE(item, std::move(maybe), );
     push_item(ctx, producer, std::move(item), can_spin);
+}
+
+// Pushes the item of made as push_some does, and calls look after each kFullChannelLook of the wait
+// for room.  So a stage that another stage hears from goes on to tell it while the next stage holds
+// it.  The item waits in made, the hand of the stage.  A push that finds room reads no clock and
+// looks at nothing.  Only the first part of the wait spins.
+template <class Producer, class Item, class Look>
+    requires std::is_nothrow_invocable_r_v<void, Look const&>
+void push_some_and_look(auto const& ctx, Producer& producer, ::fixy::Option<Item>& made, bool can_spin,
+                        Look const& look) noexcept {
+    if (made.is_none()) return;
+    const auto keep_refused = [&made](auto pushed) noexcept {
+        std::move(pushed).match([](::fixy::Unit /*pushed*/) noexcept {},
+                                [&made](::fixy::concurrent::PushRefused<Item> refused) noexcept {
+                                    if (refused.reason() == ::fixy::concurrent::PushRefusal::ConsumerGone)
+                                        ::fixy::fatal("a stage of the pipeline closed its input before the end of "
+                                                      "the stream");
+                                    made.fill(std::move(refused).take_item());
+                                });
+    };
+    post_open_envelopes(ctx);
+    keep_refused(producer.try_push(ctx, made.take().expect("the stage made an item")));
+    bool spins = can_spin;
+    while (made.is_some()) {
+        const ::fixy::Option<::fixy::futex::Deadline> end =
+            ::fixy::futex::Deadline::after(
+                ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx),
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
+                kFullChannelLook.raw())
+                .ok();
+        // A clock that does not read gives a wait with no look.
+        if (end.is_none()) return push_some(ctx, producer, made.take(), can_spin);
+        for (::fixy::futex::Deadline const deadline : end) {
+            auto item = made.take().expect("the loop holds an item");
+            if (spins)
+                keep_refused(producer.template push_waiting_until<StagePolicy>(ctx, std::move(item), deadline));
+            else
+                keep_refused(producer.template push_waiting_until<ParkAtOnce>(ctx, std::move(item), deadline));
+        }
+        spins = false;
+        if (made.is_some()) look();
+    }
 }
 
 // Waits until is_due(parts...) holds.  Each cause of is_due notifies the word after
@@ -1158,8 +1208,9 @@ detail::LogWork BackgroundThread::step_meta_log(PublishStage const& stage, detai
     using detail::LogWork;
     if (work == LogWork::none) return work;
     bool const has_more = meta_log_->with_end(stage, [work, load](MetaLog::Consumer& log) noexcept {
-        return work == LogWork::provision ? MetaLog::provision_step(log, load, lines_for_producer(log))
-                                          : MetaLog::give_back_step(log);
+        if (work == LogWork::give_back) return MetaLog::give_back_step(log);
+        return load == ProvisionerLoad::busy ? MetaLog::provision_beside(log, lines_for_producer(log))
+                                             : MetaLog::provision_step(log, load, lines_for_producer(log));
     });
     // A step of a busy stage stops at a smaller count, so it does not tell that the fill has its end.
     return has_more || load == ProvisionerLoad::busy ? work : LogWork::none;
@@ -1449,13 +1500,34 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out,
         }
         return detail::bg_pipeline::DrainHand{.made = ::fixy::some(std::move(batch))};
     };
+    const MetaLogConsumerView log = owner.meta_log_->owner_view();
+    const bool has_own_core = owner.has_core_for_each_stage_.load_acquire();
+    // True when the log wants pages and the publish stage can make them.  A publish stage that can
+    // share its CPU makes no page beside a large build, so it hears nothing up to the end of the build.
+    auto const wants_pages = [log, has_own_core, &has_large_build = std::as_const(owner.has_large_build_)]() noexcept {
+        return log->wants_pages() && (has_own_core || !has_large_build.load_acquire());
+    };
+    // Tells the publish stage of a producer that needs pages (log_tells_).
+    auto const tell_publish_stage = [&tells = owner.log_tells_,
+                                     &publish_park = std::as_const(owner.publish_park_)]() noexcept {
+        static_cast<void>(tells.fetch_add_acq_rel(1));
+        publish_park.notify();
+    };
     // The end of the channel is a parameter, so the body captures no linear end.  The
     // detect stage can wait on its word and not on the channel (detect_park_), so each
     // push notifies that word too.
+    //
+    // While the detect stage waits behind a large build, its channel gets full.  The program records
+    // on up to the end of the trace ring, and only this stage tells of the pages that it needs.  So the
+    // stage looks at the log also in the wait for the room of the channel.
     ::fixy::concurrent::ParkWord const& detect_park = owner.detect_park_;
-    auto const push = [&ctx, &detect_park, can_spin](auto& output, detail::bg_pipeline::DrainHand&& hand) noexcept {
+    auto const push = [&ctx, &detect_park, &wants_pages, &tell_publish_stage,
+                       can_spin](auto& output, detail::bg_pipeline::DrainHand&& hand) noexcept {
         if (hand.made.is_none()) return;
-        detail::bg_pipeline::push_some(ctx, output, hand.made.take(), can_spin);
+        detail::bg_pipeline::push_some_and_look(ctx, output, hand.made, can_spin,
+                                                [&wants_pages, &tell_publish_stage]() noexcept {
+                                                    if (wants_pages()) tell_publish_stage();
+                                                });
         detect_park.notify();
     };
     // The state of the wait between two pops.  An idle drain found no op and
@@ -1464,9 +1536,7 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out,
     uint64_t asks_taken = 0;
     // The quarter of the ready segments at which the stage last asked the log if it wants pages
     // (log_tells_).
-    const MetaLogConsumerView log = owner.meta_log_->owner_view();
     uint64_t asked_quarter = log->total_produced().raw() / detail::bg_pipeline::kToldRecords;
-    const bool has_own_core = owner.has_core_for_each_stage_.load_acquire();
     const detail::bg_pipeline::DrainWait wait{owner.drain_budget_.is_none()};
     // A cause that no record carries: a stop, or an ask that the stage did not
     // answer.
@@ -1552,14 +1622,12 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out,
 
         // A producer that took a quarter of the ready segments of the metadata log soon needs the
         // next ones, so the publish stage gives them pages (log_tells_).  A log whose segments come
-        // back in time has enough of them, and then the stage tells nothing.  A publish stage that can
-        // share its CPU makes no page beside a large build, so it hears nothing up to the end of the
-        // build.  A log at rest has few ready segments, and its producer needs them at its first ops.
+        // back in time has enough of them, and then the stage tells nothing.  A log at rest has few
+        // ready segments, and its producer needs them at its first ops.
         uint64_t const quarter = hand.last_records().match(
             [](MetaIndex start) noexcept { return start.raw() / detail::bg_pipeline::kToldRecords; },
             [asked_quarter]() noexcept { return asked_quarter; });
-        bool const goes_on =
-            quarter != asked_quarter && log->wants_pages() && (has_own_core || !owner.has_large_build_.load_acquire());
+        bool const goes_on = quarter != asked_quarter && wants_pages();
         bool const ends_rest = was_idle && !is_idle && log->ready_segments() < MetaLog::RECORD_READY / 2;
         asked_quarter = quarter;
 
@@ -1568,10 +1636,7 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out,
         push(out, std::move(hand));
 
         // The tell comes before the rest, so a producer whose batches are small tells too.
-        if (goes_on || ends_rest) {
-            static_cast<void>(owner.log_tells_.fetch_add_acq_rel(1));
-            owner.publish_park_.notify();
-        }
+        if (goes_on || ends_rest) tell_publish_stage();
         if (can_rest && took_few && rest()) continue;
 
         // The spin of the budget, then the parks, until the ring holds the

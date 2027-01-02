@@ -2381,8 +2381,10 @@ private:
     // only after some hundred microseconds, because each stage between them sleeps.  A producer
     // with no pause fills some segments in that time.  So the drain stage tells the publish stage
     // itself, and it notifies publish_park_ after it.  It tells at the first ops after a rest, and
-    // after each quarter of the ready segments when the log wants pages (MetaLog::wants_pages).  The
-    // drain stage is the one writer.
+    // after each quarter of the ready segments when the log wants pages (MetaLog::wants_pages).  It
+    // follows the producer by the ops that it pops, and it pops none while it waits for the detect
+    // stage.  So it then tells after each millisecond in which the log wants pages.  The drain stage
+    // is the one writer.
     ::fixy::Atomic<uint64_t> log_tells_{0};
 
     // Takes the stop signal down for the next run (Stopped).  It reads the
@@ -3308,12 +3310,12 @@ public:
     // of the records.
     void release_tails(PublishStage const& stage, TailRecord tail_floor) CRUCIBLE_NO_THREAD_SAFETY;
 
-    // One step of the work on the memory of the metadata log (crucible/LogRest.h), of
-    // at most one segment, and the work that is left.  The publish stage takes a message
-    // between two steps, so a message and a stop wait for at most one segment.  While the
-    // stage has other work, the step wants fewer segments (MetaLog::provision_step), and the work
-    // stays.  The proof shows that the caller is the publish stage, the thread of the
-    // consumer end.
+    // One step of the work on the memory of the metadata log (crucible/LogRest.h), and the
+    // work that is left.  The publish stage takes a message between two steps.  A step of an
+    // idle stage is for at most one segment, so a message and a stop wait for no more.  While
+    // the stage has other work, the step makes some segments (MetaLog::provision_beside), it
+    // wants fewer ready ones, and the work stays.  The proof shows that the caller is the
+    // publish stage, the thread of the consumer end.
     [[nodiscard]] detail::LogWork step_meta_log(PublishStage const& stage, detail::LogWork work, ProvisionerLoad load)
         CRUCIBLE_NO_THREAD_SAFETY;
 

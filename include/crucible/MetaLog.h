@@ -253,6 +253,9 @@ struct CRUCIBLE_OWNER MetaLog {
     static constexpr std::size_t BESIDE_READY = 8;
     static constexpr std::size_t RECORD_READY = START_READY;
     static constexpr std::size_t MOST_READY = 44;
+    // The most segments that one turn of a thread with other work makes (provision_beside): a quarter
+    // of the ready ones.
+    static constexpr std::size_t BESIDE_STEPS = RECORD_READY / 4;
     // The first segments of the log, which keep small pages, so a log at rest gives each huge
     // page back.
     static constexpr ::foundation::alloc::RingSegments SMALL_SEGMENTS{2};
@@ -681,6 +684,22 @@ public:
         // After a rest, a huge page gives the first segments in less time than small pages.
         return log.records_.provide_step(wanted, log.populate_refusals_, SMALL_SEGMENTS, lines)
             || (is_idle && state.ready >= RECORD_READY && log.provide_tails_step_(state, lines));
+    }
+
+    // The steps of one turn of a thread with other work: at most BESIDE_STEPS of them, up to the first
+    // one that finds no work.  A producer with no pause takes more than one segment between two turns.
+    // A segment of small pages takes about 0.4 ms, so the turn ends after the first one of them.  With
+    // huge pages, BESIDE_STEPS segments take about 0.1 ms.  True when a step made a segment resident.
+    [[nodiscard]] static bool provision_beside(Consumer& consumer,
+                                               SegmentLines lines = SegmentLines::in_caches) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
+        std::size_t made = 0;
+        while (made < BESIDE_STEPS && provision_step(consumer, ProvisionerLoad::busy, lines)) {
+            ++made;
+            // A kernel that has no huge page left gives the first small ones in this turn.
+            if (has_small_pages(consumer)) break;
+        }
+        return made != 0;
     }
 
     // True when the kernel gave small pages to the last segments, so the log holds

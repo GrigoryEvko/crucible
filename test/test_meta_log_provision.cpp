@@ -148,10 +148,14 @@ static void test_the_lead_follows_the_producer() {
         // A producer that leaves half of them gets the others back, and the count stays.
         append_to(log, next, kReady / 2 * kSegment + kProvisionBatch);
         CRUCIBLE_TEST_ASSERT(kTest, count_provision_steps(log) == kReady / 2 && log.ready_segments() == kReady);
-        // A producer that leaves fewer than half is faster than the steps.  The steps of a thread with
-        // other work stop at the first count, and the later ones go on to the doubled one.
+        // A producer that leaves fewer than half is faster than the steps.  The turns of a thread with
+        // other work make a quarter of the first count each and stop at that count, and the later steps
+        // go on to the doubled one.
         append_to(log, next, (kReady + 1) * kSegment + kProvisionBatch);
-        while (log.provision_step(crucible::ProvisionerLoad::busy)) {}
+        const uint64_t left = log.ready_segments();
+        CRUCIBLE_TEST_ASSERT(kTest, left + MetaLog::BESIDE_STEPS < kReady && log.provision_beside());
+        CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == left + MetaLog::BESIDE_STEPS);
+        while (log.provision_beside()) {}
         CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == kReady);
         CRUCIBLE_TEST_ASSERT(kTest, count_provision_steps(log) == kReady);
         CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == 2 * kReady && log.late_segments() == 0);
@@ -188,8 +192,10 @@ static void require_the_most_segments_with_small_pages(LogPages pages) {
     static_cast<void>(count_give_back_steps(log));
     CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == MetaLog::REST_READY && count_provision_steps(log) == 0);
     append_to(log, next, next + kProvisionBatch);
-    // A step of a thread with other work stops at BESIDE_READY segments.
-    while (log.provision_step(crucible::ProvisionerLoad::busy)) {}
+    // A turn of a thread with other work makes one segment, and the turns stop at BESIDE_READY segments.
+    const uint64_t left = log.ready_segments();
+    CRUCIBLE_TEST_ASSERT(kTest, log.provision_beside() && log.ready_segments() == left + 1);
+    while (log.provision_beside()) {}
     CRUCIBLE_TEST_ASSERT(kTest, log.ready_segments() == MetaLog::BESIDE_READY);
     // The steps of the provisioner after its work go on to the most.
     CRUCIBLE_TEST_ASSERT(kTest, count_provision_steps(log) == MetaLog::MOST_READY - MetaLog::BESIDE_READY);
