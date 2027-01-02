@@ -303,6 +303,14 @@ bool LargeBlocks::open_more_(std::uint32_t index, std::uint32_t end) noexcept {
     std::uint32_t const wanted = core::max(end - first, opened + core::max(opened / kGrowthShare, kPieceGranules));
     std::uint32_t const pieces = (wanted + (kPieceGranules - 1)) / kPieceGranules;
     std::uint32_t const to = first + core::min(pieces * kPieceGranules, kSpaceGranules - kTableGranules);
+    // A slot asks for its whole room.  The addresses behind it cost nothing, so one call opens the next rooms too.  With a
+    // limit of all commits the kernel can refuse that, and the call for the one room comes then.
+    std::uint32_t const more =
+        first + core::min(to - first + kRoomsOfGrowth * (end - space.top()), kSpaceGranules - kTableGranules);
+    if (space.has_rooms() && open_granules_(index, from, more)) {
+        space.raise_open_end(more);
+        return true;
+    }
     if (!open_granules_(index, from, to)) return false;
     space.raise_open_end(to);
     return true;

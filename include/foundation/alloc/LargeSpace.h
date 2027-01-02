@@ -516,6 +516,7 @@ public:
     // Complexity: O(1), at most kStepsToHole records for a note, and four words for the lists.
     [[nodiscard]] FreePlace take(std::uint32_t count) noexcept {
         if (!fills_its_blocks_(count)) {
+            note_room_(count);
             RunSlot const slot = pick_slot_(written_part_(count), count);
             if (slot == RunSlot::none) return FreePlace{};
             start_in_slot_(slot, count);
@@ -541,9 +542,9 @@ public:
         if (!fills_its_blocks_(count)) {
             std::uint32_t const left = limit_ - top();
             if (count > left) return TopPlace{};
-            bool const has_room = left > kSpaceGranules / 2 && left > kGranulesOfSlot;
-            std::uint32_t const whole = has_room ? ::foundation::core::max(count, kGranulesOfSlot) : count;
-            return TopPlace{GranuleRun{top(), whole}, count};
+            // The first three quarters of the space are for whole rooms.
+            bool const has_room = left > kSpaceGranules / 4 && left > room_;
+            return TopPlace{GranuleRun{top(), has_room ? ::foundation::core::max(count, room_) : count}, count};
         }
         RunRecord const& last = run_(run_(RunSlot::end).below);
         bool const is_joined =
@@ -819,9 +820,17 @@ public:
     [[nodiscard]] CRUCIBLE_INLINE bool is_ask_due(std::uint32_t count) const noexcept {
         return (habits_[octave_of(count)].load_acquire() & kLeftBits) == 0;
     }
+    // True when the frames behind the written part of the block can only come from this block.  A slot keeps the frames of
+    // its earlier blocks, and they would look like writes of a shorter one.  The owner of the live block calls it.
+    [[nodiscard]] bool tells_its_own_frames(GranuleRun run) const noexcept {
+        RunRecord const& block = run_(entry_of_(run.first).load_acquire());
+        return (block.frames & RunFrames::kInSlot) == 0 || block.written <= written_part_(run.count);
+    }
     [[nodiscard]] std::uint32_t habit(std::uint32_t count) const noexcept {
         return habits_[octave_of(count)].load_acquire();
     }
+    // True after a take asked for a slot.
+    [[nodiscard]] bool has_rooms() const noexcept { return room_ != 0; }
     // True when a slot can have frames for the exact cut.  For the thread with the turn.
     [[nodiscard]] bool has_full_slots() const noexcept { return has_full_slots_; }
     // True until kFirstAnswers answers came for the blocks of the octave.
@@ -853,10 +862,10 @@ public:
 
 private:
     static constexpr std::uint32_t kListCount = 256;
-    // The slots: 1 GiB of addresses for each one, the lists by their written granules, and the slots that a take looks at.
-    static constexpr std::uint32_t kGranulesOfSlot = 16384;
+    // The slots: the lists by their written granules, and the slots that a take looks at.
     static constexpr std::uint32_t kSlotListCount = 128;
     static constexpr std::uint32_t kLooksForSlot = 8;
+    static constexpr int kLeastRoomBits = 12;
     static constexpr std::uint32_t kOctaves = 10;
     using SlotListIndex = ::foundation::core::Index<kSlotListCount>;
     static constexpr std::uint32_t kListWords = kListCount / 64;
@@ -1055,7 +1064,15 @@ private:
         if (empty == kEmptiest) part = 1;
         return ::foundation::core::wrapping_narrow<std::uint16_t>(::foundation::core::max(part, std::uint32_t{1}));
     }
+    // The room of a slot is a power of two that holds the longest block of these octaves, and at least 256 MiB.  So a
+    // space has rooms for thousands of slots, and nearly each slot has the room for each block.
+    CRUCIBLE_INLINE void note_room_(std::uint32_t count) noexcept {
+        if (count > room_) [[unlikely]]
+            room_ =
+                std::uint32_t{1} << ::foundation::core::max(::foundation::core::bit_width(count - 1), kLeastRoomBits);
+    }
     [[nodiscard, gnu::noinline]] ShortTake take_slot_short_(std::uint32_t count) noexcept {
+        note_room_(count);
         RunSlot const slot = pick_slot_(written_part_(count), count);
         if (slot == RunSlot::none) return ShortTake{kNoGranule, ShortEnd::missed};
         start_in_slot_(slot, count);
@@ -1099,17 +1116,18 @@ private:
         block.state.store_release(RunState::live);
         entry_of_(block.run.first).store_release(slot);
     }
-    // Makes a slot of a given block.  It joins no hole, so the next block starts at the same page.
-    [[gnu::noinline]] void give_slot_(RunSlot slot, GranuleRun run) noexcept {
+    // Makes a slot of a given block.  It joins no hole, so the next block starts at the same page.  The take of a block in a
+    // slot wrote its facts already (start_in_slot_, note_frames).
+    CRUCIBLE_INLINE void give_slot_(RunSlot slot, GranuleRun run, std::uint32_t habit) noexcept {
         RunRecord& block = run_(slot);
-        bool const is_in_slot = (block.frames & RunFrames::kInSlot) != 0;
-        std::uint32_t const longest = is_in_slot ? std::uint32_t{block.list} : 0U;
-        std::uint32_t const before = is_in_slot ? std::uint32_t{block.written} : 0U;
-        std::uint32_t const written = ::foundation::core::max(before, std::uint32_t{written_part_(run.count)});
-        if (is_in_slot) block.run.count = static_cast<std::uint32_t>(block.before);
-        block.list = ::foundation::core::wrapping_narrow<std::uint16_t>(::foundation::core::max(longest, run.count));
-        block.written = ::foundation::core::wrapping_narrow<std::uint16_t>(written);
-        if (fills_its_blocks_(run.count)) return split_slot_(slot);
+        if ((block.frames & RunFrames::kInSlot) != 0) [[likely]] {
+            block.run.count = static_cast<std::uint32_t>(block.before);
+        } else {
+            block.list = ::foundation::core::wrapping_narrow<std::uint16_t>(run.count);
+            block.written = written_part_(run.count);
+        }
+        if ((habit & kEmptyBits) == 0) [[unlikely]]
+            return split_slot_(slot);
         has_full_slots_ = true;
         link_slot_(slot);
     }
@@ -1144,7 +1162,7 @@ private:
     }
     // Makes a hole of the granules of a slot that had a block.  The rest of its addresses stays a slot with no frame, so
     // the exact cut puts no block there.  Complexity: O(n) for n words of the bits.
-    void split_slot_(RunSlot slot) noexcept {
+    [[gnu::noinline]] void split_slot_(RunSlot slot) noexcept {
         RunRecord& one = run_(slot);
         GranuleRun const used{one.run.first, one.list};
         std::uint32_t const rest = one.run.count - used.count;
@@ -1163,7 +1181,7 @@ private:
         one.before = RunSlot::none;
         static_cast<void>(free_run_(slot, used, RunFrames::kWarm | RunFrames::kWritten));
     }
-    void link_slot_(RunSlot slot) noexcept {
+    CRUCIBLE_INLINE void link_slot_(RunSlot slot) noexcept {
         RunRecord& one = run_(slot);
         one.frames = 0;
         one.state.store_release(RunState::slot);
@@ -1377,12 +1395,13 @@ private:
         if ((habit & kLeftBits) != 0) [[likely]]
             own.store_release(habit - kOneLeft);
         if (((run_(slot).frames & RunFrames::kInSlot) | (habit & kEmptyBits)) != 0) [[unlikely]]
-            return give_slot_(slot, run);
+            return give_slot_(slot, run, habit);
         note_(run, free_run_(slot, run, run_(slot).frames | RunFrames::kWarm));
     }
     void put_back_(RunSlot slot) noexcept {
         RunRecord const& place = run_(slot);
-        if ((place.frames & RunFrames::kInSlot) != 0) return give_slot_(slot, place.run);
+        if ((place.frames & RunFrames::kInSlot) != 0)
+            return give_slot_(slot, place.run, habits_[octave_of(place.run.count)].load_acquire());
         static_cast<void>(free_run_(slot, place.run, place.frames));
     }
     [[gnu::noinline]] void push_(RunSlot slot) noexcept {
@@ -1546,6 +1565,8 @@ private:
     ::foundation::core::FixedArray<RunSlot, kSlotListCount> slot_heads_{};
     // True after a give made a slot, until the exact cut looked at all of them.
     bool has_full_slots_ = false;
+    // The granules of the room of the next slot.
+    std::uint32_t room_ = 0;
 };
 
 }  // namespace foundation::alloc

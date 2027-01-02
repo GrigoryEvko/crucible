@@ -224,6 +224,7 @@ private:
     // The fewest granules of a growth: 32 MiB (the address space).
     static constexpr std::uint32_t kPieceGranules = 512;
     static constexpr std::uint32_t kGrowthShare = 256;
+    static constexpr std::uint32_t kRoomsOfGrowth = 16;
     // The looks at the turn of one space before a take asks the next one.
     static constexpr std::uint32_t kPatience = 100;
 
@@ -270,7 +271,7 @@ private:
         // The next owner can have the bytes right after the give, so the poison comes before it.
         ::foundation::os::poison_bytes(bytes_at_(static_cast<std::uint64_t>(first)), run.count * kGranuleBytes);
         if (space.is_ask_due(run.count)) [[unlikely]] {
-            if (space.holds_block(run)) ask_habit_(space, run);
+            if (space.holds_block(run) && space.tells_its_own_frames(run)) ask_habit_(space, run);
         }
         if (!space.try_give(run, own)) [[unlikely]]
             refuse_give_(first, bytes);
@@ -342,7 +343,8 @@ private:
         LargeSpace& space = spaces_[found.space];
         NewBlock const block = space.note_frames(static_cast<FreePlace&&>(found.place), old);
         space.end_turn();
-        if (space.has_no_habit(count)) [[unlikely]]
+        // The next take asks about this block.  Each of its granules had no frame before, so its frames are its own.
+        if (block.fresh == count && space.has_no_habit(count)) [[unlikely]]
             static_cast<void>(space.swap_sample(block.run));
         // The note can start the memory helper, so it comes after the turn.
         if (block.fresh != 0)
