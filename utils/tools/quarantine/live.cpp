@@ -10054,9 +10054,7 @@ private:
         }
         // An argument that keeps a moved object gets its loans after the call takes
         // the argument itself, so a change of its old value ends none of them.
-        for (const Exchange& made : std::exchange(exchanges_, {})) {
-            give_to_keepers(made);
-        }
+        give_to_keepers(std::exchange(exchanges_, {}));
         if (!arguments.empty()) {
             change_count(callee, arguments[0]);
         }
@@ -11259,32 +11257,48 @@ private:
         }
     }
 
-    // After the call took each argument, each loan of MADE has one form in its old place, with the ends of
-    // the call, and one form at each keeper, with the ends from before the call.  The body of the callee
-    // proves one of them, and the form in the old place counts when it proves none (gives_home).
-    // Complexity: linear in the loans of the names.
-    void give_to_keepers(const Exchange& made) {
-        std::vector<bool> const is_held = held_loans();
+    // After the call took each argument, each loan of the exchanges EACH has one form in its old place, with
+    // the ends of the call, and one form at each keeper, with the ends from before the call.  The body of the
+    // callee proves one of them, and the form in the old place counts when it proves none (gives_home).
+    // The owners of a call change their places at one time.  So each name gets its forms after the last
+    // exchange, and a form that one exchange makes is no loan for the next one.  A loan with forms leaves each
+    // name, so its old ends are no ends of a form with the same index.  Complexity: linear in the loans of the
+    // names.
+    void give_to_keepers(const std::vector<Exchange>& each) {
+        if (each.empty()) {
+            return;
+        }
+        std::vector<bool> is_held = held_loans();
+        std::map<int, std::vector<int>> after;
+        for (const Exchange& made : each) {
+            for (const auto& [loan, ends] : made.before) {
+                auto const ended = state_.ended.find(loan);
+                after.emplace(loan, ended != state_.ended.end() ? ended->second : std::vector<int>{});
+                is_held[static_cast<std::size_t>(loan)] = false;
+            }
+        }
         std::set<int> fresh;
         std::map<int, std::vector<int>> forms;
-        for (const auto& [loan, ends] : made.before) {
-            int const old_place = loans_[loan].place;
-            std::vector<int>& of_loan = forms[loan];
-            if (made.is_known) {
-                Loan turned = loans_[loan];
-                turned.place = places_.rebase(old_place, made.place, made.keepers.front().place);
-                turned.is_moved = true;
-                of_loan.push_back(add_form(std::move(turned), ends, is_held, fresh));
-                continue;
-            }
-            int const split = split_of(loan);
-            HomeCall const own{made.key, made.callee, kOwnHome, false, true};
-            of_loan.push_back(add_moved_loan(loan_at_home(loan, split, old_place, own), loan, is_held, fresh));
-            for (const Keeper& keeper : made.keepers) {
-                HomeCall const turned{made.key, made.callee, keeper.index, false, true};
-                Loan moved = loan_at_home(loan, split, places_.rebase(old_place, made.place, keeper.place), turned);
-                moved.is_moved = true;
-                of_loan.push_back(add_form(std::move(moved), ends, is_held, fresh));
+        for (const Exchange& made : each) {
+            for (const auto& [loan, ends] : made.before) {
+                int const old_place = loans_[loan].place;
+                std::vector<int>& of_loan = forms[loan];
+                if (made.is_known) {
+                    Loan turned = loans_[loan];
+                    turned.place = places_.rebase(old_place, made.place, made.keepers.front().place);
+                    turned.is_moved = true;
+                    of_loan.push_back(add_form(std::move(turned), ends, is_held, fresh));
+                    continue;
+                }
+                int const split = split_of(loan);
+                HomeCall const own{made.key, made.callee, kOwnHome, false, true};
+                of_loan.push_back(add_form(loan_at_home(loan, split, old_place, own), after[loan], is_held, fresh));
+                for (const Keeper& keeper : made.keepers) {
+                    HomeCall const turned{made.key, made.callee, keeper.index, false, true};
+                    Loan moved = loan_at_home(loan, split, places_.rebase(old_place, made.place, keeper.place), turned);
+                    moved.is_moved = true;
+                    of_loan.push_back(add_form(std::move(moved), ends, is_held, fresh));
+                }
             }
         }
         for (auto& [local, loans] : state_.loans) {

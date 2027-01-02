@@ -658,8 +658,9 @@ flag orders -freflection
 exit orders pass
 finding orders quarantine raw-pointer-object src/orders.cpp:32:11 | note
 
-# In the unit owner_swaps a callee only turns the owners of its arguments, and the new home lives.  The
-# flags -g and -O1 together put a marker in front of each statement.
+# In the unit owner_swaps a callee only turns the owners of its arguments, and the new home lives.  An
+# end from before a swap ends no View of the other owner.  The flags -g and -O1 together put a marker
+# in front of each statement.
 compile owner_swaps src/owner_swaps.cpp must-consume=on
 flag owner_swaps -freflection
 flag owner_swaps -g

@@ -173,4 +173,16 @@ unsigned long questions_after_a_loop() noexcept {
     return view.size();
 }
 
+unsigned long swap_after_a_loop() noexcept {
+    Items first{};
+    Items second{};
+    View const view = first.view();
+    for (int turn = 0; turn < 3; ++turn) {
+        swap_owners(first, second);
+    }
+    swap_owners(first, second);
+    first = Items{};
+    return view.size();
+}
+
 }  // namespace planted

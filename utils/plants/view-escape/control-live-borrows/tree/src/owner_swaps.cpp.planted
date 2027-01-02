@@ -87,4 +87,18 @@ unsigned long loop_ends_the_old_home() noexcept {
     return size;
 }
 
+unsigned long end_before_a_swap_after_a_loop() noexcept {
+    Items first{};
+    Items second{};
+    View const early = first.view();
+    for (int turn = 0; turn < 3; ++turn) {
+        swap_owners(first, second);
+    }
+    View const late = first.view();
+    unsigned long const size = early.size();
+    second = Items{};
+    swap_owners(first, second);
+    return late.size() + size;
+}
+
 }  // namespace planted
