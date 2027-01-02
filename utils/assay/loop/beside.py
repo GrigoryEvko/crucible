@@ -39,6 +39,10 @@ Host
       - A step of `loop nightly` has the host already (is_host_step() there), and then it takes no window.
       - Inside of `loop heavy`, whose lease shares the host, it refuses to begin.
 
+    The window holds only the work of this project, and a different program can still use the host.  So the command
+    reads the busy time of the CPUs before and after the runs (others_share() of assay.loop.history).  The condition of
+    the rows gives the share of other processes, and it names the host busy with more than QUIET_OTHERS_PCT there.
+
     A landing goes first.  When a session of the gate starts during the runs, the command ends the cells in about a
     second, keeps no row and exits with an error (gate_watch() there).  Else the landing would wait for the last cell.
     A signal ends the cells in the same way.  Each cell has a process group of its own, so the end of the command alone
@@ -333,10 +337,23 @@ def lines_of(rows: Sequence[database.BenchRow]) -> list[str]:
 # ── The command ────────────────────────────────────────────────────────────
 
 
+def condition_of(jobs: int, others_pct: float | None) -> str:
+    """Return how the runs held the host: the share of its CPU time that other processes used, and the cells (the host).
+
+    `others_pct` is the share in percent, or None when the host gave no busy time.
+    """
+    if others_pct is None:
+        host = "host of unknown load"
+    else:
+        kind = "busy" if others_pct > loop_history.QUIET_OTHERS_PCT else "quiet"
+        host = f"{kind} host, other processes used {others_pct:.1f} percent of its CPUs"
+    return f"{host}, {jobs} cells of 8 threads at one time, each on one node"
+
+
 def measured_cells(
     request: Request, program: Path, chosen: Sequence[cells.Cell], digest: str, has_host: bool
-) -> tuple[str, list[cells.Outcome]]:
-    """Run the cells while the host is quiet, and return the start and the outcomes (the host).
+) -> tuple[str, str, list[cells.Outcome]]:
+    """Run the cells while the host is quiet, and return the start, the condition and the outcomes (the host).
 
     Raises:
         BesideError: If a landing started, or the program changed before its last run
@@ -351,15 +368,18 @@ def measured_cells(
         check_report.write_line(
             f"loop beside: {len(chosen)} cells, {request.runs} runs of each, about {minutes:.0f} minutes"
         )
+        before = loop_history.sample_host()
         outcomes = run_cells(program, chosen, request.runs, request.jobs, stop)
-    check_report.write_line(f"loop beside: the runs took {time.monotonic() - started:.0f} s")
+        wall_s = time.monotonic() - started
+        condition = condition_of(request.jobs, loop_history.others_share(before, loop_history.sample_host(), wall_s))
+    check_report.write_line(f"loop beside: the runs took {wall_s:.0f} s ({condition})")
     if has_gate.is_set():
         raise BesideError(
             "a landing started, and it goes first.  The cells ended, and no row is kept.  Run the command again after it"
         )
     if cell_record.digest_of(program) != digest:
         raise BesideError(f"{program} changed while its cells ran, so no row is kept.  Run the command again")
-    return moment, outcomes
+    return moment, condition, outcomes
 
 
 def measure(request: Request, work: Path | None = None) -> int:
@@ -388,7 +408,7 @@ def measure(request: Request, work: Path | None = None) -> int:
     chosen = chosen_cells(cells.read_list(program), request.names)
     facts = machine.read_machine()
     versions = reference_versions(request.tree, facts.libc)
-    moment, outcomes = measured_cells(request, program, chosen, digest, has_host)
+    moment, condition, outcomes = measured_cells(request, program, chosen, digest, has_host)
     rows = rows_of(outcomes)
     check_report.write_line("\n".join(lines_of(rows)))
     lost = list(dict.fromkeys(f"{item.cell}: {item.failure or item.skip}" for item in outcomes if not item.values))
@@ -405,7 +425,6 @@ def measure(request: Request, work: Path | None = None) -> int:
             is_error=True,
         )
         return ExitCode.OK
-    condition = f"quiet host, {request.jobs} cells of 8 threads at one time, each on one node"
     bench_rows.keep(NAME, commit, moment, condition, rows, versions, work, facts, sources)
     check_report.write_line(f"loop beside: {len(rows)} rows of the commit {commit} are kept")
     return ExitCode.OK

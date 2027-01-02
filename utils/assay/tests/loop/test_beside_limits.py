@@ -16,20 +16,37 @@ from pathlib import Path
 from unittest import mock
 
 from assay.core import git, testing
-from assay.loop import bench, bench_rows, beside, heavy
+from assay.loop import bench, bench_rows, beside, heavy, history
 from assay.tests.loop import test_bench_rows, test_beside
 
 
 def heavy_step_cases(expect: testing.Expect, root: Path, work: Path) -> None:
-    """Hold that a run inside of `loop heavy`, beside a session of the gate, keeps no row with a quiet host."""
+    """Hold that a run inside of `loop heavy`, beside a session of the gate, keeps no row."""
     git.commit_all(root, "The first commit")
     request = replace(test_beside.planted(root), wait_s=0.2)
     with heavy.gate_session(root), mock.patch.dict(os.environ, {heavy.STEP_VARIABLE: heavy.STEP_VALUE}):
         status, _ = test_beside.measured(request, work)
     conditions = [item.run.condition for item in test_beside.kept(root, work)]
     expect(
-        f"a step of `loop heavy` beside a session of the gate keeps no row of a quiet host: {status} {conditions}",
-        not any("quiet host" in text for text in conditions),
+        f"a step of `loop heavy` beside a session of the gate keeps no row: {status} {conditions}",
+        not conditions,
+    )
+
+
+def load_cases(expect: testing.Expect, root: Path, work: Path) -> None:
+    """Hold that the condition of the kept rows gives the share of other processes, from planted samples of the host."""
+    for share, text in ((None, "host of unknown load, 4 "), (10.0, "quiet host, "), (10.1, "busy host, ")):
+        condition = beside.condition_of(4, share)
+        expect(f"a share of {share} percent gives: {condition}", condition.startswith(text))
+    git.commit_all(root, "The first commit")
+    # The host has one CPU.  It is busy for 1e6 s beside 0 s of the cells, so each time of the runs gives a busy host.
+    samples = [history.HostSample(busy_s, 1, 0.0, 0.0) for busy_s in (0.0, 1e6)]
+    with mock.patch.object(history, "sample_host", mock.Mock(side_effect=samples)):
+        status, lines = test_beside.measured(test_beside.planted(root), work)
+    conditions = [item.run.condition for item in test_beside.kept(root, work)]
+    expect(
+        f"the rows of a busy host say it, and so do the lines: {status} {conditions}",
+        len(conditions) == 1 and conditions[0].startswith("busy host, ") and conditions[0] in lines,
     )
 
 
@@ -116,7 +133,7 @@ def main(argv: Sequence[str]) -> int:
 
     def in_scratch(expect: testing.Expect) -> None:
         """Run the groups that need a tree, as a command with no heavy step around it."""
-        for group in (heavy_step_cases, program_cases, commit_cases, window_cases):
+        for group in (heavy_step_cases, load_cases, program_cases, commit_cases, window_cases):
             with (
                 testing.environment_variable(heavy.STEP_VARIABLE, None),
                 git.scratch_repository(test_beside.FILES) as root,

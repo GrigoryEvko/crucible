@@ -257,7 +257,7 @@ class BenchRun:
         time: The start of the measurement in UTC, as ISO 8601 text
         commit_id: The whole name of the commit whose code the run measured
         versions: The name and the version of each reference, such as "jemalloc 5.4.0, mimalloc 3.7.0"
-        condition: How the run held the host, such as "quiet host, 16 cells at one time"
+        condition: How the run held the host, such as "quiet host, other processes used 2 percent of its CPUs, 16 cells"
         program: The digest of the sources of the program that gave the numbers, or "" for a suite that has none.  The
             program can be of a different commit than the measured code, and a changed program changes the numbers too
     """
