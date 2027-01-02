@@ -8630,6 +8630,53 @@ foundation_neg_compile_test(neg_core_closed_gates_walked_twice
 foundation_neg_compile_test(neg_core_closed_gates_callable_as_barrier
   "no matching function for call to .foundation::core::ClosedGates<int, 2>::settle_each\\("
   "is not derived from .const foundation::TestGateBarrier<Run>|mismatched types .const foundation::TestGateBarrier<Run>.")
+# The parts of an owner.  A role reaches only the members of its lists, and the plan refuses each list that
+# lets two threads use one member with no synchronization.
+foundation_neg_compile_test(neg_core_owner_parts_member_of_another_role
+  "use of deleted function .void foundation::core::OwnerParts<Owner, Role>::get\\(\\) const .with std::meta::info Member = ..Owner::second"
+  "this role names the member in none of its lists")
+foundation_neg_compile_test(neg_core_owner_parts_write_through_a_read_list
+  "neg_core_owner_parts_write_through_a_read_list\\.cpp:19:[0-9]+: error: assignment of read-only location"
+  "::get<..Owner::budget>\\(\\)")
+foundation_neg_compile_test(neg_core_owner_parts_member_with_no_home
+  "static assertion failed: owner parts: a member of the owner stands in no list of the plan"
+  "static assertion failed: Owner::forgotten")
+foundation_neg_compile_test(neg_core_owner_parts_two_writers
+  "static assertion failed: owner parts: a member stands in the write lists of two roles"
+  "static assertion failed: Owner::count")
+foundation_neg_compile_test(neg_core_owner_parts_shared_beside_one_writer
+  "static assertion failed: owner parts: a member stands in the write lists of two roles"
+  "static assertion failed: Owner::count")
+foundation_neg_compile_test(neg_core_owner_parts_shared_cell_of_one_writer
+  "static assertion failed: owner parts: WritesShared names a member whose type does not take the write of each"
+  "static assertion failed: Owner::refusals")
+foundation_neg_compile_test(neg_core_owner_parts_shared_class_of_two_cells
+  "static assertion failed: owner parts: WritesShared names a member whose type does not take the write of each"
+  "static assertion failed: Owner::span")
+foundation_neg_compile_test(neg_core_owner_parts_plain_beside_a_writer
+  "static assertion failed: owner parts: one thread writes a member while another one uses it"
+  "static assertion failed: Owner::shared")
+foundation_neg_compile_test(neg_core_owner_parts_two_readers_of_a_writer
+  "static assertion failed: owner parts: two threads read a member, and its type is not Shareable"
+  "static assertion failed: Owner::number")
+foundation_neg_compile_test(neg_core_owner_parts_member_at_rest_and_in_a_role
+  "static assertion failed: owner parts: a member stands two times in the lists of one role, or it is at rest"
+  "static assertion failed: Owner::thread")
+foundation_neg_compile_test(neg_core_owner_parts_member_of_a_stranger
+  "static assertion failed: owner parts: a list of the plan names an entity that is no data member of the owner"
+  "static assertion failed: Stranger::state")
+foundation_neg_compile_test(neg_core_owner_parts_base_with_data
+  "static assertion failed: owner parts: a base of the owner holds data, and the plan reads only the members of"
+  "static assertion failed: Counts")
+foundation_neg_compile_test(neg_mint_owner_parts_role_of_no_plan
+  "no matching function for call to .mint_owner_parts<Forged>\\(Owner&\\)."
+  "required for the satisfaction of .RoleOfOwner<Owner, Role>")
+foundation_neg_compile_test(neg_mint_owner_parts_role_of_a_second_plan
+  "no matching function for call to .mint_owner_parts<Second>\\(Owner&\\)."
+  "required for the satisfaction of .RoleOfOwner<Owner, Role>")
+foundation_neg_compile_test(neg_mint_owner_parts_of_a_temporary
+  "cannot bind non-const lvalue reference of type .Owner&. to an rvalue of type .Owner."
+  "initializing argument 1 of .constexpr foundation::core::OwnerParts<Owner, Role> foundation::core::mint_owner_parts\\(Owner&\\)")
 foundation_neg_compile_test(neg_core_recall_slots_of_a_raw_pointer
   "template constraint failure for .template<class T, long unsigned int Count, class Light, foundation::core::SlotSpread Spread>"
   "OtherValueHasOwnBits<T>. .with T = foundation::core::Option<int\\*>")

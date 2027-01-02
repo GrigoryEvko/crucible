@@ -1532,6 +1532,11 @@
       "constructor": "(?<!~)\\bOwnerCore\\("
     },
     {
+      "name": "neg_witness_core_ownerparts_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bOwnerParts\\("
+    },
+    {
       "name": "neg_witness_core_pagearraycountdoor_direct_construction",
       "reason": "use of deleted function",
       "constructor": "(?<!~)\\bPageArrayCountDoor\\("
@@ -4712,6 +4717,10 @@
     {
       "type": "foundation::core::ArenaWriteLease<int>",
       "header": "foundation/core/BumpArena.h"
+    },
+    {
+      "type": "foundation::core::OwnerParts<int, foundation::core::PartRole<>>",
+      "header": "foundation/core/OwnerParts.h"
     },
     {
       "type": "foundation::core::KeptRefDoor",

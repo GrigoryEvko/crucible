@@ -141,7 +141,9 @@
 // frame pass.
 // The cost is a refusal of a capture by reference of a large object that
 // holds a borrow, such as a capture of this in a class with a member Ref.
-// Such a body captures the parts that it writes.
+// Such a body captures the parts that it writes.  The parts of an owner
+// (foundation/core/OwnerParts.h) state these parts in their type: the walk
+// reads the members of their lists and no other member of the owner.
 //
 // The walk reads the captures of a body and not the elements that a door lends
 // to it.  So the gate does not refuse a body that puts a borrow of its own local
@@ -161,6 +163,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Frame.h>
+#include <foundation/core/OwnerParts.h>
 #include <foundation/core/TypeParts.h>
 #include <foundation/core/TypeWalk.h>
 #include <foundation/reflect/TypeComponents.h>
@@ -424,6 +427,13 @@ struct SlotPlan {
 // for each translation unit (the check of synchronized_by_proof).
 [[nodiscard]] consteval bool proves_synchronized_by_proof_(std::meta::info type);
 
+// Pushes each member that the lists of the parts of an owner name: a member that
+// the role writes in the writable region, and a member that it only reads in the
+// read_only region.  True when a member of WritesArenaLinks holds a borrow slot
+// after the walk set the borrows of an arena tag aside.  parts_type is a
+// specialization of OwnerParts.
+[[nodiscard]] consteval bool push_owner_parts_(StoreWalk& walk, std::meta::info parts_type);
+
 // True when the walk of the nodes on the list reaches a borrow slot in the
 // writable region.  A class type is complete or the walk refuses it.  The walk
 // pushes the target of each pointer, borrow and borrow of a frame into its own
@@ -465,6 +475,13 @@ struct SlotPlan {
         if (!is_class_or_union_(type)) continue;
         if (!node.may_read) return refuse_incomplete_capture_(type);
         if (node.kept == std::meta::info{} && is_plain_class_(type)) continue;
+        if (std::meta::has_template_arguments(type) && std::meta::template_of(type) == ^^OwnerParts) {
+            if (!push_owner_parts_(walk, type)) continue;
+            if (plan.read == SlotRead::first) return true;
+            has_slot = true;
+            targets.push_back(::foundation::reflect::TypeNode{});
+            continue;
+        }
         TypeParts const& parts =
             std::meta::extract<TypeParts const&>(node.kept == std::meta::info{} ? kept_parts_of(type) : node.kept);
         // A refused check stops the build, so the walk reads no part of the
@@ -541,6 +558,27 @@ struct SlotPlan {
     walk.push(indirect_node_(start_type, start));
     ::foundation::reflect::TypeNodeList unused;
     return drain_slots_(walk, SlotPlan{.facts = facts}, unused);
+}
+
+[[nodiscard]] consteval bool push_owner_parts_(StoreWalk& walk, std::meta::info parts_type) {
+    std::meta::info const role = std::meta::dealias(std::meta::template_arguments_of(parts_type)[1]);
+    std::vector<std::meta::info> const lists = std::meta::template_arguments_of(role);
+    for (std::size_t index = 0; index < lists.size(); ++index) {
+        std::meta::info const list = std::meta::dealias(lists[index]);
+        PartUse const use = use_of_list_(list);
+        std::vector<std::meta::info> const members = std::meta::template_arguments_of(list);
+        for (std::size_t place = 0; place < members.size(); ++place) {
+            std::meta::info const type = std::meta::type_of(std::meta::extract<std::meta::info>(members[place]));
+            if (use == PartUse::writes_arena_links) {
+                std::meta::info const bare = ::foundation::reflect::bare_type(type);
+                if (reaches_slot_from_(bare, StoreRegion::writable, StoreFacts::epoch_borrow)) return true;
+                continue;
+            }
+            bool const is_written = does_write_(use) && !std::meta::is_const_type(type);
+            walk.push(indirect_node_(type, is_written ? StoreRegion::writable : StoreRegion::read_only));
+        }
+    }
+    return false;
 }
 
 // Check of synchronized_by_proof

@@ -1661,6 +1661,8 @@ witness <foundation/core/BumpArena.h> deleted | foundation::core::ArenaArrayDoor
 witness <foundation/core/BumpArena.h> private | foundation::core::ArenaRun<int, forge::brand> | foundation::core::ArenaRun<int, forge::brand>{forge::rvalue<foundation::core::View<int>>()}
 witness <foundation/core/BumpArena.h> private | foundation::core::ArenaPosition<int, forge::arena> | foundation::core::ArenaPosition<int, forge::arena>{forge::rvalue<foundation::core::Identity>(), forge::rvalue<foundation::core::Index<64>>(), forge::rvalue<foundation::core::ByteCount>()}
 witness <foundation/core/BumpArena.h> private | foundation::core::ArenaWriteLease<int> | foundation::core::ArenaWriteLease<int>{forge::lvalue<int*>(), 1UL}
+# The parts of a role come only from the mint, which proves the one plan that the class of the owner names.
+witness <foundation/core/OwnerParts.h> private | foundation::core::OwnerParts<int, foundation::core::PartRole<>> | foundation::core::OwnerParts<int, foundation::core::PartRole<>>{forge::lvalue<int>()}
 # A share of a shared arena comes only from the make of the arena and from a holder of a share.
 witness <foundation/core/ArenaShare.h> deleted | foundation::core::KeptRefDoor | foundation::core::KeptRefDoor{}
 witness <foundation/core/ArenaShare.h> private | foundation::core::ArenaKept<int const, forge::arena> | foundation::core::ArenaKept<int const, forge::arena>{forge::lvalue<foundation::core::detail::KeptCell<int>>()}

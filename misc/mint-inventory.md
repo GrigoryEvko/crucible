@@ -462,6 +462,7 @@ that the axis does not apply to the row.
 | `mint_member_slot_map(T0_5, foundation::core::Quantity<foundation::core::unit::Element, unsigned int>)` | `include/foundation/core/SlotMap.h` | Y | - | Y | Y | token | · | HS14: 6 |
 | `mint_member_slot_map(T0_5, foundation::core::Quantity<foundation::core::unit::Element, unsigned int>, foundation::core::TakeNote&)` | `include/foundation/core/SlotMap.h` | Y | - | Y | Y | token | · | HS14: 6 |
 | `mint_node_lease` | `include/foundation/core/IntrusiveMpscQueue.h` | Y | - | Y | Y | token | · | HS14: 2 |
+| `mint_owner_parts` | `include/foundation/core/OwnerParts.h` | Y | Y | Y | Y | token | · | HS14: 15 |
 | `mint_partition_plan` | `include/foundation/core/ArenaFrame.h` | Y | - | Y | Y | token | · | HS14: 5 |
 | `mint_power_of_two` | `include/foundation/core/PowerOfTwo.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_product_grain_range` | `include/foundation/core/Reduce.h` | Y | Y | Y | Y | token | · | HS14: 2 |
@@ -544,4 +545,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 92 | 51 | 31 | 10 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 288 | 119 | 164 | 5 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 289 | 119 | 165 | 5 | 0 | 0 |

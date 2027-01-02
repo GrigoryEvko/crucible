@@ -8,6 +8,7 @@
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/LendTable.h>
 #include <foundation/core/Owner.h>
+#include <foundation/core/OwnerParts.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Scalar.h>
 #include <foundation/core/SegmentList.h>
@@ -27,6 +28,14 @@ static_assert(sizeof(AppendOnly<std::uint64_t>) == sizeof(::foundation::core::Se
 
 static_assert(sizeof(OrderedAppendOnly<std::uint64_t>) == sizeof(AppendOnly<std::uint64_t>),
               "OrderedAppendOnly must collapse empty KeyFn/Cmp to zero layout cost");
+
+// A counter of many writers is a cell of many writers, and a counter that takes the proof of one
+// writer is none (foundation/core/OwnerParts.h).
+struct CheckStage final {};
+struct CheckWriter final {};
+static_assert(::foundation::core::detail::is_cell_of_many_writers_(^^AtomicMonotonic<std::uint64_t>));
+static_assert(!::foundation::core::detail::is_cell_of_many_writers_(
+    ^^AtomicMonotonic<std::uint64_t, SoleWriterProof<CheckStage, CheckWriter>>));
 
 namespace detail::log_checks {
 

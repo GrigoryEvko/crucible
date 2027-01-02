@@ -194,6 +194,7 @@
 #include <foundation/core/Immortal.h>
 #include <foundation/core/KeptWord.h>
 #include <foundation/core/Keyed.h>
+#include <foundation/core/OwnerParts.h>
 #include <foundation/core/Seat.h>
 #include <foundation/core/SharedArena.h>
 #include <foundation/diag/Catalog.h>
@@ -1422,6 +1423,21 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::synchronized_by_proof,
      "the mark of a synchronized class whose doors keep no borrow that a caller gives: an empty tag that holds "
      "nothing"},
+    {^^::foundation::core::written_by_proof,
+     "the mark of a class that writes only with the proof of one thread: an empty tag that holds nothing"},
+    {^^::foundation::core::Writes, "a list of members that a role writes, in a type: it is never a value"},
+    {^^::foundation::core::WritesArenaLinks,
+     "a list of members whose links go into an arena of the owner, in a type: it is never a value"},
+    {^^::foundation::core::WritesShared, "a list of members that some roles write, in a type: it is never a value"},
+    {^^::foundation::core::Reads, "a list of members that a role reads, in a type: it is never a value"},
+    {^^::foundation::core::AtRest,
+     "a list of members that code uses while no role runs, in a type: it is never a value"},
+    {^^::foundation::core::PartRole, "the lists of the members of one role, in a type: it is never a value"},
+    {^^::foundation::core::Beside, "the lists of the threads of no role, in a type: it is never a value"},
+    {^^::foundation::core::PartPlan, "the plan of the roles of an owner, in a type: it is never a value"},
+    {^^::foundation::core::OwnerParts,
+     "a borrow of the members of an owner that one role uses: it owns nothing and makes no claim about what the "
+     "members hold"},
     {^^::foundation::core::stated_address,
      "the mark of a class whose void* is an address that no reader follows: an empty tag that holds nothing"},
     {^^::foundation::core::calls_erased,

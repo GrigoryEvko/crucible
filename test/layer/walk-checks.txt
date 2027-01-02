@@ -111,6 +111,7 @@ fixy/concurrent/ChunkLoop.cpp | unmeasured | ::foundation::transfer::door_probe_
 fixy/concurrent/ChunkRing.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/Completion.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/CountLatch.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/EventCount.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/GrainResults.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/HugePageBroker.cpp | 0.8 | ::foundation::effects::cap, ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/LaneRing.cpp | 2.3 | ::foundation::transfer::door_probe_contexts, unknown
