@@ -50,8 +50,68 @@ using shape_tree::ShapeTree;
     return topo.die_of(CpuIndex{cpu}).is_some_and([slot](DieSlot held) { return held == DieSlot{slot}; });
 }
 
-[[nodiscard]] CpuTraits traits(Topology const& topo, std::uint32_t cpu) {
-    return topo.traits_of(CpuIndex{cpu}).expect("a CPU of the tree has traits");
+// The traits of a planted tree, for the online CPUs of its topology.
+[[nodiscard]] CoreTraits probe_traits(ShapeTree const& tree, Topology const& topo) {
+    return probe_core_traits_tree(shape_tree::TreeCtx{shape_tree::eff::testing::test()}, topo, tree.root())
+        .expect("the lists of the core types name CPUs of a mask");
+}
+
+[[nodiscard]] CpuTraits traits(CoreTraits const& held, std::uint32_t cpu) {
+    return held.traits_of(CpuIndex{cpu}).expect("a CPU of the tree has traits");
+}
+
+// True when the two lists hold the same masks in the same order.
+[[nodiscard]] bool are_same_masks(::fixy::View<AffinityMask const> left, ::fixy::View<AffinityMask const> right) {
+    if (left.size() != right.size()) return false;
+    std::size_t position = 0;
+    for (AffinityMask const& mask : left) {
+        if (mask != *right.get(position).expect("the lists have one size")) return false;
+        ++position;
+    }
+    return true;
+}
+
+[[nodiscard]] bool are_same_caches(Topology const& left, Topology const& right) {
+    if (left.cache_groups().size() != right.cache_groups().size()) return false;
+    std::size_t position = 0;
+    for (CacheGroup const& one : left.cache_groups()) {
+        CacheGroup const& two = *right.cache_groups().get(position).expect("the lists have one size");
+        bool const is_same = one.cpus == two.cpus && one.size_bytes == two.size_bytes
+                          && one.line_bytes == two.line_bytes && one.level == two.level && one.kind == two.kind;
+        if (!is_same) return false;
+        ++position;
+    }
+    return true;
+}
+
+// The topology of the tree with each file of each core read, which must be the
+// topology of the tree when the caches of the first core stand for the others.
+void check_each_fact_when_alike(ShapeTree const& tree, Topology const& each) {
+    Topology const alike = probe(tree, CoreLikeness::Alike);
+    CRUCIBLE_TEST_ASSERT(kTest, are_same_caches(each, alike));
+    CRUCIBLE_TEST_ASSERT(kTest, are_same_masks(each.l3_groups(), alike.l3_groups()));
+    CRUCIBLE_TEST_ASSERT(kTest, are_same_masks(each.dies(), alike.dies()) && each.die_source() == alike.die_source());
+    CRUCIBLE_TEST_ASSERT(kTest, are_same_masks(each.clusters(), alike.clusters()));
+    CRUCIBLE_TEST_ASSERT(kTest, each.online_cpus() == alike.online_cpus() && each.source() == alike.source());
+    CRUCIBLE_TEST_ASSERT(kTest, each.num_cores() == alike.num_cores() && each.level_order() == alike.level_order());
+    CRUCIBLE_TEST_ASSERT(kTest, each.l1d_per_core_bytes() == alike.l1d_per_core_bytes()
+                                    && each.l1i_per_core_bytes() == alike.l1i_per_core_bytes()
+                                    && each.l2_per_core_bytes() == alike.l2_per_core_bytes()
+                                    && each.l3_instance_bytes() == alike.l3_instance_bytes()
+                                    && each.cache_line_bytes() == alike.cache_line_bytes());
+    CRUCIBLE_TEST_ASSERT(kTest, each.packages().size() == alike.packages().size());
+    std::size_t position = 0;
+    for (Topology::Package const& one : each.packages()) {
+        Topology::Package const& two = *alike.packages().get(position).expect("the lists have one size");
+        CRUCIBLE_TEST_ASSERT(kTest, one.id == two.id && one.threads == two.threads && one.cores == two.cores
+                                        && one.l3_groups == two.l3_groups && one.numa_nodes == two.numa_nodes);
+        ++position;
+    }
+    for (CpuIndex const cpu : each.online_cpus()) {
+        CRUCIBLE_TEST_ASSERT(kTest, each.facts_of(cpu) == alike.facts_of(cpu));
+        CRUCIBLE_TEST_ASSERT(kTest, each.siblings_of(cpu) == alike.siblings_of(cpu));
+        CRUCIBLE_TEST_ASSERT(kTest, each.die_of(cpu) == alike.die_of(cpu));
+    }
 }
 
 constexpr std::size_t kKiB = 1024;
@@ -93,8 +153,10 @@ void test_one_group_without_smt() {
     CRUCIBLE_TEST_ASSERT(kTest, topo.l1d_per_core_bytes() == 32 * kKiB && topo.l3_instance_bytes() == 32 * kMiB);
     CRUCIBLE_TEST_ASSERT(kTest, topo.die_source() == DieSource::L3Groups && topo.dies().size() == 1);
     CRUCIBLE_TEST_ASSERT(kTest, is_die(topo, 7, 0) && topo.clusters().size() == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, traits(topo, 0).core_type() == CoreType::Uniform);
-    CRUCIBLE_TEST_ASSERT(kTest, traits(topo, 0).capacity().is_none() && traits(topo, 0).preferred_rank().is_none());
+    CoreTraits const held = probe_traits(tree, topo);
+    CRUCIBLE_TEST_ASSERT(kTest, traits(held, 0).core_type() == CoreType::Uniform);
+    CRUCIBLE_TEST_ASSERT(kTest, traits(held, 0).capacity().is_none() && traits(held, 0).preferred_rank().is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, held.traits_of(CpuIndex{8}).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, topo.present_cpus() == topo.online_cpus());
     CRUCIBLE_TEST_ASSERT(kTest, topo.thp_mode()
                                     == ::fixy::Option<::fixy::pages::ThpMode>::some(::fixy::pages::ThpMode::madvise));
@@ -102,6 +164,7 @@ void test_one_group_without_smt() {
     CRUCIBLE_TEST_ASSERT(kTest, topo.huge_page_sizes().size() == 2);
     CRUCIBLE_TEST_ASSERT(kTest, *topo.huge_page_sizes().get(0).expect("two sizes") == 2 * kMiB);
     CRUCIBLE_TEST_ASSERT(kTest, *topo.huge_page_sizes().get(1).expect("two sizes") == 1024 * kMiB);
+    check_each_fact_when_alike(tree, topo);
     ::fixy::check::pass(kTest, "  one L3 group of 8 cores with no SMT gives a cache of each level for each core\n");
 }
 
@@ -131,6 +194,7 @@ void test_one_group_with_smt() {
     CRUCIBLE_TEST_ASSERT(kTest, is_cache(topo, 7, 1, CacheKind::Data, 32 * kKiB, "7"));
     CRUCIBLE_TEST_ASSERT(kTest, is_cache(topo, 0, 3, CacheKind::Unified, 32 * kMiB, "0-14"));
     CRUCIBLE_TEST_ASSERT(kTest, topo.present_cpus() == mask("0-15") && topo.online_cpus() == mask("0-14"));
+    check_each_fact_when_alike(tree, topo);
     ::fixy::check::pass(kTest, "  one L3 group with SMT shares the L1 and the L2 of each core between its siblings\n");
 }
 
@@ -169,7 +233,31 @@ void test_two_groups_with_different_l3_sizes() {
     CRUCIBLE_TEST_ASSERT(kTest, is_cache(topo, 2, 3, CacheKind::Unified, 96 * kMiB, "0-7"));
     CRUCIBLE_TEST_ASSERT(kTest, is_cache(topo, 12, 3, CacheKind::Unified, 32 * kMiB, "8-15"));
     CRUCIBLE_TEST_ASSERT(kTest, topo.l3_instance_bytes() == 96 * kMiB);
+    check_each_fact_when_alike(tree, topo);
     ::fixy::check::pass(kTest, "  two L3 groups of different sizes keep each size\n");
+}
+
+// A part with efficiency cores alone: one type of core, and each four of them
+// share one L2.  A caller that calls these cores alike is wrong, and the probe
+// sees it at the first CPU and reads the caches of each core.
+void test_cores_that_share_an_l2_are_not_alike() {
+    ShapeTree const tree{};
+    for (std::uint32_t cpu = 0; cpu < 8; ++cpu) {
+        PlantText const self = ShapeTree::number(cpu);
+        std::uint32_t const first = cpu - cpu % 4;
+        PlantText const module = ShapeTree::range(first, first + 3);
+        tree.cpu(cpu, 0, cpu, self.view());
+        tree.cache(cpu, 0, 1, "Data", "32K", self.view());
+        tree.cache(cpu, 1, 1, "Instruction", "64K", self.view());
+        tree.cache(cpu, 2, 2, "Unified", "4096K", module.view());
+        tree.cache(cpu, 3, 3, "Unified", "98304K", "0-7");
+    }
+    tree.node(0, "0-7", "10");
+    Topology const topo = probe(tree);
+    CRUCIBLE_TEST_ASSERT(kTest, count_caches(topo, 2, CacheKind::Unified) == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, is_cache(topo, 6, 2, CacheKind::Unified, 4 * kMiB, "4-7"));
+    check_each_fact_when_alike(tree, topo);
+    ::fixy::check::pass(kTest, "  four cores that share an L2 keep it, also when the caller calls them alike\n");
 }
 
 // A part with two L3 groups of 4 cores on each of two dies, and the preferred
@@ -192,10 +280,12 @@ void test_two_l3_groups_on_each_die() {
     CRUCIBLE_TEST_ASSERT(kTest, topo.l3_groups().size() == 4 && topo.dies().size() == 2);
     CRUCIBLE_TEST_ASSERT(kTest, *topo.dies().get(0).expect("two dies") == mask("0-7"));
     CRUCIBLE_TEST_ASSERT(kTest, is_die(topo, 5, 0) && is_die(topo, 9, 1));
-    CRUCIBLE_TEST_ASSERT(kTest, traits(topo, 4).preferred_rank().is_some_and(
+    CoreTraits const held = probe_traits(tree, topo);
+    CRUCIBLE_TEST_ASSERT(kTest, traits(held, 4).preferred_rank().is_some_and(
                                     [](PreferredRank rank) { return rank == PreferredRank{231}; }));
-    CRUCIBLE_TEST_ASSERT(kTest, traits(topo, 5).preferred_rank().is_some_and(
+    CRUCIBLE_TEST_ASSERT(kTest, traits(held, 5).preferred_rank().is_some_and(
                                     [](PreferredRank rank) { return rank == PreferredRank{196}; }));
+    check_each_fact_when_alike(tree, topo);
     ::fixy::check::pass(kTest,
                         "  two L3 groups on each die give four groups in two dies, with the rank of each core\n");
 }
@@ -223,6 +313,7 @@ void test_twelve_groups_on_each_of_two_nodes() {
     CRUCIBLE_TEST_ASSERT(kTest, topo.numa_distance(NumaNodeId::constant<0>(), NumaNodeId::constant<1>())
                                     .is_some_and([](NumaDistance distance) { return distance == NumaDistance{32}; }));
     CRUCIBLE_TEST_ASSERT(kTest, topo.distance_of(CpuIndex{0}, CpuIndex{30}) == CpuDistance::Remote);
+    check_each_fact_when_alike(tree, topo);
     ::fixy::check::pass(kTest, "  twelve L3 groups on each of two nodes give 24 groups in two packages\n");
 }
 
@@ -260,8 +351,9 @@ void test_hybrid_part_with_clusters_of_efficiency_cores() {
     tree.write("devices/cpu_atom/cpus", "8-15");
     tree.node(0, "0-15", "10");
     Topology const topo = probe(tree);
-    CRUCIBLE_TEST_ASSERT(kTest, traits(topo, 3).core_type() == CoreType::Performance);
-    CRUCIBLE_TEST_ASSERT(kTest, traits(topo, 9).core_type() == CoreType::Efficiency);
+    CoreTraits const held = probe_traits(tree, topo);
+    CRUCIBLE_TEST_ASSERT(kTest, traits(held, 3).core_type() == CoreType::Performance);
+    CRUCIBLE_TEST_ASSERT(kTest, traits(held, 9).core_type() == CoreType::Efficiency);
     CRUCIBLE_TEST_ASSERT(kTest, topo.clusters().size() == 6);
     CRUCIBLE_TEST_ASSERT(kTest, *topo.clusters().get(5).expect("six clusters") == mask("12-15"));
     CRUCIBLE_TEST_ASSERT(kTest, is_cache(topo, 9, 2, CacheKind::Unified, 2048 * kKiB, "8-11"));
@@ -290,6 +382,7 @@ void test_sub_numa_clusters() {
     CRUCIBLE_TEST_ASSERT(kTest, topo.l3_groups().size() == 1 && topo.numa_nodes() == 2 && topo.dies().size() == 1);
     CRUCIBLE_TEST_ASSERT(kTest, topo.distance_of(CpuIndex{1}, CpuIndex{2}) == CpuDistance::Node);
     CRUCIBLE_TEST_ASSERT(kTest, topo.distance_of(CpuIndex{1}, CpuIndex{6}) == CpuDistance::L3Group);
+    check_each_fact_when_alike(tree, topo);
     ::fixy::check::pass(kTest, "  sub-NUMA clusters put the node before the L3 group\n");
 }
 
@@ -314,13 +407,14 @@ void test_aarch64_mesh_of_mixed_cores() {
     tree.node(0, "0-7", "10");
     Topology const topo = probe(tree);
     CRUCIBLE_TEST_ASSERT(kTest, topo.clusters().size() == 2 && topo.l3_groups().size() == 1);
-    CRUCIBLE_TEST_ASSERT(
-        kTest, traits(topo, 1).capacity().is_some_and([](CpuCapacity held) { return held == CpuCapacity{1024}; }));
-    CRUCIBLE_TEST_ASSERT(
-        kTest, traits(topo, 6).capacity().is_some_and([](CpuCapacity held) { return held == CpuCapacity{512}; }));
-    CRUCIBLE_TEST_ASSERT(kTest, traits(topo, 6).preferred_rank().is_some_and(
+    CoreTraits const held = probe_traits(tree, topo);
+    CRUCIBLE_TEST_ASSERT(kTest, traits(held, 1).capacity().is_some_and(
+                                    [](CpuCapacity capacity) { return capacity == CpuCapacity{1024}; }));
+    CRUCIBLE_TEST_ASSERT(kTest, traits(held, 6).capacity().is_some_and(
+                                    [](CpuCapacity capacity) { return capacity == CpuCapacity{512}; }));
+    CRUCIBLE_TEST_ASSERT(kTest, traits(held, 6).preferred_rank().is_some_and(
                                     [](PreferredRank rank) { return rank == PreferredRank{160}; }));
-    CRUCIBLE_TEST_ASSERT(kTest, traits(topo, 6).core_type() == CoreType::Uniform);
+    CRUCIBLE_TEST_ASSERT(kTest, traits(held, 6).core_type() == CoreType::Uniform);
     CRUCIBLE_TEST_ASSERT(kTest, is_cache(topo, 5, 2, CacheKind::Unified, 512 * kKiB, "4-7"));
     ::fixy::check::pass(kTest, "  an aarch64 mesh gives the capacity, the rank and the cluster of each core\n");
 }
@@ -337,6 +431,27 @@ void test_die_list_past_the_capacity_refuses_the_tree() {
     ::fixy::check::pass(kTest, "  a die list past the capacity of a mask refuses the tree\n");
 }
 
+// A list of core types that names a CPU past the capacity of a mask refuses the
+// traits, and the refusal names that CPU.  The topology reads none of the two
+// lists, so it gives its facts.
+void test_core_types_past_the_capacity_refuse_the_traits() {
+    for (::fixy::TextView const list : ::fixy::FixedArray<::fixy::TextView, 2>{
+             ::fixy::TextView{"devices/cpu_core/cpus"}, ::fixy::TextView{"devices/cpu_atom/cpus"}}) {
+        ShapeTree const tree{};
+        tree.cpu(0, 0, 0, "0");
+        tree.node(0, "0", "10");
+        tree.write(list, "0,5000");
+        Topology const topo = probe(tree);
+        CRUCIBLE_TEST_ASSERT(kTest, topo.source() == Topology::Source::Sysfs);
+        CRUCIBLE_TEST_ASSERT(
+            kTest, probe_core_traits_tree(shape_tree::TreeCtx{shape_tree::eff::testing::test()}, topo, tree.root())
+                       .is_err_and([](CpuPastCapacity past) noexcept {
+                           return past == CpuPastCapacity{.cpu = CpuIndex{5000}};
+                       }));
+    }
+    ::fixy::check::pass(kTest, "  a list of core types past the capacity of a mask refuses the traits\n");
+}
+
 }  // namespace
 
 int main() {
@@ -345,12 +460,14 @@ int main() {
     test_one_group_with_smt();
     test_two_groups_of_a_desktop_part();
     test_two_groups_with_different_l3_sizes();
+    test_cores_that_share_an_l2_are_not_alike();
     test_two_l3_groups_on_each_die();
     test_twelve_groups_on_each_of_two_nodes();
     test_hybrid_part_with_clusters_of_efficiency_cores();
     test_sub_numa_clusters();
     test_aarch64_mesh_of_mixed_cores();
     test_die_list_past_the_capacity_refuses_the_tree();
+    test_core_types_past_the_capacity_refuse_the_traits();
     ::fixy::check::pass(kTest, "test_topology_shapes: ALL PASSED\n");
     return 0;
 }

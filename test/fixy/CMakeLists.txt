@@ -8413,6 +8413,9 @@ target_compile_definitions(test_topology PRIVATE TWO_PACKAGE_SYSFS_ROOT="${CRUCI
 # of each level for each group, the dies, the clusters, the traits of each
 # core, the present CPUs and the pages.
 fixy_test(test_topology_shapes)
+# The system calls of one load of the topology of the host, which a traced child
+# makes: one file for each group of the host, and not each file of each CPU.
+fixy_test(test_topology_load_calls)
 # The calibrated profile of a host: the defaults of the facts, the round trip
 # of a profile through its text, the refusal of a stale, old or cut text, the
 # load of a kept file, the identity that moves with each fact, the trust of a

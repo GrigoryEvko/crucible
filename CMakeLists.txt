@@ -652,6 +652,7 @@ add_library(fixy STATIC
   src/fixy/os/HostReads.cpp
   src/fixy/os/StealOrder.cpp
   src/fixy/os/Topology.cpp
+  src/fixy/os/TopologyAnswers.cpp
   src/fixy/os/UnsharedHandle.cpp
   src/fixy/session/Watch.cpp
 )

@@ -2978,6 +2978,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::topology::CpuTraits,
      "the traits of one CPU of the map of a topology: a plain value that makes no claim and is never a template "
      "argument of a kernel signature"},
+    {^^::fixy::topology::CoreTraits,
+     "the traits of the online CPUs of a topology, from a load of their own: a description of the host that makes no "
+     "claim and is never a template argument of a kernel signature"},
     {^^::fixy::topology::NanosecondsTag, "the tag of a latency in nanoseconds: it holds no value and makes no claim"},
     {^^::fixy::topology::MegabytesPerSecondTag,
      "the tag of a bandwidth in megabytes per second: it holds no value and makes no claim"},

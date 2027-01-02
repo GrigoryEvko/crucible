@@ -182,9 +182,10 @@ private:
     return ::fixy::topology::parse_cpu_list(list).expect("a planted list names CPUs of a mask");
 }
 
-// The topology of a planted tree.
-[[nodiscard]] inline ::fixy::topology::Topology probe(ShapeTree const& tree) {
-    return ::fixy::topology::Topology::probe_tree(TreeCtx{eff::testing::test()}, tree.root());
+// The topology of a planted tree, whose cores are alike only when the test says so.
+[[nodiscard]] inline ::fixy::topology::Topology
+probe(ShapeTree const& tree, ::fixy::topology::CoreLikeness likeness = ::fixy::topology::CoreLikeness::Unknown) {
+    return ::fixy::topology::Topology::probe_tree(TreeCtx{eff::testing::test()}, tree.root(), likeness);
 }
 
 }  // namespace shape_tree

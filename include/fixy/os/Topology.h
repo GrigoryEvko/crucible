@@ -284,6 +284,16 @@ enum class LevelOrder : std::uint8_t {
     LevelsCross,
 };
 
+// What the files of one core tell of each other core (the likeness of the
+// cores in src/fixy/os/Topology.cpp).  Alike: the host has one type of core, and
+// each cache of level 1 and 2 belongs to one core, so the caches of the first
+// core stand for those of each other one.  Unknown: the probe reads the caches of
+// each core.
+enum class CoreLikeness : std::uint8_t {
+    Unknown,
+    Alike,
+};
+
 namespace topology_detail {
 
 // Sysfs writes cache sizes with a K, M or G suffix, or none at all.  Zero on
@@ -295,12 +305,21 @@ namespace topology_detail {
 // a row of more entries than nodes.
 [[nodiscard]] Option<NumaDistanceRow> parse_distance_row_(TextView text) noexcept;
 
+// The cache of the level and the kind that holds the CPU among the caches, or
+// no value.  A unified cache also answers for the data and the instruction
+// kinds.  Complexity: linear in the caches.
+[[nodiscard]] Option<CacheGroup> find_cache_(View<CacheGroup const> caches, CpuIndex cpu, CacheLevel level,
+                                             CacheKind kind) noexcept;
+
 }  // namespace topology_detail
 
 namespace detail {
 
 // The reads of a topology that give the refusal of the host.
 class TopologyReads;
+
+// The reads of the traits of the CPUs of a topology.
+class CoreTraitsReads;
 
 }  // namespace detail
 
@@ -378,26 +397,27 @@ public:
     template <typename Ctx>
         requires CtxFitsTopologyLoad<Ctx>
     [[nodiscard, gnu::cold]] static Topology load(Ctx const& ctx) noexcept {
-        return read_(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
-                     ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
-                     ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
-                     kSysfsRoot);
+        return read_host_(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
+                          ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+                          ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx));
     }
 
     // A topology read from a sysfs tree under another root, for a test
     // that builds the tree it wants, for example one with sparse node
     // ids.  Only a context that owns the Test capability, Alloc, IO and
-    // Block reaches it.
+    // Block reaches it.  The tree does not tell the likeness of its cores, so the
+    // caller states it.
     template <typename Ctx>
         requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>
               && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>
               && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::IO>
               && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Block>
-    [[nodiscard]] static Topology probe_tree(Ctx const& ctx, TextView sysfs_root) noexcept {
-        return read_(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
-                     ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
-                     ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
-                     sysfs_root);
+    [[nodiscard]] static Topology probe_tree(Ctx const& ctx, TextView sysfs_root,
+                                             CoreLikeness likeness = CoreLikeness::Unknown) noexcept {
+        return read_tree_(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
+                          ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+                          ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
+                          sysfs_root, likeness);
     }
 
     Topology(Topology&&) noexcept = default;
@@ -407,7 +427,7 @@ public:
     Topology& operator=(Topology const&) = delete("a topology holds the facts of one load for its life");
 
     // The storage of the groups and the nodes goes back in
-    // src/fixy/os/Topology.cpp, so no includer holds the code of the frees.
+    // src/fixy/os/TopologyAnswers.cpp, so no includer holds the code of the frees.
     ~Topology() noexcept;
 
     [[nodiscard]] Snapshot snapshot() const noexcept {
@@ -572,10 +592,6 @@ public:
     [[nodiscard]] View<AffinityMask const> clusters() const& noexcept { return clusters_.view(); }
     void clusters() const&& = delete("the View names the storage of a temporary topology");
 
-    // The traits of a CPU that was online at the probe, or no value for each
-    // other CPU.  Complexity: O(1).
-    [[nodiscard]] Option<CpuTraits> traits_of(CpuIndex cpu) const noexcept;
-
     // The other hardware threads of the core of the CPU, as the probe read
     // them, or the empty mask for a CPU with no core or with no sibling.
     // Complexity: O(1).
@@ -691,13 +707,12 @@ private:
     LevelOrder level_order_ = LevelOrder::L3InNode;
 
     // The caches, the dies and their slot of each CPU id, the clusters, the
-    // traits of each CPU id, the present CPUs and the pages.
+    // present CPUs and the pages.
     HeapArray<CacheGroup, ::foundation::core::UntilReplaced> cache_groups_{};
     HeapArray<AffinityMask, ::foundation::core::UntilReplaced> dies_{};
     HeapArray<std::uint16_t, ::foundation::core::UntilReplaced> die_of_cpu_{};
     DieSource die_source_ = DieSource::L3Groups;
     HeapArray<AffinityMask, ::foundation::core::UntilReplaced> clusters_{};
-    HeapArray<CpuTraits, ::foundation::core::UntilReplaced> traits_{};
     AffinityMask present_{};
     Option<::fixy::pages::ThpMode> thp_mode_{};
     FixedList<std::size_t, huge_page_size_capacity> huge_page_sizes_{};
@@ -712,21 +727,22 @@ private:
     // and it gives the topology out only after it filled it.
     Topology() noexcept = default;
 
-    // The topology of a tree (TopologyReads).  A refusal of the host ends the
-    // process.
-    [[nodiscard]] static Topology read_(::foundation::effects::cap::Alloc alloc, ::foundation::effects::cap::IO io,
-                                        ::foundation::effects::cap::Block block, TextView sysfs_root) noexcept;
+    // The topology of this host and of a tree (TopologyReads).  A refusal of the
+    // host ends the process.
+    [[nodiscard]] static Topology read_host_(::foundation::effects::cap::Alloc alloc, ::foundation::effects::cap::IO io,
+                                             ::foundation::effects::cap::Block block) noexcept;
+    [[nodiscard]] static Topology read_tree_(::foundation::effects::cap::Alloc alloc, ::foundation::effects::cap::IO io,
+                                             ::foundation::effects::cap::Block block, TextView sysfs_root,
+                                             CoreLikeness likeness) noexcept;
 
     // Writes the fallback values, and then the facts of the tree over them.
     // A refusal leaves a part of them, so the load drops the topology.
-    [[nodiscard]] Result<Unit, ::foundation::alloc::AllocError> fill_(::foundation::effects::cap::Alloc alloc,
-                                                                      ::foundation::effects::cap::IO io,
-                                                                      ::foundation::effects::cap::Block block,
-                                                                      TextView sysfs_root) noexcept;
-    [[nodiscard]] Result<Unit, ::foundation::alloc::AllocError> probe_linux_(::foundation::effects::cap::Alloc alloc,
-                                                                             ::foundation::effects::cap::IO io,
-                                                                             ::foundation::effects::cap::Block block,
-                                                                             TextView sysfs_root) noexcept;
+    [[nodiscard]] Result<Unit, ::foundation::alloc::AllocError>
+    fill_(::foundation::effects::cap::Alloc alloc, ::foundation::effects::cap::IO io,
+          ::foundation::effects::cap::Block block, TextView sysfs_root, CoreLikeness likeness) noexcept;
+    [[nodiscard]] Result<Unit, ::foundation::alloc::AllocError>
+    probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundation::effects::cap::IO io,
+                 ::foundation::effects::cap::Block block, TextView sysfs_root, CoreLikeness likeness) noexcept;
 };
 
 // What a try form of a load gives: the topology, or the refusal of the host of a
@@ -748,8 +764,8 @@ public:
     // The topology of the tree at sysfs_root.
     [[nodiscard]] static TopologyTake try_read_tree(::foundation::effects::cap::Alloc alloc,
                                                     ::foundation::effects::cap::IO io,
-                                                    ::foundation::effects::cap::Block block,
-                                                    TextView sysfs_root) noexcept;
+                                                    ::foundation::effects::cap::Block block, TextView sysfs_root,
+                                                    CoreLikeness likeness) noexcept;
 };
 
 // Topology::load, or the refusal of the host.
@@ -768,11 +784,76 @@ template <typename Ctx>
           && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>
           && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::IO>
           && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Block>
-[[nodiscard]] TopologyTake try_probe_topology_tree(Ctx const& ctx, TextView sysfs_root) noexcept {
+[[nodiscard]] TopologyTake try_probe_topology_tree(Ctx const& ctx, TextView sysfs_root,
+                                                   CoreLikeness likeness = CoreLikeness::Unknown) noexcept {
     return detail::TopologyReads::try_read_tree(
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
-        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx), sysfs_root);
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx), sysfs_root, likeness);
+}
+
+// The traits of the online CPUs of a topology: the type of each core, its
+// capacity and its preferred rank.  They take up to three files for each CPU, and
+// no decision of the placement reads them.  So they have a load of their own, and
+// the load of a topology reads none of these files.
+class CoreTraits final {
+public:
+    // The traits of the CPUs of cpus, where the position in traits is the id of
+    // the CPU.  The traits are a description of a host and no proof, so each
+    // caller can make them.  A CPU past the end of traits has none.
+    CoreTraits(HeapArray<CpuTraits>&& traits, AffinityMask const& cpus) noexcept
+        : traits_{std::move(traits)}, cpus_{cpus} {}
+
+    // The traits of a CPU that the topology held online, or no value for each
+    // other CPU.  Complexity: O(1).
+    [[nodiscard]] Option<CpuTraits> traits_of(CpuIndex cpu) const noexcept;
+
+private:
+    // One entry for each CPU id below cpu_capacity, and the CPUs that have one.
+    HeapArray<CpuTraits, ::foundation::core::UntilReplaced> traits_{};
+    AffinityMask cpus_{};
+};
+
+// What a load of the traits gives: the traits, or the refusal of a list of core
+// types that names a CPU past the capacity of a mask.
+using CoreTraitsTake = Result<CoreTraits, CpuPastCapacity>;
+
+// The reads of the traits.  The class stands after the traits, because a Result
+// needs a complete class.  A host that refuses the storage ends the process.
+class detail::CoreTraitsReads final : ::foundation::NoObject<CoreTraitsReads> {
+public:
+    // The traits of the CPUs, from the tree at sysfs_root.
+    [[nodiscard]] static CoreTraitsTake read_tree(::foundation::effects::cap::Alloc alloc,
+                                                  ::foundation::effects::cap::IO io,
+                                                  ::foundation::effects::cap::Block block, AffinityMask const& cpus,
+                                                  TextView sysfs_root) noexcept;
+};
+
+// The traits of this host, for the online CPUs of its topology.  The gate is the
+// one of Topology::load.  Complexity: linear in the CPUs.
+template <typename Ctx>
+    requires CtxFitsTopologyLoad<Ctx>
+[[nodiscard, gnu::cold]] CoreTraitsTake load_core_traits(Ctx const& ctx, Topology const& topology) noexcept {
+    return detail::CoreTraitsReads::read_tree(
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx), topology.online_cpus(),
+        TextView{"/sys"});
+}
+
+// The traits of a planted tree, for a test, as Topology::probe_tree.
+template <typename Ctx>
+    requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>
+          && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>
+          && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::IO>
+          && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Block>
+[[nodiscard]] CoreTraitsTake probe_core_traits_tree(Ctx const& ctx, Topology const& topology,
+                                                    TextView sysfs_root) noexcept {
+    return detail::CoreTraitsReads::read_tree(
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx), topology.online_cpus(),
+        sysfs_root);
 }
 
 // A victim of a thief of a pool: a worker, and the ring of its distance from
