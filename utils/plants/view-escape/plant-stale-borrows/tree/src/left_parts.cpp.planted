@@ -1,0 +1,90 @@
+// A callee gets an object with two arrays by a value and gives one of them back.  The other one ends with the
+// parameter, and the caller reads a View of it.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Pair {
+    Items first;
+    Items second;
+};
+
+struct Nest {
+    Pair pair;
+    Items third;
+};
+
+static Items give_first(Pair pair) noexcept { return std::move(pair.first); }
+
+static Items give_first_through_a_local(Pair pair) noexcept {
+    Items first = std::move(pair.first);
+    return first;
+}
+
+static Items give_inner_first(Nest nest) noexcept { return std::move(nest.pair.first); }
+
+static Items give_one_of_two(Pair pair, bool is_first) noexcept {
+    if (is_first) {
+        return std::move(pair.first);
+    }
+    return std::move(pair.second);
+}
+
+unsigned long second_ends_with_the_parameter() noexcept {
+    Pair both{};
+    View const view = both.second.view();
+    Items const first = give_first(std::move(both));
+    return first.size() + view.size();
+}
+
+unsigned long second_ends_after_a_local() noexcept {
+    Pair both{};
+    View const view = both.second.view();
+    Items const first = give_first_through_a_local(std::move(both));
+    return first.size() + view.size();
+}
+
+unsigned long inner_second_ends() noexcept {
+    Nest nest{};
+    View const view = nest.pair.second.view();
+    Items const first = give_inner_first(std::move(nest));
+    return first.size() + view.size();
+}
+
+unsigned long third_ends() noexcept {
+    Nest nest{};
+    View const view = nest.third.view();
+    Items const first = give_inner_first(std::move(nest));
+    return first.size() + view.size();
+}
+
+unsigned long one_of_two_ends() noexcept {
+    Pair both{};
+    View const view = both.second.view();
+    Items const given = give_one_of_two(std::move(both), true);
+    return given.size() + view.size();
+}
+
+static Items keep_and_end_second(Pair pair, Items& rest) noexcept {
+    rest = std::move(pair.second);
+    rest = Items{};
+    return std::move(pair.first);
+}
+
+unsigned long second_ends_in_its_new_home() noexcept {
+    Pair both{};
+    Items rest{};
+    View const view = both.second.view();
+    Items const first = keep_and_end_second(std::move(both), rest);
+    return first.size() + view.size();
+}
+
+}  // namespace planted

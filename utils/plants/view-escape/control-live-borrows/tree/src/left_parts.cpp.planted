@@ -1,0 +1,100 @@
+// A callee gets an object with two arrays and gives one of them back.  The View names the array that comes back,
+// or the object of the caller keeps the array of the View, because the callee gets the object by a reference.  The
+// callee can also put that array into a different object of the caller.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Pair {
+    Items first;
+    Items second;
+};
+
+struct Nest {
+    Pair pair;
+    Items third;
+};
+
+static Items give_first(Pair pair) noexcept { return std::move(pair.first); }
+
+static Items give_first_of_a_reference(Pair&& pair) noexcept { return std::move(pair.first); }
+
+static Items give_inner_first(Nest nest) noexcept { return std::move(nest.pair.first); }
+
+unsigned long first_comes_back() noexcept {
+    Pair both{};
+    View const view = both.first.view();
+    Items const first = give_first(std::move(both));
+    return first.size() + view.size();
+}
+
+unsigned long inner_first_comes_back() noexcept {
+    Nest nest{};
+    View const view = nest.pair.first.view();
+    Items const first = give_inner_first(std::move(nest));
+    return first.size() + view.size();
+}
+
+unsigned long second_stays_with_the_caller() noexcept {
+    Pair both{};
+    View const view = both.second.view();
+    Items const first = give_first_of_a_reference(std::move(both));
+    return first.size() + view.size();
+}
+
+// The second array goes on into a different object of the caller, directly, by a call or through a local.
+struct Home {
+    Items items{};
+};
+
+static void store(Items& home, Items&& items) noexcept { home = std::move(items); }
+
+static Items split_into_a_member(Pair pair, Home& home) noexcept {
+    home.items = std::move(pair.second);
+    return std::move(pair.first);
+}
+
+static Items split_by_a_call(Pair pair, Items& rest) noexcept {
+    store(rest, std::move(pair.second));
+    return std::move(pair.first);
+}
+
+static Items split_through_a_local(Pair pair, Items& rest) noexcept {
+    Items second = std::move(pair.second);
+    rest = std::move(second);
+    return std::move(pair.first);
+}
+
+unsigned long second_lives_in_a_member() noexcept {
+    Pair both{};
+    Home home{};
+    View const view = both.second.view();
+    Items const first = split_into_a_member(std::move(both), home);
+    return first.size() + view.size();
+}
+
+unsigned long second_lives_by_a_call() noexcept {
+    Pair both{};
+    Items rest{};
+    View const view = both.second.view();
+    Items const first = split_by_a_call(std::move(both), rest);
+    return first.size() + view.size();
+}
+
+unsigned long second_lives_through_a_local() noexcept {
+    Pair both{};
+    Items rest{};
+    View const view = both.second.view();
+    Items const first = split_through_a_local(std::move(both), rest);
+    return first.size() + view.size();
+}
+
+}  // namespace planted

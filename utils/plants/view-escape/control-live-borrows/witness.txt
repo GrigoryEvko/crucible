@@ -611,6 +611,13 @@ compile kept_ends src/kept_ends.cpp must-consume=on
 flag kept_ends -freflection
 exit kept_ends pass
 
+# In the unit left_parts a callee gets an object with two arrays and gives one of them back.  The View names the array
+# that comes back, or the callee gets the object by a reference, so the caller keeps the array of the View.  The array
+# also goes on into a different object of the caller.
+compile left_parts src/left_parts.cpp must-consume=on
+flag left_parts -freflection
+exit left_parts pass
+
 # In the unit closure_orders the body of a closure reads its View before the end of the owner, or
 # the owner that ends is no owner of the View.
 compile closure_orders src/closure_orders.cpp must-consume=on

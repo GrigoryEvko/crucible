@@ -156,6 +156,7 @@ STEPS = (
     "end in one of two homes",
     "back from one of two homes",
     "call that fills a holder",
+    "call that gives one of two owners back",
     "step that changes a holder",
     "move into a holder",
     "closure with the owner and a View",
@@ -446,6 +447,14 @@ template <class Owner>
 }
 template <class Owner>
 [[maybe_unused]] void put_first(Duo<Owner> both, Owner& home) noexcept { home = std::move(both.first); }
+// The body gives one owner of the object back, and the other one ends with the parameter.
+template <class Owner>
+[[maybe_unused, nodiscard]] Owner give_first(Duo<Owner> both) noexcept { return std::move(both.first); }
+template <class Owner>
+[[maybe_unused, nodiscard]] Owner give_second_by_a_local(Duo<Owner> both) noexcept {
+    Owner local{std::move(both.second)};
+    return local;
+}
 [[maybe_unused]] void turn_members(Two& two) noexcept {
     View const kept = two.first;
     two.first = two.second;
@@ -882,6 +891,7 @@ class Writer:
                 ("exchange", lambda: self.exchange(name, other)),
                 ("assignment", lambda: self.assign(name, other)),
                 ("swap", lambda: self.swap(name, other)),
+                ("call that gives one of two owners back", lambda: self.give_one_of_two(name, other)),
             ]
         if full:
             steps += [
@@ -1109,6 +1119,16 @@ class Writer:
         else:
             self.model.end("scratch")
             self.model.end(name)
+
+    def give_one_of_two(self, name: str, other: str) -> None:
+        """Give an object with both owners to a callee by a value, which gives one of them back and ends the other one."""
+        door = self.source.choice(("give_first", "give_second_by_a_local"))
+        self.lines.append(
+            f"{{ Duo<O> pack{{std::move({name}), std::move({other})}}; {name} = {door}(std::move(pack)); }}"
+        )
+        if door == "give_second_by_a_local":
+            self.model.exchange(name, other)
+        self.model.end(other)
 
     def exchange(self, name: str, other: str) -> None:
         """Let two owners take turns."""

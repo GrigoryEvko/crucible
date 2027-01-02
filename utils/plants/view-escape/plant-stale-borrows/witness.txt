@@ -1764,6 +1764,26 @@ error kept_ends src/kept_ends.cpp:107 | this use reads a borrow of items in view
 error kept_ends src/kept_ends.cpp:115 | this use reads a borrow of items in view after a call of planted::keep_and_take_out with items
 error kept_ends src/kept_ends.cpp:122 | this use reads a borrow of items in view after a call of planted::keep_and_end with items
 
+# In the unit left_parts a callee gets an object with two arrays by a value and gives one of them back.  The other one
+# ends with the parameter: directly (45), after a local of the callee (52), in an object inside of the object (59),
+# beside that inner object (66), and when the callee selects the array that it gives (73).  The other one can also go
+# into a different object of the caller and end there (87).
+compile left_parts src/left_parts.cpp must-consume=on
+flag left_parts -freflection
+exit left_parts fail
+finding left_parts view-escape stale-borrow src/left_parts.cpp:45:27 | borrow of both.second in view after a call of planted::give_first with a temporary
+finding left_parts view-escape stale-borrow src/left_parts.cpp:52:27 | borrow of both.second in view after a call of planted::give_first_through_a_local with a temporary
+finding left_parts view-escape stale-borrow src/left_parts.cpp:59:27 | borrow of nest.pair.second in view after a call of planted::give_inner_first with a temporary
+finding left_parts view-escape stale-borrow src/left_parts.cpp:66:27 | borrow of nest.third in view after a call of planted::give_inner_first with a temporary
+finding left_parts view-escape stale-borrow src/left_parts.cpp:73:27 | borrow of both.second in view after a call of planted::give_one_of_two with a temporary
+finding left_parts view-escape stale-borrow src/left_parts.cpp:87:27 | borrow of both.second in view after a call of planted::keep_and_end_second with a temporary
+error left_parts src/left_parts.cpp:45 | this use reads a borrow of both.second in view after a call of planted::give_first with a temporary
+error left_parts src/left_parts.cpp:52 | this use reads a borrow of both.second in view after a call of planted::give_first_through_a_local with a temporary
+error left_parts src/left_parts.cpp:59 | this use reads a borrow of nest.pair.second in view after a call of planted::give_inner_first with a temporary
+error left_parts src/left_parts.cpp:66 | this use reads a borrow of nest.third in view after a call of planted::give_inner_first with a temporary
+error left_parts src/left_parts.cpp:73 | this use reads a borrow of both.second in view after a call of planted::give_one_of_two with a temporary
+error left_parts src/left_parts.cpp:87 | this use reads a borrow of both.second in view after a call of planted::keep_and_end_second with a temporary
+
 # In the unit owner_homes a call gives an owner one of two homes, and the home that got it
 # ends: the result of a step (35) and a new value over it (44), the slot of a trade (53), the
 # old value of an exchange (60), an element and then its list (70), and the result on one of

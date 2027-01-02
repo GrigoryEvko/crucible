@@ -397,6 +397,10 @@
 //     place of a guest is an end of its parameter, and a call that gets the object counts for
 //     the guest when the object has one owner of its class.  With two such owners, only an end
 //     in the body itself tells which one ends (fail open).
+//     A call can also take one owner out of an object by value, and the other owners end with the
+//     parameter.  So the body tells the path of each part that stays (note_left_parts), and a
+//     borrow of such a part ends with the call.  A body that gives the whole object on to a
+//     second callee tells no path (fail open).
 //     Two forms can also stand on two paths that join, as after a loop with one pass or with two.
 //     An end in one of them is enough there (are_of_two_paths).
 //     The units owner_homes of the plant plant-stale-borrows and of the control
@@ -1502,8 +1506,12 @@ struct Ends {
     // store of, and that an exit follows no store of (the members).
     std::set<std::vector<unsigned>> built_parts;
     std::set<std::vector<unsigned>> unbuilt_parts;
+    // The paths of the owners in the object that end in the body, or with the object as a parameter by value after a
+    // path took a different part out of it (the left parts).
+    std::set<std::vector<unsigned>> left_parts;
 
     void add(const Ends& other) {
+        left_parts.insert(other.left_parts.begin(), other.left_parts.end());
         open_parts.insert(other.open_parts.begin(), other.open_parts.end());
         built_parts.insert(other.built_parts.begin(), other.built_parts.end());
         unbuilt_parts.insert(other.unbuilt_parts.begin(), other.unbuilt_parts.end());
@@ -1533,7 +1541,8 @@ struct Ends {
             && is_lent == other.is_lent && is_captured == other.is_captured && has_built_exit == other.has_built_exit
             && has_unbuilt_exit == other.has_unbuilt_exit && is_same_set(takings, other.takings)
             && moving == other.moving && moving_parts == other.moving_parts && open_parts == other.open_parts
-            && built_parts == other.built_parts && unbuilt_parts == other.unbuilt_parts;
+            && built_parts == other.built_parts && unbuilt_parts == other.unbuilt_parts
+            && left_parts == other.left_parts;
     }
 };
 
@@ -1727,6 +1736,7 @@ struct JudgedEnd {
     TypeSet types;  // the owners of the route and the targets that the call must end
     bool is_body_only = false;  // only a body that the call reaches ends the borrow (a borrow by reference)
     TypeSet elements;  // the types of a borrow of elements, which a body that displaces them ends
+    std::vector<unsigned> part{};  // the path from the object that the call takes to the borrowed one
     TypeSet living{};  // the classes of the objects that live after the end (the uses of a destructor)
 };
 
@@ -2299,6 +2309,7 @@ struct End {
     Taking taking;
     TypeSet types;
     TypeSet elements;  // the types of a borrow of elements in the own bytes of the object
+    std::vector<unsigned> part;  // the path from the object at PLACE to the borrowed one (the left parts)
 };
 
 // An owner of the caller that a local of this body holds (the effects).
@@ -2324,6 +2335,7 @@ struct FlowState {
     std::map<int, std::set<HomeCall>> passed;
     std::set<int> moved;  // the parameters by value that each path moved away
     std::set<int> taken_out;  // the places whose owner each path moved to a local
+    std::set<int> given_on;  // the places whose owner each path gave to a different object of the caller
     std::map<int, int> moved_from;  // the head of the history of each place that a path can leave moved from
     std::set<int> built;  // the places that the path stores whole after their last event
     // The loans that each local held when a path emptied it, by its DECL_UID (the uses of a destructor).
@@ -6061,13 +6073,23 @@ private:
         });
     }
 
-    // The owner at PLACE ends with a local that holds it.
+    // The owner at PLACE ends with a local that holds it, or in its new home.
     void note_dropped(int place, tree type) {
         const TypeSet& parts = ended_parts(type);
         visit_effects(place, [&](Effect& effect) {
             add_types(effect.all.ended, parts);
             add_types(effect.inner.ended, parts);
         });
+        note_left_part(place);
+    }
+
+    // The part of a parameter at PLACE ends in the body or with the parameter (the left parts).
+    void note_left_part(int place) {
+        int const whole = places_.depth(place) > 0 ? places_.ancestor(place, 0) : kNoPlace;
+        std::vector<unsigned> const path = whole != kNoPlace ? field_path(whole, place) : std::vector<unsigned>{};
+        if (!path.empty()) {
+            visit_effects(whole, [&](Effect& effect) { effect.inner.left_parts.insert(path); });
+        }
     }
 
     // The call of TAKING takes the object at PLACE.  With GIVES_INNER, its result can
@@ -6187,6 +6209,9 @@ private:
             return;
         }
         add_guests(home, place);
+        if (parameter_index(place) >= 0) {
+            state_.given_on.insert(place);
+        }
         for (int const index : owner_parameters(place)) {
             if (index != target) {
                 homes_of(index).direct.insert(target);
@@ -6485,6 +6510,38 @@ private:
                 tree const type = TREE_TYPE(parameter);
                 int const whole = places_.root(parameter);
                 note_ended(whole, has_own_end(type) ? ended_parts(type) : left_parts(whole, type));
+                note_left_parts(whole, type, 0);
+            }
+        }
+    }
+
+    // Each member of the object at PLACE, a part of a parameter by value, ends with the parameter when no path took
+    // its owner out or gave it on, and a path did that with a different part.  Then the caller knows which one of two
+    // owners of one class the result has.  Complexity: the members of the class to the depth kMemberDepth, times the
+    // parts that left the object.
+    void note_left_parts(int place, tree type, std::size_t depth) {
+        type = element_class(type);
+        auto const has_gone = [&](auto is_there) {
+            return std::any_of(state_.taken_out.begin(), state_.taken_out.end(), is_there)
+                || std::any_of(state_.given_on.begin(), state_.given_on.end(), is_there);
+        };
+        auto const is_taken_below = [&](int at) {
+            return has_gone([&](int gone) { return gone != at && places_.holds(at, gone); });
+        };
+        if (type == NULL_TREE || !CLASS_TYPE_P(type) || !COMPLETE_TYPE_P(type) || depth > kMemberDepth
+            || !is_taken_below(place)) {
+            return;
+        }
+        for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
+            if (TREE_CODE(field) != FIELD_DECL || !CLASS_TYPE_P(TREE_TYPE(field))
+                || ended_parts(TREE_TYPE(field)).empty()) {
+                continue;
+            }
+            int const member = places_.field(place, field);
+            if (is_taken_below(member)) {
+                note_left_parts(member, TREE_TYPE(field), depth + 1);
+            } else if (!has_gone([&](int gone) { return places_.overlaps(gone, member); })) {
+                note_left_part(member);
             }
         }
     }
@@ -6499,7 +6556,8 @@ private:
             const End& known = ends_[index];
             if (known.callee == end.callee && known.is_own_bytes == end.is_own_bytes
                 && known.is_body_only == end.is_body_only && known.alias == end.alias && known.types == end.types
-                && known.elements == end.elements && !(known.taking < end.taking) && !(end.taking < known.taking)) {
+                && known.elements == end.elements && known.part == end.part && !(known.taking < end.taking)
+                && !(end.taking < known.taking)) {
                 return index;
             }
         }
@@ -6701,6 +6759,7 @@ private:
                     }
                 }
                 end.elements = borrows_elements(place, loan) ? loan.types : TypeSet{};
+                end.part = places_.holds(place, loan.place) ? field_path(place, loan.place) : std::vector<unsigned>{};
                 return !end.types.empty() || !end.elements.empty();
             case EndKind::displace:
                 // A View of the bytes of the container meets each element.  A View of a
@@ -7295,7 +7354,8 @@ private:
 
     // The record of END for the end of the unit, with its text and no tree.
     JudgedEnd judged_end(const End& end) const {
-        return JudgedEnd{end.kind, end.location, end_text(end), end.taking, end.types, end.is_body_only, end.elements};
+        return JudgedEnd{end.kind,  end.location,     end_text(end), end.taking,
+                         end.types, end.is_body_only, end.elements,  end.part};
     }
 
     // The record of END, which ends the loan LOAN, with the objects that live after it.
@@ -8660,6 +8720,7 @@ private:
         into.replaced_parts.insert(other.replaced_parts.begin(), other.replaced_parts.end());
         keep_common(into.moved, other.moved);
         keep_common(into.taken_out, other.taken_out);
+        keep_common(into.given_on, other.given_on);
         // An object that one path leaves moved from stays moved from: the joined
         // history reads each path, so a call builds the object again only on the
         // paths that make it (the moves).
@@ -13402,9 +13463,23 @@ bool is_displacement(const JudgedEnd& end) {
             && have_common_type(end.elements, ends_of(end.taking).displaced));
 }
 
+// True when END is a call whose result takes one owner out of the object, and the borrowed object is a part
+// that stays there and ends with the parameter of the call (the left parts).
+bool is_left_part(const JudgedEnd& end) {
+    auto const effect =
+        end.taking.is_inner && !end.part.empty() ? unit_effects.find(end.taking.key) : unit_effects.end();
+    if (effect == unit_effects.end()) {
+        return false;
+    }
+    const std::set<std::vector<unsigned>>& left = effect->second.inner.left_parts;
+    return std::any_of(left.begin(), left.end(), [&](const std::vector<unsigned>& path) {
+        return path.size() <= end.part.size() && std::equal(path.begin(), path.end(), end.part.begin());
+    });
+}
+
 // The text of END when it ends the borrow, or an empty text.
 std::string judged_text(const JudgedEnd& end) {
-    if (end.kind != EndKind::call || is_displacement(end)) {
+    if (end.kind != EndKind::call || is_displacement(end) || is_left_part(end)) {
         return end.text;
     }
     switch (call_end(end.taking, end.types)) {
