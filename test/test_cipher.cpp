@@ -20,7 +20,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/check/Fixture.h>
 #include <foundation/effects/Effect.h>
-#include <foundation/heap/RootTesting.h>
+#include <foundation/heap/LargeTesting.h>
 #include <type_traits>
 
 namespace {
@@ -1189,7 +1189,7 @@ template <class Body>
 static void require_in_read_room(Body body) {
     namespace fp = ::fixy::process;
     const auto limited = [&body](fp::ForkedChild const& forked) noexcept {
-        ::foundation::heap::RootTesting::close_large_range(kTest.cap());
+        ::foundation::heap::LargeTesting::close_large_range(kTest.cap());
         CRUCIBLE_TEST_ASSERT(
             kTest, fp::limit_address_space(kTest, forked, ::foundation::core::ByteCount{kReadRoomBytes}).is_ok());
         constexpr ::fixy::ElementCount kWholeFile{std::size_t{kRoomlessFileBytes}};

@@ -138,6 +138,9 @@ inline constexpr std::uint32_t kLargePurgeGranules = 512;
 
 namespace detail {
 
+// The testing door of foundation/heap/LargeTesting.h.
+class LargeTestingDoor;
+
 [[noreturn]] CRUCIBLE_COLD void refuse_block_release_(AddressWord first, ::foundation::core::ByteCount bytes) noexcept;
 
 }  // namespace detail
@@ -208,7 +211,7 @@ public:
 private:
     // The testing door that closes the spaces, that starts the reservation and that stops a purge step
     // (foundation/heap/RootTesting.h).
-    friend class detail::RootTestingDoor;
+    friend class detail::LargeTestingDoor;
 
     // The states of the reservation.  Each other word is the mark of the process whose thread makes it.
     static constexpr std::uint64_t kClosed = 0;

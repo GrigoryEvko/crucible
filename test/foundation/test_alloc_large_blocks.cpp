@@ -57,7 +57,7 @@
 #include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/heap/RawHeap.h>
-#include <foundation/heap/RootTesting.h>
+#include <foundation/heap/LargeTesting.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/File.h>
 #include <foundation/os/MapWords.h>
@@ -85,7 +85,7 @@ using ::crucible::test::require_clean_exit;
 using ::fixy::TestRunnerCtx;
 using ::fixy::check::pass;
 using ::foundation::heap::RawHeap;
-using ::foundation::heap::RootTesting;
+using ::foundation::heap::LargeTesting;
 
 constexpr std::size_t kGranule = alloc::kGranuleBytes;
 constexpr std::size_t kPiece = 512 * kGranule;
@@ -630,13 +630,13 @@ void busy_space_stops_nobody(TestRunnerCtx const& test) {
     constexpr std::size_t kSpaceBytes = kGranule * alloc::kSpaceGranules;
     run_child(test, [&test] noexcept {
         alloc::AddressWord const own = take(3 * kMiB);
-        CRUCIBLE_TEST_ASSERT(test, RootTesting::hold_space_turn(test.cap(), own, 0));
+        CRUCIBLE_TEST_ASSERT(test, LargeTesting::hold_space_turn(test.cap(), own, 0));
         alloc::AddressWord const other = take(5 * kMiB);
         CRUCIBLE_TEST_ASSERT(test, other != kNoBlock && raw(other) / kSpaceBytes != raw(own) / kSpaceBytes);
         // The block waits on the stack of the busy space, and the next take there joins it.
         give(test, own, 3 * kMiB);
         CRUCIBLE_TEST_ASSERT(test, census().blocks == 1 && census().returned == 1);
-        RootTesting::end_space_turn(test.cap(), own, 0);
+        LargeTesting::end_space_turn(test.cap(), own, 0);
         CRUCIBLE_TEST_ASSERT(test, take(3 * kMiB) == own);
         give(test, own, 3 * kMiB);
         give(test, other, 5 * kMiB);
@@ -653,7 +653,7 @@ void moved_thread_takes_the_memory_that_it_freed(TestRunnerCtx const& test) {
     constexpr std::uint32_t kSecondNode = kFirstNode + 1;
     run_child(test, [&test] noexcept {
         auto const take_on = [&test](std::uint32_t node, std::size_t bytes) noexcept {
-            return RootTesting::take_large_on(test.cap(), node, core::ByteCount{bytes});
+            return LargeTesting::take_large_on(test.cap(), node, core::ByteCount{bytes});
         };
         give(test, take(3 * kMiB), 3 * kMiB);
         alloc::AddressWord const first = take_on(kFirstNode, 64 * kMiB);
@@ -697,7 +697,7 @@ void refused_place_counts_its_pages_again(TestRunnerCtx const& test) {
         give(test, first, kBytes);
         for (int period = 0; period < 3; ++period)
             static_cast<void>(TestPurger::run_period());
-        alloc::AddressWord const beside = RootTesting::take_large_on(test.cap(), kOtherNode, core::ByteCount{kBytes});
+        alloc::AddressWord const beside = LargeTesting::take_large_on(test.cap(), kOtherNode, core::ByteCount{kBytes});
         CRUCIBLE_TEST_ASSERT(test, beside != kNoBlock && beside != first);
         std::size_t const held = alloc::process_held_memory.held().raw();
         CRUCIBLE_TEST_ASSERT(test, take(kBytes) == first);
@@ -718,7 +718,7 @@ void refused_place_counts_its_pages_again(TestRunnerCtx const& test) {
 
 void fork_beside_the_start_of_the_reservation(TestRunnerCtx const& test) {
     run_child(test, [&test] noexcept {
-        CRUCIBLE_TEST_ASSERT(test, RootTesting::leave_range_start(test.cap()));
+        CRUCIBLE_TEST_ASSERT(test, LargeTesting::leave_range_start(test.cap()));
         run_child(test, [&test] noexcept {
             alloc::AddressWord const block = take(3 * kMiB);
             CRUCIBLE_TEST_ASSERT(test, block != kNoBlock && alloc::process_large_blocks.is_open());
@@ -767,13 +767,13 @@ struct StartEnder final {
         for (int pause = 0; pause < kPauses; ++pause)
             CRUCIBLE_SPIN_PAUSE;
         CRUCIBLE_TEST_ASSERT(test, has_answer.load_acquire() == 0);
-        if (end == StartEnd::refused) return RootTesting::close_large_range(test.cap());
-        CRUCIBLE_TEST_ASSERT(test, RootTesting::take_back_range_start(test.cap()));
+        if (end == StartEnd::refused) return LargeTesting::close_large_range(test.cap());
+        CRUCIBLE_TEST_ASSERT(test, LargeTesting::take_back_range_start(test.cap()));
     }
 };
 
 void run_take_beside_a_start(TestRunnerCtx const& test, StartEnd end) noexcept {
-    CRUCIBLE_TEST_ASSERT(test, RootTesting::leave_range_start(test.cap()));
+    CRUCIBLE_TEST_ASSERT(test, LargeTesting::leave_range_start(test.cap()));
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
     ::fixy::thread::run_joined_raw_probe(bg, test, "the threads share the start of the reservation on purpose",
                                          ::fixy::thread::ThreadOptions{}, EarlyTaker{end}, StartEnder{end})
@@ -806,7 +806,7 @@ void fork_in_a_turn(TestRunnerCtx const& test) {
     run_child(test, [&test] noexcept {
         alloc::AddressWord const own = take(3 * kMiB);
         write_words(test, own, 3 * kMiB, kPageBytes, 4);
-        CRUCIBLE_TEST_ASSERT(test, RootTesting::hold_space_turn(test.cap(), own, 0));
+        CRUCIBLE_TEST_ASSERT(test, LargeTesting::hold_space_turn(test.cap(), own, 0));
         run_child(test, [&test, own] noexcept {
             alloc::AddressWord const other = take(5 * kMiB);
             CRUCIBLE_TEST_ASSERT(test, other != kNoBlock && raw(other) / kSpaceBytes != raw(own) / kSpaceBytes);
@@ -818,7 +818,7 @@ void fork_in_a_turn(TestRunnerCtx const& test) {
             CRUCIBLE_TEST_ASSERT(test, take(5 * kMiB) == other);
         });
         for (std::uint32_t space = 1; space != alloc::kSpacesOfNode; ++space)
-            CRUCIBLE_TEST_ASSERT(test, RootTesting::hold_space_turn(test.cap(), own, space));
+            CRUCIBLE_TEST_ASSERT(test, LargeTesting::hold_space_turn(test.cap(), own, space));
         run_child(test, [&test] noexcept {
             CRUCIBLE_TEST_ASSERT(test, take(3 * kMiB) == kNoBlock);
             take_from_the_heap_door<256 * 1024>(test);
@@ -849,7 +849,7 @@ void fork_in_a_step_of_the_purge(TestRunnerCtx const& test) {
         give(test, high, kHighBytes);
         CRUCIBLE_TEST_ASSERT(test, TestPurger::run_period().purged_granules.raw() == 0);
         // The call has the first 32 MiB of the 60 MiB.
-        std::size_t const granules = RootTesting::with_open_purge(test.cap(), [&] noexcept {
+        std::size_t const granules = LargeTesting::with_open_purge(test.cap(), [&] noexcept {
             run_child(test, [&] noexcept {
                 alloc::AddressWord const other = take(kLowBytes);
                 CRUCIBLE_TEST_ASSERT(test, other != kNoBlock && !overlaps(other, kLowBytes, low, kCallBytes));

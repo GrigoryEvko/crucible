@@ -103,6 +103,7 @@
 #include <foundation/core/Id.h>
 #include <foundation/core/Immortal.h>
 #include <foundation/heap/RawHeap.h>
+#include <foundation/heap/LargeTesting.h>
 #include <foundation/heap/RootTesting.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/Fork.h>
@@ -2133,7 +2134,7 @@ int main() {
     static_cast<void>(::foundation::current_thread_slot());
     // The refusals of this file are the ones of the span source.  The heap door asks it only when the range of the
     // large blocks is closed, so each child starts with a closed one.
-    ::foundation::heap::RootTesting::close_large_range(test.cap());
+    ::foundation::heap::LargeTesting::close_large_range(test.cap());
     ::crucible::test::TestPart part{};
     if (part.runs("limits")) test_limits(test);
     if (part.runs("flips")) test_flips(test);

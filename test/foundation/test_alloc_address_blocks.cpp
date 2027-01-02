@@ -32,7 +32,7 @@
 #include <foundation/core/Quantity.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/heap/RawHeap.h>
-#include <foundation/heap/RootTesting.h>
+#include <foundation/heap/LargeTesting.h>
 #include <foundation/os/PageSource.h>
 
 #include "limited_child.h"
@@ -376,7 +376,7 @@ int main() {
     run_each_case();
     CRUCIBLE_TEST_ASSERT(test,
                          alloc::process_large_blocks.is_open() && alloc::process_large_blocks.census().blocks == 0);
-    ::foundation::heap::RootTesting::close_large_range(test.cap());
+    ::foundation::heap::LargeTesting::close_large_range(test.cap());
     pass(test, "  with no large blocks:\n");
     run_each_case();
     span_goes_back_to_its_class(test);

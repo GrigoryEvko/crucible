@@ -21,7 +21,7 @@
 //                                      end by SIGABRT with text in its
 //                                      standard error
 //
-// The child closes the spaces of the large blocks first (foundation/heap/RootTesting.h).
+// The child closes the spaces of the large blocks first (foundation/heap/LargeTesting.h).
 // They reserve all their address space at the first take, and a limit after that
 // refuses no block of them.  A process that starts under such a limit has no space.  So
 // each block of more than 2 MiB of the child is a span, whose map the limit can refuse.
@@ -50,7 +50,7 @@
 #include <foundation/core/Report.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
-#include <foundation/heap/RootTesting.h>
+#include <foundation/heap/LargeTesting.h>
 #include <foundation/os/Abort.h>
 
 #include <cstddef>
@@ -77,7 +77,7 @@ template <class Prepare, class Body>
                                                              Prepare const& prepare, Body const& body) {
     namespace fp = ::fixy::process;
     auto const limited = [&test, margin, &prepare, &body](fp::ForkedChild const& forked) noexcept {
-        ::foundation::heap::RootTesting::close_large_range(test.cap());
+        ::foundation::heap::LargeTesting::close_large_range(test.cap());
         prepare();
         CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, margin).is_ok());
         body();

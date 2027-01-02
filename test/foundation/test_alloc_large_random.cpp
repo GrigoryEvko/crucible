@@ -40,7 +40,7 @@
 #include <foundation/core/Quantity.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/heap/RawHeap.h>
-#include <foundation/heap/RootTesting.h>
+#include <foundation/heap/LargeTesting.h>
 
 #include "limited_child.h"
 #include "philox_stream.h"
@@ -59,7 +59,7 @@ namespace fp = ::fixy::process;
 using ::crucible::test::PhiloxStream;
 using ::fixy::TestRunnerCtx;
 using ::foundation::heap::RawHeap;
-using ::foundation::heap::RootTesting;
+using ::foundation::heap::LargeTesting;
 
 constexpr std::size_t kGranule = alloc::kGranuleBytes;
 constexpr std::size_t kKiB = std::size_t{1} << 10;
@@ -192,7 +192,7 @@ enum class NoSpace : std::uint8_t {
     if (is_zeroed) {
         block.first = static_cast<std::uint64_t>(alloc::process_large_blocks.take_zeroed(bytes));
     } else if (is_large && way < 8) {
-        block.first = static_cast<std::uint64_t>(RootTesting::take_large_on(test.cap(), way % 3, bytes));
+        block.first = static_cast<std::uint64_t>(LargeTesting::take_large_on(test.cap(), way % 3, bytes));
     } else {
         block.first = static_cast<std::uint64_t>(RawHeap::take_of_address(test.cap(), bytes));
     }
