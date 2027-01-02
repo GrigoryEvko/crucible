@@ -91,6 +91,9 @@
 //   block of each size.  A long take moves by some instructions from run to run.
 //   A count holds some instructions of this program around the call, so compare it
 //   only with a count of the same program.
+//   The counter of the host can add one to some instructions to a call, and it never takes one
+//   away.  A median of many calls hides this.  A cell with few calls gives the smallest count that
+//   is near its median, so its answer does not move with the load of the host.
 //   A cell whose median stands on the border of two paths has only its round
 //   (Medians of the table).  start_root and arena have no counts
 //   (has_instructions).
@@ -216,6 +219,19 @@ public:
 
     [[nodiscard]] std::uint64_t count() const noexcept { return count_; }
     [[nodiscard]] std::uint64_t sum() const noexcept { return sum_; }
+
+    // The median of many calls, and for few of them the smallest count that is near it
+    // (the instructions).  Complexity: linear in the calls.
+    [[nodiscard]] std::uint64_t typical() const noexcept {
+        constexpr std::size_t kFewCalls = 64;
+        constexpr std::uint64_t kAddedByCounter = 4;
+        std::uint64_t smallest = median();
+        if (count_ > kFewCalls) return smallest;
+        std::uint64_t const least = smallest - ::fixy::min(smallest, kAddedByCounter);
+        for (std::uint32_t const value : values_.view().window(0, count_).expect("the slots hold each call"))
+            if (value >= least) smallest = ::fixy::min(smallest, std::uint64_t{value});
+        return smallest;
+    }
 
     // The smallest value that more than half of the calls do not pass.
     // Complexity: 32 passes over the calls.
@@ -360,8 +376,8 @@ public:
         for (NoCount const reason : loss_)
             return ::fixy::err(reason);
         std::uint64_t const sum = take_counts.sum() + give_counts.sum();
-        return Instructions{.take = take_counts.median(),
-                            .give = give_counts.median(),
+        return Instructions{.take = take_counts.typical(),
+                            .give = give_counts.typical(),
                             .round = (100 * sum + take_counts.count() / 2) / take_counts.count()};
     }
 
