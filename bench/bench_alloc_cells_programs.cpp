@@ -27,8 +27,6 @@
 #include <fixy/Ctx.h>
 #include <foundation/AlignedBytes.h>
 #include <foundation/alloc/Layout.h>
-#include <foundation/heap/RawHeap.h>
-#include <foundation/AlignedBytes.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -42,7 +40,9 @@ namespace alloc_cells {
 
 namespace {
 
-using Unwritten = ::foundation::UnwrittenBytes<kNatural>;
+using bench_blocks::address_of;
+using bench_blocks::Unwritten;
+using bench_blocks::write_words;
 
 constexpr std::size_t kPageBytes = 4096;
 constexpr std::size_t kWrittenStep = 64 * kKibibyte;
@@ -52,19 +52,6 @@ constexpr std::size_t kWordPages = 64;
 
 // The most units of 2 MiB that the blocks of a program touch: 64 GiB.
 constexpr std::size_t kMostUnits = std::size_t{1} << 15;
-
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[address-of-unwritten]: a block with no written byte gives no address, and the cell counts its pages")
-// The number of the address of the first byte of a block.
-[[nodiscard]] std::uint64_t address_of(Unwritten const& block) noexcept {
-    std::uint64_t address = 0;
-    __builtin_memcpy(&address, static_cast<void const*>(&block), sizeof(address));
-    return address;
-}
-// The number of the address of the first byte of a written block.
-[[nodiscard]] std::uint64_t address_of(Block const& block) noexcept {
-    return __builtin_bit_cast(std::uintptr_t, &*block.view().begin());
-}
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // The pages that the blocks of a program used: a table of the units of 2 MiB, each
 // with one bit for each of its pages.  The key of a unit is its number, and the
@@ -195,22 +182,8 @@ void run_turn(ProgramBlocks& blocks, ProgramTurn const& turn) noexcept {
 
 }  // namespace
 
-// Each block has 16 bytes or more, and its size is a whole count of words from there on.
-void write_words(::foundation::UnwrittenBytes<kNatural> const& block, std::size_t bytes, std::size_t step) noexcept {
-    for (std::size_t offset = 0; offset + sizeof(std::uint64_t) <= bytes; offset += step)
-        ::foundation::heap::RawHeap::write_first_word(kCtx.cap(),
-                                                      ::foundation::alloc::AddressWord{address_of(block) + offset}, 1);
-}
-
-void check_address() noexcept {
-    Unwritten block = ::foundation::mint_aligned_bytes(kCtx.cap().alloc, block_bytes(kSmallBytes));
-    std::uint64_t const address = address_of(block);
-    if (address_of(std::move(block).fill(std::uint8_t{1})) != address)
-        ::fixy::fatal("the first word of a block is not its address");
-}
-
 ProgramCounts run_program(Cell const& cell) noexcept {
-    check_address();
+    bench_blocks::check_address();
     std::size_t takes = 0;
     ::fixy::View<ProgramTurn const> const turns = turns_of(cell.pattern);
     for (ProgramTurn const& turn : turns)

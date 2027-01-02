@@ -416,6 +416,9 @@ add_custom_command(TARGET bench_alloc_fast_paths POST_BUILD
   COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DBINARY=$<TARGET_FILE:bench_alloc_fast_paths>"
           -P "${CMAKE_CURRENT_SOURCE_DIR}/check_no_interposition.cmake"
   VERBATIM)
+# The speed of a loop over some long arrays that live together, which the starts
+# of their blocks decide.
+crucible_bench(bench_alloc_arrays)
 # One object on the heap from its source to its end: a Box of the base against
 # malloc, memcpy and free of mimalloc, jemalloc and the C library, with the same
 # copy in the frame as the floor.

@@ -39,7 +39,8 @@ constexpr std::size_t kMostLive = 1024;
 constexpr MixedSizes kSizes{.least = 4 * kMebibyte, .powers = 4};
 constexpr std::size_t kPageBytes = 4096;
 
-using Unwritten = ::foundation::UnwrittenBytes<kNatural>;
+using bench_blocks::Unwritten;
+using bench_blocks::write_words;
 
 // The slots of the blocks, for MixedBlocks.
 class PartlyWritten final {
@@ -89,7 +90,7 @@ private:
 }  // namespace
 
 ProgramCounts run_writer(Cell const& cell) noexcept {
-    check_address();
+    bench_blocks::check_address();
     PartlyWritten place{cell.pattern};
     static_cast<void>(read_process());
     Reading const base = read_process();

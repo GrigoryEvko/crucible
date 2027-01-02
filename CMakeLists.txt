@@ -2034,6 +2034,8 @@ if(NOT CRUCIBLE_BENCH AND NOT CRUCIBLE_SYNTAX_ONLY AND CMAKE_BUILD_TYPE STREQUAL
   # the same reasons as the cells.
   include(cmake/SpeedPrograms.cmake)
   crucible_speed_program(bench_alloc_fast_paths 1)
+  # The starts of long blocks that live together.  No time of a take shows them.
+  crucible_speed_program(bench_alloc_arrays 1)
   crucible_speed_program(bench_channel_forms 1)
   crucible_speed_program(bench_trace_ring 1)
   crucible_speed_program(bench_replay_engine 1)
