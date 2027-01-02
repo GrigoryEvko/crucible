@@ -1,0 +1,166 @@
+// The end of a scope ends each part of a local.  The destructor of a part gives the array of a View a new
+// value: a member, a base, an element of an array, and an object in an Option, a list or a Record.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Record.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+static fc::Ref<Items> name_of(Items& items) noexcept { return fc::erase_brand(fc::to(items)); }
+
+struct Resetter {
+    fc::Ref<Items> items;
+
+    ~Resetter() { *items = Items{}; }
+};
+
+struct Holder {
+    Resetter resetter;
+};
+
+struct Outer {
+    fc::Ref<Items> other;
+    Holder holder;
+};
+
+struct Derived : Resetter {};
+
+struct Closing {
+    Resetter resetter;
+
+    ~Closing() {}
+};
+
+struct Rows {
+    Resetter rows[1];
+};
+
+unsigned long part_in_a_member() noexcept {
+    Items items{};
+    View const view = items.view();
+    {
+        Holder const holder{Resetter{name_of(items)}};
+    }
+    return view.size();
+}
+
+unsigned long part_at_a_depth() noexcept {
+    Items items{};
+    Items other{};
+    View const view = items.view();
+    {
+        Outer const outer{name_of(other), Holder{Resetter{name_of(items)}}};
+    }
+    return view.size();
+}
+
+unsigned long part_in_a_base() noexcept {
+    Items items{};
+    View const view = items.view();
+    {
+        Derived const derived{{name_of(items)}};
+    }
+    return view.size();
+}
+
+unsigned long part_beside_a_written_destructor() noexcept {
+    Items items{};
+    View const view = items.view();
+    {
+        Closing const closing{Resetter{name_of(items)}};
+    }
+    return view.size();
+}
+
+unsigned long part_in_a_member_array() noexcept {
+    Items items{};
+    View const view = items.view();
+    {
+        Rows const rows{{Resetter{name_of(items)}}};
+    }
+    return view.size();
+}
+
+unsigned long part_in_an_array() noexcept {
+    Items items{};
+    View const view = items.view();
+    {
+        Resetter const rows[1]{{name_of(items)}};
+    }
+    return view.size();
+}
+
+// A guard that moves, so a holder of the base can take it.
+class Guard {
+public:
+    explicit Guard(Items& items) noexcept : items_{name_of(items)} {}
+    Guard(Guard&& other) noexcept : items_{other.items_}, is_open_{std::exchange(other.is_open_, false)} {}
+    Guard& operator=(Guard&&) = delete("a guard ends one time");
+    Guard(Guard const&) = delete("a guard ends one time");
+    Guard& operator=(Guard const&) = delete("a guard ends one time");
+    ~Guard() {
+        if (is_open_) *items_ = Items{};
+    }
+
+private:
+    fc::Ref<Items> items_;
+    bool is_open_ = true;
+};
+
+unsigned long part_in_an_option() noexcept {
+    Items items{};
+    View const view = items.view();
+    {
+        auto const holder = fc::some(Guard{items});
+    }
+    return view.size();
+}
+
+unsigned long part_in_a_list() noexcept {
+    Items items{};
+    View const view = items.view();
+    {
+        fc::FixedList<Guard, 2> list{};
+        static_cast<void>(list.append(Guard{items}).expect("the list has room"));
+    }
+    return view.size();
+}
+
+unsigned long part_in_a_record() noexcept {
+    Items items{};
+    View const view = items.view();
+    {
+        fc::Record<Guard, int> const record{Guard{items}, 1};
+    }
+    return view.size();
+}
+
+// The destructor of the object gives its part a different array, and then the part ends this one.
+struct Turning {
+    fc::Ref<Items> other;
+    Resetter resetter;
+
+    ~Turning() { resetter.items = other; }
+};
+
+unsigned long part_that_the_destructor_turns() noexcept {
+    Items items{};
+    Items other{};
+    View const view = items.view();
+    {
+        Turning const turning{name_of(items), Resetter{name_of(other)}};
+    }
+    return view.size();
+}
+
+}  // namespace planted

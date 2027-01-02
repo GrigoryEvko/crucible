@@ -899,6 +899,36 @@ error ref_changes src/ref_changes.cpp:115 | this use reads a borrow of cache in 
 error ref_changes src/ref_changes.cpp:128 | this use reads a borrow of items in view after a call of a closure that captures items
 error ref_changes src/ref_changes.cpp:140 | this use reads a borrow of items in an argument of the call after a call of a closure that captures items
 
+# In the unit part_ends the destructor of a part of a local gives the array of a View a new value: a member (54), a
+# member of a member (64), a base (73), a member beside a written destructor of the object (82), an element of a
+# member array (91) and of a local array (100), and a guard in an Option (126), in a list (136) and in a Record
+# (145).  The destructor of an object can also turn the name that its part has (163).  The arrays are quarantine lines.
+compile part_ends src/part_ends.cpp
+flag part_ends -freflection
+exit part_ends fail
+finding part_ends quarantine c-array-object src/part_ends.cpp:45:14 | rows
+finding part_ends quarantine c-array-object src/part_ends.cpp:98:24 | rows
+finding part_ends view-escape stale-borrow src/part_ends.cpp:54:12 | borrow of items in view after the destructor of planted::Resetter with items
+finding part_ends view-escape stale-borrow src/part_ends.cpp:64:12 | borrow of items in view after the destructor of planted::Resetter with items
+finding part_ends view-escape stale-borrow src/part_ends.cpp:73:12 | borrow of items in view after the destructor of planted::Resetter with items
+finding part_ends view-escape stale-borrow src/part_ends.cpp:82:12 | borrow of items in view after the destructor of planted::Resetter with items
+finding part_ends view-escape stale-borrow src/part_ends.cpp:91:12 | borrow of items in view after the destructor of planted::Resetter with items
+finding part_ends view-escape stale-borrow src/part_ends.cpp:100:12 | borrow of items in view after the destructor of planted::Resetter with items
+finding part_ends view-escape stale-borrow src/part_ends.cpp:126:12 | borrow of items in view after the destructor of planted::Guard with items
+finding part_ends view-escape stale-borrow src/part_ends.cpp:136:12 | borrow of items in view after the destructor of planted::Guard with items
+finding part_ends view-escape stale-borrow src/part_ends.cpp:145:12 | borrow of items in view after the destructor of planted::Guard with items
+finding part_ends view-escape stale-borrow src/part_ends.cpp:163:12 | borrow of items in view after the destructor of planted::Resetter with items
+error part_ends src/part_ends.cpp:54 | this use reads a borrow of items in view after the destructor of planted::Resetter with items
+error part_ends src/part_ends.cpp:64 | this use reads a borrow of items in view after the destructor of planted::Resetter with items
+error part_ends src/part_ends.cpp:73 | this use reads a borrow of items in view after the destructor of planted::Resetter with items
+error part_ends src/part_ends.cpp:82 | this use reads a borrow of items in view after the destructor of planted::Resetter with items
+error part_ends src/part_ends.cpp:91 | this use reads a borrow of items in view after the destructor of planted::Resetter with items
+error part_ends src/part_ends.cpp:100 | this use reads a borrow of items in view after the destructor of planted::Resetter with items
+error part_ends src/part_ends.cpp:126 | this use reads a borrow of items in view after the destructor of planted::Guard with items
+error part_ends src/part_ends.cpp:136 | this use reads a borrow of items in view after the destructor of planted::Guard with items
+error part_ends src/part_ends.cpp:145 | this use reads a borrow of items in view after the destructor of planted::Guard with items
+error part_ends src/part_ends.cpp:163 | this use reads a borrow of items in view after the destructor of planted::Resetter with items
+
 compile closure_results src/closure_results.cpp
 flag closure_results -freflection
 exit closure_results fail

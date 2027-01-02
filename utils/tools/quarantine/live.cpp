@@ -147,7 +147,9 @@
 //       a call that takes an object by a reference to const, when the object holds a
 //           mutable member and a body of the unit ends an owner in it
 //       the end of a local that holds a borrow of the place, when its destructor in the
-//           unit ends an owner there, as a guard does
+//           unit, or the one of a base or a member, ends an owner there, as a guard
+//           does.  The end of a temporary, of a parameter by value and of an object
+//           behind a Box counts as no such end (fail open)
 //       a call that consumes an owner and takes a closure with a loan of it
 //       a door of an owner of a resource by its number that takes the owner by
 //           an rvalue reference (the numbers)
@@ -3430,9 +3432,13 @@ private:
 
     // True when the call CALL gets the address at INDEX only for a read.  The parameter names a const object
     // with no mutable member, and nothing of the call can keep the address: no result whose borrow can name
-    // the object, and no argument that can write an object with a borrow.
+    // the object, and no argument that can write an object with a borrow.  A destructor that the compiler
+    // writes is the end of each member by itself, so it gives the object no second name.
     static bool only_reads(tree call, int index) {
         tree const callee = cp_get_callee_fndecl_nofold(call);
+        if (callee != NULL_TREE && DECL_DESTRUCTOR_P(callee) && !user_provided_p(callee)) {
+            return index == 0;
+        }
         tree const function = callee != NULL_TREE ? type_of_callee(call, callee) : NULL_TREE;
         if (function == NULL_TREE || DECL_CONSTRUCTOR_P(callee)) {
             return false;
@@ -4966,18 +4972,20 @@ private:
     }
 
     // The local whose bytes hold the object of a member store: NODE itself, or the
-    // object that holds NODE as a member or a base at some depth.  A step through a
-    // pointer or a reference leaves the bytes of the local, so it gives no local.
+    // object that holds NODE as a member, a base or an element at some depth.  A step
+    // through a pointer or a reference leaves the bytes of the local, so it gives no local.
     static tree holder_of_member(tree node) {
-        for (int depth = 0; node != NULL_TREE && TREE_CODE(node) == COMPONENT_REF && depth < kTypeDepth; ++depth) {
+        for (int depth = 0; node != NULL_TREE && depth < kTypeDepth
+                            && (TREE_CODE(node) == COMPONENT_REF || TREE_CODE(node) == ARRAY_REF);
+             ++depth) {
             node = strip_value(TREE_OPERAND(node, 0));
         }
         return node;
     }
 
     // A store to a member of a local.  The front end gives an initializer that is
-    // no constant as one store for each member, also for a member of a member and
-    // of a base, as the cells of a Record.
+    // no constant as one store for each member, also for a member of a member, of
+    // a base, as the cells of a Record, and of an element of an array.
     void store_member(tree target, tree value) {
         tree const owner = strip_value(TREE_OPERAND(target, 0));
         tree const field = TREE_OPERAND(target, 1);
@@ -8474,7 +8482,7 @@ private:
     void use_by_destructor(tree variable) {
         tree const type = TREE_TYPE(variable);
         if (!reads_uses_ || !state_.is_reachable || state_.moved_from.empty() || DECL_NAME(variable) == NULL_TREE
-            || !CLASS_TYPE_P(type) || !has_end(type) || CLASSTYPE_DESTRUCTOR(type) == NULL_TREE) {
+            || !has_end(type)) {
             return;
         }
         std::vector<std::pair<int, tree>> parts;
@@ -8497,7 +8505,7 @@ private:
         parts.emplace_back(place, type);
         std::vector<tree> fields;
         for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
-            if (TREE_CODE(field) == FIELD_DECL && CLASS_TYPE_P(TREE_TYPE(field))) {
+            if (TREE_CODE(field) == FIELD_DECL && CLASS_TYPE_P(strip_array_types(TREE_TYPE(field)))) {
                 fields.push_back(field);
             }
         }
@@ -8582,8 +8590,9 @@ private:
 
     // The destructor of each local of BLOCK can end the object of a borrow that the local
     // holds, as a guard does that clears a list at the end of its scope.  So the end of the
-    // local is a call of the destructor, and a body of the unit judges it.  The destructor
-    // of a member or of a base counts only when a body calls it (fail open).
+    // local is a call of the destructor, and then of the one of each member and base, and
+    // the bodies of the unit judge them.  A member gets the loans that it can have, and where
+    // the local does not tell its members, it gets all of them (fail closed).
     // The locals end in the reverse order of their declarations.
     void run_guards(tree block) {
         std::vector<tree> variables;
@@ -8599,16 +8608,25 @@ private:
             use_by_destructor(variable);
             run_by_destructor(variable);
             auto const held = state_.loans.find(static_cast<int>(DECL_UID(variable)));
-            if (held == state_.loans.end() || !CLASS_TYPE_P(type) || !has_end(type)
-                || CLASSTYPE_DESTRUCTOR(type) == NULL_TREE) {
+            if (held == state_.loans.end()) {
                 continue;
             }
-            CallFacts facts;
-            facts.callee = CLASSTYPE_DESTRUCTOR(type);
-            Argument guard;
-            guard.held = type;
-            guard.loans = held->second;
-            end_borrowed_objects(facts, guard, 0);
+            std::vector<std::pair<int, tree>> parts;
+            add_ended_parts(places_.root(variable), type, 0, parts);
+            bool const has_known_members = tells_members(variable);
+            for (const auto& [part, ended] : parts) {
+                if (CLASSTYPE_DESTRUCTOR(ended) == NULL_TREE) {
+                    continue;
+                }
+                bool const is_known = has_known_members && places_.depth(part) >= 1;
+                CallFacts facts;
+                facts.callee = CLASSTYPE_DESTRUCTOR(ended);
+                Argument guard;
+                guard.held = ended;
+                guard.loans =
+                    loans_of_member_of(held->second, is_known ? places_.decl(places_.ancestor(part, 1)) : NULL_TREE);
+                end_borrowed_objects(facts, guard, 0);
+            }
         }
     }
 

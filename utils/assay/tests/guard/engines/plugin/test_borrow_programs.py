@@ -131,6 +131,7 @@ STEPS = (
     "assignment",
     "swap",
     "end in a call",
+    "end by a guard",
     "end in an aggregate",
     "end in a Record",
     "back from a call",
@@ -289,6 +290,19 @@ struct Job final {
     Body body;
     [[nodiscard]] std::uint32_t go() noexcept { return body(); }
 };
+// A guard ends the owner that it names at its own end, and so does an object that has one in a part of it.
+template <class Owner>
+struct Guard {
+    Owner& owner;
+    ~Guard() { owner = Owner{}; }
+};
+template <class Owner>
+struct HasGuard final {
+    Owner const& other;
+    Guard<Owner> guard;
+};
+template <class Owner>
+struct IsGuard final : Guard<Owner> {};
 class Lender final {
     View view_{};
 
@@ -782,6 +796,7 @@ class Writer:
         if full:
             steps += [
                 ("end in a call", lambda: self.end(name, f"take(std::move({name}));")),
+                ("end by a guard", lambda: self.end_by_guard(name, other, view)),
                 (
                     "end in an aggregate",
                     lambda: self.end(name, f"{{ Wrap<O> wrap{{std::move({name}), 1U}}; static_cast<void>(wrap); }}"),
@@ -925,6 +940,25 @@ class Writer:
         """Add a line that ends the owner of `name`."""
         self.lines.append(line)
         self.model.end(name)
+
+    def end_by_guard(self, name: str, other: str, view: str) -> None:
+        """End the owner by the destructor of a guard, which is a local, a member, a base or an element of a local.
+
+        A View can be read before the end of the scope.  The object with a guard in a member names the other owner too.
+        """
+        declared = self.source.choice(
+            (
+                f"Guard<O> const guard{{{name}}};",
+                f"HasGuard<O> const guard{{{other}, {{{name}}}}};",
+                f"IsGuard<O> const guard{{{{{name}}}}};",
+                f"Guard<O> const guard[1]{{{{{name}}}}};",
+            )
+        )
+        read = ""
+        if self.source.random() < 0.5:
+            read = f" sink += sum_of({view});"
+            self.model.read(view)
+        self.end(name, f"{{ {declared} static_cast<void>(guard);{read} }}")
 
     def exchange(self, name: str, other: str) -> None:
         """Let two owners take turns."""

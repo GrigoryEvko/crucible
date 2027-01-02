@@ -1,0 +1,85 @@
+// The destructor of a part of a local gives an array a new value.  The View is read before the end of the
+// scope, or the part names a different array, or the destructor of the part only reads the array.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+static fc::Ref<Items> name_of(Items& items) noexcept { return fc::erase_brand(fc::to(items)); }
+
+struct Resetter {
+    fc::Ref<Items> items;
+
+    ~Resetter() { *items = Items{}; }
+};
+
+struct Holder {
+    Resetter resetter;
+};
+
+struct Outer {
+    fc::Ref<Items> other;
+    Holder holder;
+};
+
+unsigned long read_before_the_end_of_the_scope() noexcept {
+    Items items{};
+    View const view = items.view();
+    unsigned long size = 0;
+    {
+        Holder const holder{Resetter{name_of(items)}};
+        size = view.size();
+    }
+    return size;
+}
+
+unsigned long part_of_a_different_array() noexcept {
+    Items items{};
+    Items other{};
+    View const view = items.view();
+    {
+        Holder const holder{Resetter{name_of(other)}};
+    }
+    return view.size();
+}
+
+// The holder names the array too, but only its other member ends one.
+unsigned long second_member_ends_a_different_array() noexcept {
+    Items items{};
+    Items other{};
+    View const view = items.view();
+    {
+        Outer const outer{name_of(items), Holder{Resetter{name_of(other)}}};
+    }
+    return view.size();
+}
+
+struct Counter {
+    fc::Ref<Items> items;
+    unsigned long& size;
+
+    ~Counter() { size = items->size(); }
+};
+
+struct Counting {
+    Counter counter;
+};
+
+unsigned long part_that_only_reads() noexcept {
+    Items items{};
+    View const view = items.view();
+    unsigned long size = 0;
+    {
+        Counting const counting{Counter{name_of(items), size}};
+    }
+    return view.size() + size;
+}
+
+}  // namespace planted

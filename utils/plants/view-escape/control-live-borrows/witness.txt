@@ -449,6 +449,13 @@ compile captured_members src/captured_members.cpp must-consume=on
 flag captured_members -freflection
 exit captured_members pass
 
+# In the unit part_ends the destructor of a member of a local gives an array a new value.  The View is read before
+# the end of the scope, or the member names a different array, also beside a second member that names the array of
+# the View, or the destructor only reads the array.
+compile part_ends src/part_ends.cpp
+flag part_ends -freflection
+exit part_ends pass
+
 # In the unit cursors a cursor replaces its array in each call and gives a View of the new
 # one.  A loop assigns each value to one name, so no read sees the value of a call before
 # the last one: with the call in the step, at the end of a while loop, and in the body
