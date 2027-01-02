@@ -48,6 +48,8 @@ constexpr alloc::TurnMark kOwnMark = alloc::mark_of_process(0);
 constexpr std::uint32_t kFirst = alloc::kFewestGranules;
 // The least room of a slot.
 constexpr std::uint32_t kRoom = 2048;
+// The free granules between two rooms, whose starts would be equal modulo 32 MiB with none.
+constexpr std::uint32_t kLead = alloc::kFewestGranules;
 
 // The granules of a block that a program with this emptiness writes.
 [[nodiscard]] constexpr std::uint32_t written_of(std::uint32_t emptiness, std::uint32_t count) noexcept {
@@ -103,18 +105,19 @@ void slot_keeps_its_start(TestRunnerCtx const& test) {
     teach(test, space, 300, alloc::kEmptiest);
     GranuleRun const first = take_granules(space, 64);
     GranuleRun const second = take_granules(space, 256);
-    CRUCIBLE_TEST_ASSERT(test, first.first == kFirst && second.first == kFirst + kRoom);
+    CRUCIBLE_TEST_ASSERT(test, first.first == kFirst && second.first == kFirst + kRoom + kLead);
     std::uint32_t const top = space.top();
-    CRUCIBLE_TEST_ASSERT(test, top == kFirst + 2 * kRoom);
+    CRUCIBLE_TEST_ASSERT(test, top == kFirst + 2 * kRoom + kLead);
     space.give(first);
     space.give(second);
-    CRUCIBLE_TEST_ASSERT(test, space.census().slots == 2 && space.census().holes == 0);
+    CRUCIBLE_TEST_ASSERT(test, space.census().slots == 2 && space.census().free_granules == kLead);
     // Each length fits into each room, so the starts stay and the end of the space stays too.
     for (std::uint32_t count = 256; count < 512; count += 5) {
         GranuleRun const one = take_granules(space, count);
         GranuleRun const other = take_granules(space, 64);
         CRUCIBLE_TEST_ASSERT(test, one.count == count && one.first != other.first);
-        CRUCIBLE_TEST_ASSERT(test, (one.first - kFirst) % kRoom == 0 && (other.first - kFirst) % kRoom == 0);
+        CRUCIBLE_TEST_ASSERT(test, core::min(one.first, other.first) == first.first);
+        CRUCIBLE_TEST_ASSERT(test, core::max(one.first, other.first) == second.first);
         CRUCIBLE_TEST_ASSERT(test, space.top() == top && space.census().is_whole);
         CRUCIBLE_TEST_ASSERT(test, space.try_give(one, kOwnMark) && !space.try_give(one, kOwnMark));
         CRUCIBLE_TEST_ASSERT(test, space.try_give(other, kOwnMark));
@@ -122,7 +125,7 @@ void slot_keeps_its_start(TestRunnerCtx const& test) {
     // A block that is longer than the room raises the room of the next slot.
     teach(test, space, 3000, alloc::kEmptiest);
     GranuleRun const longer = take_granules(space, 3000);
-    CRUCIBLE_TEST_ASSERT(test, longer.first == top && space.top() == top + 4096);
+    CRUCIBLE_TEST_ASSERT(test, longer.first == top + kLead && space.top() == top + kLead + 4096);
     pass(test, "  slot_keeps_its_start: PASSED\n");
 }
 
@@ -245,14 +248,16 @@ void change_to_full_blocks_empties_the_slots(TestRunnerCtx const& test) {
     space.start_slot(first, first);
     space.give(first);
     alloc::LargeSpace::Census const one = space.census();
-    CRUCIBLE_TEST_ASSERT(test, one.is_whole && one.slots == 1 && one.holes == 0 && one.framed_granules == kCount);
+    CRUCIBLE_TEST_ASSERT(test, one.is_whole && one.slots == 1 && one.framed_granules == kCount);
+    CRUCIBLE_TEST_ASSERT(test, one.holes == 1 && one.free_granules == kLead);
     // A refused call keeps the frames, so the granules of this block become a hole, and the rest of the room stays a slot.
     space.start_slot(second, GranuleRun{second.first, 0});
     space.give(second);
     alloc::LargeSpace::Census const both = space.census();
     CRUCIBLE_TEST_ASSERT(test, both.is_whole && both.slots == 2 && both.holes == 1 && both.framed_granules == kCount);
     std::uint32_t const top = space.top();
-    CRUCIBLE_TEST_ASSERT(test, take_granules(space, kCount) == second);
+    // The free granules before the second room belong to the hole too.
+    CRUCIBLE_TEST_ASSERT(test, take_granules(space, kCount).first == second.first - kLead);
     GranuleRun const third = take_granules(space, kCount);
     CRUCIBLE_TEST_ASSERT(test, third.first == top && space.frames_to_drop(third).is_empty());
     pass(test, "  change_to_full_blocks_empties_the_slots: PASSED\n");
@@ -272,7 +277,8 @@ void idle_slot_becomes_a_hole(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, run_pass(space) == 0 && space.census().slots == 1);
     CRUCIBLE_TEST_ASSERT(test, run_pass(space) + run_pass(space) == kCount);
     alloc::LargeSpace::Census const facts = space.census();
-    CRUCIBLE_TEST_ASSERT(test, facts.is_whole && facts.slots == 0 && facts.holes == 1 && facts.free_granules == kRoom);
+    CRUCIBLE_TEST_ASSERT(test, facts.is_whole && facts.slots == 0 && facts.holes == 1);
+    CRUCIBLE_TEST_ASSERT(test, facts.free_granules == kRoom + kLead);
     CRUCIBLE_TEST_ASSERT(test, facts.framed_granules == kCount);
     space.give(busy);
     pass(test, "  idle_slot_becomes_a_hole: PASSED\n");
@@ -338,7 +344,7 @@ void frames_behind_a_live_block_go_back(TestRunnerCtx const& test) {
             space.give(small);
             GranuleRun const next = take_granules(space, kSmall);
             GranuleRun const other = take_granules(space, kLong);
-            CRUCIBLE_TEST_ASSERT(test, next == small && other.first == top && !other.overlaps(in_call));
+            CRUCIBLE_TEST_ASSERT(test, next == small && other.first == top + kLead && !other.overlaps(in_call));
             space.end_call([](std::size_t) noexcept { return false; });
             CRUCIBLE_TEST_ASSERT(test, framed() == kLong + kLong - 512);
             CRUCIBLE_TEST_ASSERT(test, run_pass(space) == kLong - kSmall - 512 && framed() == kLong + kSmall);
@@ -466,7 +472,7 @@ void rooms_end_one_time(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, space.has_rooms() && space.end_rooms() && !space.has_rooms() && !space.end_rooms());
     alloc::LargeSpace::Census const ended = space.census();
     CRUCIBLE_TEST_ASSERT(test, ended.is_whole && ended.slots == 0 && ended.holes == 1);
-    CRUCIBLE_TEST_ASSERT(test, ended.framed_granules == framed && ended.free_granules == 2 * kRoom);
+    CRUCIBLE_TEST_ASSERT(test, ended.framed_granules == framed && ended.free_granules == 2 * (kRoom + kLead));
     // No later answer brings a room back.
     for (int block = 0; block < 20; ++block)
         answer(space, kCount, alloc::kEmptiest);
@@ -478,7 +484,8 @@ void rooms_end_one_time(TestRunnerCtx const& test) {
     // The block of the time before gives its whole room back.
     space.give(live);
     alloc::LargeSpace::Census const last = space.census();
-    CRUCIBLE_TEST_ASSERT(test, last.is_whole && last.slots == 0 && last.holes == 1 && last.free_granules == 3 * kRoom);
+    CRUCIBLE_TEST_ASSERT(test, last.is_whole && last.slots == 0 && last.holes == 1);
+    CRUCIBLE_TEST_ASSERT(test, last.free_granules == 3 * kRoom + 2 * kLead);
     pass(test, "  rooms_end_one_time: PASSED\n");
 }
 
@@ -555,7 +562,7 @@ void granules_with_no_frame_stay_so_beside_a_warm_hole(TestRunnerCtx const& test
         alloc::TopPlace const found = space.find_end(GranuleRun{space.first(), 64});
         std::uint32_t const lead = found.first() - block.end();
         CRUCIBLE_TEST_ASSERT(test, lead != 0 && lead < alloc::kFewestGranules);
-        space.put_back(space.take_end(found));
+        space.put_back(space.take_top(found));
         CRUCIBLE_TEST_ASSERT(test, space.census().is_whole && space.census().framed_granules == kLong);
         CRUCIBLE_TEST_ASSERT(test, space.census().holes == 1 && space.census().free_granules == kLong + lead + 64);
         CRUCIBLE_TEST_ASSERT(test, run_pass(space) + run_pass(space) + run_pass(space) == kLong);
@@ -760,7 +767,7 @@ private:
         drain();
         alloc::TopPlace const found = space().find_end(GranuleRun{due.first, count});
         if (found.is_empty() || found.end() > kGranules) return 0;
-        alloc::FreePlace place = space().take_end(found);
+        alloc::FreePlace place = space().take_top(found);
         if (draws_.next_word() % 8 == 0) {
             space().put_back(static_cast<alloc::FreePlace&&>(place));
             return 0;

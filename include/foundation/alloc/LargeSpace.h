@@ -20,8 +20,8 @@
 //                        the place past the last block, for a block that no hole takes (TopPlace)
 //     space.take_open(count)
 //                        the same two steps for a place that needs no call of the kernel, or no granule
-//     space.find_end(run), space.take_end(place)
-//                        the same two steps for a place past the last block that gets the pages of the run
+//     space.find_end(run)
+//                        such a place that gets the pages of the run
 //     space.note_frames(place, old)
 //                        makes a block of the place, whose owner can write it, and counts the granules with no frame before
 //     space.put_back(place)
@@ -120,6 +120,18 @@
 //   When the kernel opens no more granules, the rooms end: each free slot becomes a hole, and each later block has an exact
 //   place (end_rooms).  A limit that the process sets after its first large block counts the granules of the rooms too, and
 //   this gives them back to the blocks.
+//
+// Starts
+//   The first cache of AMD finds the way of a line by a tag that it folds from the bits 12 to 27 of the address (the places
+//   of spans of foundation/os/PageSource.h).  Two arrays whose starts are equal modulo 256 MiB then have one tag at each
+//   offset, and a loop over both of them loses each line before its next use.  On Zen 4, a loop over two arrays of 256 MiB
+//   ran at 14 GB/s, and at 32 GB/s with other starts.
+//   So a block of 32 MiB or more, and each room, looks at the long blocks below it.  When one of them has the same start
+//   modulo a period, the block starts at the next unit of 2 MiB that none of them has.
+//   Past the last block, the granules before it never had a frame, so they cost addresses alone.  The period is 32 MiB
+//   there, because starts that are equal modulo 32 MiB still cost such a loop 5 to 8 % on Zen 4.
+//   In a hole, these granules would keep their frames.  So the period is 256 MiB there, and the block passes them only when
+//   the hole serves as many blocks of the count as before.  A noted place stays where it is.
 //
 // Frames
 //   Two sets of bits tell the granules with a frame (framed) and the ones that were free at the last pass of the purge
@@ -630,21 +642,28 @@ public:
     void put_back(FreePlace place) noexcept { put_back_(place.slot_); }
 
     // The place past the last block, or no granule when the space ends.  It starts at the last hole when that one is too
-    // short alone and has no granule of a call.  So it ends past the top in each case.  Complexity: O(1).
+    // short alone and has no granule of a call.  A long block can start some units later (the starts).  So it ends past the
+    // top in each case.  Complexity: O(1), and kRunsBelowAStart records for a long block.
     [[nodiscard]] TopPlace find_top(std::uint32_t count) const noexcept {
+        RunSlot const below = run_(RunSlot::end).below;
         if (!fills_its_blocks_(count)) {
             std::uint32_t const left = limit_ - top();
             if (count > left) return TopPlace{};
             // The first three quarters of the space are for whole rooms.
             bool const has_room = left > kSpaceGranules / 4 && left > room_;
-            return TopPlace{GranuleRun{top(), has_room ? ::foundation::core::max(count, room_) : count}, count};
+            std::uint32_t const length = has_room ? ::foundation::core::max(count, room_) : count;
+            std::uint32_t const lead = lead_of_(below, GranuleRun{top(), left}, length, StartPeriod::of_the_end);
+            return TopPlace{GranuleRun{top() + lead, length}, count};
         }
-        RunRecord const& last = run_(run_(RunSlot::end).below);
+        RunRecord const& last = run_(below);
         bool const is_joined =
             last.state.load_acquire() == RunState::hole && last.run.count < count && !is_in_a_call_(last.run);
         std::uint32_t const start = is_joined ? last.run.first : top();
         if (count > limit_ - start) return TopPlace{};
-        return TopPlace{GranuleRun{start, count}};
+        GranuleRun const free{start, limit_ - start};
+        std::uint32_t const lead = is_joined ? lead_of_(last.below, free, count, StartPeriod::of_a_hole)
+                                             : lead_of_(below, free, count, StartPeriod::of_the_end);
+        return TopPlace{GranuleRun{start + lead, count}};
     }
     // An exact place for the pages of the run behind the last block, or no granule when the space ends.  It takes no hole, so
     // none of its granules had a frame.  It has the offset of the run in kFewestGranules, which is 2 MiB.  So the kernel moves
@@ -653,23 +672,11 @@ public:
         std::uint32_t const lead = (run.first + kFewestGranules - top() % kFewestGranules) % kFewestGranules;
         return lead + run.count > limit_ - top() ? TopPlace{} : TopPlace{GranuleRun{top() + lead, run.count}};
     }
-    // Takes the place of find_end, which the caller opened.  The granules before it become a hole.  Complexity: O(1).
-    [[nodiscard]] FreePlace take_end(TopPlace place) noexcept {
-        if (std::uint32_t const start = top(); place.first() != start) {
-            RunSlot const slot = take_record_();
-            put_beside_(records_, slot, run_(RunSlot::end).below, RunSlot::end);
-            GranuleRun const lead{start, place.first() - start};
-            constexpr std::uint32_t kNoFrame = RunFrames::kWritten | RunFrames::kUnused;
-            run_(slot).run = lead;
-            run_(slot).frames = kNoFrame;
-            run_(slot).before = RunSlot::none;
-            raise_top_(lead.end());
-            static_cast<void>(free_run_(slot, lead, kNoFrame));
-        }
-        return take_top(place);
-    }
-    // The caller opened the place.  Complexity: O(1).
+    // The place of find_top or of find_end, which the caller opened.  The granules before it stay a hole or become one.
+    // Complexity: O(1).
     [[nodiscard]] CRUCIBLE_INLINE FreePlace take_top(TopPlace place) noexcept {
+        if (place.first() > top()) [[unlikely]]
+            open_lead_(place.first());
         RunRecord& end = run_(RunSlot::end);
         RunSlot slot = end.below;
         if (place.slot_count_ != 0) {
@@ -684,12 +691,20 @@ public:
             return FreePlace{slot, place.first()};
         }
         std::uint32_t frames = RunFrames::kWritten | RunFrames::kUnused;
+        bool needs_record = true;
         if (place.first() != top()) {
-            free_ -= run_(slot).run.count;
-            unlink_(records_, slot);
+            GranuleRun const hole = run_(slot).run;
+            free_ -= top() - place.first();
             write_frames_(slot);
             frames &= run_(slot).frames;
-        } else {
+            needs_record = place.first() != hole.first;
+            if (needs_record) {
+                resize_(records_, slot, GranuleRun{hole.first, place.first() - hole.first});
+            } else {
+                unlink_(records_, slot);
+            }
+        }
+        if (needs_record) {
             slot = take_record_();
             put_beside_(records_, slot, end.below, RunSlot::end);
         }
@@ -726,7 +741,7 @@ public:
     }
     // The frames of the hole that a place past the last block begins with.
     [[nodiscard]] std::uint32_t count_frames(TopPlace const& place) const noexcept {
-        return place.first() == top() ? 0 : count_run_frames_(run_(RunSlot::end).below);
+        return place.first() >= top() ? 0 : count_run_frames_(run_(RunSlot::end).below);
     }
 
     // Complexity: O(1) for a warm place and for one that no block had before, and else O(n) for n words of the bits.
@@ -1089,6 +1104,14 @@ private:
     static constexpr std::uint32_t kStepsToHole = 16;
     // 64 MiB, which has 16 words of the bits.
     static constexpr std::uint32_t kGranulesOfLongBlock = 1024;
+    // The starts: the blocks of 32 MiB and more, and the runs below that one of them looks at.
+    static constexpr std::uint32_t kGranulesOfStart = 512;
+    static constexpr std::uint32_t kRunsBelowAStart = 12;
+    // The granules after which a start counts as the same one: 32 MiB past the last block, and 256 MiB in a hole.
+    enum class StartPeriod : std::uint32_t {
+        of_the_end = 512,
+        of_a_hole = 4096
+    };
     static constexpr std::uint32_t kRunsOfStep = 64;
     static constexpr std::uint32_t kWordsOfStep = 512;
     static constexpr std::uint32_t kPlacesOfSearch = 256;
@@ -1623,7 +1646,57 @@ private:
                 return Spot{};
         }
         is_warm = run_(slot).frames & RunFrames::kWarm;
-        return Spot{slot, run_(slot).run.first};
+        std::uint32_t first = run_(slot).run.first;
+        if (count >= kGranulesOfStart) [[unlikely]]
+            first += lead_in_hole_(slot, count);
+        return Spot{slot, first};
+    }
+    // The granules between the start of a hole and a long block in it (the starts).  They keep frames that the block could
+    // use, so there are none when the hole would then serve one block of the count less.
+    [[nodiscard, gnu::noinline]] std::uint32_t lead_in_hole_(RunSlot slot, std::uint32_t count) const noexcept {
+        RunRecord const& hole = run_(slot);
+        std::uint32_t const lead = lead_of_(hole.below, hole.run, count, StartPeriod::of_a_hole);
+        if (lead == 0 || (hole.run.count - lead) / count != hole.run.count / count) return 0;
+        return is_in_a_call_(GranuleRun{hole.run.first + lead, count}) ? 0 : lead;
+    }
+    // True for a long block, and for a slot with and with no block.  Programs read these together (the starts).
+    [[nodiscard]] static bool has_long_reads_(RunRecord const& run) noexcept {
+        RunState const state = run.state.load_acquire();
+        bool const is_block = state == RunState::live || state == RunState::returned;
+        if (is_block && RoomOfBlock::of(run.before).is_room()) return true;
+        return (is_block || state == RunState::slot) && run.run.count >= kGranulesOfStart;
+    }
+    // The granules that a block of the count leaves free at the start of the run, so that it starts at no place of a long
+    // block below it (the starts), or none for a shorter block and for a run with no room.  Complexity: O(1), at most
+    // kRunsBelowAStart records.
+    [[nodiscard]] std::uint32_t lead_of_(RunSlot below, GranuleRun free, std::uint32_t count,
+                                         StartPeriod period) const noexcept {
+        if (count < kGranulesOfStart) return 0;
+        // One bit for each unit behind the start that is a place of a block below.
+        std::uint32_t taken = 0;
+        for (std::uint32_t step = 0; step < kRunsBelowAStart && below != RunSlot::bottom; ++step) {
+            RunRecord const& run = run_(below);
+            std::uint32_t const behind = (run.run.first - free.first) % static_cast<std::uint32_t>(period);
+            if (behind % kFewestGranules == 0 && behind < 32 * kFewestGranules && has_long_reads_(run))
+                taken |= std::uint32_t{1} << behind / kFewestGranules;
+            below = run.below;
+        }
+        std::uint32_t const lead =
+            kFewestGranules
+            * ::foundation::core::wrapping_narrow<std::uint32_t>(::foundation::core::countr_zero(~taken));
+        return lead + count > free.count ? 0 : lead;
+    }
+    // Makes a hole of the granules from the top up to the start of a place.  None of them had a frame.
+    [[gnu::noinline]] void open_lead_(std::uint32_t start) noexcept {
+        RunSlot const slot = take_record_();
+        put_beside_(records_, slot, run_(RunSlot::end).below, RunSlot::end);
+        GranuleRun const lead{top(), start - top()};
+        constexpr std::uint32_t kNoFrame = RunFrames::kWritten | RunFrames::kUnused;
+        run_(slot).run = lead;
+        run_(slot).frames = kNoFrame;
+        run_(slot).before = RunSlot::none;
+        raise_top_(lead.end());
+        static_cast<void>(free_run_(slot, lead, kNoFrame));
     }
     // Takes the place out of the hole and makes a block of it.  The parts of the hole beside it stay holes, and the first
     // one of them keeps the record of the hole.  So a note of another place there finds its hole at once.  Each part has the

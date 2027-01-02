@@ -16,6 +16,8 @@
 //   - A place that a take found and that no block used goes back with no note, so the next take asks for its frames.
 //   - A granule of a call goes to no block.  A refused call keeps the frames, and the next pass asks again.
 //   - A space of 1 TiB ends: the last block fits, and the next one gets no place.
+//   - Long blocks that live together have different starts modulo 256 MiB, past the last block and in a hole.  The granules
+//     between them have no frame, and a hole serves as many blocks as before.
 //   - The turn has one holder, and the turn of a parent process is lost for its child.
 //   - The old runs of a block are the ones with a frame, and more of them than the list holds become one run.
 //
@@ -107,9 +109,11 @@ void block_comes_back_at_its_place(TestRunnerCtx const& test) {
     space.give(middle);
     // The notes of eight more free blocks replace the one of the middle block.
     for (std::uint32_t note = 0; note < alloc::kKeptNotes; ++note) {
-        GranuleRun const other = take(space, 20 + note);
+        // Each block is longer than the hole of the last one, which has at most two free units beside it.
+        GranuleRun const other = take(space, 20 + 3 * note);
         // No hole holds the block behind it, so it keeps the free blocks apart.
-        CRUCIBLE_TEST_ASSERT(test, take(space, 100).first == other.end());
+        std::uint32_t const behind = take(space, 100).first;
+        CRUCIBLE_TEST_ASSERT(test, behind >= other.end() && behind <= other.end() + 2 * kUnit);
         space.give(other);
     }
     CRUCIBLE_TEST_ASSERT(test, take(space, 5) == units(1, 5));
@@ -869,15 +873,96 @@ void space_ends(TestRunnerCtx const& test) {
     // The largest block has 1 GiB.
     constexpr std::uint32_t kMost = 16384;
     std::uint32_t end = kUnit;
-    for (; end + kMost < alloc::kSpaceGranules; end += kMost)
-        CRUCIBLE_TEST_ASSERT(test, space.take_top(space.find_top(kMost)).first() == end);
+    for (; end + kMost < alloc::kSpaceGranules; end = space.top()) {
+        // A block leaves at most one unit free for its start.
+        std::uint32_t const first = space.take_top(space.find_top(kMost)).first();
+        CRUCIBLE_TEST_ASSERT(test, first == end || first == end + kUnit);
+    }
     // The first granules hold no block, and the last block ends where the space ends.
     std::uint32_t const rest = alloc::kSpaceGranules - end;
-    CRUCIBLE_TEST_ASSERT(test, rest == kMost - kUnit && space.find_top(rest + 1).is_empty());
+    CRUCIBLE_TEST_ASSERT(test, rest != 0 && rest < kMost && space.find_top(rest + 1).is_empty());
     CRUCIBLE_TEST_ASSERT(test, space.take_top(space.find_top(rest)).first() == end);
     CRUCIBLE_TEST_ASSERT(test, space.top() == alloc::kSpaceGranules);
-    CRUCIBLE_TEST_ASSERT(test, space.find_top(kUnit).is_empty() && space.take(kUnit).is_empty());
+    CRUCIBLE_TEST_ASSERT(test, space.find_top(kUnit).is_empty() && space.take(kUnit + 1).is_empty());
     pass(test, "  space_ends: PASSED\n");
+}
+
+// The granules of 32 MiB and of 256 MiB.
+constexpr std::uint32_t kShortPeriod = 512;
+constexpr std::uint32_t kLongPeriod = 4096;
+
+// Takes some blocks of the count, and no two starts are equal modulo the period.
+template <std::uint32_t Blocks>
+[[nodiscard]] core::FixedArray<GranuleRun, Blocks> take_apart(TestRunnerCtx const& test, LargeSpace& space,
+                                                              std::uint32_t count, std::uint32_t period) noexcept {
+    core::FixedArray<GranuleRun, Blocks> blocks{};
+    for (core::Index<Blocks> const at : core::IndexRange<Blocks>{}) {
+        blocks.set(at, take_granules(space, count));
+        for (core::Index<Blocks> const before : core::IndexRange<Blocks>{}) {
+            if (before == at) break;
+            CRUCIBLE_TEST_ASSERT(test, (blocks.at(at).first - blocks.at(before).first) % period != 0);
+        }
+    }
+    CRUCIBLE_TEST_ASSERT(test, space.census().is_whole);
+    return blocks;
+}
+
+// The first cache of AMD gives two lines one tag when their addresses are equal modulo 256 MiB.  So long blocks that live
+// together start at different places of that period, also in the hole of earlier blocks.  Past the last block, their places
+// of 32 MiB are different too.  The granules between them have no frame, and no block needs more granules in a hole than
+// before.
+void long_blocks_start_at_different_places(TestRunnerCtx const& test) {
+    constexpr std::uint32_t kBlocks = 12;
+    for (std::uint32_t const count : core::FixedArray<std::uint32_t, 5>{512, 1024, 2048, 4096, 8192}) {
+        Table const table{};
+        LargeSpace space{};
+        space.start(units(0, 1), table.place());
+        core::FixedArray<GranuleRun, kBlocks> const first = take_apart<kBlocks>(test, space, count, kShortPeriod);
+        std::uint32_t const top = space.top();
+        CRUCIBLE_TEST_ASSERT(test, top - units(0, 1).end() < kBlocks * count + kBlocks * kUnit);
+        CRUCIBLE_TEST_ASSERT(test, space.census().framed_granules == kBlocks * count);
+        for (GranuleRun const block : first)
+            space.give(block);
+        // The notes give the last places again, and then the blocks of half the count share the hole.
+        CRUCIBLE_TEST_ASSERT(test, space.census().holes == 1);
+        core::FixedArray<GranuleRun, 8> const again = take_apart<8>(test, space, count, kShortPeriod);
+        for (GranuleRun const block : again)
+            space.give(block);
+        static_cast<void>(take_apart<kBlocks>(test, space, core::max(count / 2, 512U), kLongPeriod));
+        CRUCIBLE_TEST_ASSERT(test, space.top() == top);
+    }
+    constexpr std::uint32_t kCount = 4096;
+    {
+        // A hole that is as long as three blocks serves three blocks.
+        Table const table{};
+        LargeSpace space{};
+        space.start(units(0, 1), table.place());
+        GranuleRun const long_one = take_granules(space, 3 * kCount);
+        std::uint32_t const top = space.top();
+        space.give(long_one);
+        for (std::uint32_t at = 0; at < 3; ++at)
+            CRUCIBLE_TEST_ASSERT(test, take_granules(space, kCount).first == long_one.first + at * kCount);
+        CRUCIBLE_TEST_ASSERT(test, space.top() == top && space.census().is_whole);
+    }
+    {
+        // A block that is longer than the last hole starts in that hole, and the free unit before it stays a hole.
+        Table const table{};
+        LargeSpace space{};
+        space.start(units(0, 1), table.place());
+        GranuleRun const low = take_granules(space, kCount);
+        GranuleRun const high = take_granules(space, kCount);
+        CRUCIBLE_TEST_ASSERT(test, high.first == low.end() + kUnit);
+        space.give(high);
+        GranuleRun const longer = take_granules(space, kCount + 100);
+        CRUCIBLE_TEST_ASSERT(test, longer.first == high.first && space.top() == longer.end());
+        LargeSpace::Census const facts = space.census();
+        CRUCIBLE_TEST_ASSERT(test, facts.is_whole && facts.holes == 1 && facts.free_granules == kUnit);
+        CRUCIBLE_TEST_ASSERT(test, facts.framed_granules == low.count + longer.count);
+        space.give(longer);
+        CRUCIBLE_TEST_ASSERT(test, run_pass(space) + run_pass(space) + run_pass(space) == longer.count / kUnit);
+        CRUCIBLE_TEST_ASSERT(test, space.census().framed_granules == low.count);
+    }
+    pass(test, "  long_blocks_start_at_different_places: PASSED\n");
 }
 
 // The place for moved pages has the offset of their run in 2 MiB, for each offset and each top.  The granules before it are a
@@ -895,7 +980,7 @@ void place_for_moved_pages_keeps_their_offset(TestRunnerCtx const& test) {
             alloc::TopPlace const found = space.find_end(GranuleRun{5 * kUnit + offset, kCount});
             CRUCIBLE_TEST_ASSERT(test, found.first() % kUnit == offset && found.end() == found.first() + kCount);
             CRUCIBLE_TEST_ASSERT(test, found.first() >= top && found.first() < top + kUnit);
-            alloc::FreePlace place = space.take_end(found);
+            alloc::FreePlace place = space.take_top(found);
             CRUCIBLE_TEST_ASSERT(test, place.first() == found.first() && space.top() == found.end());
             alloc::NoOldRuns old{};
             alloc::NewBlock const moved = space.note_frames(static_cast<alloc::FreePlace&&>(place), old);
@@ -987,6 +1072,7 @@ int main() {
     for (std::uint64_t seed = 1; seed <= 4; ++seed)
         space_agrees_with_the_model(test, seed);
     space_ends(test);
+    long_blocks_start_at_different_places(test);
     place_for_moved_pages_keeps_their_offset(test);
     turn_has_one_holder(test);
     old_runs_are_the_ones_with_a_frame(test);

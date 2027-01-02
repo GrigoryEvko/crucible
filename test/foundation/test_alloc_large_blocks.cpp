@@ -517,11 +517,16 @@ void each_space_serves(TestRunnerCtx const& test) {
         return;
     }
     run_child(test, [&test] noexcept {
-        constexpr std::size_t kBlocks = alloc::kSpacesOfNode * (alloc::kSpaceGranules / (kGiB / kGranule) - 1);
+        // Each block leaves one unit free, so that its start has another tag in the first cache.
+        constexpr std::size_t kBlockAndUnit = kGiB / kGranule + alloc::kFewestGranules;
+        constexpr std::size_t kMostOfSpace = alloc::kSpaceGranules / kBlockAndUnit;
         std::size_t blocks = 0;
-        while (blocks <= kBlocks && take(kGiB) != kNoBlock)
+        while (blocks <= alloc::kSpacesOfNode * kMostOfSpace && take(kGiB) != kNoBlock)
             ++blocks;
-        CRUCIBLE_TEST_ASSERT(test, blocks == kBlocks && census().blocks == kBlocks);
+        // The table of a space can take the room of one block.
+        std::size_t const in_space = blocks / alloc::kSpacesOfNode;
+        CRUCIBLE_TEST_ASSERT(test, in_space == kMostOfSpace || in_space + 1 == kMostOfSpace);
+        CRUCIBLE_TEST_ASSERT(test, blocks == in_space * alloc::kSpacesOfNode && census().blocks == blocks);
         // A small block fits behind the large ones of a space.
         alloc::AddressWord const small = take(3 * kMiB);
         CRUCIBLE_TEST_ASSERT(test, small != kNoBlock);
