@@ -750,11 +750,13 @@ run_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions cons
 // run_thread_tasks for tasks whose bodies talk, with a place for each task in the
 // order of the tasks (the threads that talk).  The caller wrote the group of each
 // place.  The call claims a core for each thread that gets a place, and it gives
-// the cores back after the joins.  The body is in
+// the cores back after the joins.  Each task names its place also after the call,
+// so the places must end after the tasks.  The body is in
 // src/fixy/concurrent/ThreadPlaces.cpp, because the claims and the kept topology
 // are parts of fixy/concurrent.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-run_talking_thread_tasks(::foundation::core::View<thread_task> tasks, ::foundation::core::View<ThreadPlace> places,
+run_talking_thread_tasks(::foundation::core::View<thread_task> tasks,
+                         ::foundation::core::View<ThreadPlace> places CRUCIBLE_LIFETIMEBOUND,
                          ThreadOptions const& options, ::foundation::core::Alloc alloc) noexcept;
 
 // Starts one thread for each task with the options (the errors).  The tasks
@@ -1156,28 +1158,47 @@ run_tasks_on_(::foundation::core::View<thread_task> tasks, Source& source, ::fou
     }
 }
 
-// The same for the owner of some parked threads, which keep their CPUs from call to call.
-template <typename... Bodies, typename Source, std::size_t... Is>
-    requires(!std::same_as<Source, ThreadOptions const>)
-[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-run_tasks_of_bodies_(::foundation::core::View<thread_task> tasks, Source& source, ::foundation::core::Alloc alloc,
-                     std::index_sequence<Is...> /*order*/) noexcept {
-    return run_tasks_on_(tasks, source, alloc);
+// The places of the threads of one call, in the order of its bodies.  Only a call of new
+// threads whose bodies talk has places (the threads that talk).  Parked threads keep their
+// CPUs from call to call.
+template <bool HasPlaces, std::size_t Count>
+struct call_places_ final {};
+template <std::size_t Count>
+struct call_places_<true, Count> final {
+    ThreadPlace each[Count]{};
+};
+template <typename Source, typename... Bodies>
+using CallPlaces =
+    call_places_<std::same_as<Source, ThreadOptions const> && any_body_talks_v<Bodies...>, sizeof...(Bodies)>;
+
+template <typename Source, typename... Bodies, std::size_t... Is>
+[[nodiscard]] constexpr CallPlaces<Source, Bodies...> places_of_bodies_(std::index_sequence<Is...> /*order*/) noexcept {
+    if constexpr (std::is_empty_v<CallPlaces<Source, Bodies...>>) {
+        return {};
+    } else {
+        return {{ThreadPlace{.group = talk_groups_v<Bodies...>.at(::foundation::core::index<Is>())}...}};
+    }
 }
 
-// Runs the task of each body.  Only a call whose bodies talk holds places (the
-// threads that talk).
-template <typename... Bodies, std::size_t... Is>
+// Runs each task on a new thread with its place.  Each task names its place also after the
+// call, so the places must end after the tasks.
+template <std::size_t Count>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-run_tasks_of_bodies_(::foundation::core::View<thread_task> tasks, ThreadOptions const& options,
-                     ::foundation::core::Alloc alloc, std::index_sequence<Is...> /*order*/) noexcept {
-    if constexpr (any_body_talks_v<Bodies...>) {
-        ThreadPlace places[sizeof...(Bodies)]{
-            ThreadPlace{.group = talk_groups_v<Bodies...>.at(::foundation::core::index<Is>())}...};
-        return run_talking_thread_tasks(tasks, ::foundation::core::detail::view_of_array_(places), options, alloc);
-    } else {
-        return run_thread_tasks(tasks, options, alloc);
-    }
+run_placed_tasks_(::foundation::core::View<thread_task> tasks, call_places_<true, Count>& places CRUCIBLE_LIFETIMEBOUND,
+                  ThreadOptions const& options, ::foundation::core::Alloc alloc) noexcept {
+    return run_talking_thread_tasks(tasks, ::foundation::core::detail::view_of_array_(places.each), options, alloc);
+}
+template <std::size_t Count>
+void run_placed_tasks_(::foundation::core::View<thread_task> tasks, call_places_<true, Count>&& places,
+                       ThreadOptions const& options, ::foundation::core::Alloc alloc) noexcept =
+    delete("the tasks name the places after the call, so a temporary ends too early");
+
+// The same for a call with no places.
+template <std::size_t Count, typename Source>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+run_placed_tasks_(::foundation::core::View<thread_task> tasks, call_places_<false, Count>& /*places*/, Source& source,
+                  ::foundation::core::Alloc alloc) noexcept {
+    return run_tasks_on_(tasks, source, alloc);
 }
 
 // Each body is a parameter by value, so each body is an object of this frame,
@@ -1189,16 +1210,16 @@ run_joined_(Ctx const& ctx, Source& source, std::index_sequence<Is...> /*order*/
     ::foundation::core::Record<joined_frame_<Ctx, body_context_t<Ctx, Site, Is>, Bodies>...> frames{
         joined_frame_<Ctx, body_context_t<Ctx, Site, Is>, Bodies>{
             .body = FrameSlot<Bodies>{static_cast<Bodies&&>(bodies)}, .ctx = &ctx}...};
+    // Before the tasks, which name them, so the places end after the tasks.
+    CallPlaces<Source, Bodies...> places = places_of_bodies_<Source, Bodies...>(std::index_sequence_for<Bodies...>{});
     thread_task tasks[sizeof...(Bodies)]{
         thread_task{::foundation::core::ErasedCall::of<&joined_frame_<Ctx, body_context_t<Ctx, Site, Is>, Bodies>::run>(
             frames.at(::foundation::core::index<Is>()))}...};
     using Values = joined_values_t<Ctx, Site, Bodies...>;
     using Joined = ::foundation::core::Result<Values, start_error_t<Bodies...>>;
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const started =
-        run_tasks_of_bodies_<Bodies...>(
-            ::foundation::core::detail::view_of_array_(tasks), source,
-            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
-            std::index_sequence_for<Bodies...>{});
+        run_placed_tasks_(::foundation::core::detail::view_of_array_(tasks), places, source,
+                          ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
     for (::foundation::os::Errno const error : started.err()) {
         // No thread ran its task, so each slot still holds its body (the
         // errors).

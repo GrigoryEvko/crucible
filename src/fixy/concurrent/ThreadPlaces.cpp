@@ -202,7 +202,8 @@ bool is_in_other_l3_group(CpuIndex other) noexcept {
 namespace fixy::thread::detail {
 
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-run_talking_thread_tasks(::foundation::core::View<thread_task> tasks, ::foundation::core::View<ThreadPlace> places,
+run_talking_thread_tasks(::foundation::core::View<thread_task> tasks,
+                         ::foundation::core::View<ThreadPlace> places CRUCIBLE_LIFETIMEBOUND,
                          ThreadOptions const& options, ::foundation::core::Alloc alloc) noexcept {
     // The claim ends after the joins, so no other call takes the cores before.
     [[maybe_unused]] ::fixy::concurrent::CpuSetClaim const claim = options.affinity.is_empty()
