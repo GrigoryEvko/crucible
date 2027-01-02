@@ -141,6 +141,7 @@
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Identity.h>
+#include <foundation/core/OwnerParts.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 
@@ -1086,8 +1087,16 @@ void with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>& 
 // file of this header holds that route as a case that compiles (the residual
 // of a held side).  Each holder keeps its split private, so only its own code
 // reaches its sides.
+//
+// Two threads can use one side.  The holder of the proof writes the end, and
+// the other one reads the owner through with_owner or owner_view, which touch
+// no word of the end itself.  So the class states written_by_proof{}, and a
+// plan of the threads of an owner lets two of them name one side
+// (foundation/core/OwnerParts.h).  For a read of the owner, the rules of
+// owner_view hold.
 template <class Owner, SpscSide Side, class Proof>
-class [[nodiscard]][[= ::foundation::core::loan_key_mark{}]] SpscHeldSide final {
+class [[nodiscard]][[= ::foundation::core::loan_key_mark{}]][[= ::foundation::core::written_by_proof{}]]
+    SpscHeldSide final {
     using end_type = SpscEnd<Owner, Side>;
     using owner_ref = ::foundation::core::Ref<Owner, SpscSplitBrand<Owner>>;
 

@@ -8,6 +8,7 @@
 #include <foundation/core/Id.h>
 #include <foundation/core/LendTable.h>
 #include <foundation/core/Owner.h>
+#include <foundation/core/OwnerParts.h>
 #include <foundation/core/Region.h>
 #include <foundation/reflect/Annotation.h>
 
@@ -258,6 +259,34 @@ constexpr bool gives_view = requires(Side const& side) { side.owner_view(); };
 static_assert(gives_view<HeldSplit::consumer_side_type> && !gives_view<HeldProducerSide>);
 static_assert(std::is_same_v<decltype(std::declval<HeldSplit::consumer_side_type const&>().owner_view()),
                              ::foundation::core::Ref<CheckOwner const, SpscSplitBrand<CheckOwner>>>);
+
+// A plan lets one thread open a side and another one read its owner, because the class states
+// written_by_proof{}.  No type gives that fact for an owner with plain state.  The const doors of
+// the owner answer for what they read, so a plan takes PlainOwner too.  An owner that two threads
+// cannot read, such as one whose const door writes a cache, gets a refusal.
+struct CachingOwner final {
+    struct producer_state {};
+    struct consumer_state {};
+    CachingOwner() noexcept = default;
+    CachingOwner(CachingOwner const&) = delete("an owner of a split is pinned");
+    CachingOwner(CachingOwner&&) = delete("an owner of a split is pinned");
+    mutable std::uint64_t cache = 0;
+};
+template <class Owner>
+struct TwoStages final {
+    ::foundation::core::Ref<typename SpscHeldSplit<Owner, HeldBrand>::producer_side_type, CheckBrand> const side;
+};
+template <class Owner>
+consteval bool takes_two_stages() {
+    namespace core = ::foundation::core;
+    using Opening = core::PartRole<core::Writes<^^TwoStages<Owner>::side>>;
+    using Reading = core::PartRole<core::Reads<^^TwoStages<Owner>::side>>;
+    using Plan = core::PartPlan<TwoStages<Owner>, core::Beside<>, core::AtRest<>, Opening, Reading>;
+    core::detail::PlanEntries const entries{std::meta::template_arguments_of(std::meta::dealias(^^Plan))};
+    return core::detail::fault_of_member_(entries, ^^TwoStages<Owner>::side) == core::detail::PlanFault::none;
+}
+static_assert(takes_two_stages<CheckOwner>() && takes_two_stages<PlainOwner>() && !takes_two_stages<CachingOwner>());
+static_assert(!::foundation::transfer::Synchronized<SpscHeldSplit<PlainOwner, HeldBrand>::producer_side_type>);
 
 // The door of two held sides takes two sides of two types, such as the two
 // sides of one held split, and refuses one side type given two times.
