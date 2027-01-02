@@ -38,6 +38,10 @@ namespace {
 // The turns of one step of the purge.  Each one covers a bounded walk of a space (LargeSpace::step_pass).
 constexpr std::uint32_t kTurnsOfPurge = 64;
 
+// The looks of a step at a turn that another thread has: some tens of microseconds, and a turn with no call of the kernel
+// lasts less than one.
+constexpr std::uint32_t kLooksOfPurge = 2000;
+
 [[nodiscard]] os::ReservedRange part_of(os::Reservation const& range, std::uint64_t offset,
                                         std::uint64_t bytes) noexcept {
     return range.range(os::RangeStart{core::ByteCount{offset}}, core::ByteCount{bytes})
@@ -138,6 +142,16 @@ bool LargeBlocks::wait_for_turn_(LargeSpace& space) noexcept {
         auto const is_free = [&space]() noexcept { return space.has_free_turn(); };
         os::WaitEngine::back_off_until(os::SpinSite::root_start, backoff, is_free);
     }
+}
+
+bool LargeBlocks::take_turn_soon_(LargeSpace& space) noexcept {
+    TurnMark const own = own_mark_();
+    if (space.has_lost_turn(own)) return false;
+    for (std::uint32_t look = 0; look < kLooksOfPurge; ++look) {
+        if (space.try_take_turn(own)) return true;
+        CRUCIBLE_SPIN_PAUSE;
+    }
+    return false;
 }
 
 LargeBlocks::Found LargeBlocks::take_elsewhere_(std::uint32_t first, std::uint32_t count, TurnMark own) noexcept {
@@ -465,7 +479,8 @@ void LargeBlocks::flip_() noexcept {
     purge_space_ = 0;
     for (std::uint32_t index = next_started_(0); index < kSpaceCount; index = next_started_(index + 1)) {
         LargeSpace& space = spaces_[index];
-        if (!wait_for_turn_(space)) continue;
+        // A busy space goes on with its pass of before.
+        if (!take_turn_soon_(space)) continue;
         space.start_pass();
         space.end_turn();
     }
@@ -482,7 +497,9 @@ std::uint32_t LargeBlocks::hold_step_() noexcept {
         purge_space_ = next_started_(purge_space_);
         if (purge_space_ == kSpaceCount) return 0;
         LargeSpace& space = spaces_[purge_space_];
-        if (!wait_for_turn_(space)) {
+        // At a limit of the memory, the kernel can stop the thread with the turn, and that thread waits for the memory that
+        // the other spaces and the other sources can give.  So a busy space waits for the next period.
+        if (!take_turn_soon_(space)) {
             ++purge_space_;
             continue;
         }
@@ -526,7 +543,9 @@ void LargeBlocks::return_step_(PurgeCensus& census) noexcept {
     census.returned_bytes = core::ByteCount{census.returned_bytes.raw() + returned.raw()};
     census.purged_granules = core::ElementCount{census.purged_granules.raw() + purged_granules};
     census.refused_granules = core::ElementCount{census.refused_granules.raw() + refused_granules};
-    // The child of a fork in a handler can have lost the space, and then no later step uses the call.
+    // No take gets a granule of the call before its end, so this step waits for the turn.  The call gave memory back, so a
+    // thread that the kernel stopped at a limit goes on.  The child of a fork in a handler can have lost the space, and then
+    // no later step uses the call.
     if (!wait_for_turn_(space)) return;
     space.end_call(
         [&refused](std::size_t at) noexcept { return refused.test(core::Index<os::kMaxDecommitRanges>::mask(at)); });

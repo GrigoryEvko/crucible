@@ -29,7 +29,7 @@
 //     Two pieces beside each other stay two mappings, and each one prefers the node of its space.  A take whose piece the
 //     kernel refuses to open gives no block and keeps no granule.
 //   - A take that finds a busy space goes to the next one, and a give there does not wait.  The next space learns the habit
-//     of the program too.
+//     of the program too.  A step of the purge goes to the next space too, and the busy one waits for a later period.
 //   - A thread that moved to another node takes the memory that it freed, while the pages have their frames.
 //   - A thread of another node looks at a free place with no page and does not use it.  Then the next block there counts as
 //     held memory, a zeroed take reads zero in it, and its pages go back after its give.
@@ -765,6 +765,30 @@ void busy_space_stops_nobody(TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, census().blocks == 0 && census().is_whole);
     });
     pass(test, "  busy_space_stops_nobody: PASSED\n");
+}
+
+// A thread has the turn of the first space for a long time.  The purge gives the pages of the next space back with no wait,
+// and the ones of the first space after the end of that turn.
+void purge_passes_a_busy_space(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        constexpr std::size_t kBytes = 8 * kMiB;
+        alloc::AddressWord const own = take(kBytes);
+        write_words(test, own, kBytes, kPageBytes, 1);
+        CRUCIBLE_TEST_ASSERT(test, LargeTesting::hold_space_turn(test.cap(), own, 0));
+        alloc::AddressWord const other = take(kBytes);
+        write_words(test, other, kBytes, kPageBytes, 1);
+        give(test, own, kBytes);
+        give(test, other, kBytes);
+        std::uint64_t returned = 0;
+        for (int period = 0; period < 3; ++period)
+            returned += TestPurger::run_period().returned_bytes.raw();
+        CRUCIBLE_TEST_ASSERT(test, returned == kBytes);
+        LargeTesting::end_space_turn(test.cap(), own, 0);
+        for (int period = 0; period < 3; ++period)
+            returned += TestPurger::run_period().returned_bytes.raw();
+        CRUCIBLE_TEST_ASSERT(test, returned == 2 * kBytes && census().is_whole && census().framed_granules == 0);
+    });
+    pass(test, "  purge_passes_a_busy_space: PASSED\n");
 }
 
 // Takes and gives blocks that hold one word, until the space knows the habit and asks seldom.
@@ -1673,6 +1697,7 @@ void run_each_case_of_one_thread() noexcept {
     refused_piece_gives_no_block(test);
     busy_space_stops_nobody(test);
     each_space_learns_the_habit(test);
+    purge_passes_a_busy_space(test);
     moved_thread_takes_the_memory_that_it_freed(test);
     refused_place_counts_its_pages_again(test);
     empty_blocks_keep_their_starts(test);

@@ -86,6 +86,8 @@
 //   and spans does it too.  One step gives back at most kLargePurgeGranules granules with one call of the kernel.
 //   Each granule counts as held memory from the take that can write it to the call that gives its frame back
 //   (foundation/alloc/HeldMemory.h).
+//   A step does not wait for a busy space.  The thread with the turn can stand in a call of the kernel for a long time, such
+//   as in a growth at the limit of its cgroup, and the next sources of the purge give their memory meanwhile.
 //
 // Frames for a chunk
 //   A program can free its large blocks and then take many small ones.  The purge returns the frames of the free granules
@@ -416,6 +418,9 @@ private:
     [[nodiscard]] FreePlace take_warm_(std::uint32_t index, std::uint32_t count) noexcept;
     // Waits for the turn, and gives false when a fork cut it off.  No plain take and no give calls it.
     [[nodiscard]] static bool wait_for_turn_(LargeSpace& space) noexcept;
+    // The turn for a step of the purge, or false when it stays busy for some tens of microseconds and when a fork cut it
+    // off.
+    [[nodiscard]] static bool take_turn_soon_(LargeSpace& space) noexcept;
 
     [[nodiscard, gnu::cold, gnu::noinline]] bool open_range_() noexcept;
     // Asks the kernel which part of an earlier block its program wrote, for a thread that takes a block (the slots).
