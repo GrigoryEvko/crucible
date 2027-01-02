@@ -128,6 +128,7 @@ endfunction()
 #                       utils/assay/loop/farm.py)
 #   a new file          an open there that can make a file outside of TMPDIR gets
 #                       an error (utils/assay/loop/far_guard.py)
+#   a ring of io_uring  the setup of a ring gets an error there (the same file)
 #   a fixture           the setup test of FIXTURES_REQUIRED ran here
 function(crucible_near_target target)
   if(CMAKE_TEST_LAUNCHER)

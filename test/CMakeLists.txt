@@ -705,6 +705,9 @@ crucible_test(test_cipher_sync_dirs)
 # The commit of many regions in one call: the store that it gives, each place where it stops, and a stop of
 # the owner before each system call of it.  A part is the count of the regions of the call.
 crucible_test(test_cipher_commit_regions)
+# The store makes groups with a ring of io_uring, and the farm refuses the setup of a ring.  The store there
+# commits one region at a time, so it makes no group that the test can compare.
+crucible_near_target(test_cipher_commit_regions)
 crucible_test(test_cipher_cut_commit PARTS 1 2 63 64)
 # A store on a model of a disk that keeps only what a sync covered.  CRUCIBLE_DISK_MODEL gives the count of
 # the seeds of its random calls.

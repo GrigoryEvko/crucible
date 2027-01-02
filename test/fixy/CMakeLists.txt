@@ -10089,6 +10089,8 @@ fixy_neg_compile_test(neg_os_io_uring_ring_repeated_flag
 # io_uring, of a BPF array and of a perf ring, and shows which object the test
 # of a foreign object refuses.
 fixy_test(test_os_locked_mmap_foreign)
+# The farm refuses the setup of the ring, and then it takes no pass of the test.
+crucible_near_target(test_os_locked_mmap_foreign)
 fixy_test(test_os_locked_mmap)
 # A LockedMmap holds no page of hugetlb: the discard of such a page can lose
 # it (the locked map of huge pages of fixy/os/LockedMmap.h).  The anonymous
