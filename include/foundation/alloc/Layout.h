@@ -651,31 +651,37 @@ public:
     static constexpr ::foundation::core::niche_statement is_niche_empty_never_built{};
     static constexpr ::foundation::core::niche_builders<^^check, ^^constant, ^^of_key> niche_built_by{};
 
-    // The number of the class, 1 to 64.  The check runs once, at the door
-    // that built the class (the doors above), and the type carries the
-    // proof: so the arm of another byte is unreachable, the check of the
-    // Ranged folds, and a row costs no compare.  An Option gives no payload
-    // of its empty value, so no route reaches value() on the byte 0.  The
-    // proof is the fix.  The arm of the sanitizers is a test aid and no part
-    // of the proof: assume_unreachable traps only under UBSan, which the
-    // preset default puts on the test units alone, so a build with ASan or
-    // TSan, a build of the tests, also tests the byte at each read, and a
-    // defect of a door then ends the process in a library unit too.
-    [[nodiscard]] constexpr SizeClassNumber value() const noexcept {
-        std::uint8_t const held = number;
+    // The key of the class, the number less one.  The check runs once, at the
+    // door that built the class (the doors above), and the type carries the
+    // proof: so the arm of another byte is unreachable, the mask of the key
+    // folds, and a row costs no compare.  An Option gives no payload of its
+    // empty value, so no route reaches key() on the byte 0.  The proof is the
+    // fix.  The arm of the sanitizers is a test aid and no part of the proof:
+    // assume_unreachable traps only under UBSan, which the preset default puts
+    // on the test units alone, so a build with ASan or TSan, a build of the
+    // tests, also tests the byte at each read, and a defect of a door then
+    // ends the process in a library unit too.  Each take and each release
+    // reads a row, and no Option folds in such a build.  So the key, the
+    // number and the row come from the byte with no Option.
+    [[nodiscard]] constexpr SizeClassKey key() const noexcept {
+        auto const below = static_cast<std::uint8_t>(number - 1U);
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-        CRUCIBLE_FATAL_INVARIANT(static_cast<std::uint8_t>(held - 1U) < kSizeClassCount);
+        CRUCIBLE_FATAL_INVARIANT(below < kSizeClassCount);
 #else
-        if (static_cast<std::uint8_t>(held - 1U) >= kSizeClassCount) ::foundation::core::assume_unreachable();
+        if (below >= kSizeClassCount) ::foundation::core::assume_unreachable();
 #endif
-        return SizeClassNumber::check(held).expect("only the doors of a class build one, of 1 to 64");
+        return SizeClassKey::mask(below);
     }
 
-    // The key of the class, the number less one, and its row, the number.
-    [[nodiscard]] constexpr SizeClassKey key() const noexcept {
-        return SizeClassKey{value() - ::foundation::core::Ranged<1, 1>::constant<1>()};
+    // The number of the class, 1 to 64.
+    [[nodiscard]] constexpr SizeClassNumber value() const noexcept {
+        return ::foundation::core::Ranged<0, kSizeClassCount - 1>{key()}
+             + ::foundation::core::Ranged<1, 1>::constant<1>();
     }
-    [[nodiscard]] constexpr SizeClassRow row() const noexcept { return SizeClassRow{value()}; }
+
+    // The row of the class, the number.  The table has a row behind the last
+    // key, so the next index never goes around.
+    [[nodiscard]] constexpr SizeClassRow row() const noexcept { return SizeClassRow{key()}.next_cyclic(); }
 
     [[nodiscard]] friend constexpr bool operator==(SizeClass left, SizeClass right) noexcept {
         return left.number == right.number;
