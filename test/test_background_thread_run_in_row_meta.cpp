@@ -80,8 +80,8 @@ struct Work {
           crucible::FoldableNumericsHash numerics, ::foundation::effects::Alloc alloc,
           crucible::TraceScratch::Epoch& scratch, crucible::TraceGraphSlot graph_slot,
           BackgroundThread::CopyNotice copied = {}) const {
-        return BackgroundThread::build_trace_from(state, log, alloc, scratch, std::move(graph_slot), ops.view(), {},
-                                                  numerics, copied);
+        return BackgroundThread::build_trace_from(state, log, alloc, ::foundation::effects::testing::test().block,
+                                                  scratch, std::move(graph_slot), ops.view(), {}, numerics, copied);
     }
 
     // The region of the work, which the handle of a thread that runs no
@@ -580,11 +580,11 @@ static void check_each_storage_gets_a_slot(crucible::test::RigLog& metalog, Stop
         scratch.arena.with_epoch<crucible::TraceGraphPlan>(
             [&ops, &state, log, numerics, alloc = test.alloc, &built](crucible::TraceScratch::Epoch& epoch,
                                                                       crucible::TraceGraphSlot graph_slot) noexcept {
-                built = ::fixy::Option<BuiltRegion>::some(
-                    BuiltRegion{BackgroundThread::build_trace_from(state, log, alloc, epoch, std::move(graph_slot),
-                                                                   ops.view(), {}, numerics)
-                                    .expect("the trace of the storages builds")
-                                    .region});
+                built = ::fixy::Option<BuiltRegion>::some(BuiltRegion{
+                    BackgroundThread::build_trace_from(state, log, alloc, ::foundation::effects::testing::test().block,
+                                                       epoch, std::move(graph_slot), ops.view(), {}, numerics)
+                        .expect("the trace of the storages builds")
+                        .region});
             });
     };
     stopped.with_trace_build_state(build);

@@ -3939,23 +3939,29 @@ public:
     // The build tells the notice after each part of its copy of the records of the ops, and right
     // after the copy.  It then reads the log no more.  A build that refuses the ops before the
     // copy tells nothing.
+    //
+    // The build writes the memory of the region whole, right after it took the memory.  So
+    // the memory gets huge pages where the host gives them, and the kernel can compact
+    // memory for them on the thread of the build.  The tag Block shows that this thread can
+    // wait.
     using CopyNotice = ::crucible::CopyNotice<BuildStage, MetaIndex, TailRecord>;
     [[nodiscard]] static TraceBuild
     build_trace_from(TraceBuildState& state, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a,
-                     TraceScratch::Epoch& scratch, TraceGraphSlot graph_slot, TraceOpView ops,
-                     ::fixy::View<const ScalarTail> tails, FoldableNumericsHash numerics,
+                     ::foundation::effects::Block block, TraceScratch::Epoch& scratch, TraceGraphSlot graph_slot,
+                     TraceOpView ops, ::fixy::View<const ScalarTail> tails, FoldableNumericsHash numerics,
                      CopyNotice copied = CopyNotice{}) noexcept CRUCIBLE_NO_THREAD_SAFETY {
-        return build_trace_(state, meta_log, a, scratch, std::move(graph_slot), ops, tails, numerics, copied);
+        return build_trace_(state, meta_log, a, block, scratch, std::move(graph_slot), ops, tails, numerics, copied);
     }
 
 private:
     // The build of build_trace_from, which the build stage calls on its own
     // thread, in src/BackgroundThreadTraceBuild.cpp.
     [[nodiscard]] static TraceBuild build_trace_(TraceBuildState& state, MetaLogConsumerView meta_log,
-                                                 ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
-                                                 TraceGraphSlot graph_slot, TraceOpView ops,
-                                                 ::fixy::View<const ScalarTail> tails, FoldableNumericsHash numerics,
-                                                 CopyNotice copied) noexcept CRUCIBLE_NO_THREAD_SAFETY;
+                                                 ::foundation::effects::Alloc a, ::foundation::effects::Block block,
+                                                 TraceScratch::Epoch& scratch, TraceGraphSlot graph_slot,
+                                                 TraceOpView ops, ::fixy::View<const ScalarTail> tails,
+                                                 FoldableNumericsHash numerics, CopyNotice copied) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY;
 
     // The body of build_trace_.  Each column is a fixy::BrandedView of
     // one branded scope over the rows of the ops (fixy::with_rows), so one
@@ -3968,10 +3974,11 @@ private:
               class TailColumn>
     CRUCIBLE_UNSAFE_BUFFER_USAGE [[nodiscard]] static TraceBuild
     build_trace_columns_(TraceBuildState& state, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a,
-                         TraceScratch::Epoch& scratch, TraceGraphSlot graph_slot, TraceColumn trace_data,
-                         MetaColumn meta_data, ScopeColumn scope_data, CallsiteColumn callsite_data,
-                         DepthColumn depth_data, TailColumn tail_data, ::fixy::View<const ScalarTail> tails,
-                         FoldableNumericsHash numerics, CopyNotice copied) noexcept CRUCIBLE_NO_THREAD_SAFETY;
+                         ::foundation::effects::Block block, TraceScratch::Epoch& scratch, TraceGraphSlot graph_slot,
+                         TraceColumn trace_data, MetaColumn meta_data, ScopeColumn scope_data,
+                         CallsiteColumn callsite_data, DepthColumn depth_data, TailColumn tail_data,
+                         ::fixy::View<const ScalarTail> tails, FoldableNumericsHash numerics,
+                         CopyNotice copied) noexcept CRUCIBLE_NO_THREAD_SAFETY;
 
     // The totals of the scan of one build, which give the count of each run
     // of its region, and the numerics that the content hash folds.

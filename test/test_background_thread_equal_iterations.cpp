@@ -479,9 +479,9 @@ template <class Stopped>
         scratch.arena.with_epoch<crucible::TraceGraphPlan>(
             [&](crucible::TraceScratch::Epoch& epoch, crucible::TraceGraphSlot graph_slot) noexcept {
                 built = ::fixy::Option<BuiltRegion::Parts>::some(
-                    BackgroundThread::build_trace_from(state, log.view(), eff::testing::test().alloc, epoch,
-                                                       std::move(graph_slot), columns.view(),
-                                                       tails.view().prefix_up_to(has_tail ? 1 : 0), numerics)
+                    BackgroundThread::build_trace_from(
+                        state, log.view(), eff::testing::test().alloc, eff::testing::test().block, epoch,
+                        std::move(graph_slot), columns.view(), tails.view().prefix_up_to(has_tail ? 1 : 0), numerics)
                         .expect("the build takes the iteration")
                         .region);
             });

@@ -570,8 +570,9 @@ int run_bench(::fixy::os::Args const& arguments) {
         const auto build_drained = [&drained, &log](BackgroundThread::TraceBuildState& state, auto alloc,
                                                     TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot,
                                                     FoldableNumericsHash numerics) noexcept {
-            auto built = BackgroundThread::build_trace_from(state, log, alloc, epoch, std::move(graph_slot),
-                                                            drained.view(), {}, numerics);
+            auto built =
+                BackgroundThread::build_trace_from(state, log, alloc, ::foundation::effects::testing::test().block,
+                                                   epoch, std::move(graph_slot), drained.view(), {}, numerics);
             bench::do_not_optimize(built);
         };
 
@@ -653,8 +654,8 @@ int run_bench(::fixy::os::Args const& arguments) {
                                 [&state, &log, alloc = test.alloc, &loaded,
                                  numerics](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
                                     auto built = BackgroundThread::build_trace_from(
-                                        state, log, alloc, epoch, std::move(graph_slot), loaded.ops.view(),
-                                        loaded.tails.view(), numerics);
+                                        state, log, alloc, ::foundation::effects::testing::test().block, epoch,
+                                        std::move(graph_slot), loaded.ops.view(), loaded.tails.view(), numerics);
                                     bench::do_not_optimize(built);
                                 });
                         });

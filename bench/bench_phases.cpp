@@ -286,8 +286,8 @@ BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState& s
                                             const LoadedTrace& trace CRUCIBLE_LIFETIMEBOUND,
                                             FoldableNumericsHash numerics, TraceScratch::Epoch& scratch,
                                             TraceGraphSlot graph_slot) {
-    return BackgroundThread::build_trace_from(state, meta_log, A, scratch, std::move(graph_slot), trace.ops.view(),
-                                              trace.tails.view(), numerics);
+    return BackgroundThread::build_trace_from(state, meta_log, A, BG_CTX.block, scratch, std::move(graph_slot),
+                                              trace.ops.view(), trace.tails.view(), numerics);
 }
 BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState&, MetaLogConsumerView, LoadedTrace&&,
                                             FoldableNumericsHash, TraceScratch::Epoch&,

@@ -1827,10 +1827,10 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         BuildRefusal refused = BuildRefusal::MetaLogOverflow;
         TraceBuildState& build_state = build.trace;
         build.scratch.arena.with_epoch<TraceGraphPlan>(
-            [&build_state, meta_log, alloc, &columns = std::as_const(gathered.columns),
+            [&build_state, meta_log, alloc, block = ctx.cap().block, &columns = std::as_const(gathered.columns),
              &work = std::as_const(hand.work), &publish = hand.made, &is_refused, &refused, region_rows,
              copied](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
-                BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, std::move(graph_slot),
+                BackgroundThread::build_trace_(build_state, meta_log, alloc, block, epoch, std::move(graph_slot),
                                                columns.ops.view(), columns.tails.view().column(::fixy::index<0>()),
                                                work->numerics, copied)
                     .match(

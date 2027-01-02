@@ -175,22 +175,23 @@ struct WorkOf {
     template <class Stopped>
     [[nodiscard]] BuiltRegion build(Stopped& stopped, crucible::MetaLogConsumerView meta_log, uint32_t& edges) const {
         crucible::FoldableNumericsHash const numerics = stopped.numerics();
-        return stopped.with_trace_build_state(
-            [this, meta_log, numerics, &edges](BackgroundThread::TraceBuildState& state) noexcept {
-                crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
-                ::fixy::Option<BuiltRegion> region{};
-                scratch.arena.with_epoch<crucible::TraceGraphPlan>(
-                    [this, &state, meta_log, numerics, &edges, &region](crucible::TraceScratch::Epoch& epoch,
-                                                                        crucible::TraceGraphSlot graph_slot) noexcept {
-                        auto result = BackgroundThread::build_trace_from(
-                            state, meta_log, ::foundation::effects::testing::test().alloc, epoch, std::move(graph_slot),
-                            ops.view(), tails.view(), numerics);
-                        auto built = std::move(result).expect("a work with the metadata of each op builds");
-                        edges = built.graph->num_edges;
-                        region = ::fixy::Option<BuiltRegion>::some(BuiltRegion{std::move(built.region)});
-                    });
-                return std::move(region).expect("the epoch built the region");
-            });
+        return stopped.with_trace_build_state([this, meta_log, numerics,
+                                               &edges](BackgroundThread::TraceBuildState& state) noexcept {
+            crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
+            ::fixy::Option<BuiltRegion> region{};
+            scratch.arena.with_epoch<crucible::TraceGraphPlan>(
+                [this, &state, meta_log, numerics, &edges, &region](crucible::TraceScratch::Epoch& epoch,
+                                                                    crucible::TraceGraphSlot graph_slot) noexcept {
+                    ::foundation::effects::Test const test = ::foundation::effects::testing::test();
+                    auto result =
+                        BackgroundThread::build_trace_from(state, meta_log, test.alloc, test.block, epoch,
+                                                           std::move(graph_slot), ops.view(), tails.view(), numerics);
+                    auto built = std::move(result).expect("a work with the metadata of each op builds");
+                    edges = built.graph->num_edges;
+                    region = ::fixy::Option<BuiltRegion>::some(BuiltRegion{std::move(built.region)});
+                });
+            return std::move(region).expect("the epoch built the region");
+        });
     }
 };
 

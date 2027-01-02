@@ -181,6 +181,7 @@ CRUCIBLE_COLD void BackgroundThread::TraceBuildState::grow_map(::foundation::eff
 
 BackgroundThread::TraceBuild BackgroundThread::build_trace_(TraceBuildState& state, MetaLogConsumerView meta_log,
                                                             ::foundation::effects::Alloc a,
+                                                            ::foundation::effects::Block block,
                                                             TraceScratch::Epoch& scratch, TraceGraphSlot graph_slot,
                                                             TraceOpView ops, ::fixy::View<const ScalarTail> tails,
                                                             FoldableNumericsHash numerics, CopyNotice copied) noexcept {
@@ -190,12 +191,12 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_(TraceBuildState& sta
     // goes to the body as an argument, so the body captures no writer of it.
     return ::fixy::with_rows(
         ops,
-        [&state, meta_log, a, &scratch, tails, numerics, copied](auto rows,
-                                                                 TraceGraphSlot slot) noexcept -> TraceBuild {
-            return build_trace_columns_(state, meta_log, a, scratch, std::move(slot), rows.column(::fixy::index<0>()),
-                                        rows.column(::fixy::index<1>()), rows.column(::fixy::index<2>()),
-                                        rows.column(::fixy::index<3>()), rows.column(::fixy::index<4>()),
-                                        rows.column(::fixy::index<5>()), tails, numerics, copied);
+        [&state, meta_log, a, block, &scratch, tails, numerics, copied](auto rows,
+                                                                        TraceGraphSlot slot) noexcept -> TraceBuild {
+            return build_trace_columns_(
+                state, meta_log, a, block, scratch, std::move(slot), rows.column(::fixy::index<0>()),
+                rows.column(::fixy::index<1>()), rows.column(::fixy::index<2>()), rows.column(::fixy::index<3>()),
+                rows.column(::fixy::index<4>()), rows.column(::fixy::index<5>()), tails, numerics, copied);
         },
         std::move(graph_slot));
 }
@@ -203,10 +204,11 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_(TraceBuildState& sta
 template <class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn,
           class TailColumn>
 BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
-    TraceBuildState& state, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
-    TraceGraphSlot graph_slot, TraceColumn trace_data, MetaColumn meta_data, ScopeColumn scope_data,
-    CallsiteColumn callsite_data, DepthColumn depth_data, TailColumn tail_data, ::fixy::View<const ScalarTail> tails,
-    FoldableNumericsHash numerics, CopyNotice copied) noexcept {
+    TraceBuildState& state, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a,
+    ::foundation::effects::Block block, TraceScratch::Epoch& scratch, TraceGraphSlot graph_slot, TraceColumn trace_data,
+    MetaColumn meta_data, ScopeColumn scope_data, CallsiteColumn callsite_data, DepthColumn depth_data,
+    TailColumn tail_data, ::fixy::View<const ScalarTail> tails, FoldableNumericsHash numerics,
+    CopyNotice copied) noexcept {
     // An op index has 32 bits, so a trace of more than 0xFFFFFFFF ops ends
     // the process here.  The count is a fact of the trace, not of the scope.
     const uint32_t count = ::fixy::narrow<uint32_t>(trace_data.size()).expect("the ops of a trace fit an op index");
@@ -345,17 +347,25 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     auto const plus_run = [](::fixy::ByteCount bytes, ::fixy::ByteCount run) noexcept {
         return ::fixy::checked_add(bytes, run).expect("the runs of a region fit in 64 bits");
     };
-    ::fixy::ByteCount run_bytes = run_of(count, sizeof(TraceEntry));
-    run_bytes = plus_run(run_bytes, run_of(total_metas, sizeof(TensorMeta)));
-    run_bytes = plus_run(run_bytes, run_of(total_scalars, sizeof(int64_t)));
+    // The fill makes the ops and copies the records of the log first.  It tells the notice after
+    // each part of the copy, and the program uses the segments of these parts again.  So only
+    // these two runs get their memory at the take of the block, with huge pages.  The other runs
+    // get theirs at their first write, when the log has its room back.
+    const ::fixy::ByteCount first_bytes =
+        plus_run(run_of(count, sizeof(TraceEntry)), run_of(total_metas, sizeof(TensorMeta)));
+    ::fixy::ByteCount run_bytes = plus_run(first_bytes, run_of(total_scalars, sizeof(int64_t)));
     run_bytes = plus_run(run_bytes, run_of(total_inputs, sizeof(StorageSource)));
     run_bytes = plus_run(run_bytes, run_of(total_outputs, sizeof(StorageSource)));
     run_bytes = plus_run(run_bytes, run_of(total_inputs, sizeof(SlotId)));
     run_bytes = plus_run(run_bytes, run_of(total_outputs, sizeof(SlotId)));
     run_bytes = plus_run(run_bytes, run_of(slot_cap, sizeof(TensorSlot)));
     run_bytes = plus_run(run_bytes, run_of(total_tail_scalars, sizeof(ScalarTailSlot)));
-    ::fixy::Box<::fixy::BumpArena<DagArena>> region_arena =
-        ::fixy::mint_box<::fixy::BumpArena<DagArena>>(a, kRegionFixedBytes.plus(run_bytes));
+    auto [region_block, region_arena] =
+        ::fixy::with_mut(::fixy::mint_box<::fixy::BumpArena<DagArena>>(a, kRegionFixedBytes.plus(run_bytes)),
+                         [a, block, first_bytes](::fixy::BumpArena<DagArena>& arena) noexcept {
+                             return arena.try_take_block(a, block, first_bytes);
+                         });
+    static_cast<void>(std::move(region_block).expect("the host gives the block of a region"));
 
     // The edges of the build are a run of the scratch arena, which ends with
     // its epoch.  Each input and each output adds at most one edge, and

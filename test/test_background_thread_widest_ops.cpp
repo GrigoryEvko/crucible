@@ -81,8 +81,9 @@ void check_build(RigLog& metalog, crucible::TraceOpColumns const& ops, Check che
                 scratch.arena.with_epoch<crucible::TraceGraphPlan>(
                     [&ops, &check, &state, log, numerics](crucible::TraceScratch::Epoch& epoch,
                                                           crucible::TraceGraphSlot graph_slot) noexcept {
-                        check(BackgroundThread::build_trace_from(state, log, kAlloc, epoch, std::move(graph_slot),
-                                                                 ops.view(), {}, numerics));
+                        check(BackgroundThread::build_trace_from(state, log, kAlloc,
+                                                                 ::foundation::effects::testing::test().block, epoch,
+                                                                 std::move(graph_slot), ops.view(), {}, numerics));
                     });
             };
             stopped.with_trace_build_state(build);

@@ -261,8 +261,8 @@ template <class Stopped>
             [&state, log, &built, &ops, numerics, alloc = ::foundation::effects::testing::test().alloc](
                 crucible::TraceScratch::Epoch& epoch, crucible::TraceGraphSlot graph_slot) noexcept {
                 built = ::fixy::Option<BuiltRegion::Parts>::some(
-                    BackgroundThread::build_trace_from(state, log, alloc, epoch, std::move(graph_slot), ops.view(), {},
-                                                       numerics)
+                    BackgroundThread::build_trace_from(state, log, alloc, ::foundation::effects::testing::test().block,
+                                                       epoch, std::move(graph_slot), ops.view(), {}, numerics)
                         .expect("the work builds a graph")
                         .region);
             });
