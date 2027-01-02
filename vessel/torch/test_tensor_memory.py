@@ -11,6 +11,8 @@ tells the two apart by the address.
                 ends after the session.  A tensor of after the session comes from the heap too
     first       the first session decides: a later session with another value changes nothing, and the first such session
                 writes one line about it
+    together    two threads open the first session of the process at one time.  One of them can be refused, because the
+                other one holds its Vigil.  Each session that opens gives tensors of the heap, and none writes a line
     other       an allocator that got a higher priority before the first session stays, and the session writes one line.
                 One that comes after the first session changes nothing, so a buffer of oneDNN still ends in the heap
     exit       a process ends with live tensors in its globals and in an open session, and its exit code is 0
@@ -72,19 +74,24 @@ def make_large(value):
 def holds(tensor, value):
     return bool((tensor == value).all())
 
-def open_and_count_reports():
-    # Opens and ends a session, and counts the lines about the switch that it writes to the standard error.
+def count_reports_of(body):
+    # Calls the body, and counts the lines about the switch that it writes to the standard error.
     with tempfile.TemporaryFile() as file:
         kept = os.dup(2)
         os.dup2(file.fileno(), 2)
         try:
-            with CrucibleNative():
-                pass
+            body()
         finally:
             os.dup2(kept, 2)
             os.close(kept)
         file.seek(0)
         return file.read().decode().count("CRUCIBLE_TENSOR_MEMORY")
+
+def open_and_count_reports():
+    def open_one():
+        with CrucibleNative():
+            pass
+    return count_reports_of(open_one)
 """
 
 OFF = PRELUDE + """
@@ -133,6 +140,31 @@ assert [open_and_count_reports() for _ in range(2)] == [1, 0]
 with CrucibleNative():
     assert not is_of_the_heap(make_large(1))
 print("a later session changes nothing and tells it")
+"""
+
+TOGETHER = PRELUDE + """
+from crucible_native import CrucibleWrongThreadError
+turn_on()
+seen = []
+start = threading.Barrier(2)
+
+def open_one():
+    start.wait()
+    try:
+        with CrucibleNative():
+            seen.append(is_of_the_heap(make_large(1)))
+    except CrucibleWrongThreadError:
+        seen.append(None)
+
+def open_two():
+    threads = [threading.Thread(target=open_one) for _ in range(2)]
+    for thread in threads: thread.start()
+    for thread in threads: thread.join()
+
+assert count_reports_of(open_two) == 0
+assert len(seen) == 2 and True in seen and False not in seen, seen
+assert open_and_count_reports() == 0 and is_of_the_heap(make_large(1))
+print("each session of the two has the heap")
 """
 
 # The call of PyTorch that sets the allocator of phones gives it the priority 100, and the end of it keeps the priority.
@@ -378,6 +410,7 @@ CASES = (
     ("outlives", OUTLIVES, ("each tensor keeps its values and ends",)),
     ("first", FIRST, ("a later session changes nothing and tells it",)),
     ("first off", FIRST_OFF, ("a later session changes nothing and tells it",)),
+    ("together", TOGETHER, ("each session of the two has the heap",)),
     ("other before", OTHER_BEFORE, ("the allocator of a higher priority stays, and the session tells it",)),
     ("other after", OTHER_AFTER, ("the heap stays, and each buffer goes back to it",)),
     ("exit", EXIT, ("the process ends with live tensors", "the end sees the value 1")),
