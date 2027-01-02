@@ -649,6 +649,133 @@ void busy_space_stops_nobody(TestRunnerCtx const& test) {
     pass(test, "  busy_space_stops_nobody: PASSED\n");
 }
 
+// Takes and gives blocks that hold one word, until the space knows the habit and asks seldom.
+void learn_empty_blocks(TestRunnerCtx const& test, std::size_t bytes) noexcept {
+    for (int block = 0; block < 100; ++block) {
+        alloc::AddressWord const first = take(bytes);
+        write_words(test, first, kPageBytes, kPageBytes, 3);
+        give(test, first, bytes);
+    }
+}
+
+// A program with random lengths writes one word into each block.  Its blocks start at the same pages again and again, so
+// the later steps take no page fault, and the program holds some pages alone.
+void empty_blocks_keep_their_starts(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        constexpr std::size_t kLive = 8;
+        constexpr std::uint32_t kSteps = 600;
+        struct Live final {
+            alloc::AddressWord first{};
+            std::size_t bytes = 0;
+        };
+        PhiloxStream draws{11};
+        core::FixedArray<Live, kLive> live{};
+        core::FixedList<std::uint64_t, 64> starts{};
+        std::uint64_t end = 0;
+        auto const renew = [&](core::Index<kLive> at) noexcept {
+            std::size_t const bytes = 3 * kMiB + draws.next_word() % 60 * kMiB;
+            live.set(at, Live{take(bytes), bytes});
+            write_words(test, live.at(at).first, kPageBytes, kPageBytes, at.raw());
+            end = core::max(end, raw(live.at(at).first) + bytes);
+        };
+        for (core::Index<kLive> const at : core::IndexRange<kLive>{})
+            renew(at);
+        for (std::uint32_t step = 0; step < kSteps; ++step) {
+            auto const at = core::Index<kLive>::mask(draws.next_word());
+            CRUCIBLE_TEST_ASSERT(test, holds_words(test, live.at(at).first, kPageBytes, kPageBytes, at.raw()));
+            give(test, live.at(at).first, live.at(at).bytes);
+            renew(at);
+            std::uint64_t const start = raw(live.at(at).first);
+            bool is_seen = false;
+            for (std::uint64_t const seen : starts)
+                is_seen = is_seen || seen == start;
+            if (!is_seen) CRUCIBLE_TEST_ASSERT(test, step < kSteps / 2 && starts.append(start).is_ok());
+        }
+        std::uint64_t base = raw(live.at(core::index<0>()).first);
+        for (std::uint64_t const start : starts)
+            base = core::min(base, start);
+        // One page for each start, and the pages of the table.
+        CRUCIBLE_TEST_ASSERT(test, resident_at(test, alloc::AddressWord{base}, end - base) <= 64 * kPageBytes);
+        CRUCIBLE_TEST_ASSERT(test, census().is_whole && census().blocks == kLive);
+    });
+    pass(test, "  empty_blocks_keep_their_starts: PASSED\n");
+}
+
+// A block in a slot can have the bytes of an earlier full block.  The kernel takes the pages behind the written part back,
+// so the zeroed block reads zero and has no page there.
+void zeroed_block_in_a_slot_has_no_old_page(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        constexpr std::size_t kBytes = 24 * kMiB;
+        learn_empty_blocks(test, kBytes);
+        alloc::AddressWord const full = take(kBytes);
+        std::uint64_t const empty = resident_at(test, full, kBytes);
+        write_words(test, full, kBytes, kPageBytes, 0xA5A5A5A5A5A5A5A5U);
+        CRUCIBLE_TEST_ASSERT(test, resident_at(test, full, kBytes) >= empty + kBytes - kPageBytes);
+        give(test, full, kBytes);
+        CRUCIBLE_TEST_ASSERT(test, census().slots != 0 && census().is_whole);
+        alloc::AddressWord const zeroed = alloc::process_large_blocks.take_zeroed(core::ByteCount{kBytes});
+        CRUCIBLE_TEST_ASSERT(test, zeroed == full && resident_at(test, full, kBytes) <= empty + kGranule);
+        CRUCIBLE_TEST_ASSERT(test, holds_words(test, zeroed, kBytes, 64, 0));
+        give(test, zeroed, kBytes);
+    });
+    pass(test, "  zeroed_block_in_a_slot_has_no_old_page: PASSED\n");
+}
+
+// The kernel refuses to open more granules, as for a process at a limit of its commits.  The rooms behind the blocks are
+// open and hold nothing, so they serve the next blocks.
+void refused_growth_ends_the_rooms(TestRunnerCtx const& test) {
+    auto const body = [&test] noexcept {
+        constexpr std::size_t kBytes = 8 * kMiB;
+        constexpr std::uint32_t kMost = 1024;
+        // A room has 128 MiB, so the room of one block serves sixteen of them.
+        constexpr std::uint32_t kEarly = 4;
+        constexpr std::uint32_t kInRoom = 16;
+        learn_empty_blocks(test, kBytes);
+        core::FixedList<alloc::AddressWord, kMost> blocks{};
+        auto const hold = [&test, &blocks](alloc::AddressWord block) noexcept {
+            write_words(test, block, kBytes, kBytes / 4, blocks.size());
+            CRUCIBLE_TEST_ASSERT(test, blocks.append(block).is_ok());
+        };
+        auto const hold_each_block = [&blocks, &hold] noexcept {
+            for (alloc::AddressWord block = take(kBytes); block != kNoBlock && blocks.size() + 1 != kMost;
+                 block = take(kBytes))
+                hold(block);
+        };
+        core::FixedList<alloc::AddressWord, kEarly> early{};
+        for (std::uint32_t block = 0; block < kEarly; ++block)
+            CRUCIBLE_TEST_ASSERT(test, early.append(take(kBytes)).is_ok());
+        if (!::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::mprotect,
+                                            .argument = ::crucible::test::CallArgument::third,
+                                            .value = os::kProtectReadWrite,
+                                            .error = core::some(os::Errno::enomem)}))
+            fp::exit_now(test, kNoFilter);
+        hold_each_block();
+        std::size_t const before = blocks.size();
+        CRUCIBLE_TEST_ASSERT(test, census().is_whole && census().slots == 0 && take(kBytes) == kNoBlock);
+        for (alloc::AddressWord const block : early)
+            give(test, block, kBytes);
+        CRUCIBLE_TEST_ASSERT(test, census().is_whole && census().slots == 0);
+        hold_each_block();
+        // The first block can stand in the slot of the learning, which has no room behind it.
+        CRUCIBLE_TEST_ASSERT(test, blocks.size() >= before + (kEarly - 1) * kInRoom && census().is_whole);
+        std::uint64_t name = 0;
+        for (alloc::AddressWord const block : blocks) {
+            CRUCIBLE_TEST_ASSERT(test, holds_words(test, block, kBytes, kBytes / 4, name++));
+            give(test, block, kBytes);
+        }
+        CRUCIBLE_TEST_ASSERT(test, census().is_whole && census().blocks <= 1 && census().slots == 0);
+    };
+    fp::ChildReport const report =
+        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        core::report(core::Sink::Err,
+                     "refused_growth_ends_the_rooms: SKIPPED (the host refuses a filter of the system calls)\n");
+        return;
+    }
+    require_clean_exit(test, report);
+    pass(test, "  refused_growth_ends_the_rooms: PASSED\n");
+}
+
 // A thread frees a block, and the kernel moves it to another node.  The next block stands in the memory of the first one,
 // also when it is longer.  A hole with too few frames, and one that the purge emptied, leaves the block in its own node.
 void moved_thread_takes_the_memory_that_it_freed(TestRunnerCtx const& test) {
@@ -1026,6 +1153,9 @@ void run_each_case_of_one_thread() noexcept {
     busy_space_stops_nobody(test);
     moved_thread_takes_the_memory_that_it_freed(test);
     refused_place_counts_its_pages_again(test);
+    empty_blocks_keep_their_starts(test);
+    zeroed_block_in_a_slot_has_no_old_page(test);
+    refused_growth_ends_the_rooms(test);
     fork_in_a_turn(test);
     each_space_serves(test);
     take_waits_for_a_refused_start(test);

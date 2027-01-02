@@ -455,6 +455,7 @@ LargeSpace::Census LargeBlocks::census() const noexcept {
         sum.blocks += one.blocks;
         sum.returned += one.returned;
         sum.holes += one.holes;
+        sum.slots += one.slots;
         sum.free_granules += one.free_granules;
         sum.framed_granules += one.framed_granules;
         sum.is_whole = sum.is_whole && one.is_whole;
