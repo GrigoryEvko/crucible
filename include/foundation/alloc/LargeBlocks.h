@@ -270,7 +270,7 @@ private:
                                  ::foundation::core::ByteCount bytes) noexcept {
         // The next owner can have the bytes right after the give, so the poison comes before it.
         ::foundation::os::poison_bytes(bytes_at_(static_cast<std::uint64_t>(first)), run.count * kGranuleBytes);
-        if (space.needs_look(run.count)) [[unlikely]]
+        if (space.count_give(run)) [[unlikely]]
             look_at_block_(space, run);
         if (!space.try_give(run, own)) [[unlikely]]
             refuse_give_(first, bytes);
@@ -382,10 +382,11 @@ private:
         if (space.is_question_due(run.count) && space.tells_its_own_frames(run)) [[unlikely]]
             ask_habit_(space, run);
         GranuleRun const due = space.frames_to_drop(run);
-        if (due.count != 0) [[unlikely]]
-            drop_frames_(space, run, due);
+        bool const is_dropped = !due.is_empty() && drop_frames_(due);
+        space.start_slot(run, is_dropped ? due : GranuleRun{run.first, 0});
     }
-    [[gnu::cold, gnu::noinline]] void drop_frames_(LargeSpace& space, GranuleRun run, GranuleRun due) noexcept;
+    // False when the kernel refuses, such as for locked memory.
+    [[nodiscard, gnu::cold, gnu::noinline]] bool drop_frames_(GranuleRun due) noexcept;
     // The same about the last block of the octave, for the next take of it.  That block can be free by now, and its pages
     // still tell what the program wrote.
     [[gnu::cold, gnu::noinline]] void ask_about_last_(LargeSpace& space, std::uint32_t count) noexcept;

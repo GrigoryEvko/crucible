@@ -271,14 +271,13 @@ void LargeBlocks::ask_habit_(LargeSpace& space, GranuleRun run) noexcept {
     space.note_answer(run.count, answer);
 }
 
-void LargeBlocks::drop_frames_(LargeSpace& space, GranuleRun run, GranuleRun due) noexcept {
+bool LargeBlocks::drop_frames_(GranuleRun due) noexcept {
     os::Reservation& range = *reservation_.get();
     os::CommittedRange const part =
         committed_part(range, std::uint64_t{due.first} * kGranuleBytes, std::uint64_t{due.count} * kGranuleBytes);
-    // The kernel refuses it for locked memory.  The frames stay then, and the record tells that already.
-    if (range.decommit(part, os::PurgeKind::dont_need).is_err()) return;
-    space.note_dropped(run, due);
+    if (range.decommit(part, os::PurgeKind::dont_need).is_err()) return false;
     process_held_memory.note_returned(core::ByteCount{due.count * kGranuleBytes});
+    return true;
 }
 
 bool LargeBlocks::start_space_(std::uint32_t index, std::uint32_t count) noexcept {

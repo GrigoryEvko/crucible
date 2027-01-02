@@ -854,7 +854,7 @@ public:
         return (block.frames & RunFrames::kInSlot) != 0 ? block.written : 0;
     }
     // The granules of a live block whose frames its slot does not keep, or none.  The caller gives these frames back to the
-    // kernel, and then it calls note_dropped.  There are two cases:
+    // kernel, and then it calls start_slot.  There are two cases:
     //   - The habit turned full.  The blocks of the time before stand in slots, and the exact cut cannot join their granules.
     //   - A block with an exact place becomes a slot.  Behind its written part, it can have the frames of earlier blocks, and
     //     a later question would read them.  A fresh block has none.
@@ -868,12 +868,18 @@ public:
         std::uint32_t const part = own.written_part(run.count);
         return GranuleRun{run.first + part, run.count - part};
     }
-    void note_dropped(GranuleRun run, GranuleRun dropped) noexcept {
+    // Tells the record which frames went away, and lets a block with an exact place become a slot when its program leaves the
+    // blocks empty.  The run of the dropped granules has none when the kernel refused.
+    void start_slot(GranuleRun run, GranuleRun dropped) noexcept {
         RunRecord& block = run_(entry_of_(run.first).load_acquire());
-        auto const kept = ::foundation::core::wrapping_narrow<std::uint16_t>(dropped.first - run.first);
-        block.list = kept;
-        block.written = kept;
-        if ((block.frames & RunFrames::kInSlot) == 0) block.frames |= RunFrames::kStartsSlot;
+        BlockHabit const own = habit(run.count);
+        bool const is_in_slot = (block.frames & RunFrames::kInSlot) != 0;
+        if (is_in_slot ? dropped.is_empty() : own.fills_blocks()) return;
+        std::uint32_t const kept = dropped.is_empty() ? run.count : dropped.first - run.first;
+        block.list = ::foundation::core::wrapping_narrow<std::uint16_t>(kept);
+        block.written = ::foundation::core::wrapping_narrow<std::uint16_t>(
+            ::foundation::core::min(kept, own.written_part(run.count)));
+        if (!is_in_slot) block.frames |= RunFrames::kStartsSlot;
     }
     // The length of the rooms, which is unknown until the first habit of emptier blocks.  Any thread calls these.
     [[nodiscard]] RoomLength length_of_rooms() const noexcept { return length_of_rooms_.load_acquire(); }
@@ -905,8 +911,18 @@ public:
         return question_.load_acquire().is_due(habit(count));
     }
     // False when the give of a block of the count asks nothing and drops no frame.
-    [[nodiscard]] CRUCIBLE_INLINE bool needs_look(std::uint32_t count) const noexcept {
-        return !question_.load_acquire().is_running() || habit(count).needs_look();
+    // Counts the give of a block, and true when the owner has to look at the block before it (frames_to_drop, start_slot).
+    // Two threads can count one give for both, so a question comes a give later then.
+    [[nodiscard]] CRUCIBLE_INLINE bool count_give(GranuleRun run) noexcept {
+        QuestionWait const wait = question_.load_acquire();
+        question_.store_release(wait.after_give());
+        BlockHabit const own = habit(run.count);
+        if (wait.is_running() && !own.needs_look()) [[likely]]
+            return false;
+        if (!wait.is_running() || !own.is_known() || own.has_turned_full()) return true;
+        // A block in a slot goes back to it as it is.
+        RunSlot const slot = find_block_(run);
+        return slot == RunSlot::none || (run_(slot).frames & RunFrames::kInSlot) == 0;
     }
     // Keeps the habit of an answer about a block of the count, and sets the wait for the next question.
     void note_answer(std::uint32_t count, HabitAnswer answer) noexcept {
@@ -1188,19 +1204,15 @@ private:
     }
     // Makes a slot of a given block.  It joins no hole, so the next block starts at the same page.  The take of a block in a
     // slot wrote its facts already (start_in_slot_, note_frames).
-    CRUCIBLE_INLINE void give_slot_(RunSlot slot, GranuleRun run, BlockHabit habit) noexcept {
+    CRUCIBLE_INLINE void give_slot_(RunSlot slot, GranuleRun run) noexcept {
         RunRecord& block = run_(slot);
         if ((block.frames & RunFrames::kInSlot) != 0) [[likely]] {
             block.run.count = static_cast<std::uint32_t>(block.before);
         } else {
             // The record of a slot tells its frames, so no granule of it has a bit.
             drop_bits_(run);
-            if ((block.frames & RunFrames::kStartsSlot) == 0) {
-                block.list = ::foundation::core::wrapping_narrow<std::uint16_t>(run.count);
-                block.written = written_part_(run.count);
-            }
         }
-        if (habit.fills_blocks() && block.list != 0) [[unlikely]]
+        if (fills_its_blocks_(run.count) && block.list != 0) [[unlikely]]
             return split_slot_(slot);
         has_full_slots_ = true;
         link_slot_(slot);
@@ -1470,16 +1482,14 @@ private:
     }
     // Each granule of a block has a frame and is not aged, so its hole starts warm.
     CRUCIBLE_INLINE void give_(RunSlot slot, GranuleRun run) noexcept {
-        question_.store_release(question_.load_acquire().after_give());
-        BlockHabit const own = habit(run.count);
-        if ((run_(slot).frames & (RunFrames::kInSlot | RunFrames::kStartsSlot)) != 0 || !own.fills_blocks())
-            [[unlikely]]
-            return give_slot_(slot, run, own);
-        note_(run, free_run_(slot, run, run_(slot).frames | RunFrames::kWarm));
+        std::uint32_t const frames = run_(slot).frames;
+        if ((frames & (RunFrames::kInSlot | RunFrames::kStartsSlot)) != 0) [[unlikely]]
+            return give_slot_(slot, run);
+        note_(run, free_run_(slot, run, frames | RunFrames::kWarm));
     }
     void put_back_(RunSlot slot) noexcept {
         RunRecord const& place = run_(slot);
-        if ((place.frames & RunFrames::kInSlot) != 0) return give_slot_(slot, place.run, habit(place.run.count));
+        if ((place.frames & RunFrames::kInSlot) != 0) return give_slot_(slot, place.run);
         static_cast<void>(free_run_(slot, place.run, place.frames));
     }
     [[gnu::noinline]] void push_(RunSlot slot) noexcept {

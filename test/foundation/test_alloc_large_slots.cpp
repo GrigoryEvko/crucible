@@ -172,7 +172,8 @@ void old_frames_of_an_exact_place_go_away(TestRunnerCtx const& test) {
     GranuleRun const due = space.frames_to_drop(old);
     CRUCIBLE_TEST_ASSERT(test, due == GranuleRun(old.first + kCount / 2, kCount / 2));
     std::uint32_t const framed = space.census().framed_granules;
-    space.note_dropped(old, due);
+    space.start_slot(old, due);
+    space.start_slot(fresh, GranuleRun{});
     space.give(old);
     space.give(fresh);
     CRUCIBLE_TEST_ASSERT(test, space.census().framed_granules == framed - kCount / 2 && space.census().is_whole);
@@ -191,8 +192,10 @@ void change_to_full_blocks_empties_the_slots(TestRunnerCtx const& test) {
     constexpr std::uint32_t kCount = 256;
     teach(test, space, kCount, alloc::kEmptiest);
     // The close gives end, and then a block agrees with the habit.
-    for (std::uint32_t give = 0; give <= alloc::QuestionWait::kCloseGives; ++give)
-        space.give(take_granules(space, kCount));
+    for (std::uint32_t give = 0; give <= alloc::QuestionWait::kCloseGives; ++give) {
+        GranuleRun const block = take_granules(space, kCount);
+        CRUCIBLE_TEST_ASSERT(test, space.count_give(block) && space.try_give(block, kOwnMark));
+    }
     answer(space, kCount, alloc::kEmptiest);
     GranuleRun const first = take_granules(space, kCount);
     GranuleRun const second = take_granules(space, kCount);
@@ -200,11 +203,13 @@ void change_to_full_blocks_empties_the_slots(TestRunnerCtx const& test) {
     answer(space, kCount, 0);
     CRUCIBLE_TEST_ASSERT(test, space.habit(kCount).has_turned_full());
     CRUCIBLE_TEST_ASSERT(test, space.frames_to_drop(first) == first && space.census().framed_granules == 2 * kCount);
-    space.note_dropped(first, first);
+    CRUCIBLE_TEST_ASSERT(test, space.count_give(first));
+    space.start_slot(first, first);
     space.give(first);
     alloc::LargeSpace::Census const one = space.census();
     CRUCIBLE_TEST_ASSERT(test, one.is_whole && one.slots == 1 && one.holes == 0 && one.framed_granules == kCount);
     // A refused call keeps the frames, so the granules of this block become a hole, and the rest of the room stays a slot.
+    space.start_slot(second, GranuleRun{second.first, 0});
     space.give(second);
     alloc::LargeSpace::Census const both = space.census();
     CRUCIBLE_TEST_ASSERT(test, both.is_whole && both.slots == 2 && both.holes == 1 && both.framed_granules == kCount);
@@ -406,16 +411,17 @@ private:
         GranuleRun const run = live_.at(LiveIndex::mask(at));
         live_.set(LiveIndex::mask(at), live_.at(LiveIndex::mask(--live_count_)));
         CRUCIBLE_TEST_ASSERT(test, space().holds_block(run));
-        if (space().needs_look(run.count)) {
+        if (space().count_give(run)) {
             if (space().is_question_due(run.count) && space().tells_its_own_frames(run))
                 space().note_answer(run.count, space().habit(run.count).ask([this, run](std::uint32_t place) noexcept {
                     return has_frame_.at(Granule::mask(run.first + alloc::granule_of_place(place, run.count))) != 0;
                 }));
             GranuleRun const due = space().frames_to_drop(run);
             // The kernel refuses one call of eight.
-            if (due.count != 0 && draws_.next_word() % 8 != 0) {
-                CRUCIBLE_TEST_ASSERT(test, due.first >= run.first);
-                space().note_dropped(run, due);
+            bool const is_dropped = !due.is_empty() && draws_.next_word() % 8 != 0;
+            space().start_slot(run, is_dropped ? due : GranuleRun{run.first, 0});
+            if (is_dropped) {
+                CRUCIBLE_TEST_ASSERT(test, due.first >= run.first && due.end() >= run.end());
                 set_frames(due, 0);
                 held_ -= due.count;
                 ++drops_;
