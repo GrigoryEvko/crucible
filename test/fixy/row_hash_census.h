@@ -228,6 +228,7 @@
 #include <foundation/permissions/SharedPermission.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/RegionMoves.h>
 #include <foundation/reflect/Enumerate.h>
 #include <foundation/reflect/EnumName.h>
 #include <foundation/reflect/Hash.h>
@@ -1090,6 +1091,11 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::ByteWindow,
      "a window of a block: the offset of its first byte and its count of bytes, and it makes no claim about the "
      "bytes"},
+    {^^::foundation::ByteMove,
+     "a range of a region and its offset in the next one: it makes no claim about the bytes, and the door that takes it "
+     "tests it"},
+    {^^::foundation::UnmovedRegion,
+     "the block of a region that did not move: it holds storage and makes no claim about the bytes"},
     {^^::foundation::SwissTableBuffer,
      "the one allocation of an open-addressing table: it holds storage and makes no claim about the slots"},
     {^^::foundation::ThreadLocalRef,

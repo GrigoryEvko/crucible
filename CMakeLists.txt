@@ -458,6 +458,7 @@ add_library(foundation STATIC
   src/foundation/IdBatch.cpp
   src/foundation/Platform.cpp
   src/foundation/ProducerClaim.cpp
+  src/foundation/RegionMoves.cpp
   src/foundation/SharedPermission.cpp
   src/foundation/SingletonRoots.cpp
   src/foundation/SlotCell.cpp

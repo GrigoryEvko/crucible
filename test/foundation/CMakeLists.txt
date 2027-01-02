@@ -3101,6 +3101,14 @@ foundation_neg_compile_test(neg_aligned_bytes_alignment_past_a_huge_page
 foundation_neg_compile_test(neg_any_aligned_bytes_other_alignment
   "no matching function for call to .foundation::AnyAlignedBytes<256>::AnyAlignedBytes\\("
   "neg_any_aligned_bytes_other_alignment\\.cpp:")
+# The next region of bytes stands in the block of the one before it, with the ranges that it
+# still reads.  Some plans run in a child with room for one range of a cycle.
+foundation_test(test_region_moves)
+target_link_libraries(test_region_moves PRIVATE fixy)
+# No View of the old region reads the next one after a move.
+foundation_neg_compile_test(neg_region_moves_view_past_the_move
+  "neg_region_moves_view_past_the_move\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of block in old_bytes"
+  "after a call of foundation::move_region")
 # A SlotCount holds 1 to the most slots of a layout: its constant door
 # refuses zero and one slot more, and an alignment below the alignment of its
 # type names no count.
