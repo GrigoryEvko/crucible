@@ -598,7 +598,9 @@ LargeSpace::Census LargeSpace::census() const noexcept {
         RunState const state = own.state.load_acquire();
         GranuleRun run = own.run;
         bool const is_block = state == RunState::live || state == RunState::returned;
-        if (is_block && (own.frames & RunFrames::kInSlot) != 0) run.count = static_cast<std::uint32_t>(own.before);
+        bool const is_in_slot = is_block && (own.frames & RunFrames::kInSlot) != 0;
+        RoomOfBlock const room = is_in_slot ? RoomOfBlock::of(own.before) : RoomOfBlock{};
+        if (is_in_slot) run.count = room.count;
         bool const has_place = state != RunState::none && own.below == before && run.first == at && !run.is_empty()
                             && run.count <= top() - at;
         if (!has_place) {
@@ -609,7 +611,15 @@ LargeSpace::Census LargeSpace::census() const noexcept {
         is_pass_at_a_run = is_pass_at_a_run || slot == pass_;
         if (state == RunState::slot || (own.frames & (RunFrames::kInSlot | RunFrames::kStartsSlot)) != 0) {
             ++(state == RunState::slot ? sum.slots : state == RunState::returned ? sum.returned : sum.blocks);
-            sum.framed_granules += own.list;
+            sum.framed_granules += own.list + (room.framed == 0 ? 0U : room.framed - own.run.count);
+            sum.is_whole =
+                sum.is_whole && (room.framed == 0 || (room.framed > own.run.count && room.framed <= room.count));
+            before = slot;
+            at = run.end();
+            continue;
+        }
+        if (state == RunState::rest) {
+            sum.framed_granules += count_frames(run);
             before = slot;
             at = run.end();
             continue;

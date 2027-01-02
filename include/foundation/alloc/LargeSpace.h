@@ -112,6 +112,9 @@
 //   program wrote (written).  So a granule of a slot has no bit.
 //   A pass of the purge marks each free slot.  A slot that is free at the next pass too becomes a hole with its whole room,
 //   and its frames go away as the ones of each hole.
+//   A short block can live in the slot of a longer one.  The frames behind it serve no other block then.  The second pass
+//   that sees the block makes a run of its own (rest) of the granules behind it, and gives their frames back.  Then that run
+//   joins the room again, so the slot keeps its length.
 //   When the kernel opens no more granules, the rooms end: each free slot becomes a hole, and each later block has an exact
 //   place (end_rooms).  A limit that the process sets after its first large block counts the granules of the rooms too, and
 //   this gives them back to the blocks.
@@ -237,6 +240,8 @@ enum class RunState : std::uint16_t {
     returned = 3,
     // A free place that keeps its start (the slots).
     slot = 4,
+    // The room of a slot behind its live block, while a pass of the purge gives its frames back.
+    rest = 5,
 };
 
 // What a run tells about the frames of its granules (the frames).  Two joined runs have the facts that both of them have.
@@ -262,16 +267,43 @@ struct RunRecord final {
     std::uint16_t written = 0;
     // The hole after this one in its list, the block below this one on the stack, or the next record that no run uses.
     ::foundation::core::Atomic<RunSlot> next{RunSlot::none};
-    // The hole before this one in its list.  For a block in a slot, the count of the granules of the slot.
+    // The hole before this one in its list.  For a block in a slot, the room of the slot (RoomOfBlock).
     RunSlot before = RunSlot::none;
     // The runs that lie beside this one, at the lower and at the higher address.  In a record that no run uses any more,
     // the lower one is the run that got its granules.
     RunSlot below = RunSlot::none;
     RunSlot above = RunSlot::none;
-    // The list of a hole (the places).  For a slot, the granules of its longest block.
+    // The list of a hole (the places).  For a slot, the granules of its longest block.  For a block in a slot, the ones of
+    // them that lie in the block.
     std::uint16_t list = 0;
     // The facts of RunFrames.
     std::uint16_t frames = 0;
+};
+
+// The room of a live block in a slot, as the word RunRecord::before holds it.  Only the thread with the turn uses it.  The
+// owner of the block changes `list` and `written` with no turn, so the frames behind the block have their place here.
+struct RoomOfBlock final {
+    static constexpr std::uint32_t kMostGranules = std::uint32_t{1} << 14;
+
+    std::uint32_t count = 0;
+    // The granules of the longest block of the slot when this block is shorter, and else 0.
+    std::uint32_t framed = 0;
+    // True after a pass of the purge saw the shorter block there.
+    bool is_old = false;
+
+    // Each other word of a live block is less than kFewestGranules, so it gives no room and no frames.
+    [[nodiscard]] static constexpr RoomOfBlock of(RunSlot word) noexcept {
+        auto const bits = static_cast<std::uint32_t>(word);
+        return RoomOfBlock{.count = bits & kMask, .framed = bits >> kBits & kMask, .is_old = bits >> 2 * kBits != 0};
+    }
+    [[nodiscard]] constexpr RunSlot word() const noexcept {
+        return RunSlot{count | framed << kBits | (is_old ? std::uint32_t{1} << 2 * kBits : 0U)};
+    }
+    [[nodiscard]] constexpr bool is_room() const noexcept { return count >= kFewestGranules; }
+
+private:
+    static constexpr int kBits = 15;
+    static constexpr std::uint32_t kMask = (std::uint32_t{1} << kBits) - 1;
 };
 
 // The granules of a word that have a frame, and the ones of them that were free at the last pass (the purge).  And the
@@ -643,7 +675,7 @@ public:
             put_beside_(records_, slot, end.below, RunSlot::end);
             start_block_(records_, slot, GranuleRun{place.first(), place.slot_count_}, RunFrames::kInSlot);
             RunRecord& block = run_(slot);
-            block.before = RunSlot{place.run_.count};
+            block.before = RoomOfBlock{.count = place.run_.count}.word();
             block.list = 0;
             block.written = written_part_(place.slot_count_);
             raise_top_(place.end());
@@ -686,7 +718,8 @@ public:
     // True when the frames of the place cover at least half of what the program writes into a block.
     [[nodiscard]] bool has_most_frames(FreePlace const& place) const noexcept {
         RunRecord const& block = run_(place.slot_);
-        if ((block.frames & RunFrames::kInSlot) != 0) return block.list >= block.written;
+        if ((block.frames & RunFrames::kInSlot) != 0)
+            return block.list >= ::foundation::core::min(std::uint32_t{block.written}, block.run.count);
         return 2 * count_run_frames_(place.slot_) >= block.run.count;
     }
     // The frames of the hole that a place past the last block begins with.
@@ -700,8 +733,8 @@ public:
         RunRecord& block = run_(place.slot_);
         if ((block.frames & RunFrames::kInSlot) != 0) {
             std::uint32_t const used = block.list;
-            if (used != 0) old.add_run(GranuleRun{block.run.first, ::foundation::core::min(used, block.run.count)});
-            if (block.run.count <= used) return NewBlock{block.run, 0};
+            if (used != 0) old.add_run(GranuleRun{block.run.first, used});
+            if (block.run.count == used) return NewBlock{block.run, 0};
             block.list = ::foundation::core::wrapping_narrow<std::uint16_t>(block.run.count);
             return NewBlock{block.run, block.run.count - used};
         }
@@ -849,9 +882,15 @@ public:
                 pass_ = run.above;
                 continue;
             }
+            if (run.state.load_acquire() == RunState::live) {
+                look_behind_(pass_);
+                pass_ = run.above;
+                continue;
+            }
             std::uint32_t const end = run.run.end();
             pass_at_ = ::foundation::core::max(pass_at_, run.run.first);
-            if (run.state.load_acquire() == RunState::hole) {
+            bool const is_rest = run.state.load_acquire() == RunState::rest;
+            if (is_rest || run.state.load_acquire() == RunState::hole) {
                 if ((run.frames & RunFrames::kWritten) == 0) {
                     write_frames_(pass_);
                     words -= ::foundation::core::min(words, run.run.count / kGranulesOfWord);
@@ -865,6 +904,12 @@ public:
                     most -= due.count;
                     static_cast<void>(in_call_.append(due).expect("the test above found the room"));
                 }
+            }
+            if (is_rest) {
+                // The call takes frames of the rest, so its granules stay out of each list until the next step.
+                if (in_call_.size() != 0) return PassEnd::goes_on;
+                join_rest_(pass_);
+                continue;
             }
             pass_ = run.above;
         }
@@ -1154,6 +1199,14 @@ private:
             bits.aged &= ~mask;
         });
     }
+    // Marks each granule of the run as one whose frame is due.  Complexity: O(n) for n words.
+    void set_due_(GranuleRun run) noexcept {
+        each_word_(run, [this](std::uint32_t word, std::uint64_t mask) noexcept {
+            GranuleWord& bits = word_at_(word);
+            bits.framed |= mask;
+            bits.aged |= mask;
+        });
+    }
     // Writes the bits of a warm run that has none.  The run stays warm.  Complexity: O(n) for n words, and O(1) for a run with
     // its bits.
     [[gnu::noinline]] void write_frames_(RunSlot slot) noexcept {
@@ -1305,7 +1358,9 @@ private:
     void start_in_slot_(RunSlot slot, std::uint32_t count) noexcept {
         leave_slot_list_(slot);
         RunRecord& block = run_(slot);
-        block.before = RunSlot{block.run.count};
+        std::uint32_t const framed = block.list;
+        block.before = RoomOfBlock{.count = block.run.count, .framed = framed > count ? framed : 0U}.word();
+        block.list = ::foundation::core::wrapping_narrow<std::uint16_t>(::foundation::core::min(framed, count));
         block.run.count = count;
         block.written = ::foundation::core::max(block.written, written_part_(count));
         block.frames = RunFrames::kInSlot;
@@ -1317,7 +1372,13 @@ private:
     CRUCIBLE_INLINE void give_slot_(RunSlot slot, GranuleRun run) noexcept {
         RunRecord& block = run_(slot);
         if ((block.frames & RunFrames::kInSlot) != 0) [[likely]] {
-            block.run.count = static_cast<std::uint32_t>(block.before);
+            RoomOfBlock const room = RoomOfBlock::of(block.before);
+            block.run.count = room.count;
+            if (room.framed != 0) [[unlikely]] {
+                // The owner gave the frames of its own granules back, and the ones behind them are still there.
+                if (block.list != run.count) return end_room_(slot, GranuleRun{run.end(), room.framed - run.count});
+                block.list = ::foundation::core::wrapping_narrow<std::uint16_t>(room.framed);
+            }
         } else {
             // The record of a slot tells its frames, so no granule of it has a bit.
             drop_bits_(run);
@@ -1364,16 +1425,8 @@ private:
         RunRecord& one = run_(slot);
         GranuleRun const used{one.run.first, one.list};
         std::uint32_t const rest = one.run.count - used.count;
+        if (rest != 0 && are_rooms_ended_.load_acquire()) return end_room_(slot, used);
         NoOldRuns old{};
-        if (rest != 0 && are_rooms_ended_.load_acquire()) {
-            // The whole room goes into a hole, as in end_slot_.
-            first_warm_ = noted_;
-            static_cast<void>(set_frames_(used, old));
-            one.frames = RunFrames::kWritten;
-            one.before = RunSlot::none;
-            static_cast<void>(free_run_(slot, one.run, RunFrames::kWritten));
-            return;
-        }
         if (rest != 0) {
             RunSlot const gap = take_record_();
             put_beside_(records_, gap, slot, one.above);
@@ -1387,6 +1440,70 @@ private:
         static_cast<void>(set_frames_(used, old));
         one.before = RunSlot::none;
         static_cast<void>(free_run_(slot, used, RunFrames::kWarm | RunFrames::kWritten));
+    }
+    // Makes a hole of the whole room of a slot.  Only the framed granules of it have a frame.  A note of the time before the
+    // slot can name granules there that lost their frames, so no earlier note tells of a warm place.  Complexity: O(n) for n
+    // words of the bits.
+    [[gnu::noinline]] void end_room_(RunSlot slot, GranuleRun framed) noexcept {
+        RunRecord& one = run_(slot);
+        NoOldRuns old{};
+        first_warm_ = noted_;
+        static_cast<void>(set_frames_(framed, old));
+        one.frames = RunFrames::kWritten;
+        one.before = RunSlot::none;
+        static_cast<void>(free_run_(slot, one.run, RunFrames::kWritten));
+    }
+    // The look of a pass at a live block.  A short block can stand in the slot of a long one for a long time, and no free
+    // slot tells of the frames behind it.  The first pass marks the block.  The next one cuts the rest of the room off, and
+    // its frames are due at once.  Complexity: O(1), and O(n) for n words of the bits for a cut.
+    void look_behind_(RunSlot slot) noexcept {
+        RunRecord& block = run_(slot);
+        RoomOfBlock const room = RoomOfBlock::of(block.before);
+        if (room.framed == 0) return;
+        if (!room.is_old) {
+            block.before = RoomOfBlock{.count = room.count, .framed = room.framed, .is_old = true}.word();
+            return;
+        }
+        std::uint32_t const own = block.run.count;
+        RunSlot const behind = take_record_();
+        put_beside_(records_, behind, slot, block.above);
+        RunRecord& rest = run_(behind);
+        rest.run = GranuleRun{block.run.end(), room.count - own};
+        rest.frames = RunFrames::kWritten;
+        rest.before = RunSlot::none;
+        rest.state.store_release(RunState::rest);
+        set_due_(GranuleRun{block.run.end(), room.framed - own});
+        block.before = RoomOfBlock{.count = own}.word();
+    }
+    // Gives the rest of a room back to the slot in front of it, whose block can be a different one by now.  With a frame that
+    // the kernel did not take, and with no such slot, the rest becomes a hole.  The pass goes on behind it.  Complexity: O(n)
+    // for n words of the bits.
+    void join_rest_(RunSlot slot) noexcept {
+        RunRecord const& rest = run_(slot);
+        RunSlot const below = rest.below;
+        RunRecord& lower = run_(below);
+        RunState const state = lower.state.load_acquire();
+        bool const is_slot = state == RunState::slot;
+        bool const is_block = state == RunState::live || state == RunState::returned;
+        RoomOfBlock room = is_slot  ? RoomOfBlock{.count = lower.run.count}
+                         : is_block ? RoomOfBlock::of(lower.before)
+                                    : RoomOfBlock{};
+        bool const has_slot = room.is_room() && room.count + rest.run.count <= RoomOfBlock::kMostGranules;
+        if (!has_slot || count_frames(rest.run) != 0) {
+            static_cast<void>(free_run_(slot, rest.run, RunFrames::kWritten));
+            return;
+        }
+        room.count += rest.run.count;
+        if (is_slot) {
+            lower.run.count = room.count;
+        } else {
+            lower.before = room.word();
+        }
+        RunSlot const above = rest.above;
+        lower.above = above;
+        run_(above).below = below;
+        drop_run_(records_, slot, below);
+        pass_ = above;
     }
     CRUCIBLE_INLINE void link_slot_(RunSlot slot) noexcept {
         RunRecord& one = run_(slot);
@@ -1406,11 +1523,7 @@ private:
         first_warm_ = noted_;
         leave_slot_list_(slot);
         RunRecord& one = run_(slot);
-        each_word_(GranuleRun{one.run.first, one.list}, [this](std::uint32_t word, std::uint64_t mask) noexcept {
-            GranuleWord& bits = word_at_(word);
-            bits.framed |= mask;
-            bits.aged |= mask;
-        });
+        set_due_(GranuleRun{one.run.first, one.list});
         one.frames = RunFrames::kWritten;
         one.before = RunSlot::none;
         static_cast<void>(free_run_(slot, one.run, RunFrames::kWritten));

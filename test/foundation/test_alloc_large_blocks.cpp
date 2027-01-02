@@ -12,6 +12,8 @@
 //     A refused move leaves the pages, and the process makes no more moves.  A process that sets a limit of its address
 //     space or of its data makes no move, because the kernel could then end the map of the chunk and give no new one.
 //     A zeroed take reads zero in the place of a refused move too.
+//   - A small block in the slot of a long one that the program wrote whole: the purge takes the pages behind it, and a later
+//     zeroed take of the long block reads zero in each page.
 //   - A kernel that answers no question about a page: each block counts as a full one.
 //   - A dying slot whose first pages move and whose other pages the kernel refuses to take: a later zeroed take there reads
 //     zero, and the account of the process follows the frames that the space tells of.
@@ -822,6 +824,35 @@ void late_size_waits_after_its_first_answer(TestRunnerCtx const& test) {
     pass(test, "  late_size_waits_after_its_first_answer: PASSED\n");
 }
 
+// A program that leaves its blocks empty writes one long block whole.  A small block then lives in the slot of it, and the
+// purge takes the pages behind the small one.
+void small_block_holds_its_own_pages(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        constexpr std::size_t kLong = 128 * kMiB;
+        constexpr std::size_t kSmall = 4 * kMiB;
+        learn_empty_blocks(test, kLong);
+        learn_empty_blocks(test, kSmall);
+        alloc::AddressWord const full = take(kLong);
+        write_words(test, full, kLong, kPageBytes, 2);
+        give(test, full, kLong);
+        alloc::AddressWord const small = take(kSmall);
+        write_words(test, small, kSmall, kPageBytes, 3);
+        CRUCIBLE_TEST_ASSERT(test, small == full && resident_at(test, small, kSmall) >= kLong);
+        std::uint64_t const held = alloc::process_held_memory.held().raw();
+        static_cast<void>(TestPurger::run_period());
+        alloc::PurgeCensus const second = TestPurger::run_period();
+        CRUCIBLE_TEST_ASSERT(test, second.returned_bytes.raw() >= kLong - kSmall);
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_held_memory.held().raw() + second.returned_bytes.raw() == held);
+        CRUCIBLE_TEST_ASSERT(test, resident_at(test, small, kSmall) < 2 * kSmall);
+        CRUCIBLE_TEST_ASSERT(test, holds_words(test, small, kSmall, kPageBytes, 3));
+        // The room is whole again, and the long block has no old byte behind the small one.
+        give(test, small, kSmall);
+        alloc::AddressWord const next = alloc::process_large_blocks.take_zeroed(core::ByteCount{kLong});
+        CRUCIBLE_TEST_ASSERT(test, next == full && holds_words(test, next, kLong, kPageBytes, 0));
+    });
+    pass(test, "  small_block_holds_its_own_pages: PASSED\n");
+}
+
 // The kernel answers no question about a page.  Then each block counts as a full one, so a program that fills its blocks holds
 // their frames alone.
 void refused_question_keeps_the_exact_places(TestRunnerCtx const& test) {
@@ -1566,6 +1597,7 @@ void run_each_case_of_one_thread() noexcept {
     refused_growth_ends_the_rooms(test);
     late_size_waits_after_its_first_answer(test);
     half_empty_size_keeps_its_place(test);
+    small_block_holds_its_own_pages(test);
     refused_question_keeps_the_exact_places(test);
     slot_gives_its_pages_to_the_exact_places(test);
     moved_pages_keep_their_offset(test);

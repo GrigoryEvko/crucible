@@ -6,6 +6,8 @@
 //   - A block with an exact place and old frames gives the ones behind its written part back when it becomes a slot.
 //   - After a change to full blocks, a slot gives its frames back with its block, and no exact place starts in it.
 //   - Two passes with no block in a slot make a hole of it, and its frames go away.
+//   - A small block lives in the slot of a long one.  The second pass takes the frames behind it, and the slot has its whole
+//     room again.  The block can die during that call, the kernel can refuse the call, and the size can turn full.
 //   - A question about a kept block ends when the purge returns frames before it.
 //   - The rooms end one time.  Then each free slot is a part of a hole, and each later block has an exact place.
 //     A note of the time before the slot tells of no warm place then.
@@ -150,6 +152,24 @@ void take_gets_the_slot_that_fits(TestRunnerCtx const& test) {
     pass(test, "  take_gets_the_slot_that_fits: PASSED\n");
 }
 
+// A thread of another node uses a place only when it has most of the frames that the program writes.  The written part of a
+// slot can be longer than the block.
+void long_slot_has_each_frame_of_a_short_block(TestRunnerCtx const& test) {
+    constexpr std::uint32_t kLong = 200;
+    constexpr std::uint32_t kShort = 100;
+    SlotSpace held{};
+    LargeSpace& space = held.space;
+    teach(test, space, kLong, 1);
+    teach(test, space, kShort, 1);
+    GranuleRun const block = take_granules(space, kLong);
+    space.give(block);
+    alloc::FreePlace place = space.take(kShort);
+    CRUCIBLE_TEST_ASSERT(test, place.first() == block.first && space.has_most_frames(place));
+    space.put_back(static_cast<alloc::FreePlace&&>(place));
+    CRUCIBLE_TEST_ASSERT(test, space.census().is_whole && space.census().framed_granules == kLong);
+    pass(test, "  long_slot_has_each_frame_of_a_short_block: PASSED\n");
+}
+
 void old_frames_of_an_exact_place_go_away(TestRunnerCtx const& test) {
     SlotSpace held{};
     LargeSpace& space = held.space;
@@ -233,6 +253,87 @@ void idle_slot_becomes_a_hole(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, facts.framed_granules == kCount);
     space.give(busy);
     pass(test, "  idle_slot_becomes_a_hole: PASSED\n");
+}
+
+// The ends of a small block that stands in the slot of a long one: it lives on, it dies while a call takes the frames behind
+// it, the kernel refuses that call, or its size turns full.
+enum class SmallBlockEnd : std::uint8_t {
+    lives,
+    dies_in_the_call,
+    in_a_refused_call,
+    turns_full
+};
+
+// The frames behind the small block go back at the second pass.  Then the slot has its whole room again, so the next long
+// block starts at the same granule.
+void frames_behind_a_live_block_go_back(TestRunnerCtx const& test) {
+    constexpr std::uint32_t kLong = 4096;
+    constexpr std::uint32_t kSmall = 64;
+    for (SmallBlockEnd const kind :
+         core::FixedArray<SmallBlockEnd, 4>{SmallBlockEnd::lives, SmallBlockEnd::dies_in_the_call,
+                                            SmallBlockEnd::in_a_refused_call, SmallBlockEnd::turns_full}) {
+        SlotSpace held{};
+        LargeSpace& space = held.space;
+        auto const framed = [&space, &test] noexcept {
+            alloc::LargeSpace::Census const facts = space.census();
+            CRUCIBLE_TEST_ASSERT(test, facts.is_whole);
+            return facts.framed_granules;
+        };
+        teach(test, space, kLong, alloc::kEmptiest);
+        teach(test, space, kSmall, alloc::kEmptiest);
+        GranuleRun const long_one = take_granules(space, kLong);
+        space.give(long_one);
+        GranuleRun const small = take_granules(space, kSmall);
+        CRUCIBLE_TEST_ASSERT(test, small.first == long_one.first && framed() == kLong);
+        std::uint32_t const top = space.top();
+        if (kind == SmallBlockEnd::turns_full) {
+            while (!space.habit(kSmall).fills_blocks())
+                answer(space, kSmall, 0);
+            GranuleRun const due = space.frames_to_drop(small);
+            CRUCIBLE_TEST_ASSERT(test, due == small);
+            space.start_slot(small, due);
+            space.give(small);
+            // The granules behind the small block are a part of a hole with its bits, so each later exact place can use them.
+            CRUCIBLE_TEST_ASSERT(test, framed() == kLong - kSmall && space.census().slots == 0);
+            CRUCIBLE_TEST_ASSERT(test, run_pass(space) + run_pass(space) == kLong - kSmall && framed() == 0);
+            continue;
+        }
+        CRUCIBLE_TEST_ASSERT(test, run_pass(space) == 0 && framed() == kLong);
+        if (kind == SmallBlockEnd::lives) {
+            CRUCIBLE_TEST_ASSERT(test, run_pass(space) == kLong - kSmall && framed() == kSmall);
+            CRUCIBLE_TEST_ASSERT(test, space.census().blocks == 1 && space.census().holes == 0);
+            space.give(small);
+            CRUCIBLE_TEST_ASSERT(test, take_granules(space, kLong) == long_one && space.top() == top);
+            continue;
+        }
+        space.start_pass();
+        CRUCIBLE_TEST_ASSERT(test, space.step_pass(512) == alloc::PassEnd::goes_on);
+        GranuleRun const in_call = *space.runs_in_call().get(0).expect("the call has the granules behind the block");
+        CRUCIBLE_TEST_ASSERT(test, space.runs_in_call().size() == 1 && in_call == (GranuleRun{small.end(), 512}));
+        if (kind == SmallBlockEnd::dies_in_the_call) {
+            // No take gets a granule of the call.  The slot serves another small block, and a long one opens a new room.
+            space.give(small);
+            GranuleRun const next = take_granules(space, kSmall);
+            GranuleRun const other = take_granules(space, kLong);
+            CRUCIBLE_TEST_ASSERT(test, next == small && other.first == top && !other.overlaps(in_call));
+            space.end_call([](std::size_t) noexcept { return false; });
+            CRUCIBLE_TEST_ASSERT(test, framed() == kLong + kLong - 512);
+            CRUCIBLE_TEST_ASSERT(test, run_pass(space) == kLong - kSmall - 512 && framed() == kLong + kSmall);
+            space.give(next);
+            CRUCIBLE_TEST_ASSERT(test, take_granules(space, kLong) == long_one);
+            continue;
+        }
+        // The kernel refuses each call of this pass.  A slot tells of no frame behind its longest block, so the granules
+        // become a hole with their bits, and a later pass takes their frames.
+        for (alloc::PassEnd end = alloc::PassEnd::goes_on; end == alloc::PassEnd::goes_on;) {
+            space.end_call([](std::size_t) noexcept { return true; });
+            end = space.step_pass(512);
+        }
+        CRUCIBLE_TEST_ASSERT(test, framed() == kLong && space.census().holes == 1);
+        CRUCIBLE_TEST_ASSERT(test, run_pass(space) + run_pass(space) == kLong - kSmall && framed() == kSmall);
+        CRUCIBLE_TEST_ASSERT(test, space.holds_block(small) && space.census().blocks == 1);
+    }
+    pass(test, "  frames_behind_a_live_block_go_back: PASSED\n");
 }
 
 // A give keeps its block for the question of the next take.  When the purge returns frames before that, no question is about
@@ -491,6 +592,7 @@ public:
             give(test, live_count_ - 1);
             check(test);
         }
+        has_refusals_ = false;
         for (std::uint32_t passes = 0; passes < 3;)
             passes += step_pass(test, 512) == alloc::PassEnd::through ? 1U : 0U;
         // A slot with no frame can stay, because it costs only addresses.
@@ -657,13 +759,17 @@ private:
     alloc::PassEnd step_pass(TestRunnerCtx const& test, std::uint32_t most) noexcept {
         drain();
         alloc::PassEnd const end = space().step_pass(most);
+        // The kernel refuses one run of four, one bit for the rank of each run.
+        std::uint32_t const refused = has_refusals_ ? draws_.next_word() & draws_.next_word() : 0U;
+        std::uint32_t rank = 0;
         for (GranuleRun const& run : space().runs_in_call()) {
             for (std::uint32_t at = 0; at < live_count_; ++at)
                 CRUCIBLE_TEST_ASSERT(test, !live_.at(LiveIndex::mask(at)).overlaps(run));
+            if ((refused >> rank++ & 1U) != 0) continue;
             set_frames(run, 0);
             held_ -= run.count;
         }
-        space().end_call([](std::size_t) noexcept { return false; });
+        space().end_call([refused](std::size_t at) noexcept { return (refused >> at & 1U) != 0; });
         if (end == alloc::PassEnd::through) space().start_pass();
         return end;
     }
@@ -675,6 +781,7 @@ private:
     core::FixedArray<std::uint32_t, kOctaves> emptiness_{};
     core::FixedArray<std::uint32_t, kFewLengths> lengths_{};
     bool has_few_lengths_ = false;
+    bool has_refusals_ = true;
     // One step of this many changes the habits.
     std::uint32_t steps_of_habit_ = 1;
     std::uint32_t live_count_ = 0;
@@ -723,9 +830,11 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     slot_keeps_its_start(test);
     take_gets_the_slot_that_fits(test);
+    long_slot_has_each_frame_of_a_short_block(test);
     old_frames_of_an_exact_place_go_away(test);
     change_to_full_blocks_empties_the_slots(test);
     idle_slot_becomes_a_hole(test);
+    frames_behind_a_live_block_go_back(test);
     full_block_answers_for_its_size_alone(test);
     first_slot_stands_at_the_noted_place(test);
     returned_frames_end_the_question(test);
