@@ -956,8 +956,8 @@ public:
                 end_slot_(slot_heads_.at(SlotListIndex::mask(list)));
         return true;
     }
-    // True when a slot can have frames for the exact cut.  For the thread with the turn.
-    [[nodiscard]] bool has_full_slots() const noexcept { return has_full_slots_; }
+    // True when a free slot can have frames for the exact cut.  Any thread calls it.
+    [[nodiscard]] bool has_full_slots() const noexcept { return has_full_slots_.load_acquire(); }
     // Keeps the block of a take for the question of the next one, and gives the block of the take before it, or none.  Only
     // for an unknown habit.
     [[nodiscard]] GranuleRun swap_sample(GranuleRun run) noexcept {
@@ -1001,7 +1001,8 @@ public:
     // Keeps the habit of an answer about a block of the count, and sets the wait for the next question.
     void note_answer(std::uint32_t count, HabitAnswer answer) noexcept {
         ::foundation::core::Atomic<BlockHabit>& own = habits_[octave_of(count)];
-        static_cast<void>(own.exchange_acq_rel(answer.habit));
+        bool const was_full = own.exchange_acq_rel(answer.habit).fills_blocks();
+        if (answer.habit.fills_blocks() && !was_full) has_full_slots_.store_release(true);
         // The exchange reads the habit of end_rooms on another thread, so this load sees the end of the rooms too.
         if (are_rooms_ended_.load_acquire()) [[unlikely]]
             own.store_release(BlockHabit::of_full_blocks());
@@ -1286,7 +1287,6 @@ private:
         }
         if (fills_its_blocks_(run.count) && block.list != 0) [[unlikely]]
             return split_slot_(slot);
-        has_full_slots_ = true;
         link_slot_(slot);
     }
     void leave_slot_list_(RunSlot slot) noexcept {
@@ -1299,16 +1299,19 @@ private:
         }
         slot_heads_.set(SlotListIndex::mask(list_of_(one.written)), after);
     }
+    [[nodiscard]] CRUCIBLE_INLINE bool has_frames_of_full_blocks_(RunSlot slot) const noexcept {
+        std::uint32_t const longest = run_(slot).list;
+        return longest >= kFewestGranules && fills_its_blocks_(longest);
+    }
     // Makes holes of the frames of each free slot whose octave fills its blocks now, and true when there was one.
     // Complexity: O(n) for n free slots.
     [[nodiscard, gnu::noinline]] bool end_full_slots_() noexcept {
-        if (!has_full_slots_) return false;
-        has_full_slots_ = false;
+        if (!has_full_slots_.exchange_acq_rel(false)) return false;
         bool is_any = false;
         for (std::uint32_t list = 1; list < kSlotListCount; ++list) {
             for (RunSlot slot = slot_heads_.at(SlotListIndex::mask(list)); slot != RunSlot::none;) {
                 RunSlot const after = run_(slot).next.load_acquire();
-                if (run_(slot).list >= kFewestGranules && fills_its_blocks_(run_(slot).list)) {
+                if (has_frames_of_full_blocks_(slot)) {
                     leave_slot_list_(slot);
                     split_slot_(slot);
                     is_any = true;
@@ -1726,8 +1729,9 @@ private:
     // The last block of each octave while its habit is unknown.
     ::foundation::core::Atomic<std::uint64_t> samples_[kOctaves]{};
     ::foundation::core::FixedArray<RunSlot, kSlotListCount> slot_heads_{};
-    // True after a give made a slot, until the exact cut looked at all of them.
-    bool has_full_slots_ = false;
+    // True after an octave turned full, until the exact cut looked at all free slots.  A live slot of that time gives its
+    // frames to its later blocks, or a pass takes them.
+    ::foundation::core::Atomic<bool> has_full_slots_{false};
     // The granules of the room of the next slot, and true after the kernel refused to open one.
     std::uint32_t room_ = 0;
     ::foundation::core::Atomic<bool> are_rooms_ended_{false};
