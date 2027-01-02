@@ -167,6 +167,24 @@ void note_finds_its_place_behind_other_records(TestRunnerCtx const& test) {
     pass(test, "  note_finds_its_place_behind_other_records: PASSED\n");
 }
 
+// Two free blocks of one count each have a note.  The first take uses the note of the last one, and the second take uses the
+// other note.  With no note, the block would stand at the start of its hole.
+void each_note_serves_one_block(TestRunnerCtx const& test) {
+    Table const table{};
+    LargeSpace space{};
+    space.start(units(0, 1), table.place());
+    GranuleRun const front = take(space, 6);
+    GranuleRun const low = take(space, 7);
+    static_cast<void>(take(space, 1));
+    GranuleRun const high = take(space, 7);
+    static_cast<void>(take(space, 1));
+    space.give(front);
+    space.give(low);
+    space.give(high);
+    CRUCIBLE_TEST_ASSERT(test, take(space, 7) == high && take(space, 7) == low && space.census().is_whole);
+    pass(test, "  each_note_serves_one_block: PASSED\n");
+}
+
 // The hole at the end is in the list of its count behind a shorter one, so the lists do not show it.
 void last_hole_serves_behind_a_short_one(TestRunnerCtx const& test) {
     Table const table{};
@@ -469,6 +487,32 @@ void frames_of_a_hole_go_away(TestRunnerCtx const& test) {
 }
 
 // A space of 19 units gives frames while at least 10 of them are free.
+// A take leaves ten granules of a long hole, and they are still in the list of the long one.  The search of a chunk begins at
+// the lists of the longest holes, and it goes on behind that short hole.
+void chunk_looks_behind_a_shorter_hole(TestRunnerCtx const& test) {
+    constexpr std::size_t kHoles = 8;
+    constexpr std::uint32_t kRest = 10;
+    Table const table{};
+    LargeSpace space{};
+    space.start(units(0, 1), table.place());
+    GranuleRun const longest = take(space, 4);
+    static_cast<void>(take(space, 1));
+    core::FixedArray<GranuleRun, kHoles> blocks{};
+    for (core::Index<kHoles> const at : core::IndexRange<kHoles>{}) {
+        blocks.set(at, take(space, 2));
+        static_cast<void>(take(space, 1));
+    }
+    space.give(longest);
+    for (GranuleRun const& block : blocks)
+        space.give(block);
+    CRUCIBLE_TEST_ASSERT(test, take_granules(space, longest.count - kRest).first == longest.first);
+    alloc::FreePlace place = space.take_framed(kUnit);
+    CRUCIBLE_TEST_ASSERT(test, !place.is_empty() && place.first() > longest.end() && space.census().is_whole);
+    space.give_unframed(std::move(place));
+    CRUCIBLE_TEST_ASSERT(test, space.census().is_whole);
+    pass(test, "  chunk_looks_behind_a_shorter_hole: PASSED\n");
+}
+
 void busy_space_keeps_its_frames(TestRunnerCtx const& test) {
     Table const table{};
     LargeSpace space{};
@@ -912,6 +956,7 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     block_comes_back_at_its_place(test);
     note_finds_its_place_behind_other_records(test);
+    each_note_serves_one_block(test);
     last_hole_serves_behind_a_short_one(test);
     last_hole_serves_behind_one_in_a_call(test);
     granule_waits_two_passes(test);
@@ -923,6 +968,7 @@ int main() {
     granule_of_a_call_goes_to_no_block(test);
     short_take_tells_what_is_left(test);
     frames_of_a_hole_go_away(test);
+    chunk_looks_behind_a_shorter_hole(test);
     busy_space_keeps_its_frames(test);
     open_place_needs_no_call(test);
     for (std::uint64_t seed = 1; seed <= 4; ++seed)

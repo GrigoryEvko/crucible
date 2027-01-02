@@ -68,8 +68,7 @@
 //   kHostChunkDecay each, so the frames of a free block go back after at most two of them.  The purger of the free slabs
 //   and spans does it too.  One step gives back at most kLargePurgeGranules granules with one call of the kernel.
 //   Each granule counts as held memory from the take that can write it to the call that gives its frame back
-//   (foundation/alloc/HeldMemory.h).  A take of granules that count already looks at the limit of the helper, because a
-//   child of a fork has no helper and can live from the free granules of its parent.
+//   (foundation/alloc/HeldMemory.h).
 //
 // Frames for a chunk
 //   A program can free its large blocks and then take many small ones.  The purge returns the frames of the free granules
