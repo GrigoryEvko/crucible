@@ -206,6 +206,9 @@ print("the process ends with live tensors", flush=True)
 THREADS = PRELUDE + """
 turn_on()
 with CrucibleNative():
+    # The first large block of a process reserves the range of these blocks.  A thread that takes one during that step gets a
+    # span, which starts 64 bytes later.  So this block comes before the threads.
+    assert is_of_the_heap(make_large(0))
     made = []
     def make(start):
         made.append([torch.full((count,), count + start) for count in range(1, 400)] + [make_large(start)])
