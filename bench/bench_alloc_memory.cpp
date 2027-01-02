@@ -581,16 +581,26 @@ template <class A>
 #if defined(CRUCIBLE_BENCH_MIMALLOC)
         case Allocator::mimalloc:
             return run_with<bench_alloc::MimallocAdapter>(cell);
+#else
+        case Allocator::mimalloc:
+            break;
 #endif
 #if defined(CRUCIBLE_BENCH_JEMALLOC)
         // The start of the process sets the background threads (environment_of()).
         case Allocator::jemalloc:
         case Allocator::jemalloc_bg:
             return run_with<bench_alloc::JemallocAdapter>(cell);
+#else
+        case Allocator::jemalloc:
+        case Allocator::jemalloc_bg:
+            break;
 #endif
 #if defined(CRUCIBLE_BENCH_SNMALLOC)
         case Allocator::snmalloc:
             return run_with<bench_alloc::SnmallocAdapter>(cell);
+#else
+        case Allocator::snmalloc:
+            break;
 #endif
         case Allocator::glibc:
             return run_with<bench_alloc::GlibcAdapter>(cell);

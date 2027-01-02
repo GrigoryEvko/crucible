@@ -219,8 +219,9 @@ template <class Calls>
     return rows;
 }
 
-// The p50 of the base over the p50 of one reference, row by row.
-void print_ratios(fixy::TextView name, Rows const& base, Rows const& reference) noexcept {
+// The p50 of the base over the p50 of one reference, row by row.  A build with no reference has no
+// caller.
+[[maybe_unused]] void print_ratios(fixy::TextView name, Rows const& base, Rows const& reference) noexcept {
     auto const print_one = [name](fixy::TextView row, double base_p50, double reference_p50) noexcept {
         if (reference_p50 <= 0.0) return;
         auto const centi = ::fixy::saturating_narrow<std::uint64_t>(base_p50 / reference_p50 * 100.0 + 0.5);

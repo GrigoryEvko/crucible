@@ -521,16 +521,20 @@ jobs:
           echo "TORCH_DIR=$TORCH_DIR" >> "$GITHUB_ENV"
           test -d "$TORCH_DIR/torch/include" || {
             echo "::error::no torch/include under $TORCH_DIR"; exit 1; }
-          # The patch targets a PyTorch source tree; the wheel's header copy is
-          # the same files, so -p1 from torch/include lands DispatchKey.h and
-          # drops in the new CrucibleState.h. Hunks for .cpp files are not
-          # present in a header tree and are expected to be skipped -- only
-          # DispatchKey.h and CrucibleState.h decide this step.
+          # The two patches target a PyTorch source tree; the wheel's header copy
+          # is the same files, so -p1 from torch/include lands DispatchKey.h and
+          # StorageImpl.h and drops in the new CrucibleState.h. Hunks for .cpp
+          # files are not present in a header tree and are expected to be skipped
+          # -- only these three headers decide this step.
           cd "$TORCH_DIR/torch/include"
-          patch -p1 -N -t --no-backup-if-mismatch \
-            < "$GITHUB_WORKSPACE/patches/pytorch-crucible-integration.patch" || true
+          for name in integration storage-generation; do
+            patch -p1 -N -t --no-backup-if-mismatch \
+              < "$GITHUB_WORKSPACE/patches/pytorch-crucible-$name.patch" || true
+          done
           test -f c10/core/CrucibleState.h || {
             echo "::error::patch did not produce c10/core/CrucibleState.h -- patches/pytorch-crucible-integration.patch no longer applies to this PyTorch"; exit 1; }
+          grep -q storage_generation_abi_version c10/core/StorageImpl.h || {
+            echo "::error::patch did not change c10/core/StorageImpl.h -- patches/pytorch-crucible-storage-generation.patch no longer applies to this PyTorch"; exit 1; }
           # The layout of the patched DispatchKey enum is checked by the
           # compiler: vessel/torch/crucible_fallback.cpp asserts that Crucible
           # exists, that it is the last functionality key, and that

@@ -20,6 +20,16 @@
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 
+/* The header of a kernel for a different processor does not define the record.
+ * This definition has the members that the program reads, so the program compiles
+ * there too.  Such a kernel has no steal_time and refuses the load. */
+#if !defined(__TARGET_ARCH_x86)
+struct kvm_steal_time {
+    __u64 steal;
+    __u32 version;
+};
+#endif
+
 /* The most CPUs of one read, and the tries of the read of one CPU.  The
  * facade of StealClock.h holds the same numbers (kStealClockMaxCpus and
  * kStealClockTries). */

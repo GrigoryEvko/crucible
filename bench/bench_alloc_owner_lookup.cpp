@@ -226,8 +226,9 @@ void print_row(fixy::TextView name, bench::Report const& measured, std::uint64_t
 using RowReports = core::FixedList<bench::Report, 12>;
 
 // Writes the p50 of a row of the base over the p50 of a reference (the
-// ratios).
-void print_ratio(fixy::TextView name, bench::Report const& base, bench::Report const& reference) noexcept {
+// ratios).  A build with no reference has no caller of it.
+[[maybe_unused]] void print_ratio(fixy::TextView name, bench::Report const& base,
+                                  bench::Report const& reference) noexcept {
     if (reference.pct.p50 <= 0.0) return;
     auto const centi = static_cast<std::uint64_t>(base.pct.p50 / reference.pct.p50 * 100.0 + 0.5);
     bench::print("  {}: {}.{}{}\n", name, centi / 100, centi % 100 / 10, centi % 10);
