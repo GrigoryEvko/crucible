@@ -697,6 +697,7 @@ private:
         case Pattern::writes_half:
         case Pattern::writes_all:
         case Pattern::writes_mixed:
+        case Pattern::writes_word_then_all:
         default:
             break;
     }
@@ -819,6 +820,7 @@ private:
             case Pattern::writes_half:
             case Pattern::writes_all:
             case Pattern::writes_mixed:
+            case Pattern::writes_word_then_all:
             default:
                 break;
         }

@@ -105,12 +105,14 @@ enum class Pattern : std::uint8_t {
     // Large blocks of many sizes, from a 16th of the size to less than the size.  A
     // drawn block goes for each one that needs its room, and the program writes a part
     // of each block: one word, a tenth, a half, each page, or each page of about every
-    // second one and one word of the others (bench_alloc_cells_writers.cpp).
+    // second one and one word of the others.  The last one writes one word of each block
+    // first, and later it writes each page (bench_alloc_cells_writers.cpp).
     writes_word,
     writes_tenth,
     writes_half,
     writes_all,
     writes_mixed,
+    writes_word_then_all,
 };
 
 // True for the work of threads that take turns.
@@ -128,7 +130,8 @@ enum class Pattern : std::uint8_t {
 // True for a program that writes a part of its blocks.
 [[nodiscard]] constexpr bool writes_a_part(Pattern pattern) noexcept {
     return pattern == Pattern::writes_word || pattern == Pattern::writes_tenth || pattern == Pattern::writes_half
-        || pattern == Pattern::writes_all || pattern == Pattern::writes_mixed;
+        || pattern == Pattern::writes_all || pattern == Pattern::writes_mixed
+        || pattern == Pattern::writes_word_then_all;
 }
 
 // True for a pattern whose work has a runner of its own, with no count of the calls.
@@ -276,11 +279,11 @@ consteval void add_programs(CellTable& table) {
     add_cell(table, Pattern::program_bert_new_lengths, 326432256, 924773376);
 }
 
-// The same takes and gives with five written parts.
+// The same takes and gives with six ways to write the blocks.
 consteval void add_writers(CellTable& table) {
     for (Pattern const pattern :
-         ::fixy::FixedArray<Pattern, 5>{Pattern::writes_word, Pattern::writes_tenth, Pattern::writes_half,
-                                        Pattern::writes_all, Pattern::writes_mixed})
+         ::fixy::FixedArray<Pattern, 6>{Pattern::writes_word, Pattern::writes_tenth, Pattern::writes_half,
+                                        Pattern::writes_all, Pattern::writes_mixed, Pattern::writes_word_then_all})
         add_cell(table, pattern, 64 * kMebibyte, 256 * kMebibyte);
 }
 

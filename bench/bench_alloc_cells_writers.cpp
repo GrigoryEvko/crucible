@@ -9,13 +9,17 @@
 //   written part differs.
 //   The part starts at the first byte: one word, a tenth, a half, or the whole block.  The
 //   program writes one word into each page of it.  In the mixed program, a draw makes
-//   about each second block a full one, and the others get one word.
+//   about each second block a full one, and the others get one word.  The program that
+//   changes writes one word of each block for the first third of the steps, and each page
+//   of each later block.
 //
 // Values
 //   An allocator can place the blocks as if each one were full.  Then a program that
 //   writes little takes a page fault at nearly each take, and the pages of all the
 //   earlier places stay in the process.  The faults and the peak show it, and no cell
 //   with full blocks does.
+//   An allocator that learns what the program writes has pages at the places of the time
+//   before.  The faults of the program that changes show if its later blocks get them.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -33,6 +37,8 @@ namespace alloc_cells {
 namespace {
 
 constexpr std::size_t kSteps = 2000;
+// The steps of the program that changes, before it fills its blocks.
+constexpr std::size_t kStepsOfWord = kSteps / 3;
 // The steps from one reading of the process to the next one.
 constexpr std::size_t kStepsOfReading = 50;
 constexpr std::size_t kMostLive = 1024;
@@ -67,6 +73,8 @@ public:
         return blocks_.exchange(position, ::fixy::Option<Unwritten>{}).expect("a program gives only a live block");
     }
     void give(Unwritten block) noexcept { live_ -= block.size(); }
+    // The program that changes writes each page of each later block.
+    void fill_later_blocks() noexcept { fills_blocks_ = true; }
 
     [[nodiscard]] std::uint64_t live_peak() const noexcept { return live_peak_; }
 
@@ -77,6 +85,7 @@ private:
         if (pattern_ == Pattern::writes_tenth) return bytes / 10;
         if (pattern_ == Pattern::writes_half) return bytes / 2;
         if (pattern_ == Pattern::writes_mixed) return draws_.next() % 2 == 0 ? bytes : kWord;
+        if (pattern_ == Pattern::writes_word_then_all) return fills_blocks_ ? bytes : kWord;
         return bytes;
     }
 
@@ -85,6 +94,7 @@ private:
     ::fixy::HeapArray<::fixy::Option<Unwritten>> blocks_;
     std::uint64_t live_ = 0;
     std::uint64_t live_peak_ = 0;
+    bool fills_blocks_ = false;
 };
 
 }  // namespace
@@ -99,6 +109,7 @@ ProgramCounts run_writer(Cell const& cell) noexcept {
     Reading most = most_of(base, read_process());
     for (std::size_t step = 1; step <= kSteps; ++step) {
         blocks.turn_over(place);
+        if (step == kStepsOfWord) place.fill_later_blocks();
         if (step % kStepsOfReading == 0) most = most_of(most, read_process());
     }
     blocks.empty(place);
