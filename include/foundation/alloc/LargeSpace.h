@@ -1378,6 +1378,8 @@ private:
         std::uint32_t const rest = one.run.count - used.count;
         NoOldRuns old{};
         if (rest != 0 && are_rooms_ended_.load_acquire()) {
+            // The whole room goes into a hole, as in end_slot_.
+            first_warm_ = noted_;
             static_cast<void>(set_frames_(used, old));
             one.before = RunSlot::none;
             static_cast<void>(free_run_(slot, one.run, RunFrames::kWritten));
@@ -1409,8 +1411,10 @@ private:
         slot_heads_.set(SlotListIndex::mask(list), slot);
     }
     // Makes a hole of a slot that no block used for a whole period, and joins it with the holes beside it.  The granules of
-    // its blocks can have frames, and they are due at once.  Complexity: O(n) for n words of the bits.
+    // its blocks can have frames, and they are due at once.  A note of the time before the slot can name granules there that
+    // lost their frames, so no earlier note tells of a warm place.  Complexity: O(n) for n words of the bits.
     [[gnu::noinline]] void end_slot_(RunSlot slot) noexcept {
+        first_warm_ = noted_;
         leave_slot_list_(slot);
         RunRecord& one = run_(slot);
         each_word_(GranuleRun{one.run.first, one.list}, [this](std::uint32_t word, std::uint64_t mask) noexcept {

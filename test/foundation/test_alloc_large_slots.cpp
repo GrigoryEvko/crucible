@@ -8,6 +8,7 @@
 //   - Two passes with no block in a slot make a hole of it, and its frames go away.
 //   - A question about a kept block ends when the purge returns frames before it.
 //   - The rooms end one time.  Then each free slot is a part of a hole, and each later block has an exact place.
+//     A note of the time before the slot tells of no warm place then.
 //   - Under a limit of the commits, the room of a slot is as long as its first block.
 //   - A random program with habits that change, refused calls, a pass and the end of the rooms: no two blocks share a granule,
 //     the old runs of a block cover each granule with a frame, and the count of the held granules agrees after each step.
@@ -360,6 +361,51 @@ void rooms_end_one_time(TestRunnerCtx const& test) {
     pass(test, "  rooms_end_one_time: PASSED\n");
 }
 
+// A long block and then a shorter one stood at one place, and the place became a slot, which gave the frames behind its
+// written part back.  When the rooms end, the note of the shorter block names a part of a hole, and most of its granules
+// have no frame.  The slot is free at that time, or a small block lives in it and comes back later.
+void note_of_a_slot_tells_of_no_warm_place(TestRunnerCtx const& test) {
+    constexpr std::uint32_t kLong = 256;
+    constexpr std::uint32_t kShort = 128;
+    constexpr std::uint32_t kPart = 32;
+    constexpr std::uint32_t kSmall = 40;
+    for (bool const has_small : core::FixedArray<bool, 2>{false, true}) {
+        SlotSpace held{};
+        LargeSpace& space = held.space;
+        GranuleRun const place = take_granules(space, kLong);
+        static_cast<void>(take_granules(space, 64));
+        space.give(place);
+        GranuleRun const noted = take_granules(space, kShort);
+        CRUCIBLE_TEST_ASSERT(test, noted.first == place.first);
+        space.give(noted);
+        teach(test, space, kLong, 4);
+        CRUCIBLE_TEST_ASSERT(test, take_granules(space, kLong) == place);
+        GranuleRun const due = space.frames_to_drop(place);
+        CRUCIBLE_TEST_ASSERT(test, due == (GranuleRun{place.first + kPart, kLong - kPart}));
+        space.start_slot(place, due);
+        space.give(place);
+        GranuleRun const small{place.first, kSmall};
+        if (has_small) {
+            // The written half of the small block fits the frames of the slot.
+            teach(test, space, kSmall, 2);
+            CRUCIBLE_TEST_ASSERT(test, take_granules(space, kSmall) == small);
+        }
+        CRUCIBLE_TEST_ASSERT(test, space.end_rooms());
+        if (has_small) space.give(small);
+        std::uint32_t const framed = has_small ? kSmall : kPart;
+        CRUCIBLE_TEST_ASSERT(test, space.census().is_whole && space.census().framed_granules == framed + 64);
+        alloc::ShortTake const taken = space.take_short(kShort, kOwnMark);
+        CRUCIBLE_TEST_ASSERT(test, taken.first == place.first && taken.end == alloc::ShortEnd::placed);
+        alloc::OldRuns old{};
+        alloc::NewBlock const block = space.note_frames(space.place_of(taken), old);
+        space.end_turn();
+        CRUCIBLE_TEST_ASSERT(test, block.run == noted && block.fresh == kShort - framed);
+        space.give(block.run);
+        CRUCIBLE_TEST_ASSERT(test, run_pass(space) + run_pass(space) + run_pass(space) == kShort);
+    }
+    pass(test, "  note_of_a_slot_tells_of_no_warm_place: PASSED\n");
+}
+
 // A give with a wrong count finds no block.
 void wrong_count_finds_no_block(TestRunnerCtx const& test) {
     SlotSpace held{};
@@ -614,6 +660,7 @@ int main() {
     first_slot_stands_at_the_noted_place(test);
     returned_frames_end_the_question(test);
     rooms_end_one_time(test);
+    note_of_a_slot_tells_of_no_warm_place(test);
     wrong_count_finds_no_block(test);
     limited_room_has_the_length_of_its_block(test);
     random_programs_keep_their_frames(test);
