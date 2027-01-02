@@ -3596,6 +3596,19 @@ def masked_error_cases(expect: testing.Expect) -> None:
             f"the error of a thread goes to the caller, also when an earlier item gives Stopped: {raised!r}",
             raised == "a planted error of a step" and step.stop.is_set(),
         )
+        together = threading.Barrier(3)
+
+        def meets_the_others(_: int) -> bool:
+            """Wait for the two other items, and tell if they came."""
+            try:
+                together.wait(5.0)
+            except threading.BrokenBarrierError:
+                return False
+            return True
+
+        with mock.patch.object(proc, "DEFAULT_JOBS", 1):
+            met = gate.Step(planted, step.candidate, {}).concurrently([0, 1, 2], meets_the_others)
+        expect("on a host with one CPU, items that wait for each other run at the same time", met == [True] * 3)
         try:
             step.require_problem([gate.Outcome("default", (), (), 1.0, True)])
             refused = ""
