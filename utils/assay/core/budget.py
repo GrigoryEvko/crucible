@@ -108,6 +108,13 @@ The step rules
     step-memory has the kinds compile, link and test.  STEP_COST, STEP_MEMORY
     and the constants of the kinds give the names to each judge: the module
     assay.guard.engines.buildsys.cost_budgets and the step meters.
+    step-memory also has a limit of the kind analyzer.  It is the limit of a
+    compile in a build with -fanalyzer, whose compiles take more memory
+    (limits_of_build()).  The rows of such a compile have the kind compile.
+    The two limits match a free runner of GitHub, which has 16 GB.  Its system
+    takes about 2 GB.  Each build leg runs four compiles at one time, and the
+    leg of the analyzer runs two.  So the largest compiles together take at most
+    14 GB in each leg.
 
 The step meters
     `loop step`, `loop test-step` and `loop fixture` judge each step with
@@ -150,9 +157,26 @@ STEP_MEMORY = "step-memory"
 # sanitizer and the options of a build, so the row of one build keeps nothing of a different build.
 KEYED_RULES = frozenset({STEP_MEMORY})
 COMPILE_KIND = "compile"
+ANALYZER_KIND = "analyzer"
 LINK_KIND = "link"
 FIXTURE_KIND = "fixture"
 TEST_KIND = "test"
+
+
+def limits_of_build[Limit](limits: Mapping[str, Limit], is_analyzer: bool) -> dict[str, Limit]:
+    """Return the limits that judge one build, by the kind (the step rules).
+
+    Args:
+        limits: The limit of each kind of a rule
+        is_analyzer: Whether the compiles of the build have the option -fanalyzer
+
+    Returns:
+        The limits with no kind analyzer.  In an analyzer build, its limit is the one of a compile
+    """
+    found = {kind: limit for kind, limit in limits.items() if kind != ANALYZER_KIND}
+    if is_analyzer and ANALYZER_KIND in limits:
+        found[COMPILE_KIND] = limits[ANALYZER_KIND]
+    return found
 
 
 def is_judged(output: str) -> bool:

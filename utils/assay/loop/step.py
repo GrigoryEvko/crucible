@@ -24,8 +24,9 @@ What the subcommand does
 
 Measured rules
     A compile reads the limit of the kind compile of the measured rule
-    step-memory of utils/registry.txt, and a link reads the limit of the
-    kind link (assay.core.budget, the step rules).
+    step-memory of utils/registry.txt, a compile with -fanalyzer the one of
+    the kind analyzer, and a link the one of the kind link
+    (assay.core.budget, the step rules).
       * The CPU time.  Each process of the step gets RLIMIT_CPU.  The limit
         of a compile is COMPILE_CPU_LIMIT_S, 600 s, and the limit of a link
         is LINK_CPU_LIMIT_S, 150 s.  Each limit is a hard stop for a step
@@ -180,6 +181,7 @@ from assay.readers import ccache
 
 # The measured rule of the peak memory of a step.  The kind of a step is its name, compile or link (the measured rules).
 MEMORY_RULE = cost_budget.STEP_MEMORY
+ANALYZER_OPTION = "-fanalyzer"
 # The CPU limit of each process of a compile, in seconds.  This limit is a hard stop for a compile that does not end,
 # and not a budget (the measured rules).  On 2026-11-11, the compile of bench/bench_cipher.cpp took 31.5 s of CPU time
 # at 224 jobs and 17.5 s alone.
@@ -874,7 +876,8 @@ def main(argv: list[str]) -> int:
             sys.exit(127)
     output, source = paths
     try:
-        budget = cost_meter.budget_rows(os.environ.get(REGISTRY_ENV) or REGISTRY_FILE, (MEMORY_RULE,)).get(MEMORY_RULE, {})
+        limits = cost_meter.budget_rows(os.environ.get(REGISTRY_ENV) or REGISTRY_FILE, (MEMORY_RULE,)).get(MEMORY_RULE, {})
+        budget = cost_budget.limits_of_build(limits, ANALYZER_OPTION in arguments)
     except (OSError, ValueError):
         budget = {}
     is_ccache = step == "compile" and os.path.basename(arguments[0]) == CCACHE_NAME

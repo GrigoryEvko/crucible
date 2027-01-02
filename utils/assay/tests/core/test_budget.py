@@ -52,6 +52,23 @@ def level_of(found: check_report.Finding | None) -> str:
     return "none" if found is None else found.level
 
 
+def analyzer_cases(expect: testing.Expect) -> None:
+    """Give the limits of a build with the analyzer and of each other build (the step rules)."""
+    limits = {"compile": 3.5, "analyzer": 7.0, "link": 1.0}
+    expect(
+        "a compile of an analyzer build has the limit of the kind analyzer",
+        cost_budget.limits_of_build(limits, True) == {"compile": 7.0, "link": 1.0},
+    )
+    expect(
+        "a compile of each other build has its own limit, and no judge reads the kind analyzer",
+        cost_budget.limits_of_build(limits, False) == {"compile": 3.5, "link": 1.0},
+    )
+    expect(
+        "a rule with no limit of the kind analyzer keeps its limits",
+        cost_budget.limits_of_build({"compile": 4.0}, True) == {"compile": 4.0},
+    )
+
+
 def verdict_cases(expect: testing.Expect) -> None:
     """Give the verdict of one value against the limit and a row (the verdict)."""
     cases: dict[tuple[float, float | None], str] = {
@@ -629,6 +646,7 @@ def main(argv: list[str]) -> int:
         __name__.removeprefix("assay."),
         argv,
         (
+            analyzer_cases,
             verdict_cases,
             crossing_cases,
             row_cases,

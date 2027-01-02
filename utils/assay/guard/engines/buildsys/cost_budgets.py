@@ -304,10 +304,15 @@ def budgets_of(
 ) -> tuple[dict[str, check_report.Budget], list[check_report.Finding]]:
     """Return the limit of each kind of a rule, by the kind, and an error for each kind that does not agree (the kinds).
 
-    Complexity: linear in the kinds.
+    In the build of the preset analyzer, the kind compile has the limit of the kind analyzer (assay.core.budget, the
+    step rules).  Complexity: linear in the kinds.
+
+    Raises:
+        NotApplicable: If the call gives no build directory
     """
+    is_analyzer = cost_budget.ANALYZER_KIND in configuration_name(context).split("-")
     try:
-        budgets = context.limits(rule_id)
+        budgets = cost_budget.limits_of_build(context.limits(rule_id), is_analyzer)
     except meta_runner.NotApplicable as problem:
         return {}, [input_error(rule_id, REGISTRY_FILE, f"{problem}.  Add the measured rule")]
     wanted = RULE_KINDS.get(rule_id)
