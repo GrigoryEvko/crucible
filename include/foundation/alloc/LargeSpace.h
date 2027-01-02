@@ -602,6 +602,12 @@ public:
     [[nodiscard]] std::uint32_t count_frames(FreePlace const& place) const noexcept {
         return count_run_frames_(place.slot_);
     }
+    // True when the frames of the place cover at least half of what the program writes into a block.
+    [[nodiscard]] bool has_most_frames(FreePlace const& place) const noexcept {
+        RunRecord const& block = run_(place.slot_);
+        if ((block.frames & RunFrames::kInSlot) != 0) return block.list >= block.written;
+        return 2 * count_run_frames_(place.slot_) >= block.run.count;
+    }
     // The frames of the hole that a place past the last block begins with.
     [[nodiscard]] std::uint32_t count_frames(TopPlace const& place) const noexcept {
         return place.first() == top() ? 0 : count_run_frames_(run_(RunSlot::end).below);
@@ -826,6 +832,12 @@ public:
         RunRecord const& block = run_(entry_of_(run.first).load_acquire());
         return (block.frames & RunFrames::kInSlot) == 0 || block.written <= written_part_(run.count);
     }
+    // The granules of a slot that have frames, by the habit of the program, or zero for a block with an exact place.  The
+    // owner of the live block calls it.
+    [[nodiscard]] std::uint32_t written_in_slot(std::uint32_t first) const noexcept {
+        RunRecord const& block = run_(entry_of_(first).load_acquire());
+        return (block.frames & RunFrames::kInSlot) != 0 ? block.written : 0;
+    }
     [[nodiscard]] std::uint32_t habit(std::uint32_t count) const noexcept {
         return habits_[octave_of(count)].load_acquire();
     }
@@ -861,10 +873,12 @@ public:
     static constexpr std::uint32_t kIsKnown = 128;
     // The gives until the next question, and the wait that the last question set.
     static constexpr std::uint32_t kOneLeft = 256;
-    static constexpr std::uint32_t kLeftBits = 255 * kOneLeft;
-    static constexpr std::uint32_t kOneWait = 65536;
-    // Fewer than one give in a hundred asks, so the questions do not reach the p99 of a give.
+    static constexpr std::uint32_t kLeftBits = 4095 * kOneLeft;
+    static constexpr std::uint32_t kOneWait = 4096 * kOneLeft;
+    // Fewer than one give in a hundred asks, so the questions do not reach the p99 of a give.  With full blocks the exact
+    // cut is right, and it stays good for a program whose blocks get emptier.  So a question can come much later there.
     static constexpr std::uint32_t kMostWait = 127;
+    static constexpr std::uint32_t kMostWaitOfFull = 4095;
 
 private:
     static constexpr std::uint32_t kListCount = 256;

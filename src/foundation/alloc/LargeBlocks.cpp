@@ -58,8 +58,29 @@ constexpr std::uint32_t kTurnsOfPurge = 64;
 AddressWord LargeBlocks::take_zeroed(core::ByteCount bytes) noexcept {
     OldRuns old{};
     AddressWord const block = take_<OldRuns&>(bytes, old);
-    if (block != AddressWord{0}) clear_old_(block, bytes, old);
+    if (block == AddressWord{0}) return block;
+    auto const first =
+        core::wrapping_narrow<std::uint32_t>((static_cast<std::uint64_t>(block) - first_address_()) / kGranuleBytes);
+    std::uint32_t const written = spaces_[first / kSpaceGranules].written_in_slot(first);
+    if (written != 0 && clear_slot_(block, bytes, written, old)) return block;
+    clear_old_(block, bytes, old);
     return block;
+}
+
+bool LargeBlocks::clear_slot_(AddressWord block, core::ByteCount bytes, std::uint32_t written,
+                              OldRuns const& old) noexcept {
+    std::uint32_t count = 0;
+    old.each([&count](GranuleRun run) noexcept { count += run.count; });
+    if (count <= written) return false;
+    os::Reservation& range = *reservation_.get();
+    std::uint64_t const offset = static_cast<std::uint64_t>(block) - first_address_();
+    os::CommittedRange const rest =
+        committed_part(range, offset + written * kGranuleBytes, std::uint64_t{count - written} * kGranuleBytes);
+    if (range.decommit(rest, os::PurgeKind::dont_need).is_err()) return false;
+    OldRuns front{};
+    front.add_run(GranuleRun{core::wrapping_narrow<std::uint32_t>(offset / kGranuleBytes), written});
+    clear_old_(block, bytes, front);
+    return true;
 }
 
 void LargeBlocks::clear_old_(AddressWord block, core::ByteCount bytes, OldRuns const& old) const noexcept {
@@ -162,7 +183,7 @@ FreePlace LargeBlocks::take_warm_(std::uint32_t index, std::uint32_t count) noex
     space.drain();
     FreePlace place = space.take(count);
     if (!place.is_empty()) {
-        if (2 * space.count_frames(place) >= count) return place;
+        if (space.has_most_frames(place)) return place;
         space.put_back(std::move(place));
         return FreePlace{};
     }
@@ -260,11 +281,14 @@ void LargeBlocks::ask_habit_(LargeSpace& space, GranuleRun run) noexcept {
         space.set_habit(run.count, emptiness | count * LargeSpace::kOneAnswer | marks, wait);
     };
     // Each answer that agrees doubles the wait.
-    std::uint32_t const longer = core::min(LargeSpace::kMostWait, 2 * (habit / LargeSpace::kOneWait) + 7);
+    std::uint32_t const longer = core::min(empty == 0 ? LargeSpace::kMostWaitOfFull : LargeSpace::kMostWait,
+                                           2 * (habit / LargeSpace::kOneWait) + 7);
     // The first answers: the fullest block of them gives the habit.
     if ((habit & LargeSpace::kIsKnown) == 0) {
         std::uint32_t const seen = search();
         std::uint32_t const fullest = answers == 0 ? seen : core::min(empty, seen);
+        // No block is fuller than a full one, so that answer is the last one.
+        if (fullest == 0) return keep(0, 0, LargeSpace::kIsKnown, LargeSpace::kMostWait);
         bool const is_last = answers + 1 == LargeSpace::kFirstAnswers;
         return keep(fullest, is_last ? 0 : answers + 1, is_last ? LargeSpace::kIsKnown : 0U, 0);
     }

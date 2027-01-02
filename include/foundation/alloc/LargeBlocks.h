@@ -358,6 +358,10 @@ private:
     // The turn of a space of the group, whose first space was busy, or kSpaceCount when a fork cut off each turn.
     // Complexity: O(n) for n looks at the turns, until one is free.
     [[nodiscard, gnu::cold, gnu::noinline]] std::uint32_t wait_for_space_(std::uint32_t group, TurnMark own) noexcept;
+    // Gives the frames of a block in a slot behind the written granules back to the kernel, and writes zero over the ones
+    // before.  False when the kernel refuses, such as for locked memory, and the block is as before then.
+    [[nodiscard]] bool clear_slot_(AddressWord block, ::foundation::core::ByteCount bytes, std::uint32_t written,
+                                   OldRuns const& old) noexcept;
     // Writes zero over the old granules of a block.
     void clear_old_(AddressWord block, ::foundation::core::ByteCount bytes, OldRuns const& old) const noexcept;
 
