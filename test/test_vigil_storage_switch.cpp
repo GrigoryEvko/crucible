@@ -17,16 +17,23 @@
 //   cache       two regions of the first storages in the cache do not take the loop in turns
 //   batches     a batch with a new storage in each iteration, and two batches that trade
 //               their storages, make no divergence
+//   live pool   a second buffer finds a live result in the pool: the pool ends with its region.
+//               Then two regions of the second program take turns, and each switch moves the
+//               live result inside the one block and binds the storages of its own iteration
 
 #include <crucible/Vigil.h>
 
+#include <crucible/MerkleDag.h>
 #include <crucible/OpFlags.h>
+#include <crucible/PoolAllocator.h>
+#include <crucible/ReplayEngine.h>
 #include <crucible/TensorMeta.h>
 #include <crucible/TraceRing.h>
 #include <crucible/Types.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 
 #include "vigil_harness.h"
@@ -78,10 +85,19 @@ constexpr ::fixy::FixedArray<StepMarks, 2> kEachMarks{StepMarks::none, StepMarks
 constexpr std::uint32_t kOps = 24;
 constexpr std::uint32_t kMiddle = 4;
 
-// The last op of an iteration, of two that a program can take turns with.
+// The last op of an iteration, which a program can take turns with.
 enum class LastOp : std::uint8_t {
     usual,
     other,
+    // An op of its own that reads the first batch again.
+    reads_batch,
+};
+
+// The elements of each tensor of a loop.
+enum class TensorSize : std::int64_t {
+    small = 16,
+    // A switch of region moves a live result of this size inside the pool.
+    large = 4096,
 };
 
 // The program of one iteration: the buffer that the op before the middle op reads, the one
@@ -99,13 +115,14 @@ constexpr Program kReadsAfterTheWrite{.after = Kept::written_buffer};
 constexpr Program kReadsBeforeTheWrite{.before = Kept::written_buffer};
 constexpr Program kMoreOps{.ops = kOps + 1};
 constexpr Program kOneBufferOtherLast{.after = Kept::first_buffer, .last = LastOp::other};
+constexpr Program kTwoBuffersBatchLast{.last = LastOp::reads_batch};
 
 // The iterations after which a loop of one program replays.
 constexpr std::uint32_t kWarmup = 12;
 
-[[nodiscard]] TensorMeta meta_at(std::uint64_t address) noexcept {
+[[nodiscard]] TensorMeta meta_at(std::uint64_t address, TensorSize size) noexcept {
     TensorMeta meta{};
-    meta.set_shape(crucible::vector_tensor_shape(crucible::tensor_dim(16)));
+    meta.set_shape(crucible::vector_tensor_shape(crucible::tensor_dim(::fixy::bit_cast<std::int64_t>(size))));
     meta.dtype = crucible::ScalarType::Float;
     meta.device_type = crucible::DeviceType::CPU;
     meta.device_idx = 0;
@@ -114,24 +131,40 @@ constexpr std::uint32_t kWarmup = 12;
     return meta;
 }
 
-[[nodiscard]] TensorMeta meta_of(Kept kept) noexcept { return meta_at(::fixy::bit_cast<std::uint64_t>(kept) << 16); }
+// The address of the first byte of the storage of a tensor.
+[[nodiscard]] ::fixy::Option<::fixy::RunAddress> address_of_storage(TensorMeta const& meta) noexcept {
+    for (crucible::TensorData const data : crucible::storage_address(meta))
+        return ::fixy::some(data.address());
+    return ::fixy::none;
+}
 
 class Loop final {
 public:
-    Loop(MiddleOp middle, StepMarks marks, Batches batches = Batches::are_fresh) noexcept
-        : middle_{middle}, marks_{marks}, batches_{batches} {}
+    Loop(MiddleOp middle, StepMarks marks, Batches batches = Batches::are_fresh,
+         TensorSize size = TensorSize::small) noexcept
+        : middle_{middle}, marks_{marks}, batches_{batches}, size_{size} {}
 
     // Runs one iteration, and gives how many of its ops replayed.
     std::uint32_t run(Program const& program) noexcept {
+        std::uint32_t const replayed = run_ops(program, 0, program.ops);
+        end_iteration();
+        return replayed;
+    }
+
+    // Runs the ops of an iteration from first up to end, and gives how many of them replayed.
+    std::uint32_t run_ops(Program const& program, std::uint32_t first, std::uint32_t end) noexcept {
         std::uint32_t replayed = 0;
-        for (std::uint32_t position = 0; position < program.ops; ++position) {
+        for (std::uint32_t position = first; position < end; ++position) {
             (void)vigil_.take_entry_marks(vigil_.mint_producer_context());
             replayed += give(program, position).is_compiled() ? 1u : 0u;
         }
+        return replayed;
+    }
+
+    void end_iteration() noexcept {
         if (marks_ == StepMarks::each_iteration) vigil_.mark_iteration_entry(vigil_.mint_producer_context());
         CRUCIBLE_TEST_ASSERT(kTest, vigil_.flush(kTest).is_ok());
         ++iteration_;
-        return replayed;
     }
 
     // Runs iterations of the program up to the first one whose ops all replay, and gives
@@ -159,19 +192,63 @@ public:
             .expect("the loop replays a region");
     }
 
+    // The address that the replay gives for the second input of the op that replayed last.
+    // The first question of a replay takes the block of the pool.
+    [[nodiscard]] ::fixy::Option<::fixy::RunAddress> second_input() noexcept {
+        return vigil_.resolve_slot_address(vigil_.mint_producer_context(), crucible::InputPosition{1})
+            .expect("the loop replayed an op with two inputs");
+    }
+
+    // The address of the storage that the op at position reads as its second input.
+    [[nodiscard]] ::fixy::Option<::fixy::RunAddress> live_second_input(Program const& program,
+                                                                       std::uint32_t position) const noexcept {
+        Metas const metas = metas_of(program, position);
+        return address_of_storage(metas.at(::fixy::index<1>()));
+    }
+
+    [[nodiscard]] bool has_pool() const noexcept { return vigil_.context().pool().is_backed(); }
+
+    // The address of the first byte of the pool.
+    [[nodiscard]] auto pool() noexcept {
+        auto const backed =
+            vigil_.context().pool().mint_backed_view(vigil_.mint_producer_context()).expect("the pool has its block");
+        return ::foundation::core::address_of(
+            vigil_.context().pool().bytes(backed).get(0).expect("the pool has a byte"));
+    }
+
+    // The slots of the pool that hold a result of an op before position for the op there or a
+    // later one.
+    [[nodiscard]] std::uint32_t live_results(std::uint32_t position) const noexcept {
+        return vigil_.context()
+            .with_active_region([position](crucible::RegionNode const& region) noexcept {
+                std::uint32_t live = 0;
+                for (crucible::TensorSlot const& slot : region.plan.expect("the region has a plan")->slots.view()) {
+                    bool const is_live =
+                        !slot.is_external && slot.birth_op.raw() < position && slot.death_op.raw() >= position;
+                    live += is_live ? 1u : 0u;
+                }
+                return live;
+            })
+            .expect("the loop replays a region");
+    }
+
 private:
     using Metas = ::fixy::FixedArray<TensorMeta, 3>;
 
     // The place of the first batch past the results of an iteration.
     static constexpr std::uint32_t kFirstBatch = 32;
 
+    [[nodiscard]] TensorMeta meta_of(Kept kept) const noexcept {
+        return meta_at(::fixy::bit_cast<std::uint64_t>(kept) << 16, size_);
+    }
+
     [[nodiscard]] TensorMeta result_of(std::uint32_t position) const noexcept {
-        return meta_at(((iteration_ + 1) << 32) + ((std::uint64_t{position} + 1) << 16));
+        return meta_at(((iteration_ + 1) << 32) + ((std::uint64_t{position} + 1) << 16), size_);
     }
 
     [[nodiscard]] TensorMeta batch(std::uint32_t number) const noexcept {
         if (batches_ == Batches::are_fresh) return result_of(kFirstBatch + number);
-        return meta_at((std::uint64_t{16} + (number + iteration_) % 2) << 16);
+        return meta_at((std::uint64_t{16} + (number + iteration_) % 2) << 16, size_);
     }
 
     // The two inputs of an op and its output.
@@ -185,6 +262,8 @@ private:
             return Metas{target, result_of(position - 1), middle_ == MiddleOp::reads ? result_of(position) : target};
         }
         if (position == kMiddle + 1) return Metas{result_of(0), meta_of(program.after), result_of(position)};
+        if (position + 1 == program.ops && program.last == LastOp::reads_batch)
+            return Metas{result_of(position - 1), batch(0), result_of(position)};
         return Metas{result_of(position - 1), meta_of(Kept::parameter), result_of(position)};
     }
 
@@ -196,6 +275,8 @@ private:
         entry.num_outputs = 1;
         if (position + 1 == program.ops && program.last == LastOp::other)
             entry.schema_hash = crucible::SchemaHash{0x7FFF};
+        if (position + 1 == program.ops && program.last == LastOp::reads_batch)
+            entry.schema_hash = crucible::SchemaHash{0x7FFE};
         if (position == kMiddle) {
             if (middle_ == MiddleOp::writes) entry.op_flags = entry.op_flags.with_mutable();
             if (middle_ == MiddleOp::writes_silently)
@@ -215,6 +296,7 @@ private:
     MiddleOp middle_;
     StepMarks marks_;
     Batches batches_;
+    TensorSize size_;
 };
 
 enum class Outcome : std::uint8_t {
@@ -327,6 +409,54 @@ void test_batches() {
     pass(kTest, "  a batch with another storage makes no divergence\n");
 }
 
+// The op that reads a second buffer finds results of its iteration in the pool.  Its region
+// leaves the cache, the pool ends, and the loop records.  Two regions of the second program then
+// take turns at the last op.  Each switch moves the result that the last op reads inside the one
+// block.  The second input of that op is the parameter, or the batch of the iteration, which the
+// first op read before the switch.
+void test_live_pool() {
+    Loop loop{MiddleOp::reads, StepMarks::none, Batches::are_fresh, TensorSize::large};
+    (void)loop.run_until_replay(kOneBuffer);
+
+    constexpr std::uint32_t kSecondBuffer = kMiddle + 1;
+    std::uint64_t const before_the_storage = loop.divergences();
+    CRUCIBLE_TEST_ASSERT(kTest, loop.run_ops(kOneBuffer, 0, kSecondBuffer) == kSecondBuffer);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.second_input().is_some() && loop.has_pool());
+    CRUCIBLE_TEST_ASSERT(kTest, loop.live_results(kSecondBuffer) != 0);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.run_ops(kTwoBuffers, kSecondBuffer, kTwoBuffers.ops) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.divergences() == before_the_storage + 1 && !loop.has_pool());
+    loop.end_iteration();
+
+    // The record starts after the op that left the region, so the first region of the second
+    // program starts there.  A change of the last op gives a region from the first op on, and
+    // only two such regions have the same op at each position.
+    (void)loop.run_until_replay(kTwoBuffers);
+    (void)loop.run_until_replay(kTwoBuffersBatchLast);
+    ContentHash const batch_last = loop.region();
+    (void)loop.run_until_replay(kTwoBuffers);
+    ContentHash const usual = loop.region();
+    CRUCIBLE_TEST_ASSERT(kTest, usual != batch_last);
+
+    std::uint64_t const before_the_turns = loop.divergences();
+    constexpr std::uint32_t kLast = kOps - 1;
+    for (std::uint32_t turn = 0; turn < 6; ++turn) {
+        bool const is_usual = turn % 2 == 1;
+        Program const& program = is_usual ? kTwoBuffers : kTwoBuffersBatchLast;
+        CRUCIBLE_TEST_ASSERT(kTest, loop.run_ops(program, 0, kLast) == kLast);
+        CRUCIBLE_TEST_ASSERT(kTest, loop.second_input() == loop.live_second_input(program, kLast - 1));
+        auto const block = loop.pool();
+        CRUCIBLE_TEST_ASSERT(kTest, loop.live_results(kLast) == 1);
+
+        CRUCIBLE_TEST_ASSERT(kTest, loop.run_ops(program, kLast, kOps) == 1);
+        CRUCIBLE_TEST_ASSERT(kTest, loop.divergences() == before_the_turns + turn + 1);
+        CRUCIBLE_TEST_ASSERT(kTest, loop.region() == (is_usual ? usual : batch_last));
+        CRUCIBLE_TEST_ASSERT(kTest, loop.pool() == block && "the live result moved inside the block");
+        CRUCIBLE_TEST_ASSERT(kTest, loop.second_input() == loop.live_second_input(program, kLast));
+        loop.end_iteration();
+    }
+    pass(kTest, "  a live pool ends with a storage of another program, and moves between its regions\n");
+}
+
 }  // namespace
 
 int main() {
@@ -336,5 +466,6 @@ int main() {
     test_period();
     test_two_regions_in_the_cache();
     test_batches();
+    test_live_pool();
     return 0;
 }

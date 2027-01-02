@@ -21,7 +21,8 @@
 //
 // The block is a foundation::AnyAlignedBytes from the zeroed mint, so each byte
 // reads zero before its first write.  detach() gives it to the caller, so the
-// caller can keep the old bytes alive while it builds the replacement. The
+// caller can keep the old bytes alive while it builds the replacement, or give
+// the same block to the next plan (start_plan). The
 // table is one HeapColumns (foundation/core/Columns.h) of three columns, one
 // row for each slot: the address, the device and the bytes. The replay reads
 // only the address of a slot, so the column of addresses holds one word for
@@ -274,31 +275,31 @@ struct CRUCIBLE_OWNER PoolAllocator {
         CRUCIBLE_PRE(plan.slots.size() == num_slots());
 
         CRUCIBLE_TRY(block, mint_pool_block_(allocation, plan.pool_bytes));
-        slots_.adopt(std::move(block), plan.slots.view(), place_of_,
-                     [](::fixy::View<uint8_t> pool, PoolSlots& slots, auto places) noexcept {
-                         slots.base = ::fixy::mint_run_address(pool, 0);
-                         places.for_each([&slots, pool](size_t position, SlotPlace place) noexcept {
-                             if (!place.is_external) write_pooled_row_(slots.columns, pool, place, position);
-                         });
-                     });
-        facts_ = facts_of_(num_external(), true);
-        // The region holds the bytes of the pool, and not the bytes that
-        // the round up to the alignment adds after them.  A full registry
-        // refuses the region, and the pool then goes on with no region.
-        // The pool keeps no key: its columns and the address of its first
-        // byte end a cache line of the context, and the line has no room for
-        // a key.  So the pool withdraws its region by its range.
-        if (plan.pool_bytes != 0) {
-            static_cast<void>(crucible::warden::register_hot_region(::fixy::pages::storage_of(slots_.storage()),
-                                                                    is_huge_pool_(plan.pool_bytes)
-                                                                        ? crucible::warden::RegionShape::stable
-                                                                        : crucible::warden::RegionShape::resized));
-        }
-        // The writes above state the bytes and the state of the pool, so the
-        // check is an oracle of the test builds.
-        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
-                        block_bytes() == plan.pool_bytes && is_backed());
-        return backed_view_();
+        return bind_block_(plan, std::move(block));
+    }
+
+    // Starts the plan in an empty pool, backed by a block that holds the bytes of the plan
+    // already, such as the block of an old pool whose live slots moved to their places in the
+    // plan.  Each byte that no live slot holds reads zero, as after a back: the caller gives
+    // such a block.  On an AllocError of the table the pool stays empty, and the block is gone.
+    // A block of another count ends the process, and so does a start of a lent pool (the lent
+    // pool).  The door has no cold attribute, for the reason of back.  Complexity: linear in the
+    // slots.
+    [[nodiscard, gnu::noinline]]
+    ::fixy::Result<BackedView, ::fixy::AllocError> start_plan(::foundation::effects::Alloc allocation,
+                                                              const MemoryPlan& plan, PoolBlock block) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
+        CRUCIBLE_PRE(block.view().size() == plan.pool_bytes);
+        CRUCIBLE_TRY(planned, init(allocation, plan));
+        static_cast<void>(planned);
+        return bind_block_(plan, std::move(block));
+    }
+
+    // True for a pool that is aligned to a huge page, so it can be backed by
+    // huge pages: a pool at least a huge page long.  Anything smaller takes the
+    // base alignment.
+    [[nodiscard]] static constexpr bool is_huge_pool(uint64_t pool_bytes) noexcept {
+        return pool_bytes >= crucible::warden::kHugePageBytes;
     }
 
     // The destructor calls this on each path, so it has no cold attribute.
@@ -567,6 +568,37 @@ public:
     }
 
 private:
+    // Gives the planned pool its block: writes the address and the bytes of each pooled slot
+    // of the plan, and registers the region.  The body inlines into its two callers, so the
+    // loop of the slots takes no call for each slot.  Complexity: linear in the slots.
+    [[nodiscard]] CRUCIBLE_INLINE BackedView bind_block_(const MemoryPlan& plan, PoolBlock block) noexcept {
+        slots_.adopt(std::move(block), plan.slots.view(), place_of_,
+                     [](::fixy::View<uint8_t> pool, PoolSlots& slots, auto places) noexcept {
+                         slots.base = ::fixy::mint_run_address(pool, 0);
+                         places.for_each([&slots, pool](size_t position, SlotPlace place) noexcept {
+                             if (!place.is_external) write_pooled_row_(slots.columns, pool, place, position);
+                         });
+                     });
+        facts_ = facts_of_(num_external(), true);
+        // The region holds the bytes of the pool, and not the bytes that
+        // the round up to the alignment adds after them.  A full registry
+        // refuses the region, and the pool then goes on with no region.
+        // The pool keeps no key: its columns and the address of its first
+        // byte end a cache line of the context, and the line has no room for
+        // a key.  So the pool withdraws its region by its range.
+        if (plan.pool_bytes != 0) {
+            static_cast<void>(crucible::warden::register_hot_region(::fixy::pages::storage_of(slots_.storage()),
+                                                                    is_huge_pool(plan.pool_bytes)
+                                                                        ? crucible::warden::RegionShape::stable
+                                                                        : crucible::warden::RegionShape::resized));
+        }
+        // The writes above state the bytes and the state of the pool, so the
+        // check is an oracle of the test builds.
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                        block_bytes() == plan.pool_bytes && is_backed());
+        return backed_view_();
+    }
+
     // Withdraws the region of the bytes of the pool from the hot region
     // registry.  A pool with no bytes withdraws nothing, so a destroy after a
     // detach withdraws nothing a second time.
@@ -746,19 +778,12 @@ private:
                       position, place.offset_bytes, place.nbytes, pool_bytes, ALIGNMENT);
     }
 
-    // True for a pool that is aligned to a huge page, so it can be backed by
-    // huge pages: a pool at least a huge page long.  Anything smaller takes the
-    // base alignment.
-    [[nodiscard]] static constexpr bool is_huge_pool_(uint64_t pool_bytes) noexcept {
-        return pool_bytes >= crucible::warden::kHugePageBytes;
-    }
-
     // The block of a pool of pool_bytes bytes at the alignment of its size, or the
     // AllocError of the host.  A pool of no byte takes no memory.
     [[nodiscard]] static ::fixy::Result<PoolBlock, ::fixy::AllocError>
     mint_pool_block_(::foundation::effects::Alloc allocation, uint64_t pool_bytes) noexcept {
         if (pool_bytes == 0) return PoolBlock{};
-        if (is_huge_pool_(pool_bytes)) {
+        if (is_huge_pool(pool_bytes)) {
             CRUCIBLE_TRY(huge, (mint_pool_bytes_<crucible::warden::kHugePageBytes>(allocation, pool_bytes)));
             return PoolBlock{std::move(huge)};
         }

@@ -18,6 +18,8 @@
 #include <crucible/ScalarTail.h>
 #include <crucible/Types.h>
 #include <fixy/Core.h>
+#include <foundation/AlignedBytes.h>
+#include <foundation/RegionMoves.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Oracle.h>
 
@@ -55,6 +57,14 @@ struct SlotPairs {
     // For a slot of the old plan, the slot of the new plan that has the output of
     // the last write into it, or no slot.
     ::fixy::HeapArray<SlotId, ::fixy::WithHolder> new_of_old{};
+};
+
+// The slots of the new plan that are alive across a switch: their count, and the sum of
+// their bytes.
+struct LiveSlots {
+    uint64_t bytes = 0;
+    uint32_t count = 0;
+    [[maybe_unused]] uint32_t pad = 0;
 };
 
 // The tensors that an op can write.
@@ -146,7 +156,7 @@ void each_external_write(RegionNode const& region, ::fixy::View<const TensorSlot
 // slot of its plan that an op before div_pos wrote and that dies at div_pos or
 // later.  The place of its id in old_of_new gets the slot of old_region that the
 // last of these ops wrote, and each other place gets no slot.  The call gives the
-// count of the slots that are alive, or no value when the old pool does not hold
+// slots that are alive, or no value when the old pool does not hold
 // the bytes of one of them.  A later slot can have taken them (keeps_bytes_until),
 // a later op can have written an output of another slot of alt over them, or the
 // output has no slot in the old plan.  The caller gives arrays with no slot, and
@@ -159,9 +169,9 @@ void each_external_write(RegionNode const& region, ::fixy::View<const TensorSlot
 // The arrays end in the caller.  A search that ended them would free them with a
 // tail call, and a raise passes through the tail call of a noexcept function
 // (CrucibleContext::refuse_storage_).
-[[nodiscard]] ::fixy::Option<uint32_t> find_live_sources(const RegionNode& old_region, const RegionNode& alt,
-                                                         uint32_t div_pos, SlotPairs& pairs) noexcept {
-    if (div_pos == 0) return ::fixy::some(uint32_t{0});
+[[nodiscard]] ::fixy::Option<LiveSlots> find_live_sources(const RegionNode& old_region, const RegionNode& alt,
+                                                          uint32_t div_pos, SlotPairs& pairs) noexcept {
+    if (div_pos == 0) return ::fixy::some(LiveSlots{});
     // The two regions are compiled regions, so each has a plan.  A region with
     // no plan ends the process in each build.
     const MemoryPlan& old_plan = *old_region.plan.expect("the region of a switch has a memory plan");
@@ -193,10 +203,10 @@ void each_external_write(RegionNode const& region, ::fixy::View<const TensorSlot
     // One scope over the sources and the slots of the new plan: each index names a
     // slot and its source.
     auto [live_slots, old_of_new] = ::fixy::with_mut(std::move(pairs.old_of_new), [&](auto run) noexcept {
-        return ::fixy::mint_branded_scope(std::move(run), [&](auto& writer) noexcept -> ::fixy::Option<uint32_t> {
+        return ::fixy::mint_branded_scope(std::move(run), [&](auto& writer) noexcept -> ::fixy::Option<LiveSlots> {
             const auto sources = writer.view();
             const auto slots = sources.parallel(new_slots).expect("the caller gives one place for each slot");
-            uint32_t live_count = 0;
+            LiveSlots live{};
             uint32_t new_id = 0;
             for (const auto place : writer.indices()) {
                 const TensorSlot& new_slot = slots.at(place);
@@ -220,13 +230,88 @@ void each_external_write(RegionNode const& region, ::fixy::View<const TensorSlot
                 // The pool of the old region never held the bytes of an external slot.
                 if (old_slot.is_external || !holds_last_write || !keeps_bytes_until(old_slots, old_slot, div_pos))
                     return ::fixy::none;
-                ++live_count;
+                ++live.count;
+                live.bytes += new_slot.nbytes;
             }
-            return ::fixy::some(live_count);
+            return ::fixy::some(live);
         });
     });
     pairs.old_of_new = std::move(old_of_new);
     return live_slots;
+}
+
+// A move of the live slots inside the old block saves at least the clear of the live bytes, and
+// the search for its order costs its time for each slot.  On three real plans with 19 to 150
+// live slots, two blocks are faster up to 2 KiB for each slot, and the one block is faster from
+// 3.7 KiB on.
+constexpr uint64_t kBytesOfOneSearch = 4096;
+// A large pool with a few small slots moves too: the search then costs about one percent of the
+// clear of the pool, and the switch needs one pool in place of two.
+constexpr uint64_t kPoolShareOfSearch = 64;
+
+// True when a move of the live slots inside the old block costs no more time than a copy into a
+// new one.
+[[nodiscard]] constexpr bool is_move_cheaper(const MemoryPlan& new_plan, LiveSlots live) noexcept {
+    return live.bytes + new_plan.pool_bytes / kPoolShareOfSearch >= live.count * kBytesOfOneSearch;
+}
+
+// The moves of the live slots from their places in the old plan to their places in the new
+// one.  A slot takes the bytes that it has in the two plans.  Complexity: O(slots).
+[[nodiscard]] ::fixy::HeapArray<::foundation::ByteMove>
+mint_live_moves(::foundation::effects::Alloc allocation, const MemoryPlan& old_plan, const MemoryPlan& new_plan,
+                ::fixy::View<const SlotId> sources, uint32_t live_slots) noexcept {
+    using Move = ::foundation::ByteMove;
+    return ::fixy::mint_heap_array_written<Move>(
+        allocation, ::fixy::HeapCount<Move>::of_width(live_slots),
+        [old_slots = old_plan.slots.view(), new_slots = new_plan.slots.view(), sources](auto& moves) noexcept {
+            for (auto [new_slot, source] : new_slots.walk().try_zip(sources.walk()).expect("one place for each slot")) {
+                if (!source->is_valid()) continue;
+                const TensorSlot& old_slot =
+                    *old_slots.get(source->raw()).expect("the search keeps each old slot id below its count");
+                const ::fixy::ByteCount nbytes{::fixy::min(old_slot.nbytes, new_slot->nbytes)};
+                const ::foundation::ByteWindow bytes{
+                    ::fixy::side_as<::foundation::core::side::WindowStart>(::fixy::ByteCount{old_slot.offset_bytes}),
+                    ::fixy::side_as<::foundation::core::side::WindowLength>(nbytes)};
+                moves.put(Move{bytes, ::fixy::side_as<::foundation::core::side::MoveTarget>(
+                                          ::fixy::ByteCount{new_slot->offset_bytes})});
+            }
+        });
+}
+
+// The block of a pool whose live slots did not move.  It holds each byte as it was.
+using UnmovedPool = ::foundation::UnmovedRegion<PoolAllocator::ALIGNMENT>;
+
+// Calls body with the count of a pool at the alignment that the pool takes for its size.  A
+// live slot has a byte, so its pool has one too.
+template <class Body>
+[[nodiscard]] auto with_pool_count(uint64_t pool_bytes, Body body) noexcept {
+    constexpr ::fixy::Fmt<> kBound{"the plan of a region bounds its pool, and a live slot has a byte"};
+    if (PoolAllocator::is_huge_pool(pool_bytes))
+        return body(::fixy::BlockBytes<crucible::warden::kHugePageBytes>::check(pool_bytes).expect(kBound));
+    return body(::fixy::BlockBytes<PoolAllocator::ALIGNMENT>::check(pool_bytes).expect(kBound));
+}
+
+// Moves the live slots to their new places inside the block of the old pool, and gives the
+// block with the count of the new one, so the two pools do not stand at one time.  sources
+// holds the slot of the old plan for the id of each live slot, as for copy_live_slots_.
+// UnmovedPool gives the block back as it was in two cases:
+//   - The new pool does not fit in the block (the fit of foundation/RegionMoves.h), as for
+//     another size class or a far memory node.
+//   - The host gives no room for the slots that wait for each other in a cycle.
+// The function stands out of line, so a switch that moves no slot pays nothing for it.  GCC gives
+// a function of one file the frequency of its one call, which it takes for rare, and compiles a
+// rare function for size.  The attribute hot keeps the loops over the slots fast.
+// Complexity: O(slots), the order of the moves, and the bytes of the pool.
+[[nodiscard, gnu::noinline, gnu::hot]] ::fixy::Result<PoolBlock, UnmovedPool>
+move_live_slots(::foundation::effects::Alloc allocation, PoolBlock old_pool, const MemoryPlan& old_plan,
+                const MemoryPlan& new_plan, ::fixy::View<const SlotId> sources, uint32_t live_slots) noexcept {
+    const auto can_hold = [&old_pool](auto bytes) noexcept { return ::foundation::can_hold_region(old_pool, bytes); };
+    if (!with_pool_count(new_plan.pool_bytes, can_hold)) return ::fixy::err(UnmovedPool{std::move(old_pool)});
+    const ::fixy::HeapArray<::foundation::ByteMove> moves =
+        mint_live_moves(allocation, old_plan, new_plan, sources, live_slots);
+    return with_pool_count(new_plan.pool_bytes, [&](auto bytes) noexcept {
+        return ::foundation::move_region(allocation, std::move(old_pool), bytes, moves.view());
+    });
 }
 
 }  // namespace
@@ -257,7 +342,7 @@ CrucibleContext::switch_region(RegionCache const& cache, RegionCache::Slot slot,
     CRUCIBLE_LET_ELSE(live_slots, find_live_sources(old_region, *alt, kept_ops, pairs),
                       ::fixy::err(ActivationRefusal::lost_slot));
 
-    if (live_slots == 0) {
+    if (live_slots.count == 0) {
         // The new region reads no byte of the old pool.  So the old pool ends
         // before the new one asks for storage, and the two never live at one
         // time.  The new pool has the state of the old one, so a planned pool
@@ -273,20 +358,42 @@ CrucibleContext::switch_region(RegionCache const& cache, RegionCache::Slot slot,
         // The engine lets the old region go, and the lease change below binds it
         // to the new region.
         engine_.clear_();
-        const PoolBlock old_pool = pool_.detach();
+        PoolBlock old_pool = pool_.detach();
         // The listed reads name slots of the old plan.
         drop_external_reads_();
-        // A refusal here finds the engine clear, the pool empty, the plan and the
-        // guard still on the old region, and the bytes of the old pool in
-        // old_pool.  The context records after it, with no plan, no region and no
-        // lease, and the old bytes end with this call.  That is the state that a
-        // divergence with no alternative region gives: there the caller
-        // deactivates the context, and the pool of the old region ends too.  The
-        // front end ran each op before the divergence itself, so the record of the
-        // next ops reads no byte of the old pool.
-        if (pool_.init(allocation_, *new_plan).is_err() || pool_.back(allocation_, *new_plan).is_err()) [[unlikely]]
+        // The live slots move inside the old block when that is no slower, so the two
+        // pools do not stand at one time.  Else the new pool takes its own block, and
+        // the slots go there from the old one.
+        //
+        // A refusal here finds the engine clear, the pool empty, and the plan and the
+        // guard still on the old region.  The context records after it, with no
+        // plan, no region and no lease, and the old bytes end with this call.  That
+        // is the state that a divergence with no alternative region gives: there the
+        // caller deactivates the context, and the pool of the old region ends too.
+        // The front end ran each op before the divergence itself, so the record of
+        // the next ops reads no byte of the old pool.
+        bool has_moved = false;
+        bool has_storage = true;
+        if (is_move_cheaper(*new_plan, live_slots)) {
+            old_pool = move_live_slots(allocation_, std::move(old_pool), old_plan, *new_plan, pairs.old_of_new.view(),
+                                       live_slots.count)
+                           .match(
+                               [&](PoolBlock moved_pool) noexcept {
+                                   has_moved = true;
+                                   has_storage =
+                                       pool_.start_plan(allocation_, *new_plan, std::move(moved_pool)).is_ok();
+                                   return PoolBlock{};
+                               },
+                               [](UnmovedPool unmoved) noexcept { return std::move(unmoved).into_block(); });
+        }
+        if (!has_moved) {
+            has_storage = pool_.init(allocation_, *new_plan).is_ok() && pool_.back(allocation_, *new_plan).is_ok();
+            if (has_storage) [[likely]]
+                copy_live_slots_(old_plan.slots.view(), new_plan->slots.view(), old_pool.view(),
+                                 pairs.old_of_new.view());
+        }
+        if (!has_storage) [[unlikely]]
             return ::fixy::err(refuse_storage_());
-        copy_live_slots_(old_plan.slots.view(), new_plan->slots.view(), old_pool.view(), pairs.old_of_new.view());
     }
 
     // The guard takes the lease of the new region first, and then ends the lease

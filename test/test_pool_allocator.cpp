@@ -1007,6 +1007,53 @@ static void test_planned_pool_takes_no_block() {
     ::fixy::check::pass(kTest, "  test_planned_pool_takes_no_block: PASSED\n");
 }
 
+// The next plan of a pool starts on the block of the plan before it: the allocator gives no span,
+// each byte stays as the block holds it, and no registration of the old plan stays.  A block of
+// another count than the plan ends the process.
+static void test_plan_starts_on_a_block() {
+    auto const alloc = ::foundation::effects::testing::test().alloc;
+    ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
+    const crucible::DagRef<MemoryPlan const> plan = make_two_state_plan(arena);
+    ::foundation::AlignedBytes owner =
+        ::foundation::mint_aligned_bytes_zeroed(alloc, ::fixy::BlockBytes<64>::constant<64>());
+    const crucible::TensorData given{::fixy::mint_run_address(owner.view(), 0).expect("the block holds 64 bytes"),
+                                     crucible::TensorDevice{DeviceType::CUDA, 0}};
+    std::size_t const regions = crucible::warden::HotRegionRegistry::instance.size();
+
+    PoolAllocator pool;
+    pool.init(alloc, *plan).expect("the host gives the table of the slots");
+    pool.register_external(SlotId{1}, given, pool.mint_planned_view(kVigilForeground));
+    *host_ptr<std::uint8_t>(
+        pool.slot_ptr(SlotId{0}, pool.back(alloc, *plan).expect("the host gives the block of the pool"))) = 0x5A;
+    ::foundation::alloc::SpanCounts const before = ::foundation::alloc::process_span_counts();
+    crucible::PoolBlock block = pool.detach();
+    CRUCIBLE_TEST_ASSERT(kTest, is_empty_pool(pool));
+    auto const first = ::foundation::core::address_of(block.view().get(0).expect("the block holds a byte"));
+
+    auto const pv = pool.start_plan(alloc, *plan, std::move(block)).expect("the host gives the table of the slots");
+    ::foundation::alloc::SpanCounts const after = ::foundation::alloc::process_span_counts();
+    CRUCIBLE_TEST_ASSERT(kTest, after.stack_takes == before.stack_takes && after.fresh_maps == before.fresh_maps);
+    CRUCIBLE_TEST_ASSERT(kTest, pool.is_backed() && pool.block_bytes() == kTwoStateBytes);
+    CRUCIBLE_TEST_ASSERT(kTest, pool.slot_data(SlotId{1}, pv).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.slot_view<std::uint8_t>(SlotId{0}, pv)
+                                    .is_some_and([first](::fixy::View<std::uint8_t const> const& bytes) noexcept {
+                                        return bytes.size() == kTwoStateBytes
+                                            && ::foundation::core::address_of(bytes.get(0).expect("a byte")) == first
+                                            && *bytes.get(0).expect("a byte") == 0x5A;
+                                    }));
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::warden::HotRegionRegistry::instance.size() == regions + 1);
+
+    ::fixy::check::expect_dies(
+        kTest,
+        [plan] noexcept {
+            PoolAllocator other;
+            static_cast<void>(
+                other.start_plan(::foundation::effects::testing::test().alloc, *plan, crucible::PoolBlock{}));
+        },
+        ::fixy::TextView{"block.view().size() == plan.pool_bytes"});
+    ::fixy::check::pass(kTest, "  test_plan_starts_on_a_block: PASSED\n");
+}
+
 // The registry of the hot regions holds the bytes of a block from the back to the
 // end of the pool.  A planned pool has no region.
 static void test_hot_region_of_a_block() {
@@ -1098,6 +1145,7 @@ int main() {
     test_device_of_slots();
     test_slot_views();
     test_planned_pool_takes_no_block();
+    test_plan_starts_on_a_block();
     test_hot_region_of_a_block();
     test_lent_pool_refuses_a_change();
     test_pool_on_a_written_block_reads_zero();

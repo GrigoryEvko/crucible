@@ -5660,6 +5660,9 @@ crucible_neg_compile_test(neg_pool_allocator_pooled_read_with_planned_view
 crucible_neg_compile_test(neg_pool_allocator_backed_view_past_the_block
   "neg_pool_allocator_backed_view_past_the_block\\.cpp:13:[0-9]+: error: this use reads a borrow of pool in backed"
   "neg_pool_allocator_backed_view_past_the_block\\.cpp:20:[0-9]+: error: this use reads a borrow of pool in backed")
+crucible_neg_compile_test(neg_pool_allocator_slot_address_in_the_next_plan
+  "neg_pool_allocator_slot_address_in_the_next_plan\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of pool in address"
+  "after a call of crucible::PoolAllocator::detach with pool")
 crucible_neg_compile_test(neg_pool_allocator_mint_backed_view_cross_carrier
   "invalid initialization of reference of type .const crucible::CKernelTable::MutableView&."
   "from expression of type .crucible::BackedPoolView.")

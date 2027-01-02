@@ -47,7 +47,7 @@ that the axis does not apply to the row.
 | `CKernelTable::mint_sealed_view` | `include/crucible/CKernel.h` | Y | · | Y | · | member | · | HS14: 2 |
 | `Cipher::mint_open_view` | `include/crucible/Cipher.h` | Y | · | Y | Y | member | · | HS14: 19 |
 | `Cipher::mint_test_stored_object` | `include/crucible/Cipher.h` | Y | - | Y | Y | member | · | HS14: 8 |
-| `PoolAllocator::mint_backed_view` | `include/crucible/PoolAllocator.h` | Y | Y | Y | · | member | · | HS14: 3 |
+| `PoolAllocator::mint_backed_view` | `include/crucible/PoolAllocator.h` | Y | Y | Y | · | member | · | HS14: 4 |
 | `PoolAllocator::mint_planned_view` | `include/crucible/PoolAllocator.h` | Y | Y | Y | · | member | · | HS14: 3 |
 | `ReplayEngine::mint_active_view` | `include/crucible/ReplayEngine.h` | Y | Y | Y | · | member | · | HS14: 4 |
 | `SchemaTableOf::mint_mutable_view` | `include/crucible/SchemaTable.h` | Y | · | Y | · | member | · | HS14: 9 |
@@ -394,7 +394,7 @@ that the axis does not apply to the row.
 | mint | site | nd | cx | ne | rq | cb | fit | HS14 |
 |---|---|---|---|---|---|---|---|---|
 | `mint_aligned_bytes` | `include/foundation/AlignedBytes.h` | Y | - | Y | Y | token | · | HS14: 5 |
-| `mint_aligned_bytes_zeroed` | `include/foundation/AlignedBytes.h` | Y | - | Y | Y | token | · | HS14: 15 |
+| `mint_aligned_bytes_zeroed` | `include/foundation/AlignedBytes.h` | Y | - | Y | Y | token | · | HS14: 16 |
 | `mint_shift_count` | `include/foundation/Simd.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_slot_offset` | `include/foundation/SlotCell.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_slot_rows` | `include/foundation/SlotRows.h` | Y | - | Y | Y | token | · | HS14: 2 |

@@ -10,6 +10,7 @@
 #include "door_keys.h"
 #include "entry_arrays.h"
 #include "foundation/limited_child.h"
+#include "foundation/near_memory.h"
 #include "plan_rig.h"
 
 #include <crucible/CrucibleContext.h>
@@ -21,6 +22,7 @@
 #include <fixy/check/Fixture.h>
 #include <fixy/os/Sched.h>
 #include <foundation/AlignedBytes.h>
+#include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
@@ -124,7 +126,7 @@ struct PlanChoice {
     // True when the planner gives the offsets.  Else each slot has a place of
     // its own, so no slot takes the bytes of another one.
     bool is_packed = true;
-    // The bytes of the pool, or zero for the bytes of the plan.
+    // The least bytes of the pool, or zero for the bytes of the plan.
     uint64_t pool_bytes = 0;
     // True when the op 1 writes its result over the result of the op 0, as an op
     // with an output that its caller gives.  The slot 1 then holds no result.
@@ -187,7 +189,7 @@ struct PlanChoice {
                 });
             const auto plan = frame.template make<MemoryPlan>(kAlloc);
             frame.store(plan, &MemoryPlan::slots, own_slots);
-            plan->pool_bytes = slots.size() * sizeof(Values);
+            plan->pool_bytes = ::fixy::max(uint64_t{slots.size() * sizeof(Values)}, choice.pool_bytes);
             frame.store(region, &RegionNode::plan, plan);
         } else {
             if (choice.pool_bytes != 0) planned->pool_bytes = choice.pool_bytes;
@@ -292,44 +294,75 @@ void with_two_regions(::fixy::View<ProgramOp const> old_program, ::fixy::View<Pr
 // True when the pool of the context holds a byte other than zero outside the
 // slots that a switch at place finds alive.
 [[nodiscard]] bool holds_dead_bytes(CrucibleContext const& context, RegionNode const& region, uint32_t place) noexcept {
-    uint64_t offset = 0;
+    const auto count_written = [](::fixy::View<uint8_t const> bytes) noexcept {
+        uint64_t written = 0;
+        for (uint8_t const byte : bytes)
+            written += byte != 0 ? 1 : 0;
+        return written;
+    };
     auto const backed = context.pool().mint_backed_view(kVigilForeground).expect("the switch backed the new pool");
-    for (uint8_t const byte : context.pool().bytes(backed)) {
-        const bool is_live =
-            plan_of(region).slots.view().walk().any_of([offset, place](TensorSlot const& slot) noexcept {
-                return slot.birth_op.raw() < place && slot.death_op.raw() >= place && slot.offset_bytes <= offset
-                    && offset < slot.offset_bytes + slot.nbytes;
-            });
-        if (byte != 0 && !is_live) return true;
-        ++offset;
+    const ::fixy::View<uint8_t const> pool = context.pool().bytes(backed);
+    uint64_t live = 0;
+    for (TensorSlot const& slot : plan_of(region).slots.view()) {
+        if (slot.birth_op.raw() < place && slot.death_op.raw() >= place)
+            live += count_written(pool.window(slot.offset_bytes, slot.nbytes).expect("a slot is inside its pool"));
     }
-    return false;
+    return count_written(pool) != live;
+}
+
+// The address of the first byte of the pool of the context.
+[[nodiscard]] auto address_of_pool(CrucibleContext const& context) noexcept {
+    auto const backed = context.pool().mint_backed_view(kVigilForeground).expect("the pool is backed");
+    return ::foundation::core::address_of(context.pool().bytes(backed).get(0).expect("the pool has a byte"));
+}
+
+// Puts the calling thread beside the pool of the context, or gives false (foundation/near_memory.h).
+[[nodiscard]] bool stand_near_pool(CrucibleContext const& context) noexcept {
+    auto const backed = context.pool().mint_backed_view(kVigilForeground).expect("the pool is backed");
+    return crucible::test::stand_near(context.pool().bytes(backed));
 }
 
 // The program of the new region gives the bits of plain arrays after a switch at
 // the first op, at two early ops and late in the program.  Only the live slots
-// come from the old pool: two results from the op 3 on, and one at the op 1.
+// come from the old pool: two results from the op 3 on, and one at the op 1.  In a
+// pool of 512 KiB, the live results move inside the old block, so the pool keeps
+// its address: to the same places, to the places of their own, and back to the packed
+// ones.  In a pool of the bytes of the plan, they go into a new block.
 void test_results_match_plain_arrays_after_a_switch() {
     constexpr uint32_t kOps = 40;
-    for (const uint32_t place : ::fixy::FixedArray<uint32_t, 4>{0u, 1u, 3u, 34u}) {
-        const Program old_program = make_program(kOps, place, 7);
-        const Program new_program = make_program(kOps, place, 8);
-        with_two_regions(old_program.view(), new_program.view(), TwoPlans{},
-                         [&, place](CrucibleContext& context, crucible::RegionCache const& cache,
-                                    crucible::RegionCache::Slot entry, RegionNode const&, RegionNode const& fresh) {
-                             static_cast<void>(replay_ops(context, old_program.view(), 0, place));
-                             CRUCIBLE_TEST_ASSERT(kTest, context.switch_region(cache, entry, place).is_ok());
-                             const uint64_t live_results = place == 0 ? 0 : (place == 1 ? 1 : 2);
-                             CRUCIBLE_TEST_ASSERT(kTest,
-                                                  count_live_bytes(fresh, place) == live_results * sizeof(Values));
-                             CRUCIBLE_TEST_ASSERT(kTest, !holds_dead_bytes(context, fresh, place));
+    constexpr uint64_t kLargePool = uint64_t{512} << 10;
+    constexpr PlanChoice kPacked{.pool_bytes = kLargePool};
+    constexpr PlanChoice kOwnPlaces{.is_packed = false, .pool_bytes = kLargePool};
+    for (TwoPlans const& plans :
+         ::fixy::FixedArray<TwoPlans, 4>{TwoPlans{}, TwoPlans{.old_region = kPacked, .new_region = kPacked},
+                                         TwoPlans{.old_region = kPacked, .new_region = kOwnPlaces},
+                                         TwoPlans{.old_region = kOwnPlaces, .new_region = kPacked}}) {
+        const bool is_large = plans.new_region.pool_bytes == kLargePool;
+        for (const uint32_t place : ::fixy::FixedArray<uint32_t, 4>{0u, 1u, 3u, 34u}) {
+            const Program old_program = make_program(kOps, place, 7);
+            const Program new_program = make_program(kOps, place, 8);
+            with_two_regions(
+                old_program.view(), new_program.view(), plans,
+                [&, place, is_large](CrucibleContext& context, crucible::RegionCache const& cache,
+                                     crucible::RegionCache::Slot entry, RegionNode const&, RegionNode const& fresh) {
+                    static_cast<void>(replay_ops(context, old_program.view(), 0, place));
+                    const auto old_address = address_of_pool(context);
+                    CRUCIBLE_TEST_ASSERT(kTest, context.switch_region(cache, entry, place).is_ok());
+                    const uint64_t live_results = place == 0 ? 0 : (place == 1 ? 1 : 2);
+                    CRUCIBLE_TEST_ASSERT(kTest, count_live_bytes(fresh, place) == live_results * sizeof(Values));
+                    CRUCIBLE_TEST_ASSERT(kTest, !holds_dead_bytes(context, fresh, place));
+                    if (live_results != 0) {
+                        const bool is_same_block = address_of_pool(context) == old_address;
+                        CRUCIBLE_TEST_ASSERT(kTest, is_same_block == is_large);
+                    }
 
-                             const Values result = replay_ops(context, new_program.view(), place, kOps);
-                             CRUCIBLE_TEST_ASSERT(kTest, gives_last_result(result, new_program.view()));
-                             // The next iteration of the new region runs from its first op.
-                             const Values again = replay_ops(context, new_program.view(), 0, kOps);
-                             CRUCIBLE_TEST_ASSERT(kTest, gives_last_result(again, new_program.view()));
-                         });
+                    const Values result = replay_ops(context, new_program.view(), place, kOps);
+                    CRUCIBLE_TEST_ASSERT(kTest, gives_last_result(result, new_program.view()));
+                    // The next iteration of the new region runs from its first op.
+                    const Values again = replay_ops(context, new_program.view(), 0, kOps);
+                    CRUCIBLE_TEST_ASSERT(kTest, gives_last_result(again, new_program.view()));
+                });
+        }
     }
     ::fixy::check::pass(kTest, "  test_results_match_plain_arrays_after_a_switch: PASSED\n");
 }
@@ -498,10 +531,10 @@ void test_switch_of_a_planned_pool_loses_no_slot() {
     return first.is_ok() && ::foundation::try_mint_aligned_bytes_zeroed(kAlloc, pool_bytes).is_err();
 }
 
-// The two pools never live at one time when no slot is alive.  The child has
-// room for one pool and not for two.  A switch to a region that reads no earlier
-// result passes there.  A switch that keeps one result needs the two pools, so
-// the same room refuses it.
+// The two pools never live at one time when the new pool fits in the storage of
+// the old one.  The child has room for one pool and not for two.  A switch to a
+// region that reads no earlier result passes there, and so does a switch that
+// keeps one result: the result moves inside the storage.
 //
 // The allocator keeps the span of an ended pool on a stack of its NUMA node, and
 // only a take on that node finds it (foundation/alloc/Spans.h).  A child that
@@ -511,7 +544,7 @@ void test_switch_of_a_planned_pool_loses_no_slot() {
 //
 // AddressSanitizer keeps the last 256 MiB of freed blocks mapped, so a pool
 // gives its room back there only when it is larger.
-void test_one_pool_lives_when_no_slot_is_alive() {
+void test_one_pool_lives_at_a_switch() {
 #if defined(__SANITIZE_ADDRESS__)
     constexpr uint64_t kPoolBytes = uint64_t{300} << 20;
     constexpr ::foundation::core::ByteCount kRoom{std::size_t{500} << 20};
@@ -542,12 +575,65 @@ void test_one_pool_lives_when_no_slot_is_alive() {
                              crucible::RegionCache::Slot entry, RegionNode const&, RegionNode const& fresh) {
                              static_cast<void>(replay_ops(context, old_program.view(), 0, 1));
                              CRUCIBLE_TEST_ASSERT(kTest, count_live_bytes(fresh, 1) == sizeof(Values));
+                             // The result moves only in a pool near the thread.
+                             if (!stand_near_pool(context)) {
+                                 ::fixy::report(::fixy::Sink::Out, "  [skipped] the host tells no node of the pool\n");
+                                 return;
+                             }
+                             CRUCIBLE_TEST_ASSERT(kTest, context.switch_region(cache, entry, 1).is_ok());
+                             const Values result = replay_ops(context, reading_tail.view(), 1, 2);
+                             CRUCIBLE_TEST_ASSERT(kTest, gives_last_result(result, reading_tail.view()));
+                         });
+    });
+    crucible::test::require_clean_exit(kTest, report);
+    ::fixy::check::pass(kTest, "  test_one_pool_lives_at_a_switch: PASSED\n");
+}
+
+// The new pool does not fit in the storage of the old one, because it is larger.  The child has
+// room for the new pool and not for the old one beside it, so the switch passes only when the
+// storage of the old pool goes back before the new pool takes its own.  The rooms follow the
+// reasons of the test above.  A fresh span can need 32 MiB more address space for its alignment.
+// So the room holds the new pool with them, and it does not hold the two pools without them.  The
+// counts are powers of two, so a pool has the same bytes in a span and in a block of the C library,
+// which a build with ThreadSanitizer takes.
+void test_storage_goes_back_before_a_larger_pool() {
+#if defined(__SANITIZE_ADDRESS__)
+    constexpr uint64_t kOldBytes = uint64_t{300} << 20;
+    constexpr uint64_t kNewBytes = uint64_t{400} << 20;
+    constexpr ::foundation::core::ByteCount kRoom{std::size_t{600} << 20};
+#else
+    constexpr uint64_t kOldBytes = uint64_t{64} << 20;
+    constexpr uint64_t kNewBytes = uint64_t{128} << 20;
+    constexpr ::foundation::core::ByteCount kRoom{std::size_t{170} << 20};
+#endif
+    constexpr TwoPlans kLargerPool{.old_region = {.pool_bytes = kOldBytes}, .new_region = {.pool_bytes = kNewBytes}};
+    ::fixy::process::ChildReport const report = crucible::test::run_under_limit(kTest, kRoom, [] noexcept {
+        stay_on_this_cpu();
+        CRUCIBLE_TEST_ASSERT(
+            kTest, has_room_for_one_pool(
+                       ::fixy::BlockBytes<crucible::PoolAllocator::ALIGNMENT>::constant<std::size_t{kNewBytes}>()));
+        const Program old_program = make_pair(7, true);
+        const Program lone_tail = make_pair(8, false);
+        with_two_regions(old_program.view(), lone_tail.view(), kLargerPool,
+                         [&](CrucibleContext& context, crucible::RegionCache const& cache,
+                             crucible::RegionCache::Slot entry, RegionNode const&, RegionNode const&) {
+                             static_cast<void>(replay_ops(context, old_program.view(), 0, 1));
+                             CRUCIBLE_TEST_ASSERT(kTest, context.switch_region(cache, entry, 1).is_ok());
+                             const Values result = replay_ops(context, lone_tail.view(), 1, 2);
+                             CRUCIBLE_TEST_ASSERT(kTest, gives_last_result(result, lone_tail.view()));
+                         });
+        // A kept result needs the two pools here, because it cannot move inside the old one.
+        const Program reading_tail = make_pair(8, true);
+        with_two_regions(old_program.view(), reading_tail.view(), kLargerPool,
+                         [&](CrucibleContext& context, crucible::RegionCache const& cache,
+                             crucible::RegionCache::Slot entry, RegionNode const&, RegionNode const&) {
+                             static_cast<void>(replay_ops(context, old_program.view(), 0, 1));
                              CRUCIBLE_TEST_ASSERT(kTest, context.switch_region(cache, entry, 1).err()
                                                              == ::fixy::some(ActivationRefusal::storage_refused));
                          });
     });
     crucible::test::require_clean_exit(kTest, report);
-    ::fixy::check::pass(kTest, "  test_one_pool_lives_when_no_slot_is_alive: PASSED\n");
+    ::fixy::check::pass(kTest, "  test_storage_goes_back_before_a_larger_pool: PASSED\n");
 }
 
 }  // namespace
@@ -558,7 +644,8 @@ int main() {
     test_switch_refuses_a_lost_slot();
     test_switch_of_a_planned_pool_loses_no_slot();
     test_switch_refuses_a_slot_that_an_op_wrote_over();
-    test_one_pool_lives_when_no_slot_is_alive();
+    test_one_pool_lives_at_a_switch();
+    test_storage_goes_back_before_a_larger_pool();
     ::fixy::check::pass(kTest, "test_region_switch: all tests passed\n");
     return 0;
 }
