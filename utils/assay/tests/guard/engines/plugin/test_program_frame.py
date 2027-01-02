@@ -1,5 +1,5 @@
 """The test of the frame of the random programs (programs/), with no compile: the draws, the shrinker, the answers and
-the table of the later calls.
+the tables of the later calls and of the thread bodies.
 
 `guard selftest tests.guard.engines.plugin.test_program_frame` runs the test.  Exit 0 when each case holds, else 1.
 """
@@ -11,7 +11,7 @@ from collections.abc import Iterator, Sequence
 
 from assay.core import testing
 from assay.tests.guard.engines.plugin import test_borrow_programs as borrow_programs
-from assay.tests.guard.engines.plugin.programs import draws, frame, later_calls
+from assay.tests.guard.engines.plugin.programs import draws, frame, later_calls, thread_bodies
 
 
 def words_of(source: draws.Draws) -> tuple[str, ...]:
@@ -125,6 +125,66 @@ def file_cases(expect: testing.Expect) -> None:
     )
 
 
+def error_cases(expect: testing.Expect) -> None:
+    """Check which program an error of the compile names."""
+    batch = frame.Batch("errors", "", (), refusals=("race",))
+    spans = [(10, 12), (20, 25)]
+    header = "door.h:74:38: error: static assertion failed: a race"
+    context = ("door.h: In instantiation of ‘void door()’:", "programs.cpp:5:9:   required from ‘void helper()’")
+    asked = (*context, "programs.cpp:21:5:   required from here")
+    table: tuple[tuple[str, list[str], list[int]], ...] = (
+        ("an error on a line of a program", ["programs.cpp:11:3: error: a race"], [0]),
+        ("an error in a template", [*asked, header], [1]),
+        ("two errors with one context", [*asked, header, header], [1]),
+        ("an error in a helper", [*asked, "programs.cpp:5:9: error: a race"], [1]),
+        ("a finding of a different rule", [*asked, "door.h:1:1: error: quarantine: std-entity"], []),
+    )
+    for name, lines, programs in table:
+        found = frame.programs_of_errors(lines, batch, "programs.cpp", spans)
+        expect(f"{name} names the programs {programs}", sorted(found) == programs)
+    refused = (
+        ("an error in a header with no context", [header]),
+        ("an error after the context of a different one", [*asked, header, context[0], header]),
+        ("an error of a different cause", ["programs.cpp:11:3: error: no such name"]),
+        ("an error of the compiler itself", ["programs.cpp:11:3: internal compiler error: a race"]),
+    )
+    for name, lines in refused:
+        try:
+            frame.programs_of_errors(lines, batch, "programs.cpp", spans)
+        except frame.BatchError:
+            is_failure = True
+        else:
+            is_failure = False
+        expect(f"{name} is a failure of the file", is_failure)
+
+
+def body_cases(expect: testing.Expect) -> None:
+    """Check the table of the thread bodies: its names, its share, its known gaps and its model."""
+    share = thread_bodies.share_of_cases()
+    whole = list(thread_bodies.all_cases())
+    expect("no program stands two times in the share", len(set(share)) == len(share))
+    names = [way.name for way in thread_bodies.WAYS]
+    expect("each name of a way stands one time in its table", len(set(names)) == len(names))
+    missing = {way.name for way in thread_bodies.WAYS} - {case.left.way.name for case in share if case.is_race()}
+    writing = {way.name for way in thread_bodies.WAYS if way.write and not way.kind.is_cell}
+    expect(f"each way that writes has a race in the share: {missing & writing}", not missing & writing)
+    doors = {door.name for door in thread_bodies.DOORS}
+    expect("each door stands in the share", {case.door.name for case in share} == doors)
+    for gap in thread_bodies.GAPS:
+        counts = tuple(sum(case.program().gap == gap.name for case in cases) for cases in (share, whole))
+        expect(f"the row of the gap {gap.name} tells its counts {counts}", counts == (gap.in_share, gap.in_table))
+    expect("the count of the table is right", len(whole) == thread_bodies.count_of_cases() == len(set(whole)))
+    expect("the steps of a program name its case", thread_bodies.case_of(whole[-1].program().steps) == whole[-1])
+    in_order = [case for case in whole if not case.door.is_parallel]
+    expect("no program of the first door is a race", not any(case.is_race() for case in in_order))
+    late = [case for case in in_order if case.is_late_read()]
+    priced = [case for case in in_order if not case.must_pass() and not case.is_late_read()]
+    counts = (len(late), len(priced))
+    expect(f"the first door has 4 late reads, and 12 programs that it can refuse: {counts}", counts == (4, 12))
+    faulty = [case for case in whole if case.program().is_stale]
+    expect("no faulty program is one that its door must accept", not any(case.must_pass() for case in faulty))
+
+
 def table_cases(expect: testing.Expect) -> None:
     """Check the table of the later calls: its share, its known gaps and its smaller forms."""
     share = later_calls.share_of_cases()
@@ -163,5 +223,5 @@ def writer_cases(expect: testing.Expect) -> None:
 
 def main(argv: Sequence[str]) -> int:
     """Run the test and return its exit code."""
-    cases = (draw_cases, shrinker_cases, answer_cases, file_cases, table_cases, writer_cases)
+    cases = (draw_cases, shrinker_cases, answer_cases, file_cases, error_cases, table_cases, body_cases, writer_cases)
     return testing.run(__name__.removeprefix("assay."), argv, cases)

@@ -367,6 +367,37 @@ STEPS = (
         preset="default",
     ),
     Step(
+        "thread-bodies",
+        tiers.Tier.NIGHTLY,
+        (
+            "guard",
+            "selftest",
+            "tests.guard.engines.plugin.test_thread_bodies",
+            "--all",
+            "--jobs",
+            "32",
+            BUILD_OPTION,
+        ),
+        "compiles each program of the table of two bodies at the same time, and compares the refusals with a model of "
+        "the races",
+        preset="default",
+    ),
+    Step(
+        "thread-races",
+        tiers.Tier.NIGHTLY,
+        (
+            "guard",
+            "selftest",
+            "tests.guard.engines.plugin.test_thread_bodies",
+            "--runs",
+            "--jobs",
+            "32",
+            BUILD_OPTION,
+        ),
+        "runs each pair of bodies of that table on two threads, and compares ThreadSanitizer with the model of the races",
+        preset="tsan",
+    ),
+    Step(
         "bpf",
         tiers.Tier.NIGHTLY,
         ("ctest", "--label-regex", "^bpf$"),

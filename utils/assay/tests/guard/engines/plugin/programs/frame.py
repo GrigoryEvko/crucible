@@ -11,10 +11,11 @@ Files
 
 Answers
     The compile with the plugin tells which programs the plugin refuses: an error with one of the texts `refusals` of
-    the batch, on a line of the program.  An error with one of the texts `others` is right and tells nothing.  Each
-    different error is a failure of the batch.
+    the batch, on a line of the program, or in a template that this line asks for.  An error with one of the texts
+    `others` is right and tells nothing.  Each different error is a failure of the batch.
     A second compile with no plugin gives one process for all programs of the file.  Each program runs in a child of
-    its own, so it starts with fresh static storage and ends at its first report of AddressSanitizer.
+    its own, so it starts with fresh static storage and ends at its first report of the sanitizer: AddressSanitizer for
+    a read of an object that ended, and ThreadSanitizer for a race.
     These answers are a failure of a program:
       * the run is stale and the model tells that it is right, or the opposite
       * the plugin refuses a right program that may not be refused
@@ -46,7 +47,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from assay.core import report as check_report
@@ -64,8 +65,6 @@ KEPT_ARGUMENTS = ("padded-list-limit=", "must-consume=")
 # The flags of the compile for the run, after the ones of the build.  Each program runs one time, and no report has a
 # name, so the compile makes no optimized code and no debug data.
 RUN_FLAGS = ("-O0", "-g0")
-# The report holds no name, because the search of the names in the debug data takes most of the time of a run.
-RUN_OPTIONS = {"ASAN_OPTIONS": "detect_leaks=0:detect_stack_use_after_return=1:symbolize=0"}
 # The static libraries of the build that the programs use, in the order of the link.
 LIBRARIES = ("libfixy.a", "libfoundation.a")
 WHOLE_LIBRARY = "libfoundation_memory.a"
@@ -78,8 +77,8 @@ layer high 1 {fixy}/
 quarantine {programs}/
 """
 RULES_NAME = "rules.txt"
-# The process of the run.  It writes the number and the status of each child after its end, so a report of
-# AddressSanitizer belongs to the next such line.
+# The process of the run.  It writes the number and the status of each child after its end, so a report of the
+# sanitizer belongs to the next such line.
 MAIN = """
 #include <cstdio>
 #include <sys/wait.h>
@@ -102,6 +101,9 @@ int main() {
 }
 """
 PROGRAM_END = re.compile(r"program (\d+) ends with (\d+)")
+# The first line of the context of an error inside a template.  Its last line names the place in the program that asked
+# for the template.
+CONTEXT_START = re.compile(r": In (instantiation|substitution|member function|function|lambda function)|: At ")
 SHRINK_BATCH = 120
 SHRINK_ROUNDS = 25
 # The failures of one kind that the frame makes small, and the ones that it shows.
@@ -110,9 +112,45 @@ SHOWN_OF_KIND = 8
 
 
 @dataclass(frozen=True)
+class Sanitizer:
+    """One sanitizer that finds the fault of a stale program in its run.
+
+    `flag` is the flag of a build with it, and `link` the one of the link.  `library` is its library, `report` the text
+    of its report, and `options` holds its variable of the environment.  A report holds no name, because the search of
+    the names in the debug data takes most of the time of a run.
+    """
+
+    name: str
+    flag: str
+    link: str
+    library: str
+    report: str
+    options: tuple[str, str]
+
+
+ADDRESS = Sanitizer(
+    "AddressSanitizer",
+    "-fsanitize=address",
+    "-fsanitize=address,undefined",
+    "libasan.so",
+    "AddressSanitizer: heap-use-after-free",
+    ("ASAN_OPTIONS", "detect_leaks=0:detect_stack_use_after_return=1:symbolize=0"),
+)
+THREAD = Sanitizer(
+    "ThreadSanitizer",
+    "-fsanitize=thread",
+    "-fsanitize=thread",
+    "libtsan.so",
+    "WARNING: ThreadSanitizer: ",
+    ("TSAN_OPTIONS", "halt_on_error=1:symbolize=0"),
+)
+
+
+@dataclass(frozen=True)
 class Program:
     """One program: its code with @ for its number, and the answers of its model.
 
+    A program with is_stale=True has the fault that its table looks for: a read of an object that ended, or a race.
     `steps` names its steps in their order, for the report.  `writer` names the function that wrote it, and `draws`
     holds the choices of this function, for the shrinker.
     """
@@ -133,7 +171,7 @@ class Program:
 
 @dataclass(frozen=True)
 class Batch:
-    """One source file of programs."""
+    """One source file of programs.  The plugin judges a file with is_judged=True, and one with has_runs=True runs."""
 
     name: str
     prelude: str
@@ -142,6 +180,7 @@ class Batch:
     refusals: tuple[str, ...] = (STALE_TEXT,)
     others: tuple[str, ...] = ()
     has_runs: bool = True
+    is_judged: bool = True
 
     def source(self) -> tuple[str, list[tuple[int, int]]]:
         """Return the text of the file, and the first and the last line of each program."""
@@ -159,9 +198,12 @@ class Batch:
 
 @dataclass(frozen=True)
 class Answers:
-    """The numbers of the programs that the plugin refuses, and of the ones whose run is stale, or None with no run."""
+    """The numbers of the programs that the plugin refuses, and of the ones whose run is stale.
 
-    refused: frozenset[int]
+    Each one is None when the frame did not ask it.
+    """
+
+    refused: frozenset[int] | None
     stale: frozenset[int] | None
 
     def failures(self, number: int, program: Program) -> tuple[str, ...]:
@@ -171,6 +213,8 @@ class Answers:
             found.append("the model tells stale, and the run is right")
             if not program.is_stale:
                 found[-1] = "the model tells right, and the run is stale"
+        if self.refused is None:
+            return tuple(found)
         if number in self.refused:
             if program.is_stale and program.gap:
                 found.append(f"the known gap has closed, so its row must go: {program.gap}")
@@ -191,8 +235,8 @@ class Tools:
 
     `words` is a compile with no plugin, and `arguments` holds the arguments of the plugin.  `directory` is the folder
     of the compile, `place` the one of the programs, and `source` the one of the repository.  `runtime` is the folder of
-    the AddressSanitizer library of the compiler.  A program loads the library from there, because the host can have no
-    such library, or the one of a different compiler.
+    the library of `sanitizer` that the compiler has.  A program loads the library from there, because the host can have
+    no such library, or the one of a different compiler.
     """
 
     words: tuple[str, ...]
@@ -203,6 +247,7 @@ class Tools:
     place: Path
     source: Path
     runtime: Path
+    sanitizer: Sanitizer = ADDRESS
 
     def root(self) -> Path:
         """Return the root for the plugin: the lowest folder that holds the repository and the programs."""
@@ -219,8 +264,8 @@ class Tools:
         (self.place / RULES_NAME).write_text(RULE_TABLE.format(**rows), encoding="utf-8")
 
 
-def read_tools(build: Path, plugin: Path | None, place: Path) -> Tools | None:
-    """Return the tools for the folder `place`, or None for a build with no AddressSanitizer or no plugin."""
+def read_tools(build: Path, plugin: Path | None, place: Path, sanitizer: Sanitizer = ADDRESS) -> Tools | None:
+    """Return the tools for the folder `place`, or None for a build with no such sanitizer or no plugin."""
     entry = next((entry for entry in compdb.entries(build) if entry.file.endswith(FLAGS_SOURCE)), None)
     if entry is None:
         return None
@@ -228,7 +273,7 @@ def read_tools(build: Path, plugin: Path | None, place: Path) -> Tools | None:
     loaded = next((word.removeprefix("-fplugin=") for word in given if word.startswith("-fplugin=")), None)
     root_option = f"{runner.PLUGIN_ARGUMENT}root="
     source = next((word.removeprefix(root_option) for word in given if word.startswith(root_option)), None)
-    if loaded is None or source is None or "-fsanitize=address" not in given:
+    if loaded is None or source is None or sanitizer.flag not in given:
         return None
     words: list[str] = []
     is_value = False
@@ -244,7 +289,7 @@ def read_tools(build: Path, plugin: Path | None, place: Path) -> Tools | None:
         ):
             words.append(word)
     kept = tuple(word for word in given if word.removeprefix(runner.PLUGIN_ARGUMENT).startswith(KEPT_ARGUMENTS))
-    library = Path(run([words[0], "-print-file-name=libasan.so"], entry.directory).stdout.strip())
+    library = Path(run([words[0], f"-print-file-name={sanitizer.library}"], entry.directory).stdout.strip())
     return Tools(
         (*words, "-w", "-fdiagnostics-color=never"),
         kept,
@@ -254,12 +299,52 @@ def read_tools(build: Path, plugin: Path | None, place: Path) -> Tools | None:
         place.resolve(),
         Path(source).resolve(),
         library.parent.resolve(),
+        sanitizer,
     )
 
 
 def run(words: list[str], directory: str) -> subprocess.CompletedProcess[str]:
     """Run one command and return its result."""
     return subprocess.run(words, cwd=directory, capture_output=True, text=True, check=False, errors="replace")
+
+
+def programs_of_errors(
+    lines: Iterable[str], batch: Batch, source: str, spans: Sequence[tuple[int, int]]
+) -> frozenset[int]:
+    """Return the number of each program that an error of the compile names.
+
+    `lines` is the output of the compile, and `source` the name of the file.  An error inside a template belongs to the
+    program whose line asked for the template, which the output names in front of the error.  Two errors with one such
+    context name it one time.
+
+    Raises:
+        BatchError: If an error is no answer, or if it belongs to no program
+    """
+    refused: set[int] = set()
+    caller: int | None = None
+    for line in lines:
+        asked = re.search(rf"{re.escape(source)}:(\d+):\d+:\s+required from here", line)
+        if asked:
+            caller = int(asked[1])
+        elif CONTEXT_START.search(line):
+            caller = None
+        match = re.search(r":(\d+):\d+: error: (?!quarantine: )(.*)", line)
+        if match and any(text in match[2] for text in batch.refusals):
+            places = [int(match[1])] if f"{source}:{match[1]}:" in line else []
+            places += [caller] if caller is not None else []
+            judged = [
+                number for place in places for number, (first, last) in enumerate(spans) if first <= place <= last
+            ]
+            if not judged:
+                raise BatchError(f"the compile refuses a line of no program: {line[-400:]}")
+            refused.add(judged[0])
+        elif (
+            "internal compiler error" in line
+            or "fatal error" in line
+            or (" error: " in line and "quarantine: " not in line and not any(text in line for text in batch.others))
+        ):
+            raise BatchError(f"the compile with the plugin fails: {line[-400:]}")
+    return frozenset(refused)
 
 
 def refused_programs(tools: Tools, batch: Batch, source: Path, spans: Sequence[tuple[int, int]]) -> frozenset[int]:
@@ -280,26 +365,11 @@ def refused_programs(tools: Tools, batch: Batch, source: Path, spans: Sequence[t
         "-fsyntax-only",
         str(source),
     ]
-    refused: set[int] = set()
-    for line in run(words, tools.directory).stderr.splitlines():
-        match = re.search(rf"{re.escape(source.name)}:(\d+):\d+: error: (.*)", line)
-        if match and any(text in match[2] for text in batch.refusals):
-            place = int(match[1])
-            judged = [number for number, (first, last) in enumerate(spans) if first <= place <= last]
-            if not judged:
-                raise BatchError(f"the plugin refuses a line of no program: {line[-400:]}")
-            refused.update(judged)
-        elif (
-            "internal compiler error" in line
-            or "fatal error" in line
-            or (" error: " in line and "quarantine: " not in line and not any(text in line for text in batch.others))
-        ):
-            raise BatchError(f"the compile with the plugin fails: {line[-400:]}")
-    return frozenset(refused)
+    return programs_of_errors(run(words, tools.directory).stderr.splitlines(), batch, source.name, spans)
 
 
 def stale_programs(tools: Tools, batch: Batch, text: str, folder: Path) -> frozenset[int]:
-    """Return the number of each program whose run is stale under AddressSanitizer.
+    """Return the number of each program whose run gives a report of the sanitizer.
 
     Raises:
         BatchError: If the file does not compile, does not link, or has a program that ends in a different way
@@ -314,7 +384,7 @@ def stale_programs(tools: Tools, batch: Batch, text: str, folder: Path) -> froze
     linked = run(
         [
             tools.words[0],
-            "-fsanitize=address,undefined",
+            tools.sanitizer.link,
             "-pie",
             f"-Wl,-rpath,{tools.runtime}",
             "-o",
@@ -339,7 +409,7 @@ def stale_programs(tools: Tools, batch: Batch, text: str, folder: Path) -> froze
         check=False,
         errors="replace",
         timeout=RUN_LIMIT_S,
-        env=RUN_OPTIONS,
+        env=dict((tools.sanitizer.options,)),
     )
     stale: set[int] = set()
     seen = 0
@@ -350,7 +420,7 @@ def stale_programs(tools: Tools, batch: Batch, text: str, folder: Path) -> froze
             before.append(line)
             continue
         seen += 1
-        if any("AddressSanitizer: heap-use-after-free" in one for one in before):
+        if any(tools.sanitizer.report in one for one in before):
             stale.add(int(end[1]))
         elif end[2] != "0":
             raise BatchError(f"program_{end[1]} ends with the status {end[2]}: " + "\n".join(before)[:400])
@@ -372,7 +442,7 @@ def ask(tools: Tools, batch: Batch) -> Answers:
         source = folder / "programs.cpp"
         source.write_text(text, encoding="utf-8")
         running = pool.submit(stale_programs, tools, batch, text, folder) if batch.has_runs else None
-        refused = refused_programs(tools, batch, source, spans)
+        refused = refused_programs(tools, batch, source, spans) if batch.is_judged else None
         return Answers(refused, running.result() if running is not None else None)
 
 
@@ -423,9 +493,9 @@ class Report:
             self.used.update(set(program.steps))
             self.used_stale.update(set(program.steps) if program.is_stale else ())
             self.pairs.update(itertools.pairwise(program.steps))
-            is_refused = number in answers.refused
+            is_refused = answers.refused is not None and number in answers.refused
             self.counts["right and refused"] += is_refused and not program.is_stale
-            if program.gap and program.is_stale and not is_refused:
+            if program.gap and program.is_stale and answers.refused is not None and not is_refused:
                 self.gaps[program.gap] += 1
             for kind in answers.failures(number, program):
                 self.failures.setdefault(kind, []).append((f"{batch.name}, program_{number}", batch, program))
@@ -455,9 +525,7 @@ def write_failures(
 
             def fails(candidates: Sequence[Program], batch: Batch = batch, kind: str = kind) -> list[bool]:
                 """Tell which candidates fail in the same way.  A file with no answers fails in a different way."""
-                asked = Batch(
-                    "small", batch.prelude, tuple(candidates), batch.far, batch.refusals, batch.others, batch.has_runs
-                )
+                asked = replace(batch, name="small", programs=tuple(candidates))
                 try:
                     answers = ask(tools, asked)
                 except BatchError:
@@ -477,6 +545,7 @@ def judge(
     jobs: int,
     makers: Sequence[Callable[[], Batch]],
     smaller: Callable[[Program], Iterable[Program]] | None = None,
+    sanitizer: Sanitizer = ADDRESS,
 ) -> tuple[int, Report]:
     """Judge the files that `makers` give, write the failures, and return the exit code with the report.
 
@@ -484,9 +553,9 @@ def judge(
     """
     report = Report()
     with tempfile.TemporaryDirectory(prefix="random-programs-", dir=build) as name:
-        tools = read_tools(build, plugin, Path(name))
+        tools = read_tools(build, plugin, Path(name), sanitizer)
         if tools is None:
-            check_report.write_line(f"{voice}: {build} has no AddressSanitizer or no plugin, so no program runs")
+            check_report.write_line(f"{voice}: {build} has no {sanitizer.name} or no plugin, so no program runs")
             return ExitCode.SKIPPED, report
         tools.write_rules()
 

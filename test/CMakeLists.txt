@@ -6621,9 +6621,17 @@ crucible_script_test(NAME plugin_borrow_programs
 crucible_script_test(NAME plugin_later_calls
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.guard.engines.plugin.test_later_calls
           --build-dir ${CMAKE_BINARY_DIR})
+# plugin_thread_bodies — programs in which two bodies reach one object at the
+# same time.  Each door that runs the bodies must refuse each race, and it must
+# accept the plain ways to an object that no body writes.  The test judges a
+# fixed share of a table, and the step thread-bodies of `loop nightly` judges
+# the whole table.  A build with no AddressSanitizer or with no plugin gives 77.
+crucible_script_test(NAME plugin_thread_bodies
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.guard.engines.plugin.test_thread_bodies
+          --build-dir ${CMAKE_BINARY_DIR})
 set_tests_properties(guard_plugin plugin_runner_self_test plugin_witness_self_test
     plugin_declarations_self_test plugin_home_self_test plugin_owners_self_test plugin_moved_use_growth
-    plugin_borrow_programs plugin_later_calls
+    plugin_borrow_programs plugin_later_calls plugin_thread_bodies
     PROPERTIES LABELS "ci_guard" SKIP_RETURN_CODE 77)
 crucible_plugin_rule_tests(view-escape 2)
 
