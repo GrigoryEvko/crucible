@@ -798,6 +798,7 @@ public:
     void give_unframed(FreePlace place) noexcept {
         RunRecord& block = run_(place.slot_);
         drop_bits_(block.run);
+        forget_samples_();
         block.frames = RunFrames::kWritten;
         put_back_(place.slot_);
     }
@@ -869,6 +870,7 @@ public:
             }
             ++rank;
         }
+        if (in_call_.size() != 0) forget_samples_();
         in_call_.clear();
     }
 
@@ -969,22 +971,21 @@ public:
         return question_.load_acquire().is_due(habit(count));
     }
     // False when the give of a block of the count asks nothing and drops no frame.
-    // Keeps the block of a due give for the question of the next take, unless the answer is for this give already: a habit
-    // that is not settled, and a program that changes.  The owner of the live block calls it.
-    [[nodiscard]] bool try_keep_sample(GranuleRun run) noexcept {
-        QuestionWait const wait = question_.load_acquire();
-        if (wait.is_close() || !habit(run.count).is_settled()) return false;
+    // Keeps the block of a due give for the question of the next take.  The owner of the live block calls it.
+    void keep_sample(GranuleRun run) noexcept {
         sample_.store_release(__builtin_bit_cast(std::uint64_t, run));
-        question_.store_release(wait.after_sample());
-        return true;
+        question_.store_release(question_.load_acquire().after_sample(habit(run.count)));
     }
     // True when the take of a block of the count has a question to ask.
     [[nodiscard]] CRUCIBLE_INLINE bool has_question(std::uint32_t count) const noexcept {
         return question_.load_acquire().has_sample() || !habit(count).is_known();
     }
-    // The kept block, or the empty run when another thread asks about it.
+    // The kept block, or the empty run when another thread asks about it or the purge returned frames since its give.
     [[nodiscard]] GranuleRun take_sample() noexcept {
-        return __builtin_bit_cast(GranuleRun, sample_.exchange_acq_rel(std::uint64_t{0}));
+        auto const kept = __builtin_bit_cast(GranuleRun, sample_.exchange_acq_rel(std::uint64_t{0}));
+        if (QuestionWait const wait = question_.load_acquire(); kept.is_empty() && wait.has_sample())
+            question_.store_release(wait.after_loss());
+        return kept;
     }
     // Counts the give of a block, and true when the owner has to look at the block before it (frames_to_drop, start_slot).
     // Two threads can count one give for both, so a question comes a give later then.
@@ -1214,6 +1215,12 @@ private:
         entry_of_(run.first).store_release(slot);
     }
 
+    // A block whose pages went back to the kernel looks like one that nobody wrote, so no question is about it.
+    void forget_samples_() noexcept {
+        sample_.store_release(std::uint64_t{0});
+        for (::foundation::core::Atomic<std::uint64_t>& sample : samples_)
+            sample.store_release(std::uint64_t{0});
+    }
     // True for the exact cut.  While the habit is unknown, the blocks get exact places too.
     [[nodiscard]] CRUCIBLE_INLINE bool fills_its_blocks_(std::uint32_t count) const noexcept {
         return habit(count).fills_blocks();

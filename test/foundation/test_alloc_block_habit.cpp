@@ -274,12 +274,21 @@ void kept_block_holds_the_question(TestRunnerCtx const& test) {
     for (std::uint32_t answer = 0; answer < 3; ++answer)
         agreed = agreed.after_answer(HabitChange::agrees, QuestionWait::kMostWait);
     CRUCIBLE_TEST_ASSERT(test, count_gives(agreed, empty) == 49 && !agreed.has_sample());
-    QuestionWait const kept = after_gives(agreed, 49).after_sample();
+    QuestionWait const kept = after_gives(agreed, 49).after_sample(empty);
     CRUCIBLE_TEST_ASSERT(test, kept.has_sample() && kept.is_running() && !kept.is_due(empty) && !kept.is_close());
     CRUCIBLE_TEST_ASSERT(test, kept.is_due(BlockHabit{}));
     // With no take for a long time, the next give keeps a block again.
     CRUCIBLE_TEST_ASSERT(test, count_gives(kept, empty) == QuestionWait::kMostWaitOfFull);
-    CRUCIBLE_TEST_ASSERT(test, after_gives(kept, QuestionWait::kMostWaitOfFull + 5).after_sample() == kept);
+    CRUCIBLE_TEST_ASSERT(test, after_gives(kept, QuestionWait::kMostWaitOfFull + 5).after_sample(empty) == kept);
+    // A kept block of an unknown habit, or of the close gives, leaves the wait as it is.
+    QuestionWait const learned = after_gives(agreed, 9).after_sample(BlockHabit{});
+    CRUCIBLE_TEST_ASSERT(test, learned.has_sample() && count_gives(learned, empty) == 40);
+    CRUCIBLE_TEST_ASSERT(test,
+                         learned.after_answer(HabitChange::learns, QuestionWait::kMostWait) == after_gives(agreed, 9));
+    QuestionWait const near = agreed.after_answer(HabitChange::fuller, QuestionWait::kMostWait);
+    QuestionWait const sampled = near.after_give().after_sample(empty);
+    CRUCIBLE_TEST_ASSERT(test, sampled.has_sample() && sampled.is_close() && sampled.is_due(empty));
+    CRUCIBLE_TEST_ASSERT(test, sampled.after_answer(HabitChange::agrees, QuestionWait::kMostWait) == near.after_give());
     for (std::uint32_t const gives : core::FixedArray<std::uint32_t, 3>{0, 1, QuestionWait::kMostWaitOfFull}) {
         QuestionWait const later = after_gives(kept, gives);
         QuestionWait const next = later.after_answer(HabitChange::agrees, QuestionWait::kMostWait);

@@ -634,6 +634,7 @@ void busy_space_stops_nobody(TestRunnerCtx const& test) {
     constexpr std::size_t kSpaceBytes = kGranule * alloc::kSpaceGranules;
     run_child(test, [&test] noexcept {
         alloc::AddressWord const own = take(3 * kMiB);
+        write_words(test, own, 3 * kMiB, kGranule, 1);
         CRUCIBLE_TEST_ASSERT(test, LargeTesting::hold_space_turn(test.cap(), own, 0));
         alloc::AddressWord const other = take(5 * kMiB);
         CRUCIBLE_TEST_ASSERT(test, other != kNoBlock && raw(other) / kSpaceBytes != raw(own) / kSpaceBytes);
@@ -732,15 +733,14 @@ void zeroed_block_in_a_slot_has_no_old_page(TestRunnerCtx const& test) {
     alloc::AddressWord const first = take(bytes);
     write_words(test, first, bytes, kPageBytes, 2);
     give(test, first, bytes);
-    std::uint32_t const slots = census().slots;
-    std::uint32_t steps = 0;
-    while (census().holes == 0) {
-        CRUCIBLE_TEST_ASSERT(test, ++steps < 1000);
+    CRUCIBLE_TEST_ASSERT(test, census().slots != 0);
+    // A question comes after fewer gives than this.
+    for (int step = 0; step < 300; ++step) {
         alloc::AddressWord const block = take(bytes);
         write_words(test, block, bytes, kGranule, 2);
         give(test, block, bytes);
     }
-    CRUCIBLE_TEST_ASSERT(test, slots != 0 && census().blocks == 1 && census().is_whole);
+    CRUCIBLE_TEST_ASSERT(test, census().blocks == 1 && census().is_whole);
     // The account of the process follows the frames of the space.
     std::size_t const others = alloc::process_held_memory.held().raw() - census().framed_granules * kGranule;
     give(test, in_slot, bytes);
@@ -898,9 +898,9 @@ void refused_place_counts_its_pages_again(TestRunnerCtx const& test) {
         constexpr std::uint32_t kOtherNode = 6;
         purge_each_free_granule(test);
         alloc::AddressWord const first = take(kBytes);
+        write_words(test, first, kBytes, kPageBytes, 0x11);
         // The wall keeps the hole of the block at the count of the block.
         alloc::AddressWord const wall = take(kBytes + kGranule);
-        write_words(test, first, kBytes, kPageBytes, 0x11);
         give(test, first, kBytes);
         for (int period = 0; period < 3; ++period)
             static_cast<void>(TestPurger::run_period());

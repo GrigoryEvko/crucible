@@ -57,8 +57,9 @@
 //   kRoomsOfGrowth rooms at once.  A room costs 1 KiB of the table and half a KiB of the page tables for its 128 MiB.
 //
 // Empty blocks
-//   One give in more than a hundred asks the kernel for a page of its block (mincore), with no turn.  The answer tells
-//   which part of the blocks the program writes, and the places of the later blocks depend on it.
+//   One take in more than a hundred asks the kernel for a page of an earlier block (mincore), with no turn.  The answer
+//   tells which part of the blocks the program writes, and the places of the later blocks depend on it.  A give asks
+//   nothing.  It calls the kernel only for the pages that a slot does not keep.
 //   When such a program begins to fill its blocks, the pages of each dying slot move to the end of the space.  One call of
 //   the kernel does it with no copy, and it counts as a move (the frames for a chunk).
 //   A zeroed block in a slot can have old bytes in each of its pages.  The kernel takes the pages behind the written part
@@ -393,11 +394,12 @@ private:
     [[gnu::cold, gnu::noinline]] void ask_habit_(LargeSpace& space, GranuleRun run) noexcept;
     // The look at a block before its give: a due question, and the frames that its slot does not keep.
     [[gnu::noinline]] void look_at_block_(LargeSpace& space, GranuleRun run) noexcept {
-        if (space.is_question_due(run.count) && space.tells_its_own_frames(run) && !space.try_keep_sample(run))
-            [[unlikely]]
-            ask_habit_(space, run);
         GranuleRun const due = space.frames_to_drop(run);
-        bool const is_dropped = !due.is_empty() && drop_frames_(space, run, due);
+        // A slot that gives its own frames away answers no question, and a kept block gives nothing away before its answer.
+        bool const gives_all = !due.is_empty() && due.first == run.first;
+        bool const is_kept = !gives_all && space.is_question_due(run.count) && space.tells_its_own_frames(run);
+        if (is_kept) space.keep_sample(run);
+        bool const is_dropped = !is_kept && !due.is_empty() && drop_frames_(space, run, due);
         space.start_slot(run, is_dropped ? due : GranuleRun{run.first, 0});
     }
     // Moves the frames at the start of a slot to the exact places, and gives the other due ones back to the kernel.  False

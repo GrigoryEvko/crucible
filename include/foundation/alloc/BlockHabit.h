@@ -17,8 +17,9 @@
 //   QuestionWait                the gives of a space until its next question
 //     wait.is_due(habit)        true when the next given block, which has the habit, is one to ask about
 //     wait.is_running()         true when that question is some gives away for each habit
-//     wait.after_sample()       the wait after a give kept its block for the question of the next take
+//     wait.after_sample(habit)  the wait after a give kept its block, which has the habit, for the question of the next take
 //     wait.has_sample()         true until the answer about that block
+//     wait.after_loss()         the wait when nobody can ask about that block any more
 //     wait.after_give()         the wait with one give fewer
 //     wait.after_answer(change, most)
 //                               the wait that the answer sets, which is not longer than most
@@ -43,8 +44,9 @@
 //   makes it two times longer.  With empty blocks it ends at kMostWait, so fewer than one step in a hundred asks.  With full
 //   blocks it ends at kMostWaitOfFull, because the exact places stay good for such a program also when its blocks get
 //   emptier: they have frames then.
-//   A take has more time than a give.  So the give of a block with a known habit only keeps the block (after_sample), and the
-//   next take asks about it.  The pages of a free block still tell what the program wrote.
+//   A take has more time than a give, and some callers need a give with no call of the kernel, such as the end of an arena.
+//   So a give only keeps its block (after_sample), and the next take asks about it.  The pages of a free block still tell
+//   what the program wrote, until a step of the purge returns some.  Then the next give keeps another block (after_loss).
 //   A program changes as a whole.  So after a fuller block, the next kCloseGives gives are close: each block with a habit
 //   of emptier blocks is asked about.
 //   A block with a habit of full ones is not, because many questions find a row of empty blocks by chance too.
@@ -210,7 +212,7 @@ public:
     constexpr QuestionWait() noexcept = default;
 
     [[nodiscard]] CRUCIBLE_INLINE constexpr bool is_running() const noexcept { return word_ % kOneWait != 0; }
-    [[nodiscard]] constexpr bool is_close() const noexcept { return !has_sample() && word_ >= kOneClose; }
+    [[nodiscard]] constexpr bool is_close() const noexcept { return word_ % kSample >= kOneClose; }
     [[nodiscard]] constexpr bool is_due(BlockHabit habit) const noexcept {
         return !habit.is_settled() || (!is_running() && (!is_close() || !habit.fills_blocks()));
     }
@@ -221,15 +223,20 @@ public:
         return QuestionWait{is_close() ? word_ - kOneClose : word_};
     }
     [[nodiscard]] CRUCIBLE_INLINE constexpr bool has_sample() const noexcept { return word_ >= kSample; }
-    // A program that takes no block for the longest wait keeps another one then.
-    [[nodiscard]] constexpr QuestionWait after_sample() const noexcept {
+    // The gives of a settled habit wait for the answer.  A program that takes no block for the longest wait keeps another one
+    // then.  The close gives and the ones of an unsettled habit keep each block, and the last one counts.
+    [[nodiscard]] constexpr QuestionWait after_sample(BlockHabit habit) const noexcept {
+        if (is_close() || !habit.is_settled()) return QuestionWait{word_ | kSample};
         return QuestionWait{make_(kMostWaitOfFull, word_ / kOneWait % kOneWait, 0).word_ | kSample};
+    }
+    [[nodiscard]] constexpr QuestionWait after_loss() const noexcept {
+        return QuestionWait{word_ % kSample / kOneWait * kOneWait};
     }
     [[nodiscard]] constexpr QuestionWait after_answer(HabitChange change, std::uint32_t most) const noexcept {
         std::uint32_t const wait = word_ / kOneWait % kOneWait;
-        if (change == HabitChange::learns) return *this;
+        if (change == HabitChange::learns) return QuestionWait{word_ % kSample};
         if (change == HabitChange::fuller) return make_(0, wait, kCloseGives);
-        if (is_close()) return *this;
+        if (is_close()) return QuestionWait{word_ % kSample};
         if (change == HabitChange::fills) return make_(kMostWait, kMostWait, 0);
         // The wait of a row of emptier blocks is short, and the one of the habit goes on behind it.
         if (change == HabitChange::doubts) return make_(kWaitOfRow, wait, 0);

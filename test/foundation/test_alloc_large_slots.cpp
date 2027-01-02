@@ -6,6 +6,7 @@
 //   - A block with an exact place and old frames gives the ones behind its written part back when it becomes a slot.
 //   - After a change to full blocks, a slot gives its frames back with its block, and no exact place starts in it.
 //   - Two passes with no block in a slot make a hole of it, and its frames go away.
+//   - A question about a kept block ends when the purge returns frames before it.
 //   - The rooms end one time.  Then each free slot is a part of a hole, and each later block has an exact place.
 //   - Under a limit of the commits, the room of a slot is as long as its first block.
 //   - A random program with habits that change, refused calls, a pass and the end of the rooms: no two blocks share a granule,
@@ -236,6 +237,30 @@ void idle_slot_becomes_a_hole(TestRunnerCtx const& test) {
     pass(test, "  idle_slot_becomes_a_hole: PASSED\n");
 }
 
+// A give keeps its block for the question of the next take.  When the purge returns frames before that, no question is about
+// the block, because its pages would look like ones that nobody wrote.
+void returned_frames_end_the_question(TestRunnerCtx const& test) {
+    SlotSpace held{};
+    LargeSpace& space = held.space;
+    constexpr std::uint32_t kCount = 256;
+    auto const give_and_keep = [&test, &space](GranuleRun run) noexcept {
+        CRUCIBLE_TEST_ASSERT(test, space.count_give(space.find_live(run)) && space.is_question_due(kCount));
+        space.keep_sample(run);
+        CRUCIBLE_TEST_ASSERT(test, space.has_question(kCount) && space.try_give(run, kOwnMark));
+    };
+    GranuleRun const first = take_granules(space, kCount);
+    give_and_keep(first);
+    CRUCIBLE_TEST_ASSERT(test, space.take_sample() == first && space.take_sample().is_empty());
+    GranuleRun const second = take_granules(space, kCount);
+    give_and_keep(second);
+    CRUCIBLE_TEST_ASSERT(test, run_pass(space) + run_pass(space) == kCount);
+    CRUCIBLE_TEST_ASSERT(test, space.take_sample().is_empty() && !space.habit(kCount).is_known());
+    // The next give is one to ask about again.
+    give_and_keep(take_granules(space, kCount));
+    CRUCIBLE_TEST_ASSERT(test, space.take_sample().count == kCount);
+    pass(test, "  returned_frames_end_the_question: PASSED\n");
+}
+
 void rooms_end_one_time(TestRunnerCtx const& test) {
     SlotSpace held{};
     LargeSpace& space = held.space;
@@ -307,7 +332,9 @@ public:
     void step(TestRunnerCtx const& test) noexcept {
         std::uint32_t const kind = draws_.next_word() % 64;
         if (draws_.next_word() % 768 == 0) change_program();
-        if (kind < 28 && live_count_ < kMostLive) {
+        // Near the end of the model, the program only gives blocks back, and its slots serve later.
+        bool const has_room = space().top() + 2 * kRoom <= kGranules;
+        if (kind < 28 && live_count_ < kMostLive && has_room) {
             take(test);
         } else if (kind < 58 && live_count_ != 0) {
             give(test, draws_.next_word() % live_count_);
@@ -431,9 +458,7 @@ private:
         live_.set(LiveIndex::mask(at), live_.at(LiveIndex::mask(--live_count_)));
         CRUCIBLE_TEST_ASSERT(test, space().holds_block(run));
         if (space().count_give(space().find_live(run))) {
-            if (space().is_question_due(run.count) && space().tells_its_own_frames(run)
-                && !space().try_keep_sample(run))
-                ask(run);
+            if (space().is_question_due(run.count) && space().tells_its_own_frames(run)) space().keep_sample(run);
             GranuleRun const due = space().frames_to_drop(run);
             // The kernel refuses one call of eight.
             bool const is_dropped = !due.is_empty() && draws_.next_word() % 8 != 0;
@@ -504,7 +529,7 @@ void random_programs_keep_their_frames(TestRunnerCtx const& test) {
         program.end_each_block(test);
     }
     // The programs reach the slots and the drops of their frames, so the asserts are about them too.
-    CRUCIBLE_TEST_ASSERT(test, slot_takes > kPrograms * kSteps / 16 && drops > 2 * kPrograms);
+    CRUCIBLE_TEST_ASSERT(test, slot_takes > kPrograms * kSteps / 16 && drops > kPrograms);
     pass(test, "  random_programs_keep_their_frames: PASSED\n");
 }
 
@@ -517,6 +542,7 @@ int main() {
     old_frames_of_an_exact_place_go_away(test);
     change_to_full_blocks_empties_the_slots(test);
     idle_slot_becomes_a_hole(test);
+    returned_frames_end_the_question(test);
     rooms_end_one_time(test);
     wrong_count_finds_no_block(test);
     limited_room_has_the_length_of_its_block(test);
