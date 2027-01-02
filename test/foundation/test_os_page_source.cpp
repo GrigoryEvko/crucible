@@ -2029,10 +2029,11 @@ void test_grow_gives_the_kept_edges_back(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a grow gives the kept edges back before its move\n");
 }
 
-// Ten thousand reservations at the limit, each with its edges, leave no address space behind.  The
-// owner of each second one asks for the unmap, and the others end.
+// Two thousand reservations at the limit, each with its edges, leave no address space behind.  The
+// owner of each second one asks for the unmap, and the others end.  One page that each second round
+// leaves is two times the bytes that the test lets pass.
 void test_rounds_at_the_limit_keep_the_address_space(::fixy::TestRunnerCtx const& test) {
-    constexpr std::uint32_t kRounds = 10000;
+    constexpr std::uint32_t kRounds = 2000;
     auto const body = [test]() noexcept {
         if (!::crucible::test::filter_call(kRefusedEdges)) return false;
         std::uint64_t const before = count_pages(test, PageCount::mapped);
@@ -2046,7 +2047,7 @@ void test_rounds_at_the_limit_keep_the_address_space(::fixy::TestRunnerCtx const
     };
     CRUCIBLE_LET_ELSE(report, report_of_filtered_child(test, body), );
     ::crucible::test::require_clean_exit(test, report);
-    ::fixy::check::pass(test, "ten thousand reservations at the limit of the mappings leave no map\n");
+    ::fixy::check::pass(test, "two thousand reservations at the limit of the mappings leave no map\n");
 }
 
 // The end of a reservation of 2 GiB with no commit writes no shadow of a

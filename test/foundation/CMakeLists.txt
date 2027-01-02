@@ -5001,14 +5001,17 @@ foundation_test(test_alloc_large_slots)
 target_link_libraries(test_alloc_large_slots PRIVATE fixy)
 # The large blocks of the process: the pages of a block and their purge, a refused reservation, a busy
 # space, and a fork in the middle of the start, of a purge step and of the calls of four threads.
-foundation_test(test_alloc_large_blocks)
+foundation_test(test_alloc_large_blocks PARTS starts slots forks pages)
 target_link_libraries(test_alloc_large_blocks PRIVATE fixy)
 crucible_test_reads_emulator(test_alloc_large_blocks)
-# The large blocks of the process in a drawn order: eight threads with blocks of three nodes, a purger and forks, and a
-# pattern in each block.  The nightly entry searches it with more seeds.
-foundation_test(test_alloc_large_random)
-target_link_libraries(test_alloc_large_random PRIVATE fixy)
-crucible_property_test(test_alloc_large_random)
+# The large blocks of the process in a drawn order, with a pattern in each block: one thread alone, two threads beside the
+# purge, and eight threads with blocks of three nodes, a purger and forks.  The nightly entry searches each one with more
+# seeds.
+foreach(_program IN ITEMS alone pair crowd)
+  foundation_test(test_alloc_large_${_program})
+  target_link_libraries(test_alloc_large_${_program} PRIVATE fixy)
+  crucible_property_test(test_alloc_large_${_program})
+endforeach()
 # The spans with no stack whose unmap the kernel refuses: a give goes on, a later take gets
 # the span, a later unmap or a flip ends it, and four threads share such spans beside a
 # purger.  The tsan preset runs it with no suppression.

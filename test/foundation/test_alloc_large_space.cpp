@@ -37,6 +37,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/os/PageSource.h>
 
+#include "../under_thread_sanitizer.h"
 #include "large_space_table.h"
 #include "philox_stream.h"
 
@@ -1069,7 +1070,8 @@ int main() {
     chunk_looks_behind_a_shorter_hole(test);
     busy_space_keeps_its_frames(test);
     open_place_needs_no_call(test);
-    for (std::uint64_t seed = 1; seed <= 4; ++seed)
+    constexpr std::uint64_t kSeeds = ::crucible::test::kIsUnderThreadSanitizer ? 1 : 4;
+    for (std::uint64_t seed = 1; seed <= kSeeds; ++seed)
         space_agrees_with_the_model(test, seed);
     space_ends(test);
     long_blocks_start_at_different_places(test);

@@ -83,6 +83,7 @@
 
 #include "../filtered_call.h"
 #include "../fixy/process_limits.h"
+#include "../test_part.h"
 #include "limited_child.h"
 #include "philox_stream.h"
 #include "smaps_record.h"
@@ -1721,6 +1722,9 @@ struct Forker final {
 };
 
 void forks_beside_busy_threads(TestRunnerCtx const& test) {
+    // The first large block starts the allocator and the spaces.  The child of a fork in the middle of the one start ends, and
+    // a take beside a long second one gets no block from the spaces.  So this block comes before the threads.
+    give(test, take(3 * kMiB), 3 * kMiB);
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
     ::fixy::thread::run_joined_raw_probe(bg, test, "the threads share the large blocks of the process on purpose",
                                          ::fixy::thread::ThreadOptions{}, Churner{1}, Churner{2}, Churner{3},
@@ -1735,7 +1739,7 @@ void forks_beside_busy_threads(TestRunnerCtx const& test) {
 // ignores it.
 constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
 
-void run_each_case_of_one_thread() noexcept {
+void test_starts() noexcept {
     TestRunnerCtx const test = context_of_test();
     // The cases of the start of the reservation come first, because each one needs closed spaces.
     if (kIsUnderEmulator) {
@@ -1766,6 +1770,9 @@ void run_each_case_of_one_thread() noexcept {
     purge_passes_a_busy_space(test);
     moved_thread_takes_the_memory_that_it_freed(test);
     refused_place_counts_its_pages_again(test);
+}
+void test_slots() noexcept {
+    TestRunnerCtx const test = context_of_test();
     empty_blocks_keep_their_starts(test);
     zeroed_block_in_a_slot_has_no_old_page(test);
     zeroed_block_in_a_slot_keeps_the_pages_of_its_program(test);
@@ -1781,11 +1788,17 @@ void run_each_case_of_one_thread() noexcept {
     moves_go_on_behind_two_mappings(test);
     refused_drop_behind_a_move_keeps_the_old_runs(test);
     refused_move_drops_the_pages_of_a_slot(test);
+}
+void test_forks() noexcept {
+    TestRunnerCtx const test = context_of_test();
     fork_in_a_turn(test);
     each_space_serves(test);
     fork_between_two_turns(test);
     take_inside_the_start_gets_a_span(test);
     fork_in_a_step_of_the_purge(test);
+}
+void test_pages() noexcept {
+    TestRunnerCtx const test = context_of_test();
     zeroed_block_reads_zero(test);
     idle_block_gives_its_pages_back(test);
     refused_pages_stay(test);
@@ -1796,21 +1809,33 @@ void run_each_case_of_one_thread() noexcept {
     blocks_start_at_granules(test);
 }
 
-}  // namespace
-
-int main() {
-    TestRunnerCtx const test = context_of_test();
-    // A take asks a space of the node of its thread.  So the cases run on a thread that stays on one CPU, and each
-    // child of a fork stays there too.
+// Runs the cases on a thread that stays on the CPU of the caller.  A take asks a space of the node of its thread, and each
+// child of a fork stays on that CPU too.
+template <auto Cases>
+void run_on_one_cpu(TestRunnerCtx const& test) {
     ::foundation::algebra::lattices::AffinityMask const one_cpu =
         ::foundation::algebra::lattices::mask_of_cpu(
             ::fixy::sched::read_current_cpu(test).expect("the kernel gives the CPU of this thread"))
             .expect("the CPU of this thread has a mask");
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
     ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{.affinity = one_cpu}, []() noexcept {
-        run_each_case_of_one_thread();
+        Cases();
     }).expect("the host starts the thread of the test");
-    forks_beside_busy_threads(test);
+}
+
+}  // namespace
+
+int main() {
+    TestRunnerCtx const test = context_of_test();
+    ::crucible::test::TestPart part{};
+    if (part.runs("starts")) run_on_one_cpu<&test_starts>(test);
+    if (part.runs("slots")) run_on_one_cpu<&test_slots>(test);
+    if (part.runs("forks")) {
+        run_on_one_cpu<&test_forks>(test);
+        forks_beside_busy_threads(test);
+    }
+    if (part.runs("pages")) run_on_one_cpu<&test_pages>(test);
+    part.expect_some();
     pass(test, "test_alloc_large_blocks: PASSED\n");
     return 0;
 }

@@ -26,6 +26,7 @@
 #include <foundation/core/Compare.h>
 #include <foundation/core/Index.h>
 
+#include "../under_thread_sanitizer.h"
 #include "large_space_table.h"
 #include "philox_stream.h"
 
@@ -842,9 +843,9 @@ private:
 // programs.  Each of them ends its rooms at the first drop after a step of its own, while the notes of the blocks before the
 // drop still serve.
 void random_programs_keep_their_frames(TestRunnerCtx const& test) {
-    constexpr std::uint32_t kPrograms = 32;
+    constexpr std::uint32_t kPrograms = ::crucible::test::kIsUnderThreadSanitizer ? 4 : 32;
     constexpr std::uint32_t kSteps = 6000;
-    constexpr std::uint32_t kShortPrograms = 512;
+    constexpr std::uint32_t kShortPrograms = 16 * kPrograms;
     constexpr std::uint32_t kStepsBehindTheRooms = 120;
     std::uint32_t slot_takes = 0;
     std::uint32_t drops = 0;

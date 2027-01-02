@@ -1,24 +1,28 @@
-// Threads that use the large blocks of the process in a drawn order (foundation/alloc/LargeBlocks.h).  The cases of a known
-// order are in test_alloc_large_space.cpp and test_alloc_large_blocks.cpp.
+#pragma once
+
+// The random programs of the large blocks of a process (foundation/alloc/LargeBlocks.h).  The tests test_alloc_large_alone,
+// test_alloc_large_pair and test_alloc_large_crowd run one of them each.
 //
-//   - One thread begins with two free places of one list of the holes, and the one at the end of the space is the longer one.
-//     The next block fits only there.  Then the thread takes and gives blocks whose counts share a list, with small blocks
-//     between them.
-//   - Two threads have many blocks of 2.1 to 2.5 MiB beside the purge.  So a step of the purge can stop at the end of a
-//     space, and the next block then stands there.
-//   - Eight threads have blocks of each size, and they give some of them to each other.  They take blocks as threads of
-//     three nodes, with a zero in each byte or with old bytes, through the heap door and from the spaces.  Some blocks are
-//     small, so the pages of free large blocks go to chunks.  Two of the threads fork again and again.  A block of the time
-//     before the fork keeps its bytes in both processes, and the child takes, gives and purges blocks with threads of its
-//     own.
-//   - Each block has a pattern of its own.  Its owner reads the pattern before the block goes to a different thread or back,
-//     so no two live blocks share a byte.  A zeroed block reads zero before the first write.
-//   - Each period of the purge ends.
-//   - At the end, no block is there, the records of the spaces are whole, and after the purge no page of a block stays.
+//   ThreadAlone         begins with two free places of one list of the holes, and the one at the end of the space is the
+//                       longer one.  The next block fits only there.  Then the thread takes and gives blocks
+//   Churner             takes and gives blocks beside other threads, gives some of them to these threads, and can fork
+//   BusyPurger          purges the spaces until the last churner ends
+//   run_process(test, body)
+//                       runs the body in a child, so its spaces start with no block
+//   run_threads(test, churners, bodies...)
+//                       runs the threads to their end, and then does the checks of the end
 //
-// Each run has a process of its own, so its spaces start with no block.  Each program is a property.  So a run of ctest
-// takes fixed seeds, and the search of the nightly entry takes more of them in each night (the plan of
-// fixy/check/Property.h).
+// Blocks
+//   Each block has a pattern of its own.  Its owner reads the pattern before the block goes to a different thread or back, so
+//   no two live blocks share a byte.  A zeroed block reads zero before the first write.  The child of a fork also reads a
+//   block of the time before the fork, and it takes, gives and purges blocks with threads of its own.
+//
+// End
+//   Each period of the purge ends.  At the end, no block is there, the records of the spaces are whole, and after the purge
+//   no page of a block stays.
+//
+// Each program is a property.  So a run of ctest takes fixed seeds, and the search of the nightly entry takes more of them in
+// each night (the plan of fixy/check/Property.h).
 
 #include <foundation/alloc/LargeBlocks.h>
 #include <foundation/alloc/LargeSpace.h>
@@ -29,8 +33,6 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
-#include <fixy/check/Property.h>
-#include <fixy/os/MemoryHelper.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
@@ -42,21 +44,20 @@
 #include <foundation/heap/RawHeap.h>
 #include <foundation/heap/LargeTesting.h>
 
+#include "../under_thread_sanitizer.h"
 #include "limited_child.h"
 #include "philox_stream.h"
-#include "property_main.h"
 #include "smaps_record.h"
 
 #include <cstddef>
 #include <cstdint>
 
-namespace {
+namespace crucible::test::large_blocks {
 
 namespace alloc = ::foundation::alloc;
 namespace core = ::foundation::core;
 namespace fp = ::fixy::process;
 
-using ::crucible::test::PhiloxStream;
 using ::fixy::TestRunnerCtx;
 using ::foundation::heap::RawHeap;
 using ::foundation::heap::LargeTesting;
@@ -68,19 +69,17 @@ constexpr std::size_t kPageBytes = 4096;
 constexpr std::size_t kLineBytes = 64;
 constexpr std::size_t kLargestSlab = alloc::kLargestSlotBytes;
 
-// The forks of a forker, and the steps of a period of the purge that ends.
-constexpr std::size_t kForks = 3;
-constexpr std::size_t kMostPurgeSteps = 200000;
+// The steps of a period of the purge that ends.
+inline constexpr std::size_t kMostPurgeSteps = 200000;
 
-// ThreadSanitizer starts no thread in the child of a process with more than one thread.
-#if defined(__SANITIZE_THREAD__)
-constexpr bool kChildStartsThreads = false;
-#else
-constexpr bool kChildStartsThreads = true;
-#endif
+// A program under ThreadSanitizer holds fewer bytes (under_thread_sanitizer.h).
+inline constexpr std::uint64_t kLongBytes = (kIsUnderThreadSanitizer ? 9 : 24) * kMiB;
+inline constexpr std::size_t kMailBoxes = kIsUnderThreadSanitizer ? 8 : 32;
 
-[[nodiscard]] TestRunnerCtx context_of_test() noexcept { return TestRunnerCtx{::foundation::effects::testing::test()}; }
-[[nodiscard]] ::fixy::BgLoadCtx context_of_threads() noexcept {
+[[nodiscard]] inline TestRunnerCtx context_of_test() noexcept {
+    return TestRunnerCtx{::foundation::effects::testing::test()};
+}
+[[nodiscard]] inline ::fixy::BgLoadCtx context_of_threads() noexcept {
     return ::fixy::BgLoadCtx{::foundation::effects::testing::bg()};
 }
 
@@ -93,12 +92,12 @@ struct Block final {
     [[nodiscard]] bool is_there() const noexcept { return first != 0; }
 };
 
-[[nodiscard]] std::uint64_t read_word(TestRunnerCtx const& test, std::uint64_t address) noexcept {
+[[nodiscard]] inline std::uint64_t read_word(TestRunnerCtx const& test, std::uint64_t address) noexcept {
     return RawHeap::read_first_word(test.cap(), alloc::AddressWord{address});
 }
 
 // The word of the pattern at an offset, which is never zero.
-[[nodiscard]] std::uint64_t word_of(Block const& block, std::uint64_t offset) noexcept {
+[[nodiscard]] inline std::uint64_t word_of(Block const& block, std::uint64_t offset) noexcept {
     return ((block.seed ^ offset) * 0x9E3779B97F4A7C15U) | 1U;
 }
 // Calls the body with each offset that has a word of the pattern: the start of each page, a line inside of it, and the
@@ -113,19 +112,19 @@ void each_offset(Block const& block, Body const& body) noexcept {
     }
     body(block.bytes - sizeof(std::uint64_t));
 }
-void write_pattern(TestRunnerCtx const& test, Block const& block) noexcept {
+inline void write_pattern(TestRunnerCtx const& test, Block const& block) noexcept {
     each_offset(block, [&test, &block](std::uint64_t offset) noexcept {
         RawHeap::write_first_word(test.cap(), alloc::AddressWord{block.first + offset}, word_of(block, offset));
     });
 }
-void check_pattern(TestRunnerCtx const& test, Block const& block) noexcept {
+inline void check_pattern(TestRunnerCtx const& test, Block const& block) noexcept {
     bool is_whole = true;
     each_offset(block, [&test, &block, &is_whole](std::uint64_t offset) noexcept {
         is_whole = is_whole && read_word(test, block.first + offset) == word_of(block, offset);
     });
     CRUCIBLE_TEST_ASSERT(test, is_whole);
 }
-void check_zero(TestRunnerCtx const& test, Block const& block) noexcept {
+inline void check_zero(TestRunnerCtx const& test, Block const& block) noexcept {
     bool is_zero = true;
     for (std::uint64_t offset = 0; offset < block.bytes; offset += 8 * kLineBytes)
         is_zero = is_zero && read_word(test, block.first + offset) == 0;
@@ -142,15 +141,6 @@ enum class Sizes : std::uint8_t {
     some_granules,
 };
 constexpr std::uint32_t kMostLive = 64;
-// The blocks of each size that one of eight threads holds.  ThreadSanitizer has records of its own for each byte that a
-// thread writes, so a thread holds fewer blocks there and takes more of them one after the other.
-#if defined(__SANITIZE_THREAD__)
-constexpr std::uint32_t kLiveOfEachSize = 4;
-constexpr std::size_t kStepsOfEachSize = 100;
-#else
-constexpr std::uint32_t kLiveOfEachSize = 10;
-constexpr std::size_t kStepsOfEachSize = 200;
-#endif
 struct Load final {
     Sizes sizes = Sizes::each;
     std::uint32_t live = 0;
@@ -159,7 +149,7 @@ struct Load final {
 
 // The bytes of a block, a whole count of lines.  The counts of 36 to 39 granules share a list, and so do the ones of 64 to
 // 71.
-[[nodiscard]] std::uint64_t draw_bytes(PhiloxStream& draws, Sizes sizes) noexcept {
+[[nodiscard]] inline std::uint64_t draw_bytes(PhiloxStream& draws, Sizes sizes) noexcept {
     std::uint64_t const word = draws.next_word();
     if (sizes == Sizes::of_one_list) return (word % 4 == 0 ? 33 + word / 4 % 3 : 64 + word / 4 % 8) * kGranule;
     if (sizes == Sizes::some_granules) return (33 + word % 7) * kGranule;
@@ -179,7 +169,7 @@ struct Load final {
         case 5:
             return 2 * kMiB + kLineBytes + lines_below(6 * kMiB);
         case 6:
-            return word / 8 % 8 == 0 ? 24 * kMiB + lines_below(24 * kMiB) : 5 * kMiB;
+            return word / 8 % 8 == 0 ? kLongBytes + lines_below(kLongBytes) : 5 * kMiB;
         default:
             return kLineBytes + lines_below(word / 8 % 2 == 0 ? 120 * kKiB : kLargestSlab);
     }
@@ -191,7 +181,8 @@ enum class NoSpace : std::uint8_t {
     is_possible,
 };
 
-[[nodiscard]] Block take_block(TestRunnerCtx const& test, PhiloxStream& draws, Sizes sizes, NoSpace no_space) noexcept {
+[[nodiscard]] inline Block take_block(TestRunnerCtx const& test, PhiloxStream& draws, Sizes sizes,
+                                      NoSpace no_space) noexcept {
     Block block{.first = 0, .bytes = draw_bytes(draws, sizes), .seed = draws.next_word()};
     core::ByteCount const bytes{block.bytes};
     // Only the threads with blocks of each size take them as threads of other nodes.
@@ -213,7 +204,7 @@ enum class NoSpace : std::uint8_t {
     write_pattern(test, block);
     return block;
 }
-void give_block(TestRunnerCtx const& test, Block const& block) noexcept {
+inline void give_block(TestRunnerCtx const& test, Block const& block) noexcept {
     if (!block.is_there()) return;
     check_pattern(test, block);
     RawHeap::release_address(test.cap(), alloc::AddressWord{block.first});
@@ -238,17 +229,16 @@ private:
     core::Atomic<std::uint64_t> seed_{0U};
     core::Atomic<std::uint64_t> is_busy_{0U};
 };
-constexpr std::size_t kMailBoxes = 32;
 using MailIndex = core::Index<kMailBoxes>;
-constinit core::FixedArray<MailBox, kMailBoxes> mail_boxes{};
-constinit core::Atomic<std::uint32_t> churners_left{0U};
+inline constinit core::FixedArray<MailBox, kMailBoxes> mail_boxes{};
+inline constinit core::Atomic<std::uint32_t> churners_left{0U};
 
-[[nodiscard]] Block exchange_in(MailIndex box, Block const& own) noexcept {
+[[nodiscard]] inline Block exchange_in(MailIndex box, Block const& own) noexcept {
     return mail_boxes.with_element(box, [&own](MailBox& one) noexcept { return one.exchange(own); });
 }
 
 // Many small blocks at one time, which need chunks with no page.
-void take_small_blocks(TestRunnerCtx const& test, PhiloxStream& draws) noexcept {
+inline void take_small_blocks(TestRunnerCtx const& test, PhiloxStream& draws) noexcept {
     constexpr std::size_t kBurst = 200;
     core::FixedArray<Block, kBurst> blocks{};
     std::uint64_t const bytes = (1 + draws.next_word() % 12) * 4 * kKiB;
@@ -268,7 +258,8 @@ enum class Mail : std::uint8_t {
     none,
 };
 
-void churn(TestRunnerCtx const& test, PhiloxStream& draws, Load const& load, NoSpace no_space, Mail mail) noexcept {
+inline void churn(TestRunnerCtx const& test, PhiloxStream& draws, Load const& load, NoSpace no_space,
+                  Mail mail) noexcept {
     core::FixedArray<Block, kMostLive> live{};
     for (std::size_t step = 0; step < load.steps; ++step) {
         auto const slot = core::Index<kMostLive>::check(draws.next_word() % load.live).expect("a drawn slot");
@@ -312,13 +303,14 @@ struct ChildChurner final {
     }
 };
 
-void run_child(TestRunnerCtx const& test, Block const& before, std::uint64_t seed) noexcept {
+inline void run_child(TestRunnerCtx const& test, Block const& before, std::uint64_t seed) noexcept {
     if (before.is_there()) check_pattern(test, before);
     PhiloxStream draws{seed};
     churn(test, draws, Load{Sizes::each, 10, 80}, NoSpace::is_possible, Mail::none);
     for (int period = 0; period < 3; ++period)
         RandomPurger::run_period(test);
-    if constexpr (kChildStartsThreads) {
+    // ThreadSanitizer starts no thread in the child of a process with more than one thread.
+    if constexpr (!kIsUnderThreadSanitizer) {
         ::fixy::thread::run_joined_raw_probe(context_of_threads(), test, "the threads of the child share its blocks",
                                              ::fixy::thread::ThreadOptions{}, ChildChurner{seed + 1},
                                              ChildChurner{seed + 2})
@@ -340,7 +332,7 @@ void run_process(TestRunnerCtx const& test, Body const& body) noexcept {
     ::crucible::test::require_clean_exit(test, report);
 }
 
-void fork_beside_the_others(TestRunnerCtx const& test, PhiloxStream& draws) noexcept {
+inline void fork_beside_the_others(TestRunnerCtx const& test, PhiloxStream& draws) noexcept {
     Block const before = take_block(test, draws, Sizes::each, NoSpace::ends_the_test);
     std::uint64_t const seed = std::uint64_t{draws.next_word()} << 32;
     run_process(test, [&test, &before, seed]() noexcept { run_child(test, before, seed); });
@@ -348,7 +340,8 @@ void fork_beside_the_others(TestRunnerCtx const& test, PhiloxStream& draws) noex
 }
 
 // A block of a count of granules from the heap door.
-[[nodiscard]] Block take_granules(TestRunnerCtx const& test, PhiloxStream& draws, std::size_t granules) noexcept {
+[[nodiscard]] inline Block take_granules(TestRunnerCtx const& test, PhiloxStream& draws,
+                                         std::size_t granules) noexcept {
     Block block{.first = 0, .bytes = granules * kGranule, .seed = draws.next_word()};
     block.first = static_cast<std::uint64_t>(RawHeap::take_of_address(test.cap(), core::ByteCount{block.bytes}));
     CRUCIBLE_TEST_ASSERT(test, block.is_there());
@@ -358,7 +351,7 @@ void fork_beside_the_others(TestRunnerCtx const& test, PhiloxStream& draws) noex
 
 // The counts of 512 to 575 granules share a list.  Each count here is larger than the largest block that a thread keeps for
 // its next take.
-void take_behind_a_short_hole(TestRunnerCtx const& test, PhiloxStream& draws) noexcept {
+inline void take_behind_a_short_hole(TestRunnerCtx const& test, PhiloxStream& draws) noexcept {
     std::size_t const less = 512 + draws.next_word() % 8;
     std::size_t const more = 520 + draws.next_word() % 16;
     std::size_t const last = 33 + draws.next_word() % 7;
@@ -466,39 +459,4 @@ void run_threads(TestRunnerCtx const& test, std::uint32_t churners, Bodies... bo
     CRUCIBLE_TEST_ASSERT(test, spaces.count_resident_bytes(test) <= kMostTableBytes);
 }
 
-}  // namespace
-
-int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
-    // The program has a purger of its own, and the spaces take one.
-    ::fixy::pages::set_memory_helper(context_of_threads(), ::fixy::pages::MemoryHelper::off);
-    ::fixy::check::property(test, plan, "one thread finds the bytes of its large blocks", ::fixy::check::RunCount{8},
-                            [&test](::fixy::check::Draw& draw) noexcept {
-                                Load const load{Sizes::of_one_list, 8, 400};
-                                run_process(test, [&test, load, seed = draw.word()]() noexcept {
-                                    run_threads(test, 0, ThreadAlone{seed, load});
-                                });
-                                return true;
-                            });
-    ::fixy::check::property(test, plan, "the purge ends beside two threads", ::fixy::check::RunCount{4},
-                            [&test](::fixy::check::Draw& draw) noexcept {
-                                Load const load{Sizes::some_granules, 48, 2000};
-                                run_process(test, [&test, load, seed = draw.word()]() noexcept {
-                                    run_threads(test, 2, Churner{seed, load, 0}, Churner{seed + 1, load, 0},
-                                                BusyPurger{});
-                                });
-                                return true;
-                            });
-    ::fixy::check::property(test, plan, "each thread finds the bytes of its large blocks", ::fixy::check::RunCount{2},
-                            [&test](::fixy::check::Draw& draw) noexcept {
-                                Load const load{Sizes::each, kLiveOfEachSize, kStepsOfEachSize};
-                                run_process(test, [&test, load, seed = draw.word()]() noexcept {
-                                    run_threads(test, 8, Churner{seed, load, kForks}, Churner{seed + 1, load, kForks},
-                                                Churner{seed + 2, load, 0}, Churner{seed + 3, load, 0},
-                                                Churner{seed + 4, load, 0}, Churner{seed + 5, load, 0},
-                                                Churner{seed + 6, load, 0}, Churner{seed + 7, load, 0}, BusyPurger{});
-                                });
-                                return true;
-                            });
-    ::fixy::check::pass(test, "test_alloc_large_random: PASSED\n");
-    return 0;
-}
+}  // namespace crucible::test::large_blocks
