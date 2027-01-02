@@ -315,6 +315,10 @@ void kept_block_holds_the_question(TestRunnerCtx const& test) {
     QuestionWait const kept = after_gives(agreed, 191).after_sample(empty);
     CRUCIBLE_TEST_ASSERT(test, kept.has_sample() && kept.is_running() && !kept.is_due(empty) && !kept.is_close());
     CRUCIBLE_TEST_ASSERT(test, kept.is_due(BlockHabit{}));
+    // A kept block whose pages went back gives no answer.  The next give keeps another one, and the wait goes on behind it.
+    QuestionWait const lost = kept.after_loss();
+    CRUCIBLE_TEST_ASSERT(test, !lost.has_sample() && !lost.is_running() && lost.is_due(empty));
+    CRUCIBLE_TEST_ASSERT(test, count_gives(lost.after_answer(empty, HabitChange::agrees, kMost), empty) == 573);
     // With no take for a long time, the next give keeps a block again.
     CRUCIBLE_TEST_ASSERT(test, count_gives(kept, empty) == QuestionWait::kMostWaitOfFull);
     CRUCIBLE_TEST_ASSERT(test, after_gives(kept, QuestionWait::kMostWaitOfFull + 5).after_sample(empty) == kept);

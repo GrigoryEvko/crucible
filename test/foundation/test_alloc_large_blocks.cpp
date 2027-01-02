@@ -702,6 +702,32 @@ void empty_blocks_keep_their_starts(TestRunnerCtx const& test) {
     pass(test, "  empty_blocks_keep_their_starts: PASSED\n");
 }
 
+// Two sizes that learn have the early questions of the program.  After them, the first answer of a size still comes at once,
+// but the next take of it asks nothing.  So the size keeps its habit of one word, and its full blocks stand in slots too.
+void late_size_waits_after_its_first_answer(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        constexpr std::size_t kBytes = 64 * kMiB;
+        learn_empty_blocks(test, 4 * kMiB);
+        learn_empty_blocks(test, 16 * kMiB);
+        core::FixedList<alloc::AddressWord, 6> blocks{};
+        std::uint64_t before = 0;
+        for (int count = 0; count < 6; ++count) {
+            alloc::AddressWord const block = take(kBytes);
+            // The first block can stand on frames of an earlier one.  The second one has its own, and the next take asks
+            // about it.
+            write_words(test, block, count < 2 ? kPageBytes : kBytes, count < 2 ? kPageBytes : kGranule, 2);
+            // An exact place would begin at the end of the block before it.
+            CRUCIBLE_TEST_ASSERT(test, raw(block) >= before + 2 * kBytes || count < 3);
+            CRUCIBLE_TEST_ASSERT(test, blocks.append(block).is_ok());
+            before = raw(block);
+        }
+        for (alloc::AddressWord const block : blocks)
+            give(test, block, kBytes);
+        CRUCIBLE_TEST_ASSERT(test, census().blocks == 0 && census().is_whole);
+    });
+    pass(test, "  late_size_waits_after_its_first_answer: PASSED\n");
+}
+
 // A block in a slot can have the bytes of an earlier full block.  The kernel takes the pages behind the written part back,
 // so the zeroed block reads zero and has no page there.
 void zeroed_block_in_a_slot_has_no_old_page(TestRunnerCtx const& test) {
@@ -1227,6 +1253,7 @@ void run_each_case_of_one_thread() noexcept {
     empty_blocks_keep_their_starts(test);
     zeroed_block_in_a_slot_has_no_old_page(test);
     refused_growth_ends_the_rooms(test);
+    late_size_waits_after_its_first_answer(test);
     slot_gives_its_pages_to_the_exact_places(test);
     refused_move_drops_the_pages_of_a_slot(test);
     fork_in_a_turn(test);
