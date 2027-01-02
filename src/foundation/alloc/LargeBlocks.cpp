@@ -493,7 +493,8 @@ std::uint32_t LargeBlocks::hold_step_() noexcept {
         }
         ++turns;
         // A step ends its call before the next one begins, so a call that stands here is the one of a parent process.  The
-        // kernel did not take the frames of the child.
+        // fork can come before the kernel took the frames or after it.  The child cannot tell, so it counts them as there, and
+        // a later pass returns them again.
         if (space.runs_in_call().size() != 0) space.end_call([](std::size_t) noexcept { return true; });
         space.drain();
         PassEnd const end = space.step_pass(kLargePurgeGranules);

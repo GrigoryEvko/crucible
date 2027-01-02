@@ -415,9 +415,10 @@ private:
     [[nodiscard]] static bool wait_for_turn_(LargeSpace& space, TurnMark own) noexcept;
 
     [[nodiscard, gnu::cold, gnu::noinline]] bool open_range_() noexcept;
-    // Asks the kernel which part of a block its program wrote, for a thread that gives the block (the slots).
+    // Asks the kernel which part of an earlier block its program wrote, for a thread that takes a block (the slots).
     [[gnu::cold, gnu::noinline]] void ask_habit_(LargeSpace& space, GranuleRun run) noexcept;
-    // The look at a block before its give: a due question, and the frames that its slot does not keep.
+    // The look at a block before its give.  It keeps the block for a due question of the next take, and it returns the frames
+    // that the slot of the block does not keep.
     [[gnu::noinline]] void look_at_block_(LargeSpace& space, GranuleRun run) noexcept {
         GranuleRun const due = space.frames_to_drop(run);
         // A slot that gives its own frames away answers no question, and a kept block gives nothing away before its answer.
@@ -442,8 +443,9 @@ private:
     count_move_(::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const& moved) noexcept;
     // The mode of the host for the next move, which some moves read again.
     [[nodiscard]] ::foundation::os::HostCommit look_at_host_() const noexcept;
-    // The same about the last block of the octave, for the next take of it.  That block can be free by now, and its pages
-    // still tell what the program wrote.  It looks at the limit of the held memory first (the fork), and it has no turn.
+    // Asks about the kept block, and while the habit is unknown, about the last block of the octave.  That block can be free
+    // by now, and its pages still tell what the program wrote.  It looks at the limit of the held memory first (the fork), and
+    // it has no turn.
     [[gnu::cold, gnu::noinline]] void ask_before_take_(LargeSpace& space, std::uint32_t count) noexcept;
     // Lets no later take begin.  Each block can still go back.
     void close_() noexcept { state_.store_release(kRefused); }

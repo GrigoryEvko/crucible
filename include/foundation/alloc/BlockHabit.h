@@ -3,7 +3,7 @@
 // The habit of a program for its large blocks: which part of a block it writes, from the start of the block on.
 //
 //   BlockHabit                  the habit for the blocks of one power of two of the size
-//     habit.fills_blocks()      true when the program writes more than three quarters of a block, and for an unknown habit
+//     habit.fills_blocks()      true when the program writes more than three quarters of a block, and before the first answer
 //     habit.written_part(count) the granules of a block of the count that the program writes, at most
 //     BlockHabit::of_full_blocks()
 //                               the known habit of a program that fills its blocks

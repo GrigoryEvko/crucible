@@ -27,8 +27,9 @@
 //   pages back.  A span past the largest class goes to the kernel at its end, so it does not count.  The
 //   count is an estimate: a fresh chunk counts whole, before the first write to it, and a return of
 //   some free pages of a chunk does not count.
-//   Only the thread that owns a chunk or a span at that time counts its bytes.  So each return comes
-//   after its take, and the count is never less than zero.
+//   Only the thread that owns a chunk, a span or a large block at that time counts its bytes, and a step of the
+//   purge owns the granules of its call.  So each return comes after its take, and the count is never less
+//   than zero.
 //   A take of free memory that no purge touched does not count again, and a release does not count.
 //   But a child of a fork can start past the limit with free memory of its parent, and it can live from that
 //   memory and map none.  So its first take of a span looks at the limit (the repair after a fork of

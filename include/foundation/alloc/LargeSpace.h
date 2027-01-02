@@ -41,7 +41,7 @@
 //     space.start_pass(), space.step_pass(most), space.end_call(refused)
 //                        the parts of the purge (the purge)
 //     space.count_give(block), space.tells_its_own_frames(run), space.note_answer(count, answer)
-//                        the parts of a question about a block before its give (the slots)
+//                        the parts of a question about a block (the slots)
 //     space.frames_to_drop(run), space.start_slot(run, dropped)
 //                        the frames that a slot does not keep, and the slot of a block with an exact place
 //     space.end_rooms()  makes holes of the slots, when the kernel opens no more granules
@@ -98,7 +98,8 @@
 //   noted block with the same count, whose frames are still there, and that block becomes a slot at its give.  Else it opens
 //   a new room past the last block.  A room of the longest block so far is a power of two, and has at least 128 MiB.  The
 //   last quarter of a space has no long rooms, so the exact places do not run out of addresses.
-//   A question asks the kernel for one page of a block before its give.  The frames of earlier blocks in the same slot
+//   A question asks the kernel for one page of an earlier block, and the next take asks it.  The purge can return the pages
+//   of a given block, and then no question is about it (forget_samples_).  The frames of earlier blocks in the same slot
 //   would look like writes of this one, so the space asks only about a block whose slot had no more than the written part
 //   (tells_its_own_frames).  For the same reason, a block with an exact place gives the frames behind its written part back
 //   when it becomes a slot (start_slot).
@@ -110,8 +111,9 @@
 //   by page, so a give with such a move of 1 GiB is some ten times shorter.
 //   A record of a slot tells its frames: the granules from its start that some block had (list), and the part that the
 //   program wrote (written).  So a granule of a slot has no bit.
-//   A pass of the purge marks each free slot.  A slot that is free at the next pass too becomes a hole with its whole room,
-//   and its frames go away as the ones of each hole.
+//   A pass of the purge marks each free slot that had a block.  A slot that is free at the next pass too becomes a hole with
+//   its whole room, and its frames go away as the ones of each hole.  A slot with no frame costs addresses alone, so it
+//   stays a slot.
 //   A short block can live in the slot of a longer one.  The frames behind it serve no other block then.  The second pass
 //   that sees the block makes a run of its own (rest) of the granules behind it, and gives their frames back.  Then that run
 //   joins the room again, so the slot keeps its length.
@@ -1288,7 +1290,8 @@ private:
         for (::foundation::core::Atomic<std::uint64_t>& sample : samples_)
             sample.store_release(std::uint64_t{0});
     }
-    // True for the exact cut.  While the habit is unknown, the blocks get exact places too.
+    // True for the exact cut.  A block gets an exact place before the first answer too.  After an emptier first answer, it
+    // gets a slot, although the habit is not known then.
     [[nodiscard]] CRUCIBLE_INLINE bool fills_its_blocks_(std::uint32_t count) const noexcept {
         return habit(count).fills_blocks();
     }
