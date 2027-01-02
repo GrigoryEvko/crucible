@@ -59,6 +59,8 @@
 // Empty blocks
 //   One give in more than a hundred asks the kernel for a page of its block (mincore), with no turn.  The answer tells
 //   which part of the blocks the program writes, and the places of the later blocks depend on it.
+//   When such a program begins to fill its blocks, the pages of each dying slot move to the end of the space.  One call of
+//   the kernel does it with no copy, and it counts as a move (the frames for a chunk).
 //   A zeroed block in a slot can have old bytes in each of its pages.  The kernel takes the pages behind the written part
 //   back, which is faster than a clear of them, and the program gets no frame that it does not use.
 //
@@ -393,11 +395,20 @@ private:
             [[unlikely]]
             ask_habit_(space, run);
         GranuleRun const due = space.frames_to_drop(run);
-        bool const is_dropped = !due.is_empty() && drop_frames_(due);
+        bool const is_dropped = !due.is_empty() && drop_frames_(space, run, due);
         space.start_slot(run, is_dropped ? due : GranuleRun{run.first, 0});
     }
-    // False when the kernel refuses, such as for locked memory.
-    [[nodiscard, gnu::cold, gnu::noinline]] bool drop_frames_(GranuleRun due) noexcept;
+    // Moves the frames at the start of a slot to the exact places, and gives the other due ones back to the kernel.  False
+    // when the kernel refuses that, such as for locked memory.
+    [[nodiscard, gnu::cold, gnu::noinline]] bool drop_frames_(LargeSpace& space, GranuleRun run,
+                                                              GranuleRun due) noexcept;
+    // Moves the pages of the first granules that have one to a new hole behind the last block, and gives the count of these
+    // granules, or zero when nothing moved.
+    [[nodiscard]] std::uint32_t move_to_end_(LargeSpace& space, GranuleRun due) noexcept;
+    // Moves the pages of one run of the reservation to another one, whose owner is this thread too.
+    [[nodiscard]] bool move_pages_(GranuleRun from, GranuleRun to) noexcept;
+    // The mode of the host for the next move, which some moves read again.
+    [[nodiscard]] ::foundation::os::HostCommit look_at_host_() const noexcept;
     // The same about the last block of the octave, for the next take of it.  That block can be free by now, and its pages
     // still tell what the program wrote.
     [[gnu::cold, gnu::noinline]] void ask_before_take_(LargeSpace& space, std::uint32_t count) noexcept;

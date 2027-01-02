@@ -273,13 +273,71 @@ void LargeBlocks::ask_habit_(LargeSpace& space, GranuleRun run) noexcept {
     space.note_answer(run.count, answer);
 }
 
-bool LargeBlocks::drop_frames_(GranuleRun due) noexcept {
+bool LargeBlocks::drop_frames_(LargeSpace& space, GranuleRun run, GranuleRun due) noexcept {
     os::Reservation& range = *reservation_.get();
+    // Only a program that fills its blocks now gives the start of a slot back.
+    std::uint32_t const moved = due.first == run.first ? move_to_end_(space, due) : 0;
+    GranuleRun const rest{due.first + moved, due.count - moved};
+    if (rest.is_empty()) return true;
     os::CommittedRange const part =
-        committed_part(range, std::uint64_t{due.first} * kGranuleBytes, std::uint64_t{due.count} * kGranuleBytes);
-    if (range.decommit(part, os::PurgeKind::dont_need).is_err()) return false;
-    process_held_memory.note_returned(core::ByteCount{due.count * kGranuleBytes});
+        committed_part(range, std::uint64_t{rest.first} * kGranuleBytes, std::uint64_t{rest.count} * kGranuleBytes);
+    if (range.decommit(part, os::PurgeKind::dont_need).is_err()) return moved != 0;
+    process_held_memory.note_returned(core::ByteCount{rest.count * kGranuleBytes});
     return true;
+}
+
+std::uint32_t LargeBlocks::move_to_end_(LargeSpace& space, GranuleRun due) noexcept {
+    if (!can_move_pages()) return 0;
+    os::Reservation& range = *reservation_.get();
+    // The blocks of the slot were written from their start on, so the pages lie in one run.
+    std::uint32_t count = 0;
+    for (std::uint32_t end = due.count; count < end;) {
+        std::uint32_t const middle = count + (end - count) / 2;
+        std::uint64_t const page = std::uint64_t{due.first + middle} * kGranuleBytes;
+        if (range.holds_frame(committed_part(range, page, 4096))) {
+            count = middle + 1;
+        } else {
+            end = middle;
+        }
+    }
+    TurnMark const own = own_mark_();
+    if (count < kFewestGranules || !space.try_take_turn(own)) return 0;
+    space.drain();
+    TopPlace const found = space.find_end(count);
+    bool const is_open =
+        !found.is_empty() && (found.end() <= space.open_end() || open_more_(due.first / kSpaceGranules, found.end()));
+    FreePlace place = is_open ? space.take_top(found) : FreePlace{};
+    space.end_turn();
+    if (place.is_empty()) return 0;
+    // This thread owns the two runs, so the call needs no turn.
+    bool const is_moved = move_pages_(GranuleRun{due.first, count}, GranuleRun{place.first(), count});
+    bool const has_turn = wait_for_turn_(space, own);
+    CRUCIBLE_FATAL_INVARIANT(has_turn);
+    if (is_moved) {
+        NoOldRuns old{};
+        space.give(space.note_frames(std::move(place), old).run);
+    } else {
+        space.put_back(std::move(place));
+    }
+    space.end_turn();
+    return is_moved ? count : 0;
+}
+
+bool LargeBlocks::move_pages_(GranuleRun from, GranuleRun to) noexcept {
+    os::Reservation& range = *reservation_.get();
+    auto const part = [&range](GranuleRun run) noexcept {
+        return committed_part(range, std::uint64_t{run.first} * kGranuleBytes,
+                              std::uint64_t{run.count} * kGranuleBytes);
+    };
+    bool const is_moved = range.move_pages_from(range, part(from), part(to), look_at_host_()).is_ok();
+    static_cast<void>(moves_left_.fetch_sub_acq_rel(is_moved ? 1 : kMostPageMoves));
+    return is_moved;
+}
+
+os::HostCommit LargeBlocks::look_at_host_() const noexcept {
+    // The last look found no limit, because a refused move ends all of them.
+    bool const is_look = moves_left_.load_acquire() % kMovesOfLook == 0;
+    return is_look ? os::read_host_commit() : os::HostCommit::has_no_limit;
 }
 
 bool LargeBlocks::start_space_(std::uint32_t index, std::uint32_t count) noexcept {
@@ -349,10 +407,7 @@ bool LargeBlocks::move_free_pages(os::Reservation& target, os::CommittedRange co
         // This thread owns the granules now, so the call needs no turn.
         os::Reservation& range = *reservation_.get();
         os::CommittedRange const from = committed_part(range, free.first() * kGranuleBytes, place.size().raw());
-        // The last look found no limit, because a refused move ends all of them.
-        bool const is_look = moves_left_.load_acquire() % kMovesOfLook == 0;
-        os::HostCommit const host = is_look ? os::read_host_commit() : os::HostCommit::has_no_limit;
-        bool const is_moved = target.move_pages_from(range, from, place, host).is_ok();
+        bool const is_moved = target.move_pages_from(range, from, place, look_at_host_()).is_ok();
         bool const has_turn = wait_for_turn_(space, own);
         CRUCIBLE_FATAL_INVARIANT(has_turn);
         if (is_moved) {

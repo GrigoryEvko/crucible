@@ -721,6 +721,74 @@ void zeroed_block_in_a_slot_has_no_old_page(TestRunnerCtx const& test) {
     pass(test, "  zeroed_block_in_a_slot_has_no_old_page: PASSED\n");
 }
 
+// A program with empty blocks begins to fill them.  A block of the time before stands in a slot.  Each page of it has a
+// word, and the block goes back when the program fills its blocks.
+[[nodiscard]] alloc::AddressWord give_a_full_slot(TestRunnerCtx const& test, std::size_t bytes,
+                                                  std::uint64_t word) noexcept {
+    learn_empty_blocks(test, bytes);
+    alloc::AddressWord const in_slot = take(bytes);
+    write_words(test, in_slot, bytes, kPageBytes, word);
+    // The exact places begin with a start that no slot has.
+    alloc::AddressWord const first = take(bytes);
+    write_words(test, first, bytes, kPageBytes, 2);
+    give(test, first, bytes);
+    std::uint32_t const slots = census().slots;
+    std::uint32_t steps = 0;
+    while (census().holes == 0) {
+        CRUCIBLE_TEST_ASSERT(test, ++steps < 1000);
+        alloc::AddressWord const block = take(bytes);
+        write_words(test, block, bytes, kGranule, 2);
+        give(test, block, bytes);
+    }
+    CRUCIBLE_TEST_ASSERT(test, slots != 0 && census().blocks == 1 && census().is_whole);
+    give(test, in_slot, bytes);
+    CRUCIBLE_TEST_ASSERT(test, census().blocks == 0 && census().is_whole);
+    return in_slot;
+}
+
+void slot_gives_its_pages_to_the_exact_places(TestRunnerCtx const& test) {
+    constexpr std::size_t kBytes = 24 * kMiB;
+    run_child(test, [&test] noexcept {
+        alloc::AddressWord const in_slot = give_a_full_slot(test, kBytes, 0x5151);
+        std::size_t const held = alloc::process_held_memory.held().raw();
+        // One of the next blocks has the pages with their words, at another address.
+        alloc::AddressWord const one = take(kBytes);
+        alloc::AddressWord const other = take(kBytes);
+        bool const is_one = holds_words(test, one, kBytes, kPageBytes, 0x5151);
+        CRUCIBLE_TEST_ASSERT(test, is_one || holds_words(test, other, kBytes, kPageBytes, 0x5151));
+        CRUCIBLE_TEST_ASSERT(test, one != in_slot && other != in_slot);
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_held_memory.held().raw() == held);
+        give(test, one, kBytes);
+        give(test, other, kBytes);
+        purge_each_free_granule(test);
+    });
+    pass(test, "  slot_gives_its_pages_to_the_exact_places: PASSED\n");
+}
+
+void refused_move_drops_the_pages_of_a_slot(TestRunnerCtx const& test) {
+    constexpr std::size_t kBytes = 24 * kMiB;
+    auto const body = [&test] noexcept {
+        if (!::crucible::test::refuse_moves(::crucible::test::RefusedPlace::kept)) fp::exit_now(test, kNoFilter);
+        alloc::AddressWord const in_slot = give_a_full_slot(test, kBytes, 0x5151);
+        // The slot has no page, and no exact place has one of them.
+        CRUCIBLE_TEST_ASSERT(test, ::crucible::test::last_refused_move().first != 0);
+        CRUCIBLE_TEST_ASSERT(test, os::kPoisonEndsAccess || holds_words(test, in_slot, kBytes, kPageBytes, 0));
+        alloc::AddressWord const one = take(kBytes);
+        CRUCIBLE_TEST_ASSERT(test, one != in_slot);
+        write_words(test, one, kBytes, kPageBytes, 4);
+        give(test, one, kBytes);
+        purge_each_free_granule(test);
+    };
+    fp::ChildReport const report =
+        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        core::report(core::Sink::Err, "refused_move_drops_the_pages_of_a_slot: SKIPPED (the host refuses a filter)\n");
+        return;
+    }
+    require_clean_exit(test, report);
+    pass(test, "  refused_move_drops_the_pages_of_a_slot: PASSED\n");
+}
+
 // The kernel refuses to open more granules, as for a process at a limit of its commits.  The rooms behind the blocks are
 // open and hold nothing, so they serve the next blocks.
 void refused_growth_ends_the_rooms(TestRunnerCtx const& test) {
@@ -1156,6 +1224,8 @@ void run_each_case_of_one_thread() noexcept {
     empty_blocks_keep_their_starts(test);
     zeroed_block_in_a_slot_has_no_old_page(test);
     refused_growth_ends_the_rooms(test);
+    slot_gives_its_pages_to_the_exact_places(test);
+    refused_move_drops_the_pages_of_a_slot(test);
     fork_in_a_turn(test);
     each_space_serves(test);
     take_waits_for_a_refused_start(test);

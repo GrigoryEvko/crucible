@@ -98,8 +98,9 @@
 //   (tells_its_own_frames).  For the same reason, a block with an exact place gives the frames behind its written part back
 //   when it becomes a slot (start_slot).
 //   A program can change.  When its blocks turn full, the next ones get exact places, and the blocks of the time before
-//   die in their slots.  Their frames lie in separate rooms, where the exact places cannot join them.  So such a slot gives
-//   its frames back with its block, and the process holds each block one time.
+//   die in their slots.  Their frames lie in separate rooms, where the exact places cannot join them.  So such a slot keeps
+//   no frame.  The kernel moves its pages to a new hole behind the last block (LargeBlocks::move_to_end_), and the next
+//   exact places use them with no page fault.  With no move, the frames go back to the kernel.
 //   A record of a slot tells its frames: the granules from its start that some block had (list), and the part that the
 //   program wrote (written).  So a granule of a slot has no bit.
 //   A pass of the purge marks each free slot.  A slot that is free at the next pass too becomes a hole with its whole room,
@@ -597,6 +598,11 @@ public:
         std::uint32_t const start = is_joined ? last.run.first : top();
         if (count > limit_ - start) return TopPlace{};
         return TopPlace{GranuleRun{start, count}};
+    }
+    // The exact place of the count behind the last block, or no granule when the space ends.  It takes no hole, so none of its
+    // granules had a frame.  Complexity: O(1).
+    [[nodiscard]] TopPlace find_end(std::uint32_t count) const noexcept {
+        return count > limit_ - top() ? TopPlace{} : TopPlace{GranuleRun{top(), count}};
     }
     // The caller opened the place.  Complexity: O(1).
     [[nodiscard]] CRUCIBLE_INLINE FreePlace take_top(TopPlace place) noexcept {
