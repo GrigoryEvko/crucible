@@ -106,7 +106,8 @@
 //   A program can change.  When its blocks turn full, the next ones get exact places, and the blocks of the time before
 //   die in their slots.  Their frames lie in separate rooms, where the exact places cannot join them.  So such a slot keeps
 //   no frame.  The kernel moves its pages to a new hole behind the last block (LargeBlocks::move_to_end_), and the next
-//   exact places use them with no page fault.  With no move, the frames go back to the kernel.
+//   exact places use them with no page fault.  With no move, the frames go back to the kernel.  The last block of the slot
+//   can be a short one, and then it takes the frames behind it first (take_frames_behind).
 //   The new hole has the offset of the slot in 2 MiB.  Then the kernel moves a whole table of 2 MiB in one step and not page
 //   by page, so a give with such a move of 1 GiB is some ten times shorter.
 //   A record of a slot tells its frames: the granules from its start that some block had (list), and the part that the
@@ -988,6 +989,20 @@ public:
         RunRecord const& block = run_(entry_of_(first).load_acquire());
         return (block.frames & RunFrames::kInSlot) != 0 ? block.written : 0;
     }
+    // True for a block in a slot after the habit turned full.  The owner of the live block calls it.
+    [[nodiscard]] bool leaves_its_slot(GranuleRun run) const noexcept {
+        RunRecord const& block = run_(entry_of_(run.first).load_acquire());
+        return (block.frames & RunFrames::kInSlot) != 0 && habit(run.count).has_turned_full();
+    }
+    // Gives the frames behind a block to the block itself, so its owner takes all frames of the slot away in one call.  A
+    // pass of the purge cuts the same frames off, so the caller has the turn.
+    void take_frames_behind(GranuleRun run) noexcept {
+        RunRecord& block = run_(entry_of_(run.first).load_acquire());
+        RoomOfBlock const room = RoomOfBlock::of(block.before);
+        if (room.framed == 0) return;
+        block.list = ::foundation::core::wrapping_narrow<std::uint16_t>(room.framed);
+        block.before = RoomOfBlock{.count = room.count}.word();
+    }
     // The granules of a live block whose frames its slot does not keep, or none.  The caller gives these frames back to the
     // kernel, and then it calls start_slot.  There are two cases:
     //   - The habit turned full.  The blocks of the time before stand in slots, and the exact cut cannot join their granules.
@@ -998,7 +1013,7 @@ public:
         RunRecord const& block = run_(entry_of_(run.first).load_acquire());
         BlockHabit const own = habit(run.count);
         if ((block.frames & RunFrames::kInSlot) != 0)
-            return GranuleRun{run.first, own.has_turned_full() ? block.list : 0U};
+            return GranuleRun{run.first, leaves_its_slot(run) ? block.list : 0U};
         if (own.fills_blocks() || block.before == kFreshBlock) return GranuleRun{run.first, 0};
         std::uint32_t const part = own.written_part(run.count);
         return GranuleRun{run.first + part, run.count - part};

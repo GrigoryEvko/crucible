@@ -290,7 +290,8 @@ enum class SmallBlockEnd : std::uint8_t {
     lives,
     dies_in_the_call,
     in_a_refused_call,
-    turns_full
+    turns_full,
+    turns_full_beside_a_turn
 };
 
 // The frames behind the small block go back at the second pass.  Then the slot has its whole room again, so the next long
@@ -298,9 +299,9 @@ enum class SmallBlockEnd : std::uint8_t {
 void frames_behind_a_live_block_go_back(TestRunnerCtx const& test) {
     constexpr std::uint32_t kLong = 4096;
     constexpr std::uint32_t kSmall = 64;
-    for (SmallBlockEnd const kind :
-         core::FixedArray<SmallBlockEnd, 4>{SmallBlockEnd::lives, SmallBlockEnd::dies_in_the_call,
-                                            SmallBlockEnd::in_a_refused_call, SmallBlockEnd::turns_full}) {
+    for (SmallBlockEnd const kind : core::FixedArray<SmallBlockEnd, 5>{
+             SmallBlockEnd::lives, SmallBlockEnd::dies_in_the_call, SmallBlockEnd::in_a_refused_call,
+             SmallBlockEnd::turns_full, SmallBlockEnd::turns_full_beside_a_turn}) {
         SlotSpace held{};
         LargeSpace& space = held.space;
         auto const framed = [&space, &test] noexcept {
@@ -315,9 +316,24 @@ void frames_behind_a_live_block_go_back(TestRunnerCtx const& test) {
         GranuleRun const small = take_granules(space, kSmall);
         CRUCIBLE_TEST_ASSERT(test, small.first == long_one.first && framed() == kLong);
         std::uint32_t const top = space.top();
+        bool const turns_full = kind == SmallBlockEnd::turns_full || kind == SmallBlockEnd::turns_full_beside_a_turn;
+        CRUCIBLE_TEST_ASSERT(test, !space.leaves_its_slot(small));
+        while (turns_full && !space.habit(kSmall).fills_blocks())
+            answer(space, kSmall, 0);
+        CRUCIBLE_TEST_ASSERT(test, space.leaves_its_slot(small) == turns_full);
         if (kind == SmallBlockEnd::turns_full) {
-            while (!space.habit(kSmall).fills_blocks())
-                answer(space, kSmall, 0);
+            // The block takes the frames behind it, so one call has all frames of the slot.  A pass finds none to cut off.
+            space.take_frames_behind(small);
+            CRUCIBLE_TEST_ASSERT(test, run_pass(space) + run_pass(space) == 0 && space.holds_block(small));
+            GranuleRun const due = space.frames_to_drop(small);
+            CRUCIBLE_TEST_ASSERT(test, due == long_one);
+            space.start_slot(small, due);
+            space.give(small);
+            CRUCIBLE_TEST_ASSERT(test, framed() == 0 && space.census().slots == 1 && space.census().holes == 0);
+            continue;
+        }
+        if (kind == SmallBlockEnd::turns_full_beside_a_turn) {
+            // The owner of the block got no turn, so it knows only its own frames.
             GranuleRun const due = space.frames_to_drop(small);
             CRUCIBLE_TEST_ASSERT(test, due == small);
             space.start_slot(small, due);

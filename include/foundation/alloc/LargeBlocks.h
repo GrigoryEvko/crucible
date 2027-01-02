@@ -428,6 +428,8 @@ private:
     // The look at a block before its give.  It keeps the block for a due question of the next take, and it returns the frames
     // that the slot of the block does not keep.
     [[gnu::noinline]] void look_at_block_(LargeSpace& space, GranuleRun run) noexcept {
+        if (space.leaves_its_slot(run)) [[unlikely]]
+            take_frames_behind_(space, run);
         GranuleRun const due = space.frames_to_drop(run);
         // A slot that gives its own frames away answers no question, and a kept block gives nothing away before its answer.
         bool const gives_all = !due.is_empty() && due.first == run.first;
@@ -436,6 +438,8 @@ private:
         bool const is_dropped = !is_kept && !due.is_empty() && drop_frames_(space, run, due);
         space.start_slot(run, is_dropped ? due : GranuleRun{run.first, 0});
     }
+    // Gives a dying block the frames that its slot keeps behind it.  With a busy turn, they stay in the room of the slot.
+    [[gnu::cold, gnu::noinline]] void take_frames_behind_(LargeSpace& space, GranuleRun run) noexcept;
     // Moves the frames at the start of a slot to the exact places, and gives the other due ones back to the kernel.  False
     // when the kernel refuses that, such as for locked memory.
     [[nodiscard, gnu::cold, gnu::noinline]] bool drop_frames_(LargeSpace& space, GranuleRun run,
@@ -443,6 +447,10 @@ private:
     // Moves the pages of the first granules that have one to a new hole behind the last block, and gives the count of these
     // granules, or zero when nothing moved.
     [[nodiscard]] std::uint32_t move_to_end_(LargeSpace& space, GranuleRun due) noexcept;
+    // Moves a first part of the framed granules there, and gives the count of it, or zero when nothing moved.  A move takes
+    // the pages of one mapping.  Some slots lie in two of them, such as over the end of a piece of the space or over the end
+    // of an earlier move, and the part then ends at the border.  Complexity: O(log n) questions for the border.
+    [[nodiscard]] std::uint32_t move_part_(LargeSpace& space, GranuleRun framed) noexcept;
     // Moves the pages of one run of the reservation to another one, whose owner is this thread too.
     [[nodiscard]] bool move_pages_(GranuleRun from, GranuleRun to) noexcept;
     // Takes a move from the ones that are left, and all of them for a refusal, which a limit of the process gives.  A move of

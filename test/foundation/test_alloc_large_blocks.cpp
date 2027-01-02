@@ -14,11 +14,12 @@
 //     A zeroed take reads zero in the place of a refused move too.
 //   - A small block in the slot of a long one that the program wrote whole: the purge takes the pages behind it, and a later
 //     zeroed take of the long block reads zero in each page.
+//   - The same small block after its size turned full: it hands on each page of the slot, and the next blocks have them all.
 //   - A kernel that answers no question about a page: each block counts as a full one.
 //   - A dying slot whose first pages move and whose other pages the kernel refuses to take: a later zeroed take there reads
 //     zero, and the account of the process follows the frames that the space tells of.
-//   - Granules in two mappings of the kernel: a dying slot moves a first part of its pages.  A place for a chunk gives its
-//     frames back, and the next chunks get the pages of other places.
+//   - Granules in two mappings of the kernel: a dying slot moves the pages on both sides of the border.  A place for a chunk
+//     gives its frames back, and the next chunks get the pages of other places.
 //   - Each space of a node serves, and then a take gives no block.
 //   - Two live blocks share no granule, also when the last hole serves a block behind a shorter hole of its list.
 //   - A process whose limit refuses the reservation gets no large block, and the heap door gives a slot or a span.  So does
@@ -164,6 +165,15 @@ void write_words(TestRunnerCtx const& test, alloc::AddressWord first, std::size_
     for (std::size_t offset = 0; offset < bytes; offset += step)
         is_whole = is_whole && RawHeap::read_first_word(test.cap(), alloc::AddressWord{raw(first) + offset}) == word;
     return is_whole;
+}
+
+// The pages of the block that a word of an earlier owner begins.  A page with no frame reads zero.
+[[nodiscard]] std::size_t count_written_pages(TestRunnerCtx const& test, alloc::AddressWord first,
+                                              std::size_t bytes) noexcept {
+    std::size_t written = 0;
+    for (std::size_t offset = 0; offset < bytes; offset += kPageBytes)
+        if (RawHeap::read_first_word(test.cap(), alloc::AddressWord{raw(first) + offset}) != 0) ++written;
+    return written;
 }
 
 // The one purger of the large blocks of the test.
@@ -916,6 +926,42 @@ void small_block_holds_its_own_pages(TestRunnerCtx const& test) {
     pass(test, "  small_block_holds_its_own_pages: PASSED\n");
 }
 
+// The same small block dies after its size turned full.  It hands on all pages of the slot, its own ones and the ones behind it,
+// so each of the next blocks finds a page at each place until all of them have an owner.
+void dying_block_hands_on_the_pages_behind_it(TestRunnerCtx const& test) {
+    run_child(test, [&test] noexcept {
+        constexpr std::size_t kLong = 128 * kMiB;
+        constexpr std::size_t kSmall = 8 * kMiB;
+        constexpr std::size_t kBlocks = kLong / kSmall;
+        learn_empty_blocks(test, kLong);
+        learn_empty_blocks(test, kSmall);
+        alloc::AddressWord const full = take(kLong);
+        write_words(test, full, kLong, kPageBytes, 2);
+        give(test, full, kLong);
+        alloc::AddressWord const small = take(kSmall);
+        CRUCIBLE_TEST_ASSERT(test, small == full && holds_words(test, small, kSmall, kPageBytes, 2));
+        learn_full_blocks(test, kSmall);
+        // This block has the place of the last one that taught the size, so the next ones get no other page.
+        alloc::AddressWord const beside = take(kSmall);
+        std::uint64_t const held = alloc::process_held_memory.held().raw();
+        give(test, small, kSmall);
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_held_memory.held().raw() == held);
+        core::FixedArray<alloc::AddressWord, kBlocks> blocks{};
+        std::size_t written = 0;
+        for (core::Index<kBlocks> const at : core::IndexRange<kBlocks>{}) {
+            blocks.set(at, take(kSmall));
+            written += count_written_pages(test, blocks.at(at), kSmall);
+        }
+        CRUCIBLE_TEST_ASSERT(test, written == kLong / kPageBytes);
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_held_memory.held().raw() == held);
+        for (alloc::AddressWord const block : blocks)
+            give(test, block, kSmall);
+        give(test, beside, kSmall);
+        purge_each_free_granule(test);
+    });
+    pass(test, "  dying_block_hands_on_the_pages_behind_it: PASSED\n");
+}
+
 // The kernel answers no question about a page.  Then each block counts as a full one, so a program that fills its blocks holds
 // their frames alone.
 void refused_question_keeps_the_exact_places(TestRunnerCtx const& test) {
@@ -1058,9 +1104,9 @@ void moved_pages_keep_their_offset(TestRunnerCtx const& test) {
     pass(test, "  moved_pages_keep_their_offset: PASSED\n");
 }
 
-// A piece of the space ends inside of a room, so two mappings hold the slot there.  A first part of its pages moves when the
-// slot dies, and the other ones go back to the kernel.
-void slot_over_two_pieces_moves_a_part(TestRunnerCtx const& test) {
+// A piece of the space ends inside of a room, so two mappings hold the slot there.  One move takes the pages before the
+// border and a second one the pages behind it, so the next blocks have each page of the slot.
+void slot_over_two_pieces_moves_each_page(TestRunnerCtx const& test) {
     run_child(test, [&test] noexcept {
         constexpr std::size_t kBytes = 24 * kMiB;
         constexpr std::uint64_t kWord = 0x5353;
@@ -1092,10 +1138,10 @@ void slot_over_two_pieces_moves_a_part(TestRunnerCtx const& test) {
                 moved +=
                     holds_words(test, alloc::AddressWord{raw(block) + offset}, kPageBytes, kPageBytes, kWord) ? 1U : 0U;
         }
-        CRUCIBLE_TEST_ASSERT(test, moved >= kBytes / kPageBytes / 8 && moved < kBytes / kPageBytes);
+        CRUCIBLE_TEST_ASSERT(test, moved == kBytes / kPageBytes);
         CRUCIBLE_TEST_ASSERT(test, census().is_whole);
     });
-    pass(test, "  slot_over_two_pieces_moves_a_part: PASSED\n");
+    pass(test, "  slot_over_two_pieces_moves_each_page: PASSED\n");
 }
 
 // A move with an odd offset leaves a mapping that ends inside of a place for a chunk.  That place gives its frames back to
@@ -1702,10 +1748,11 @@ void run_each_case_of_one_thread() noexcept {
     late_size_waits_after_its_first_answer(test);
     half_empty_size_keeps_its_place(test);
     small_block_holds_its_own_pages(test);
+    dying_block_hands_on_the_pages_behind_it(test);
     refused_question_keeps_the_exact_places(test);
     slot_gives_its_pages_to_the_exact_places(test);
     moved_pages_keep_their_offset(test);
-    slot_over_two_pieces_moves_a_part(test);
+    slot_over_two_pieces_moves_each_page(test);
     moves_go_on_behind_two_mappings(test);
     refused_drop_behind_a_move_keeps_the_old_runs(test);
     refused_move_drops_the_pages_of_a_slot(test);

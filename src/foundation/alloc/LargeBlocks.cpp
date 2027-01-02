@@ -293,6 +293,13 @@ void LargeBlocks::ask_habit_(LargeSpace& space, GranuleRun run) noexcept {
     }));
 }
 
+void LargeBlocks::take_frames_behind_(LargeSpace& space, GranuleRun run) noexcept {
+    if (!space.try_take_turn(own_mark_())) return;
+    space.drain();
+    space.take_frames_behind(run);
+    space.end_turn();
+}
+
 bool LargeBlocks::drop_frames_(LargeSpace& space, GranuleRun run, GranuleRun due) noexcept {
     os::Reservation& range = *reservation_.get();
     // Only a program that fills its blocks now gives the start of a slot back.
@@ -326,24 +333,38 @@ std::uint32_t LargeBlocks::move_to_end_(LargeSpace& space, GranuleRun due) noexc
             end = middle;
         }
     }
-    // A move takes the pages of one mapping.  Some slots lie in two of them, such as over the end of a piece of the space or
-    // over the end of an earlier move.  A first part of their pages moves then.
-    auto const pages_of = [&range, due](std::uint32_t granules) noexcept {
-        return committed_part(range, std::uint64_t{due.first} * kGranuleBytes, std::uint64_t{granules} * kGranuleBytes);
+    std::uint32_t moved = 0;
+    for (std::uint32_t part = count; part != 0 && moved < count; moved += part)
+        part = move_part_(space, GranuleRun{due.first + moved, count - moved});
+    return moved;
+}
+
+std::uint32_t LargeBlocks::move_part_(LargeSpace& space, GranuleRun framed) noexcept {
+    os::Reservation& range = *reservation_.get();
+    auto const fits = [&range, framed](std::uint32_t granules) noexcept {
+        return range.lies_in_one_mapping(committed_part(range, std::uint64_t{framed.first} * kGranuleBytes,
+                                                        std::uint64_t{granules} * kGranuleBytes));
     };
-    while (count >= kFewestGranules && !range.lies_in_one_mapping(pages_of(count)))
-        count /= 2;
+    std::uint32_t count = framed.count;
+    if (count < kFewestGranules) return 0;
+    if (!fits(count)) {
+        std::uint32_t end = count;
+        for (count = 0; end - count > 1;) {
+            std::uint32_t const middle = count + (end - count) / 2;
+            (fits(middle) ? count : end) = middle;
+        }
+    }
     TurnMark const own = own_mark_();
     if (count < kFewestGranules || !space.try_take_turn(own)) return 0;
     space.drain();
-    TopPlace const found = space.find_end(GranuleRun{due.first, count});
-    bool const is_open =
-        !found.is_empty() && (found.end() <= space.open_end() || open_more_(due.first / kSpaceGranules, found.end()));
+    TopPlace const found = space.find_end(GranuleRun{framed.first, count});
+    bool const is_open = !found.is_empty()
+                      && (found.end() <= space.open_end() || open_more_(framed.first / kSpaceGranules, found.end()));
     FreePlace place = is_open ? space.take_top(found) : FreePlace{};
     space.end_turn();
     if (place.is_empty()) return 0;
     // This thread owns the two runs, so the call needs no turn.
-    bool const is_moved = move_pages_(GranuleRun{due.first, count}, GranuleRun{place.first(), count});
+    bool const is_moved = move_pages_(GranuleRun{framed.first, count}, GranuleRun{place.first(), count});
     // A handler of this thread can fork during the move.  When another thread had the turn then, the child does not use the
     // space again, and the place stays a block that nobody gives.
     if (!wait_for_turn_(space)) return is_moved ? count : 0;
