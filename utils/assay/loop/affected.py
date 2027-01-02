@@ -428,7 +428,8 @@ Warm start
     the scopes (assay.loop.inputs).  The build does not change these files.
     While the build runs, the main thread only waits.  For this reason, a
     thread calculates the inputs of each rule of the registry during the
-    build (warm() of the Deriver).  The decision after the build reads them.
+    build (warm() of the Deriver).  It also joins them for each test whose
+    inputs the plan memo holds.  The decision after the build reads them.
     On 2026-10-17, the decision of the 2,858 tests of the Debug build took
     6.4 s cold, and 1.9 s after the warm start.  A failure in the thread
     stops only the warm start, and the decision then reports the problem.
@@ -444,8 +445,18 @@ Plan memo
     decision reads the disk only through the facts of the Planner (facts).
     Each new read of the disk in a decision must go through them too, else
     the memo gives an old decision.  The memo also keeps the digests, and the
-    list of the tests stands beside it.  A test of the master guard has the
-    state of the source tree as one fact (tree_state()).
+    list of the tests stands beside it.
+
+    A test of the master guard has its inputs as one fact: a digest of their
+    names, and not of their bytes (inputs_state()).  The source tree gives
+    these names, so the memo keeps each digest with the state of the tree
+    (tree_state()).  In an unchanged tree, no call derives an input again.
+    After a new file, the call derives the inputs of each test, and it
+    decides only the tests again whose inputs are different.
+
+    The memo also keeps the functions of git that each closure of modules can
+    call (the calls of assay.loop.inputs).  They depend only on the files of
+    TOOLS, so a new file in a different folder walks no closure again.
 
 Reads ahead
     After a change of a base header, each program of the build has new bytes,
@@ -688,10 +699,12 @@ LABELS_PROPERTY = "LABELS"
 # (checks_the_build()).
 BUILD_DIR_OPTION = "--build-dir"
 # The kinds of the facts that a decision reads, apart from the kinds of a read set (the plan memo): the digest of a file,
-# the real path and the kind of a path, the shared libraries of a folder, the environment of a test, the state of the
-# source tree for assay.loop.inputs, its HEAD commit, and the files and the rows of a launcher.
+# the real path and the kind of a path, the shared libraries of a folder, the environment of a test, the inputs of a
+# test of the master guard, the HEAD commit, and the files and the rows of a launcher.  FACT_TREE is the state of the
+# source tree for assay.loop.inputs.  No decision notes it: it tells if the kept inputs still hold.
 FACT_DIGEST, FACT_REAL, FACT_PLACE, FACT_LIBRARIES = "digest", "real", "place", "libraries"
 FACT_ENVIRONMENT, FACT_TREE, FACT_HEAD, FACT_LAUNCHER = "environment", "tree", "head", "launcher"
+FACT_INPUTS = "inputs"
 # The values of FACT_PLACE, and the two environments of FACT_ENVIRONMENT.
 FOLDER, FILE, OTHER, NOTHING = "folder", "file", "other", "nothing"
 LAUNCHED, PLAIN = "launched", "plain"
@@ -721,7 +734,7 @@ SHARD_LOOK_S = 0.001
 GATHER_S = 2.0
 # The files that one child hashes and scans, and the tests that one child classifies (the reads ahead).
 READ_BATCH = 16
-CLASSIFY_BATCH = 48
+CLASSIFY_BATCH = 24
 # The time that a ctest run gets to read its tests before an idle token counts, and the looks that must find a token
 # (the parts).
 HEAD_S = 3.0
@@ -1246,6 +1259,28 @@ def kept_launchers(memo: Mapping[str, object]) -> dict[str, tuple[list[str], tup
     return {}
 
 
+def tools_of(tree: str) -> str:
+    """Return the part of a state of a tree that holds the files of TOOLS (tree_state()), or "" for no state."""
+    return tree.partition(" ")[2]
+
+
+def kept_calls(memo: Mapping[str, object]) -> guard_inputs.CallCache:
+    """Return the kept calls of a memo (the plan memo), or none for a different shape."""
+    kept = memo.get("calls")
+    with contextlib.suppress(TypeError):
+        if isinstance(kept, dict):
+            return {key: [str(name) for name in names] for key, names in kept.items()}
+    return {}
+
+
+def kept_inputs(memo: Mapping[str, object]) -> dict[str, str]:
+    """Return the digest of the inputs of each question of a memo (the plan memo), or none for a different shape."""
+    kept = memo.get("inputs")
+    if not isinstance(kept, dict):
+        return {}
+    return {question: value for question, value in kept.items() if isinstance(question, str) and isinstance(value, str)}
+
+
 def kept_holes(state: Mapping[str, object]) -> dict[str, str]:
     """Return the fingerprint of each test of a state that was red with the inputs of its last pass (the record)."""
     kept = state.get("holes")
@@ -1308,11 +1343,16 @@ class Planner:
             FACT_TREE: self.tree_state,
             FACT_HEAD: lambda root: self.deriver(root).head_text(),
             FACT_LAUNCHER: lambda launcher: text_digest(json.dumps(self.launcher_facts(launcher))),
+            FACT_INPUTS: self.inputs_state,
             **{kind: functools.partial(readset.state_of, kind) for kind in readset.KINDS},
         })
         self.memo = plan_memo.PlanMemo(self.facts)
-        # The state of the source tree of the memo, and the files and the rows of each launcher in that state.
-        self.kept_tree, self.kept_launchers = "", {}
+        # The state of the source tree of the memo, and in that state the files and the rows of each launcher and the
+        # digest of the inputs of each question (inputs_state()).
+        self.kept_tree, self.kept_launchers, self.kept_inputs = "", {}, {}
+        # The calls of each closure of the source tree, and the part of its state that they hold for (tools_of()).
+        self.calls: guard_inputs.CallCache = {}
+        self.calls_tools = ""
         # The digest of each module that made one of the kept decisions (the plan memo).
         self.code: dict[str, str] = {}
         code = given_memo.get("code")
@@ -1320,6 +1360,8 @@ class Planner:
                 and plan_memo.are_same(self.digests, code)):
             self.memo.load(given_memo)
             self.kept_tree, self.kept_launchers = str(given_memo.get("tree")), kept_launchers(given_memo)
+            self.kept_inputs = kept_inputs(given_memo)
+            self.calls, self.calls_tools = kept_calls(given_memo), str(given_memo.get("calls_tools"))
             self.code.update(code)
         self.note_code()
         # The path of the master guard of the source tree.
@@ -1330,6 +1372,10 @@ class Planner:
         # The digest of each ELF file that the decision of now scans.
         self.scanned: set[str] = set()
         self.launcher_files: dict[str, tuple[list[str], tuple[str, ...]]] = {}
+        # The inputs of each question that the Deriver of the source tree gave (question_inputs()).
+        self.derived_inputs: dict[str, guard_inputs.Inputs | None] = {}
+        # The list of the files of each tree, as tree_state() read it.
+        self.tracked: dict[str, tuple[str, ...]] = {}
         # The Deriver of each tree, and the state of its tree from before its first read.
         self.derivers: dict[str, guard_inputs.Deriver] = {}
         self.derived_states: dict[str, str] = {}
@@ -1352,8 +1398,8 @@ class Planner:
         The next answer for a file compares its stat fields with the kept hash (the digest memo).  The next state of a
         key part comes from the disk.  A Deriver goes when its tree has a different state than before its first read,
         else a decision would hold the inputs of the earlier tree as good for the tree of now.  The inputs of the
-        launchers go too.  The parse of a module stays, by its text.  A module with a new text gets a new parse (the
-        warm start).
+        questions go with the Deriver of the source tree, and the inputs of the launchers always go.  The parse of a
+        module stays, by its text.  A module with a new text gets a new parse (the warm start).
         """
         self.digests.forget()
         self.memo.forget()
@@ -1361,20 +1407,32 @@ class Planner:
         self.launcher_files.clear()
         for root in [root for root, deriver in self.derivers.items() if not self.is_derived_now(root, deriver)]:
             del self.derivers[root]
+        if self.trees.source_root not in self.derivers:
+            self.derived_inputs.clear()
 
     def is_derived_now(self, root: str, deriver: guard_inputs.Deriver) -> bool:
         """Tell if the tree of a Deriver has the state from before the first read, and the same HEAD commit."""
         with contextlib.suppress(OSError, git.GitError):
-            return deriver.is_current() and self.facts.known(FACT_TREE, root) == self.derived_states.get(root)
+            state = self.facts.known(FACT_TREE, root)
+            return state == self.derived_states.get(root) and deriver.is_current(self.tracked.get(root))
         return False
 
     def deriver(self, root: str) -> guard_inputs.Deriver:
-        """Return the reader of the inputs of the tests of the master guard of a tree, one for each tree."""
+        """Return the reader of the inputs of the tests of the master guard of a tree, one for each tree.
+
+        The Deriver of the source tree gets the kept calls while the files of TOOLS are the ones that gave them.
+        """
         if root not in self.derivers:
             self.derived_states.pop(root, None)
             with contextlib.suppress(OSError, git.GitError):
                 self.derived_states[root] = self.facts.known(FACT_TREE, root)
-            self.derivers[root] = guard_inputs.Deriver(Path(root), self.parses)
+            calls = None
+            if root == self.trees.source_root:
+                tools = tools_of(self.derived_states.get(root, ""))
+                if not tools or tools != self.calls_tools:
+                    self.calls, self.calls_tools = {}, tools
+                calls = self.calls
+            self.derivers[root] = guard_inputs.Deriver(Path(root), self.parses, calls, self.tracked.get(root))
         return self.derivers[root]
 
     def environment(self, word: str) -> str:
@@ -1398,7 +1456,8 @@ class Planner:
         return self.code
 
     def warm(self) -> None:
-        """Calculate the inputs of each rule of the source tree, and keep them for the decision (the warm start).
+        """Calculate the inputs of each rule of the source tree and of each kept question, and keep them for the decision
+        (the warm start).
 
         When the memo still holds for each fact outside the build, no decision needs them, and the function calculates
         nothing.
@@ -1408,25 +1467,60 @@ class Planner:
             if self.memo.holds_outside(build):
                 return
         self.deriver(self.trees.source_root).warm()
+        for question in self.memo.paths(FACT_INPUTS):
+            self.question_inputs(question)
 
     def tree_state(self, root: str) -> str:
         """Return the state of a tree for assay.loop.inputs: the list of its files and each file and folder of TOOLS.
 
         The inputs of the tests of the master guard depend on nothing else, apart from the HEAD commit.  The list comes
-        from git and not from the Deriver, which keeps the list of its first read.
+        from git, and the next Deriver of the tree gets it.  The state is two digests with a space between them: one of
+        the list, and one of the files and the folders of TOOLS (tools_of()).
 
         Raises:
             git.GitError: If the root is not a git work tree
         """
-        tracked = git.tracked_files(Path(root), with_new=True)
+        # A tree that git cannot read any more has no list, and not the list of an earlier look.
+        self.tracked.pop(root, None)
+        tracked = self.tracked[root] = git.tracked_files(Path(root), with_new=True)
         tools = [path for path in tracked if path.startswith(TOOLS)]
         folders = {os.path.dirname(path) for path in tools}
-        state = hashlib.sha256("\n".join(tracked).encode("utf-8", "surrogateescape"))
+        state = hashlib.sha256("\n".join(tools).encode("utf-8", "surrogateescape"))
         for path in tools:
             state.update(self.digests.digest(f"{root}/{path}").encode("utf-8", "surrogateescape"))
         for folder in sorted(folders):
             state.update(f"{folder} {readset.state_of(readset.LIST, f'{root}/{folder}')}\n".encode())
-        return state.hexdigest()
+        return f"{text_digest('\n'.join(tracked))} {state.hexdigest()}"
+
+    def question_inputs(self, question: str) -> guard_inputs.Inputs | None:
+        """Return the inputs of a test of the master guard, one time for each Deriver of the source tree.
+
+        `question` is the JSON text of all that the inputs depend on beside the source tree: the words after the master,
+        and the names of the variables of the test.  Complexity: the cost of assay.loop.inputs for the words.
+        """
+        if question not in self.derived_inputs:
+            words, variables = json.loads(question)
+            self.derived_inputs[question] = self.deriver(self.trees.source_root).test_inputs(words, set(variables))
+        return self.derived_inputs[question]
+
+    def inputs_state(self, question: str) -> str:
+        """Return the digest of the inputs of a question, from the memo while the source tree is the one of the memo.
+
+        It holds the names of the files, the texts and the reasons, and not the bytes of the files.  A decision reads no
+        other part of the inputs.  The HEAD commit is a fact of its own, because tree_state() does not hold it.  So the
+        digest tells only that the test reads it.
+        Complexity: one look at the state of the tree, or the cost of question_inputs().
+        """
+        kept = self.kept_inputs.get(question)
+        with contextlib.suppress(git.GitError):
+            if kept is not None and self.facts.known(FACT_TREE, self.trees.source_root) == self.kept_tree:
+                return kept
+        found = self.question_inputs(question)
+        if found is None:
+            return NOTHING
+        texts = [guard_inputs.HEAD_TEXT if text.startswith(guard_inputs.HEAD_TEXT) else text for text in found.texts]
+        # No path and no text holds a null byte, and the count of the files tells where the texts start.
+        return text_digest("\0".join([str(len(found.files)), *found.files, *texts, found.always, found.build]))
 
     def memo_owner(self) -> list[str]:
         """Return what the memo belongs to: the Python and the two trees."""
@@ -1438,10 +1532,13 @@ class Planner:
         has_tree = root in self.derivers
         with contextlib.suppress(OSError, git.GitError):
             if has_tree:
-                self.kept_tree = self.facts.known(FACT_TREE, root)
-                self.kept_launchers = {path: self.launcher_facts(path) for path in self.launcher_files}
+                tree = self.facts.known(FACT_TREE, root)
+                launchers = {path: self.launcher_facts(path) for path in self.launcher_files}
+                inputs = {path: self.facts.known(FACT_INPUTS, path) for path in self.memo.paths(FACT_INPUTS)}
+                self.kept_tree, self.kept_launchers, self.kept_inputs = tree, launchers, inputs
         return {**self.memo.document(), "owner": self.memo_owner(), "code": self.note_code(), "tree": self.kept_tree,
-                "launchers": self.kept_launchers, "digests": self.digests.entries()}
+                "launchers": self.kept_launchers, "inputs": self.kept_inputs, "calls": self.calls,
+                "calls_tools": self.calls_tools, "digests": self.digests.entries()}
 
     def scan(self, path: str) -> Scan:
         """Return the scan of an ELF file, from the state when the state holds the scan of the same bytes."""
@@ -1704,9 +1801,12 @@ class Planner:
         variables = {item.split("=", 1)[0] for item in assignments if "=" in item}
         words = command[position + 1:]
         root = self.trees.source_root
-        found = self.deriver(root).test_inputs(words, variables)
+        question = json.dumps([words, sorted(variables)])
+        found = self.question_inputs(question)
+        self.facts.value(FACT_INPUTS, question)
         try:
-            self.facts.value(FACT_TREE, root)
+            # A tree with no state can have inputs that hold only for this call.
+            self.facts.known(FACT_TREE, root)
             if found is not None and any(text.startswith(guard_inputs.HEAD_TEXT) for text in found.texts):
                 self.facts.value(FACT_HEAD, root)
         except git.GitError:
@@ -4041,8 +4141,10 @@ def read_ahead_cases(expect: DetailedExpect) -> None:
         expect("after a child that fails, the decision reads each file itself",
                "the reads ahead stop" in captured.getvalue() and not planner.digests.holds(files[0])
                and planner.scan(files[0]).files == [str(named)], captured.getvalue())
-        # The children classify more tests than one batch, and one test more than the batches.
-        many = tuple(ctest_reader.TestEntry(f"test_{index}", (str(paths[index % len(paths)]), str(index)))
+        # The children classify more tests than one batch, and one test more than the batches.  Two tests have the first
+        # program.
+        programs = paths[:min(len(paths), CLASSIFY_BATCH)]
+        many = tuple(ctest_reader.TestEntry(f"test_{index}", (str(programs[index % len(programs)]), str(index)))
                      for index in range(CLASSIFY_BATCH + 1))
         fixture = ctest_reader.TestEntry("neg", (LOOP_MASTER, FIXTURE_SUBCOMMAND))
         planner, plain_planner = planner_of(), planner_of()

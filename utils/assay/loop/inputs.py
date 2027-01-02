@@ -446,6 +446,14 @@ def parse_module(name: str, file: str, text: str) -> tuple[tuple[str, ...], pyth
 type ParseCache = dict[tuple[str, str, str], tuple[tuple[str, ...], python_reader.Shape | None]]
 # The imports and the shape of one module, as parse_module() gives them.
 type Parsed = tuple[tuple[str, ...], python_reader.Shape | None]
+# The functions of git that a test can call (the calls), by the digest of its closure and its roots (calls_key()).
+type CallCache = dict[str, list[str]]
+
+
+def calls_key(modules: Iterable[str], roots: Iterable[str]) -> str:
+    """Return the key of a closure and its roots in a CallCache.  Complexity: O(n log n) for n modules."""
+    names = "\n".join([*sorted(modules), "", *sorted(set(roots))])
+    return hashlib.sha256(names.encode("utf-8", "surrogateescape")).hexdigest()
 
 
 @functools.cache
@@ -529,11 +537,13 @@ class Deriver:
     """The inputs of the tests of the master guard in one tree, read one time for each call of `loop test`.
 
     The parse cache can come from the caller.  A second Deriver of the same caller then parses only a module with a
-    new text.
+    new text.  The kept calls and the list of the files can come from the caller too.  The calls hold only for the
+    texts of the package that gave them, and the list only for the tree of now.
     """
 
     __slots__ = (
         "_absolute",
+        "_calls",
         "_classes",
         "_closures",
         "_declared",
@@ -552,10 +562,24 @@ class Deriver:
         "_tracked",
     )
 
-    def __init__(self, root: Path, parses: ParseCache | None = None) -> None:
-        """Keep the root of the tree and the parse cache, or a new parse cache.  Each other fact is read on its first use."""
+    def __init__(
+        self,
+        root: Path,
+        parses: ParseCache | None = None,
+        calls: CallCache | None = None,
+        tracked: tuple[str, ...] | None = None,
+    ) -> None:
+        """Keep the root of the tree and what the caller gives.  Each other fact is read on its first use.
+
+        Args:
+            root: The root of the tree
+            parses: The parse cache, or None for a new one
+            calls: The kept answers of git_functions(), or None for a new cache
+            tracked: The list of tracked(), or None
+        """
         self._root = root
         self._parses: ParseCache = {} if parses is None else parses
+        self._calls: CallCache = {} if calls is None else calls
         # The absolute path of each path relative to the root.
         self._absolute: dict[str, str] = {}
         # The inputs of each rule, by its ID and the subcommand.
@@ -564,7 +588,7 @@ class Deriver:
         self._table: ruletable.RuleTable | None = None
         # The class of each file that a scope asked for, from the rule table.
         self._classes: dict[str, str] = {}
-        self._tracked: tuple[str, ...] | None = None
+        self._tracked = tracked
         # The text of the HEAD commit and the text of the list of the files, by the word that starts each one.
         self._git_texts: dict[str, str] = {}
         self._git_files: tuple[str, ...] | None = None
@@ -586,17 +610,20 @@ class Deriver:
         path = self._root / relative
         return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
 
-    def is_current(self) -> bool:
+    def is_current(self, tracked: tuple[str, ...] | None = None) -> bool:
         """Tell if each fact of the tree that this Deriver read is the same at this time (the facts of a call).
 
         A fact that the Deriver did not read counts as the same.  A tree that cannot be read is not current.
-        Complexity: one read of each table that the Deriver read, and one listing of git when it read the files.
+        `tracked` is the list of tracked() for the tree of now, or None to read it here.  Complexity: one read of each
+        table that the Deriver read, and with no `tracked` one listing of git when it read the files.
         """
         try:
             if any(self.table_digest(relative) != digest for relative, digest in self._seen.items()):
                 return False
-            if self._tracked is not None and git.tracked_files(self._root, with_new=True) != self._tracked:
-                return False
+            if self._tracked is not None:
+                listed = git.tracked_files(self._root, with_new=True) if tracked is None else tracked
+                if listed != self._tracked:
+                    return False
             head = self._git_texts.get(HEAD_TEXT)
             return head is None or head == f"{HEAD_TEXT} {git.head(self._root)}"
         except OSError, git.GitError:
@@ -731,7 +758,18 @@ class Deriver:
         return self.targets(".".join([imported, *attributes[1:]]), modules, depth + 1)
 
     def git_functions(self, modules: frozenset[str], roots: Iterable[str]) -> set[str]:
-        """Return each function of assay.core.git that a test can call (the calls).
+        """Return each function of assay.core.git that a test can call (the calls), from the kept calls when they hold it.
+
+        Complexity: the cost of calls_key(), and of walk_calls() for a closure that no one asked for.
+        """
+        roots = list(roots)
+        key = calls_key(modules, roots)
+        if key not in self._calls:
+            self._calls[key] = sorted(self.walk_calls(modules, roots))
+        return set(self._calls[key])
+
+    def walk_calls(self, modules: frozenset[str], roots: Iterable[str]) -> set[str]:
+        """Return the functions of git_functions() from the texts of the modules.
 
         Complexity: linear in the names of the definitions of the closure, with one parse of each module.
         """
@@ -869,13 +907,11 @@ class Deriver:
         Complexity: O(n log n) for n paths, with one join of each different path for each Deriver.
         """
         memo = self._absolute
-        found: set[str] = set()
-        for file in files:
-            path = memo.get(file)
-            if path is None:
-                path = memo[file] = str(self._root / file)
-            found.add(path)
-        return tuple(sorted(found))
+        # A dictionary keeps the sequence, and the files of a scope come sorted, so the sort has long sorted parts.
+        names = dict.fromkeys(files)
+        for file in names.keys() - memo.keys():
+            memo[file] = str(self._root / file)
+        return tuple(sorted(dict.fromkeys(map(memo.__getitem__, names))))
 
     def rule_modules(
         self, rule: rule_registry.Rule, subcommand: str
@@ -1030,7 +1066,8 @@ class Deriver:
             ]
         if not rule_ids:
             return Inputs(always="the call names no rule")
-        files: set[str] = set()
+        # A dictionary keeps the sequence of the sorted files of each rule, so the sort has long sorted parts.
+        files: dict[str, None] = {}
         texts: set[str] = set()
         directories: set[str] = set()
         rules: set[str] = set()
@@ -1039,16 +1076,16 @@ class Deriver:
             if found.always:
                 return found
             build = build or found.build
-            files.update(found.files)
+            files.update(dict.fromkeys(found.files))
             texts.update(found.texts)
             directories.update(found.directories)
             rules.update(found.rules)
         if call.runs_compiler:
-            files.update(self.absolute(self.scope_files(INCLUDE)))
+            files.update(dict.fromkeys(self.absolute(self.scope_files(INCLUDE))))
             directories.update(self.absolute([INCLUDE.rstrip("/")]))
         if call.subcommand == "witness" and call.build_dir:
-            files.add(str(compdb.database_file(Path(call.build_dir))))
-            files.add(str(compdb.fixture_list(Path(call.build_dir))))
+            files[str(compdb.database_file(Path(call.build_dir)))] = None
+            files[str(compdb.fixture_list(Path(call.build_dir)))] = None
         return Inputs(
             tuple(sorted(files)),
             tuple(sorted(texts)),

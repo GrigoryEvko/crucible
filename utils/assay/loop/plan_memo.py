@@ -240,6 +240,11 @@ class PlanMemo:
             return
         self._tests[name] = Kept(entry, [self._number(fact) for fact in facts], answer)
 
+    def paths(self, kind: str) -> list[str]:
+        """Return the path of each fact of a kind that a kept decision read.  Complexity: linear in their facts."""
+        used = {number for kept in self._tests.values() for number in kept.facts}
+        return [path for number, (found, path) in enumerate(self._table) if found == kind and number in used]
+
     def retain(self, names: Collection[str]) -> None:
         """Drop the decision of each test that the build does not register any more."""
         self._tests = {name: kept for name, kept in self._tests.items() if name in names}

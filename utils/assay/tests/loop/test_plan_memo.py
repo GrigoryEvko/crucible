@@ -15,14 +15,14 @@ import os
 import random
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
 from assay.core import digests, git, registry, testing
-from assay.loop import affected, plan_memo, readset
+from assay.loop import affected, inputs, plan_memo, readset
 from assay.readers import ctest as ctest_reader
 
 # The steps of the random changes, and the seed of their sequence.
@@ -154,15 +154,21 @@ def change_cases(expect: testing.Expect) -> None:
             f"with no change, the memo holds each decision, and it is the one from the disk: {missing}",
             missing == [] and found == plain and (kinds["program"], kinds["script"]) == ("executable", "traced"),
         )
-        alpha, read = {"guard_alpha"}, {"program", "script"}
+        alpha, read = {"guard_alpha", "guard_alpha_witness"}, {"program", "script"}
+        judged = {test.name for test in plant.tests if test.name.startswith("guard_")} - {"guard_gamma"}
         place = next(index for index, test in enumerate(plant.tests) if test.name == "program")
         longer = replace(plant.tests[place], command=(*plant.tests[place].command, "y"))
         cases: tuple[tuple[str, Callable[[], object], set[str]], ...] = (
             ("a touched file that a test opens", lambda: os.utime(plant.opened, ns=(1, 1)), read),
-            ("a new target of a link that a test follows", lambda: replace_link(plant.link, "listed"), read),
+            # The list of the files of the tree holds no link to a folder.
+            (
+                "a link that a test follows, with a folder as its new target",
+                lambda: replace_link(plant.link, "listed"),
+                read | {"guard_beta"},
+            ),
             ("a new target of a folder on the way to a program", lambda: replace_link(plant.way, "two"), {"linked"}),
             ("a file in place of a folder that a command names", plant.replace_named, {"linked"}),
-            ("a new row of the launcher", plant.add_row, read | {"linked"}),
+            ("a new row of the launcher", plant.add_row, judged | read | {"linked", "selftest_fakegroup"}),
             ("a header two folders deep", lambda: plant.deep.write_text("int b;\nint c;\n"), alpha),
             ("the same length and the same time", lambda: rewrite_at_one_time(plant.deep, "int c;\nint b;\n"), alpha),
             (
@@ -171,6 +177,14 @@ def change_cases(expect: testing.Expect) -> None:
                 read,
             ),
             ("a new file in a folder that a test lists", (plant.listed / "second.txt").touch, read | {"guard_beta"}),
+            ("a new file that only a list of the tree holds", (plant.source / "notes.txt").touch, {"guard_beta"}),
+            ("a new module of no closure", lambda: plant.fake.write("utils/assay/fake/apart.py", ""), {"guard_beta"}),
+            ("a changed module of no closure", lambda: plant.fake.write("utils/assay/fake/apart.py", "A = 1\n"), set()),
+            (
+                "a module with one more import",
+                lambda: plant.fake.write("utils/assay/fake/shared.py", "from assay.fake import apart\n"),
+                alpha,
+            ),
             ("a removed file of a scope", plant.deep.unlink, alpha | {"guard_beta"}),
             ("a removed file that a test opens", plant.opened.unlink, read | {"guard_beta"}),
             ("a new program", lambda: plant.program.write_bytes(affected.synthetic_elf(b"\0other\0")), {"program"}),
@@ -181,9 +195,9 @@ def change_cases(expect: testing.Expect) -> None:
             change()
             found, plain, missing = plant.decide()
             expect(
-                f"{label}: the memo drops the decisions of its tests {sorted(missing)}, and each decision is the one from "
-                "the disk",
-                names <= set(missing) and found == plain and len(missing) < len(plant.tests),
+                f"{label}: the memo drops the decisions of its tests {sorted(missing)} and no other one, and each decision "
+                "is the one from the disk",
+                names == set(missing) and found == plain,
             )
         with testing.environment_variable("WINDOW_OF_A_SHELL", "7"):
             found, plain, missing = plant.decide()
@@ -344,6 +358,151 @@ def warm_cases(expect: testing.Expect) -> None:
             )
 
 
+def digest_cases(expect: testing.Expect) -> None:
+    """Hold the digest of the inputs of a test: each part of the inputs changes it, and a new HEAD commit does not."""
+    head = f"{inputs.HEAD_TEXT} 1"
+    first = inputs.Inputs(("/a", "/b"), ("one", head))
+    variants = {
+        "no first file": replace(first, files=("/b",)),
+        "no last file": replace(first, files=("/a",)),
+        "one more last file": replace(first, files=("/a", "/b", "/c")),
+        "a different last file": replace(first, files=("/a", "/c")),
+        "no file": replace(first, files=()),
+        "a file as a text": replace(first, files=("/a",), texts=("/b", "one", head)),
+        "a different text": replace(first, texts=("two", head)),
+        "no text of the HEAD commit": replace(first, texts=("one",)),
+        "a reason to run on each call": replace(first, always="a reason"),
+        "a different reason to run on each call": replace(first, always="a second reason"),
+        "a reason to read the build": replace(first, build="a reason"),
+        "no inputs": None,
+    }
+    with planted() as plant:
+        planner = plant.planner("")
+
+        def digest(found: inputs.Inputs | None) -> str:
+            """Return the digest that the Planner gives for some inputs."""
+            planner.derived_inputs["question"] = found
+            return planner.inputs_state("question")
+
+        digests_of = {label: digest(found) for label, found in {"first": first, **variants}.items()}
+        same = {label for label, value in digests_of.items() if list(digests_of.values()).count(value) > 1}
+        expect(f"inputs that differ in one part have different digests: {same}", same == set())
+        later = replace(first, texts=("one", f"{inputs.HEAD_TEXT} 2"))
+        expect("inputs at a different HEAD commit have the same digest", digest(later) == digests_of["first"])
+
+
+def kept_warm_cases(expect: testing.Expect) -> None:
+    """Hold the inputs of the warm start: the decision reads them, and a change of the source tree drops them."""
+    with planted() as plant:
+        plant.decide()
+        (plant.source / "notes.txt").touch()
+        planner = plant.planner(plant.memo)
+        planner.warm()
+        warmed = dict(planner.derived_inputs)
+        planner.forget()
+        missing = {test.name for test in plant.tests if planner.kept_decision(test) is None}
+        expect(
+            f"the decision after a warm start derives no input of a kept test again: {sorted(missing)}",
+            missing == {"guard_beta"}
+            and warmed != {}
+            and planner.derived_inputs.keys() == warmed.keys()
+            and all(planner.derived_inputs[question] is found for question, found in warmed.items()),
+        )
+        (plant.source / "more.txt").touch()
+        planner.forget()
+        expect("a change of the tree after the warm start drops its inputs", planner.derived_inputs == {})
+
+
+def derived_cases(expect: testing.Expect) -> None:
+    """Hold when a call derives the inputs of the tests of the master guard again, and when it takes them from the memo."""
+    with planted() as plant:
+
+        def derives() -> bool:
+            """Tell if a new call derives an input, and keep its memo."""
+            planner = plant.planner(plant.memo)
+            for test in plant.tests:
+                if planner.kept_decision(test) is None:
+                    planner.classify(test)
+            plant.memo = json.dumps(planner.memo_document())
+            return bool(planner.derived_inputs)
+
+        expect("a call in an unchanged tree derives no input", not derives())
+        plant.opened.write_text("two\n", encoding="utf-8")
+        expect("a call after a change of a file that no master guard reads derives no input", not derives())
+        plant.deep.write_text("int b;\n", encoding="utf-8")
+        expect("a call after a change of an input derives the inputs of its tests", derives())
+        expect("the call after that one derives no input", not derives())
+        (plant.source / "notes.txt").touch()
+        expect(
+            "a call after a new file derives the inputs, and the next one does not",
+            (derives(), derives()) == (True, False),
+        )
+        hidden, plant.memo = plant.source.with_name("hidden-git"), ""
+        (plant.source / ".git").rename(hidden)
+        plant.decide()
+        kept = set(json.loads(plant.memo)["tests"])
+        expect(
+            f"a tree that git cannot read keeps no decision of the master guard: {sorted(kept)}",
+            kept == {test.name for test in plant.tests if not test.name.startswith(("guard_", "selftest_"))},
+        )
+        hidden.rename(plant.source / ".git")
+        found, plain, _missing = plant.decide()
+        kinds = {decision.test.name: decision.kind for decision in found}
+        expect(
+            "the tree that git reads again gives the decisions of the disk",
+            found == plain and kinds["guard_alpha"] == affected.KIND_GUARD,
+        )
+        document = json.loads(plant.memo)
+        changed = plant.planner(json.dumps({**document, "inputs": dict.fromkeys(document["inputs"], "x")}))
+        expect(
+            "a kept digest of other inputs drops the decision of its test",
+            changed.kept_decision(plant.tests[0]) is None and changed.kept_decision(plant.tests[-1]) is not None,
+        )
+
+
+def call_cases(expect: testing.Expect) -> None:
+    """Hold the kept calls: a new file outside of the package takes them, and a changed module gives its own ones."""
+    walked: list[frozenset[str]] = []
+    walk = inputs.Deriver.walk_calls
+
+    def noted(deriver: inputs.Deriver, modules: frozenset[str], roots: Iterable[str]) -> set[str]:
+        """Note the closure of a walk, and do the walk."""
+        walked.append(modules)
+        return walk(deriver, modules, roots)
+
+    with planted() as plant, mock.patch.object(inputs.Deriver, "walk_calls", noted):
+        plant.decide()
+        kept = json.loads(plant.memo)["calls"]
+        for name in ("notes.txt", "more.txt"):
+            walked.clear()
+            (plant.source / name).touch()
+            planner = plant.planner(plant.memo)
+            for test in plant.tests:
+                planner.kept_decision(test)
+            expect(
+                f"a call after the new file {name} derives the inputs and walks no closure: {walked}",
+                bool(kept) and bool(planner.derived_inputs) and walked == [],
+            )
+        plant.fake.write("utils/assay/fake/shared.py", "from assay.core import git\n\nHEAD = git.head\n")
+        found, plain, _missing = plant.decide()
+        expect("a changed module drops the kept calls", walked != [] and found == plain)
+        document = json.loads(plant.memo)
+        for label, calls in (("no dictionary", 7), ("a number for the names", dict.fromkeys(document["calls"], 7))):
+            refused = plant.planner(json.dumps({**document, "calls": calls}))
+            expect(f"calls of a different shape, {label}, give no call", refused.calls == {})
+        hidden = plant.source.with_name("hidden-git")
+        planner = plant.planner("")
+        planner.deriver(plant.trees.source_root).tracked()
+        (plant.source / ".git").rename(hidden)
+        planner.forget()
+        refuses = False
+        try:
+            planner.deriver(plant.trees.source_root).tracked()
+        except git.GitError:
+            refuses = True
+        expect("a tree that git cannot read any more gives no list of an earlier look", refuses)
+
+
 def secret_cases(expect: testing.Expect) -> None:
     """Hold the environment of a test with no launcher: the memo holds no name and no value of a variable."""
     with planted() as plant, testing.environment_variable("TOKEN_OF_A_PERSON", "planted-secret"):
@@ -457,6 +616,10 @@ def main(argv: list[str]) -> int:
         refused_cases,
         part_cases,
         warm_cases,
+        digest_cases,
+        kept_warm_cases,
+        derived_cases,
+        call_cases,
         secret_cases,
         code_cases,
     )
