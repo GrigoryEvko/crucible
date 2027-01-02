@@ -97,18 +97,30 @@ enum class MemoryScope : std::uint8_t {
     whole,
 };
 
-// The bounds of a scope.  A short size is a size to pairs_to or moves_to.  A
-// long size is a size after it to kLongest: each one when has_each_long_size
-// holds, or else the sizes next to each multiple of 32.
+// The bounds of a scope.  A short size is a size to pairs_to, compares_to or
+// moves_to.  A long size is a size after it to kLongest: each one when
+// has_each_long_size holds, or else the sizes next to each multiple of 32.
 struct Bounds {
     std::size_t pairs_to = 0;
+    std::size_t compares_to = 0;
     std::size_t moves_to = 0;
     bool has_each_long_size = false;
 };
 
+// The short sizes of the compares in the scope split.  Under ThreadSanitizer the
+// forms take the arms that they take under AddressSanitizer (memory_profile_of of
+// foundation/core/MemoryForms.h), and the harness has one thread.  So that build
+// repeats the default one at many times its cost, and it takes fewer sizes.
+#if defined(__SANITIZE_THREAD__)
+inline constexpr std::size_t kSplitCompares = 136;
+#else
+inline constexpr std::size_t kSplitCompares = 520;
+#endif
+
 [[nodiscard]] constexpr Bounds bounds_of(MemoryScope scope) noexcept {
-    return scope == MemoryScope::whole ? Bounds{.pairs_to = 1100, .moves_to = 600, .has_each_long_size = true}
-                                       : Bounds{.pairs_to = 520, .moves_to = 300, .has_each_long_size = false};
+    return scope == MemoryScope::whole
+             ? Bounds{.pairs_to = 1100, .compares_to = 1100, .moves_to = 600, .has_each_long_size = true}
+             : Bounds{.pairs_to = 520, .compares_to = kSplitCompares, .moves_to = 300, .has_each_long_size = false};
 }
 
 // The bytes of a chunk of the forms of the level of the unit.
@@ -786,7 +798,7 @@ template <class Forms>
 [[nodiscard]] std::uint64_t run_compares(Blocks const& blocks, Bounds const& bounds) noexcept {
     std::uint64_t checks = 0;
     for (std::size_t const place : kPagePlaces) {
-        std::size_t const last = place == kGuard ? bounds.pairs_to : std::size_t{64};
+        std::size_t const last = place == kGuard ? bounds.compares_to : std::size_t{64};
         for (std::size_t size = 0; size <= last; ++size) {
             for (std::size_t left_offset = 0; left_offset < kAlignments; ++left_offset) {
                 for (std::size_t right_offset = 0; right_offset < kAlignments; ++right_offset) {
@@ -795,7 +807,7 @@ template <class Forms>
             }
         }
     }
-    for (std::size_t size = bounds.pairs_to + 1; size <= kLongest; ++size) {
+    for (std::size_t size = bounds.compares_to + 1; size <= kLongest; ++size) {
         if (!is_long_size_of(size, bounds)) continue;
         for (std::size_t const left_offset : kLongOffsets) {
             for (std::size_t const right_offset : kLongOffsets) {
